@@ -63,6 +63,14 @@
 - **Gotchas:** a new wave64-only tile kernel added to `TILE_KERNELS` fails `wave_findings` until it is listed in `WAVE64_TILES`.
 
 ## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
+## backend-rocm busy times under host load (2026-11-25, INKCORE11, branch tests/busy-wait-calibration on main 63657ff21)
+
+- **Goal:** `busy_times` in `tests/backend_rocm.cpp` stops failing under host load: on the rig at load about 50 it held the reader 0.033 ms behind only 34.5 ms of the sender's copies against its 45 ms floor.
+- **Done:** the cause is the calibration, not the device: the device starts on held copies at the 8th op and every 64th, so a host descheduled between flushes leaves the device idle inside a submission's span, which `busy_ms` counts; one calibration batch read about 0.248 ms a copy against 0.171 ms, and the 201 copies it chose held the sender 34.5 ms. The test now keeps the least time per copy it sees and retries the setup (sender held 45 ms, wall at least 0.9 of it) up to four times, rescaling the count from a short run; the reader's own time under 10 ms is required on every attempt. Test-only, no runtime change, so there is no failing-first commit; the flake cannot be forced on demand.
+- **Left:** land.
+- **Gotchas:** none.
+
+## Docs set to the architecture audits (2026-11-24, DOCFIX1, branch docs/arch-audit-fixes on main d8bd8735e)
 
 - **Goal:** a user's Qwen3.8-Flash-Next serve on four MI50s read every pass's rows of its 28.8 GB lookup table from the file, and `auto` does the same wherever no device holds the table, as at `--layer-shares 1,1`; by owner decision 2026-12-07 `auto` keeps a table on the devices whenever it fits there beside the fitted KV budget (the Qwen4 Q8_0 serve on two MI50s stays on the devices), else holds it whole in host memory where the host's free memory less `--host-cache-bytes` holds it, else reads it from the file.
 - **Done:** `plan_placement` tries host memory (`in_host`) after the devices and the default chunk and before the file, against `host_room` less `request.host_budget`, and `lookup_why` names the KV budget the devices were short of; an explicit `host` holds each table whole on every fit (`hold_tables`, which the copies refit used to replace with a half-budget store) and never reads `host_budget`.

@@ -4976,36 +4976,40 @@ void busy_times() {
     require(h != nullptr, "a ROCm handoff to a ROCm reader is made");
     if (!h) return;
     const BufferPtr box = d[0]->alloc(bytes, Memory::host_visible), rows = d[0]->alloc(bytes), dst = d[1]->alloc(bytes);
-    const Ticket last = d[1]->submit(), idle = d[0]->submit();
-    d[1]->wait(last);
-    d[0]->wait(idle);
-    // Copies queued on the sender until they hold it 50 ms by its own busy time, ahead of the rows the reader waits for.
-    int count = 32;
-    for (double one = 0; count < 4096; count *= 2) {
+    // The calibration keeps the least time per copy it sees: a host descheduled between chunk flushes leaves the device idle inside a submission's span, which only lengthens it.
+    double one = held > 0 ? held / 32 : 1.0;
+    for (int count = 32; count < 4096; count *= 2) {
         for (int i = 0; i < count; ++i) d[0]->copy(*to, 0, *from, 0, big);
         const Ticket t = d[0]->submit();
         d[0]->wait(t);
-        one = d[0]->busy_ms(t - 1, t) / count;
-        if (one > 0 && one * count * 2 >= 50) {
-            count = std::max(1, (int)std::ceil(50 / one));
-            break;
-        }
+        const double each = d[0]->busy_ms(t - 1, t) / count;
+        if (each > 0) one = std::min(one, each);
+        if (each * count * 2 >= 50) break;
     }
-    const Ticket ahead = d[0]->submit();
-    d[0]->wait(ahead);
-    for (int i = 0; i < count; ++i) d[0]->copy(*to, 0, *from, 0, big);
-    h->begin();
-    d[0]->copy(*box, 0, *rows, 0, bytes);
-    h->sent();
-    const auto t1 = std::chrono::steady_clock::now();
-    h->take(0, *dst, 0, *box, 0, bytes);
-    h->taken(0);
-    const Ticket took = d[1]->submit(), sent = d[0]->submit();
-    d[1]->wait(took);
-    d[0]->wait(sent);
-    const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count(), sender = d[0]->busy_ms(ahead, sent), took_ms = d[1]->busy_ms(last, took);
-    std::printf("backend-rocm: a reader held %.3f ms of %.3f ms behind %.3f ms of the sender's copies\n", took_ms, waited, sender);
-    require(sender >= 45 && waited >= 0.9 * sender && took_ms >= 0 && took_ms < 10, "a reader's busy time counted its wait for the sender's copies");
+    // Copies queued on the sender until they hold it 50 ms, ahead of the rows the reader waits for. A host gap can still spoil that setup, so only it is retried; the reader's own time is checked on every attempt.
+    bool behind = false;
+    for (int attempt = 0; attempt < 4 && !behind; ++attempt) {
+        const int count = std::max(1, (int)std::ceil(50 / one));
+        const Ticket last = d[1]->submit(), ahead = d[0]->submit();
+        d[1]->wait(last);
+        d[0]->wait(ahead);
+        for (int i = 0; i < count; ++i) d[0]->copy(*to, 0, *from, 0, big);
+        h->begin();
+        d[0]->copy(*box, 0, *rows, 0, bytes);
+        h->sent();
+        const auto t1 = std::chrono::steady_clock::now();
+        h->take(0, *dst, 0, *box, 0, bytes);
+        h->taken(0);
+        const Ticket took = d[1]->submit(), sent = d[0]->submit();
+        d[1]->wait(took);
+        d[0]->wait(sent);
+        const double waited = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count(), sender = d[0]->busy_ms(ahead, sent), took_ms = d[1]->busy_ms(last, took);
+        std::printf("backend-rocm: a reader held %.3f ms of %.3f ms behind %.3f ms of the sender's copies (%d copies, attempt %d)\n", took_ms, waited, sender, count, attempt + 1);
+        require(took_ms >= 0 && took_ms < 10, "a reader's busy time counted its wait for the sender's copies");
+        behind = sender >= 45 && waited >= 0.9 * sender;
+        if (sender > 0 && sender < 45) one = std::min(one, sender / count);
+    }
+    require(behind, "no attempt held a reader 45 ms behind the sender's copies");
 }
 
 // Device-side crossings (Backend::handoff): device 0 sends rows through a host-visible buffer to every other device, each reader's queue waiting on the sender's, with every device's backend alive.

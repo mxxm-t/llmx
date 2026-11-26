@@ -38,6 +38,8 @@ STEP = re.compile(r"^llmx_moe_step_(up|down)_\w*(?<!_stop)$")
 STEP_GATE, STEP_TARGET = ["llmx_moe_step_up_q8_0_w", "llmx_moe_step_down_q8_0_p16"], "gfx906"
 # A step build's prefetch reads at most 448 lines of 64 bytes, so a longer build would leave its tail unread.
 STEP_CAP = 448 * 64
+# The kernels built for blocks wider than kThreads, with the block width the host launches them at.
+WIDTHS = {"llmx_attention_rel_lanes_g3": 512, "llmx_attention_rel_lanes_g4": 512}
 # The end label sits at the kernel's last statement, so only its epilogue lies past it.
 END_SLACK = 64
 # The draws flush the member's host data path after each of their two phases (docs/src/backends-gpu.md, the collective).
@@ -300,6 +302,15 @@ def spill_finding(notes, kernel, lanes=False):
         wrong = ["%s %s" % (k, keys.get(k, "absent")) for k, v in want.items() if keys.get(k, "absent" if k == ".private_segment_fixed_size" else v) != v]
         return ", ".join(wrong) or None
     return "no metadata"
+
+
+def width_finding(notes, kernel, want):
+    """None when the kernel's metadata gives want as its .max_flat_workgroup_size, which its launch bounds set, else what is wrong."""
+    keys = metadata(notes, kernel)
+    if keys is None:
+        return "no metadata"
+    width = keys.get(".max_flat_workgroup_size", "absent")
+    return None if width == str(want) else "built for %s threads a block, not %d" % (width, want)
 
 
 def row_finding(dis, notes, target):
@@ -702,6 +713,17 @@ def planted():
     for name, (text, fails) in spills.items():
         if (spill_finding(text, "k") is not None) != fails:
             bad.append(name)
+    wnote = lambda w, name="k": note(name=name) + "    .max_flat_workgroup_size: %d\n" % w
+    widths = {
+        "width": (wnote(512), False),
+        "width narrow": (wnote(256), True),
+        "width of another": (wnote(512, "j") + wnote(256), True),
+        "width of an argument": (note().replace("      - .name:           Q\n", "      - .max_flat_workgroup_size: 512\n        .name: Q\n"), True),
+        "width no metadata": (wnote(512, "j"), True),
+    }
+    for name, (text, fails) in widths.items():
+        if (width_finding(text, "k", 512) is not None) != fails:
+            bad.append(name)
     seq = ["global_store_dwordx4 v[7:8], v[1:4], off", "s_waitcnt vmcnt(0)", "buffer_wbinvl1_vol", "s_barrier", "s_dcache_inv", "s_waitcnt vmcnt(0) lgkmcnt(0)",
            "s_load_dwordx16 s[52:67], s[36:37], 0x0", "s_load_dwordx16 s[36:51], s[36:37], 0x40", "global_store_dwordx2 v[21:22], v[31:32], off", "global_store_dwordx2 v[23:24], v[33:34], off", "s_waitcnt vmcnt(0)", "s_barrier",
            "global_store_dwordx4 v[5:6], v[11:14], off", "s_waitcnt vmcnt(0)", "buffer_wbinvl1_vol",
@@ -824,6 +846,10 @@ def main():
             msym = subprocess.run([tool("llvm-readelf"), "-s", mco], capture_output=True, text=True, check=True).stdout
             for kernel in TILE_KERNELS:
                 fails += read_kernel(tool, mco, msym, t + " " + file, kernel, lambda d, s, n: prefetch_finding(d, s, n, 0), "code prefetch to the kernel's end")
+        for kernel, want in WIDTHS.items():
+            why = width_finding(notes, kernel, want)
+            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "built for %d threads a block" % want))
+            fails += why is not None
         if t not in HELD_TARGETS:
             continue
         for kernel in HELD:

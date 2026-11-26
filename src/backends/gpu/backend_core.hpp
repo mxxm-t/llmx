@@ -3324,7 +3324,8 @@ public:
             Args args(o, f32(q), f32(rel), f32(table), f32(sink), a, nv, hh, kvh, dd, nr, ex, wn, scale, tr, gp, gs, ghs, store, t.q, t.d, t.s, t.level, t.map, t.major, pp, cp, u32(g0));
             // Only the one-head instance takes the clip (the lanes builds never clip); a group of three or four heads takes its lanes build, ring or pooled keys alike.
             if (gq == 1) args.put(cq), args.put(cr), args.put(cs), args.put(clip_in ? clip.q_limit : 0.0f), args.put(clip.rel_limit);
-            launch(gq == 1 ? kAttentionRelSink : gq == 3 ? kAttentionRelLanesG3 : kAttentionRelLanesG4, u32(std::min(slice, rows - g0)), u32(heads / gq), args, u32(most));
+            launch(gq == 1 ? kAttentionRelSink : gq == 3 ? kAttentionRelLanesG3 : kAttentionRelLanesG4, u32(std::min(slice, rows - g0)), u32(heads / gq), args, u32(most),
+                   gq == 1 ? kThreads : gpu_shape::kRelLaneThreads);
         }
         // A row chunk a workgroup beside the row's column blocks, at most kStoreChunks, so a prompt's rows store in parallel.
         constexpr size_t kStoreChunks = 64;

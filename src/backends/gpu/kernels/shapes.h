@@ -57,12 +57,12 @@ constexpr unsigned rel_part_keys(unsigned n) {
     return k;
 }
 constexpr unsigned rel_parts(unsigned n) { return n ? (n + rel_part_keys(n) - 1) / rel_part_keys(n) : 1; }
-// The lanes build's parts (kernels/f32.gpu, rel_lanes): kRelLaneKeys keys, doubled until a row has at most kRelLaneParts parts, a rule of n alone.
-constexpr unsigned kRelLaneKeys = 64, kRelLaneParts = 16;
+// The lanes build's parts (kernels/f32.gpu, rel_lanes): a row splits into at most kRelLaneParts parts of whole kRelLaneStep-key steps and at least kRelLaneKeys keys, a rule of n alone.
+// Blocks are kRelLaneThreads wide, 16 lanes a key; fewer, wider parts shorten the merge (docs/DEVICE-TUNING.md).
+constexpr unsigned kRelLaneThreads = 512, kRelLaneStep = kRelLaneThreads / 16, kRelLaneKeys = 64, kRelLaneParts = 8;
 constexpr unsigned rel_lane_keys(unsigned n) {
-    unsigned k = kRelLaneKeys;
-    while ((unsigned long long)k * kRelLaneParts < n) k *= 2;
-    return k;
+    const unsigned k = ((n + kRelLaneParts - 1) / kRelLaneParts + kRelLaneStep - 1) / kRelLaneStep * kRelLaneStep;
+    return k < kRelLaneKeys ? kRelLaneKeys : k;
 }
 constexpr unsigned rel_lane_parts(unsigned n) { return n ? (n + rel_lane_keys(n) - 1) / rel_lane_keys(n) : 1; }
 // The attention tile's query rows a block (kernels/f32.gpu, attention_tile): 64 for 64-wide heads, whose lane groups hold two rows each, else 32.

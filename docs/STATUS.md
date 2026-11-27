@@ -1250,6 +1250,15 @@ The readback's gap after the last kernel is in the plain run's trace too, so `--
 - **Left:** the Radeon VII check through COORD; it lands with the landing stack land-20261135, whose gates are recorded there (Landing stack land-20261135, below), with its timing round.
 - **Gotchas:** a build decodes one family and branches on the type push only inside it, so a slot matched by type rather than kernel decodes garbage silently. A step fuses only when the routed down has a build; DeepSeek MXFP4 (no MXFP4 down build, sqrt_softplus, ungated shared) and MiniMax NVFP4 still take the base.
 
+## Host-cache copies beside decode (2026-11-27, CUDA186 to CUDA191, branch perf/cuda-serve-copy-d on the Inkling landing head 4381ee72 with the BF16 tensor-core commits)
+
+- **Goal:** the server's device-to-host copies of a donor the count evicts stop sitting in the compute stream: on an RTX 3090, Qwen3-0.6B BF16 at c16, they cost 8.8% of output tok/s (S172, docs/DEVICE-TUNING.md, CUDA serving gap to vLLM).
+- **Done:** `Backend::begin_beside`, `submit_beside`, `wait_device` and `runs_beside` give the GPU core a second stream for those copies after a device event of the work before them; the cache holds the donor's blocks and slot (`Cache::held_`, `reap_held`) until the copy's tickets retire, and a copy back waits on the device. `gpu_core` checks the beside tickets, waits and frees. Session S171 (docs/DEVICE-TUNING.md, Lever 1): c16 1906 to 1950 tok/s (+2.3%), c1 360 to 367, texts identical, no change with the host cache off; card-free CUDA CTest 4/4 and CPU CTest with server-resume and server-resume-cache 3 of 3 on 881f46e4 (pve1 jobs 21602, 19177).
+  Session 20261128-0624-S197 (RTX 3090, Qwen3-0.6B BF16, `--dtype bf16`, 64 requests 512 in / 128 out) timed this head against the tensor-core commit 510707b2 below it, interleaved: c16 2023 / 2016 out tok/s against 1903 / 1857 (+6.3% / +8.6%), c1 349.2 / 348.8 against 348.0 / 347.5, texts the same.
+  At the stack head f9f6e2e5 above it the card-free CUDA CTest passes 4/4 and the CPU CTest 92/92 (pve1 job 20261128-043126-CUDA196-9847).
+- **Left:** none of its own; it lands in the CUDA landing stack after Inkling, between the tensor-core commits and the grouped columns. The host cache still costs about 5% at c16 with the copies beside.
+- **Gotchas:** `write` and `read` stage through host memory freed in `submit` order, so they stay outside the beside window (the token tail of `Model::copy_out`); the copies overlap only the tail of their own submission.
+
 ## CUDA BF16 products on tensor cores at --dtype bf16 (2026-11-26, CUDA168, branch cuda/bf16-cols on main 2b77837f)
 
 **Goal.** At `--dtype bf16` a BF16 weight's prompt and decode columns on CUDA run on BF16 tensor cores with the BF16 tile's bits, toward the CUDA serving gate on one RTX 3090 (Qwen3-0.6B BF16, S163: c1 336 and c16 1525 tok/s against the gate's 367 and 2771).

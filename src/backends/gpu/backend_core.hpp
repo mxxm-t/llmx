@@ -225,6 +225,7 @@ struct Graves {
     size_t freeing = 0;                                             // graves the thread has taken and not yet freed
     const TicketLedger* tickets = nullptr;                          // null once the backend has drained its stream, when a drop frees at once
     typename Api::Stream stream = nullptr;                                   // the backend's stream, null once it is drained
+    typename Api::Stream beside = nullptr;                                   // its beside stream once made, whose copies a drop also waits for
     std::function<void()> flush;                                    // issues the backend's held stream operations, before a drop waits for its stream
     std::function<void(Ticket)> await;                              // waits for a recorded ticket's work, without waiting for what was issued after it
     bool stop = false;                                              // set as the backend goes, which frees what is left and ends the thread
@@ -252,11 +253,13 @@ struct Graves {
             }
             freeing = ready.size();
             const std::function<void(Ticket)> w = stream ? await : nullptr;
+            const typename Api::Stream b = beside;
             lock.unlock();
             if (w) {
                 const Fenced fenced(false);
                 w(upto);
             }
+            if (b) sync_stream<Api>(b);
             for (const auto& r : ready) free_memory<Api>(r.first, r.second);
             lock.lock();
             freeing = 0;
@@ -436,6 +439,7 @@ public:
         try { flush(); } catch (const std::exception&) {}
         (void)Api::set_device(dev_.index);
         sync_stream<Api>(stream_);
+        if (host_stream_) sync_stream<Api>(host_stream_);
         for (auto s : {beside_stream_, copy_stream_})
             if (s) sync_stream<Api>(s), (void)Api::stream_destroy(s);
         ring_.reset();
@@ -443,6 +447,7 @@ public:
             std::lock_guard<std::mutex> lock(graves_->m);
             graves_->tickets = nullptr;
             graves_->stream = nullptr;
+            graves_->beside = nullptr;
             graves_->flush = nullptr;
             graves_->await = nullptr;
             graves_->stop = true;
@@ -478,6 +483,8 @@ public:
         for (auto e : events_) if (e) (void)Api::event_destroy(e);
         for (auto e : starts_) if (e) (void)Api::event_destroy(e);
         for (auto e : timed_events_) (void)Api::event_destroy(e);
+        if (host_stream_) (void)Api::stream_destroy(host_stream_);
+        if (fork_) (void)Api::event_destroy(fork_);
         if (stream_) (void)Api::stream_destroy(stream_);
         if (fault_) free_memory<Api>(fault_, Grave::host);
     }
@@ -623,6 +630,7 @@ public:
         }
         if (!started_) start();
         Api::check(Api::event_record(events_[i], stream_), "event_record");
+        beside_slot_[i] = false;
         slot_ticket_[i].store(t, std::memory_order_release);
         tickets_.take();
         if (!retired_runs_.empty()) {
@@ -630,6 +638,7 @@ public:
             for (void* x : retired_runs_) graves_->held.push_back({t, {x, Grave::run}});
             retired_runs_.clear();
         }
+        compute_last_ = t;
         graves_->recorded();
         opened_ = started_ = asked_ = waited_ = wide_ = false;
         for (Ring* r : {&args_, &stage_}) r->tag(t);
@@ -638,7 +647,7 @@ public:
     // The open submission's start: with no wait before it and its device still running the previous ticket, it starts as that one ends, so that one's event times it (docs/src/backends-gpu.md).
     void start() {
         const Ticket t = tickets_.last() + 1;
-        chained_[t % kEvents] = !waited_ && t > 1 && !tickets_.settled(t - 1) && !syncing_[(t - 1) % kEvents].load(std::memory_order_acquire) &&
+        chained_[t % kEvents] = !waited_ && t > 1 && !beside_slot_[(t - 1) % kEvents] && !tickets_.settled(t - 1) && !syncing_[(t - 1) % kEvents].load(std::memory_order_acquire) &&
                                 Api::event_query(events_[(t - 1) % kEvents]) == Api::kNotReady;
         if (!chained_[t % kEvents]) Api::check(Api::event_record(starts_[t % kEvents], stream_), "event_record");
     }
@@ -646,6 +655,7 @@ public:
         if (a > b || b > tickets_.last() || a + kEvents <= tickets_.last()) return -1.0;
         double sum = 0;
         for (Ticket t = a + 1; t <= b; ++t) {
+            if (beside_slot_[t % kEvents]) continue;
             float ms = 0;
             const typename Api::Event from = chained_[t % kEvents] ? events_[(t - 1) % kEvents] : starts_[t % kEvents];
             if (Api::event_elapsed(&ms, from, events_[t % kEvents]) != Api::kSuccess) return -1.0;
@@ -684,24 +694,29 @@ public:
         return out;
     }
     void wait(Ticket t) noexcept override {
-        if (tickets_.settled(t)) return;
+        const bool side = is_beside(t);
+        if (!side && tickets_.settled(t)) return;
+        if (side && t > tickets_.last()) return;
         std::atomic<uint32_t>& held = syncing_[t % kEvents];
         held.fetch_add(1, std::memory_order_seq_cst);
         // A slot holds another ticket only once t retired (record).
         if (slot_ticket_[t % kEvents].load(std::memory_order_seq_cst) != t) {
             held.fetch_sub(1, std::memory_order_acq_rel);
-            return tickets_.retired(t);
+            if (!side) tickets_.retired(t);
+            return;
         }
         const typename Api::Error e = Api::event_sync(events_[t % kEvents]);
         held.fetch_sub(1, std::memory_order_acq_rel);
         if (e != Api::kSuccess) remember(e, "a submission");
-        tickets_.retired(t);
+        if (!side) tickets_.retired(t);
     }
     bool done(Ticket t) noexcept override {
-        if (tickets_.settled(t)) return true;
+        const bool side = is_beside(t);
+        if (!side && tickets_.settled(t)) return true;
+        if (side && t > tickets_.last()) return true;
         // A slot submitted over again held an earlier ticket that submit waited for; a slot taken while this reads it only reads as later.
         if (t + kEvents <= tickets_.last()) {
-            tickets_.retired(t);
+            if (!side) tickets_.retired(t);
             return true;
         }
         // HIP holds an event while a thread synchronises on it and a query of it waits that long, so an event some thread waits on reads as not done.
@@ -709,7 +724,7 @@ public:
         const typename Api::Error e = Api::event_query(events_[t % kEvents]);
         if (e == Api::kNotReady) return false;
         if (e != Api::kSuccess) remember(e, "a submission");
-        tickets_.retired(t);
+        if (!side) tickets_.retired(t);
         return true;
     }
     void sync() noexcept override {
@@ -717,9 +732,57 @@ public:
             flush_quiet();
             try { record(); } catch (const std::exception&) {}
         }
-        wait(tickets_.last());
+        wait(compute_last_);
+        wait(beside_last_);
         if (ring_) ring_->drain();
     }
+    // The device's copies from here to submit_beside run on a stream of their own, after the work already recorded on the main stream (Backend::begin_beside).
+    void begin_beside() override {
+        if (beside_open_) return;
+        flush();
+        Api::check(Api::set_device(dev_.index), "set_device");
+        if (!host_stream_) {
+            Api::check(Api::stream_create(&host_stream_), "stream_create");
+            Api::check(Api::event_create(&fork_, true), "event_create");
+            std::lock_guard<std::mutex> lock(graves_->m);
+            graves_->beside = host_stream_;
+        }
+        Api::check(Api::event_record(fork_, stream_), "event_record");
+        Api::check(Api::stream_wait_event(host_stream_, fork_), "stream_wait_event");
+        beside_open_ = true;
+        beside_opened_ = opened_;
+        beside_asked_ = asked_;
+    }
+    Ticket submit_beside() override {
+        if (!beside_open_) return submit();
+        raise_failed();
+        flush();
+        beside_open_ = false;
+        opened_ = beside_opened_;
+        asked_ = beside_asked_;
+        const Ticket t = tickets_.last() + 1;
+        const size_t i = t % kEvents;
+        if (t > kEvents) {
+            wait(t - kEvents);
+            slot_ticket_[i].store(0, std::memory_order_seq_cst);
+            while (syncing_[i].load(std::memory_order_seq_cst)) std::this_thread::yield();
+        }
+        Api::check(Api::event_record(events_[i], host_stream_), "event_record");
+        beside_slot_[i] = true;
+        slot_ticket_[i].store(t, std::memory_order_release);
+        tickets_.take();
+        beside_last_ = t;
+        graves_->recorded();
+        // A main submission started before the window took this ticket's start event, so it starts again under the next one.
+        if (started_) start();
+        return t;
+    }
+    bool runs_beside() const override { return true; }
+    void wait_device(Ticket t) override {
+        if (is_beside(t) && !done(t)) hold_wait_event(events_[t % kEvents]);
+    }
+    // Whether t is a ticket of the beside stream, whose retirement the ledger's watermark does not speak for.
+    bool is_beside(Ticket t) const noexcept { return t && slot_ticket_[t % kEvents].load(std::memory_order_acquire) == t && beside_slot_[t % kEvents]; }
     // Results read in place after wait(t): the first failure the device reported throws, then an expert cache fault.
     void raise(Ticket t) override {
         (void)t;
@@ -6250,7 +6313,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         if (in_sum_) return;
         if (ops_.size() == kFirstChunk && !asked_) {
             asked_ = true;
-            if (runs_on() || done(tickets_.last())) return flush();
+            if (runs_on() || done(compute_last_)) return flush();
         }
         if (ops_.size() >= dev_.profile.dispatch_chunk) flush();
     }
@@ -6357,14 +6420,14 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         size_t i = 0;
         try {
             if (gate) {
-                if (!started_) waited_ = true;
+                if (!started_ && !beside_open_) waited_ = true;
                 Api::check(Api::wait_word(stream_, as_gpu<Api>(*gate_).device_ptr(), ++gated_), "wait_word");
             }
             for (; i < ops.size(); ++i) {
                 const Held& op = ops[i];
                 // A submission's busy time starts at its first operation after its waits on other devices (busy_ms).
-                if (!started_ && op.kind == Held::wait_word) waited_ = true;
-                if (!started_ && op.kind != Held::wait_word && op.kind != Held::wait_event) {
+                if (!started_ && !beside_open_ && op.kind == Held::wait_word) waited_ = true;
+                if (!started_ && !beside_open_ && op.kind != Held::wait_word && op.kind != Held::wait_event) {
                     start();
                     started_ = true;
                 }
@@ -6380,14 +6443,14 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                         }
                     }
                 }
-                const bool timed = timing_ && op.kind <= Held::fill && timed_.size() < kTimedOps;
-                if (timing_ && op.kind <= Held::fill && !timed) ++untimed_;
+                const bool timed = timing_ && !beside_open_ && op.kind <= Held::fill && timed_.size() < kTimedOps;
+                if (timing_ && !beside_open_ && op.kind <= Held::fill && !timed) ++untimed_;
                 if (timed) Api::check(Api::event_record(timed_event(2 * timed_.size()), stream_), "event_record");
                 if (timed && delay_.count()) std::this_thread::sleep_for(delay_);
                 if (op.kind == Held::kernel) {
                     launch_one(op, bytes);
                 } else if (op.kind == Held::copy) {
-                    launch_check(Api::copy_async(op.dst, op.src, op.bytes, op.dir, stream_), "copy_async");
+                    launch_check(Api::copy_async(op.dst, op.src, op.bytes, op.dir, beside_open_ ? host_stream_ : stream_), "copy_async");
                 } else if (op.kind == Held::wait_word) {
                     launch_check(Api::wait_word(stream_, op.dst, op.bytes), op.name);
                 } else if (op.kind == Held::write_word) {
@@ -6607,11 +6670,17 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     std::array<Upload, kUploads> uploads_{};
     size_t next_upload_ = 0;
     TicketLedger tickets_;
+    typename Api::Stream host_stream_ = nullptr;   // the stream of the copies between begin_beside and submit_beside, made at the first
+    typename Api::Event fork_ = nullptr;             // recorded on the main stream where a beside copy begins, which that stream's earlier work precedes
+    bool beside_open_ = false, beside_opened_ = false;
+    std::array<std::atomic<bool>, kEvents> beside_slot_{};   // per event slot, whether its ticket is on the beside stream; read by any thread that asks done()
+    Ticket compute_last_ = 0, beside_last_ = 0;      // the last ticket of each stream
     bool opened_ = false;
     bool started_ = false;   // the open ticket's start event is recorded
     bool waited_ = false;    // the open ticket waits on another device before its first operation
     std::array<bool, kEvents> chained_{};   // per event slot, its ticket starts at the previous ticket's end event rather than its own start (start)
     static constexpr size_t kFirstChunk = 8;
+    bool beside_asked_ = false;   // asked_ of the main submission open across a beside window
     bool asked_ = false;   // the open submission asked at kFirstChunk held whether its device had nothing running
     bool wide_ = false;   // the open submission holds a product or step of more than one row, which launches no runs (docs/src/backends-gpu.md, Runs)
     const std::vector<GpuBackend<Api>*>* group_ = nullptr;   // the members of the collective whose sum this member last held, in order (flush)

@@ -438,6 +438,7 @@ public:
         jobs_.clear();
         follows_.clear();
         while (!donors_.empty()) drop_donor();
+        reap_held(true);
         while (!host_.empty()) drop_host(0);
         while (!bounds_.empty()) drop_bound(0);
         note_room(active);
@@ -710,7 +711,7 @@ public:
                     id = 0;
                 }
                 restoring_ = r->job_ && !r->of_;
-                drop_donor(v, true);
+                drop_donor(v, true, true);
                 restoring_ = false;
             }
         } else {
@@ -1172,7 +1173,8 @@ public:
     }
 private:
     // Defined below, out of the class.
-    void drop_donor(size_t i = 0, bool evicted = false);
+    void drop_donor(size_t i = 0, bool evicted = false, bool hold = false);
+    void reap_held(bool all);
     static constexpr Growth kGrowth{};
     size_t token_limit() const { return limit_; }
     // Device work of a copy handed to the stages' threads, the scheduler's (Scheduler::defer_item); empty, the work runs in the call.
@@ -1257,7 +1259,7 @@ private:
     bool host_room_for(size_t bytes, const Rank& above);
     bool holds(const Boundary& b, const HeldTokens& t, const std::vector<RowClass>& classes, size_t held) const;
     size_t copy_length(const Donor& d) const;
-    void write_back(Donor& d);
+    bool write_back(Donor& d, bool beside = false, std::shared_ptr<const infer::HostPending>* pending = nullptr, std::vector<backend::Ticket>* tickets = nullptr);
     bool written_soon(bool boundary, uint64_t id) const;
     void drop_host(size_t i);
     size_t held_below(const std::vector<uint32_t>& tokens, const std::vector<RowClass>& classes, size_t n, uint64_t other = 0) const;
@@ -1702,6 +1704,13 @@ private:
         std::shared_ptr<Request> r;
     };
     std::vector<Copies> copies_;   // the scheduler thread's
+    // A donor the count evicted whose copy to host memory runs beside the devices' passes: its blocks and slot stay held until the copy's tickets retire (reap_held), and count as taken meanwhile; under the lock.
+    struct Held {
+        infer::Sequence seq;
+        std::shared_ptr<const infer::HostPending> pending;
+        std::vector<backend::Ticket> tickets;
+    };
+    std::vector<Held> held_;
     std::vector<infer::HostHistory> growing_;   // the scheduler thread's, the idle growth's probes whose slabs are still being made on the stages' threads
     bool promotion_waits_ = false;   // a promotion this round waited for its copy to retire on the devices, so the round looks again soon (next_disk_bound)
     bool copy_waits_ = false;        // a disk write this round waited for its copy to host memory to land, so the round looks again soon (next_disk_bound)
@@ -2256,10 +2265,11 @@ inline Cache::HostRoom Cache::host_room(size_t n, const Rank& mine, size_t tails
     return plan;
 }
 
-inline void Cache::write_back(Donor& d) {
-    if (!host_cap_ || d.superseded) return;
+// Whether the copy was enqueued, its pending record and tickets then in `pending` and `tickets` where given, taken before anything else can drop the entry.
+inline bool Cache::write_back(Donor& d, bool beside, std::shared_ptr<const infer::HostPending>* pending, std::vector<backend::Ticket>* tickets) {
+    if (!host_cap_ || d.superseded) return false;
     const size_t n = copy_length(d);
-    if (!n) return;
+    if (!n) return false;
     // A donor that leaves with no copy is lost unless its files are whole on disk.
     const auto uncopied = [&] {
         if (disk_ && !disk_->on_disk(digests(d), model_.kv_block_tokens(), n, model_.keeps_state())) lost();
@@ -2275,7 +2285,7 @@ inline void Cache::write_back(Donor& d) {
             host_[i].used = std::filesystem::file_time_type::clock::now();
             if (host_[i].disk) disk_->renew(host_[i].disk, host_[i].back);
             std::rotate(host_.begin() + (std::ptrdiff_t)i, host_.begin() + (std::ptrdiff_t)i + 1, host_.end());
-            return;
+            return false;
         }
     }
     const HostRoom plan = host_room(n, Rank{d.superseded ? 0 : d.back ? 2 : 1, d.used}, tail_bytes(d.tails));
@@ -2287,7 +2297,7 @@ inline void Cache::write_back(Donor& d) {
         if (whole && d.back && !stopping_) restore_later(d.tokens, n);
         if (whole) moved(Move::not_to_host);
         else gone(d.tokens, Move::not_to_host, held_below(d.tokens, d.classes, n, d.id), n, "server: a history of %zu tokens left the devices with no copy: %.1f MiB is more than the host tier holds%s\n", n, (double)model_.host_bytes(n) / (1 << 20), disk_ ? " and its files were not yet whole on disk" : "");
-        return;
+        return false;
     }
     // What the plan releases goes first, as far as the refusal of an unreturned donor where it is refused; a copy short of room or of the host's memory releases nothing.
     if (plan.why != HostRoom::Why::memory && plan.why != HostRoom::Why::room)
@@ -2303,17 +2313,17 @@ inline void Cache::write_back(Donor& d) {
     if (plan.why == HostRoom::Why::outranked) {
         uncopied();
         gone(d.tokens, Move::not_to_host, held_below(d.tokens, d.classes, n, d.id), n, "server: a donor of %zu tokens was not kept in host memory (the entries there rank above it)\n", n);
-        return;
+        return false;
     }
     if (plan.why == HostRoom::Why::room) {
         uncopied();
         gone(d.tokens, Move::not_to_host, held_below(d.tokens, d.classes, n, d.id), n, "server: a donor of %zu tokens was not kept in host memory (the tier's room is held by entries in use)\n", n);
-        return;
+        return false;
     }
     if (plan.why == HostRoom::Why::memory) {
         uncopied();
         gone(d.tokens, Move::not_to_host, held_below(d.tokens, d.classes, n, d.id), n, "server: a donor of %zu tokens was not kept in host memory (the host has no memory for its slabs beside the reserve it keeps)\n", n);
-        return;
+        return false;
     }
     // The entry is made before the copy, so nothing allocates between a copy enqueued and its entry.
     host_.emplace_back();
@@ -2328,13 +2338,15 @@ inline void Cache::write_back(Donor& d) {
         h.classes = clip(d.classes, n);
         h.tails = d.tails;
         // The donor's blocks go back once this returns, while its copy may still be queued: a pass that takes them again is queued after the copy on the same device, so the copy reads them first.
-        model_.save_host(d.seq, n, h.history, copy_limit(), true, defer_);
+        model_.save_host(d.seq, n, h.history, copy_limit(), true, defer_, beside);
     } catch (const std::exception& e) {
         host_.pop_back();
         gone(d.tokens, Move::not_to_host, held_below(d.tokens, d.classes, n, d.id), n, "server: a donor of %zu tokens was not kept in host memory (%s)\n", n, e.what());
         uncopied();
-        return;
+        return false;
     }
+    if (pending) *pending = h.history.pending;
+    if (tickets) *tickets = h.history.tickets;
     host_held_ += h.history.held + tail_bytes(h.tails);
     host_tails_ += tail_bytes(h.tails);
     host_moved_ += h.history.bytes;
@@ -2344,6 +2356,7 @@ inline void Cache::write_back(Donor& d) {
         if (h.disk) disk_->renew(h.disk, h.back);
         write_ahead();
     }
+    return true;
 }
 
 // A job for the first `n` of `tokens`, which forks what holds them and reads the rest from disk into spare room (enter), none while a restore job's donor takes the slot (restoring_).
@@ -3153,7 +3166,7 @@ inline void Cache::stream_round(const Lines& lines) {
             model_.restored(*s.into, s.read->last());
             record(s, true);
             restoring_ = s.restore;
-            while (donors_.size() >= max_seqs_) drop_donor(ranked().front(), true);
+            while (donors_.size() >= max_seqs_) drop_donor(ranked().front(), true, true);
             restoring_ = false;
             Donor d;
             d.id = ++donor_ids_;
@@ -3289,7 +3302,7 @@ inline bool Cache::promote(const std::vector<std::shared_ptr<Request>>& active, 
         moved(Move::promote_failed, "server: a donor of %zu tokens was not promoted from host memory (no checkpoint slot for its state)\n", entry() ? entry()->history.length : 0);
         return false;
     }
-    while (donors_.size() >= max_seqs_) drop_donor(ranked().front(), true);
+    while (donors_.size() >= max_seqs_) drop_donor(ranked().front(), true, true);
     HostDonor* h = entry();
     if (!h) {
         moved(Move::promote_failed, "server: a copy in host memory was not promoted (the room its promotion made took it)\n");
@@ -3359,6 +3372,8 @@ inline void Cache::copies_retired() {
             std::fprintf(stderr, "server: a copy of %zu tokens to host memory failed (%s)\n", host_[i].history.length, host_[i].history.error.c_str());
             drop_host(i);
         }
+        reap_held(false);
+        if (!held_.empty()) promotion_waits_ = true;
         for (size_t i = bounds_.size(); i-- > 0;) {
             if (!model_.host_settle(bounds_[i].state, false) || bounds_[i].state.error.empty()) continue;
             std::fprintf(stderr, "server: a message boundary's copy of %zu tokens to host memory failed (%s)\n", bounds_[i].state.length, bounds_[i].state.error.c_str());
@@ -3385,13 +3400,33 @@ inline void Cache::copies_retired() {
     }
 }
 
-// A donor's blocks back to the pool, the oldest donor's unless another is named; one the device tier evicts (`evicted`) is copied to host memory first.
-// Under the lock.
-inline void Cache::drop_donor(size_t i, bool evicted) {
+// A donor's blocks back to the pool under the lock, the oldest donor's unless another is named; one the device tier evicts (`evicted`) is copied to host memory first.
+// With `hold` (a donor the count evicts) the copy runs beside the passes and the donor's rows stay held until it retires, since a pass reusing the blocks would not be queued behind it.
+inline void Cache::drop_donor(size_t i, bool evicted, bool hold) {
     Donor& d = donors_[i];
-    if (evicted) write_back(d);
-    try { model_.reset(d.seq); } catch (const std::exception&) {}
+    // Only a device with a second stream needs the hold; elsewhere the copy runs in order before any pass that reuses the rows.
+    hold = hold && model_.runs_beside();
+    Held held;
+    if (evicted && write_back(d, hold, &held.pending, &held.tickets) && hold) {
+        held.seq = std::move(d.seq);
+        held_.push_back(std::move(held));
+    } else {
+        try { model_.reset(d.seq); } catch (const std::exception&) {}
+    }
     donors_.erase(donors_.begin() + (std::ptrdiff_t)i);
+}
+
+// The held donors whose copies have retired, or all of them once they have (at the end); their blocks and slots go back to the pools.
+// Under the lock.
+inline void Cache::reap_held(bool all) {
+    for (size_t i = held_.size(); i-- > 0;) {
+        Held& h = held_[i];
+        const auto retired = [&] { return h.pending ? model_.copies_retired(*h.pending) : model_.copies_retired(h.tickets); };
+        for (int wait = 0; all && !retired() && wait < 5000; ++wait) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!all && !retired()) continue;
+        try { model_.reset(h.seq); } catch (const std::exception&) {}
+        held_.erase(held_.begin() + (std::ptrdiff_t)i);
+    }
 }
 
 // Job j's donor `kept` supersedes the other donors of its conversation, in the device tier and the host tier alike: the one it forked, the request's it reads the reply of and every one whose tokens its own begin with.

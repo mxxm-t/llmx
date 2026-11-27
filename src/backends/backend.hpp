@@ -1085,6 +1085,14 @@ public:
     // Ops enqueue on one stream; submit() flushes and returns a monotonic ticket, and wait(t) retires that submission and everything before it.
     // Results require wait(), sync() or read(); CPU ops complete eagerly (docs/DEVICE-EXECUTION.md).
     virtual Ticket submit() = 0;
+    // The copy() calls enqueued between begin_beside and submit_beside run beside the device's other work, after what is already enqueued (docs/src/backends-backend.md).
+    // Later work does not wait for them, so a caller releases nothing they touch until the ticket is done; write() and read() stay outside, since their staging is freed in submit() order.
+    virtual void begin_beside() {}
+    virtual Ticket submit_beside() { return submit(); }
+    // Whether copies between begin_beside and submit_beside run on a second stream, beside later work, rather than in order with it.
+    virtual bool runs_beside() const { return false; }
+    // Work enqueued after this call waits on the device for submission t of submit_beside to retire, without the host waiting; a backend whose submissions all run in order has nothing to wait for.
+    virtual void wait_device(Ticket t) { (void)t; }
     // Retirement cannot throw, since callers release storage afterward, and a backend is one thread's: every call is by the recording thread, but wait(t) of a submitted ticket may come from another (docs/SERVER.md, the round).
     // A group's queue calls may be made on a thread of their own, which a ticket is waited for on first; a ticket whose call failed there retires without its work.
     virtual void wait(Ticket t) noexcept = 0;

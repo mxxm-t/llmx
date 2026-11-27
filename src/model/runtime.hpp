@@ -1288,7 +1288,7 @@ public:
     size_t host_fresh(size_t length) const;
     enum class HostFit { fits, limit, memory };
     HostFit host_copy_fits(size_t length, size_t limit, const std::vector<size_t>& freed) const;
-    void save_host(Sequence& s, size_t length, HostHistory& out, size_t limit, bool blocks = true, const Defer& defer = {});
+    void save_host(Sequence& s, size_t length, HostHistory& out, size_t limit, bool blocks = true, const Defer& defer = {}, bool beside = false);
     void save_host_blocks(Sequence& s, size_t first, size_t length, HostHistory& out, size_t limit, const Defer& defer = {});
     bool host_settle(const HostHistory& h, bool wait) noexcept;
     bool release_settled(Sequence& s) noexcept;
@@ -1600,6 +1600,10 @@ public:
 
     // Whether some layer keeps a recurrent state, which exists only at the end of what it has read: such a model forks and retracts only at a checkpoint, and a failed pass returns its entries to theirs.
     bool keeps_state() const { return state_layers_ > 0; }
+    // Whether a device runs copies beside its passes (Backend::runs_beside), so a caller holds what such a copy reads until its ticket retires.
+    bool runs_beside() const {
+        return std::any_of(devices_.begin(), devices_.end(), [](const std::unique_ptr<Device>& d) { return d->b->runs_beside(); });
+    }
     // The sequences that may hold a recurrent state at once (ModelOptions::state_slots), zero for a model whose layers keep none.
     size_t state_slots() const { return state_layers_ ? options_.state_slots : 0; }
 
@@ -1727,7 +1731,7 @@ private:
     std::vector<size_t> host_copy_bytes(size_t length, bool blocks, size_t first, bool state) const;
     void drain_recorded(const HostHistory& h, size_t submitted, size_t recorded) noexcept;
     void copy_out(HostHistory& h, const std::vector<size_t>& fresh, std::vector<std::vector<int32_t>> ids, std::vector<uint32_t> tail, size_t tail_at, size_t slot, bool state,
-                  const Defer& defer);
+                  const Defer& defer, bool beside = false);
     void free_slabs(std::vector<std::vector<backend::BufferPtr>> slabs, const Defer& defer);
     void copy_in(HostHistory& h, Sequence& s, std::vector<std::vector<int32_t>> ids, size_t slot, const Defer& defer);
     void read_tail(const HostHistory& h, size_t slot);

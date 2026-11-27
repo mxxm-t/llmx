@@ -423,7 +423,7 @@ inline void Model::free_slabs(std::vector<std::vector<backend::BufferPtr>> slabs
 // The device parts of a copy to host memory (save_host, save_host_blocks), one stage item a device: each allocates its fresh slabs, records its copies and submits on its stage's thread, and reports to h's pending record.
 // What a part reads is taken now, the block ids, the token tail and the slot: a block or slot the caller releases after this is reused only by a pass queued after the part on the same device, so the part reads it first.
 inline void Model::copy_out(HostHistory& h, const std::vector<size_t>& fresh, std::vector<std::vector<int32_t>> ids, std::vector<uint32_t> tail, size_t tail_at, size_t slot, bool state,
-                            const Defer& defer) {
+                            const Defer& defer, bool beside) {
     auto p = std::make_shared<HostPending>();
     p->wanted = fresh;
     p->fresh.resize(devices_.size());
@@ -433,7 +433,7 @@ inline void Model::copy_out(HostHistory& h, const std::vector<size_t>& fresh, st
         if (h.slabs[i].empty() && !fresh[i]) continue;
         const bool tokens = state && token_width_ && i == stages_[token_stage_].device;
         items.push_back(StageItem{stage_of_device(i), [this, p, i, reused = h.slabs[i], n = fresh[i], ids = std::move(ids[i]), tail = tokens ? tail : std::vector<uint32_t>{}, tail_at, slot,
-                                                       state]() mutable {
+                                                       state, beside]() mutable {
             Device& d = *devices_[i];
             std::vector<backend::BufferPtr> made;
             backend::Ticket t = 0;
@@ -445,13 +445,17 @@ inline void Model::copy_out(HostHistory& h, const std::vector<size_t>& fresh, st
                     slabs.push_back(made.back());
                 }
                 detail::HostSpan span{*d.b, slabs, kHostSlab, true};
+                // The token tail is a write from host memory, which stays in submit() order outside the beside window (Backend::begin_beside).
                 if (!tail.empty()) span.tokens(tail.data(), tail.size(), tail_at);
+                if (beside) d.b->begin_beside();
                 if (!ids.empty()) span.blocks(*dynamic_cast<backend::BlockKVStorage*>(d.storage.get()), ids.data(), ids.size());
                 if (state && d.states) span.slot(*d.states, slot);
                 if (state && d.carry && state_layers_) span.copy(*d.carry, slot * carry_bytes(plan_), carry_bytes(plan_));
-                if (!ids.empty() || !tail.empty() || state) t = d.b->submit();
+                if (beside) t = d.b->submit_beside();
+                else if (!ids.empty() || !tail.empty() || state) t = d.b->submit();
             } catch (const std::exception& e) {
                 error = e.what();
+                if (beside) try { d.b->submit_beside(); } catch (...) {}
                 // Nothing else records on the device on its stage's thread, so what the part recorded retires here before its slabs can go.
                 try { d.b->sync(); } catch (...) {}
             }
@@ -500,7 +504,7 @@ inline void Model::settled_whole(const HostHistory& h) {
 
 // The history's first `length` tokens (whole blocks of every storage) copied to host memory, with its checkpoint's slot at `length` on a model that keeps a state; without `blocks` only the state is copied.
 // Slabs stay within `limit` and the host's reserve and `out` is whole or released on failure; with `defer` the device parts go to the stages' threads (copy_out) and `out` is whole once host_settle has taken them.
-inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_t limit, bool blocks, const Defer& defer) {
+inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_t limit, bool blocks, const Defer& defer, bool beside) {
     settle(s, "a copy to host memory");
     if (s.deferred_ && !s.deferred_->error.empty()) throw std::runtime_error("inference: a copy to host memory of a history whose restore failed (" + s.deferred_->error + ")");
     release_host(out);
@@ -531,7 +535,7 @@ inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_
                 ids[i].assign(b, b + length / st->block_tokens());
             }
         }
-        copy_out(h, fresh, std::move(ids), std::move(tail), tail_at, state_layers_ ? s.kept_.slot() : 0, true, defer);
+        copy_out(h, fresh, std::move(ids), std::move(tail), tail_at, state_layers_ ? s.kept_.slot() : 0, true, defer, beside);
         for (const Sequence::Media& m : carried(s, length)) h.media.push_back(m.run);
         out = std::move(h);
         return;
@@ -703,11 +707,12 @@ inline void Model::copy_in(HostHistory& h, Sequence& s, std::vector<std::vector<
         Device& d = *devices_[i];
         const bool state = h.state && (d.states || (d.carry && state_layers_));
         if (ids[i].empty() && !state) continue;
-        items.push_back(StageItem{stage_of_device(i), [this, p, q, i, slabs = h.slabs[i], ids = std::move(ids[i]), slot]() mutable {
+        items.push_back(StageItem{stage_of_device(i), [this, p, q, i, slabs = h.slabs[i], ids = std::move(ids[i]), slot, copied = h.tickets[i]]() mutable {
             Device& d = *devices_[i];
             backend::Ticket t = 0;
             std::string error;
             try {
+                d.b->wait_device(copied);
                 detail::HostSpan span{*d.b, slabs, kHostSlab, false};
                 auto* st = dynamic_cast<backend::BlockKVStorage*>(d.storage.get());
                 // The storage grows to the blocks taken here, on the device's thread, ahead of the copies into them.
@@ -806,6 +811,7 @@ inline Sequence Model::restore_host(HostHistory& h, const Defer& defer) {
             if (d.storage && !st) throw std::runtime_error("inference: a KV storage that cannot be copied from host memory");
             if ((st || d.states) && h.slabs[i].empty()) throw std::logic_error("inference: a host history of another layout");
             recorded = i + 1;
+            d.b->wait_device(h.tickets[i]);
             detail::HostSpan span{*d.b, h.slabs[i], kHostSlab, false};
             if (token_width_ && i == stages_[token_stage_].device)
                 span.tokens(token_tails_.data() + slot * token_width_, token_width_, h.device_bytes[i] - token_width_ * sizeof(uint32_t));

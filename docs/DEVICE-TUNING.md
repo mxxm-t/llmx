@@ -1116,3 +1116,61 @@ llmx-shape-bench `--glu-int8 W --rows 1 --iters 100`, Qwen3.6-27B shapes (5120 i
 - The dense walk5_glu build was rejected earlier on occupancy (84 VGPR, one block a CU): tw2 148.5 against 138 base.
 - Gate and up in this harness stream at about 707 GB/s (94.7 MB in 133.9 us) while a model trace at tw2 shows 816 GB/s for the same kernel, so few-microsecond differences here may not carry to the model.
 - Bits of T0, T6 and T7 pass llmx-backend-rocm-test moe.
+## CUDA serving gap to vLLM (2026-11-27)
+
+RTX 3090, Qwen3-0.6B BF16, 64 requests of 512 in and 128 out, c16.
+GL (graph replay and lever B, 79d9070e) 1800 tok/s against vLLM 2655; at c1 349 against 353.
+Of the 1.40 s gap per 64-request round, about 75% is the prompt phase and 25% the 16-row decode matmul (2575 against 1739 us a step); the host is about 0 (device 96-99% busy).
+In the prompt phase one 512-token prompt runs per round: attention tile 7.6 ms, prefill gemm 11.2 ms, and 6.3 ms of device-to-host KV copies (162 runs, 59 MB) for the host cache, issued in the compute stream.
+Evidence: cuda160/s/results/20261127-0957-S171 (CUDA184).
+
+### Design review of a copy stream (CUDA186, Fable, 2026-11-27)
+
+A second stream for the host-cache copies with a done event per source buffer is not sound as it stands.
+Writers reach buffers by raw pointer (Held carries pointers, not Buffer), the writers of KV, auxiliary, state and carry buffers are many (kv_write, norm_rope_kv, pool_write, pool_kv, delta_step, copy, write), KV growth frees through a stream_sync of the compute stream alone, and a wait cannot sit inside a replayed graph run.
+The sound rule is one open copy epoch with one event, waited before the first op of the next flush and in record(); it overlaps only the tail of the same submission, so the win needs the donor's blocks held at cache level until the copy ticket retires.
+The H arm (+3.1% against +9% predicted) is unreconciled: count the to-host copies per round (not every donor is copied: outranked, room and memory skip it) before trusting the prediction.
+The admission cap is `--ubatch` (kDefaultUbatch 512, src/model/runtime.hpp), so rows per round needs no code: session S172 arms GLH (--host-cache-bytes 0), GLU1 (--ubatch 1024), GLU2 (--ubatch 2048) beside GL (run.sh sections tserve and tnsrv in cuda160/s).
+
+### S172 result (CUDA186, 2026-11-27, results/20261127-1022-S171)
+
+RTX 3090, Qwen3-0.6B BF16 --dtype bf16, 64 req x 512 in / 128 out, GL 79d9070e, no --timing, two interleaved runs a arm, texts identical in every arm (sha 1eacdd62be154bae).
+
+| arm | c16 tok/s (run 1, 2) | c16 tpot p50 ms | c1 tok/s (1, 2) |
+|---|---|---|---|
+| GL | 1982.4, 1963.2 | 7.37, 7.43 | 369.5, 370.4 |
+| GLH (--host-cache-bytes 0) | 2151.0, 2142.9 | 7.03, 7.05 | 379.0, 376.8 |
+| GLU1 (--ubatch 1024) | 1963.0, 1977.6 | 7.44, 7.40 | 371.5, 369.7 |
+| GLU2 (--ubatch 2048) | 1946.9, 1967.2 | 7.52, 7.44 | 371.0, 367.7 |
+| vLLM | 2719.2 | 4.74 | 365.3 |
+
+- The host-cache copies cost +8.8% at c16 (1973 to 2147) and +2.4% at c1; the +3.1% of S170 was the eager base.
+- GL's prompt round is 33.1 ms with 162.5 device-to-host copies taking 5.6 ms; GLH's is 25.9 ms: 7.2 ms less than the copy time, since host idle before the first op also falls from 2198 to 440 us and gaps inside from 401 to 117 us.
+- Whole session: 21168 copies, 754 ms, 7.77 GB in the GL profile, none in GLH.
+- --ubatch 1024 and 2048 change nothing: 165 prompt passes in every arm and the same round spans, so the flag does not raise the server's prompt rows per round (scheduler slice rules, src/server/scheduler.hpp next_slice, slice_rows, plan.overlap).
+- GLH is 79% of vLLM at c16 (1.26x gap left), c1 above vLLM.
+
+### Lever 1: the host-cache copies on a beside stream (CUDA187, CUDA188, 2026-11-27)
+
+`Backend::begin_beside`, `submit_beside`, `wait_device` and `runs_beside` (src/backends/backend.hpp) put the copies of a donor the count evicts on a second stream of the GPU core, after a device event of the work before them; the CPU and Vulkan run them in order as before.
+The cache holds such a donor's blocks and slot (`Cache::held_`, `reap_held`) until the copy's tickets retire, in place of the in-order rule that a pass reusing the blocks queues after the copy.
+A copy back from the slabs waits on the device for the copy's ticket (`wait_device` in `Model::copy_in` and `restore_host`), never on the host.
+Fable's review of the first cut found three faults, fixed before any card run: the held entry was found by the host tier's size, which a dropped entry plus a new one leaves unchanged; the token tail is a `write` whose staging slot is freed in `submit` order, so it moved out of the window; and freed buffers waited on the compute stream alone.
+Session S171 (CUDA189, 2026-11-28, cuda160/s/results/20261128-0107-S171): RTX 3090, Qwen3-0.6B BF16 --dtype bf16, 64 requests of 512 in and 128 out, no --timing, means of two interleaved runs, texts identical in every arm (sha 1eacdd62be154bae).
+
+| arm | c16 out tok/s | c1 out tok/s |
+|---|---|---|
+| M, base e343b5ed | 1906 | 360 |
+| S, lever 1 881f46e4 | 1950 (+2.3%) | 367 (+2%) |
+| MH, base --host-cache-bytes 0 | 2050 | 375 |
+| SH, lever 1 --host-cache-bytes 0 | 2040 | 373 |
+| vLLM 0.33.0 bf16 | 2733 | 373 |
+
+- Lever 1 is a small real win at c16 and c1, and with the host cache off it changes nothing (SH against MH within noise), so it costs no path without copies.
+- The host cache still costs about 5% at c16 with lever 1 (1950 against 2040 to 2050): the copies overlap only the tail of their own submission.
+- TPOT p50 at c16 is 7.4 to 7.8 ms against vLLM's 4.98 ms, TTFT p50 52 to 63 ms against 111 ms; c1 ties vLLM, so the gap is the 16-row decode step.
+
+### Lever 2: the prompt rows a round takes while replies wait (CUDA187, 2026-11-27)
+
+While replies and prompts both wait, a round's prompt chunk is the layout `chunk_plan` gives (src/server/policy.hpp, kReplyTokensPerSecond 8 and kMaxStepGapMs 500), so `--ubatch` bounds only the rounds without replies (src/server/scheduler.hpp, the slice rules), which is why GLU1 and GLU2 matched GL in S172.
+Whether a longer chunk at the reply objective raises the prefill gemm's rate on the 3090 is open: a microbenchmark of the gemm at 512, 1024 and 2048 rows decides it before any scheduler change.

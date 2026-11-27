@@ -1,6 +1,7 @@
 // gpu-core: the shared GPU host core (gpu/backend_core.hpp) over a fake Api backed by host memory, with no device (docs/TESTS.md).
 #include "backends/gpu/backend_core.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -39,6 +40,9 @@ struct FakeState {
     bool first_wait_closed = false;
     std::atomic<int*> dead{nullptr};   // a stream whose events report a device error, a member whose card is gone
     int units = 4;   // the compute units of a device made now
+    std::atomic<int*> copy_stream{nullptr};   // the stream of the last copy
+    std::atomic<int*> stalled{nullptr};   // a stream whose events a query reads as not yet reached
+    std::vector<std::pair<int*, int*>> stream_waits;   // (waiting stream, the waited event's stream), the recording thread's
     bool recording = false, watching = false;
     std::vector<GroupLaunch> groups;   // the group sums launched while recording
     std::vector<GroupLaunch> watched;  // every launch while watching
@@ -152,7 +156,8 @@ struct FakeApi {
         return kSuccess;
     }
     // The fake's stream runs every call at once, so a copy is done when it returns.
-    static Error copy_async(void* dst, const void* src, size_t bytes, CopyKind, Stream) {
+    static Error copy_async(void* dst, const void* src, size_t bytes, CopyKind, Stream s) {
+        fake.copy_stream = s;
         if (bytes && in_arena(src) && ((const uint8_t*)src - fake.arena.data()) / kPinnedBlock != ((const uint8_t*)src + bytes - 1 - fake.arena.data()) / kPinnedBlock) {
             ++fake.spanning;
             return kRefused;
@@ -175,7 +180,10 @@ struct FakeApi {
         return kSuccess;
     }
     static Error stream_sync(Stream) { return kSuccess; }
-    static Error stream_wait_event(Stream, Event) { return kSuccess; }
+    static Error stream_wait_event(Stream s, Event e) {
+        fake.stream_waits.push_back({s, e->stream.load()});
+        return kSuccess;
+    }
     static Error wait_word(Stream, void* word, uint64_t value) {
         if (!fake.waited_word.load()) fake.first_wait_closed = *(uint64_t*)word < value;
         fake.waited_word = (uint64_t*)word;
@@ -201,8 +209,8 @@ struct FakeApi {
         e->stream = s;
         return kSuccess;
     }
-    static Error event_query(Event e) { return e->stream && e->stream == fake.dead ? kRefused : kSuccess; }
-    static Error event_sync(Event e) { return event_query(e); }
+    static Error event_query(Event e) { return e->stream && e->stream == fake.dead ? kRefused : e->stream && e->stream == fake.stalled ? kNotReady : kSuccess; }
+    static Error event_sync(Event e) { return e->stream && e->stream == fake.dead ? kRefused : kSuccess; }
     static Error event_elapsed(float* ms, Event, Event) {
         *ms = 0.0f;
         return fake.refuse_elapsed ? kRefused : kSuccess;
@@ -416,6 +424,48 @@ int main() {
         const auto t = b.submit();
         b.wait(t);
         require(b.done(t), "a ticket waited on is done");
+
+        // Copies between begin_beside and submit_beside run on a stream of their own, and their ticket stands apart from the main stream's.
+        {
+            BufferPtr host = b.alloc(1024 * sizeof(float), Memory::host_visible);
+            b.copy(*host, 0, *buf, 0, 1024 * sizeof(float));
+            const auto main_ticket = b.submit();
+            int* const main_stream = fake.copy_stream;
+            const long streams = fake.streams;
+            b.begin_beside();
+            b.copy(*host, 0, *buf, 512 * sizeof(float), 1024 * sizeof(float));
+            const auto side_ticket = b.submit_beside();
+            require(fake.copy_stream != main_stream && fake.streams == streams + 1, "copies between begin_beside and submit_beside run on a second stream, made once");
+            int* const side_stream = fake.copy_stream;
+            const auto waited = [&](int* waiting, int* on) { return std::find(fake.stream_waits.begin(), fake.stream_waits.end(), std::make_pair(waiting, on)) != fake.stream_waits.end(); };
+            fake.stream_waits.clear();
+            b.begin_beside();
+            require(waited(side_stream, main_stream), "the beside stream waits on the device for the main stream's work recorded before begin_beside");
+            b.copy(*host, 0, *buf, 0, 1024 * sizeof(float));
+            const auto again = b.submit_beside();
+            require(fake.streams == streams + 1 && again == side_ticket + 1 && side_ticket == main_ticket + 1, "the beside stream's tickets number with the main stream's, on one stream");
+            fake.stalled = side_stream;
+            require(!b.done(again), "a beside ticket whose copies still run is not done");
+            fake.stream_waits.clear();
+            b.copy(*other, 0, *buf, 0, 1024 * sizeof(float));
+            b.wait_device(again);
+            const auto after = b.submit();
+            require(fake.copy_stream == main_stream && after == again + 1, "work after a beside submission runs on the main stream");
+            require(waited(main_stream, side_stream), "work after wait_device waits on the device for the beside ticket");
+            b.wait(after);
+            require(b.done(after) && !b.done(again), "waiting on the main stream's later ticket does not retire a beside ticket still running");
+            fake.stalled = nullptr;
+            require(b.done(side_ticket) && b.done(again) && b.done(after), "every ticket is done once both streams have reached it");
+            require(b.runs_beside(), "a GPU backend runs copies beside its work");
+            b.begin_beside();
+            b.copy(*host, 0, *buf, 0, 1024 * sizeof(float));
+            const auto last = b.submit_beside();
+            b.sync();
+            require(last > after && b.done(last), "a sync retires the beside stream too");
+            std::vector<float> got(1024);
+            b.read(*host, 0, got.data(), got.size() * sizeof(float));
+            require(std::memcmp(got.data(), in.data(), got.size() * sizeof(float)) == 0, "what a beside copy wrote reads back");
+        }
 
         // A refused allocation is an error that names the backend and the call.
         fake.refuse_malloc = true;

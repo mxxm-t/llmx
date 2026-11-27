@@ -75,17 +75,13 @@ __device__ inline void twin_four(const float4 o, unsigned long long i, unsigned 
     twin_sums<QT, 8>(sum, lane, s, b);
 }
 
-// The twin of `blocks` blocks of 32 floats, 32 threads a block.
+// The twin of `blocks` blocks of 32 floats, four values a thread and 8 threads a block by twin_four, whose codes and scales are one value a lane's (docs/src/backends-gpu.md, Twins).
+// The 8 threads of a block leave together, so the exchanges inside twin_four see every lane of their group.
 template <typename QT, int L>
 __device__ void twin(const float* x, QT* q, float* d, void* s, unsigned long long blocks, const TwinMap* m) {
-    const unsigned long long b = (unsigned long long)blockIdx.x * (kThreads / 32) + threadIdx.x / 32;
-    const int lane = threadIdx.x % 32;
-    const float v = b < blocks ? x[b * 32 + lane] : 0.0f;
-    const float amax = block_amax(v);
-    if (b < blocks) {
-        const unsigned long long t = twin_block(m, b);
-        twin_sums<QT, 32>(twin_value<QT, L>(v, amax, q + t * 32 + lane, d + t, lane), lane, s, t);
-    }
+    const unsigned long long e = ((unsigned long long)blockIdx.x * kThreads + threadIdx.x) * 4, b = e / 32;
+    if (b >= blocks) return;
+    twin_four<QT, L>(make_float4(x[e], x[e + 1], x[e + 2], x[e + 3]), e, twin_block(m, b), q, d, s);
 }
 
 constexpr int kNormThreads = 1024;   // the held norm's block: four times kThreads, so each thread scales a quarter of the values
@@ -192,6 +188,51 @@ __device__ __forceinline__ void rms_norm_held(float* __restrict__ dst, const flo
         if (i < lo) continue;
         norm_out<QT, L>(y, v[j] * (rr * wv[j]), r, i, n, q, d, ts, m);
     }
+}
+
+// y = RMSNorm(x) against w on a 64-thread block, four consecutive values a thread: thread t chains values 256 j + 4 t + c as block_tree<256>'s thread 4 t + c, so a row has block_sum's bits, then put(o, i) takes each four outputs.
+// The sum streams the row and the scaling reads it again, three chunks loaded before any is stored, so one build takes any width; n is a multiple of 4 and the operands lie on 16 bytes (docs/src/backends-gpu.md).
+template <typename Put>
+__device__ __forceinline__ void norm_row64(float* y, const float* x, const float* w, int n, float eps, float* lds, Put put) {
+    constexpr int U = 3;
+    const int t = threadIdx.x;
+    float c0 = 0.0f, c1 = 0.0f, c2 = 0.0f, c3 = 0.0f;
+#pragma unroll 8
+    for (int i = 4 * t; i < n; i += 256) {
+        const float4 v = *(const float4*)(x + i);
+        c0 = fmaf(v.x, v.x, c0), c1 = fmaf(v.y, v.y, c1), c2 = fmaf(v.z, v.z, c2), c3 = fmaf(v.w, v.w, c3);
+    }
+    *(float4*)(lds + 4 * t) = make_float4(c0, c1, c2, c3);
+    __syncthreads();
+    block_tree<256>(lds);
+    __syncthreads();
+    const float rr = 1.0f / sqrtf(lds[0] / (float)n + eps);
+    for (int i0 = 4 * t; i0 < n; i0 += 256 * U) {
+        float4 v[U], g[U];
+#pragma unroll
+        for (int u = 0; u < U; ++u) {
+            const bool in = i0 + 256 * u < n;
+            v[u] = in ? *(const float4*)(x + i0 + 256 * u) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            g[u] = in ? *(const float4*)(w + i0 + 256 * u) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        }
+#pragma unroll
+        for (int u = 0; u < U; ++u) {
+            const int i = i0 + 256 * u;
+            if (i >= n) break;
+            const float4 o = make_float4(v[u].x * (rr * g[u].x), v[u].y * (rr * g[u].y), v[u].z * (rr * g[u].z), v[u].w * (rr * g[u].w));
+            *(float4*)(y + i) = o;
+            put(o, i);
+        }
+    }
+}
+// The held norm's 64-thread build: a block a row, its twin by twin_four at L levels.
+template <typename QT, int L>
+__device__ __forceinline__ void rms_norm_row64(float* dst, const float* src, const float* w, int n, unsigned long long stride, float eps, QT* q, float* d, void* ts, const TwinMap* m) {
+    __shared__ float lds[256];
+    const unsigned long long r = blockIdx.x;
+    norm_row64(dst + r * stride, src + r * stride, w, n, eps, lds, [&](float4 o, int i) {
+        twin_four<QT, L>(o, (unsigned long long)i, !m ? (r * (unsigned long long)n + i) / 32 : twin_block(*m, (unsigned)r, (unsigned)i / 32), q, d, ts);
+    });
 }
 
 } // namespace
@@ -962,6 +1003,20 @@ LLMX_NORM_MAJOR(llmx_rms_norm_16_twin16_major, 16, short, 32767)
 LLMX_NORM_MAJOR(llmx_rms_norm_16_twin8_major, 16, signed char, 127)
 LLMX_NORM_MAJOR(llmx_rms_norm_32_twin16_major, 32, short, 32767)
 LLMX_NORM_MAJOR(llmx_rms_norm_32_twin8_major, 32, signed char, 127)
+// The 64-thread builds a prompt of many rows takes (rms_norm_rows), with the twin of either class, map-free and the map's (_major).
+#define LLMX_NORM_ROW64(name, QT, L)                                                                                                         \
+    extern "C" __global__ void __launch_bounds__(64) name(float* dst, const float* src, const float* w, int n, unsigned long long stride, float eps, QT* q, float* d, void* s) { \
+        rms_norm_row64<QT, L>(dst, src, w, n, stride, eps, q, d, s, nullptr);                                                                 \
+    }
+#define LLMX_NORM_ROW64_MAJOR(name, QT, L)                                                                                                   \
+    extern "C" __global__ void __launch_bounds__(64) name(float* dst, const float* src, const float* w, int n, unsigned long long stride, float eps, QT* q, float* d, void* s, \
+                                                          LLMX_GRID_CONST TwinMap m) {                                                     \
+        rms_norm_row64<QT, L>(dst, src, w, n, stride, eps, q, d, s, &m);                                                                      \
+    }
+LLMX_NORM_ROW64(llmx_rms_norm_row64_twin16, short, 32767)
+LLMX_NORM_ROW64(llmx_rms_norm_row64_twin8, signed char, 127)
+LLMX_NORM_ROW64_MAJOR(llmx_rms_norm_row64_twin16_major, short, 32767)
+LLMX_NORM_ROW64_MAJOR(llmx_rms_norm_row64_twin8_major, signed char, 127)
 // An item of the held norm over the tanh gate mix: its out, values, norm weight and twin; field for field the host's GateNorm.
 struct GateNorm {
     float* dst;

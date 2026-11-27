@@ -565,6 +565,106 @@ void normed_product_launches(Backend& g) {
     const std::map<std::string, size_t> l = rocm_take_launches(g);
     require(l.size() == 1 && l.count("llmx_matmul_normed_f32") && l.at("llmx_matmul_normed_f32") == 1, "three grouped norms of one row into F32 products, one list call, take one launch");
 }
+// rms_norm_rows takes llmx_rms_norm_row64* from four rows a compute unit where it writes a twin, the held builds otherwise.
+// Where a map lays the twin out it stops at 64 rows a unit up to 2560 values and at 16 above; a width off 32 values or rows apart write no twin, and a call without runs writes a flat one.
+void norm_row64_choice(Backend& g) {
+    const size_t u = std::max(1u, rocm_device(0).caps.compute_units), seed = 64, nout = 40;
+    const std::vector<uint8_t> m = q8_matrix(seed, nout, 106);
+    auto mb = g.adopt(m.data(), m.size()), x = g.alloc((64 * u + 1) * 4096 * 4), y = g.alloc((64 * u + 1) * 4096 * 4), w = g.alloc(8192 * 4), sx = g.alloc(64 * seed * 4), sy = g.alloc(64 * nout * 4);
+    const WeightView wv{quant::GGML_TYPE_Q8_0, {mb.get(), 0}};
+    struct Cell {
+        size_t n, rows, stride;
+        bool mapped, twin, row64;
+    };
+    const Cell cells[] = {
+        {512, 4 * u - 1, 512, true, true, false},   {512, 4 * u, 512, true, true, true},         {2560, 64 * u, 2560, true, true, true},   {2560, 64 * u + 1, 2560, true, true, false},
+        {2592, 16 * u, 2592, true, true, true},     {2592, 16 * u + 1, 2592, true, true, false}, {4096, 16 * u, 4096, true, true, true},   {4096, 16 * u + 1, 4096, true, true, false},
+        {8192, 16 * u, 8192, true, true, true},     {8192, 16 * u + 1, 8192, true, true, false}, {8192, 4 * u - 1, 8192, false, true, false}, {8192, 4 * u, 8192, false, true, true},
+        {2592, 16 * u + 1, 2592, false, true, true}, {4096, 64 * u + 1, 4096, false, true, true}, {508, 4 * u, 508, false, false, false},  {1020, 16 * u, 1020, false, false, false},
+        {512, 4 * u, 1024, false, false, false},    {2048, 8 * u, 4096, false, false, false},    {8188, 4 * u, 8188, false, false, false}, {8192, 4 * u, 16384, false, false, false}};
+    for (const Cell& c : cells)
+        for (const Dtype dt : {Dtype::f16, Dtype::int8})
+            for (const bool inplace : {false, true}) {
+                const RowRun prompt[1] = {{64, 64}}, run[1] = {{c.rows, c.rows}};
+                g.matmul(wv, {sx.get(), 0}, {sy.get(), 0}, seed, nout, 64, {prompt, 1}, dt);
+                rocm_take_launches(g);
+                g.rms_norm_rows({y.get(), 0}, {inplace ? y.get() : x.get(), 0}, {w.get(), 0}, c.rows, c.n, c.stride, 1e-6f, c.mapped ? RowRuns{run, 1} : RowRuns{});
+                const std::string want = std::string(c.row64 ? "llmx_rms_norm_row64" : c.n > 4096 ? "llmx_rms_norm_32" : "llmx_rms_norm_16") +
+                                         (!c.twin ? "" : dt == Dtype::int8 ? "_twin8" : "_twin16") + (c.mapped ? "_major" : "");
+                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                require(l.size() == 1 && l.begin()->first == want && l.begin()->second == 1,
+                        std::to_string(c.rows) + " rows of " + std::to_string(c.n) + " values " + std::to_string(c.stride) + " apart" + (inplace ? ", in place" : "") + ": the norm launches " + want +
+                            " once, not " + (l.empty() ? "nothing" : l.begin()->first));
+            }
+}
+// rms_norm_rows of four rows a compute unit or more takes llmx_rms_norm_row64* where it writes a twin, one row under that the held builds: each row has the bits of the row normed alone, in place or not.
+// Its twin, in both classes, for a prompt's run and for runs of both kernels, gives a product the bits of a product of a copy, and the product makes no twin of its own.
+void norm_row64(Backend& g) {
+    const size_t cross = 4 * size_t(std::max(1u, rocm_device(0).caps.compute_units)), n = 2304, nout = 40;
+    const std::vector<uint8_t> m = q8_matrix(n, nout, 103);
+    auto mb = g.adopt(m.data(), m.size());
+    const WeightView wv{quant::GGML_TYPE_Q8_0, {mb.get(), 0}};
+    for (const size_t rows : {cross - 1, cross, cross + 3}) {
+        const std::string at = std::to_string(rows) + " rows of " + std::to_string(n) + " at a crossover of " + std::to_string(cross);
+        const std::vector<float> x = row_classes::values(rows * n, 101), w = row_classes::values(n, 102);
+        auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), ob = g.alloc(rows * n * 4), cb = g.alloc(rows * n * 4);
+        auto y = g.alloc(nout * rows * 4), yc = g.alloc(nout * rows * 4);
+        rocm_take_launches(g);
+        g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f);
+        const auto l = rocm_take_launches(g);
+        size_t row64 = 0, twin = 0;
+        for (const auto& [k, v] : l) row64 += k.rfind("llmx_rms_norm_row64", 0) == 0 ? v : 0, twin += k.find("_twin") != std::string::npos ? v : 0;
+        // The last product before the call decides whether it writes a twin (backend_core.hpp, twin_out).
+        require((rows >= cross && twin == 1) == (row64 == 1), at + ": the 64-thread build runs from the crossover where the norm writes a twin");
+        const std::vector<float> all = read(g, *ob, rows * n);
+        bool alone = true;
+        for (const size_t r : {size_t(0), size_t(1), rows / 2, rows - 1}) {
+            g.rms_norm_rows({cb.get(), 0}, {xb.get(), r * n}, {wb.get(), 0}, 1, n, n, 1e-6f);
+            alone = alone && std::memcmp(read(g, *cb, n).data(), all.data() + r * n, n * 4) == 0;
+        }
+        g.copy(*cb, 0, *xb, 0, rows * n * 4);
+        g.rms_norm_rows({cb.get(), 0}, {cb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f);
+        require(alone && std::memcmp(read(g, *cb, rows * n).data(), all.data(), rows * n * 4) == 0, at + ": each row has the bits of the row normed alone, in place too");
+        const RowRun prompt[1] = {{rows, rows}}, mixed[3] = {{3, 1}, {rows - 3, rows - 6}, {rows, 1}};
+        for (const Dtype dt : {Dtype::f16, Dtype::int8})
+            for (const RowRuns runs : {RowRuns{prompt, 1}, RowRuns{mixed, 3}}) {
+                bool ok = true;
+                size_t twins = 0, row64 = 0;
+                for (int pass = 0; pass < 2; ++pass) {
+                    rocm_take_launches(g);
+                    g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f, runs);
+                    g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, n, nout, rows, runs, dt);
+                    twins = row64 = 0;
+                    for (const auto& [k, v] : rocm_take_launches(g)) twins += k.rfind("llmx_twin", 0) == 0 ? v : 0, row64 += k.rfind("llmx_rms_norm_row64", 0) == 0 ? v : 0;
+                    g.copy(*cb, 0, *ob, 0, rows * n * 4);
+                    g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, rows, runs, dt);
+                    ok = ok && same(read(g, *y, nout * rows), read(g, *yc, nout * rows));
+                }
+                const std::string what = at + (dt == Dtype::int8 ? ", 8-bit" : ", 16-bit") + (runs.n == 1 ? ", a prompt's run" : ", runs of both kernels");
+                require(ok && twins == 0 && (row64 == 1) == (rows >= cross), what + ": a product of the norm's output reads its twin with the bits of a product of a copy");
+            }
+    }
+    // group_rms_norm of two groups of 2304 in two slices (one row under four blocks a compute unit) and in one: four values a thread on 16 bytes and one a thread a float past them give the same bits.
+    for (const size_t rows : {cross / 2 - 1, cross / 2}) {
+        const size_t width = 2 * n, all = rows * width;
+        const std::vector<uint8_t> m2 = q8_matrix(width, nout, 104);
+        const std::vector<float> a = row_classes::values(all + 1, 105), w = row_classes::values(width + 1, 106);
+        auto m2b = g.adopt(m2.data(), m2.size()), ab = g.adopt(a.data(), a.size() * 4), wb = g.adopt(w.data(), w.size() * 4), a0 = g.alloc(all * 4), w0 = g.alloc(width * 4);
+        auto o0 = g.alloc(all * 4), o1 = g.alloc((all + 1) * 4), y0 = g.alloc(nout * rows * 4), y1 = g.alloc(nout * rows * 4);
+        const WeightView w2{quant::GGML_TYPE_Q8_0, {m2b.get(), 0}};
+        g.copy(*a0, 0, *ab, 4, all * 4);
+        g.copy(*w0, 0, *wb, 4, width * 4);
+        const RowRun prompt[1] = {{rows, rows}};
+        for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
+            g.group_rms_norm({o0.get(), 0}, {a0.get(), 0}, {w0.get(), 0}, rows, 2, n, 1e-6f, {prompt, 1});
+            g.matmul(w2, {o0.get(), 0}, {y0.get(), 0}, width, nout, rows, {prompt, 1}, dt);
+            g.group_rms_norm({o1.get(), 1}, {ab.get(), 1}, {wb.get(), 1}, rows, 2, n, 1e-6f, {prompt, 1});
+            g.matmul(w2, {o1.get(), 1}, {y1.get(), 0}, width, nout, rows, {prompt, 1}, dt);
+            const std::string at = std::to_string(2 * rows) + " groups of " + std::to_string(n) + (dt == Dtype::int8 ? ", 8-bit" : ", 16-bit");
+            require(same(read(g, *o0, all), read(g, *o1, all, 1)) && same(read(g, *y0, nout * rows), read(g, *y1, nout * rows)), at + ": group_rms_norm and its product have the bits of the one-value form");
+        }
+    }
+}
 // A ring convolution of one row whose input is its Q8_0 product runs in the product's store, one launch of llmx_q8_0_rows16_1_conv, with the bits of the product and then the conv, the ring's included.
 // Two rows take the product and then llmx_conv_ring.
 void conv_store_launches(Backend& g) {
@@ -5754,6 +5854,8 @@ int main(int argc, char** argv) {
         conv_store_launches(*g);
         step_conv_store(*g);
         step_walk_glu(*g);
+        norm_row64_choice(*g);
+        norm_row64(*g);
         held_gate_mix_twin(*g);
         query_mix_norm_planes(*g);
         normed_gate_mix_steps(*g);

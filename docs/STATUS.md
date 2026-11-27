@@ -1250,6 +1250,31 @@ The readback's gap after the last kernel is in the plain run's trace too, so `--
 - **Left:** the Radeon VII check through COORD; it lands with the landing stack land-20261135, whose gates are recorded there (Landing stack land-20261135, below), with its timing round.
 - **Gotchas:** a build decodes one family and branches on the type push only inside it, so a slot matched by type rather than kernel decodes garbage silently. A step fuses only when the routed down has a build; DeepSeek MXFP4 (no MXFP4 down build, sqrt_softplus, ungated shared) and MiniMax NVFP4 still take the base.
 
+## CUDA BF16 products on tensor cores at --dtype bf16 (2026-11-26, CUDA168, branch cuda/bf16-cols on main 2b77837f)
+
+**Goal.** At `--dtype bf16` a BF16 weight's prompt and decode columns on CUDA run on BF16 tensor cores with the BF16 tile's bits, toward the CUDA serving gate on one RTX 3090 (Qwen3-0.6B BF16, S163: c1 336 and c16 1525 tok/s against the gate's 367 and 2771).
+
+**Done.**
+- Failing test first: `twin_checks` `bf16_class` requires decode columns at bf16, alone and ahead of a prompt row, to have the tile's bits; main takes the exact F32 columns and fails it.
+- `bf16_tile_twin` (`llmx_bf16_tile_bf16`): 64 outputs by 64 rows on four warps, a three-stage `cp.async` ring and `ldmatrix.x4`, over the BF16 twin `llmx_twin_bf16` that `brain_twin` builds once and keeps.
+- Decode columns: up to 8 rows `llmx_bf16_cols1` rounds F32 X in the kernel; 9 to 32 rows read the twin, on `bf16_cols<NT>` (a warp owns 16 outputs, eight-stage ring) where nout / 16 reaches the compute units and on `bf16_cols_wide<NT>` (16 warps a block of 16 outputs, k-order fold) below.
+- Microbench S164 (RTX 3090, 16 rows, us, against the vendor BLAS GEMM): 2048x1024 8.84 vs 9.73, 1024x1024 7.23 vs 8.04, 1024x2048 10.71 vs 10.58, 3072x1024 12.78 vs 12.78, 1024x3072 15.07 vs 13.52; every arm's output hashes equal.
+- `bf16_class` checks the kernel each call takes, wide or warp build, at the two output counts either side of 16 a compute unit; `cuda-sass` holds the wide builds' HMMA.
+- Card-free CUDA CTest on the all-architecture build (0.2.1+g1705bcd82a7d): `gpu-port`, `gpu-core`, `cuda-driver` and `cuda-sass` pass, 4/4.
+- S165 (RTX 3090, bf16 serving, tok/s c1 / c16): this branch 334.5 / 1651, main with device argmax 334 / 1580, texts the same.
+- Session 20261128-0624-S197 (RTX 3090, sm_86) ran the checks this change owed on the stack head f9f6e2e5 (lever 1 and the grouped columns above it), whose 16 replies at c16 and at c1 are the same texts as this commit's (sha 1eacdd62).
+  `backend-cuda` passes on the card (119938 checks, none failed).
+  The raw and chat-template 16k sequences at `--dtype bf16` against file-exact HF, 512 scored rows each, against the BF16 and the F32 references alike (margin 0.10, `tests/common.py`): batched raw 509 exact, 3 accepted ties, 0 misses, chat 510, 2, 0; `--per-token` raw 508, 4, 0, chat 509, 3, 0.
+  The BF16 m16n8k16 probe fits `1:rz:rz:inputs:k8`, one of the calibrated sum models, bit for bit (docs/PRECISION.md, BF16 group sums of the CUDA BF16 tile).
+- Serving in S197 (Qwen3-0.6B BF16, 64 requests 512 in / 128 out, out tok/s, two interleaved rounds): this commit c16 1903 / 1857 and c1 348.0 / 347.5 against main's Inkling head 4381ee72 at 1556 / 1602 and 355.1 / 355.8; vLLM 3235 and 386.3.
+  The c1 loss is the one-row columns: `llmx_bf16_cols1` takes 8 outputs a block where 16-output blocks fall short of the compute units (k, o, down), 1.11 to 1.22 times main's one-row product at 1 row, and 16 outputs are faster in every cell from 1 to 8 rows with the same bits (mbc197, rig `cuda197/mb/mbc197.cu`); the fix goes with the grouped columns (branch cuda192/bf16-cols-group).
+
+**Left.**
+1. 1024x3072 is 1.11x the vendor GEMM at 16 rows: a third register stage in the wide build (Fable a4b4c0cb, ideas.md), and the wide/warp edge measured between 64 and 128 warps.
+2. Decode rounds recorded ahead (ideas.md, CUDA167).
+
+**Gotchas.** Texts at bf16 change from main by design: decode columns were F32 and now have the tile's BF16-input bits. The tile's twin covers whole 64-row blocks; a kept twin matches only at the same tile count.
+
 ## Docs set to the architecture audits (2026-11-24, DOCFIX1, branch docs/arch-audit-fixes on main d8bd8735e)
 
 - **Goal:** the docs ARCHAUDIT1 and ARCHAUDIT2 found false or incomplete say what the code does: the precision table, DSpark over a tensor group, DFlash/DSpine drafters, MiniMax on the CPU and on devices, the MiniMax tensor-width refusal and the qwen4exp column of the role table.

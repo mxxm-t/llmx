@@ -1383,10 +1383,16 @@ __device__ void f32_tile(const TileCall& c, const float* X, TileMix mx = {}) {
 }
 
 #if GPU_FLOAT_MMA
-// BF16 weights' prompt tile, f16_tile's 64 by 64 on tensor cores: TF32 over activations rounded to binary16 (the F16 class), or with Bf16 BF16 over activations rounded to BF16 (the BF16 class), weights exact in both.
-// Each group's product (8 values on TF32, 16 on BF16) starts from zero and is added to the F32 sum in k order, so a row's bits depend on nin alone (docs/CUDA.md, BF16 prompt tile).
-template <bool Bf16> __device__ void bf16_tile(const TileCall& c, const float* X) {
-    constexpr int OUTS = kTileOut, ROWS = kTileRows, WORDS = Bf16 ? 16 : 32, PAD = WORDS + 4;   // a stage row holds a step's 32 values as words (BF16 pairs or TF32 values), padded so the fragment loads of a warp take 32 banks
+// f32_to_bf16 of src/core/bf16.hpp: nearest even, a NaN kept quiet.
+__device__ __forceinline__ unsigned bf16_bits(float v) {
+    const unsigned u = __float_as_uint(v);
+    return (u & 0x7fffffffu) > 0x7f800000u ? (u >> 16) | 0x40u : (u + 0x7fffu + ((u >> 16) & 1u)) >> 16;
+}
+__device__ __forceinline__ unsigned bf16_pair(float lo, float hi) { return bf16_bits(lo) | bf16_bits(hi) << 16; }
+// BF16 weights' prompt tile of the F16 class, f16_tile's 64 by 64 on tensor cores: TF32 over activations rounded to binary16, weights exact.
+// Each group's product of 8 values starts from zero and is added to the F32 sum in k order, so a row's bits depend on nin alone (docs/CUDA.md, BF16 prompt tile).
+__device__ void bf16_tile(const TileCall& c, const float* X) {
+    constexpr int OUTS = kTileOut, ROWS = kTileRows, WORDS = 32, PAD = WORDS + 4;   // a stage row holds a step's 32 values as TF32 words, padded so the fragment loads of a warp take 32 banks
     const unsigned long long nout = c.nout[0], nrows = c.nrows, nin = c.nin, steps = nin / 32;
     __shared__ __attribute__((aligned(16))) unsigned ws[2][OUTS * PAD];
     __shared__ __attribute__((aligned(16))) unsigned xs[2][ROWS * PAD];
@@ -1406,18 +1412,9 @@ template <bool Bf16> __device__ void bf16_tile(const TileCall& c, const float* X
         x0 = *(const float4*)(xrow + k * 32), x1 = *(const float4*)(xrow + k * 32 + 4);
     };
     const auto half = [](float v) { return __float_as_uint(__half2float(__float2half_rn(v))); };
-    // f32_to_bf16 of src/core/bf16.hpp: nearest even, a NaN kept quiet.
-    const auto brain = [](float v) {
-        const unsigned u = __float_as_uint(v);
-        return (u & 0x7fffffffu) > 0x7f800000u ? (u >> 16) | 0x40u : (u + 0x7fffu + ((u >> 16) & 1u)) >> 16;
-    };
-    const auto pair = [&](float lo, float hi) { return brain(lo) | brain(hi) << 16; };
     const uint4 zero = make_uint4(0, 0, 0, 0);
     const auto store = [&](int s) {
-        if constexpr (Bf16) {
-            *(uint4*)&ws[s][r * PAD + at] = wok ? wv : zero;
-            *(uint4*)&xs[s][r * PAD + at] = xok ? make_uint4(pair(x0.x, x0.y), pair(x0.z, x0.w), pair(x1.x, x1.y), pair(x1.z, x1.w)) : zero;
-        } else {
+        {
             const uint4 w0 = wok ? make_uint4(wv.x << 16, wv.x & 0xffff0000u, wv.y << 16, wv.y & 0xffff0000u) : zero;
             const uint4 w1 = wok ? make_uint4(wv.z << 16, wv.z & 0xffff0000u, wv.w << 16, wv.w & 0xffff0000u) : zero;
             const uint4 h0 = xok ? make_uint4(half(x0.x), half(x0.y), half(x0.z), half(x0.w)) : zero;
@@ -1433,7 +1430,6 @@ template <bool Bf16> __device__ void bf16_tile(const TileCall& c, const float* X
     for (unsigned long long k = 0; k < steps; ++k) {
         const int s = (int)(k & 1);
         if (k + 1 < steps) load(k + 1);
-        // A group is 8 words in either form, at the same fragment positions (port.h, mma_tf32 and mma_bf16).
 #pragma unroll
         for (int kk = 0; kk < WORDS; kk += 8) {
             const unsigned* wa = &ws[s][(16 * mt + g) * PAD + kk + q];
@@ -1443,8 +1439,7 @@ template <bool Bf16> __device__ void bf16_tile(const TileCall& c, const float* X
                 const unsigned* xb = &xs[s][(nb + 8 * n + g) * PAD + kk + q];
                 const unsigned bv[2] = {xb[0], xb[4]};
                 float d[4];
-                if constexpr (Bf16) mma_bf16(d, a, bv);
-                else mma_tf32(d, a, bv);
+                mma_tf32(d, a, bv);
 #pragma unroll
                 for (int i = 0; i < 4; ++i) acc[n][i] = acc[n][i] + d[i];
             }
@@ -1459,6 +1454,321 @@ template <bool Bf16> __device__ void bf16_tile(const TileCall& c, const float* X
             float* y = c.y[0] + bb * nout + oo;
             *y = c.add ? *y + acc[n][i] : acc[n][i];
         }
+}
+
+// The BF16 twin bf16_cols and bf16_tile_twin read: X's rows rounded to BF16 (bf16_pair), in mma_bf16's B fragment order, one 8-byte word pair a lane a group and 8-row tile.
+// Entry (k * tiles + j) * 32 + 4 * g + q holds row 8 * j + g's values 16 * k + 2 * q and the next, then 16 * k + 2 * q + 8 and the next; rows from `rows` up to 8 * tiles are zero.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_twin_bf16(const float* X, uint2* XF, unsigned long long nin, unsigned long long rows, unsigned tiles) {
+    const unsigned long long i = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;
+    if (i >= nin / 16 * tiles * 32) return;
+    const unsigned lane = (unsigned)(i % 32), q = lane % 4;
+    const unsigned long long k = i / (32ull * tiles), row = 8 * ((i / 32) % tiles) + lane / 4;
+    uint2 v = make_uint2(0u, 0u);
+    if (row < rows) {
+        const float* x = X + row * nin + 16 * k + 2 * q;
+        v = make_uint2(bf16_pair(x[0], x[1]), bf16_pair(x[8], x[9]));
+    }
+    XF[i] = v;
+}
+
+// The one-tile columns' warps a block (bf16_cols1 and bf16_cols_wide).
+constexpr int kBf16ColsWarps = 16;
+// BF16 decode columns over the BF16 twin (NT 8-row tiles) for products with fewer 16-output groups than compute units: a block takes 16 outputs, its warps the 16-value groups in turn, R = 4 / NT groups a warp between barriers.
+// Each group's product starts from zero and the block adds the products to the F32 sums in k order, so an output has bf16_cols' bits (docs/CUDA.md, BF16 decode columns).
+template <int NT> __device__ void bf16_cols_wide(const unsigned* W, const uint2* XF, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long rows, int add) {
+    constexpr int WARPS = kBf16ColsWarps, R = 4 / NT, PAIRS = 16 * 8 * NT, MINE = (PAIRS + 32 * WARPS - 1) / (32 * WARPS);
+    __shared__ float part[R * WARPS * NT * 4 * 32];   // a chunk's products, round by round and warp by warp, as the fragment's lanes hold them
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, g = lane / 4, q = lane % 4, t = threadIdx.x;
+    const unsigned long long o0 = (unsigned long long)blockIdx.x * 16, ra = o0 + g, rb = o0 + g + 8;
+    const bool va = ra < nout, vb = rb < nout;
+    const unsigned* wa = W + (va ? ra : 0) * (nin / 2);
+    const unsigned* wb = W + (vb ? rb : 0) * (nin / 2);
+    const int groups = (int)(nin / 16), chunks = (groups + R * WARPS - 1) / (R * WARPS);
+    float acc[MINE];
+#pragma unroll
+    for (int j = 0; j < MINE; ++j) acc[j] = 0.0f;
+    unsigned cur[R][4], nxt[R][4];
+    uint2 xc[R][NT], xn[R][NT];
+    // A lane's A fragment of group k: words q and q + 4 of output rows g and g + 8 (port.h, mma_bf16), and its B fragments from the twin.
+    const auto load = [&](unsigned (&a)[4], uint2 (&x)[NT], int k) {
+        a[0] = a[1] = a[2] = a[3] = 0u;
+#pragma unroll
+        for (int n = 0; n < NT; ++n) x[n] = make_uint2(0u, 0u);
+        if (k >= groups) return;
+        const int w = 8 * k + q;
+        a[0] = va ? __ldg(wa + w) : 0u, a[1] = vb ? __ldg(wb + w) : 0u, a[2] = va ? __ldg(wa + w + 4) : 0u, a[3] = vb ? __ldg(wb + w + 4) : 0u;
+#pragma unroll
+        for (int n = 0; n < NT; ++n) x[n] = __ldg(XF + ((size_t)k * NT + n) * 32 + lane);
+    };
+#pragma unroll
+    for (int j = 0; j < R; ++j) load(cur[j], xc[j], j * WARPS + warp);
+    for (int c = 0; c < chunks; ++c) {
+        const int base = c * R * WARPS;
+#pragma unroll
+        for (int j = 0; j < R; ++j) load(nxt[j], xn[j], base + (R + j) * WARPS + warp);
+#pragma unroll
+        for (int j = 0; j < R; ++j)
+            if (base + j * WARPS + warp < groups)
+#pragma unroll
+                for (int n = 0; n < NT; ++n) {
+                    const unsigned bv[2] = {xc[j][n].x, xc[j][n].y};
+                    float d[4];
+                    mma_bf16(d, cur[j], bv);
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) part[((j * WARPS + warp) * NT * 4 + n * 4 + i) * 32 + lane] = d[i];
+                }
+        __syncthreads();
+        // Output o of row b sits in lane 4 * (o % 8) + (b % 8) / 2 of its row tile's fragment, at d[2 * (o / 8) + b % 2]; groups past the last are skipped, as the tile has none.
+        const int taken = min(R * WARPS, groups - base);
+#pragma unroll
+        for (int j = 0; j < MINE; ++j) {
+            const int p = t + 32 * WARPS * j;
+            if (p >= PAIRS) break;
+            const int o = p % 16, b = p / 16, ln = (o % 8) * 4 + (b % 8) / 2, ix = (b / 8) * 4 + (o / 8) * 2 + b % 2;
+            if ((unsigned long long)b >= rows) continue;
+            for (int w = 0; w < taken; ++w) acc[j] = acc[j] + part[(w * NT * 4 + ix) * 32 + ln];
+        }
+        __syncthreads();
+#pragma unroll
+        for (int j = 0; j < R; ++j) {
+#pragma unroll
+            for (int i = 0; i < 4; ++i) cur[j][i] = nxt[j][i];
+#pragma unroll
+            for (int n = 0; n < NT; ++n) xc[j][n] = xn[j][n];
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < MINE; ++j) {
+        const int p = t + 32 * WARPS * j;
+        if (p >= PAIRS) break;
+        const unsigned long long o = o0 + p % 16, b = p / 16;
+        if (o >= nout || b >= rows) continue;
+        float* y = Y + b * nout + o;
+        *y = add ? *y + acc[j] : acc[j];
+    }
+}
+
+
+// 16 bytes from global to shared memory without passing through registers, and the waits on them (cp.async, which every target with GPU_FLOAT_MMA has).
+__device__ __forceinline__ void copy16_async(void* s, const void* g) {
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"((unsigned)__cvta_generic_to_shared(s)), "l"(g) : "memory");
+}
+__device__ __forceinline__ void copies_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
+__device__ __forceinline__ void copies_wait() { asm volatile("cp.async.wait_group 0;" ::: "memory"); }
+template <int N> __device__ __forceinline__ void copies_wait_but() { asm volatile("cp.async.wait_group %0;" ::"n"(N) : "memory"); }
+
+// BF16 weights' decode columns over the BF16 twin (NT 8-row tiles) with bf16_tile_twin's bits: each group's product starts from zero and a lane adds it to its F32 sums in k order (docs/CUDA.md, BF16 decode columns).
+// A warp owns 16 outputs over all of nin, so no barrier and no fold: its weights and twin reach a ring of its own by cp.async, kBf16PipeStages stages of 8 / NT groups, and its fragments come by ldmatrix.
+constexpr int kBf16PipeWarps = 1, kBf16PipeStages = 8;
+template <int NT> __device__ void bf16_cols(const unsigned* W, const uint2* XF, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long rows, int add) {
+    constexpr int G = 8 / NT, WB = 512, GB = WB + NT * 256, SB = G * GB;   // a stage's groups, each 16 weight rows of 32 bytes then the twin's NT tiles of 256
+    __shared__ __attribute__((aligned(16))) unsigned char ring[kBf16PipeWarps][kBf16PipeStages * SB];
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, g = lane / 4, q = lane % 4;
+    unsigned char* my = ring[warp];
+    const unsigned long long o0 = ((unsigned long long)blockIdx.x * kBf16PipeWarps + warp) * 16;
+    if (o0 >= nout) return;
+    const int groups = (int)(nin / 16), chunks = (groups + G - 1) / G;
+    // Lane l copies half l % 2 of weight row l / 2, stored at 16-byte piece (l % 2) ^ (row / 4 % 2) of its 32 bytes, so each 8-row matrix ldmatrix reads takes 32 banks; rows past nout stay zero.
+    const int cr = lane / 2, wdst = 32 * cr + 16 * ((lane % 2) ^ (cr / 4 % 2));
+    const bool cv = o0 + cr < nout;
+    const unsigned char* wsrc = reinterpret_cast<const unsigned char*>(W) + (o0 + (cv ? cr : 0)) * nin * 2 + 16 * (lane % 2);
+    if (!cv)
+        for (int s = 0; s < kBf16PipeStages * G; ++s) *reinterpret_cast<uint4*>(my + s * GB + wdst) = make_uint4(0u, 0u, 0u, 0u);
+    const unsigned char* xsrc = reinterpret_cast<const unsigned char*>(XF);
+    const auto fetch = [&](int c) {
+        if (c < chunks) {
+            unsigned char* st = my + (c % kBf16PipeStages) * SB;
+            for (int j = 0; j < G && c * G + j < groups; ++j) {
+                const size_t k = (size_t)c * G + j;
+                if (cv) copy16_async(st + j * GB + wdst, wsrc + k * 32);
+#pragma unroll
+                for (int p = lane; p < NT * 16; p += 32) copy16_async(st + j * GB + WB + 16 * p, xsrc + k * NT * 256 + 16 * p);
+            }
+        }
+        copies_commit();
+    };
+    // ldmatrix rows: lane l gives row l % 8 + 8 * (l / 8 % 2) at half l / 16, at its stored piece.
+    const int ar = lane % 8 + 8 * (lane / 8 % 2), ah = lane / 16, aoff = 32 * ar + 16 * (ah ^ (ar / 4 % 2));
+    float acc[NT][4];
+#pragma unroll
+    for (int n = 0; n < NT; ++n)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) acc[n][i] = 0.0f;
+    // Every fetch commits a group, empty past the last chunk, so waiting on all but the newest kBf16PipeStages - 2 leaves chunk c landed; its stage was last read in chunk c - 1.
+#pragma unroll
+    for (int s = 0; s < kBf16PipeStages - 1; ++s) fetch(s);
+    for (int c = 0; c < chunks; ++c) {
+        copies_wait_but<kBf16PipeStages - 2>();
+        __syncwarp();
+        fetch(c + kBf16PipeStages - 1);
+        const unsigned char* st = my + (c % kBf16PipeStages) * SB;
+        const int taken = min(G, groups - c * G);
+#pragma unroll
+        for (int j = 0; j < G; ++j) {
+            if (j >= taken) break;
+            const unsigned char* gb = st + j * GB;
+            unsigned a[4];
+            ldsm_x4(reinterpret_cast<int(&)[4]>(a), gb + aoff);
+#pragma unroll
+            for (int n = 0; n < NT; ++n) {
+                const uint2 xv = *reinterpret_cast<const uint2*>(gb + WB + 256 * n + 8 * lane);
+                const unsigned bv[2] = {xv.x, xv.y};
+                float d[4];
+                mma_bf16(d, a, bv);
+#pragma unroll
+                for (int i = 0; i < 4; ++i) acc[n][i] = acc[n][i] + d[i];
+            }
+        }
+    }
+    // d[i] is output g + 8 * (i / 2) of row 8 * n + 2 * q + i % 2 (port.h, mma_bf16).
+#pragma unroll
+    for (int n = 0; n < NT; ++n)
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const unsigned long long o = o0 + g + 8 * (i / 2), b = 8 * n + 2 * q + i % 2;
+            if (o >= nout || b >= rows) continue;
+            float* y = Y + b * nout + o;
+            *y = add ? *y + acc[n][i] : acc[n][i];
+        }
+}
+
+// BF16 weights' prompt tile at bf16 over X's BF16 twin (whole 64-row blocks): each group's product starts from zero and is added to the F32 sum in k order, so a row's bits depend on nin alone (docs/CUDA.md, BF16 prompt tile).
+// A block takes 64 outputs by 64 rows on four warps of 32 by 32; each 32-value step's weights, rows padded to 80 bytes, and its two groups' 2 KB of twin reach a three-stage ring by cp.async, the weights read by ldmatrix.
+constexpr int kBf16TileThreads = 128;
+__device__ void bf16_tile_twin(const TileCall& c) {
+    constexpr int OUTS = 64, ROWS = 64, STAGES = 3, WP = 80, WB = OUTS * WP, SB = WB + 4096;
+    __shared__ __attribute__((aligned(16))) unsigned char ring[STAGES * SB];
+    const unsigned long long nout = c.nout[0], nin = c.nin, steps = nin / 32, tiles = (c.nrows + ROWS - 1) / ROWS * 8;
+    const int t = threadIdx.x, warp = t / 32, lane = t % 32, g = lane / 4, q = lane % 4, wo = 32 * (warp % 2), wr = 32 * (warp / 2);
+    const unsigned long long ob = (unsigned long long)blockIdx.x * OUTS, tb = (unsigned long long)blockIdx.y * (ROWS / 8);
+    // Thread t copies weight pieces t and t + 128 (row p / 4, piece p % 4; a row past nout reads the last row, its outputs dropped) and piece t of each group's 2 KB of twin.
+    const unsigned char* wsrc[2];
+    int wdst[2];
+#pragma unroll
+    for (int i = 0; i < 2; ++i) {
+        const int p = t + 128 * i, r = p / 4;
+        wsrc[i] = c.w[0] + (ob + r < nout ? ob + r : nout - 1) * nin * 2 + 16 * (p % 4), wdst[i] = WP * r + 16 * (p % 4);
+    }
+    const unsigned char* xsrc = reinterpret_cast<const unsigned char*>(c.xs) + tb * 256 + 16 * t;
+    const auto fetch = [&](unsigned long long k) {
+        if (k < steps) {
+            unsigned char* st = ring + (k % STAGES) * SB;
+            copy16_async(st + wdst[0], wsrc[0] + k * 64), copy16_async(st + wdst[1], wsrc[1] + k * 64);
+            copy16_async(st + WB + 16 * t, xsrc + 2 * k * tiles * 256), copy16_async(st + WB + 2048 + 16 * t, xsrc + (2 * k + 1) * tiles * 256);
+        }
+        copies_commit();
+    };
+    // ldmatrix rows: lane l gives output row l % 8 + 8 * (l / 8 % 2) of a 16-output fragment at bytes 16 * (l / 16) of its group.
+    const int aoff = WP * (wo + lane % 8 + 8 * (lane / 8 % 2)) + 16 * (lane / 16);
+    float acc[2][4][4];
+#pragma unroll
+    for (int m = 0; m < 2; ++m)
+#pragma unroll
+        for (int n = 0; n < 4; ++n)
+#pragma unroll
+            for (int i = 0; i < 4; ++i) acc[m][n][i] = 0.0f;
+    fetch(0), fetch(1);
+    for (unsigned long long k = 0; k < steps; ++k) {
+        copies_wait_but<STAGES - 2>();
+        __syncthreads();
+        fetch(k + STAGES - 1);
+        const unsigned char* st = ring + (k % STAGES) * SB;
+#pragma unroll
+        for (int h = 0; h < 2; ++h) {
+            unsigned a[2][4];
+#pragma unroll
+            for (int m = 0; m < 2; ++m) ldsm_x4(reinterpret_cast<int(&)[4]>(a[m]), st + aoff + 16 * WP * m + 32 * h);
+#pragma unroll
+            for (int n = 0; n < 4; ++n) {
+                const uint2 xv = *reinterpret_cast<const uint2*>(st + WB + 2048 * h + 256 * (wr / 8 + n) + 8 * lane);
+                const unsigned bv[2] = {xv.x, xv.y};
+#pragma unroll
+                for (int m = 0; m < 2; ++m) {
+                    float d[4];
+                    mma_bf16(d, a[m], bv);
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) acc[m][n][i] = acc[m][n][i] + d[i];
+                }
+            }
+        }
+    }
+#pragma unroll
+    for (int m = 0; m < 2; ++m)
+#pragma unroll
+        for (int n = 0; n < 4; ++n)
+#pragma unroll
+            for (int i = 0; i < 4; ++i) {
+                const unsigned long long oo = ob + wo + 16 * m + g + 8 * (i / 2), bb = 8 * tb + wr + 8 * n + 2 * q + i % 2;
+                if (oo >= nout || bb >= c.nrows) continue;
+                float* y = c.y[0] + bb * nout + oo;
+                *y = c.add ? *y + acc[m][n][i] : acc[m][n][i];
+            }
+}
+
+// One 8-row tile of decode columns, rounding F32 X as the twin does, with no twin to launch: a block takes `outs` (8 or 16) outputs, warp w the group w of each chunk of WARPS groups.
+// Weights reach shared memory by cp.async a chunk ahead, and chunk c's products are added in k order behind the next chunk's barrier, beside its products, so one barrier a chunk serves both.
+__device__ void bf16_cols1(const unsigned* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long rows, int add, unsigned long long outs) {
+    // A weight row's chunk is ROW words in 16-byte pieces, piece s of row r stored at piece s ^ (r % 8), so a fragment's 32 lanes read 32 banks.
+    constexpr int WARPS = kBf16ColsWarps, ROW = 8 * WARPS;
+    __shared__ __attribute__((aligned(16))) unsigned ws[2][16 * ROW];
+    __shared__ float part[2][WARPS * 128];   // a chunk's products group by group, output o of row b at 8 * o + b
+    const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, g = lane / 4, q = lane % 4, t = threadIdx.x;
+    const unsigned long long o0 = (unsigned long long)blockIdx.x * outs;
+    const int groups = (int)(nin / 16), chunks = (groups + WARPS - 1) / WARPS;
+    // Thread t copies words cw.. cw + 3 of weight row cr's chunk, group cw / 8; rows past nout or past `outs` stay zero, so their products are zero.
+    const int cr = t / 32, cw = 4 * (t % 32);
+    const bool cv = (unsigned long long)cr < outs && o0 + cr < nout;
+    const unsigned* wc = W + (o0 + (cv ? cr : 0)) * (nin / 2) + cw;
+    if (!cv)
+        for (int s = 0; s < 2; ++s) *reinterpret_cast<uint4*>(&ws[s][cr * ROW + 4 * ((cw / 4) ^ (cr % 8))]) = make_uint4(0u, 0u, 0u, 0u);
+    const auto fetch = [&](int c) {
+        if (cv && c * WARPS + cw / 8 < groups) copy16_async(&ws[c & 1][cr * ROW + 4 * ((cw / 4) ^ (cr % 8))], wc + (size_t)c * 8 * WARPS);
+        copies_commit();
+    };
+    // Lane (g, q) reads values 16 * k + 2 * q, the next, and those 8 on of row g of X, a chunk ahead; rows past `rows` stay zero.
+    const bool vx = (unsigned long long)g < rows;
+    const float* xr = X + (vx ? g : 0) * nin + 2 * q;
+    float2 lo = make_float2(0.0f, 0.0f), hi = lo;
+    const auto xload = [&](int c) {
+        const int k = c * WARPS + warp;
+        if (vx && k < groups) lo = __ldg(reinterpret_cast<const float2*>(xr + 16 * k)), hi = __ldg(reinterpret_cast<const float2*>(xr + 16 * k + 8));
+    };
+    // Thread t < 128 keeps output t / 8 of row t % 8.
+    const bool mine = t < 128 && (unsigned long long)(t / 8) < outs && o0 + t / 8 < nout && (unsigned long long)(t % 8) < rows;
+    float acc = 0.0f;
+    fetch(0);
+    xload(0);
+    for (int c = 0; c <= chunks; ++c) {
+        copies_wait();
+        __syncthreads();
+        if (c + 1 < chunks) fetch(c + 1);
+        if (c > 0 && mine) {
+            const float* p = &part[(c - 1) & 1][t];
+            const int taken = min(WARPS, groups - (c - 1) * WARPS);   // groups past the last are skipped, as the tile has none
+            if (taken == WARPS) {
+#pragma unroll
+                for (int w = 0; w < WARPS; ++w) acc = acc + p[128 * w];
+            } else {
+                for (int w = 0; w < taken; ++w) acc = acc + p[128 * w];
+            }
+        }
+        if (c < chunks && c * WARPS + warp < groups) {
+            const unsigned* wa = &ws[c & 1][g * ROW + q];
+            const int p0 = 4 * ((2 * warp) ^ g), p1 = 4 * ((2 * warp + 1) ^ g);
+            const unsigned a[4] = {wa[p0], wa[8 * ROW + p0], wa[p1], wa[8 * ROW + p1]};
+            const unsigned bv[2] = {bf16_pair(lo.x, lo.y), bf16_pair(hi.x, hi.y)};
+            xload(c + 1);
+            float d[4];
+            mma_bf16(d, a, bv);
+            // d[i] is output g + 8 * (i / 2) of row 2 * q + i % 2 (port.h, mma_bf16).
+#pragma unroll
+            for (int i = 0; i < 4; ++i) part[c & 1][128 * warp + 8 * (g + 8 * (i / 2)) + 2 * q + i % 2] = d[i];
+        }
+    }
+    if (mine) {
+        float* y = Y + (unsigned long long)(t % 8) * nout + o0 + t / 8;
+        *y = add ? *y + acc : acc;
+    }
 }
 #endif
 
@@ -3660,8 +3970,26 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_f16_tile(LLMX_GRID_C
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_f32_tile(LLMX_GRID_CONST TileCall c, const float* X) { f32_tile(c, X); }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_f32_tile_mix(LLMX_GRID_CONST TileCall c, const float* X, TileMix mx) { f32_tile<true>(c, X, mx); }
 #if GPU_FLOAT_MMA
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_bf16_tile(LLMX_GRID_CONST TileCall c, const float* X) { bf16_tile<false>(c, X); }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_bf16_tile_bf16(LLMX_GRID_CONST TileCall c, const float* X) { bf16_tile<true>(c, X); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_bf16_tile(LLMX_GRID_CONST TileCall c, const float* X) { bf16_tile(c, X); }
+// X is read through its twin (c.xs), so the kernel keeps llmx_bf16_tile's parameters for one TileCall owner.
+extern "C" __global__ void __launch_bounds__(kBf16TileThreads) llmx_bf16_tile_bf16(LLMX_GRID_CONST TileCall c, const float*) { bf16_tile_twin(c); }
+// Three blocks an SM hold the one-tile columns to 42 registers, so the wide products keep three chunks of weights in flight an SM.
+extern "C" __global__ void __launch_bounds__(32 * kBf16ColsWarps, 3)
+    llmx_bf16_cols1(const unsigned* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long rows, int add, unsigned long long outs) {
+    bf16_cols1(W, X, Y, nin, nout, rows, add, outs);
+}
+#define LLMX_BF16_COLS(name, nt) \
+    extern "C" __global__ void __launch_bounds__(32 * kBf16PipeWarps) name(const unsigned* W, const uint2* XF, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long rows, int add) { \
+        bf16_cols<nt>(W, XF, Y, nin, nout, rows, add); \
+    }
+LLMX_BF16_COLS(llmx_bf16_cols2, 2)
+LLMX_BF16_COLS(llmx_bf16_cols4, 4)
+#define LLMX_BF16_COLS_WIDE(name, nt) \
+    extern "C" __global__ void __launch_bounds__(32 * kBf16ColsWarps) name(const unsigned* W, const uint2* XF, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long rows, int add) { \
+        bf16_cols_wide<nt>(W, XF, Y, nin, nout, rows, add); \
+    }
+LLMX_BF16_COLS_WIDE(llmx_bf16_cols2_wide, 2)
+LLMX_BF16_COLS_WIDE(llmx_bf16_cols4_wide, 4)
 #endif
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_f8_e4m3_tile(LLMX_GRID_CONST TileCall c, const float* X, const float* grid, unsigned long long shift) { f8_tile(c, X, grid, (unsigned)shift); }
 extern "C" __global__ void LLMX_TILE8_BOUNDS(2) LLMX_WAVES(3) llmx_q8_0_tile8(LLMX_GRID_CONST TileCall c, const signed char* q, const float* dx) { q8_0_tile<signed char, 4, false, kTileRows, 4>(c, q, dx); }

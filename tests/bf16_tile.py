@@ -69,10 +69,10 @@ def run():
             # On CUDA every product of a call of two rows or more takes the TF32 tile, int8 included since BF16 has no 8-bit build, and at bf16 the BF16 tile; a call of one row, and f32, keep the exact products.
             for text, dtype, ubatch, expected in ((LONG, "f16", 16, {"f16-mma"}), (LONG, "f16", 80, {"f16-mma"}), (LONG, "int8", 16, {"f16-mma"}),
                                                   ("ab", "f16", 16, {"f16-mma"}), (LONG, "f16", 1, {"f32"}), (LONG, "f32", 16, {"f32"}),
-                                                  (LONG, "bf16", 16, {"bf16-mma"}), (LONG, "bf16", 80, {"bf16-mma"}), (LONG, "bf16", 1, {"f32"})):
+                                                  (LONG, "bf16", 16, {"bf16-mma"}), (LONG, "bf16", 80, {"bf16-mma"}), (LONG, "bf16", 1, {"bf16-mma"})):
                 got, bounds = witnessed(model, text, dtype, ubatch, expected if cuda else None)
                 case = next(c for c in fixture["cases"] if c["text"] == text)
                 worst = max(worst, common.hf_logit_error("%s %s ubatch %d" % (name, dtype, ubatch), got, case["logits"], bound=bounds["logit"]))
     print("bf16-tile: BF16 weights, widths 64/96, all 257 logits and NLL vs HF at ubatch 1/2/5/16/80, threads 1/4, tied/untied; %s; max error %.8f  [ok]"
-          % ("f16-mma witnessed on every product of 2 rows or more at f16 and int8, bf16-mma at bf16, f32 at one row and at f32" if cuda else "no tensor-core path off CUDA", worst))
+          % ("f16-mma witnessed on every product of 2 rows or more at f16 and int8, bf16-mma at bf16 at every row count, f32 at one row of f16 and at f32" if cuda else "no tensor-core path off CUDA", worst))
     return True

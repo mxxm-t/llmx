@@ -54,7 +54,7 @@ CLASSES = {MMA: ("f16", 8), BMMA: ("bf16", 16)}
 # Sum models G:align:final:reference[:kN] of the TF32 group sum: the one the sm_86 probe fits bit for bit, then the single-sum envelope kept for unprobed architectures (docs/PRECISION.md).
 PROBED = ("1:rz:rz:inputs:k4",)
 ENVELOPE = tuple("%d:%s:%s:norm" % (g, a, f) for g in (0, 2, 3) for a in ("rz", "floor") for f in ("rz", "rne"))
-# The BF16 group sum has no probe yet: single sums of 16 and chains of 4 and 8 at the probed TF32 alignment, with the single-sum envelope.
+# The BF16 group sum's models: single sums of 16 and chains of 4 and 8 at the probed TF32 alignment, with the single-sum envelope; sm_86's probe fits the chain of 8 (docs/PRECISION.md).
 BF16_MODELS = ("1:rz:rz:inputs", "1:rz:rz:inputs:k4", "1:rz:rz:inputs:k8") + ENVELOPE
 BUDGET = os.path.join(HERE, "..", "tests", "data", "dtype_budget.json")
 CUTS = {}                 # sum model -> groups whose alignment cut changed a product, so a record shows the cut was reached

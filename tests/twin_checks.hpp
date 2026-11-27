@@ -1118,7 +1118,9 @@ struct Bits {
         const size_t R = 70;
         for (const bool bf16 : {true, false})
             for (size_t nin : {size_t(32), size_t(96), size_t(2560)})
-                for (size_t nout : {size_t(1), size_t(64), size_t(65), size_t(130)}) {
+                for (size_t nout : {size_t(1), size_t(64), size_t(65), size_t(130), 16 * size_t(caps.compute_units) - 16, 16 * size_t(caps.compute_units) - 15, size_t(4100)}) {
+                    // 4100 outputs fill up to 256 compute units with 16-output blocks of the one-tile columns, the narrower shapes take 8-output blocks; the two around 16 per compute unit are the twin columns' edge between wide and warp builds.
+                    if (nout > 130 && nin == 2560) continue;
                     const std::string shape = std::string(bf16 ? "BF16 " : "F16 ") + std::to_string(nin) + "->" + std::to_string(nout) + " at bf16";
                     const bool tiled = bf16 && bf16_tile;
                     std::vector<uint8_t> w(nin * nout * 2);
@@ -1137,7 +1139,7 @@ struct Bits {
                     const DoubleSums want = double_sums(wf, xb16, nin, nout);
                     auto wb = g.adopt(w.data(), w.size()), xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(nout * R * 4), y1 = g.alloc(nout * R * 4);
                     const WeightView wt{bf16 ? quant::GGML_TYPE_BF16 : quant::GGML_TYPE_F16, {wb.get(), 0}};
-                    for (size_t rows : {size_t(2), size_t(64), size_t(65)}) {
+                    for (size_t rows : {size_t(1), size_t(2), size_t(8), size_t(9), size_t(17), size_t(32), size_t(33), size_t(64), size_t(65)}) {
                         const std::string at = shape + " over " + std::to_string(rows) + " rows";
                         launches(g);
                         MatrixPaths paths;
@@ -1146,7 +1148,10 @@ struct Bits {
                         g.swap_matrix_paths(paths);
                         const auto ran = launches(g);
                         const std::vector<float> all = read(g, *yb, nout * rows);
-                        require(ran.count("llmx_bf16_tile_bf16") == (tiled ? 1u : 0u) && !ran.count("llmx_bf16_tile") && !ran.count("llmx_f16_tile"), "a " + at + " prompt takes the BF16 tile only for BF16 weights where the module has it");
+                        // A call of one row takes the one-tile decode columns on F32 X, alone, which have the tile's bits.
+                        const char* prompt = rows == 1 ? "llmx_bf16_cols1" : "llmx_bf16_tile_bf16";
+                        require(ran.count(prompt) == (tiled ? 1u : 0u) && (rows > 1 || !tiled || ran.size() == 1) && !ran.count("llmx_bf16_tile") && !ran.count("llmx_f16_tile"),
+                                "a " + at + " prompt takes " + (rows == 1 ? "the one-tile decode columns alone" : "the BF16 tile") + " only for BF16 weights where the module has it");
                         require(paths.take() == std::vector<std::string>{tiled ? "bf16-mma" : "f32"}, "a " + at + " prompt records the path it took");
                         if (!tiled) {
                             g.matmul(wt, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows, {}, Dtype::f32);
@@ -1160,7 +1165,12 @@ struct Bits {
                         require(std::memcmp(read(g, *y1, nout * rows).data(), all.data(), nout * rows * 4) == 0, "a " + at + " BF16 tile row keeps its bits in a call of one row more");
                         // Decode columns at bf16 have the BF16 tile's bits of the same rows, alone and ahead of a prompt, so a row's output does not depend on its sequence's phase.
                         const RowRun cols[1] = {{rows, 1}};
+                        launches(g);
                         g.matmul(wt, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows, {cols, 1}, Dtype::bf16);
+                        const auto took = launches(g);
+                        const std::string wide = (nout + 15) / 16 < caps.compute_units ? "_wide" : "";
+                        const std::string kernel = rows <= 8 ? "llmx_bf16_cols1" : rows <= 16 ? "llmx_bf16_cols2" + wide : rows <= 32 ? "llmx_bf16_cols4" + wide : "llmx_bf16_tile_bf16";
+                        require(took.count(kernel) == 1 && took.size() == (rows > 8 && rows <= 32 ? 2u : 1u), "a " + at + " call of decode columns takes " + kernel + (rows <= 8 ? " on F32 X" : rows <= 32 ? " over the BF16 twin" : ""));
                         require(std::memcmp(read(g, *y1, nout * rows).data(), all.data(), nout * rows * 4) == 0, "a " + at + " call of decode columns has the BF16 tile's bits");
                         const RowRun mixed[2] = {{rows, 1}, {rows + 1, 64}};
                         g.matmul(wt, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows + 1, {mixed, 2}, Dtype::bf16);

@@ -58,6 +58,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Qwen 3.5-family linear-attention layers run one fused GPU step at every type, f16 included ([GPU backends](docs/src/backends-gpu.md)).
 - BF16 files run their prompts on TF32 tensor cores with CUDA, in the F16 precision class ([CUDA](docs/CUDA.md#bf16-prompt-tile)).
 - `--dtype bf16` runs BF16 files' prompts on BF16 tensor cores with CUDA ([CUDA](docs/CUDA.md#bf16-prompt-tile)).
+- `--dtype bf16` decodes BF16 files on BF16 tensor cores with CUDA, with the prompt's bits ([CUDA](docs/CUDA.md#bf16-decode-columns)).
 - Qwen3.6-27B decodes faster with ROCm on four MI50s as one tensor group at `--dtype int8` ([tensor split](docs/TENSOR-SPLIT.md)).
 - Qwen3.5 and Qwen3.6 decode each full attention layer in one ROCm launch ([kernel notes](docs/src/backends-gpu.md)).
 - ROCm and CUDA tensor groups sum one part of a prompt beside the other part's work, batched prompts included ([tensor split](docs/TENSOR-SPLIT.md)).

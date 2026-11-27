@@ -63,7 +63,7 @@ The auto-preference list advertises a dtype only after the backend implements th
 - Vulkan on the MI50 and the Radeon VII: F16 (qualified block-int16, wider F32, and a capability-gated NVFP4 tile input path), F32, and int8 where the device's profile prefers the integer dot product, as the MI50's under RADV does.
 - ROCm on the MI50: F16 (binary16 inputs with F32 sums for F16 weights' prompt tiles, block-int16 rows and prompt tiles for Q8_0, Q4_0, Q4_1, Q4_K, Q5_K, Q6_K, Q5_0, Q5_1, Q2_K, Q3_K, IQ4_NL, IQ4_XS, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ1_S, IQ1_M, Q1_0, Q2_0, MXFP4 and NVFP4 (NVFP4 under one factor a tensor; under one an expert it stays F32), F32 for F32, BF16, TQ1_0 and TQ2_0 weights and F16 weights' generated rows; qualification in [STATUS](STATUS.md)), F32, and int8 (block-int8 for the same types under the frozen int8 budget, F16 weights as in the F16 class, F32 for F32, BF16, TQ1_0 and TQ2_0 weights).
 - A device with BF16 arithmetic lists BF16 first once its BF16 kernels cover every reached family.
-- CUDA: F16 (the TF32 tile for BF16 weights' prompts, `f16-mma`), F32 and int8; an explicit BF16 is emulated, BF16 weights' prompts on the BF16 tile (`bf16-mma`) and every other product in F32, so it is not listed and auto never selects it.
+- CUDA: F16 (the TF32 tile for BF16 weights' prompts, `f16-mma`), F32 and int8; an explicit BF16 is emulated, BF16 weights' prompts and decode columns with the BF16 tile's bits (`bf16-mma`) and every other product in F32, so it is not listed and auto never selects it.
 
 Eligible Vulkan NVFP4 tiles can round F32 activations to binary16 inputs, then widen them for F32 products and sums. This path requires the device's F16 conversion and matching F16/F32 preservation controls; otherwise the tile uses F32 inputs. Packed weights and software decoding are unchanged. Device and model qualification is summarized in [STATUS](STATUS.md).
 
@@ -354,12 +354,15 @@ That model (`PROBED` in the tool) is calibrated first and the 12 stay beside it 
 
 ### BF16 group sums of the CUDA BF16 tile
 
-At `--dtype bf16` the tile (docs/CUDA.md, BF16 prompt tile) takes BF16 activations and BF16 weights on mma m16n8k16, whose 16 exact products the instruction sums by its own alignment, and adds each group's sum to the F32 sum in k order.
+At `--dtype bf16` the tile (docs/CUDA.md, BF16 prompt tile), and the decode columns with its bits (docs/CUDA.md, BF16 decode columns), take BF16 activations and BF16 weights on mma m16n8k16, whose 16 exact products the instruction sums by its own alignment, and adds each group's sum to the F32 sum in k order.
 `python tools/calibrate_dtype.py --class bf16-mma --output FILE` measures that class as the f16-mma class is measured, with the frozen BF16 class reproduced on each of the 30 fixtures first, the inputs rounded to BF16, groups of 16, and the BF16 budget as its limit.
-No probe of the instruction exists yet, so the sum models are single sums of 16 and chains of 8 and 4 at the TF32 probe's alignment (`1:rz:rz:inputs`, `:k8`, `:k4`) beside the 12 single-sum envelope models (`BF16_MODELS` in the tool).
+The sum models, chosen before the instruction was probed, are single sums of 16 and chains of 8 and 4 at the TF32 probe's alignment (`1:rz:rz:inputs`, `:k8`, `:k4`) beside the 12 single-sum envelope models (`BF16_MODELS` in the tool).
 Every model gave logit 0.02715269 and NLL 0.00129688 at most, the plain BF16 class on the same BF16 weights to the bit, so the cost is BF16 rounding and not the sums; the tile's own fixture measured at most 0.00496066 and 0.00031410.
 The record is `dtypes["bf16-mma"]` in `tests/data/dtype_budget.json`, and `common.hf_bounds` holds `bf16-mma` runs to the BF16 budget (0.05409974 and 0.00792457, 1.99 and 6.11 times the record's maxima).
 A card's probe must fit one of those models bit for bit before a candidate HF run counts; one that fits none is recalibrated with the fitted model first.
+The BF16 m16n8k16 probe on an RTX 3090 (sm_86, session 20261128-0624-S197, rig `cuda160/s/results/20261128-0624-S197/bf16-probe.log`) fits `1:rz:rz:inputs:k8` bit for bit over 3.84 million outputs in 15 sets, and `:field:k8`, which differs from it only where an input is subnormal: two chained sums of 8, one guard bit, truncated toward zero, the sum truncated to F32.
+The probe adds the accumulator as a term of the first sum, which is +0 here, since the tile and the decode columns take each mma from zero and add its result to the F32 sum, so the record stands for sm_86 without recalibration.
+On that card the 16k raw and chat-template sequences at `--dtype bf16` gave no misses against file-exact HF (docs/STATUS.md, CUDA BF16 products on tensor cores at --dtype bf16).
 
 ## 9. Precision and range (clarified 2026-09-30)
 

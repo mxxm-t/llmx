@@ -2257,6 +2257,91 @@ void walk_half8_combine_bits(Backend& g) {
         }
 }
 
+// llmx_moe_combine takes a block a (row, slice of 256 outputs): three rows in one call, from one base row or into y, with empty slots in two rows, have each row's bits from a call of that row alone (backend-rocm, `moe`).
+void combine_rows_bits(Backend& g) {
+    const auto count = [&](const std::map<std::string, size_t>& m, const std::string& name) { return m.count(name) ? m.at(name) : size_t(0); };
+    const size_t n_expert = 16, k = 8, rows = 3, nin = 544, ff = 2300;
+    const RowRun three[1] = {{rows, rows}}, one[1] = {{1, 1}};
+    const std::vector<float> wk = row_classes::values(rows * k, 960);
+    const std::vector<uint8_t> e = q8_matrix(nin, n_expert * ff, 961);
+    const std::vector<float> xk = row_classes::values(rows * k * nin, 962), ybase = row_classes::values(ff, 963), yinit = row_classes::values(rows * ff, 964);
+    std::vector<uint32_t> ids(rows * k);
+    for (size_t j = 0; j < rows * k; ++j) ids[j] = uint32_t((j * 5 + 3) % n_expert);
+    ids[0] = ids[5] = ids[2 * k + 7] = 0xffffffffu;
+    auto ea = g.adopt(e.data(), e.size()), xkb = g.adopt(xk.data(), xk.size() * 4), bb = g.adopt(ybase.data(), ybase.size() * 4);
+    auto wkb = g.adopt(wk.data(), wk.size() * 4), idb = g.adopt(ids.data(), ids.size() * 4);
+    for (const Dtype dt : {Dtype::f16, Dtype::int8})
+        for (const bool into : {false, true}) {
+            auto y = g.alloc(rows * ff * 4), y1 = g.alloc(rows * ff * 4);
+            g.write(*y, 0, yinit.data(), rows * ff * 4);
+            g.write(*y1, 0, yinit.data(), rows * ff * 4);
+            rocm_take_launches(g);
+            g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {ea.get(), 0}}, {xkb.get(), 0}, {y.get(), 0}, nin, ff, rows, {{idb.get(), 0}, {wkb.get(), 0}, k, n_expert}, {three, 1}, dt,
+                                 into ? nullptr : bb.get());
+            const auto l = rocm_take_launches(g);
+            for (size_t r = 0; r < rows; ++r)
+                g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {ea.get(), 0}}, {xkb.get(), r * k * nin}, {y1.get(), r * ff}, nin, ff, 1, {{idb.get(), r * k}, {wkb.get(), r * k}, k, n_expert},
+                                     {one, 1}, dt, into ? nullptr : bb.get());
+            const std::string at = std::string(dt == Dtype::int8 ? "8-bit" : "16-bit") + (into ? ", into y" : ", from one base row");
+            require(count(l, "llmx_moe_combine") == 1, "three rows of eight slots of 2300 outputs of 544 take one llmx_moe_combine, " + at);
+            require(same(read(g, *y, rows * ff), read(g, *y1, rows * ff)), "llmx_moe_combine's rows have the bits of each row combined alone, " + at);
+        }
+}
+// The query mix row form (llmx_query_mix_rows1 to 5) sums its queries four between two barriers (backend-rocm, `inkling2`).
+// 1 to 6 queries of 1, 3 and 5 items over 128 rows must have each row's bits from a one-row call, which the held build runs.
+void query_mix_rows_bits(Backend& g) {
+    const size_t rows = 128, dim = 2304;
+    for (const size_t n : {size_t(1), size_t(3), size_t(5)})
+        for (const size_t nq : {size_t(1), size_t(3), size_t(4), size_t(5), size_t(6)}) {
+            const size_t stride = n * dim + 32;
+            const std::vector<float> src = row_classes::values(rows * stride, uint32_t(980 + n)), qs = row_classes::values(nq * dim, uint32_t(990 + nq));
+            auto sb = g.adopt(src.data(), src.size() * 4), qb = g.adopt(qs.data(), qs.size() * 4), all = g.alloc(rows * nq * dim * 4), alone = g.alloc(rows * nq * dim * 4);
+            rocm_take_launches(g);
+            g.query_mix({{{all.get(), 0}, {sb.get(), 0}, {qb.get(), 0}, n, nq}}, rows, dim, stride, 1e-6f);
+            size_t row_form = 0;
+            for (const auto& [k, v] : rocm_take_launches(g)) row_form += k.rfind("llmx_query_mix_rows", 0) == 0 ? v : 0;
+            for (size_t r = 0; r < rows; ++r) g.query_mix({{{alone.get(), r * nq * dim}, {sb.get(), r * stride}, {qb.get(), 0}, n, nq}}, 1, dim, stride, 1e-6f);
+            const std::string at = std::to_string(n) + " items by " + std::to_string(nq) + " queries over " + std::to_string(rows) + " rows";
+            require(row_form == 1, at + ": one row form launch");
+            require(same(read(g, *all, rows * nq * dim), read(g, *alone, rows * nq * dim)), at + ": each row has the bits of a one-row call");
+        }
+}
+// silu_mul's twin builds take four values a thread: the output has the plain build's bits, and a product reading its twin has the bits of a product of a copy.
+// Flat and mapped, both classes, with gate and up on 16 bytes (float4 loads) and one value past them (scalar loads).
+void silu_twin_four_bits(Backend& g) {
+    const size_t n = 2304, nout = 40;
+    const std::vector<uint8_t> m = q8_matrix(n, nout, 970);
+    auto mb = g.adopt(m.data(), m.size());
+    const WeightView wv{quant::GGML_TYPE_Q8_0, {mb.get(), 0}};
+    for (const size_t rows : {size_t(1), size_t(7), size_t(64)}) {
+        const std::vector<float> gv = row_classes::values(rows * n + 2, 971), uv = row_classes::values(rows * n + 2, 972);
+        auto gb = g.adopt(gv.data(), gv.size() * 4), ub = g.adopt(uv.data(), uv.size() * 4), ob = g.alloc(rows * n * 4), pb = g.alloc((rows * n + 1) * 4), cb = g.alloc(rows * n * 4);
+        auto y = g.alloc(nout * rows * 4), yc = g.alloc(nout * rows * 4);
+        const RowRun prompt[1] = {{rows, rows}}, mixed[2] = {{1, 1}, {rows, rows - 1}};
+        for (const backend::Glu glu : {backend::Glu{}, backend::Glu{4.0f, backend::GluForm::softcap, 25.0f}})
+            for (const Dtype dt : {Dtype::f16, Dtype::int8})
+                for (const RowRuns runs : {RowRuns{prompt, 1}, RowRuns{mixed, rows > 1 ? size_t(2) : size_t(1)}})
+                    for (const size_t off : {size_t(0), size_t(1)}) {
+                    // n + 1 values take the plain build, one value a thread and no twin.
+                    g.silu_mul({pb.get(), 0}, {gb.get(), off}, {ub.get(), off}, rows * n + 1, glu);
+                    // The second pass is the one checked, since a product asks the twin of the call before it (backend_core.hpp, twin_out).
+                    size_t twins = 0;
+                    for (int pass = 0; pass < 2; ++pass) {
+                        rocm_take_launches(g);
+                        g.silu_mul({ob.get(), 0}, {gb.get(), off}, {ub.get(), off}, rows * n, glu, runs);
+                        g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, n, nout, rows, runs, dt);
+                        twins = 0;
+                        for (const auto& [k, v] : rocm_take_launches(g)) twins += k.rfind("llmx_twin", 0) == 0 ? v : 0;
+                        g.copy(*cb, 0, *ob, 0, rows * n * 4);
+                        g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, rows, runs, dt);
+                    }
+                    const std::string at = std::to_string(rows) + " rows of " + std::to_string(n) + (glu.form == backend::GluForm::softcap ? ", softcap" : ", silu") +
+                                           (dt == Dtype::int8 ? ", 8-bit" : ", 16-bit") + (runs.n == 1 ? ", one run" : ", two runs") + (off ? ", inputs off 16 bytes" : "");
+                    require(same(read(g, *ob, rows * n), read(g, *pb, rows * n)), at + ": the twin build's output has the plain build's bits");
+                    require(twins == 0 && same(read(g, *y, nout * rows), read(g, *yc, nout * rows)), at + ": a product of silu_mul's output reads its twin with the bits of a product of a copy");
+                }
+    }
+}
 // The hyper-connection mix's launches (llmx_hc_mix and its column builds) against the chain of ops they replace (Backend::hyper_mix's own steps), bit for bit, over 1 to 16 generated rows (backend-rocm, `twins`).
 // Each column of a launch of several is also the one-column launch's, so verify rows mix as decode rows; with `other`, another device's backend is made current before each fused call, as a layer split's earlier stage leaves it.
 void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
@@ -6162,6 +6247,7 @@ int main(int argc, char** argv) {
             held_gate_mix_twin(*g);
             query_mix_norm_planes(*g);
             normed_gate_mix_steps(*g);
+            query_mix_rows_bits(*g);
             conv_ring_paths(*g);
             std::cout << (failures ? "backend-rocm inkling2: FAIL\n" : "backend-rocm inkling2: PASS\n");
             return failures ? 1 : 0;
@@ -6185,6 +6271,7 @@ int main(int argc, char** argv) {
             moe().experts_add(*g);
             walk_rows_bits(*g);
             walk_half8_combine_bits(*g);
+            combine_rows_bits(*g);
             step_walk_glu(*g);
             dense_walk_glu(*g);
             std::cout << (failures ? "backend-rocm moe: FAIL\n" : "backend-rocm moe: PASS\n");
@@ -6284,6 +6371,8 @@ int main(int argc, char** argv) {
         step_conv_store(*g);
         step_walk_glu(*g);
         norm_row64(*g);
+        silu_twin_four_bits(*g);
+        query_mix_rows_bits(*g);
         held_gate_mix_twin(*g);
         query_mix_norm_planes(*g);
         normed_gate_mix_steps(*g);
@@ -6315,6 +6404,7 @@ int main(int argc, char** argv) {
         moe_rows_bits(*g);
         walk_rows_bits(*g);
         walk_half8_combine_bits(*g);
+        combine_rows_bits(*g);
         pair_rows_bits(*g);
         fused_norm_rope_kv(*g);
         attention_twins(*g, Dtype::f16);

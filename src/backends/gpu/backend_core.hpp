@@ -3137,7 +3137,9 @@ public:
         const Kernel k = !t.q ? kSiluMul : t.int8 ? kSiluMulTwin8 : kSiluMulTwin16, build = twin_build(k, map);
         Args args(d, g, u, nn, limit, fm, up_limit, q, td, t.s);
         if (build != k) args.put(map);
-        launch_writing({{d, n}}, build, (unsigned)((n + kThreads - 1) / kThreads), 1, args);
+        // A twin build takes four values a thread (kernels/f32.gpu, silu_mul).
+        const size_t per = t.q ? 4 : 1;
+        launch_writing({{d, n}}, build, (unsigned)((n / per + kThreads - 1) / kThreads), 1, args);
         keep(t, d, n);
     }
     // A row a block of 64, its reductions in one tree of 64 pairs (kernels/f32.gpu, llmx_moe_route).
@@ -3207,13 +3209,13 @@ public:
         const float* part = (const float*)as_gpu<Api>(*moe_out_).data();
         const float* w = f32(routing.weights);
         const float* id = f32(routing.ids);
-        unsigned long long nr = nrows, no = nout;
+        unsigned long long no = nout;
         unsigned kk = (unsigned)k;
         // The rows start from `from`'s row, read in this launch (stride 0), or from Y itself.
         const float* y0 = from ? (const float*)as_gpu<Api>(*from).data() : y;
         unsigned long long y0s = from ? 0 : nout;
-        const Args args(y, part, w, id, nr, no, kk, y0, y0s);
-        launch_writing({{y, size_mul(nrows, nout)}}, kMoeCombine, (unsigned)((nrows * nout + kThreads - 1) / kThreads), 1, args);
+        const Args args(y, part, w, id, no, kk, y0, y0s);
+        launch_writing({{y, size_mul(nrows, nout)}}, kMoeCombine, u32(nrows), (unsigned)((nout + kThreads - 1) / kThreads), args);
     }
     // A routed down whose product the walk build would take adds its entries' weighted sum in the product's launch, up to kWalkEntries entries a row (kernels/int16.gpu, q8_0_walk_combine).
     // Each entry keeps its one-column bits and the sum moe_combine's order, so the launch gives the two launches' bits; false leaves the call to them.

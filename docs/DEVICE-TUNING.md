@@ -608,6 +608,10 @@ So the limit is the twin rule a value a lane (5 + 4 LDS exchanges a value, byte 
 Null: one wave a row holding 36 values a lane in the value-a-lane twin is slower, 193 against 143 us at 1024 rows and 140 against 68 at 512, its stores and the next value's loads waiting on one vmcnt.
 Four consecutive values a lane with twin_four (8 lanes a block, one dword code store) keeps the bits: norm and twin 133 to 58 us at 1024 rows, 257 to 104 at 2048 and 58 to 34 at 512; at 4096 values 213 to 128 and 408 to 229; under about two rows a compute unit the held build stays faster (64 rows: 15.7 against 17.0).
 A 64-thread block a row that streams the sum and reads the row again matches holding its values (58.2 against 58.7 us), so one build takes every width; 16 rows in a 1024-thread block lose (80.8). The twin alone four a lane: 99 to 54 us at 1024 rows, 189 to 92 at 2048.
+The GLU, combine and query mix around them (INKPP15, one MI50, back-to-back medians, inkpp15/r9-r13): `llmx_silu_mul_twin8` at 4718592 values runs 200 us against a 69.5 us byte floor and 84 us copy floor; the GLU math is about 90 us and the twin about 90, and the store is not the limit.
+Four values a thread with twin_four takes it to 143-145 us with the same bits as float4 loads, but scalar loads run 299 us and the power-of-two reciprocal for the gate cap 287, so the float4 form needs its operands on 16 bytes.
+`llmx_moe_combine` at 1024 rows x 2304, k 8: 174 us to 143-144 with a block a row slice (same bits), against a plain floor of 151 and 105 of bytes at 900 GB/s, so it sits at the bandwidth wall.
+`llmx_query_mix_rows` at 1024 rows of 2304: the items' inverse RMS summed once and four queries between two barriers keep the bits, parity at one query (N 5: 89.9 to 89.3 us) and 8-17% at three to six (N 5 nq 4: 188.6 to 156.2, nq 6: 263.6 to 223.6).
 
 ### Open prefill headroom, ranked
 

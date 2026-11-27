@@ -957,18 +957,25 @@ extern "C" __global__ void llmx_group_add_check(const unsigned* patterns, int np
 // A limit above 0 takes silu(min(g, limit)) * clamp(u, -limit, limit), each form in the CPU's order with a NaN passing through (docs/DEEPSEEK4.md, docs/MINIMAX.md, docs/src/backends-gpu.md).
 template <typename QT, int L>
 __device__ void silu_mul(float* dst, const float* gate, const float* up, unsigned long long n, float limit, int form, float up_limit, QT* q, float* d, void* s, const TwinMap* m) {
-    const unsigned long long i = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;
-    float o = 0.0f;
-    if (i < n) {
-        o = glu_value(gate[i], up[i], limit, form, up_limit);
-        dst[i] = o;
-    }
-    if (L) {
-        const float amax = block_amax(o);
-        if (i < n) {
-            const unsigned long long b = twin_block(m, i / 32);
-            twin_sums<QT, 32>(twin_value<QT, L>(o, amax, q + b * 32 + i % 32, d + b, (int)(i % 32)), (int)(i % 32), s, b);
+    if constexpr (L != 0) {
+        // A twin build takes four values a thread, n a multiple of 32, its twin by twin_four (8 threads a block); operands on 16 bytes move as float4, which scalar loads run at half the speed of.
+        const unsigned long long e = ((unsigned long long)blockIdx.x * kThreads + threadIdx.x) * 4;
+        if (e >= n) return;
+        float4 o;
+        if ((((uintptr_t)dst | (uintptr_t)gate | (uintptr_t)up) & 15) == 0) {
+            const float4 g = *(const float4*)(gate + e), u = *(const float4*)(up + e);
+            o = make_float4(glu_value(g.x, u.x, limit, form, up_limit), glu_value(g.y, u.y, limit, form, up_limit), glu_value(g.z, u.z, limit, form, up_limit), glu_value(g.w, u.w, limit, form, up_limit));
+            *(float4*)(dst + e) = o;
+        } else {
+            dst[e] = o.x = glu_value(gate[e], up[e], limit, form, up_limit);
+            dst[e + 1] = o.y = glu_value(gate[e + 1], up[e + 1], limit, form, up_limit);
+            dst[e + 2] = o.z = glu_value(gate[e + 2], up[e + 2], limit, form, up_limit);
+            dst[e + 3] = o.w = glu_value(gate[e + 3], up[e + 3], limit, form, up_limit);
         }
+        twin_four<QT, L>(o, e, twin_block(m, e / 32), q, d, s);
+    } else {
+        const unsigned long long i = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;
+        if (i < n) dst[i] = glu_value(gate[i], up[i], limit, form, up_limit);
     }
 }
 extern "C" __global__ void llmx_silu_mul(float* dst, const float* gate, const float* up, unsigned long long n, float limit, int form, float up_limit, short* q, float* d, void* s) {
@@ -1538,12 +1545,13 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix(QueryMixAr
 // The calls whose mixes take at most four items each (backend_core.hpp, kQueryMixFew): 64 VGPRs where the full build takes 188, 0.54-0.80 of its time at 2304 values and the same bits.
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix4(QueryMixArgs a) { query_mix_build<4>(a, blockIdx.x, blockIdx.y); }
 
+constexpr unsigned kRowsQueries = 4;   // the queries query_mix_rows sums between two barriers
 // A block a row of item 0's mix of N held items over all its queries: the row loads and its squares' sums once, then each query as query_mix_held sums it, the same bits.
 // One build a count, since a kernel takes the registers of its widest count; the row form takes a call's rows as its blocks, so the host sends it calls of at least a block a compute unit.
 template <unsigned N>
 __device__ inline void query_mix_rows(const QueryMixArgs& a) {
     constexpr unsigned W = kThreads / GPU_WAVE, J = kQueryMixSteps;
-    __shared__ float lss[N * W], ldt[N * W];
+    __shared__ float lss[N * W], ldt[kRowsQueries * N * W];
     const QueryMixArgs::Item& it = a.item[0];
     const unsigned dim = a.dim, nq = it.nq;
     const float* row = it.src + blockIdx.x * a.stride;
@@ -1565,50 +1573,63 @@ __device__ inline void query_mix_rows(const QueryMixArgs& a) {
         if (lane == 0) lss[i * W + wave] = ss;
     }
     const float root = sqrtf((float)dim);
-    for (unsigned q = 0; q < nq; ++q) {
-        const float* qv = it.queries + (unsigned long long)q * dim;
-        float v[J], dt[N], p[N], rs[N];
+    // The items inverse RMS do not depend on the query, so they are summed once; queries go in chunks of kRowsQueries, one barrier a chunk.
+    __syncthreads();
+    float rs[N];
 #pragma unroll
-        for (unsigned j = 0; j < J; ++j) {
-            const unsigned d = threadIdx.x + j * kThreads;
-            v[j] = d < dim ? qv[d] : 0.0f;
+    for (unsigned i = 0; i < N; ++i) {
+        float s = 0.0f;
+        for (unsigned w = 0; w < W; ++w) s += lss[i * W + w];
+        rs[i] = 1.0f / sqrtf(s / (float)dim + a.eps);
+    }
+    for (unsigned q0 = 0; q0 < nq; q0 += kRowsQueries) {
+        const unsigned qn = nq - q0 < kRowsQueries ? nq - q0 : kRowsQueries;
+        // The previous chunks sums are read before this ones overwrite them.
+        if (q0) __syncthreads();
+        for (unsigned qq = 0; qq < qn; ++qq) {
+            const float* qv = it.queries + (unsigned long long)(q0 + qq) * dim;
+            float v[J], dt[N];
+#pragma unroll
+            for (unsigned j = 0; j < J; ++j) {
+                const unsigned d = threadIdx.x + j * kThreads;
+                v[j] = d < dim ? qv[d] : 0.0f;
+            }
+#pragma unroll
+            for (unsigned i = 0; i < N; ++i) dt[i] = 0.0f;
+#pragma unroll
+            for (unsigned j = 0; j < J; ++j)
+                if (threadIdx.x + j * kThreads < dim)
+#pragma unroll
+                    for (unsigned i = 0; i < N; ++i) dt[i] = fmaf(v[j], x[i][j], dt[i]);
+#pragma unroll
+            for (unsigned i = 0; i < N; ++i) dt[i] = wave_sum(dt[i]);
+            if (lane == 0)
+#pragma unroll
+                for (unsigned i = 0; i < N; ++i) ldt[(qq * N + i) * W + wave] = dt[i];
         }
-#pragma unroll
-        for (unsigned i = 0; i < N; ++i) dt[i] = 0.0f;
-#pragma unroll
-        for (unsigned j = 0; j < J; ++j)
-            if (threadIdx.x + j * kThreads < dim)
-#pragma unroll
-                for (unsigned i = 0; i < N; ++i) dt[i] = fmaf(v[j], x[i][j], dt[i]);
-#pragma unroll
-        for (unsigned i = 0; i < N; ++i) dt[i] = wave_sum(dt[i]);
-        // The previous query's sums are read before this one's overwrite them.
-        if (q) __syncthreads();
-        if (lane == 0)
-#pragma unroll
-            for (unsigned i = 0; i < N; ++i) ldt[i * W + wave] = dt[i];
         __syncthreads();
-        float top = -INFINITY, total = 0.0f;
+        for (unsigned qq = 0; qq < qn; ++qq) {
+            float p[N], top = -INFINITY, total = 0.0f;
 #pragma unroll
-        for (unsigned i = 0; i < N; ++i) {
-            float s = 0.0f, t = 0.0f;
-            for (unsigned w = 0; w < W; ++w) s += lss[i * W + w], t += ldt[i * W + w];
-            rs[i] = 1.0f / sqrtf(s / (float)dim + a.eps);
-            p[i] = t * rs[i] / root;
-            top = fmaxf(top, p[i]);
-        }
+            for (unsigned i = 0; i < N; ++i) {
+                float t = 0.0f;
+                for (unsigned w = 0; w < W; ++w) t += ldt[(qq * N + i) * W + w];
+                p[i] = t * rs[i] / root;
+                top = fmaxf(top, p[i]);
+            }
 #pragma unroll
-        for (unsigned i = 0; i < N; ++i) total += (p[i] = expf(p[i] - top));
+            for (unsigned i = 0; i < N; ++i) total += (p[i] = expf(p[i] - top));
 #pragma unroll
-        for (unsigned i = 0; i < N; ++i) p[i] = p[i] * rs[i] / total;
-        float* o = it.out + ((unsigned long long)blockIdx.x * nq + q) * dim;
+            for (unsigned i = 0; i < N; ++i) p[i] = p[i] * rs[i] / total;
+            float* o = it.out + ((unsigned long long)blockIdx.x * nq + q0 + qq) * dim;
 #pragma unroll
-        for (unsigned j = 0; j < J; ++j) {
-            const unsigned d = threadIdx.x + j * kThreads;
-            float acc = 0.0f;
+            for (unsigned j = 0; j < J; ++j) {
+                const unsigned d = threadIdx.x + j * kThreads;
+                float acc = 0.0f;
 #pragma unroll
-            for (unsigned i = 0; i < N; ++i) acc = fmaf(p[i], x[i][j], acc);
-            if (d < dim) o[d] = acc;
+                for (unsigned i = 0; i < N; ++i) acc = fmaf(p[i], x[i][j], acc);
+                if (d < dim) o[d] = acc;
+            }
         }
     }
 }
@@ -5258,12 +5279,12 @@ extern "C" __global__ void __launch_bounds__(kRouteThreads) llmx_moe_route(const
 }
 
 // y = y0 + the routed down projection's slots weighted in order (backend.hpp, matmul_experts_add) in Vulkan's order: slot 0's product is the sum, and each later one is rounded, then added.
-// A slot without an expert adds nothing; y0 is y itself (stride n) or one base row (stride 0).
-extern "C" __global__ void llmx_moe_combine(float* y, const float* part, const float* weights, const unsigned* ids, unsigned long long rows, unsigned long long n, unsigned k,
+// A slot without an expert adds nothing, y0 is y itself (stride n) or one base row (stride 0), and a block is row blockIdx.x slice blockIdx.y, so its ids and weights are uniform loads.
+extern "C" __global__ void llmx_moe_combine(float* y, const float* part, const float* weights, const unsigned* ids, unsigned long long n, unsigned k,
                                             const float* y0, unsigned long long y0_stride) {
-    const unsigned long long i = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;
-    if (i >= rows * n) return;
-    const unsigned long long r = i / n, o = i - r * n;
+    const unsigned long long r = blockIdx.x, o = (unsigned long long)blockIdx.y * kThreads + threadIdx.x;
+    if (o >= n) return;
+    const unsigned long long i = r * n + o;
     float s = 0.0f;
     for (unsigned j = 0; j < k; ++j)
         if (ids[r * k + j] != kNoExpert) {

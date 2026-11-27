@@ -1158,6 +1158,18 @@ struct Bits {
                         exact_close(all, part, "a " + at + " BF16 tile against the double sum on BF16 inputs");
                         g.matmul(wt, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows + 1, {}, Dtype::bf16);
                         require(std::memcmp(read(g, *y1, nout * rows).data(), all.data(), nout * rows * 4) == 0, "a " + at + " BF16 tile row keeps its bits in a call of one row more");
+                        // Decode columns at bf16 have the BF16 tile's bits of the same rows, alone and ahead of a prompt, so a row's output does not depend on its sequence's phase.
+                        const RowRun cols[1] = {{rows, 1}};
+                        g.matmul(wt, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows, {cols, 1}, Dtype::bf16);
+                        require(std::memcmp(read(g, *y1, nout * rows).data(), all.data(), nout * rows * 4) == 0, "a " + at + " call of decode columns has the BF16 tile's bits");
+                        const RowRun mixed[2] = {{rows, 1}, {rows + 1, 64}};
+                        g.matmul(wt, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows + 1, {mixed, 2}, Dtype::bf16);
+                        require(std::memcmp(read(g, *y1, nout * rows).data(), all.data(), nout * rows * 4) == 0, "a " + at + " call's decode columns ahead of a prompt row have the BF16 tile's bits");
+                        // A group of projections of one X, as q, k and v take, has each one's bits of its own call, so a decode row's output does not depend on how many rows share its step.
+                        auto y2 = g.alloc(nout * rows * 4), y3 = g.alloc(nout * rows * 4);
+                        g.matmul_group({Projection{wt, {y2.get(), 0}, nout}, Projection{wt, {y3.get(), 0}, nout}}, {xb.get(), 0}, nin, rows, {cols, 1}, Dtype::bf16);
+                        require(std::memcmp(read(g, *y2, nout * rows).data(), all.data(), nout * rows * 4) == 0 && std::memcmp(read(g, *y3, nout * rows).data(), all.data(), nout * rows * 4) == 0,
+                                "a " + at + " group call of decode columns has the BF16 tile's bits in each projection");
                     }
                 }
     }

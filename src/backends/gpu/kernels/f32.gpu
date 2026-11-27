@@ -2954,15 +2954,16 @@ __device__ __forceinline__ float4 tile_values(const uint2& w) {
                        __half2float(__ushort_as_half((unsigned short)(w.y & 0xffffu))), __half2float(__ushort_as_half((unsigned short)(w.y >> 16))));
 }
 
-// Attention of a prompt's rows in Vulkan's tile design, causal or under FULL over the whole prompt: a block a tile of 32 rows of a view and a head, DIM 64, 128 or 256; REL is attention_rel_sink's form (docs/src/backends-gpu.md).
-// A row's softmax runs online over the tiles from token 0 in order, so its result depends on its own history alone.
+// Attention of a prompt's rows in Vulkan's tile design, causal or under FULL over the whole prompt, a block a tile of attention_tile_queries(DIM) rows of a view and a head, DIM 64, 128 or 256 (docs/src/backends-gpu.md).
+// A row's softmax runs online over the tiles from token 0 in order, so its result depends on its own history alone; a lane group holds RPG rows 32 apart and reads each staged key and value once for all of them.
 template <int DIM, bool REL = false, bool HALVES = false, bool FULL = false>
 __device__ inline void attention_tile(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head,
                                       int heads_kv, int bt, int k_half, int v_half, float scale, const RelTile& rt = RelTile{}) {
     // HALVES, for an f16 cache, stages the keys and values as halves, widened inside the products, and loads a tile ahead; the widening is exact, so its bits are the f32 staging's.
     static_assert(!(REL && HALVES), "the relative form reads f32 keys");
     static_assert(!(REL && FULL), "the relative form is causal");
-    constexpr int TQ = 32, TK = 2048 / DIM, OWN = TK / 8, RUNS = DIM / 32;
+    constexpr int TQ = (int)gpu_shape::attention_tile_queries(DIM), RPG = TQ / 32, TK = 2048 / DIM, OWN = TK / 8, RUNS = DIM / 32;
+    static_assert(TQ % 32 == 0 && (!(REL || HALVES) || RPG == 1), "a tile is whole lane groups of 32 rows, one under REL and HALVES");
     constexpr bool FOLDED = (DIM == 256 || FULL) && !REL;
     constexpr int FOLD = 256 / TK;
     // The 256-wide HALVES tile alone: its folded totals live in the rows' output, its block index is carried and its runs are staged in pairs (docs/src/backends-gpu.md).
@@ -2972,7 +2973,10 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
     using Word = std::conditional_t<HALVES, uint2, float4>;
     __shared__ Word ks[TK * DIM / 4];
     __shared__ Word vs[TK * DIM / 4];
-    __shared__ float ps[TQ * TK];
+    // A weight row is padded to TK + 8 floats, so the row groups of a wave read and write their weights in distinct banks.
+    constexpr int PS = TK + 8;
+    constexpr bool XK = RPG > 1;   // faster only on the 64-row build (docs/DEVICE-TUNING.md, Vision attention tile of 64 rows)
+    __shared__ float ps[TQ * PS];
     __shared__ float rsl[TQ * RV];     // REL: the tile rows' relative values
     __shared__ float tbl[RV * SPAN];   // REL: the table's columns of the distances a chunk meets, zero outside [0, extent)
     const int wg = blockIdx.x;
@@ -3001,37 +3005,49 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
     const int tile = (nq + TQ - 1) / TQ - 1 - local / n_head, h = local % n_head;
     const int kvh = h / (n_head / heads_kv);
     const int lid = threadIdx.x, r = lid >> 3, lane = lid & 7;
-    const int b = tile * TQ + r;
-    const bool live = b < nq;
-    const unsigned long long qrow = (unsigned long long)(row0 + (b < nq ? b : nq - 1)) * n_head + h, qbase = qrow * DIM;
+    int b[RPG];
+    bool live[RPG];
+    unsigned long long qrow[RPG], qbase[RPG];
+    LLMX_UNROLL
+    for (int s = 0; s < RPG; ++s) {
+        b[s] = tile * TQ + r + 32 * s;
+        live[s] = b[s] < nq;
+        qrow[s] = (unsigned long long)(row0 + (b[s] < nq ? b[s] : nq - 1)) * n_head + h, qbase[s] = qrow[s] * DIM;
+    }
     // REL scales the dot as attention_rel_sink does, (q.k) scale + bias; the plain tile scales q first.
     const float qscale = REL ? 1.0f : scale;
-    float4 qv[RUNS], acc[RUNS], tot[RUNS];
-    LLMX_UNROLL
-    for (int k = 0; k < RUNS; ++k) {
-        const int d = 32 * k + 4 * lane;
-        qv[k] = make_float4(Q[qbase + d] * qscale, Q[qbase + d + 1] * qscale, Q[qbase + d + 2] * qscale, Q[qbase + d + 3] * qscale);
-        acc[k] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-        tot[k] = acc[k];
-        if constexpr (IN_OUT)
-            if (live) O[qbase + d] = 0.0f, O[qbase + d + 1] = 0.0f, O[qbase + d + 2] = 0.0f, O[qbase + d + 3] = 0.0f;
-    }
-    float m = -INFINITY, l = 0.0f, tm = -INFINITY, tl = 0.0f;
+    float4 qv[RPG][RUNS], acc[RPG][RUNS], tot[RPG][RUNS];
+    float m[RPG], l[RPG], tm[RPG], tl[RPG];
     // Folded (256 wide, or FULL) the total's denominator carries its rounding in tll, a two-float sum, since its rounding over the folds is a scale error of the whole row (docs/src/backends-gpu.md).
-    float tll = 0.0f;
-    const int tile_end = FULL ? hist + nq : min(hist + tile * TQ + TQ, hist + nq), my_end = FULL ? hist + nq : hist + b + 1;
+    float tll[RPG];
+    int my_end[RPG];
+    const int tile_end = FULL ? hist + nq : min(hist + tile * TQ + TQ, hist + nq);
+    LLMX_UNROLL
+    for (int s = 0; s < RPG; ++s) {
+        LLMX_UNROLL
+        for (int k = 0; k < RUNS; ++k) {
+            const int d = 32 * k + 4 * lane;
+            qv[s][k] = make_float4(Q[qbase[s] + d] * qscale, Q[qbase[s] + d + 1] * qscale, Q[qbase[s] + d + 2] * qscale, Q[qbase[s] + d + 3] * qscale);
+            acc[s][k] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+            tot[s][k] = acc[s][k];
+            if constexpr (IN_OUT)
+                if (live[s]) O[qbase[s] + d] = 0.0f, O[qbase[s] + d + 1] = 0.0f, O[qbase[s] + d + 2] = 0.0f, O[qbase[s] + d + 3] = 0.0f;
+        }
+        m[s] = -INFINITY, l[s] = 0.0f, tm[s] = -INFINITY, tl[s] = 0.0f, tll[s] = 0.0f;
+        my_end[s] = FULL ? hist + nq : hist + b[s] + 1;
+    }
     [[maybe_unused]] int my_lo = 0;
     int t_first = 0;
     if constexpr (REL) {
         // The sink starts the row's sum at one with its logit as the maximum.
-        m = rt.sink[qrow];
-        l = 1.0f;
+        m[0] = rt.sink[qrow[0]];
+        l[0] = 1.0f;
         for (int i = lid; i < TQ * RV; i += kThreads) {
             const int rb = tile * TQ + i / RV, k = i % RV;
             rsl[i] = k < (int)rt.NR ? rt.rel[((unsigned long long)(row0 + (rb < nq ? rb : nq - 1)) * n_head + h) * rt.NR + k] : 0.0f;
         }
         const int first = hist + tile * TQ, w = (int)rt.window;
-        my_lo = w && my_end > w ? my_end - w : 0;
+        my_lo = w && my_end[0] > w ? my_end[0] - w : 0;
         t_first = (w && first + 1 > w ? first + 1 - w : 0) / TK * TK;
     }
     // A thread stages one chunk of eight keys and eight values a tile (and REL TB table columns); REL loads them into registers a tile ahead, so the loads run under the previous tile's sums.
@@ -3126,87 +3142,105 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
         __syncthreads();
         if (AHEAD && t0 + TK < tile_end) fetch(t0 + TK);
         // Partial dots eight tokens at a time over the lane's dimensions, then the butterfly, which leaves token 8 g + lane's score in this lane.
-        float sc[OWN];
-        float mt = -INFINITY;
+        // With two rows a lane group (XK) lane l's j-th dot is of key j ^ l, so each step adds its partner's value with no select, the same sums in the same order.
+        float sc[RPG][OWN];
+        float mt[RPG];
+        LLMX_UNROLL
+        for (int s = 0; s < RPG; ++s) mt[s] = -INFINITY;
         LLMX_UNROLL
         for (int g = 0; g < OWN; ++g) {
-            float part[8];
+            float part[RPG][8];
             if constexpr (IN_OUT) {
                 // The sums and their order are the other forms', a token's two halves in turn, each read while the half before it is multiplied; IN_OUT has one group of eight tokens.
                 read_half(kq, ks, 0);
                 LLMX_UNROLL
-                for (int j = 0; j < 8; ++j) part[j] = 0.0f;
+                for (int j = 0; j < 8; ++j) part[0][j] = 0.0f;
                 LLMX_UNROLL
                 for (int u = 0; u < 16; ++u) {
                     if (u + 1 < 16) read_half(kq, ks, u + 1);
-                    float s = part[u >> 1];
+                    float s = part[0][u >> 1];
                     LLMX_UNROLL
                     for (int e = 0; e < HT; ++e) {
                         const int k = HT * (u & 1) + e;
                         const float4 kk = tile_values(kq[k]);
-                        s = fmaf(qv[k].x, kk.x, s);
-                        s = fmaf(qv[k].y, kk.y, s);
-                        s = fmaf(qv[k].z, kk.z, s);
-                        s = fmaf(qv[k].w, kk.w, s);
+                        s = fmaf(qv[0][k].x, kk.x, s);
+                        s = fmaf(qv[0][k].y, kk.y, s);
+                        s = fmaf(qv[0][k].z, kk.z, s);
+                        s = fmaf(qv[0][k].w, kk.w, s);
                     }
-                    part[u >> 1] = s;
+                    part[0][u >> 1] = s;
                 }
                 // The first half of the values is read here, under the butterfly and the weights, which the barrier before the dots allows.
                 read_half(vq, vs, 0);
             } else {
                 LLMX_UNROLL
                 for (int j = 0; j < 8; ++j) {
-                    float s = 0.0f;
+                    float dot[RPG];
+                    LLMX_UNROLL
+                    for (int s = 0; s < RPG; ++s) dot[s] = 0.0f;
                     LLMX_UNROLL
                     for (int k = 0; k < RUNS; ++k) {
-                        const float4 kk = tile_values(ks[word(8 * g + j, k)]);
-                        s = fmaf(qv[k].x, kk.x, s);
-                        s = fmaf(qv[k].y, kk.y, s);
-                        s = fmaf(qv[k].z, kk.z, s);
-                        s = fmaf(qv[k].w, kk.w, s);
+                        const float4 kk = tile_values(ks[word(8 * g + (XK ? j ^ lane : j), k)]);
+                        LLMX_UNROLL
+                        for (int s = 0; s < RPG; ++s) {
+                            dot[s] = fmaf(qv[s][k].x, kk.x, dot[s]);
+                            dot[s] = fmaf(qv[s][k].y, kk.y, dot[s]);
+                            dot[s] = fmaf(qv[s][k].z, kk.z, dot[s]);
+                            dot[s] = fmaf(qv[s][k].w, kk.w, dot[s]);
+                        }
                     }
-                    part[j] = s;
+                    LLMX_UNROLL
+                    for (int s = 0; s < RPG; ++s) part[s][j] = dot[s];
                 }
             }
             LLMX_UNROLL
-            for (int half = 4; half >= 1; half /= 2) {
-                const bool upper = (lane & half) != 0;
+            for (int s = 0; s < RPG; ++s)
                 LLMX_UNROLL
-                for (int j = 0; j < half; ++j) {
-                    const float lo = part[j], hi = part[j + half];
-                    part[j] = (upper ? hi : lo) + shuffle_xor(upper ? lo : hi, half, 8);
+                for (int half = 4; half >= 1; half /= 2) {
+                    const bool upper = (lane & half) != 0;
+                    LLMX_UNROLL
+                    for (int j = 0; j < half; ++j) {
+                        const float lo = part[s][j], hi = part[s][j + half];
+                        part[s][j] = XK ? lo + lane_xor(hi, half) : (upper ? hi : lo) + lane_xor(upper ? lo : hi, half);
+                    }
                 }
-            }
             if constexpr (REL) {
                 const int t = t0 + 8 * g + lane, c = r + TK - 1 - (8 * g + lane);
                 float bias = 0.0f;
                 for (int k = 0; k < (int)rt.NR; ++k) bias = fmaf(rsl[r * RV + k], tbl[k * SPAN + c], bias);
-                sc[g] = t < my_end && t >= my_lo ? part[0] * scale + bias : -INFINITY;
+                sc[0][g] = t < my_end[0] && t >= my_lo ? part[0][0] * scale + bias : -INFINITY;
+                mt[0] = fmaxf(mt[0], sc[0][g]);
             } else {
-                sc[g] = t0 + 8 * g + lane < my_end ? part[0] : -INFINITY;
+                LLMX_UNROLL
+                for (int s = 0; s < RPG; ++s) {
+                    sc[s][g] = t0 + 8 * g + lane < my_end[s] ? part[s][0] : -INFINITY;
+                    mt[s] = fmaxf(mt[s], sc[s][g]);
+                }
             }
-            mt = fmaxf(mt, sc[g]);
         }
-        mt = fmaxf(mt, shuffle_xor(mt, 1, 8));
-        mt = fmaxf(mt, shuffle_xor(mt, 2, 8));
-        mt = fmaxf(mt, shuffle_xor(mt, 4, 8));
-        const float mn = fmaxf(m, mt);
-        // A row with nothing unmasked yet keeps m at -inf; its weights are zero rather than the NaN of inf - inf.
-        const float corr = mn == -INFINITY ? 1.0f : expf(m - mn);
-        float sum = 0.0f;
         LLMX_UNROLL
-        for (int g = 0; g < OWN; ++g) {
-            const float w = sc[g] == -INFINITY ? 0.0f : expf(sc[g] - mn);
-            ps[r * TK + 8 * g + lane] = w;
-            sum += w;
+        for (int s = 0; s < RPG; ++s) {
+            mt[s] = fmaxf(mt[s], lane_xor(mt[s], 1));
+            mt[s] = fmaxf(mt[s], lane_xor(mt[s], 2));
+            mt[s] = fmaxf(mt[s], lane_xor(mt[s], 4));
+            const float mn = fmaxf(m[s], mt[s]);
+            // A row with nothing unmasked yet keeps m at -inf; its weights are zero rather than the NaN of inf - inf.
+            const float corr = mn == -INFINITY ? 1.0f : expf(m[s] - mn);
+            float sum = 0.0f;
+            LLMX_UNROLL
+            for (int g = 0; g < OWN; ++g) {
+                const float w = sc[s][g] == -INFINITY ? 0.0f : expf(sc[s][g] - mn);
+                ps[(r + 32 * s) * PS + 8 * g + lane] = w;
+                sum += w;
+            }
+            sum += lane_xor(sum, 1);
+            sum += lane_xor(sum, 2);
+            sum += lane_xor(sum, 4);
+            l[s] = fmaf(l[s], corr, sum);
+            m[s] = mn;
+            LLMX_UNROLL
+            for (int k = 0; k < RUNS; ++k) acc[s][k] = make_float4(acc[s][k].x * corr, acc[s][k].y * corr, acc[s][k].z * corr, acc[s][k].w * corr);
         }
-        sum += shuffle_xor(sum, 1, 8);
-        sum += shuffle_xor(sum, 2, 8);
-        sum += shuffle_xor(sum, 4, 8);
-        l = fmaf(l, corr, sum);
-        m = mn;
-        LLMX_UNROLL
-        for (int k = 0; k < RUNS; ++k) acc[k] = make_float4(acc[k].x * corr, acc[k].y * corr, acc[k].z * corr, acc[k].w * corr);
         // A row's weights are its own eight lanes', which share a wave.
         lanes_sync();
         // The weighted sum of the tile's values.
@@ -3215,64 +3249,72 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
             LLMX_UNROLL
             for (int u = 0; u < 2 * TK; ++u) {
                 if (u + 1 < 2 * TK) read_half(vq, vs, u + 1);
-                if ((u & 1) == 0) w = ps[r * TK + (u >> 1)];
+                if ((u & 1) == 0) w = ps[r * PS + (u >> 1)];
                 LLMX_UNROLL
                 for (int e = 0; e < HT; ++e) {
                     const int k = HT * (u & 1) + e;
                     const float4 vv = tile_values(vq[k]);
-                    acc[k] = make_float4(fmaf(w, vv.x, acc[k].x), fmaf(w, vv.y, acc[k].y), fmaf(w, vv.z, acc[k].z), fmaf(w, vv.w, acc[k].w));
+                    acc[0][k] = make_float4(fmaf(w, vv.x, acc[0][k].x), fmaf(w, vv.y, acc[0][k].y), fmaf(w, vv.z, acc[0][k].z), fmaf(w, vv.w, acc[0][k].w));
                 }
             }
         } else {
             LLMX_UNROLL
             for (int j = 0; j < TK; ++j) {
-                const float w = ps[r * TK + j];
+                float w[RPG];
+                LLMX_UNROLL
+                for (int s = 0; s < RPG; ++s) w[s] = ps[(r + 32 * s) * PS + j];
                 LLMX_UNROLL
                 for (int k = 0; k < RUNS; ++k) {
                     const float4 vv = tile_values(vs[word(j, k)]);
-                    acc[k] = make_float4(fmaf(w, vv.x, acc[k].x), fmaf(w, vv.y, acc[k].y), fmaf(w, vv.z, acc[k].z), fmaf(w, vv.w, acc[k].w));
+                    LLMX_UNROLL
+                    for (int s = 0; s < RPG; ++s)
+                        acc[s][k] = make_float4(fmaf(w[s], vv.x, acc[s][k].x), fmaf(w[s], vv.y, acc[s][k].y), fmaf(w[s], vv.z, acc[s][k].z), fmaf(w[s], vv.w, acc[s][k].w));
                 }
             }
         }
         __syncthreads();
         if constexpr (FOLDED)
-            if ((t0 / TK + 1) % FOLD == 0 || t0 + TK >= tile_end) {
-                const float M = fmaxf(tm, m);
-                const float fa = tm == -INFINITY ? 0.0f : expf(tm - M), fb = m == -INFINITY ? 0.0f : expf(m - M);
-                const float a = l * fb, ae = fmaf(l, fb, -a), c = tl * fa, ce = fmaf(tl, fa, -c), s = a + c, z = s - a, se = (a - (s - z)) + (c - z);
-                const float lo = ae + ce + se + tll * fa;
-                tl = s + lo;
-                tll = lo - (tl - s);
+            if ((t0 / TK + 1) % FOLD == 0 || t0 + TK >= tile_end)
                 LLMX_UNROLL
-                for (int k = 0; k < RUNS; ++k) {
-                    if constexpr (IN_OUT) {
-                        if (live) {
-                            float* at = O + qbase + 32 * k + 4 * lane;
-                            const float4 o = make_float4(at[0], at[1], at[2], at[3]);
-                            at[0] = fmaf(acc[k].x, fb, o.x * fa), at[1] = fmaf(acc[k].y, fb, o.y * fa), at[2] = fmaf(acc[k].z, fb, o.z * fa), at[3] = fmaf(acc[k].w, fb, o.w * fa);
+                for (int q = 0; q < RPG; ++q) {
+                    const float M = fmaxf(tm[q], m[q]);
+                    const float fa = tm[q] == -INFINITY ? 0.0f : expf(tm[q] - M), fb = m[q] == -INFINITY ? 0.0f : expf(m[q] - M);
+                    const float a = l[q] * fb, ae = fmaf(l[q], fb, -a), c = tl[q] * fa, ce = fmaf(tl[q], fa, -c), s = a + c, z = s - a, se = (a - (s - z)) + (c - z);
+                    const float lo = ae + ce + se + tll[q] * fa;
+                    tl[q] = s + lo;
+                    tll[q] = lo - (tl[q] - s);
+                    LLMX_UNROLL
+                    for (int k = 0; k < RUNS; ++k) {
+                        if constexpr (IN_OUT) {
+                            if (live[q]) {
+                                float* at = O + qbase[q] + 32 * k + 4 * lane;
+                                const float4 o = make_float4(at[0], at[1], at[2], at[3]);
+                                at[0] = fmaf(acc[q][k].x, fb, o.x * fa), at[1] = fmaf(acc[q][k].y, fb, o.y * fa), at[2] = fmaf(acc[q][k].z, fb, o.z * fa), at[3] = fmaf(acc[q][k].w, fb, o.w * fa);
+                            }
+                        } else {
+                            tot[q][k] = make_float4(fmaf(acc[q][k].x, fb, tot[q][k].x * fa), fmaf(acc[q][k].y, fb, tot[q][k].y * fa), fmaf(acc[q][k].z, fb, tot[q][k].z * fa),
+                                                    fmaf(acc[q][k].w, fb, tot[q][k].w * fa));
                         }
-                    } else {
-                        tot[k] = make_float4(fmaf(acc[k].x, fb, tot[k].x * fa), fmaf(acc[k].y, fb, tot[k].y * fa), fmaf(acc[k].z, fb, tot[k].z * fa),
-                                             fmaf(acc[k].w, fb, tot[k].w * fa));
+                        acc[q][k] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
                     }
-                    acc[k] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+                    tm[q] = M;
+                    m[q] = -INFINITY;
+                    l[q] = 0.0f;
                 }
-                tm = M;
-                m = -INFINITY;
-                l = 0.0f;
-            }
     }
-    if (live)
-        LLMX_UNROLL
-        for (int k = 0; k < RUNS; ++k) {
-            const int d = 32 * k + 4 * lane;
-            const float4 o = IN_OUT ? make_float4(O[qbase + d], O[qbase + d + 1], O[qbase + d + 2], O[qbase + d + 3]) : FOLDED ? tot[k] : acc[k];
-            const float den = FOLDED ? tl : l;
-            O[qbase + d] = o.x / den;
-            O[qbase + d + 1] = o.y / den;
-            O[qbase + d + 2] = o.z / den;
-            O[qbase + d + 3] = o.w / den;
-        }
+    LLMX_UNROLL
+    for (int s = 0; s < RPG; ++s)
+        if (live[s])
+            LLMX_UNROLL
+            for (int k = 0; k < RUNS; ++k) {
+                const int d = 32 * k + 4 * lane;
+                const float4 o = IN_OUT ? make_float4(O[qbase[s] + d], O[qbase[s] + d + 1], O[qbase[s] + d + 2], O[qbase[s] + d + 3]) : FOLDED ? tot[s][k] : acc[s][k];
+                const float den = FOLDED ? tl[s] : l[s];
+                O[qbase[s] + d] = o.x / den;
+                O[qbase[s] + d + 1] = o.y / den;
+                O[qbase[s] + d + 2] = o.z / den;
+                O[qbase[s] + d + 3] = o.w / den;
+            }
 }
 // Held on gfx9 to three waves a SIMD at 128 wide and two at 256: unbounded, gfx9 assumed 1024 threads, held a thread at 64 VGPRs and put the rows' state in scratch.
 // Wave32 targets and CUDA keep the unbounded kernels, whose registers the bound would change (docs/src/backends-gpu.md).

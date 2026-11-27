@@ -65,6 +65,8 @@ constexpr unsigned rel_lane_keys(unsigned n) {
     return k;
 }
 constexpr unsigned rel_lane_parts(unsigned n) { return n ? (n + rel_lane_keys(n) - 1) / rel_lane_keys(n) : 1; }
+// The attention tile's query rows a block (kernels/f32.gpu, attention_tile): 64 for 64-wide heads, whose lane groups hold two rows each, else 32.
+constexpr unsigned attention_tile_queries(unsigned dim) { return dim == 64 ? 64 : 32; }
 // attention_rel_sink's prompt tile (kernels/f32.gpu, attention_tile): kRelTileRows query rows of one head a block, or with kRelTileGroup query heads a kv head, kRelGroupRows rows of each.
 constexpr unsigned kRelTileRows = 32, kRelTileGroup = 3;
 // The head-group build's threads, four waves so every SIMD holds one, and its rows: 16 lanes take two row slots, the heads' rows packed over them with at most one left idle.

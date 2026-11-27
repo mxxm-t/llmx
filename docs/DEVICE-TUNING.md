@@ -1490,3 +1490,61 @@ The tile is slower through 24 rows and faster from 32, so the MI50 HIP row sets 
 The crossover is read against each prompt's own extent (the call's `RowRuns`), so a prompt keeps its path and its bits alone and batched beside others; a call without runs counts as one prompt.
 With 32 set, three interleaved rounds against A (r2, median tok/s) give pp8 915 / 919, pp16 1247 / 1244, pp24 1416 / 1418, pp32 1514 / 1803, pp64 1701 / 3061 and pp512 1882 / 4208, and the encode 50.9 / 25.8 ms at 40 tokens, 382.7 / 192.7 at 300 and 2128.5 / 1174.6 at 1296.
 The 1080p image is 3.32e-6 from HF float64 (bound 9.37e-6).
+
+## Vision attention tile of 64 rows, `llmx_attention_tile64` on one MI50 (2026-11-28, INKVIS29 and INKVIS30, inkvis30/tile64-rpg2 on 801aaf3c)
+
+At the encoder's real shapes (16 heads, 64 wide, f32 K/V, one non-causal view of 161, 1201 or 5185 rows, a 40-, 300- and 1296-token image) the tile spent its time in the LDS queue: every `shuffle_xor` of the butterfly and the row reduces was a `ds_bpermute_b32`, 68 of about 220 LDS operations a chunk.
+Global loads and block order are not the limit: no K/V loads (k0) and head-major blocks (hm) were within 2% of the plain tile.
+Standalone microbench, production flags (gfx906, `-DLLMX_DOT16`), median of 15 calls in ms, all arms bit-identical to a1:
+
+| Arm | 161 rows | 1201 rows | 5185 rows | VGPR / waves |
+|---|---|---|---|---|
+| a1 plain tile, 32 rows | 0.069 | 1.576 | 26.32 | 79 / 3 |
+| c1 two rows a lane group, 64 rows | 0.086 | 1.497 | 22.78 | 124 / 2 |
+| c2 c1, weights by shuffle, no `ps` | 0.088 | 1.519 | 23.86 | 119 / 2 |
+| c3 c2, total parked in the output | 0.091 | 1.562 | 24.49 | 105 / 2 |
+| c4, c5 c3, c2 at three waves | 0.118, 0.116 | 1.536, 1.511 | 25.53, 24.92 | 84 / 3, spills |
+| d0 a1, DPP exchanges (xor 4 by two row shifts) | 0.066 | 1.457 | 24.16 | 76 / 3 |
+| e0 a1, `lane_xor` | 0.066 | 1.460 | 24.26 | 76 / 3 |
+| d1 c1, DPP exchanges | 0.066 | 1.227 | 18.66 | 113 / 2 |
+| e1 c1, `lane_xor` (taken) | 0.067 | 1.396 (mb5, min 1.208), 1.212 (mb6) | 18.44, 18.52 | 113 / 2 |
+
+The permutes were what held two rows a lane group back: with them gone the 64-row tile wins at every size, so it is taken for every 64-wide view with no size rule; Vulkan's `full_tile_d64` is about 19.2 ms a call at 5185 rows.
+`lane_xor` is the existing owner of a wave's xor exchange (swizzle for xor 4); the two-shift DPP xor 4 of d1 is no faster, so no second exchange is added.
+The exchange change reaches the causal 128- and 256-wide tiles too, which keep 32 rows; same microbench, f16 K/V, causal, one view, bit-identical to before:
+
+| Kernel, heads / KV heads | rows | before | after |
+|---|---|---|---|
+| `llmx_attention_tile` 32 / 8 | 128 / 512 / 2048 | 0.103 / 0.660 / 7.957 ms | 0.098 / 0.628 / 7.531 ms |
+| `llmx_attention_tile256` 16 / 4 | 128 / 512 / 2048 | 0.270 / 1.674 / 24.47 ms | 0.259 / 1.607 / 22.95 ms |
+
+`llmx_attention_rel_tile` takes the same exchanges and was not timed on its own.
+
+Removal arms on the 64-row tile at 5185 rows (18.35 ms, diagnostic, bits differ): no V products 11.66 ms, no `expf` 17.58 ms; loading the next chunk a chunk ahead, as the REL tile does, takes 136 VGPRs, one wave a SIMD and 25.68 ms, so it is not taken.
+The weight rows `ps` were TK floats apart, so the eight row groups of a wave met one bank; padding a row to TK + 8 floats gives every group its own banks, bit-identical (ms a call):
+
+| Kernel | rows | TK rows | TK + 8 |
+|---|---|---|---|
+| `llmx_attention_tile64` | 161 / 1201 / 5185 | 0.066 / 1.276 / 18.43 | 0.072 (min 0.064) / 1.164 / 17.89 |
+| `llmx_attention_tile` | 512 / 2048 | 0.630 / 7.537 | 0.620 / 7.420 |
+| `llmx_attention_tile256` | 512 / 2048 | 1.568 / 22.21 | 1.567 / 22.18 |
+
+In the butterfly a lane kept its own or its partner's half by a select, about 150 `v_cndmask` a chunk; reading lane l's j-th key as key j ^ l makes each step its own value plus its partner's with no select, the same sums in the same order (ms a call):
+
+| Kernel | rows | selects | keys j ^ lane |
+|---|---|---|---|
+| `llmx_attention_tile64` | 161 / 1201 / 5185 | 0.065 / 1.162 / 18.22 | 0.062 / 1.102 / 17.35 |
+| `llmx_attention_tile` | 512 / 2048 | 0.622 / 7.524 | 0.733 / 8.666 |
+| `llmx_attention_tile256` | 512 / 2048 | 1.568 / 22.20 | 1.722 / 24.55 |
+
+It is taken for the 64-row build alone (`XK`), whose 113 VGPRs grow to 125 at the same two waves; the 32-row builds keep the selects and compile to the instructions measured above.
+Issuing the next chunk's loads before the V phase (pb) takes 137 VGPRs and one wave and 24.25 ms at 5185 rows; with the key order as well (pab) it takes 151 VGPRs and was not timed.
+
+In the model, `llmx-encode-image --repeat 4` on one MI50 (renderD136), median of the 12 repeats of 3 interleaved rounds in ms: A is inkvis29/vision-rocm 801aaf3c and B this change on ROCm, V is Vulkan on 801aaf3c.
+The encode rows of B are bit-identical to A for all three images (host load 20 to 24):
+
+| Image, tokens | A ROCm | B ROCm | V Vulkan | B / V |
+|---|---|---|---|---|
+| photo 300x200, 40 | 25.5 | 25.4 | 51.8 | 0.49 |
+| 800x600, 300 | 185.2 | 173.9 | 196.7 | 0.88 |
+| 1080p, 1296 | 1080.3 | 866.7 | 959.0 | 0.90 |

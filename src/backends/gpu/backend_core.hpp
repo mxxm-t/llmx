@@ -4134,7 +4134,8 @@ public:
             const bool tiled = !terms && !view.window && !view.first && extent >= tile_rows && (view.causal ? head_dim == 128 || head_dim == 256 : head_dim == 64) && view.nq;
             if (tiled) {
                 wide.insert(wide.end(), {row0, (int32_t)view.nq, (int32_t)view.length, first, tiles});
-                tiles += (int32_t)((view.nq + 31) / 32);
+                const size_t tq = gpu_shape::attention_tile_queries((unsigned)head_dim);
+                tiles += (int32_t)((view.nq + tq - 1) / tq);
             }
             // A windowed row's end is its span, the positions from its start, the later of its window's start and the view's first held position, through its own or a non-causal view's last (CpuBackend::attention).
             for (size_t b = 0; b < view.nq; ++b) {

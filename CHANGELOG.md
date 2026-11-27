@@ -32,6 +32,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Qwen 3.5-family prompts run faster on ROCm through a quicker linear-attention delta rule ([GPU backends](docs/src/backends-gpu.md#kernel-notes)).
 - ROCm tensor groups on MI50 sum prompt-sized parts faster ([GPU backends](docs/src/backends-gpu.md)).
 - ROCm decode launches its kernels in graph runs, tensor-group sums included ([ROCm](docs/ROCM.md#execution-and-graph-strategy)).
+- Prompt RMS norms and activation twins run faster on ROCm ([device tuning](docs/DEVICE-TUNING.md#measured-prefill-facts-with-sources)).
 - A tensor width that does not divide a model's vocabulary splits the head's rows unevenly instead of refusing ([TENSOR-SPLIT](docs/TENSOR-SPLIT.md)).
 - Greedy server requests, `ignore_eos` ones too, take their tokens from the device's argmax ([server](docs/SERVER.md#device-argmax)).
 - Greedy `generate` and a server on a tensor group queue the next decode step before reading the last one ([generate](docs/src/inference-generate.md)).

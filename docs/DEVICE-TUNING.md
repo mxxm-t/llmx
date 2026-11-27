@@ -620,6 +620,13 @@ Null: blocks aligned to 36 bytes (no v_perm, the bound for split quant and scale
 Prefetch ceiling: with every block of a row identical, skipping the loads saves 4.0% of gate-up (2017 to 1938 us) and 4.6% of down, bits equal, so memory latency is at most about 4%.
 About 704 of 776 VALU a step are the dots and the epilogue, so about 9% is removable; the remaining prompt levers are each under 0.5% of pp2048.
 
+The held RMS norm with its int8 twin ran 5 times above its byte floor at Inkling-2-Mini prompt shapes, and the twin alone 4 times (one MI50, rows x 2304, back-to-back medians).
+Removal arms at 1024 rows (single-launch medians, us): `llmx_rms_norm_16_twin8_major` 162, the same with a row-major map 125, the map-free build 119, without a twin 52, a plain copy of the bytes 37, against a floor of 25 at 900 GB/s; `llmx_twin8_major` 121 and `llmx_twin8` 68.
+So the limit is the twin rule a value a lane (5 + 4 LDS exchanges a value, byte stores) and the 16-wave block that holds two rows a compute unit, not the bytes; the major map's scattered 32-byte blocks add about 37 us.
+Null: one wave a row holding 36 values a lane in the value-a-lane twin is slower, 193 against 143 us at 1024 rows and 140 against 68 at 512, its stores and the next value's loads waiting on one vmcnt.
+Four consecutive values a lane with twin_four (8 lanes a block, one dword code store) keeps the bits: norm and twin 133 to 58 us at 1024 rows, 257 to 104 at 2048 and 58 to 34 at 512; at 4096 values 213 to 128 and 408 to 229; under about two rows a compute unit the held build stays faster (64 rows: 15.7 against 17.0).
+A 64-thread block a row that streams the sum and reads the row again matches holding its values (58.2 against 58.7 us), so one build takes every width; 16 rows in a 1024-thread block lose (80.8). The twin alone four a lane: 99 to 54 us at 1024 rows, 189 to 92 at 2048.
+
 ### Open prefill headroom, ranked
 
 Ranked by the largest stated payoff, with the evidence behind each; all but the first two are untried.

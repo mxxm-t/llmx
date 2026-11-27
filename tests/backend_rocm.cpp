@@ -565,6 +565,74 @@ void normed_product_launches(Backend& g) {
     const std::map<std::string, size_t> l = rocm_take_launches(g);
     require(l.size() == 1 && l.count("llmx_matmul_normed_f32") && l.at("llmx_matmul_normed_f32") == 1, "three grouped norms of one row into F32 products, one list call, take one launch");
 }
+// rms_norm_rows of four rows a compute unit or more takes llmx_rms_norm_row64*, one row under that the held builds: each row has the bits of the row normed alone, in place or not.
+// Its twin, in both classes, for a prompt's run and for runs of both kernels, gives a product the bits of a product of a copy, and the product makes no twin of its own.
+void norm_row64(Backend& g) {
+    const size_t cross = 4 * size_t(std::max(1u, rocm_device(0).caps.compute_units)), n = 2304, nout = 40;
+    const std::vector<uint8_t> m = q8_matrix(n, nout, 103);
+    auto mb = g.adopt(m.data(), m.size());
+    const WeightView wv{quant::GGML_TYPE_Q8_0, {mb.get(), 0}};
+    for (const size_t rows : {cross - 1, cross, cross + 3}) {
+        const std::string at = std::to_string(rows) + " rows of " + std::to_string(n) + " at a crossover of " + std::to_string(cross);
+        const std::vector<float> x = row_classes::values(rows * n, 101), w = row_classes::values(n, 102);
+        auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), ob = g.alloc(rows * n * 4), cb = g.alloc(rows * n * 4);
+        auto y = g.alloc(nout * rows * 4), yc = g.alloc(nout * rows * 4);
+        rocm_take_launches(g);
+        g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f);
+        const auto l = rocm_take_launches(g);
+        size_t row64 = 0;
+        for (const auto& [k, v] : l) row64 += k.rfind("llmx_rms_norm_row64", 0) == 0 ? v : 0;
+        // Any of its builds counts, since a twin the last product asked for picks a twin build (backend_core.hpp, twin_out).
+        require((rows >= cross) == (row64 == 1), at + ": the 64-thread build runs from the crossover");
+        const std::vector<float> all = read(g, *ob, rows * n);
+        bool alone = true;
+        for (const size_t r : {size_t(0), size_t(1), rows / 2, rows - 1}) {
+            g.rms_norm_rows({cb.get(), 0}, {xb.get(), r * n}, {wb.get(), 0}, 1, n, n, 1e-6f);
+            alone = alone && std::memcmp(read(g, *cb, n).data(), all.data() + r * n, n * 4) == 0;
+        }
+        g.copy(*cb, 0, *xb, 0, rows * n * 4);
+        g.rms_norm_rows({cb.get(), 0}, {cb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f);
+        require(alone && std::memcmp(read(g, *cb, rows * n).data(), all.data(), rows * n * 4) == 0, at + ": each row has the bits of the row normed alone, in place too");
+        const RowRun prompt[1] = {{rows, rows}}, mixed[3] = {{3, 1}, {rows - 3, rows - 6}, {rows, 1}};
+        for (const Dtype dt : {Dtype::f16, Dtype::int8})
+            for (const RowRuns runs : {RowRuns{prompt, 1}, RowRuns{mixed, 3}}) {
+                bool ok = true;
+                size_t twins = 0, row64 = 0;
+                for (int pass = 0; pass < 2; ++pass) {
+                    rocm_take_launches(g);
+                    g.rms_norm_rows({ob.get(), 0}, {xb.get(), 0}, {wb.get(), 0}, rows, n, n, 1e-6f, runs);
+                    g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, n, nout, rows, runs, dt);
+                    twins = row64 = 0;
+                    for (const auto& [k, v] : rocm_take_launches(g)) twins += k.rfind("llmx_twin", 0) == 0 ? v : 0, row64 += k.rfind("llmx_rms_norm_row64", 0) == 0 ? v : 0;
+                    g.copy(*cb, 0, *ob, 0, rows * n * 4);
+                    g.matmul(wv, {cb.get(), 0}, {yc.get(), 0}, n, nout, rows, runs, dt);
+                    ok = ok && same(read(g, *y, nout * rows), read(g, *yc, nout * rows));
+                }
+                const std::string what = at + (dt == Dtype::int8 ? ", 8-bit" : ", 16-bit") + (runs.n == 1 ? ", a prompt's run" : ", runs of both kernels");
+                require(ok && twins == 0 && (row64 == 1) == (rows >= cross), what + ": a product of the norm's output reads its twin with the bits of a product of a copy");
+            }
+    }
+    // group_rms_norm of two groups of 2304 at one (row, group) under the crossover and at it, on 16 bytes against one float past them, which takes one value a thread: the same output and product.
+    for (const size_t rows : {cross / 2 - 1, cross / 2}) {
+        const size_t width = 2 * n, all = rows * width;
+        const std::vector<uint8_t> m2 = q8_matrix(width, nout, 104);
+        const std::vector<float> a = row_classes::values(all + 1, 105), w = row_classes::values(width + 1, 106);
+        auto m2b = g.adopt(m2.data(), m2.size()), ab = g.adopt(a.data(), a.size() * 4), wb = g.adopt(w.data(), w.size() * 4), a0 = g.alloc(all * 4), w0 = g.alloc(width * 4);
+        auto o0 = g.alloc(all * 4), o1 = g.alloc((all + 1) * 4), y0 = g.alloc(nout * rows * 4), y1 = g.alloc(nout * rows * 4);
+        const WeightView w2{quant::GGML_TYPE_Q8_0, {m2b.get(), 0}};
+        g.copy(*a0, 0, *ab, 4, all * 4);
+        g.copy(*w0, 0, *wb, 4, width * 4);
+        const RowRun prompt[1] = {{rows, rows}};
+        for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
+            g.group_rms_norm({o0.get(), 0}, {a0.get(), 0}, {w0.get(), 0}, rows, 2, n, 1e-6f, {prompt, 1});
+            g.matmul(w2, {o0.get(), 0}, {y0.get(), 0}, width, nout, rows, {prompt, 1}, dt);
+            g.group_rms_norm({o1.get(), 1}, {ab.get(), 1}, {wb.get(), 1}, rows, 2, n, 1e-6f, {prompt, 1});
+            g.matmul(w2, {o1.get(), 1}, {y1.get(), 0}, width, nout, rows, {prompt, 1}, dt);
+            const std::string at = std::to_string(2 * rows) + " groups at a crossover of " + std::to_string(cross) + (dt == Dtype::int8 ? ", 8-bit" : ", 16-bit");
+            require(same(read(g, *o0, all), read(g, *o1, all, 1)) && same(read(g, *y0, nout * rows), read(g, *y1, nout * rows)), at + ": group_rms_norm and its product have the bits of the one-value form");
+        }
+    }
+}
 // A ring convolution of one row whose input is its Q8_0 product runs in the product's store, one launch of llmx_q8_0_rows16_1_conv, with the bits of the product and then the conv, the ring's included.
 // Two rows take the product and then llmx_conv_ring.
 void conv_store_launches(Backend& g) {
@@ -5754,6 +5822,7 @@ int main(int argc, char** argv) {
         conv_store_launches(*g);
         step_conv_store(*g);
         step_walk_glu(*g);
+        norm_row64(*g);
         held_gate_mix_twin(*g);
         query_mix_norm_planes(*g);
         normed_gate_mix_steps(*g);

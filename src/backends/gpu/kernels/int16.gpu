@@ -860,8 +860,14 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
         else return row_at(j);
     };
     const unsigned long long o0 = (unsigned long long)(bx - c.start[pi]) * OUTS, b0 = ROUTED ? 0 : (unsigned long long)by * ROWS;
-    const unsigned long long blocks = nin / 32, kbeg = (unsigned long long)blockIdx.z * c.kper;
-    const unsigned long long kend = kbeg + c.kper < blocks ? kbeg + c.kper : blocks;
+    // KU counts k blocks: 64 bits on CUDA, where 32 cost 2.6% of an 8B int8 prompt at 512 on an RTX 3090, and 32 elsewhere.
+#if defined(__CUDA_ARCH__)
+    using KU = unsigned long long;
+#else
+    using KU = unsigned;
+#endif
+    const KU blocks = nin / 32, kbeg = (KU)blockIdx.z * c.kper;
+    const KU kend = kbeg + c.kper < blocks ? kbeg + c.kper : blocks;
     float acc[TO][TJ];
     for (int i = 0; i < TO; ++i)
         for (int j = 0; j < TJ; ++j) acc[i][j] = 0.0f;
@@ -882,10 +888,10 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
     const float* dxt = dx + b0 * c.xrow;
     // A thread's quants sit at an offset of 0 or 2 in their 4-byte words, since a block is 34 bytes, so one vector load and one more word cover them.
     // Every load of a stage goes out before any is waited for, a load out of range reading block 0 and its zero chosen at the store.
-    const auto load = [&](unsigned long long k0) {
+    const auto load = [&](KU k0) {
 #pragma unroll
         for (int s = 0; s < STEP; ++s) {
-            const unsigned long long k = k0 + s;
+            const KU k = k0 + s;
             xok[s] = k < kend && b < nrows;
             wok[s] = k < kend && o < nout;
             const unsigned a = mis + (wok[s] ? ((unsigned)wr * (unsigned)blocks + (unsigned)k) * 34u : 0u) + 2u + ws * (4u * WQ), w = a & ~3u;
@@ -941,8 +947,8 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
     float bxs = 0.0f;
     bool bwok = false, bxok = false, bal = false;
     const int bs = t % 4;
-    const auto load_whole = [&](unsigned long long k0) {
-        const unsigned long long k = k0 + bs;
+    const auto load_whole = [&](KU k0) {
+        const KU k = k0 + bs;
         bxok = k < kend && b < nrows;
         bwok = k < kend && o < nout;
         const unsigned a = mis + (bwok ? ((unsigned)wr * (unsigned)blocks + (unsigned)k) * 34u : 0u), w = a & ~3u;
@@ -973,8 +979,8 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
     unsigned hw[5];
     bool hok = false, hal = false;
     const int hb = t / 2 % 2, hh = t % 2;
-    const auto load_half = [&](unsigned long long k0) {
-        const unsigned long long k = k0 + hb;
+    const auto load_half = [&](KU k0) {
+        const KU k = k0 + hb;
         hok = k < kend && o < nout;
         const unsigned a = mis + (hok ? ((unsigned)wr * (unsigned)blocks + (unsigned)k) * 34u : 0u) + 2u + 16u * hh, w = a & ~3u;
         hal = (a & 3) == 0;
@@ -984,7 +990,7 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
         hw[4] = at<unsigned>(W4, hal ? w - 4u : w + 16u);
 #pragma unroll
         for (int s = 0; s < STEP; ++s) {
-            const unsigned long long kx = k0 + s;
+            const KU kx = k0 + s;
             xok[s] = kx < kend && b < nrows;
             const unsigned xb = xok[s] ? xr * c.xrow + (unsigned)kx * c.xblock : 0u;
             const int4 x = at<int4>(qt, xb * 64u + seg * 16u);
@@ -1014,7 +1020,7 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
             if (seg == 0 && r < ROWS) xd[s][row_of(r)] = xok[s] ? xs_[s] : 0.0f;
         }
     };
-    const auto stage_load = [&](unsigned long long k0) {
+    const auto stage_load = [&](KU k0) {
         if constexpr (WHOLE) load_whole(k0);
         else if constexpr (HALF) load_half(k0);
         else load(k0);
@@ -1025,7 +1031,7 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
         else store();
     };
     if (AHEAD) stage_load(kbeg);
-    for (unsigned long long k0 = kbeg; k0 < kend; k0 += STEP) {
+    for (KU k0 = kbeg; k0 < kend; k0 += STEP) {
         if (!AHEAD) stage_load(k0);
         stage_store();
         __syncthreads();

@@ -598,7 +598,9 @@ The routed tile8 rotates a wave's row quarter by workgroup, runs two of a thread
 It builds at 78 VGPRs, was 83, and the bits are equal.
 Microbenchmark, real24 sets, one MI50, 3 reps (gate-up / down, us): base 2010 / 1126, candidate 1981 / 1117 on the production kernels (-1.4% / -0.7%); the tile16 and mid16 builds are equal in bits and not slower.
 Levers on d_tile8 (gate-up / down): ROT +0.5% / +0.5%, ROT+NOSEL -1.0% / -2.7%, TAILJ -1.0% / -1.8%, all three -1.75% / -3.05%, two workgroups a CU +11% / +15%, an extra 64 dot4 +6% / +3%.
-Nulls: a 32-bit trip count with the half-row waves (k32t) reaches -3.1% / -3.5% on d_tile8 and is not in this change; blocks aligned to 36 bytes (no v_perm, the bound for split quant and scale planes) add nothing beyond k32t (gate-up 1989 against 1990 us), so the split-planes loader change is not pursued.
+The Q8_0 tile counts its k blocks in 32 bits (k32t): -3.1% / -3.5% on d_tile8, and on the production kernels gate-up 1987 to 1968 us and down 1140 to 1127 us (renderD128, 4 reps, hashes equal).
+Inkling-2-Mini Q8_0 --dtype int8 pp2048 on renderD132-135, 3 interleaved rounds of 3 runs, host load 20-24: tw2 2438.6 to 2450.9 tok/s (+0.5%), tw4 3320.5 to 3329.0 (+0.3%), the candidate faster in every round, logits and generated ids equal at tw2 and tw4 (INKPP10, INKPP13, inkpp11/k32ab).
+Null: blocks aligned to 36 bytes (no v_perm, the bound for split quant and scale planes) add nothing beyond k32t (gate-up 1989 against 1990 us), so the split-planes loader change is not pursued.
 Prefetch ceiling: with every block of a row identical, skipping the loads saves 4.0% of gate-up (2017 to 1938 us) and 4.6% of down, bits equal, so memory latency is at most about 4%.
 About 704 of 776 VALU a step are the dots and the epilogue, so about 9% is removable; the remaining prompt levers are each under 0.5% of pp2048.
 

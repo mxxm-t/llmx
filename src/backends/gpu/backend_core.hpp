@@ -20,6 +20,8 @@
 #include <cstring>
 #include <exception>
 #include <functional>
+#include <iterator>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -27,6 +29,7 @@
 #include <string>
 #include <thread>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 #if defined(_MSC_VER)
 #include <intrin.h>
@@ -89,8 +92,11 @@ struct Args {
     template <class T>
     void put(const T& v) {
         static_assert(std::is_trivially_copyable_v<T>, "a kernel argument is copied by its bytes");
-        size = (size + alignof(T) - 1) / alignof(T) * alignof(T);
-        if (size + sizeof(T) > kBytes) throw std::logic_error("gpu: kernel arguments past their buffer");
+        const size_t at = (size + alignof(T) - 1) / alignof(T) * alignof(T);
+        if (at + sizeof(T) > kBytes) throw std::logic_error("gpu: kernel arguments past their buffer");
+        // The gap an alignment leaves is zeroed, since a run's key is its kernels' argument bytes (Runs) and stale bytes there made one run read as new.
+        std::memset(bytes + size, 0, at - size);
+        size = at;
         std::memcpy(bytes + size, &v, sizeof(T));
         size += sizeof(T);
     }
@@ -129,23 +135,43 @@ inline GateFence& gate_fence() {
     static GateFence f;
     return f;
 }
-// Held around a runtime call that may wait on a stream: a synchronise, a free, an unregister or a teardown.
+// Keeps a group's flush of a held sum apart from frees, process wide (docs/src/backends-gpu.md, Held sums).
+// A free waits for every stream of its device under a runtime lock, which the next member's launch takes.
+inline GateFence& sum_fence() {
+    static GateFence f;
+    return f;
+}
+// Held around a runtime call that may wait on a stream: a synchronise, a free, an unregister or a teardown; all but a synchronise also wait out a group's flush of a held sum (sum_fence).
 struct Fenced {
-    Fenced() { gate_fence().sync_enter(); }
-    ~Fenced() { gate_fence().sync_leave(); }
+    explicit Fenced(bool frees = true) : frees_(frees) {
+        if (frees_) sum_fence().sync_enter();
+        gate_fence().sync_enter();
+    }
+    ~Fenced() {
+        gate_fence().sync_leave();
+        if (frees_) sum_fence().sync_leave();
+    }
     Fenced(const Fenced&) = delete;
     Fenced& operator=(const Fenced&) = delete;
+    const bool frees_;
 };
+
+// What a grave holds: device memory, pinned host memory, or a graph exec of a kernel run (runs).
+enum class Grave : uint8_t { device, host, run };
 
 // A free that fails has nothing left to act on.
 template <class Api>
-void free_memory(void* p, bool host) {
+void free_memory(void* p, Grave g) {
     const Fenced fenced;
-    (void)(host ? Api::host_free(p) : Api::free(p));
+    if (g == Grave::run) {
+        if constexpr (Api::kRunGraphs) (void)Api::run_destroy(p);
+        return;
+    }
+    (void)(g == Grave::host ? Api::host_free(p) : Api::free(p));
 }
 template <class Api>
 void sync_stream(typename Api::Stream s) {
-    const Fenced fenced;
+    const Fenced fenced(false);
     (void)Api::stream_sync(s);
 }
 
@@ -193,7 +219,7 @@ template <class Api>
 struct Graves {
     std::mutex m;
     std::condition_variable wake;
-    std::vector<std::pair<Ticket, std::pair<void*, bool>>> held;   // the ticket that covers the drop, and the memory
+    std::vector<std::pair<Ticket, std::pair<void*, Grave>>> held;   // the ticket that covers the drop, and the memory
     size_t freeing = 0;                                             // graves the thread has taken and not yet freed
     const TicketLedger* tickets = nullptr;                          // null once the backend has drained its stream, when a drop frees at once
     typename Api::Stream stream = nullptr;                                   // the backend's stream, null once it is drained
@@ -207,7 +233,7 @@ struct Graves {
         std::unique_lock<std::mutex> lock(m);
         for (;;) {
             const Ticket last = tickets ? tickets->last() : ~Ticket(0);
-            std::vector<std::pair<void*, bool>> ready;
+            std::vector<std::pair<void*, Grave>> ready;
             const auto kept = std::remove_if(held.begin(), held.end(), [&](const auto& g) {
                 if (g.first > last) return false;
                 ready.push_back(g.second);
@@ -300,11 +326,11 @@ public:
         {
             std::lock_guard<std::mutex> lock(graves_->m);
             if (graves_->tickets) {
-                graves_->held.push_back({graves_->tickets->last() + 1, {p_, host_}});
+                graves_->held.push_back({graves_->tickets->last() + 1, {p_, host_ ? Grave::host : Grave::device}});
                 return;
             }
         }
-        free_memory<Api>(p_, host_);
+        free_memory<Api>(p_, host_ ? Grave::host : Grave::device);
     }
     GpuBuffer(const GpuBuffer<Api>&) = delete;
     GpuBuffer<Api>& operator=(const GpuBuffer<Api>&) = delete;
@@ -347,9 +373,7 @@ public:
         Api::check(Api::set_device(index), "set_device");
         Api::check(Api::stream_create(&stream_), "stream_create");
         graves_->stream = stream_;
-        graves_->flush = [this]() noexcept {
-            try { flush(); } catch (const std::exception&) {}
-        };
+        graves_->flush = [this]() noexcept { flush_quiet(); };
         Api::check(Api::host_malloc((void**)&fault_, sizeof(unsigned), true), "host_malloc");
         *fault_ = 0;
         for (auto* set : {&events_, &starts_})
@@ -382,17 +406,18 @@ public:
             }
             if (found != Api::kSuccess) Api::check(found, (std::string("module_function ") + kKernelNames[k]).c_str());
         }
+        // Before the backend's own device memory: the runtime packs small allocations into a block, and one the pass block left part free hides them from the reading (docs/src/backends-gpu.md, Memory).
+        probe_memory();
         for (size_t s = 0; s < kRingSlots; ++s) {
             args_.slots[s] = std::make_shared<GpuBuffer<Api>>(kArgBytes, true, graves_);
             stage_.slots[s] = std::make_shared<GpuBuffer<Api>>(kStageBytes, true, graves_);
-            pass_.slots[s] = std::make_shared<GpuBuffer<Api>>(kArgBytes, false, graves_);
         }
         if (timing_) {
             gate_ = std::make_shared<GpuBuffer<Api>>(sizeof(uint64_t), true, graves_, true);
             host_store(static_cast<uint64_t*>(as_gpu<Api>(*gate_).data()), uint64_t{0});
         }
+        pass_.buffer = std::make_shared<GpuBuffer<Api>>(kArgBytes, false, graves_);
         graves_->thread = std::thread([g = graves_.get(), index] { g->run(index); });
-        probe_memory();
     }
     ~GpuBackend() override {
         try { flush(); } catch (const std::exception&) {}
@@ -428,6 +453,10 @@ public:
         pass_ = {};
         uploads_ = {};
         const Fenced fenced;
+        if constexpr (Api::kRunGraphs) {
+            for (const Run& r : runs_) (void)Api::run_destroy(r.exec);
+            for (void* x : retired_runs_) (void)Api::run_destroy(x);
+        }
         if (module_) (void)Api::module_unload(module_);
         if (int16_module_) (void)Api::module_unload(int16_module_);
         if (dot_module_) (void)Api::module_unload(dot_module_);
@@ -435,7 +464,7 @@ public:
         for (auto e : starts_) if (e) (void)Api::event_destroy(e);
         for (auto e : timed_events_) (void)Api::event_destroy(e);
         if (stream_) (void)Api::stream_destroy(stream_);
-        if (fault_) free_memory<Api>(fault_, true);
+        if (fault_) free_memory<Api>(fault_, Grave::host);
     }
 
     // The device and its driver, not the index or PCI address: cards of one device and driver give the same bits, so a history continues on whichever of them holds its member.
@@ -469,8 +498,8 @@ public:
             if (z[i] && (!b || b->size() < z[i])) b = alloc(z[i], Memory::device);
         }
     }
-    // The runtime's private scratch for the kernels that spill, which it takes at their first launch, and a group's signal block beside the staging collective_bytes_per_row counts.
-    size_t memory_kept(size_t) const override { return size_add(driver_scratch_, alloc_bytes(kGroupSignalBytes)); }
+    // The runtime's private scratch for the kernels that spill, which it takes at their first launch, a group's signal block beside the staging collective_bytes_per_row counts, and the runs' graph execs (runs).
+    size_t memory_kept(size_t) const override { return size_add(size_add(driver_scratch_, alloc_bytes(kGroupSignalBytes)), Api::kRunGraphs ? kRuns * kRunBytes : 0); }
     std::unique_ptr<Collective> join(const std::vector<Backend*>& members, size_t rows, size_t width) override;
     std::vector<size_t> member_order(const std::vector<Backend*>& devices, size_t width, size_t rows, size_t summed) override;
     bool times_groups() const override { return true; }
@@ -554,9 +583,15 @@ public:
     }
 
     // The work launched since the last ticket gets the next one; a slot is reused once its earlier ticket retires, which waits only when kEvents tickets are in flight.
+    // A submission from the caller ends its calls' use of the pass values, so the next pass's values take the same places (pass_arg).
     Ticket submit() override {
         raise_failed();
-        return record();
+        pass_.outgrown.clear();   // to the graves under the ticket recorded next, the submission's last
+        const Ticket t = record();
+        pass_.used = 0;
+        next_upload_ = 0;
+        for (Upload& u : uploads_) u.at = nullptr;
+        return t;
     }
     // submit without the failure check, for the paths that cannot throw it to anyone: sync and a collective's wait.
     // Every operation held so far is issued first, so a ticket covers only work on the stream.
@@ -575,9 +610,14 @@ public:
         Api::check(Api::event_record(events_[i], stream_), "event_record");
         slot_ticket_[i].store(t, std::memory_order_release);
         tickets_.take();
+        if (!retired_runs_.empty()) {
+            std::lock_guard<std::mutex> lock(graves_->m);
+            for (void* x : retired_runs_) graves_->held.push_back({t, {x, Grave::run}});
+            retired_runs_.clear();
+        }
         graves_->recorded();
-        opened_ = started_ = asked_ = waited_ = false;
-        for (Ring* r : {&args_, &stage_, &pass_}) r->tag(t);
+        opened_ = started_ = asked_ = waited_ = wide_ = false;
+        for (Ring* r : {&args_, &stage_}) r->tag(t);
         return t;
     }
     // The open submission's start: with no wait before it and its device still running the previous ticket, it starts as that one ends, so that one's event times it (docs/src/backends-gpu.md).
@@ -659,6 +699,7 @@ public:
     }
     void sync() noexcept override {
         if (opened_ || graves_->unrecorded()) {
+            flush_quiet();
             try { record(); } catch (const std::exception&) {}
         }
         wait(tickets_.last());
@@ -967,19 +1008,22 @@ public:
         const std::string form = dtype == Dtype::int8 ? "block-int8 (" : "block-int16 (";
         return halves + form + twins + (dev_.caps.integer_dot ? std::string(" rows, and tiles on the ") + (dtype == Dtype::int8 ? "8" : "16") + "-bit dot), f32 (" : " rows and tiles), f32 (") + exact + ")";
     }
+    // A prompt's embedding widens its submission, so the first chunk, flushed before its first product, launches no runs either.
     void embed(Slice dst, WeightView weight, size_t nin, size_t nrows, const uint32_t* ids, size_t count) override {
         const TypeKernels& kinds = check_weight(weight, nin, "embedding", 1);
         check_grid(weight, nin, nrows, 1);
         if (!count) return;
+        widen(count);
         if (nrows > UINT32_MAX) throw std::runtime_error(Api::prefix + "an embedding of more rows than 32-bit ids name");
         span(*weight.data.buffer, weight.data.offset * sizeof(float), quant::row_bytes(weight.type, nin, nrows));
-        gather(kinds.embed, dst, bytes(weight.data), nin, (const unsigned*)arg(ids, count * sizeof(uint32_t)), count, nrows, &kinds, &weight);
+        gather(kinds.embed, dst, bytes(weight.data), nin, (const unsigned*)pass_arg(ids, count * sizeof(uint32_t)), count, nrows, &kinds, &weight);
     }
     // embed's gather with the ids read where the device holds them; the kernel writes a zero row for an id of `nrows` or more.
     void embed_ids(Slice dst, WeightView weight, size_t nin, size_t nrows, CSlice ids, size_t count) override {
         const TypeKernels& kinds = check_weight(weight, nin, "embedding", 1);
         check_grid(weight, nin, nrows, 1);
         if (!count) return;
+        widen(count);
         if (nrows > UINT32_MAX) throw std::runtime_error(Api::prefix + "an embedding of more rows than 32-bit ids name");
         if (!ids.buffer) throw std::runtime_error(Api::prefix + "operand without storage");
         span(*weight.data.buffer, weight.data.offset * sizeof(float), quant::row_bytes(weight.type, nin, nrows));
@@ -1054,7 +1098,7 @@ public:
             if (idx[i] >= table_rows) throw std::runtime_error(Api::prefix + "a row mix names a row past its table");
         span(*dst.buffer, dst.offset * sizeof(float), size_mul(size_mul(rows, width), sizeof(float)));
         span(*table.buffer, table.offset * sizeof(float), size_mul(size_mul(table_rows, width), sizeof(float)));
-        const Args args(f32(dst), f32(table), (const unsigned*)arg(idx, picks * sizeof(uint32_t)), (const float*)arg(weight, picks * sizeof(float)),
+        const Args args(f32(dst), f32(table), (const unsigned*)pass_arg(idx, picks * sizeof(uint32_t)), (const float*)pass_arg(weight, picks * sizeof(float)),
                         (unsigned long long)width, (unsigned)taps);
         launch(kMixRows, (unsigned)((width + kThreads - 1) / kThreads), (unsigned)rows, args);
     }
@@ -1482,7 +1526,7 @@ public:
         if (count && !rows) throw std::runtime_error(Api::prefix + "gather without rows");
         if (!count) return;
         span(*src.buffer, src.offset * sizeof(float), size_mul(size_mul(size_add(*std::max_element(rows, rows + count), 1), width), sizeof(float)));
-        gather(kGather, dst, f32(src), width, (const unsigned*)arg(rows, count * sizeof(uint32_t)), count, UINT32_MAX);
+        gather(kGather, dst, f32(src), width, (const unsigned*)pass_arg(rows, count * sizeof(uint32_t)), count, UINT32_MAX);
     }
     void rms_norm_rows(Slice dst, CSlice src, CSlice w, size_t rows, size_t n, size_t stride, float eps, RowRuns runs) override {
         if (!rows) return;
@@ -1631,7 +1675,7 @@ public:
         const float* ap = f32(a);
         const float* dt = f32(dt_bias);
         float* st = f32(Slice{&ss.layer(layer), 0});
-        const unsigned* tp = (const unsigned*)arg(tab.data(), tab.size() * sizeof(unsigned));
+        const unsigned* tp = (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned));
         unsigned cc = (unsigned)C, hk = (unsigned)Hk, hv = (unsigned)Hv, dk = (unsigned)Dk, dv = (unsigned)Dv, nb = (unsigned)blocks;
         unsigned long long slot = ss.slot_floats(layer);
         float scale = (float)(1.0 / std::sqrt((double)Dk)), eps = kL2NormEps;
@@ -1660,7 +1704,7 @@ public:
         const float* xp = f32(x);
         const float* wp = f32(w);
         float* st = f32(Slice{&ss.layer(layer), 0});
-        const unsigned* tp = (const unsigned*)arg(tab.data(), tab.size() * sizeof(unsigned));
+        const unsigned* tp = (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned));
         unsigned cc = (unsigned)C, chunk = (unsigned)kConvChunk;
         unsigned long long slot = ss.slot_floats(layer), carried = size_mul(sh.v_heads, sh.matrix_floats());
         const Args args(o, xp, wp, st, tp, cc, slot, carried, chunk);
@@ -1671,6 +1715,7 @@ public:
                     Dtype dtype = Dtype::f16) override {
         if (!delta_holds(d, nin, rows, layer, views, n_views, runs, dtype)) return Backend::delta_step(d, mixed, nin, rows, layer, views, n_views, runs, dtype);
         check_runs(rows, runs);
+        widen(rows);
         const StateStorage& ss = *views[0].storage;
         const StateShape& sh = ss.shape();
         const size_t Hv = sh.v_heads, C = sh.channels(), V = size_mul(Hv, sh.v_dim), n = size_mul(rows, V);
@@ -1709,9 +1754,9 @@ public:
         }
         StreamTwin t = stream_twin(d.out, rows, V, runs, sh.v_dim % 32 == 0);
         const DeltaStepArgs A{f32(d.out), f32(d.qkv.out), f32(d.conv_w), f32(mixed), bytes(d.alpha.weight.data), bytes(d.beta.weight.data), f32(d.alpha.out),
-                              f32(d.beta.out), f32(d.a), f32(d.dt_bias), f32(Slice{&ss.layer(layer), 0}), (const unsigned*)arg(tab.data(), tab.size() * sizeof(unsigned)),
+                              f32(d.beta.out), f32(d.a), f32(d.dt_bias), f32(Slice{&ss.layer(layer), 0}), (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned)),
                               f32(d.gate.out), f32(d.norm), (unsigned*)as_gpu<Api>(*delta_counter_).data(), (unsigned)C, (unsigned)sh.k_heads, (unsigned)Hv, (unsigned)nin,
-                              ss.slot_floats(layer), size_mul(Hv, sh.matrix_floats()), (float)(1.0 / std::sqrt((double)sh.k_dim)), kL2NormEps, d.eps, t.q, t.d, t.s, t.level,
+                              ss.slot_floats(layer), size_mul(Hv, sh.matrix_floats()), (float)(1.0 / std::sqrt((double)sh.k_dim)), kL2NormEps, d.eps, 0u, t.q, t.d, t.s, t.level,
                               t.major, t.map, (unsigned)sh.k_dim, (unsigned)sh.v_dim, (const int8_t*)xq, xd, (unsigned)form, d.norm_gate == NormGate::sigmoid ? 1u : 0u};
         if (form == 3) launch_writing({{A.o, n}}, kDeltaStep, (unsigned)size_mul(n_views, Hv), 1, Args(A));
         else launch_writing({{A.o, n}, {A.ao, size_mul(rows, Hv)}, {A.bo, size_mul(rows, Hv)}}, kDeltaStep, (unsigned)size_mul(n_views, Hv), 1, Args(A));
@@ -2261,7 +2306,7 @@ public:
         const float* rp = f32(residual);
         const float* wp = f32(w);
         float* st = f32(Slice{&ss.layer(layer), 0});
-        const unsigned* tp = (const unsigned*)arg(tab.data(), tab.size() * sizeof(unsigned));
+        const unsigned* tp = (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned));
         unsigned cc = (unsigned)channels, tt = (unsigned)taps, dl = (unsigned)dilation, hs = (unsigned)history, ch = (unsigned)chunk;
         unsigned long long sl = slot, pf = prefix;
         const Args args(o, xp, rp, wp, st, tp, cc, tt, dl, hs, sl, pf, ch);
@@ -2298,7 +2343,7 @@ public:
         void* vc;
         const int* kv_blocks;   // a view's KV block, then after kv_views of them its slot (kv_targets)
         unsigned bt, kv_views;
-        unsigned parts;   // nonzero: llmx_conv_ring_parts, a view's rows in parts of kConvPart on grid.z
+        unsigned parts, pad;  // nonzero: llmx_conv_ring_parts, a view's rows in parts of kConvPart on grid.z
     };
     static_assert(sizeof(ConvItem) == 128 && offsetof(ConvItem, C) == 64 && offsetof(ConvItem, divisor) == 96 && offsetof(ConvItem, kv_side) == 100 && offsetof(ConvItem, post) == 112 &&
                       offsetof(ConvItem, kv_half) == 124 && offsetof(ConvArgs, st) == 128 * kConvItems && offsetof(ConvArgs, kc) == 128 * kConvItems + 32 &&
@@ -2463,7 +2508,7 @@ public:
         try {
             const std::vector<unsigned> tab = state_table(views, n_views);
             args.st = f32(Slice{&ss.layer(layer), 0});
-            args.tab = (const unsigned*)arg(tab.data(), tab.size() * sizeof(unsigned));
+            args.tab = (const unsigned*)pass_arg(tab.data(), tab.size() * sizeof(unsigned));
             args.slot = slot;
             args.n = (unsigned)n_items;
             if (sum) {
@@ -2472,8 +2517,8 @@ public:
                 if (mixes) launch(kConvRingMix4, u32(blocks), 1, Args(args, cs, *mix, conv_mix_bar()));
                 else launch(kConvRingSum, u32(blocks), (unsigned)n_views, Args(args, cs));
                 sum.reset();
-                // Every member's convolution goes to its stream as it is recorded, as the sum it replaces did (GpuCollective::summed).
-                flush();
+                // Every member's convolution goes to its stream as it is recorded, as the sum it replaces did (GpuCollective::summed); under graph runs it stays held, and the group's flush issues the members together.
+                if (!runs_on()) flush();
                 return mixes;
             }
         } catch (...) {
@@ -2747,7 +2792,8 @@ public:
         unsigned fm = unsigned(format), row_blocks = u32(dim / block), st = u32(stride), words = u32(format_words(format, dim));
         float inv8 = 1.0f / quant::model_formats::FP8_MAX, inv4 = 1.0f / quant::model_formats::FP4_MAX;
         const Args args(p, out, blocks, fm, inv8, inv4, row_blocks, st, words);
-        launch(kModelFormatQdq, u32((count + kThreads - 1) / kThreads), 1, args);
+        // A pack writes its rows at the decode position's ring slot, so it launches alone (positional); in place the arguments are the same every token.
+        launch(kModelFormatQdq, u32((count + kThreads - 1) / kThreads), 1, args, 1, kThreads, 0, out != nullptr);
     }
     void model_format_qdq(Slice x, size_t count, ModelFormat format) override { model_format(nullptr, 0, x, count, format_block_values(format), format); }
     void model_format_pack(Slice out, size_t stride, CSlice x, size_t rows, size_t dim, ModelFormat format) override {
@@ -2797,8 +2843,8 @@ public:
             floats(v, size_mul(fn, width));
         }
         unsigned wd = (unsigned)width;
-        const Args args(f32(msg), f32(q), f32(s), f32(v), f32(bias), f32(scale), wd, (const unsigned*)arg(q_rows, rows * sizeof(uint32_t)),
-                        (const unsigned*)arg(from, rows * sizeof(uint32_t)));
+        const Args args(f32(msg), f32(q), f32(s), f32(v), f32(bias), f32(scale), wd, (const unsigned*)pass_arg(q_rows, rows * sizeof(uint32_t)),
+                        (const unsigned*)pass_arg(from, rows * sizeof(uint32_t)));
         launch(kSigmoidGateRows, (unsigned)((width + kThreads - 1) / kThreads), (unsigned)rows, args);
     }
     // The head rows gathered by the embedding's kernel into scratch, then a block a (candidate, group) sums each of the group's rows against its candidate.
@@ -2925,6 +2971,10 @@ public:
         const float** kept = (const float**)(sc + kept_at);
         unsigned* counts = (unsigned*)(sc + counts_at);
         const unsigned nm = u32(named);
+        // The pair's arguments and grid follow the named rows, which grow toward the top-k from token to token, so a layer's call naming another count than its last launches alone.
+        if (sparse_named_.size() <= layer) sparse_named_.resize(layer + 1, 0);
+        const bool alone = sparse_named_[layer] != named;
+        sparse_named_[layer] = named;
         for (size_t first = 0; first < rows; first += chunk) {
             const size_t n = std::min(chunk, rows - first);
             const unsigned fr = u32(first);
@@ -2933,9 +2983,9 @@ public:
                 const bool h32 = heads <= kSparseTileHeads32;
                 const size_t tw = h32 ? kSparseTileWide32 : kSparseTileWide;
                 launch(built(h32 ? kSparseScoresTile32 : kSparseScoresTile), u32((named + tw - 1) / tw), u32(n),
-                       Args(pt, den, kept, counts, qp, kp, ip, aux, tab, ep, h, d, kk, ek, scale, kr, tokens, bt, bf, rf, width, kf, ef, kws, fr, bias, tail, trows));
+                       Args(pt, den, kept, counts, qp, kp, ip, aux, tab, ep, h, d, kk, ek, scale, kr, tokens, bt, bf, rf, width, kf, ef, kws, fr, bias, tail, trows), 1, kThreads, 0, alone);
                 launch(built(h32 ? kSparseValuesTile32 : kSparseValuesTile), u32((dim + tw - 1) / tw), u32(n),
-                       Args(o, (const float*)pt, (const float*)den, (const float* const*)kept, (const unsigned*)counts, sk, h, d, nm, kf, ef, fr, gate, gt, tail, tail_end));
+                       Args(o, (const float*)pt, (const float*)den, (const float* const*)kept, (const unsigned*)counts, sk, h, d, nm, kf, ef, fr, gate, gt, tail, tail_end), 1, kThreads, 0, alone);
                 continue;
             }
             // Scores at twice kSparseFewMost heads take the register-tiled build, tiles twice as wide; the values kernel reads its tiles' maxima at that width.
@@ -2947,11 +2997,11 @@ public:
             const unsigned tile = u32(sw), vw = u32((two ? 2 : 1) * kSparseFewWide);
             launch(built(few[f][0]), u32((named + sw - 1) / sw), u32(n),
                    Args(pt, den, kept, counts, qp, kp, ip, aux, tab, ep, h, d, kk, ek, scale, kr, tokens, bt, bf, rf, width, kf, ef, kws, fr, bias, tail, trows),
-                   u32((heads + th - 1) / th), u32(th == 32 ? 256 : th * kSparseFewWide));
+                   u32((heads + th - 1) / th), u32(th == 32 ? 256 : th * kSparseFewWide), 0, alone);
             launch(built(two ? kSparseValuesFew16x2 : few[f][1]), u32((dim + vw - 1) / vw), u32(n),
                    Args(o, (const float*)pt, (const float*)den, (const float* const*)kept, (const unsigned*)counts, sk, h, d, nm, tile, kf, ef, fr, gate, gt, tail, tail_end),
                    u32((heads + tv - 1) / tv),
-                   u32(tv * kSparseFewWide));
+                   u32(tv * kSparseFewWide), 0, alone);
         }
     }
     void indexer_scores(Slice out, CSlice q, size_t layer, const KVView* views, size_t n_views, CSlice w, float w_scale, size_t heads, size_t dim, ModelFormat key_format,
@@ -3466,18 +3516,18 @@ public:
         float* o = f32(out);
         const void* kc = as_gpu<Api>(*s.k_buffer(layer)).data();
         const void* vc = as_gpu<Api>(*s.v_buffer(layer)).data();
-        // The table, firsts, ends, tile views, under a window the starts, and the rows of the per-row kernels in one set, which every layer of the pass reads alike.
-        const size_t nt = table.size();
-        table.insert(table.end(), firsts.begin(), firsts.end());
-        table.insert(table.end(), ends.begin(), ends.end());
-        table.insert(table.end(), wide.begin(), wide.end());
-        if (windowed) table.insert(table.end(), starts.begin(), starts.end());
-        table.insert(table.end(), narrow_rows.begin(), narrow_rows.end());
-        const int* tp = (const int*)pass_arg(table.data(), table.size() * sizeof(int32_t));
-        const int* fp = tp + nt;
+        // The firsts, ends, tile views, under a window the starts, the rows of the per-row kernels and the table in one set, which every layer of the pass reads alike; the table last, so the others keep their places as it grows a block (runs).
+        std::vector<int32_t> set(firsts.begin(), firsts.end());
+        set.insert(set.end(), ends.begin(), ends.end());
+        set.insert(set.end(), wide.begin(), wide.end());
+        if (windowed) set.insert(set.end(), starts.begin(), starts.end());
+        set.insert(set.end(), narrow_rows.begin(), narrow_rows.end());
+        set.insert(set.end(), table.begin(), table.end());
+        const int* fp = (const int*)pass_arg(set.data(), set.size() * sizeof(int32_t));
         const int* ep = fp + rows;
         const int* sp = ep + rows + wide.size();
-        const int* np = sp + (windowed ? rows : 0);
+        const int* np = sp + (windowed ? starts.size() : 0);
+        const int* tp = np + nr;
         int ratio = n_head / n_head_kv, bt = (int)kBlockTokens;
         int kh = s.k_type() == KVType::f16, vh = s.v_type() == KVType::f16;
         float scale = 1.0f / std::sqrt((float)head_dim);
@@ -3631,12 +3681,13 @@ public:
         const unsigned* idp = (const unsigned*)f32(ids);
         const void* kc = as_gpu<Api>(*s.k_buffer(layer)).data();
         const void* vc = as_gpu<Api>(*s.v_buffer(layer)).data();
-        const size_t nt = table.size();
-        table.insert(table.end(), firsts.begin(), firsts.end());
-        table.insert(table.end(), ends.begin(), ends.end());
-        const int* tp = (const int*)pass_arg(table.data(), table.size() * sizeof(int32_t));
-        const int* fp = tp + nt;
+        // Firsts and ends before the table, so their places stay as it grows a block (runs).
+        std::vector<int32_t> set(firsts.begin(), firsts.end());
+        set.insert(set.end(), ends.begin(), ends.end());
+        set.insert(set.end(), table.begin(), table.end());
+        const int* fp = (const int*)pass_arg(set.data(), set.size() * sizeof(int32_t));
         const int* ep = fp + rows;
+        const int* tp = ep + rows;
         int ratio = n_head / n_head_kv, bt = (int)kBlockTokens, kh = s.k_type() == KVType::f16, vh = s.v_type() == KVType::f16, stride = (int)slots, ng = (int)groups;
         float scale = 1.0f / std::sqrt((float)head_dim);
         if (head_dim == 128 || head_dim == 256) {
@@ -3828,6 +3879,7 @@ public:
         if (!fused_step(m, h, nin, rows, runs, dtype)) return Backend::moe_step(m, h, y, nin, rows, runs, dtype);
         moe_input(m, h, nin, rows, runs);
         check_runs(rows, runs);
+        widen(rows);
         const MoeShared& s = *m.shared;
         const size_t k = m.k, ff = m.gate.rows, ne = m.router.rows, entries = size_mul(rows, k);
         const uint32_t gt = m.gate.weight.type;
@@ -3871,7 +3923,7 @@ public:
         float* sd = (float*)(sq + sact_half);
         unsigned* ids = (unsigned*)f32(m.ids);
         const StepRoute r{bytes(m.router.weight.data), x, f32(m.router.out), nin, ne, bytes(s.row_gate.weight.data), f32(s.row_gate.out), hq, hd, h_kept ? 0 : rows * nin / 32,
-                          ids, f32(m.weights), (unsigned)ne, (unsigned)k, m.rule.normalize ? 1 : 0, step_counter(), (unsigned)rows};
+                          ids, f32(m.weights), (unsigned)ne, (unsigned)k, m.rule.normalize ? 1 : 0, 0, step_counter(), (unsigned)rows};
         // The router's and the row gate's types pick the build of their two exact decoders (TypeKernels::step_route), so each build holds its own decoders' registers alone.
         launch_step(step_route_kernel(m.router.weight.type, s.row_gate.weight.type), (unsigned)(ne / 4 + 1), 1, Args(r));
         const TypeKernels& gk = *type_kernels(gt);
@@ -3890,7 +3942,7 @@ public:
         const Proj sdn{bytes(s.down.data), f32(y), nin};
         const RowCall dsc = row_call(&sdn, 1, 0, row_form(kQ8Twins, ff, true), ff);
         const float* y0 = m.zero ? (const float*)as_gpu<Api>(*m.zero).data() : f32(y);
-        const StepDown d{dc, aq, ad, ff, f32(m.weights), f32(y), (unsigned)k, dsc, sq, sd, ff, y0, m.zero ? 0 : nin};
+        const StepDown d{dc, aq, ad, ff, f32(m.weights), f32(y), (unsigned)k, 0, dsc, sq, sd, ff, y0, m.zero ? 0 : nin};
         launch_step(step_build(dk.twin->step_down, step_chains(*dk.twin, ff)), (unsigned)rows, (unsigned)(nin / 8), Args(d));
         record_matrix_path(MatrixPath::block_int8);
         const std::pair<const float*, size_t> written[] = {{f32(m.router.out), rows * ne}, {f32(s.row_gate.out), rows}, {(const float*)ids, entries}, {f32(m.weights), entries},
@@ -3990,6 +4042,11 @@ public:
             if (launched_[k]) m[kKernelNames[k]] = launched_[k];
         std::fill(std::begin(launched_), std::end(launched_), size_t(0));
         return m;
+    }
+    std::pair<size_t, size_t> take_runs() override {
+        const std::pair<size_t, size_t> r{run_launches_, run_builds_};
+        run_launches_ = run_builds_ = 0;
+        return r;
     }
     void route_only(std::string build) { route_only_ = std::move(build); }
     // A timing backend sleeps this long between a timed op's start event and its launch: the tests' host that falls behind its device.
@@ -4278,12 +4335,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr size_t kTileOut = 64, kTileOutTall = 128, kTileRows = 64, kTileRowsTall = 128;   // the prompt tile's outputs, its tall build's, its rows and the K-quants' square build's (kernels/int16.gpu)
     static constexpr unsigned kStreamLanes = 64;   // a routed stream block's lanes, an output each, so its grid is the tile's (kernels/int16.gpu, routed_stream)
 
-    // Memory in slots, pinned host memory the device reads in place or copies from, or device memory: a slot is taken again once the ticket that last read it retires.
+    // Pinned host memory in slots, which copies read: a slot is taken again once the ticket that last read it retires.
     struct Ring {
         std::array<BufferPtr, kRingSlots> slots{};
         std::array<Ticket, kRingSlots> tags{};
         std::array<bool, kRingSlots> dirty{};   // read by work launched since the last submission
-        std::array<size_t, kRingSlots> laps{};   // times each slot was taken again, so what it held before is known gone
         size_t slot = 0, used = 0;
         void* take(GpuBackend<Api>& b, size_t bytes) {
             const size_t cap = slots[0]->size();
@@ -4293,9 +4349,12 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                 // The next slot waits for the ticket that last covered its readers, and a slot read since the last submission has none yet, so only then does a wrap submit.
                 // A stage never fills every slot, so a wrap is not a flush point (docs/src/backends-gpu.md, records).
                 slot = (slot + 1) % kRingSlots;
-                if (dirty[slot]) b.submit();
+                // Not submit(): a call may hold pass values it took before this wrap.
+                if (dirty[slot]) {
+                    b.raise_failed();
+                    b.record();
+                }
                 b.wait(tags[slot]);
-                ++laps[slot];
                 used = 0;
             }
             void* p = (uint8_t*)as_gpu<Api>(*slots[slot]).data() + used;
@@ -4309,13 +4368,19 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             dirty = {};
         }
     };
-    // A pass's values in device memory (pass_arg): their bytes, and where they sit while their slot's lap lasts.
+    // A pass's values in device memory (pass_arg): their bytes, and where they sit until the caller's next submission.
     struct Upload {
         std::vector<uint8_t> bytes;
         const void* at = nullptr;
-        size_t slot = 0, lap = 0;
     };
-    static constexpr size_t kUploads = 8;   // sets kept for a later layer to find: attention's, the KV write's and the positions, of a pass and the one before
+    static constexpr size_t kUploads = 16;   // sets kept for a later layer to find: attention's, the KV write's, the positions, the conv and delta tables and the ids
+    // pass_arg's device memory, taken in order from the start at each submission of the caller and written only by copies on the stream, so it is reused without a wait.
+    struct PassBlock {
+        BufferPtr buffer;
+        std::vector<BufferPtr> outgrown;   // blocks a growth replaced, kept to the end of the submission, whose earlier calls still read them
+        size_t used = 0;
+        size_t copy = SIZE_MAX, copied = 0;   // the held copy of the sets since the last flush, its index in ops_, and the bytes it spans with their rounding
+    };
 
     // A 32-bit kernel argument, refused past it.
     static unsigned u32(size_t v) {
@@ -4608,7 +4673,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             if (Api::mem_info(&before, &total) != Api::kSuccess) return 0;
             while (made < n && Api::malloc(&p[made], bytes) == Api::kSuccess) ++made;
             const bool read = Api::mem_info(&after, &total) == Api::kSuccess;
-            for (size_t i = 0; i < made; ++i) free_memory<Api>(p[i], false);
+            for (size_t i = 0; i < made; ++i) free_memory<Api>(p[i], Grave::device);
             return read && made == n && before > after ? (before - after) / n : 0;
         };
         small_unit_ = allocation_unit(4, taken(4, 64));
@@ -4621,7 +4686,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         driver_scratch_ = most > 0 ? alloc_bytes(size_mul(size_mul((size_t)most, dev_.lanes_resident), std::max(1u, dev_.caps.compute_units))) : 0;
     }
 
-    // Where a write's rows land: each row's KV block and token slot, read by the kernels from the argument ring.
+    // Where a write's rows land: each row's KV block and token slot, read by the kernels from the pass block (pass_arg).
     struct KvTargets {
         GpuKVStorage<Api>* s = nullptr;
         size_t rows = 0;
@@ -4664,21 +4729,39 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         std::memcpy(p, src, bytes);
         return p;
     }
-    // Values every layer of a pass reads alike, copied once into device memory on the stream and found again by their bytes, so kernels do not read them over PCIe (docs/src/backends-gpu.md).
+    // Values a kernel reads, copied into device memory on the stream and found again by their bytes, so kernels do not read them over PCIe (docs/src/backends-gpu.md).
+    // Each pass of the same calls puts them at the same places, so its kernels' arguments repeat and their runs launch again (runs).
     const void* pass_arg(const void* src, size_t bytes) {
         bytes = std::max<size_t>(bytes, 1);
-        for (Upload& u : uploads_)
-            if (u.at && u.lap == pass_.laps[u.slot] && u.bytes.size() == bytes && !std::memcmp(u.bytes.data(), src, bytes)) {
-                pass_.dirty[u.slot] = true;
-                return u.at;
-            }
-        void* d = pass_.take(*this, bytes);
-        hold_copy(d, arg(src, bytes), bytes, Api::kToDevice, "upload");
+        for (const Upload& u : uploads_)
+            if (u.at && u.bytes.size() == bytes && !std::memcmp(u.bytes.data(), src, bytes)) return u.at;
+        // The host copy first: a wrap of the argument ring records a ticket, which leaves the pass values in place.
+        const void* h = arg(src, bytes);
+        const size_t take = (bytes + 255) & ~size_t(255);
+        if (pass_.used + take > pass_.buffer->size()) {
+            // A larger block, its start unused, so the values this submission took before stay where its launches read them, in the old block until the submission ends.
+            const size_t grown = std::max(2 * pass_.buffer->size(), size_add(pass_.used, take));
+            pass_.outgrown.push_back(std::move(pass_.buffer));
+            pass_.buffer = alloc(grown, Memory::device);
+            // The new block's zero fill goes with the pass copies, which a flush under runs issues first, so it cannot land after the copies into it.
+            if (!ops_.empty() && ops_.back().kind == Held::fill && ops_.back().dst == as_gpu<Api>(*pass_.buffer).data()) ops_.back().pass = true;
+        }
+        void* d = (uint8_t*)as_gpu<Api>(*pass_.buffer).data() + pass_.used;
+        pass_.used += take;
+        // Sets taken end to end in both rings since the last flush go by one copy, which grows over each, rather than a copy a set.
+        if (pass_.copy < ops_.size() && (const uint8_t*)ops_[pass_.copy].src + pass_.copied == h && (uint8_t*)ops_[pass_.copy].dst + pass_.copied == d) {
+            ops_[pass_.copy].bytes = pass_.copied + bytes;
+            pass_.copied += take;
+        } else {
+            hold_copy(d, h, bytes, Api::kToDevice, "upload");
+            const bool held = !ops_.empty() && ops_.back().kind == Held::copy && ops_.back().dst == d;
+            if (held) ops_.back().pass = true;
+            pass_.copy = held ? ops_.size() - 1 : SIZE_MAX;
+            pass_.copied = take;
+        }
         Upload& u = uploads_[next_upload_++ % kUploads];
         u.bytes.assign((const uint8_t*)src, (const uint8_t*)src + bytes);
         u.at = d;
-        u.slot = pass_.slot;
-        u.lap = pass_.laps[pass_.slot];
         return d;
     }
     static float* f32(Slice s) { return (float*)as_gpu<Api>(*s.buffer).data() + s.offset; }
@@ -4739,6 +4822,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         const TypeKernels& kinds = check_weight(weight, nin, "matrix", 1);
         check_grid(weight, nin, nout, 1);
         if (!nin || !nout || !nbatch) return;
+        widen(nbatch);
         span(*weight.data.buffer, weight.data.offset * sizeof(float), quant::row_bytes(weight.type, nin, nout));
         span(*X.buffer, X.offset * sizeof(float), size_mul(size_mul(nin, nbatch), sizeof(float)));
         span(*Y.buffer, Y.offset * sizeof(float), size_mul(size_mul(nout, nbatch), sizeof(float)));
@@ -4895,10 +4979,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         float* y[kTileProj];
         unsigned long long nout[kTileProj];
         unsigned start[kTileProj];
-        unsigned nproj;
+        unsigned nproj, pad0;
         unsigned long long nin, nrows;
         int add;
-        unsigned kper, parts;
+        unsigned kper, parts, pad1;
         float* partials;
         unsigned xrow, xblock;
         const void* xs;
@@ -5097,7 +5181,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     };
     struct ClipArgs {
         ClipItem item[kClipItems];
-        unsigned n;
+        unsigned n, pad;
     };
     static_assert(sizeof(ClipItem) == 48 && offsetof(ClipItem, threshold) == 40 && offsetof(ClipArgs, n) == 48 * kClipItems, "ClipArgs is the kernel's layout");
     // The host's copy of kernels/f32.gpu's ExpertStacks, field for field: each stack's ring entries and slots, and its expert's 16-byte units.
@@ -5131,6 +5215,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         unsigned C, k_heads, v_heads, E;
         unsigned long long slot, carried;
         float scale, eps, neps;
+        unsigned pad;
         void* tq;
         float* td;
         void* ts;
@@ -5158,11 +5243,13 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         float* weights;
         unsigned n_expert, k;
         int normalize;
+        unsigned pad0;
         unsigned* counter;
-        unsigned rows;
+        unsigned rows, pad;
     };
     static_assert(offsetof(StepRoute, rows) == 120 && offsetof(StepRoute, gw) == 40 && offsetof(StepRoute, ids) == 80 && offsetof(StepRoute, n_expert) == 96 && offsetof(StepRoute, counter) == 112 && sizeof(StepRoute) == 128,
                   "StepRoute is the kernel's layout");
+    static_assert(std::has_unique_object_representations_v<StepRoute>, "StepRoute has no padding, so its bytes in a run's key are all set");
     struct StepUp {
         RoutedCall rc;
         const uint8_t* q;
@@ -5191,7 +5278,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         unsigned long long nin;
         const float* weights;
         float* y;
-        unsigned k;
+        unsigned k, pad;
         RowCall sc;
         const uint8_t* sq;
         const float* sdx;
@@ -5202,6 +5289,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static_assert(offsetof(StepDown, aq) == 184 && offsetof(StepDown, weights) == 208 && offsetof(StepDown, k) == 224 && offsetof(StepDown, sc) == 232 && offsetof(StepDown, sq) == 360 &&
                       offsetof(StepDown, y0) == 384 && sizeof(StepDown) == 400,
                   "StepDown is the kernel's layout");
+    static_assert(std::has_unique_object_representations_v<StepDown>, "StepDown has no padding, so its bytes in a run's key are all set");
     struct RoutedExact {
         const unsigned* ids;
         unsigned long long first, per, n_expert, expert_bytes;
@@ -5214,6 +5302,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     // A routed call's `nrows` token rows, k entries each, in stretches by kernel: prompt rows from the role's `tile_from` on the routed tile, the rest on the row builds.
     // X holds a row a token, or for the down a row an entry.
     void routed_runs(const Projection* proj, size_t nproj, CSlice X, size_t nin, size_t nrows, const Routing& routing, bool down, RowRuns runs, Dtype dtype) {
+        widen(nrows);
         const size_t k = routing.k, per = down ? 1 : k;
         const auto stretch = [&](size_t first, size_t count, bool tile) {
             Projection at[3];
@@ -5437,6 +5526,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     // The twin of X, then each run on its kernel: generated rows and prompts below the crossover on the row kernel, kColumns at a time, longer prompts' rows on the tile.
     // Without runs a call is one run, on the row kernel below the crossover and from it on the tile at a split of one column tile, an extent of the crossover itself.
     void product_twin(const TwinKernels& tk, const Proj* proj, size_t nproj, CSlice X, size_t nin, size_t nbatch, bool accumulate, RowRuns runs, bool twin, bool int8, bool own) {
+        widen(nbatch);
         const size_t qsize = int8 ? 1 : 2;
         const RowRun whole[1] = {{nbatch, on_rows(nbatch) ? size_t(1) : std::max<size_t>(2, dev_.profile.prompt_rows_below)}};
         const RowRuns all = runs.n ? runs : RowRuns{whole, 1};
@@ -5828,12 +5918,16 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         kept_ = kept;
         for (const auto& [y, n] : writes) forget_written((const float*)y, n);
     }
-    void launch(Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned gz = 1, unsigned threads = kThreads, unsigned shared = 0) {
+    void launch(Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned gz = 1, unsigned threads = kThreads, unsigned shared = 0, bool alone = false) {
         raise_failed();
         // Any kernel but a product may write a kept twin's input.
         if (k < kRows16x1) forget_twins();
-        issue(kernels_[k], gx, gy, gz, threads, args, kKernelNames[k], shared);
+        issue(kernels_[k], gx, gy, gz, threads, args, kKernelNames[k], shared, alone || positional(k));
         ++launched_[k];
+    }
+    // Kernels whose arguments or grid follow the decode position: a ring slot, the count of pooled groups or the first row an index pool writes, so no two tokens' runs share an exec (docs/src/backends-gpu.md, Runs).
+    static constexpr bool positional(Kernel k) {
+        return k == kCompressPool || k == kIndexerScores || k == kIndexerScoresTile || k == kIndexerScoresInt || k == kTopkRows || k == kKvIndexPool;
     }
     // A fused step's launch, which writes only the outputs moe_step forgets after it.
     void launch_step(Kernel k, unsigned gx, unsigned gy, const Args& args) {
@@ -5862,9 +5956,12 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             std::lock_guard<std::mutex> lk(failed_mu_);
             if (!failed_.empty()) throw std::runtime_error(failed_);
         }
-        if (host_load(fault_) && host_exchange(fault_, 0u))
-            throw std::runtime_error(Api::prefix + "a tensor group's sum on " + ordinal() + " gave up waiting for its peers; the group's later sums take the conservative path");
+        if (!host_load(fault_)) return;
+        const unsigned f = host_exchange(fault_, 0u);
+        if (f == kSumRefused) throw std::runtime_error(Api::prefix + "a held tensor group sum's launch on " + ordinal() + " was refused; the group's later sums take the conservative path");
+        if (f) throw std::runtime_error(Api::prefix + "a tensor group's sum on " + ordinal() + " gave up waiting for its peers; the group's later sums take the conservative path");
     }
+    static constexpr unsigned kSumRefused = 2;   // fault_ where a swallowed flush lost a held sum's launch on this member (flush_quiet); a kernel that gave up stores 1
     // A group sum's kernel, launched without raise_failed: the collective checks every member before it launches any, so no member waits for a peer whose launch threw.
     // A one-shot whose rows the held build already pushed (push_rows) launches its take alone; a stream `beside` the member's takes the launch at once rather than held with the member's operations.
     void group_launch(GpuSumForm form, unsigned blocks, const Args& args, bool pushed = false, typename Api::Stream beside = nullptr) {
@@ -5922,7 +6019,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         unsigned long long half_at, cap;
         int members, rank;
         unsigned tile;
-        unsigned epoch;
+        unsigned takes;
         unsigned* pushed;
         float* out;
         unsigned long long timeout, tick;
@@ -5931,6 +6028,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     };
     static_assert(offsetof(GroupTail, half_at) == 16 && offsetof(GroupTail, tile) == 40 && offsetof(GroupTail, pushed) == 48 && offsetof(GroupTail, takers) == 80 && sizeof(GroupTail) == 88,
                   "GroupTail mirrors the kernel's argument");
+    static_assert(std::has_unique_object_representations_v<GroupTail>, "GroupTail has no padding, so its bytes in a run's key are all set");
     // The last held Q8_0 row launch of one projection that replaces its rows, which a sum of exactly those rows may turn into its pushing build (push_rows).
     struct HeldPush {
         size_t op;
@@ -5941,7 +6039,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     std::optional<HeldPush> push_;
     static constexpr unsigned kWalkTakers = 2;   // blocks of a walk that only take the sum; 2 and 4 measured alike at 27B tw4 and 1 slower (docs/DEVICE-TUNING.md)
     // 0 unless the last held operation is the held row launch writing own's n rows and nothing else, which then becomes its pushing build sending them as the tail says; the collective then launches only the take.
-    // 2 when a tail with an epoch has the build walk its rows and take the sum too (kernels/int16.gpu, q8_0_half_walk); the collective then launches nothing more.
+    // 2 when a tail that takes has the build walk its rows and take the sum too (kernels/int16.gpu, q8_0_half_walk); the collective then launches nothing more.
     int push_rows(const float* own, size_t n, GroupTail t) {
         if (!push_ || pending_ || push_->op + 1 != ops_.size() || push_->y != own || push_->n != n) return 0;
         if ((uint32_t)t.members < dev_.profile.held_push_members) return 0;
@@ -5955,13 +6053,13 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         std::memcpy(op_bytes_.data() + op.at, a.bytes, a.size);
         op.size = a.size;
         // A walk launches its takers before the held build's blocks.
-        const Kernel k = t.epoch ? push_->walk : push_->kernel;
-        if (t.epoch) op.gx += t.takers;
+        const Kernel k = t.takes ? push_->walk : push_->kernel;
+        if (t.takes) op.gx += t.takers;
         op.f = kernels_[k];
         op.name = kKernelNames[k];
         ++launched_[k];
         push_.reset();
-        return t.epoch ? 2 : 1;
+        return t.takes ? 2 : 1;
     }
     // A fast collective's staging armed at join (kernels/f32.gpu, llmx_group_arm).
     void group_arm(void* stage, size_t words) {
@@ -5985,29 +6083,35 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         size_t bytes;   // a copy's or fill's bytes, a wait's or write's value, a kernel's dynamic shared memory
         typename Api::CopyKind dir;
         bool head = false;   // a kernel of the output head's products (matmul_logits)
+        bool alone = false;   // a kernel whose arguments carry a decode position, which a run never holds (positional)
+        bool pass = false;    // a copy of pass values into places no earlier operation of the submission reads, which a flush under runs issues first (pass_arg)
     };
     void hold(const Held& op) {
         materialize();
         ops_.push_back(op);
         opened_ = true;
+        // Under graph runs a whole sum stays held with the work around it, which the group's flush issues on every member together (held_sums).
         if (flush_held_) {
             flush_held_ = false;
-            return flush();
+            if (!runs_on()) return flush();
         }
         // A device with nothing left running starts on the first few, rather than waiting while the host records a whole chunk; it is asked once a submission, at the first few, so a short one asks nothing.
+        // Under graph runs every decode submission flushes at the first few, so a pass's runs are cut alike; between the members' launches of one held sum nothing flushes (docs/src/backends-gpu.md, Held sums).
+        if (in_sum_) return;
         if (ops_.size() == kFirstChunk && !asked_) {
             asked_ = true;
-            if (done(tickets_.last())) return flush();
+            if (runs_on() || done(tickets_.last())) return flush();
         }
         if (ops_.size() >= dev_.profile.dispatch_chunk) flush();
     }
-    void issue(typename Api::Function f, unsigned gx, unsigned gy, unsigned gz, unsigned threads, const Args& args, const char* name, unsigned shared = 0) {
+    bool chunk_full() const { return ops_.size() >= dev_.profile.dispatch_chunk; }
+    void issue(typename Api::Function f, unsigned gx, unsigned gy, unsigned gz, unsigned threads, const Args& args, const char* name, unsigned shared = 0, bool alone = false) {
         // A held inject goes first, since its hold may flush and empty op_bytes_ under an offset taken before it.
         materialize();
         const size_t at = (op_bytes_.size() + 15) & ~size_t(15);
         op_bytes_.resize(at + args.size);
         std::memcpy(op_bytes_.data() + at, args.bytes, args.size);
-        hold({Held::kernel, f, gx, gy, gz, threads, name, at, args.size, nullptr, nullptr, shared, Api::kAnyCopy, head_});
+        hold({Held::kernel, f, gx, gy, gz, threads, name, at, args.size, nullptr, nullptr, shared, Api::kAnyCopy, head_, alone});
     }
     // A copy named by what kernel_times calls it: an upload from host memory, a readback to it, or a copy on the device.
     void hold_copy(void* dst, const void* src, size_t bytes, typename Api::CopyKind dir, const char* name) { hold({Held::copy, nullptr, 0, 0, 0, 0, name, 0, 0, dst, src, bytes, dir}); }
@@ -6018,14 +6122,75 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     // The stream waits for the work before the event's last record when this is flushed, on another stream of this device.
     void hold_wait_event(typename Api::Event event) { hold({Held::wait_event, nullptr, 0, 0, 0, 0, "stream_wait_event", 0, 0, (void*)event, nullptr, 0, Api::kAnyCopy}); }
     // Issues the held operations in order; one HIP refuses throws naming it, and those after it are dropped with it.
+    // While some member of a tensor group holds a sum's kernels, a flush of any member issues every member's held operations in member order, so no device waits in a sum on a launch the host still holds.
     void flush() {
-        materialize();
+        if (!group_ || group_flush_ || !held_sums()) return flush_own();
+        // No free runs until every member's part is on its stream (sum_fence); a timing backend never holds a sum, so its own gate never nests in this one.
+        sum_fence().gate_enter();
+        for (GpuBackend<Api>* b : *group_) b->group_flush_ = true;
+        struct Clear {
+            const std::vector<GpuBackend<Api>*>& g;
+            ~Clear() {
+                for (GpuBackend<Api>* b : g) b->group_flush_ = false;
+                sum_fence().gate_leave();
+            }
+        } clear{*group_};
+        // A member whose launch throws leaves its peers' held sums to go out anyway, so they do not wait for a launch the host keeps.
+        std::exception_ptr failed;
+        for (GpuBackend<Api>* b : *group_) {
+            try {
+                b->flush_own(b == this);
+            } catch (...) {
+                if (!failed) failed = std::current_exception();
+            }
+        }
+        if (failed) std::rethrow_exception(failed);
+    }
+    // flush for the callers that cannot throw: a member whose held sum's launch failed in it throws once at its next checked call (raise_failed), as a sum that gave up does.
+    void flush_quiet() noexcept {
+        try {
+            flush();
+        } catch (...) {
+            if (!group_) return;
+            for (GpuBackend<Api>* b : *group_)
+                if (b->lost_) {
+                    b->lost_ = false;
+                    host_store(b->fault_, kSumRefused);
+                }
+        }
+    }
+    bool held_sums() const {
+        for (const GpuBackend<Api>* b : *group_)
+            if (b->sum_held_) return true;
+        return false;
+    }
+    // Whether this submission launches its kernels in graph runs: a decode submission of a backend that does not time each kernel.
+    bool runs_on() const { return Api::kRunGraphs && !timing_ && !wide_; }
+    // A call of more rows than a decode step holds makes the submission a prompt's, which launches no runs.
+    static constexpr size_t kRunRows = 8;
+    void widen(size_t rows) {
+        wide_ |= rows > kRunRows;
+    }
+    // A peer in the group's flush keeps its pending take for its own next launch, which may fold it (llmx_hc_entry), unless the take is a whole sum, which goes with its peers'.
+    void flush_own(bool own = true) {
+        if (own || (pending_ && pending_->take && pending_->take->whole)) materialize();
         push_.reset();
+        pass_.copy = SIZE_MAX;
+        lost_ = false;
+        unsigned* const sum = sum_held_ ? sum_status_ : nullptr;
+        unsigned* const cancel = sum_held_ ? sum_cancel_ : nullptr;
+        size_t sum_end = sum_held_ ? sum_end_ : 0;
+        sum_held_ = false;
         if (ops_.empty()) return;
         std::vector<Held> ops;
         std::vector<uint8_t> bytes;
         ops.swap(ops_);
         bytes.swap(op_bytes_);
+        // Pass copies go first, so they do not cut the runs of the kernels around them; those after the sum move it later.
+        if (runs_on()) {
+            sum_end += (size_t)std::count_if(ops.begin() + (std::ptrdiff_t)std::min(sum_end, ops.size()), ops.end(), [](const Held& o) { return o.pass; });
+            std::stable_partition(ops.begin(), ops.end(), [](const Held& o) { return o.pass; });
+        }
         // HIP finds a module's function through the calling thread's device, which another backend's call may have changed.
         Api::check(Api::set_device(dev_.index), "set_device");
         unsigned* const take = take_status_;
@@ -6039,24 +6204,38 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         // A timing backend's stream waits behind its gate word until the host has issued the whole chunk, so a host behind its device shows as idle before the chunk's first op rather than inside one (docs/src/backends-gpu.md).
         uint64_t* const gate = timing_ ? (uint64_t*)as_gpu<Api>(*gate_).data() : nullptr;
         if (gate) gate_fence().gate_enter();
+        size_t i = 0;
         try {
             if (gate) {
                 if (!started_) waited_ = true;
                 Api::check(Api::wait_word(stream_, as_gpu<Api>(*gate_).device_ptr(), ++gated_), "wait_word");
             }
-            for (const Held& op : ops) {
+            for (; i < ops.size(); ++i) {
+                const Held& op = ops[i];
                 // A submission's busy time starts at its first operation after its waits on other devices (busy_ms).
                 if (!started_ && op.kind == Held::wait_word) waited_ = true;
                 if (!started_ && op.kind != Held::wait_word && op.kind != Held::wait_event) {
                     start();
                     started_ = true;
                 }
+                // A timing backend times each kernel, so its kernels launch one at a time.
+                if constexpr (Api::kRunGraphs) {
+                    if (op.kind == Held::kernel && !op.alone && !timing_ && !wide_) {
+                        size_t end = i + 1;
+                        while (end < ops.size() && ops[end].kind == Held::kernel && !ops[end].alone) ++end;
+                        if (end - i >= kMinRun) {
+                            run(ops, i, end, bytes);
+                            i = end - 1;
+                            continue;
+                        }
+                    }
+                }
                 const bool timed = timing_ && op.kind <= Held::fill && timed_.size() < kTimedOps;
                 if (timing_ && op.kind <= Held::fill && !timed) ++untimed_;
                 if (timed) Api::check(Api::event_record(timed_event(2 * timed_.size()), stream_), "event_record");
                 if (timed && delay_.count()) std::this_thread::sleep_for(delay_);
                 if (op.kind == Held::kernel) {
-                    launch_check(Api::launch(op.f, op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, stream_, bytes.data() + op.at, op.size), op.name);
+                    launch_one(op, bytes);
                 } else if (op.kind == Held::copy) {
                     launch_check(Api::copy_async(op.dst, op.src, op.bytes, op.dir, stream_), "copy_async");
                 } else if (op.kind == Held::wait_word) {
@@ -6076,6 +6255,12 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         } catch (...) {
             if (gate) host_store(gate, gated_), gate_fence().gate_leave();
             if (take) host_store(take, 1u);
+            // A failure at or before the held sum's last launch leaves the sum without this member: its launched peers stop waiting now (the cancel word) and the group turns conservative.
+            if (sum && i < sum_end) {
+                host_store(sum, 1u);
+                host_store(cancel, 1u);
+                lost_ = true;
+            }
             throw;
         }
         if (gate) host_store(gate, gated_), gate_fence().gate_leave();
@@ -6104,6 +6289,101 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         }
         return s;
     }
+    // Runs (docs/src/backends-gpu.md, Runs): where a graph's kernel arguments live in device memory (Api::kRunGraphs), kMinRun or more held kernels in a row launch as one graph exec.
+    // A run seen once before builds an exec kept among the kRuns last launched; a full cache admits one only if it came back sooner than its least recently launched exec.
+    struct Run {
+        std::vector<uint8_t> key;   // each kernel's function, grid, block, shared bytes and argument bytes, in order
+        uint64_t hash;
+        void* exec = nullptr;
+        size_t launched = 0;   // run_calls_ at its last launch
+    };
+    static constexpr size_t kMinRun = 8, kRuns = 64, kSeen = 1024;   // from where a graph launch's fixed cost is repaid (docs/STATUS.md, ROCm kernel arguments in device memory)
+    static constexpr size_t kRunBytes = size_t(2) << 20;   // device memory HIP takes an exec, its arguments in a page of their own (measured on an MI50)
+    std::list<Run> runs_;   // the most recently launched first
+    std::unordered_multimap<uint64_t, typename std::list<Run>::iterator> run_index_;
+    std::vector<uint8_t> run_key_;
+    struct Seen {
+        uint64_t hash = 0;
+        size_t at = 0;   // run_calls_ when last seen without an exec, 0 for none
+    };
+    std::array<Seen, kSeen> run_seen_{};   // runs seen without an exec, by the high half of the key hash modulo kSeen (FNV-1a low bits collapse for keys that repeat one record), a collision overwriting
+    size_t run_calls_ = 0;   // every run issued, as an exec or one kernel at a time
+    std::vector<void*> retired_runs_;   // execs evicted since the last ticket
+    size_t run_launches_ = 0, run_builds_ = 0;   // since take_runs last read them
+    void launch_one(const Held& op, std::vector<uint8_t>& bytes) {
+        launch_check(Api::launch(op.f, op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, stream_, bytes.data() + op.at, op.size), op.name);
+    }
+    void run(const std::vector<Held>& ops, size_t from, size_t to, std::vector<uint8_t>& bytes) {
+        ++run_calls_;
+        run_key_.clear();
+        auto put = [&](const void* p, size_t n) { run_key_.insert(run_key_.end(), (const uint8_t*)p, (const uint8_t*)p + n); };
+        for (size_t i = from; i < to; ++i) {
+            const Held& op = ops[i];
+            const unsigned head[6] = {op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, (unsigned)op.size};
+            put(&op.f, sizeof op.f);
+            put(head, sizeof head);
+            put(bytes.data() + op.at, op.size);
+        }
+        // FNV-1a over 64-bit words, then a mix so both halves depend on every word; the key compare below keeps a lookup exact.
+        uint64_t h = 1469598103934665603ull;
+        size_t k = 0;
+        for (; k + 8 <= run_key_.size(); k += 8) {
+            uint64_t w;
+            std::memcpy(&w, run_key_.data() + k, 8);
+            h = (h ^ w) * 1099511628211ull;
+        }
+        for (; k < run_key_.size(); ++k) h = (h ^ run_key_[k]) * 1099511628211ull;
+        h ^= h >> 33;
+        h *= 0xff51afd7ed558ccdull;
+        h ^= h >> 33;
+        auto it = runs_.end();
+        for (auto [a, b] = run_index_.equal_range(h); a != b; ++a)
+            if (a->second->key == run_key_) {
+                it = a->second;
+                break;
+            }
+        if (it == runs_.end()) {
+            // Runs issued one kernel at a time age the execs too, so those a prompt left behind give way to a decode's, which comes back every pass.
+            Seen& last = run_seen_[(h >> 32) % kSeen];
+            const bool seen = last.at && last.hash == h;
+            const size_t away = run_calls_ - last.at;
+            last = {h, run_calls_};
+            if (!seen || (runs_.size() >= kRuns && away >= run_calls_ - runs_.back().launched)) {
+                for (size_t i = from; i < to; ++i) launch_one(ops[i], bytes);
+                return;
+            }
+        }
+        if (it == runs_.end()) {
+            std::vector<typename Api::RunNode> nodes;
+            for (size_t i = from; i < to; ++i) {
+                const Held& op = ops[i];
+                nodes.push_back({op.f, op.gx, op.gy, op.gz, op.threads, (unsigned)op.bytes, bytes.data() + op.at, op.size});
+            }
+            void* exec = nullptr;
+            launch_check(Api::run_build(&exec, nodes.data(), nodes.size()), ops[from].name);
+            runs_.push_front({run_key_, h, exec});
+            run_index_.emplace(h, runs_.begin());
+            ++run_builds_;
+            if (runs_.size() > kRuns) {
+                // The least recently launched exec goes once the work recorded before it is done.
+                const Run& old = runs_.back();
+                for (auto [a, b] = run_index_.equal_range(old.hash); a != b; ++a)
+                    if (a->second == std::prev(runs_.end())) {
+                        run_index_.erase(a);
+                        break;
+                    }
+                // To the graves at the next ticket: a flush may run under the graves' lock (~GpuBuffer).
+                retired_runs_.push_back(old.exec);
+                runs_.pop_back();
+            }
+            it = runs_.begin();
+        } else if (it != runs_.begin()) {
+            runs_.splice(runs_.begin(), runs_, it);
+        }
+        launch_check(Api::run_launch(it->exec, stream_), ops[from].name);
+        it->launched = run_calls_;
+        ++run_launches_;
+    }
     template <class> friend class GpuCollective;
     template <class> friend class GpuHandoff;
 
@@ -6115,6 +6395,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     typename Api::Module module_ = nullptr, int16_module_ = nullptr, dot_module_ = nullptr;
     BufferPtr parts_;  // attention's chunk partials, grown as calls need
     BufferPtr sparse_;  // sparse attention's scratch rows, grown as calls need
+    std::vector<size_t> sparse_named_;   // each layer's rows named by its last sparse attention
     // Two twin slots, each the twin of a product's activations or of a producer's output, grown as calls need, so the routed act's twin leaves the mixed streams' for the shared expert (Vulkan's twins, at the count that pattern needs).
     std::array<BufferPtr, 2> twin_{};
     std::array<Kept, 2> kept_{};   // the newer first
@@ -6165,7 +6446,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     std::array<std::atomic<uint32_t>, kEvents> syncing_{};   // per event slot, the threads in its synchronise (done, record)
     std::array<std::atomic<Ticket>, kEvents> slot_ticket_{};   // per event slot, the ticket recorded in it, 0 while record reuses it
     std::array<typename Api::Event, kEvents> starts_{};   // each ticket's first operation after its cross-device waits, timed against events_ (busy_ms)
-    Ring args_, stage_, pass_;   // the argument ring, the staging ring, and pass_arg's ring in device memory
+    Ring args_, stage_;   // the argument ring and the staging ring
+    PassBlock pass_;
     std::array<Upload, kUploads> uploads_{};
     size_t next_upload_ = 0;
     TicketLedger tickets_;
@@ -6175,6 +6457,15 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     std::array<bool, kEvents> chained_{};   // per event slot, its ticket starts at the previous ticket's end event rather than its own start (start)
     static constexpr size_t kFirstChunk = 8;
     bool asked_ = false;   // the open submission asked at kFirstChunk held whether its device had nothing running
+    bool wide_ = false;   // the open submission holds a product or step of more than one row, which launches no runs (docs/src/backends-gpu.md, Runs)
+    const std::vector<GpuBackend<Api>*>* group_ = nullptr;   // the members of the collective whose sum this member last held, in order (flush)
+    bool sum_held_ = false;   // a sum's kernels are held here and not yet issued
+    bool group_flush_ = false;   // the group's flush is issuing the members' operations
+    unsigned* sum_status_ = nullptr;   // the held sum's status word in its collective, set where its launch fails so the group turns conservative
+    unsigned* sum_cancel_ = nullptr;   // the collective's cancel word, set there too so launched peers stop waiting
+    size_t sum_end_ = 0;   // ops_ held up to the held sum's last launch on this member
+    bool lost_ = false;   // the last flush's failure left the held sum without this member (flush_quiet)
+    bool in_sum_ = false;   // the collective is holding one sum's launches on its members (hold)
     std::vector<Held> ops_;   // the stream operations held since the last flush
     std::vector<uint8_t> op_bytes_;   // their kernels' arguments
     const bool timing_;   // made for diagnostics, so flush times its kernels, copies and fills (kernel_times)

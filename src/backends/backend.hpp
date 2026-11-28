@@ -1028,6 +1028,8 @@ public:
         size_t ops = 0, untimed = 0;   // the ops timed, and those past a backend's cap on the ops a reading times, which it counts but does not time
     };
     virtual KernelTimes kernel_times() { return {}; }
+    // The graph runs launched and built since the last reading, where the backend launches its kernels in runs (docs/src/backends-gpu.md, Runs); zeros elsewhere.
+    virtual std::pair<size_t, size_t> take_runs() { return {0, 0}; }
     // The device time of the work recorded since the last call, in milliseconds, by timestamps on a backend made to time its work, which waits for its queue to read them; negative where the backend keeps none.
     virtual double device_ms() { return -1.0; }
     // The time the device was held by submissions a+1 through b, in milliseconds: each from its first operation after its waits on other devices to its last, asked after b retired without waiting; negative once the backend no longer keeps them.

@@ -619,8 +619,8 @@ struct GroupTail {
     unsigned long long half_at, cap;
     int members, rank;
     unsigned tile;   // blocks a tile
-    unsigned epoch;   // this push's count, which a pushed tile's flag takes; 0 when the build does not take
-    unsigned* pushed;   // a flag per tile, its epoch once the tile's rows are out
+    unsigned takes;   // 1 when the build takes the sum too (q8_0_half_walk), 0 when it does not
+    unsigned* pushed;   // a flag per tile, 1 once the tile's rows are out until its taker clears it, so zero between launches and the arguments the same at every launch (Runs)
     float* out;
     unsigned long long timeout, tick;
     unsigned takers;   // the walk's first blocks, which only take the sum
@@ -656,18 +656,18 @@ __device__ inline void held_push_tile(const RowCall& rc, const GroupTail& t, uns
             }
         }
     }
-    if (!t.epoch) return;
+    if (!t.takes) return;
     __syncthreads();
-    if (threadIdx.x == 0) atomic_store_release_system(&t.pushed[k], t.epoch);
+    if (threadIdx.x == 0) atomic_store_release_system(&t.pushed[k], 1u);
 }
 
-// The pushing build of one block's rows, which needs nothing but its own block (GpuCollective::push_rows without an epoch).
+// The pushing build of one block's rows, which needs nothing but its own block (GpuCollective::push_rows when the build does not take).
 __device__ inline void held_push(const RowCall& rc, const GroupTail& t) {
     const unsigned per = kThreads / warpSize, nb = (unsigned)((rc.total + per - 1) / per);
     if (blockIdx.x < nb) held_push_tile(rc, t, blockIdx.x, nb);
 }
 
-// The walking held build, which also takes the sum (GpuCollective::push_rows with an epoch): blocks past the first t.takers are the held build's blocks and push each tile as it completes.
+// The walking held build, which also takes the sum (GpuCollective::push_rows when it takes): blocks past the first t.takers are the held build's blocks and push each tile as it completes.
 // The first t.takers blocks only take the sum, striding over its chunks of kThreads units in order, so a take waits only on pushed tiles and never holds a slot a row block needs (docs/DEVICE-TUNING.md).
 template <int NS>
 __device__ void q8_0_half_walk(const RowCall& rc, const signed char* q, const float* dx, unsigned long long nin, int add, const GroupTail& t) {
@@ -682,24 +682,27 @@ __device__ void q8_0_half_walk(const RowCall& rc, const signed char* q, const fl
     __shared__ int failed;
     if (!threadIdx.x) failed = 0;
     __syncthreads();
-    unsigned long long u = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;
-    for (; u - threadIdx.x < units; u += (unsigned long long)T * kThreads) {
+    bool gave_up = false;
+    unsigned long long at = 0;
+    for (unsigned long long u = (unsigned long long)blockIdx.x * kThreads + threadIdx.x; u - threadIdx.x < units; u += (unsigned long long)T * kThreads) {
+        const unsigned k = (unsigned)(u * 4 / per / t.tile);
         if (u < units) {
-            const unsigned k = (unsigned)(u * 4 / per / t.tile);
-            while (atomic_load_acquire_device(&t.pushed[k]) != t.epoch) {}
+            while (atomic_load_acquire_device(&t.pushed[k]) != 1u) {}
             unsigned long long next = (unsigned long long)wall_clock() + t.tick;
             const unsigned long long deadline = t.timeout ? (unsigned long long)wall_clock() + t.timeout : ~0ull;
-            if (!group_take_unit(t.p, (GroupSignal*)t.p->signal[t.rank], rc.y[0], t.p->stage[t.rank] + t.half_at, t.out, u * 4, n, t.cap, t.members, t.rank, t.replace,
-                                 ((unsigned long long)t.out & 15) == 0, deadline, t.tick, &next, &failed))
+            if (!gave_up && !group_take_unit(t.p, (GroupSignal*)t.p->signal[t.rank], rc.y[0], t.p->stage[t.rank] + t.half_at, t.out, u * 4, n, t.cap, t.members, t.rank, t.replace,
+                                             ((unsigned long long)t.out & 15) == 0, deadline, t.tick, &next, &failed))
                 atomic_store_relaxed_block(&failed, 1);
         }
         __syncthreads();
-        if (failed) break;
+        // A chunk holds whole tiles (kPushTile), so the block that took a tile clears its flag, and after a failed take it still waits for and clears its tiles' flags, so the next walk never reads a stale one.
+        if (u < units && (u * 4) % ((unsigned long long)per * t.tile) == 0) t.pushed[k] = 0;
+        if (failed && !gave_up) gave_up = true, at = u;
     }
-    if (failed) {
-        if (u < units)
+    if (gave_up) {
+        if (at < units)
 #pragma unroll 1
-            for (unsigned long long r = u * 4; r < n && r < u * 4 + 4; ++r) t.out[r] = __builtin_nanf("");
+            for (unsigned long long r = at * 4; r < n && r < at * 4 + 4; ++r) t.out[r] = __builtin_nanf("");
         group_failed(t.p, t.members, t.rank);
     }
 }

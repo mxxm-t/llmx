@@ -27,7 +27,7 @@ struct GroupLaunch {
 
 // What the fake has handed out and not yet taken back, each kind counted, and calls a test makes fail.
 struct FakeState {
-    std::atomic<long> memory{0}, host{0}, streams{0}, events{0}, modules{0}, launches{0};
+    std::atomic<long> memory{0}, host{0}, streams{0}, events{0}, modules{0}, launches{0}, runs{0};
     std::atomic<bool> refuse_malloc{false}, refuse_elapsed{false}, refuse_launch{false}, no_binary{false};
     std::atomic<uint64_t*> waited_word{nullptr};   // the word of the last wait_word, and the value it waited for
     std::atomic<uint64_t> waited_value{0};
@@ -36,6 +36,7 @@ struct FakeState {
     bool recording = false, watching = false;
     std::vector<GroupLaunch> groups;   // the group sums launched while recording
     std::vector<GroupLaunch> watched;  // every launch while watching
+    std::vector<std::string> issued;   // each kernel as the stream would run it, eager or in a run: its name and argument bytes
 };
 FakeState fake;
 
@@ -52,6 +53,10 @@ struct FakeEvent {
     std::atomic<bool> recorded{false};
     std::atomic<int*> stream{nullptr};
 };
+
+std::string issued(const char* name, const void* args, size_t size) {
+    return std::string(name) + "|" + std::string((const char*)args, size);
+}
 
 struct FakeApi {
     using Error = int;
@@ -207,10 +212,35 @@ struct FakeApi {
     static Error launch(Function f, unsigned gx, unsigned, unsigned, unsigned, unsigned, Stream s, void* args, size_t size) {
         if (fake.refuse_launch) return kRefused;
         ++fake.launches;
+        fake.issued.push_back(issued(f, args, size));
         const std::string name = f;
         if (fake.recording && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain"))
             fake.groups.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size)});
         if (fake.watching) fake.watched.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size)});
+        return kSuccess;
+    }
+    // Runs as the core builds them: each exec keeps its kernels' names and argument bytes, as a graph keeps its nodes.
+    static constexpr bool kRunGraphs = true;
+    struct RunNode {
+        Function f;
+        unsigned gx, gy, gz, threads, shared;
+        const void* args;
+        size_t size;
+    };
+    static Error run_build(void** exec, const RunNode* nodes, size_t n) {
+        auto* run = new std::vector<std::string>;
+        for (size_t i = 0; i < n; ++i) run->push_back(issued(nodes[i].f, nodes[i].args, nodes[i].size));
+        *exec = run;
+        ++fake.runs;
+        return kSuccess;
+    }
+    static Error run_launch(void* exec, Stream) {
+        for (const std::string& k : *(std::vector<std::string>*)exec) fake.issued.push_back(k);
+        return kSuccess;
+    }
+    static Error run_destroy(void* exec) {
+        delete (std::vector<std::string>*)exec;
+        --fake.runs;
         return kSuccess;
     }
     static Error can_access_peer(int* can, int, int) {
@@ -312,11 +342,12 @@ struct FakeGroup {
     }
 };
 
-// The launches of one sum in place of n floats.
-std::vector<GroupLaunch> recorded_sum(GpuCollective<FakeApi>& c, size_t n) {
+// The launches of one sum in place of n floats, the members submissions included, since a sum held under runs launches at its groups flush.
+std::vector<GroupLaunch> recorded_sum(GpuCollective<FakeApi>& c, const FakeGroup& g, size_t n) {
     fake.groups.clear();
     fake.recording = true;
     c.sum_in_place(1, n);
+    for (GpuBackend<FakeApi>* b : g.members) (void)b->submit();
     fake.recording = false;
     return fake.groups;
 }
@@ -422,6 +453,13 @@ int main() {
         const Backend::KernelTimes lost = b.kernel_times();
         fake.refuse_elapsed = false;
         require(lost.kernels.empty() && lost.dispatches == 0 && lost.unresolved == 1, "an op whose events give no time is counted as unresolved, not timed");
+        // It times each kernel, so a run it sees again still launches one kernel at a time.
+        for (int pass = 0; pass < 3; ++pass) {
+            for (int k = 0; k < 32; ++k) b.add({buf.get(), 0}, {buf.get(), 0}, 1024);
+            b.wait(b.submit());
+        }
+        (void)b.kernel_times();
+        require(timed.take_runs() == std::pair<size_t, size_t>{0, 0}, "a diagnostics backend launches no runs");
     }
     // Every member's launch of one sum: the form its size takes, the same blocks and arguments apart from the member's own, within the kernel's maxima, and a deadline on every sum.
     {
@@ -437,7 +475,7 @@ int main() {
                 GpuCollective<FakeApi> c(g.members, rows, width, {t});
                 c.use(forms);
                 for (size_t n : sizes) {
-                    const std::vector<GroupLaunch> got = recorded_sum(c, n);
+                    const std::vector<GroupLaunch> got = recorded_sum(c, g, n);
                     ++sums;
                     auto at = forms.upper_bound(n);
                     const GpuSumForm f = at == forms.begin() ? GpuSumForm::one_shot : (--at)->second.form;
@@ -464,7 +502,7 @@ int main() {
             }
             {
                 GpuCollective<FakeApi> c(g.members, 1, 1027, {GroupTransport::peer_writes}, true);
-                for (const GroupLaunch& l : recorded_sum(c, 1027)) {
+                for (const GroupLaunch& l : recorded_sum(c, g, 1027)) {
                     const SumArgs a = sum_args(l);
                     if (probe.empty() && a.timeout != kProbeTimeoutMs * a.tick) probe = "width " + std::to_string(W) + ": a probe sum waits " + std::to_string(a.timeout) + " ticks";
                 }
@@ -483,7 +521,7 @@ int main() {
         FakeGroup g(W);
         const std::string what = host_error ? "where the gone member's ticket reports a device error, " : "where nothing reports the gone member, ";
         GpuCollective<FakeApi> c(g.members, 1, 1027, {GroupTransport::peer_writes});
-        const std::vector<GroupLaunch> launched = recorded_sum(c, 1027);
+        const std::vector<GroupLaunch> launched = recorded_sum(c, g, 1027);
         std::vector<SumArgs> args;
         for (const GroupLaunch& l : launched) args.push_back(sum_args(l));
         if (args.size() != W) {
@@ -570,6 +608,233 @@ int main() {
                     (vec ? " vec " + std::to_string(vec->blocks) : "") + (merge ? " merge " + std::to_string(merge->blocks) : ""));
         require(listed, "the per-row kernel and its merge read one list of the call's decode rows, 0 and 41");
     }
+    {
+        // Runs (docs/src/backends-gpu.md, runs): a pass's kernels from kMinRun in a row launch as one exec, built once for its kernels, grids and argument bytes.
+        GpuBackend<FakeApi> core(0, false);
+        Backend& b = core;
+        BufferPtr x = b.alloc(4096 * sizeof(float), Memory::device), y = b.alloc(4096 * sizeof(float), Memory::device);
+        b.wait(b.submit());
+        // A gather of ids the host passes (pass_arg), then `adds` adds of n floats, then a submission.
+        auto pass = [&](uint32_t id, size_t n, int adds) {
+            const uint32_t ids[2] = {id, 1};
+            fake.issued.clear();
+            b.gather_rows(Slice{x.get(), 0}, CSlice{y.get(), 0}, 4, ids, 2);
+            for (int k = 0; k < adds; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, n);
+            b.wait(b.submit());
+            return fake.issued;
+        };
+        const std::vector<std::string> first = pass(0, 64, 30);
+        const auto r1 = core.take_runs();
+        const std::vector<std::string> second = pass(3, 64, 30);
+        const auto r2 = core.take_runs();
+        const std::vector<std::string> third = pass(5, 64, 30);
+        const auto r3 = core.take_runs();
+        require(first.size() == 31 && first[0].find("llmx_gather|") == 0 && first[1].find("llmx_add|") == 0, "a pass's kernels run in the order held, the gather and then the adds");
+        require(r1.first == 0 && r2.first == 1 && r2.second == 1 && r3.first == 1 && r3.second == 0,
+                "a run seen for the first time launches its kernels one at a time, the second time builds its exec and the third launches it again: " + std::to_string(r1.first) + "/" +
+                    std::to_string(r2.first) + "/" + std::to_string(r3.first) + " runs, " + std::to_string(r2.second) + "/" + std::to_string(r3.second) + " built");
+        require(first == second && second == third, "the ids sit at the same device place each pass, so the kernels and their arguments repeat whichever way they launch");
+        pass(0, 128, 30);
+        const auto r4 = core.take_runs();
+        pass(0, 128, 30);
+        require(r4.first == 0 && core.take_runs().second == 1, "a run whose grid differs is a run of its own, built the second time it is seen");
+        pass(0, 64, 10);
+        require(core.take_runs().first == 0 && fake.issued.size() == 11, "kernels fewer than kMinRun in a row launch one at a time");
+        // A submission holding a product of more than kRunRows (8) rows, as a prompt's do, launches its kernels one at a time however often it repeats, so no build lands in a prompt's timed pass; one of 8 rows or of one keeps its runs.
+        // The product comes before kFirstChunk kernels are held, since a first chunk flushed before the submission widens has launched as runs.
+        {
+            BufferPtr w = b.alloc(64 * 64 * sizeof(float), Memory::device);
+            const WeightView wv{quant::GGML_TYPE_F32, {w.get(), 0}};
+            auto product = [&](size_t rows) {
+                fake.issued.clear();
+                for (int k = 0; k < 4; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
+                b.matmul(wv, CSlice{y.get(), 0}, Slice{x.get(), 0}, 64, 8, rows, {}, Dtype::f32);
+                for (int k = 0; k < 46; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
+                b.wait(b.submit());
+                return fake.issued;
+            };
+            (void)core.take_runs();
+            const size_t over = 9;
+            const std::vector<std::string> wide = product(over);
+            for (int k = 0; k < 3; ++k) require(product(over) == wide, "a wide submission issues the same kernels and arguments each time");
+            const auto prompt = core.take_runs();
+            require(prompt.first == 0 && prompt.second == 0,
+                    "a submission of a product over 9 rows launches no runs and builds none: " + std::to_string(prompt.first) + " runs, " + std::to_string(prompt.second) + " built");
+            for (size_t rows : {size_t(8), size_t(1)}) {
+                for (int k = 0; k < 4; ++k) (void)product(rows);
+                const auto decode = core.take_runs();
+                require(decode.first > 0 && decode.second > 0, "a submission of a product over " + std::to_string(rows) + " rows launches and builds its runs: " +
+                                                                   std::to_string(decode.first) + " runs, " + std::to_string(decode.second) + " built");
+            }
+            // A prompt's embedding widens its submission before the first chunk flushes, so the kernels after it launch no runs.
+            const uint32_t ids[9] = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+            for (int k = 0; k < 4; ++k) {
+                b.embed(Slice{x.get(), 0}, wv, 64, 64, ids, 9);
+                for (int j = 0; j < 30; ++j) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
+                b.wait(b.submit());
+            }
+            const auto embedded = core.take_runs();
+            require(embedded.first == 0 && embedded.second == 0, "a submission opened by an embedding of 9 rows launches no runs and builds none: " + std::to_string(embedded.first) + " runs, " +
+                                                                     std::to_string(embedded.second) + " built");
+        }
+        // A kernel whose arguments follow the decode position (a top-k over the pooled groups seen so far) launches alone, so the runs either side of it repeat from pass to pass.
+        auto decode = [&](size_t visible) {
+            for (int k = 0; k < 30; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
+            b.topk_rows(Slice{x.get(), 2048}, CSlice{y.get(), 0}, CSlice{y.get(), 1024}, 1, visible, 4, 0);
+            for (int k = 0; k < 20; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
+            b.wait(b.submit());
+        };
+        (void)core.take_runs();
+        for (size_t visible = 16; visible < 19; ++visible) decode(visible);
+        // Each pass is cut into 3 runs, kFirstChunk adds and then the adds either side of the top-k, each seen on the first pass, built on the second and launched again on the third: 6 runs, 3 built.
+        const auto positions = core.take_runs();
+        require(positions.first == 6 && positions.second == 3, "the runs around a positional kernel build on the second pass and launch again on the third: " + std::to_string(positions.first) + " runs, " +
+                                                                    std::to_string(positions.second) + " built");
+        // A sparse attention whose named rows grow toward its top-k launches alone while they grow and joins the runs around it once they hold.
+        auto attend = [&](size_t named) {
+            for (int k = 0; k < 30; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 32);
+            b.sparse_attention_sink(Slice{x.get(), 0}, CSlice{y.get(), 0}, CSlice{y.get(), 1024}, CSlice{y.get(), 2048}, CSlice{y.get(), 3072}, 1, 1, 64, 8, named, 0.125f, 0,
+                                    nullptr, 0, CSlice{}, 0, ModelFormat::f32, ModelFormat::f32);
+            for (int k = 0; k < 20; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 32);
+            b.wait(b.submit());
+        };
+        // The first call sizes the scratch, whose growth would split the passes after it.
+        attend(8);
+        (void)core.take_runs();
+        for (size_t named : {4, 5, 6, 6, 6, 6}) attend(named);
+        // The sizing call saw the 3 runs of a growing pass (kFirstChunk adds, then the adds either side), so they build on the first of the 3 growing passes and launch on each (9 runs, 3 built).
+        // Once the rows hold, the first chunk launches on each of the 3 passes and the rest of the pass is one run, seen, built, then launched (5 runs, 1 built): 14 runs, 4 built.
+        const auto growing = core.take_runs();
+        require(growing.first == 14 && growing.second == 4, "the runs around a growing sparse attention repeat while it grows, and the whole pass repeats once it holds: " +
+                                                               std::to_string(growing.first) + " runs, " + std::to_string(growing.second) + " built");
+    }
+    for (int fill = 0; fill < 2; ++fill) {
+        // The run cache: a cycle of more runs than kRuns, then (fill) a decode after a prompt that filled it.
+        GpuBackend<FakeApi> core(0, false);
+        Backend& b = core;
+        BufferPtr x = b.alloc(4096 * sizeof(float), Memory::device), y = b.alloc(4096 * sizeof(float), Memory::device);
+        b.wait(b.submit());
+        // As above: a gather, then 30 adds of n floats, the first chunk's 7 one at a time and the other 23 a run.
+        auto pass = [&](size_t n) {
+            const uint32_t ids[2] = {0, 1};
+            b.gather_rows(Slice{x.get(), 0}, CSlice{y.get(), 0}, 4, ids, 2);
+            for (int k = 0; k < 30; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, n);
+            b.wait(b.submit());
+        };
+        if (fill) {
+            for (size_t n = 1; n <= 64; ++n)
+                for (int twice = 0; twice < 2; ++twice) pass(n * 32);
+            (void)core.take_runs();
+            for (int k = 0; k < 4; ++k) pass(101 * 32);
+            const auto decode = core.take_runs();
+            require(decode.first == 3 && decode.second == 1, "runs issued one kernel at a time age the execs a prompt left in a full cache, so a decode's run builds the second time it is seen: " +
+                                                                 std::to_string(decode.first) + " runs, " + std::to_string(decode.second) + " built");
+            continue;
+        }
+        auto cycle = [&] {
+            for (size_t n = 1; n <= 100; ++n) pass(n * 32);
+        };
+        cycle();
+        cycle();
+        b.sync();
+        (void)b.memory_available();
+        require(fake.runs <= 64, "the execs kept are bounded by kRuns, the least recently launched freed once their work is done: " + std::to_string(fake.runs.load()));
+        (void)core.take_runs();
+        cycle();
+        const auto steady = core.take_runs();
+        require(steady.first == 64 && steady.second == 0, "a cycle of more runs than kRuns keeps the execs it has and builds nothing more: " + std::to_string(steady.first) +
+                                                              " runs, " + std::to_string(steady.second) + " built");
+        for (int k = 0; k < 128; ++k) pass(32);
+        (void)core.take_runs();
+        for (int twice = 0; twice < 2; ++twice) pass(101 * 32);
+        const auto aged = core.take_runs();
+        require(aged.first == 1 && aged.second == 1, "a run back sooner than the least recently launched exec was builds in its place");
+    }
+    for (const size_t cycle_runs : {size_t(128), size_t(129), size_t(150), size_t(256), size_t(257), size_t(1000)}) {
+        // A cycle of more runs than the cache keeps, as a prompt's slices cut at each group sum issue: the execs kept stay and none is built again each cycle.
+        GpuBackend<FakeApi> core(0, false);
+        Backend& b = core;
+        BufferPtr x = b.alloc(4096 * sizeof(float), Memory::device), y = b.alloc(4096 * sizeof(float), Memory::device);
+        b.wait(b.submit());
+        auto pass = [&](size_t n) {
+            const uint32_t ids[2] = {0, 1};
+            b.gather_rows(Slice{x.get(), 0}, CSlice{y.get(), 0}, 4, ids, 2);
+            for (int k = 0; k < 30; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, n);
+            b.wait(b.submit());
+        };
+        // Each pass of a cycle is one run of its own, told apart by its adds' size; shift gives a second cycle of other runs.
+        auto cycle = [&](size_t shift) {
+            for (size_t n = 1; n <= cycle_runs; ++n) pass(n * 4 - shift);
+        };
+        for (int warm = 0; warm < 3; ++warm) cycle(0);
+        (void)core.take_runs();
+        cycle(0);
+        const auto steady = core.take_runs();
+        const std::string at = std::to_string(cycle_runs) + " runs a cycle: " + std::to_string(steady.first) + " launched, " + std::to_string(steady.second) + " built";
+        require(steady.first == 64 && steady.second == 0, "a cycle keeps kRuns execs and builds none again, " + at);
+        // A decode between two prompts: the second decode finds its exec, and the prompt between builds nothing.
+        for (int k = 0; k < 4; ++k) pass(4093);
+        (void)core.take_runs();
+        cycle(0);
+        const auto prompt = core.take_runs();
+        for (int k = 0; k < 4; ++k) pass(4093);
+        const auto decode = core.take_runs();
+        require(prompt.second == 0 && decode.first == 4 && decode.second == 0, "a prompt after a decode builds nothing and the next decode finds its exec, " + std::to_string(cycle_runs) + " runs a cycle: " +
+                                                                                   std::to_string(prompt.second) + " built in the prompt, " + std::to_string(decode.first) + " launched and " +
+                                                                                   std::to_string(decode.second) + " built in the decode");
+        // A cycle of other runs, as a new cut gives: it builds once, at most kRuns execs, and then keeps them.
+        for (int warm = 0; warm < 3; ++warm) cycle(2);
+        const auto moved = core.take_runs();
+        cycle(2);
+        const auto settled = core.take_runs();
+        require(moved.second <= 64 && settled.first == 64 && settled.second == 0, "a cycle of other runs builds at most kRuns execs once, " + std::to_string(cycle_runs) + " runs a cycle: " +
+                                                                                     std::to_string(moved.second) + " built, then " + std::to_string(settled.first) + " launched and " +
+                                                                                     std::to_string(settled.second) + " built");
+    }
+    {
+        // Pass values past the first block in one submission, with a record between: the block grows, values taken before stay where their kernels read them (pass_arg).
+        GpuBackend<FakeApi> core(0, false);
+        Backend& b = core;
+        constexpr size_t kIds = 65536, kSets = 6;   // 1.5 MiB of ids, past the first block of 1 MiB
+        BufferPtr x = b.alloc(kIds * sizeof(float), Memory::device), y = b.alloc(kIds * sizeof(float), Memory::device);
+        b.wait(b.submit());
+        std::vector<std::vector<uint32_t>> sets(kSets, std::vector<uint32_t>(kIds));
+        for (size_t s = 0; s < kSets; ++s)
+            for (size_t i = 0; i < kIds; ++i) sets[s][i] = uint32_t((i * (2 * s + 1) + s) % kIds);   // a permutation of the rows each, every set its own
+        // Each gather's ids as its kernel would read them, from the device place its arguments name.
+        auto read = [&](const std::string& k) {
+            const size_t at = std::strlen("llmx_gather|") + 2 * sizeof(void*);
+            const uint32_t* ids = nullptr;
+            std::memcpy(&ids, k.data() + at, sizeof(ids));
+            return std::vector<uint32_t>(ids, ids + kIds);
+        };
+        auto pass = [&](bool& exact) {
+            fake.issued.clear();
+            for (size_t s = 0; s < kSets; ++s) {
+                b.gather_rows(Slice{x.get(), 0}, CSlice{y.get(), 0}, 1, sets[s].data(), kIds);
+                if (s == 2) b.sync();
+            }
+            b.sync();
+            exact = fake.issued.size() == kSets;
+            for (size_t s = 0; exact && s < kSets; ++s) exact = read(fake.issued[s]) == sets[s];
+            const std::vector<std::string> issued = fake.issued;
+            b.wait(b.submit());
+            return issued;
+        };
+        const long before = fake.memory;
+        bool exact1 = false, exact2 = false, exact3 = false;
+        pass(exact1);
+        const long grown = fake.memory;
+        const std::vector<std::string> second = pass(exact2);
+        b.sync();
+        (void)b.memory_available();
+        const long kept = fake.memory;
+        const std::vector<std::string> third = pass(exact3);
+        require(exact1 && exact2 && exact3, "every gather reads its own ids, those taken before the block grew and after, across a record within the submission");
+        require(grown > before, "pass values past the first block grow it");
+        require(second == third && fake.memory == kept, "the next passes take the grown block from its start, at the same places, and grow nothing more");
+    }
+    require(fake.runs == 0, "every run's exec is freed with the backend");
     require(fake.memory == 0 && fake.host == 0, "every device and host allocation is freed with the backend");
     require(fake.streams == 0 && fake.events == 0 && fake.modules == 0, "every stream, event and module is released with the backend");
     {

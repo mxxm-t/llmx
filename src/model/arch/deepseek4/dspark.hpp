@@ -409,7 +409,9 @@ inline void DeepSeek41::dfly2_draft(const DraftStep& s) const {
     const size_t S = w(corr_rel_bias).nin;
     const backend::Slice read_gates = s.slot(block_gates), bias = at(read_gates, n * heads);
     const BlockRead block{w(corr_block_sinks).slice(), w(corr_rel_bias).slice(), read_gates, S};
-    for (size_t j = 0; j < B; ++j) {
+    // A correction pass gives one draft, so only the drafts a sequence reads are corrected and picked.
+    const size_t U = s.drafts ? std::min(s.drafts, B) : B;
+    for (size_t j = 0; j < U; ++j) {
         if (!runs(sums + j)) continue;
         // The final-normed rows h and their correction norm, once; row k's previous token is the anchor for k of 0 or 1, else draft k - 2, which pass k - 2 picked.
         if (!j) {

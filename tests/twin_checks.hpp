@@ -1111,7 +1111,7 @@ struct Bits {
     void exact_close(const std::vector<float>& got, const DoubleSums& d, const std::string& what) const { require(twin_checks::exact_close(got, d), what); }
 
     // The 16-bit weights' prompt tiles (half_product, and BF16's TF32 tile where bf16_tile): outputs within the F32 bound of the double sum over binary16-rounded inputs, subnormal and signed-zero weights among them, past every tile edge.
-    // A tile row has the bits of the same row in a call of another row count, added outputs the plain ones added, and decode columns the exact product's bits; without the TF32 tile BF16 keeps the exact rows.
+    // A tile row has the bits of the same row in a call of another row count, added outputs the plain ones added, and decode columns the exact product's bits; without the TF32 tile BF16 takes the wide tile (wide_tile).
     void half_tile(Backend& g, bool bf16_tile) {
         tile_edges(g, bf16_tile);
         bf16_class(g, bf16_tile);
@@ -1141,7 +1141,7 @@ struct Bits {
                 if (bf16 && !bf16_tile) {
                     launches(g);
                     g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, 64, {}, Dtype::f16);
-                    require(!launches(g).count(tile), "a " + shape + " prompt keeps the exact rows where the module has no BF16 tile");
+                    require(launches(g).count("llmx_bf16_tile_wide") == 1, "a " + shape + " prompt takes the wide tile where the module has no BF16 tile");
                     continue;
                 }
                 for (size_t rows : {size_t(2), size_t(63), size_t(64), size_t(65), size_t(R - 3)}) {
@@ -1177,32 +1177,42 @@ struct Bits {
             }
     }
 
-    // F32 weights' prompt tile (half_product, the wide kind): outputs within the F32 bound of the double sum over the unrounded inputs, past every tile edge and on inner widths the call splits.
+    // F32 and BF16 weights' prompt tile (half_product, the wide kind, BF16's without a tensor-core tile): outputs within the F32 bound of the unrounded double sum, past every tile edge and on split inner widths.
     // A row keeps its bits in a call of one row more where the split stays the same, and added outputs are within the F32 bound of the plain outputs added.
     void wide_tile(Backend& g) {
         const size_t R = 130;
+        for (const bool bf16 : {false, true})
         for (size_t nin : {size_t(32), size_t(96), size_t(4608)})
             for (size_t nout : {size_t(1), size_t(63), size_t(64), size_t(65), size_t(130)}) {
-                const std::string shape = "F32 " + std::to_string(nin) + "->" + std::to_string(nout);
+                const std::string shape = std::string(bf16 ? "BF16 " : "F32 ") + std::to_string(nin) + "->" + std::to_string(nout);
+                const std::string tile = bf16 ? "llmx_bf16_tile_wide" : "llmx_f32_tile";
                 std::vector<float> wf = row_classes::values(nin * nout, uint32_t(nin + nout), 0.05f);
                 for (size_t i = 3; i < wf.size(); i += 89) wf[i] = i % 2 ? -0.0f : 1e-40f;   // signed zeros and subnormal weights
+                std::vector<uint8_t> wh(bf16 ? nin * nout * 2 : 0);
+                for (size_t i = 0; i < wh.size() / 2; ++i) {
+                    const uint16_t h = f32_to_bf16(i % 79 == 11 ? wf[i] * 1e30f : wf[i]);   // BF16 weights past binary16's range
+                    wh[2 * i] = uint8_t(h), wh[2 * i + 1] = uint8_t(h >> 8);
+                    wf[i] = bf16_to_f32(h);
+                }
                 std::vector<float> x = row_classes::values(nin * R, uint32_t(nin + 3 * nout));
                 const DoubleSums want = double_sums(wf, x, nin, nout);
-                auto wb = g.adopt(wf.data(), wf.size() * 4), xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(nout * R * 4), y1 = g.alloc(nout * R * 4);
-                WeightView wt{quant::GGML_TYPE_F32, {wb.get(), 0}};
+                auto wb = bf16 ? g.adopt(wh.data(), wh.size()) : g.adopt(wf.data(), wf.size() * 4), xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(nout * R * 4), y1 = g.alloc(nout * R * 4);
+                WeightView wt{bf16 ? quant::GGML_TYPE_BF16 : quant::GGML_TYPE_F32, {wb.get(), 0}};
                 wt.wide = true;
                 const WeightView plain{quant::GGML_TYPE_F32, {wb.get(), 0}};
                 for (size_t rows : {size_t(2), size_t(63), size_t(64), size_t(65), size_t(R - 3)}) {
                     const std::string at = shape + " over " + std::to_string(rows) + " rows";
-                    // A weight that does not ask for the tile keeps the F32 class's exact bits at f16, as every model but the ones whose plan asks does.
-                    g.matmul(plain, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows, {}, Dtype::f32);
-                    launches(g);
-                    g.matmul(plain, {xb.get(), 0}, {yb.get(), 0}, nin, nout, rows, {}, Dtype::f16);
-                    require(!launches(g).count("llmx_f32_tile"), "a " + at + " prompt of a plain F32 weight takes no wide tile");
-                    require(std::memcmp(read(g, *yb, nout * rows).data(), read(g, *y1, nout * rows).data(), nout * rows * 4) == 0, "a " + at + " plain F32 prompt has the F32 class's bits");
+                    // A weight that does not ask for the tile keeps the F32 class's exact bits at f16, as every model but the ones whose plan asks does; BF16 takes its stand-in without asking.
+                    if (!bf16) {
+                        g.matmul(plain, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows, {}, Dtype::f32);
+                        launches(g);
+                        g.matmul(plain, {xb.get(), 0}, {yb.get(), 0}, nin, nout, rows, {}, Dtype::f16);
+                        require(!launches(g).count("llmx_f32_tile"), "a " + at + " prompt of a plain F32 weight takes no wide tile");
+                        require(std::memcmp(read(g, *yb, nout * rows).data(), read(g, *y1, nout * rows).data(), nout * rows * 4) == 0, "a " + at + " plain F32 prompt has the F32 class's bits");
+                    }
                     launches(g);
                     g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, rows, {}, Dtype::f16);
-                    require(launches(g).count("llmx_f32_tile") == 1, "a " + at + " prompt takes the wide tile");
+                    require(launches(g).count(tile) == 1, "a " + at + " prompt takes the wide tile");
                     const std::vector<float> all = read(g, *yb, nout * rows);
                     const DoubleSums part{std::vector<double>(want.sum.begin(), want.sum.begin() + std::ptrdiff_t(nout * rows)),
                                           std::vector<double>(want.mag.begin(), want.mag.begin() + std::ptrdiff_t(nout * rows))};
@@ -1216,7 +1226,7 @@ struct Bits {
                     g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, rows, {run, 1}, Dtype::f16);
                     launches(g);
                     g.matmul(wt, {xb.get(), (rows - 1) * nin}, {y1.get(), 0}, nin, nout, 1, {tail, 1}, Dtype::f16);
-                    require(launches(g).count("llmx_f32_tile") == 1, "a " + at + " prompt's one-row tail takes the wide tile");
+                    require(launches(g).count(tile) == 1, "a " + at + " prompt's one-row tail takes the wide tile");
                     require(std::memcmp(read(g, *y1, nout).data(), read(g, *yb, nout * rows).data() + (rows - 1) * nout, nout * 4) == 0, "a " + at + " prompt's one-row tail has its row's bits");
                     // The same at extents on both sides of the row builds' edge (DeviceProfile::prompt_rows_below), the tail being the last row of a two-row run.
                     for (size_t e : {size_t(2), size_t(8), size_t(9)}) {
@@ -1244,7 +1254,7 @@ struct Bits {
     }
 
     // At bf16 a BF16 weight's prompt takes the BF16 tile where the module has it: outputs within the F32 bound of the double sum over BF16-rounded inputs past binary16's range, a row's bits in any row count, the path bf16-mma.
-    // Every other product at bf16 has its F32 call's bits: F16 weights, which have no BF16 tile, and BF16 weights where the module has none.
+    // F16 weights, which have no BF16 tile, have their F32 call's bits at bf16, and BF16 weights where the module has none take the wide tile on unrounded inputs (wide_tile).
     void bf16_class(Backend& g, bool bf16_tile) {
         const size_t R = 70, cu = caps.compute_units, half = (5 * cu + 1) / 2;
         // The twin columns take the wide build under one 16-output block a compute unit and, at two tiles, from 3 to 4 for one projection or 3 to 5 for a group (backend_core.hpp, brain_columns).
@@ -1287,7 +1297,9 @@ struct Bits {
                         const std::string prompt = rows == 1 ? one_tile((nout + 15) / 16) : "llmx_bf16_tile_bf16";
                         require(ran.count(prompt) == (tiled ? 1u : 0u) && (rows > 1 || !tiled || ran.size() == 1) && !ran.count("llmx_bf16_tile") && !ran.count("llmx_f16_tile"),
                                 "a " + at + " prompt takes " + (rows == 1 ? "the one-tile decode columns alone" : "the BF16 tile") + " only for BF16 weights where the module has it");
+                        require(ran.count("llmx_bf16_tile_wide") == (bf16 && !tiled && rows > 1 ? 1u : 0u), "a " + at + " prompt takes the wide tile for BF16 weights where the module has no BF16 tile");
                         require(paths.take() == std::vector<std::string>{tiled ? "bf16-mma" : "f32"}, "a " + at + " prompt records the path it took");
+                        if (bf16 && !tiled && rows > 1) continue;
                         if (!tiled) {
                             g.matmul(wt, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows, {}, Dtype::f32);
                             require(std::memcmp(read(g, *y1, nout * rows).data(), all.data(), nout * rows * 4) == 0, "a " + at + " prompt has the bits of its F32 call");
@@ -1354,10 +1366,10 @@ struct Bits {
             {32, 2, 0, 0, 1, false, {}, true}, {33, 2, 0, 0, 0, true, {}, false}, {32, 2, 1, 0, 0, true, {}, false}, {32, 2, 0, 0, 0, false, {{2, 1}}, false},
         };
         for (const bool bf16 : {false, true}) {
-            const std::string tile = bf16 ? "llmx_bf16_tile" : "llmx_f16_tile";
+            const bool wide = bf16 && !bf16_tile, has = true;   // BF16 without the TF32 tile takes the wide tile on the same edges
+            const std::string tile = wide ? "llmx_bf16_tile_wide" : bf16 ? "llmx_bf16_tile" : "llmx_f16_tile";
             const auto exact_kernel = [&](size_t rows) { return exact_kernel_name(g, bf16, rows); };
-            const std::string half_path = bf16 ? "f16-mma" : "f16";
-            const bool has = !bf16 || bf16_tile;
+            const std::string half_path = wide ? "f32" : bf16 ? "f16-mma" : "f16";
             const std::vector<float> wv = row_classes::values(maxin * nout, 77u, 0.05f), x = row_classes::values(maxin * maxrows, 78u), y0 = row_classes::values(nout * maxrows, 79u);
             std::vector<uint8_t> w(wv.size() * 2);
             for (size_t i = 0; i < wv.size(); ++i) {
@@ -1413,7 +1425,7 @@ struct Bits {
             const auto count = [&](const std::string& k) { const auto it = ran.find(k); return it == ran.end() ? size_t(0) : it->second; };
             const std::string at = std::string(bf16 ? "a BF16" : "an F16") + " call of three decode columns and a one-row prompt";
             require(count(tile) == (has ? 1u : 0u) && count(exact_kernel(3)) == 1, at + " takes the exact product of its columns once and the half tile once where the module has it");
-            require(paths.take() == (has ? std::vector<std::string>{"f32", half_path} : std::vector<std::string>{"f32"}), at + " records both paths");
+            require(paths.take() == (has && !wide ? std::vector<std::string>{"f32", half_path} : std::vector<std::string>{"f32"}), at + " records both paths");
             // The prompt row alone, as a chunk's one-row tail: its path follows its run's extent, never the call's rows, so it has the bits it has beside the columns.
             const std::vector<float> beside = read(g, *yb, 4 * nout);
             const RowRun tail[1] = {{1, 64}};

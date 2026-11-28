@@ -82,6 +82,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Activation twins, and prompt RMS norms that write one, run faster on ROCm ([device tuning](docs/DEVICE-TUNING.md#measured-prefill-facts-with-sources)).
 - ROCm decode launches its kernels in graph runs, tensor-group sums included ([ROCm](docs/ROCM.md#execution-and-graph-strategy)).
 - On CUDA and ROCm the server copies evicted KV to host memory beside decode, about 2% faster at 16 streams ([server](docs/src/server.md)).
+- BF16 prompts of 32 tokens or more run up to 2.3x faster on ROCm, halving Inkling-2-Mini image encode on an MI50 ([device tuning](docs/DEVICE-TUNING.md)).
 - A tensor width that does not divide a model's vocabulary splits the head's rows unevenly instead of refusing ([TENSOR-SPLIT](docs/TENSOR-SPLIT.md)).
 - Greedy server requests, `ignore_eos` ones too, take their tokens from the device's argmax ([server](docs/SERVER.md#device-argmax)).
 - Greedy `generate` and a server on a tensor group queue the next decode step before reading the last one ([generate](docs/src/inference-generate.md)).

@@ -1355,14 +1355,14 @@ __device__ void f16_tile(const TileCall& c, const float* X) {
         }
 }
 
-// The prompt tile for F32 weights, f16_tile's 64 outputs by 64 rows with F32 inputs, each output an fma chain in k order over its part [kbeg, kend) of the blocks.
+// The prompt tile for F32 weights, or BF16 weights widened exactly as they are staged (BF16W), f16_tile's 64 outputs by 64 rows with F32 inputs, each output an fma chain in k order over its part [kbeg, kend) of the blocks.
 // Up to kTileProj projections of one X as q8_0_tile takes them, a split call writing partials for llmx_tile_reduce so a row's sums depend on nin and the split alone, and the MIX build summing projections 0 and 1 in one block.
 struct TileMix {
     const float* h;
     const float* m;
     unsigned long long h_stride, m_stride;
 };
-template <bool MIX = false>
+template <bool MIX = false, bool BF16W = false>
 __device__ void f32_tile(const TileCall& c, const float* X, TileMix mx = {}) {
     constexpr int OUTS = kTileOut, ROWS = kTileRows, K = 16;   // a stage's 16 values of every weight row and X row
     const unsigned pi = MIX ? 0 : tile_proj(c, blockIdx.x);
@@ -1374,7 +1374,9 @@ __device__ void f32_tile(const TileCall& c, const float* X, TileMix mx = {}) {
     const int t = threadIdx.x, tr = t / 16, tc = t % 16, r = t / 4, seg = t % 4;   // outputs tr * 4.., rows tc * 4..; weight row and X row r staged, values 4 * seg..
     const unsigned long long o0 = (unsigned long long)(blockIdx.x - c.start[pi]) * OUTS, b0 = (unsigned long long)blockIdx.y * ROWS;
     const bool wok = o0 + r < nout, xok = b0 + r < nrows;
-    const float* wrow = (const float*)c.w[pi] + (wok ? o0 + r : 0) * nin + seg * 4;
+    const unsigned long long wat = (wok ? o0 + r : 0) * nin + seg * 4;
+    const float* wrow = (const float*)c.w[pi] + wat;
+    const unsigned short* brow = (const unsigned short*)c.w[pi] + wat;
     const float* xrow = X + (xok ? b0 + r : 0) * nin + seg * 4;
     const float* grow = MIX ? (const float*)c.w[1] + (wok ? o0 + r : 0) * nin + seg * 4 : nullptr;
     float acc[4][4], acg[MIX ? 4 : 1][MIX ? 4 : 1];
@@ -1385,7 +1387,12 @@ __device__ void f32_tile(const TileCall& c, const float* X, TileMix mx = {}) {
             for (int j = 0; j < 4; ++j) acg[i][j] = 0.0f;
     float4 wv, xv, gv;
     const auto load = [&](unsigned long long k) {
-        wv = *(const float4*)(wrow + k);
+        if constexpr (BF16W) {
+            const uint2 h = *(const uint2*)(brow + k);
+            wv = make_float4(__uint_as_float(h.x << 16), __uint_as_float(h.x & 0xffff0000u), __uint_as_float(h.y << 16), __uint_as_float(h.y & 0xffff0000u));
+        } else {
+            wv = *(const float4*)(wrow + k);
+        }
         xv = *(const float4*)(xrow + k);
         if constexpr (MIX) gv = *(const float4*)(grow + k);
     };
@@ -6694,3 +6701,4 @@ LLMX_KROWS(llmx_q4_kt_rows8_4, rq::Q4_K, 4, signed char, 4, K4T8Lane)
 LLMX_KROWS(llmx_q4_kt_rows8_8, rq::Q4_K, 8, signed char, 4, K4T8Lane)
 LLMX_KROWS(llmx_q4_kt_rows8_16, rq::Q4_K, 16, signed char, 4, K4T8Lane)
 #endif
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_bf16_tile_wide(LLMX_GRID_CONST TileCall c, const float* X) { f32_tile<false, true>(c, X); }

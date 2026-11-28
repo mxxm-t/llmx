@@ -91,6 +91,8 @@ struct DeviceProfile {
     size_t tile_narrow_nin = 4096;
     // GPU core only: prompt extent below which a dense product takes the decode row builds, a column each, rather than the tile; 2 puts every prompt on the tile (docs/src/backends-gpu.md, prompt crossover).
     size_t prompt_rows_below = 2;
+    // GPU core only: prompt extent from which the F32 wide tile stands in for a 16-bit prompt tile the module lacks (BF16 weights on HIP); 2 puts every prompt on it (docs/src/backends-gpu.md).
+    size_t stand_in_rows_from = 2;
     // GPU core only: rows up to which an F32, F16 or BF16 exact product takes the column builds rather than the 8-by-8 row block; both give every output its one-row bits, and the crossover is measured (docs/STATUS.md).
     size_t exact_cols_upto = 4;
     bool exact_on_columns(size_t rows) const { return rows > 1 && rows <= exact_cols_upto; }
@@ -170,6 +172,7 @@ inline const TunedDevice* tuned_devices(size_t& count) {
         {"MI60 / MI50", "HIP", [](DeviceProfile& p) {
              p.prompt_rows_below = 9;
              p.gated_shared_from = 2049;
+             p.stand_in_rows_from = 32;
              p.prompt_rows = 2048;
              p.prompt_rows_wide = 2560;
              p.tile_tall_per_cu = 6;

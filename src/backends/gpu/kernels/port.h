@@ -23,7 +23,7 @@
 #define GPU_IMMA8 0
 // 1 where a 32-bit word load needs a 4-byte aligned address: CUDA; HIP's global loads take 2-aligned words.
 #define GPU_WORD_ALIGN 0
-// 1 where the module has BF16 weights' TF32 and BF16 tensor-core prompt tiles (int16.gpu, bf16_tile): never under HIP, where BF16 prompts keep the exact F32 rows.
+// 1 where the module has BF16 weights' TF32 and BF16 tensor-core prompt tiles (int16.gpu, bf16_tile): never under HIP, where BF16 prompts take the F32 wide tile (f32_tile).
 #define GPU_FLOAT_MMA 0
 // 1 where llmx_delta_step issues its state stores after the gated norm, the order measured on gfx906: HIP; CUDA issues them before it, as holding the state across the norm spills at 255 registers on sm_70, sm_75, sm_80 and sm_90.
 #define GPU_DELTA_STATE_LATE 1

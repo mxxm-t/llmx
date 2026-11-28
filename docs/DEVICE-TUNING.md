@@ -1450,3 +1450,43 @@ A boundary is a constant of the code; nothing is timed at load, and no row names
 |---|---|---|---|
 | `q4_k_place` (`llmx_q4_k_place8_1`) | weights at most 12288 x 4096, one column, int8 | `llmx_q4_k_rows8_1` | gfx906: 8192 x 2048 23.19 to 20.61 us a call, slower at 24576 x 4096; Qwen4-35B-A3B Q4_K_M, two MI50s, int8, decode 83.93 to 88.97 tok/s (`docs/STATUS.md`, the in-place rows block) |
 | `staged_f32` (`llmx_matmul_rows_staged_f32`) | width 2048, F32: at most 512 rows and at most 3072 outputs times rows; or at most 256 outputs and at least 65536 outputs times rows; or at least 257 outputs and at least 81920 outputs times rows | `llmx_matmul_rows_f32` | gfx906: 256x12 21.37 to 20.69 us and 256x13 21.87 to 21.96 us, 16x192 21.76 to 21.65 us and 16x224 23.79 to 24.39 us, 256x224 132.16 to 132.47 us and 256x256 147.47 to 145.19 us, 512x128 155.60 to 156.67 us and 512x160 188.57 to 183.85 us; Qwen4-35B-A3B Q8_0, two MI50s, tw2, int8, F32 rows+staged profile drops on both cards at P=128 (9.10 to 8.87 ms), P=269 (18.72 to 18.28 ms), P=512 (25.11 to 24.83 ms) and P=2048 (66.38 to 65.71 ms), generate pp269 1680.44 to 1691.45 tok/s median (+0.66%, 1679.12 to 1689.03 mean, control 1686.83) and pp1499 2945.24 to 2947.68 median (control 2942.74), bench pp512 2256.50 to 2256.31 median (2254.83 to 2256.57 mean, control 2252.93), greedy ids identical (`docs/STATUS.md`, staged F32 regime bounds) |
+
+
+## BF16 wide tile, BF16 prompt products on one MI50 (2026-11-27, INKVIS25, inkvis25/bf16-wide-tile on 3291c4ef)
+
+BF16 weights had no prompt tile under HIP (`bf16_tile` is CUDA's tensor-core tile), so every BF16 prompt product took `llmx_matmul_rows_bf16`, about 0.37 TFLOPS: 1.38 s of the 2.12 s Inkling-2-Mini 1080p encode.
+`f32_tile` now widens BF16 weights exactly as it stages them (`llmx_bf16_tile_wide`), the design Vulkan's `matmul_tile_wide.comp` uses for the same products.
+Standalone microbench, production flags (gfx906, `-DLLMX_DOT16`), 1297 rows, min of 20 on one MI50:
+
+| Product (nin -> nout) | rows kernel (1080p profile) | BF16 wide, unsplit | BF16 wide, 2 parts | F32 weights, unsplit |
+|---|---|---|---|---|
+| 1024 -> 1024 | 7.29 ms | 0.64 ms | 0.60 ms | 0.71 ms |
+| 1024 -> 4096 | 22.6 ms | 1.47 ms | 1.63 ms | 1.60 ms |
+| 4096 -> 1024 | 22.6 ms | 2.04 ms | 1.85 ms | 1.97 ms |
+
+The widening costs nothing against F32 weights (the F32 arm reads twice the bytes), and the existing split rule is within 5% of the best part count at each shape.
+Encode on the same MI50, `llmx-encode-image --repeat 4`, A (3291c4ef) and B interleaved over three rounds under the timing lock, median of 12:
+
+| Image (tokens) | A | B | Vulkan RADV (INKVIS22) |
+|---|---|---|---|
+| 300x200 (40) | 51.3 ms | 25.9 ms | 51.4 ms |
+| 800x600 (300) | 383.1 ms | 192.6 ms | 196 ms |
+| 1920x1080 (1296) | 2120.3 ms | 1155.1 ms | 978 ms |
+
+Short prompts lose: on Qwen3.5-0.8B BF16 safetensors the unconditional tile took pp8 from 909 to 498 tok/s and pp16 from 1243 to 973, while pp64 went from 1686 to 3039 and pp512 from 1873 to 4198, so `stand_in_rows_from` keeps calls below the measured crossover on the exact product.
+The crossover on the same model, `bench --p N --n 1 --r 5`, A (3291c4ef) and the unconditional tile interleaved over two rounds under the timing lock (tok/s, round 1 / round 2):
+
+| Prompt | Exact product | Wide tile |
+|---|---|---|
+| pp12 | 977 / 953 | 740 / 713 |
+| pp16 | 960 / 1249 | 916 / 977 |
+| pp20 | 1105 / 1206 | 839 / 1181 |
+| pp24 | 1424 / 1424 | 1417 / 1404 |
+| pp32 | 1251 / 1490 | 1678 / 1758 |
+| pp40 | 1579 / 1537 | 2063 / 2068 |
+| pp48 | 1607 / 1600 | 2507 / 2429 |
+
+The tile is slower through 24 rows and faster from 32, so the MI50 HIP row sets `stand_in_rows_from` to 32.
+The crossover is read against each prompt's own extent (the call's `RowRuns`), so a prompt keeps its path and its bits alone and batched beside others; a call without runs counts as one prompt.
+With 32 set, three interleaved rounds against A (r2, median tok/s) give pp8 915 / 919, pp16 1247 / 1244, pp24 1416 / 1418, pp32 1514 / 1803, pp64 1701 / 3061 and pp512 1882 / 4208, and the encode 50.9 / 25.8 ms at 40 tokens, 382.7 / 192.7 at 300 and 2128.5 / 1174.6 at 1296.
+The 1080p image is 3.32e-6 from HF float64 (bound 9.37e-6).

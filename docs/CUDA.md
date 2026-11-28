@@ -221,7 +221,7 @@ The wide build takes a call of up to six projections of one X (`TileCall`), each
 On one RTX 3090 at 16 rows the products of Qwen3-0.6B's shapes measured 8.84 us at 2048 outputs by 1024 inputs, 7.23 at 1024 by 1024, 10.71 at 1024 by 2048, 12.78 at 3072 by 1024 and 15.07 at 1024 by 3072 (S164).
 A call of one row takes it too, so one sequence's decode steps have the bits it has among several, and the head's columns take it as its prompt rows take the tile.
 Its calibration record and bound are in docs/PRECISION.md (BF16 group sums of the CUDA BF16 tile).
-Only targets from sm_80 have the instructions, so `GPU_FLOAT_MMA` is 0 for older targets and under HIP and their modules lack the tile, which the backend then leaves unloaded: BF16 prompts on Turing and Volta and on AMD keep the exact rows, and `--dtype bf16` falls back to F32 there.
+Only targets from sm_80 have the instructions, so `GPU_FLOAT_MMA` is 0 for older targets and under HIP and their modules lack the tile, which the backend then leaves unloaded: BF16 prompts on Turing and Volta and on AMD take the F32 wide tile (`llmx_bf16_tile_wide`, docs/src/backends-gpu.md), and `--dtype bf16` falls back to F32 there.
 
 ## Open questions
 

@@ -1197,7 +1197,9 @@ void stage_cut_in() {
     // The chunk's recording began 40 ms ago and the reply's 10 ms ago; the reply, posted between the chunk's groups, is seen first.
     record.post({2, 0, reply, 0.0, now - std::chrono::milliseconds(10), now, 0.0, 0.0, &d, 3, 4});
     require(measured(1) == 1, "the reply's stage was not measured");
-    record.post({1, 0, chunk, 0.0, now - std::chrono::milliseconds(40), Clock::now(), 0.0, 0.0, &d, 2, 6, {{2, 3}, {4, 6}}});
+    // The chunk is posted late; its recording ends at the stamp it was given, so the host delay stays out of its time.
+    std::this_thread::sleep_for(std::chrono::milliseconds(35));
+    record.post({1, 0, chunk, 0.0, now - std::chrono::milliseconds(40), now, 0.0, 0.0, &d, 2, 6, {{2, 3}, {4, 6}}});
     require(measured(2) == 2, "the chunk's stage was not measured");
     const auto snap = record.snapshot();
     const double reply_ms = snap.stages[0].recent.front().measured_ms, chunk_ms = snap.stages[0].recent.back().measured_ms;

@@ -2536,8 +2536,8 @@ public:
                 if (mixes) launch(kConvRingMix4, u32(blocks), 1, Args(args, cs, *mix, conv_mix_bar()));
                 else launch(kConvRingSum, u32(blocks), (unsigned)n_views, Args(args, cs));
                 sum.reset();
-                // Every member's convolution goes to its stream as it is recorded, as the sum it replaces did (GpuCollective::summed); under graph runs it stays held, and the group's flush issues the members together.
-                if (!runs_on()) flush();
+                // A convolution whose sum the collective held stays held, and the group's flush issues the members together (GpuCollective::summed); any other goes to its stream as it is recorded, as the sum it replaces did.
+                if (!sum_held_) flush();
                 return mixes;
             }
         } catch (...) {
@@ -6119,10 +6119,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         materialize();
         ops_.push_back(op);
         opened_ = true;
-        // Under graph runs a whole sum stays held with the work around it, which the group's flush issues on every member together (held_sums).
+        // A whole sum the collective held stays held with the work around it, which the group's flush issues on every member together (held_sums).
         if (flush_held_) {
             flush_held_ = false;
-            if (!runs_on()) return flush();
+            if (!sum_held_) return flush();
         }
         // A device with nothing left running starts on the first few, rather than waiting while the host records a whole chunk; it is asked once a submission, at the first few, so a short one asks nothing.
         // Under graph runs every decode submission flushes at the first few, so a pass's runs are cut alike; between the members' launches of one held sum nothing flushes (docs/src/backends-gpu.md, Held sums).

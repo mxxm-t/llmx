@@ -1399,7 +1399,7 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
         printf("bench: draft skipped: the depth, the prompt and a verify of %zu rows reach %zu tokens, past the context of %d\n", drafts.draft_max + 1, draft_reach,
                model.context_length());
     else if (drafter && seqs <= 1 && (size_t)G > drafts.draft_max) {
-        const size_t L = (size_t)D + (size_t)P, K = drafts.draft_max;
+        const size_t L = (size_t)D + (size_t)P, K = std::min(drafts.draft_max, model.mark_rows() - 1);
         std::vector<std::vector<double>> chain(K + 1), verify(K + 1);
         // The chain is asked of the proposer over the history, as generate asks it, and the verify feeds fixed ids, since a row costs the same whatever token it holds.
         infer::spec::Embedded proposer(model);

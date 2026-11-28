@@ -62,6 +62,11 @@
 - **Goal:** a qwen3, qwen3moe, qwen35, qwen35moe, qwen4exp or minimax-m3 GGUF carrying `attention.sliding_window` loaded and ran with full attention.
 - **Done:** `gguf_weights` refuses the key by name for every entry whose `windowed` flag is unset, once, before the module reads the file; deepseek41 and inkling2_loop set it. `model-validation` refuses the key under each of the six names and sensenova_loop and holds the text.
 - **Left:** none. No known file carries the key.
+## Marks past an entries ring's headroom (2026-11-29, branch fix/inkling-lookup-marks on main 9326a5ea9; lands as two commits, the failing test and then the fix)
+- **Goal:** `generate --drafter lookup --draft-max N` runs on a plan of entries layers whose rings hold fewer than N + 1 rows of headroom, verifying the draft in several passes, instead of the refusal "a mark of 9 rows passes the 5 an entries layer's rings hold" the Inkling fixture (window 5) gave at `--draft-max 8`.
+- **Done:** the Model caps `mark_rows` at the smallest entries headroom and refuses only a headroom under 2; the scheduler caps its drafts a pass at the model's mark rows less one, and `bench` times draft counts up to it. Failing test: `inkling2` runs `common.check_drafts`, and `placement` takes a mark past the headroom at the headroom's rows.
+- **Left:** CPU suite `--only inkling2` and CTest `placement` on the fixed build, the device runs, the real Inkling-2-Mini Q8_0 at `--draft-max 63` (headroom 64 there, so its mark of 64 rows is not capped and the file was never refused), the landing gates.
+- **Gotchas:** no published file has an entries window under 64 rows (Inkling-2-Mini 1024, DeepSeek-V4.1 windows past 64), so no user saw the refusal and the change has no CHANGELOG line; the fit still sizes for the uncapped rows, which only over-reserves.
 
 ## README audit (2026-11-28, README2, branch docs/readme-audit on main ad781e61b)
 

@@ -688,7 +688,7 @@ Prints `pp:` (prompt-processing) and `tg:` (text-generation) timing lines:
 | `--stop "<text>"`       | stop generating once decoded output contains this, at most 256 bytes | (none)  |
 | `--ignore-eos`          | never end at the model's end-of-text token           | off     |
 | `--drafter D`           | draft tokens to verify in one pass: `off`, or sources tried in the order given, comma-separated: `lookup`, `embedded` or a drafter file beside the model, as `lookup,embedded` | `off`  |
-| `--draft-max N`         | most drafts a draft holds, verified up to 63 a pass, 1 to 1023; refused without `--drafter` | 3 |
+| `--draft-max N`         | most drafts a draft holds, verified up to 63 a pass, or fewer where the model's rings hold fewer rows of headroom, 1 to 1023; refused without `--drafter` | 3 |
 | `-f`, `--file <path>`   | read the prompt from a UTF-8 file, right after the model | (none) |
 | `--chat`                | send the prompt as one user message through the model's chat template | off (raw text) |
 | `--chat-template-file PATH` | chat template file that replaces the model's own, with `--chat` (Chat template file, above) | (the model's) |
@@ -1273,6 +1273,7 @@ It then times a round's rollback, after a mark and a verify of 3 drafts, the his
 Last it times a draft's two phases at each draft count from 1 to `--draft-max` (3 by default), each as completed work: the chain of that many drafts after the prompt, then, on a mark, the verify of the last pick and that many tokens up to its logits, which are fixed ids and not the chain's drafts, since a row costs the same whatever token it holds.
 A count of 0 is the plain step, each repeat takes every count in turn after the same history, and the medians over `--r` repeats after one more that is not counted are printed as `bench: draft 0  a step`, with the ids the verifies fed, and `bench: draft K  chain X ms, verify Y ms`, with the verify's time over the step; it needs `--n` above `--draft-max` and one sequence, and where the depth, the prompt and the verify's rows reach past the model's context it prints `bench: draft skipped` with that reach instead.
 The mark holds the longer of the rollback's 4 rows and `--draft-max` + 1, so the rollback's figures are those of a mark of that size.
+A model whose rings hold fewer rows of headroom times draft counts up to that headroom less one.
 
 `--profile`, on a device backend, runs one more prompt run and one more
 decode run after the timed runs, each reported on its own as the device

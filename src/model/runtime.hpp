@@ -96,6 +96,7 @@ struct ModelOptions {
     // States kept at a position beside those (Model::checkpoint), each a slot more in every state storage (docs/SPECULATIVE.md, section 2).
     size_t checkpoint_slots = 0;
     // Marks (Model::mark), each a slot more in every state storage and room for the recurrent inputs of `mark_rows` rows of every state layer, the most a pass after a mark may take.
+    // A model whose entries rings hold fewer rows of headroom takes that many (Model::mark_rows).
     size_t mark_slots = 0, mark_rows = 0;
     // The most logits rows passes keep on the output device for plain argmax draws (BatchEntry::argmax), as infer::generate's and a server's do; zero where passes take no argmax, and the fit holds no room for them.
     size_t argmax_rows = 0;
@@ -578,12 +579,14 @@ public:
         // One storage gives every layer of a device the same heads, so entries, which keep none, and K and V do not share a model.
         if (entries_ && std::any_of(plan_.layers.begin(), plan_.layers.end(), [](const LayerPlan& l) { return l.cache == Cache::kv; }))
             throw std::logic_error("inference: a plan keeps KV layers or entries layers, not both");
+        // An entries layer keeps no saved inputs: a retract inside a mark sets lengths alone, so a pass after a mark takes at most every ring's headroom, and a longer draft is verified in several passes.
+        if (entries_ && options_.mark_slots && options_.mark_rows > entries_headroom_) {
+            if (entries_headroom_ < 2)
+                throw std::runtime_error("inference: a mark of " + std::to_string(options_.mark_rows) + " rows needs an entries layer's rings to hold 2 rows beyond what its rows read, and one holds " +
+                                         std::to_string(entries_headroom_));
+            options_.mark_rows = entries_headroom_;
+        }
         if (std::any_of(plan_.layers.begin(), plan_.layers.end(), [](const LayerPlan& l) { return l.cache == Cache::state; })) entries_headroom_ = 0;
-        // An entries layer keeps no saved inputs: a retract inside a mark sets lengths alone, which holds while a pass after a mark stays within every ring's headroom.
-        for (const LayerPlan& layer : plan_.layers)
-            if (layer.cache == Cache::entries && options_.mark_slots && options_.mark_rows > layer.headroom)
-                throw std::runtime_error("inference: a mark of " + std::to_string(options_.mark_rows) + " rows passes the " + std::to_string(layer.headroom) +
-                                         " an entries layer's rings hold beyond what its rows read");
         if (entries_ && std::any_of(plan_.layers.begin(), plan_.layers.end(), [](const LayerPlan& l) { return l.cache == Cache::entries && !l.native; }))
             throw std::logic_error("inference: an entries layer declares no native cache format");
 

@@ -64,6 +64,8 @@ struct CudaApi {
     static constexpr bool registered_coherent = true;   // registered host memory is as coherent as the driver's own allocations (collective_core.hpp, stage_for)
     static constexpr bool shared_block_cap = true;    // caps.shared_bytes is a block's 48 KiB static cap, and every target's SM holds two such blocks
     static constexpr bool dot4_everywhere = true;     // every CUDA target compiles GPU_DOT4 (kernels/port.h), so the f32 module has the integer index tile
+    // A launch passes its parameters through the command stream, which the device loads before the kernel starts, so held kernels launch one at a time (docs/src/backends-gpu.md, runs).
+    static constexpr bool kRunGraphs = false;
     static inline const std::string prefix = "cuda: ";
     static constexpr const char* arch_option = "LLMX_CUDA_ARCHS";
     static constexpr const unsigned char* f32_module = kF32Module;

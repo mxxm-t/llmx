@@ -264,22 +264,12 @@ loading and embedded per-target code objects loaded through the HIP module API;
 the first build milestone proves this on the pinned toolchains. No runtime
 compiler, Python package or model-time kernel download is required.
 
-Add decode graph replay before calling the multi-GPU backend performance-ready.
-The backend owns HIP graph objects and stable argument/KV-view buffers; the
-model's pass/stage API remains the source of work. Use existing boundaries where
-possible. If group capture demonstrably needs a boundary the interface lacks,
-add one small backend-neutral seam with CPU/Vulkan behavior and tests, not a
-second scheduler. This is an explicit design check in milestone 4.
-
-Replay must validate the operation sequence, kernel/dtype/row-class choices,
-shape/strides, group membership and buffer allocation generations. Dynamic token
-positions, KV block lists and routing metadata live in stable device descriptors
-updated with proper stream dependencies. Pointer reuse alone is not a cache key.
-Bound graph variants and their memory; allocation growth, weight repacking,
-model replacement and context teardown invalidate dependent graphs safely.
-Capture cannot commit sequence state, consume random samples or publish logits.
-Warmup must preserve the caller's state. Eager and replay paths give the same
-bits for the same policy and row classes, including padded and mixed batches.
+Graph replay is the GPU core's runs ([backends-gpu](src/backends-gpu.md), Runs).
+HIP keeps an eager launch's kernel arguments in host memory on a PCIe device, so each kernel's first argument load crosses PCIe, while a graph exec keeps them in device memory.
+The flush issues each run of held kernels as a graph exec, found again by its kernels, grids and argument bytes, so the model's pass and stage calls stay the only source of work and no second scheduler exists.
+Token positions, KV block lists and the other host values kernels read sit in device memory at the same places every pass (`pass_arg`), copied there on the stream, so a decode pass repeats its runs' arguments.
+The key is the whole argument bytes, not pointer reuse, so a run over other buffers, another row count or another history split builds its own exec; the execs are bounded in number and go through the graves once evicted.
+A run gives the eager issue's kernels and arguments in the same order on the same stream, so both give the same bits.
 
 This follows the never-wait rule of [AGENTS](../AGENTS.md), Principles.
 The host queues work ahead as asynchronous submissions with device-side dependencies.

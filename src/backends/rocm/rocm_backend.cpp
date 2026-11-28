@@ -92,6 +92,38 @@ struct HipApi {
         void* extra[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER, args, HIP_LAUNCH_PARAM_BUFFER_SIZE, &size, HIP_LAUNCH_PARAM_END};
         return hip().hipModuleLaunchKernel(f, gx, gy, gz, threads, 1, 1, shared, s, nullptr, extra);
     }
+    // A run of held kernels as a graph exec, a chain in issue order, whose arguments HIP keeps in device memory where an eager launch keeps them in host memory (docs/src/backends-gpu.md, runs).
+    static constexpr bool kRunGraphs = true;
+    struct RunNode {
+        Function f;
+        unsigned gx, gy, gz, threads, shared;
+        const void* args;
+        size_t size;
+    };
+    static Error run_build(void** exec, const RunNode* nodes, size_t n) {
+        hipGraph_t g = nullptr;
+        Error e = hip().hipGraphCreate(&g, 0);
+        if (e != hipSuccess) return e;
+        hipGraphNode_t last = nullptr;
+        for (size_t i = 0; i < n && e == hipSuccess; ++i) {
+            const RunNode& r = nodes[i];
+            size_t size = r.size;
+            void* extra[] = {HIP_LAUNCH_PARAM_BUFFER_POINTER, const_cast<void*>(r.args), HIP_LAUNCH_PARAM_BUFFER_SIZE, &size, HIP_LAUNCH_PARAM_END};
+            hipKernelNodeParams p{};
+            p.blockDim = dim3(r.threads);
+            p.gridDim = dim3(r.gx, r.gy, r.gz);
+            p.func = (void*)r.f;
+            p.extra = extra;
+            p.sharedMemBytes = r.shared;
+            const hipGraphNode_t after = last;
+            e = hip().hipGraphAddKernelNode(&last, g, i ? &after : nullptr, i ? 1 : 0, &p);
+        }
+        if (e == hipSuccess) e = hip().hipGraphInstantiate((hipGraphExec_t*)exec, g, nullptr, nullptr, 0);
+        (void)hip().hipGraphDestroy(g);
+        return e;
+    }
+    static Error run_launch(void* exec, Stream s) { return hip().hipGraphLaunch((hipGraphExec_t)exec, s); }
+    static Error run_destroy(void* exec) { return hip().hipGraphExecDestroy((hipGraphExec_t)exec); }
     static Error can_access_peer(int* can, int device, int peer) { return hip().hipDeviceCanAccessPeer(can, device, peer); }
     static Error enable_peer_access(int peer) { return hip().hipDeviceEnablePeerAccess(peer, 0); }
     static Error disable_peer_access(int peer) { return hip().hipDeviceDisablePeerAccess(peer); }

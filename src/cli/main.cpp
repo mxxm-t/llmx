@@ -1307,21 +1307,39 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
         const size_t i = (size_t)pos;
         return i + 1 < v.size() ? v[i] + (pos - (double)i) * (v[i + 1] - v[i]) : v[i];
     };
+    // With --verbose, each timed repetition's graph runs launched and built over every device (Backend::take_runs), so a build inside a timed repetition shows.
+    std::string pp_runs, tg_runs, untimed;
+    auto runs = [&](std::string& line) {
+        size_t launched = 0, built = 0;
+        for (const auto& b : loaded->backends) {
+            const auto r = b->take_runs();
+            launched += r.first;
+            built += r.second;
+        }
+        line += (line.empty() ? "" : ", ") + std::to_string(launched) + "/" + std::to_string(built);
+    };
     pp();
     tg({});
+    runs(untimed);
     std::vector<double> ppv, tgv;
     // Each timed prompt's slices (Model::prefill_slices), which a pipelined split chooses by its own measured period, beside that prompt's rate.
     std::string slices;
     for (int r = 0; r < R; r++) {
         ppv.push_back(pp());
+        runs(pp_runs);
         char rate[32];
         std::snprintf(rate, sizeof rate, " (%.2f tok/s)", ppv.back());
         slices += (r ? ", " : "") + std::to_string(model.prefill_slices()) + rate;
     }
-    for (int r = 0; r < R; r++) tgv.push_back(tg({}));
+    for (int r = 0; r < R; r++) {
+        tgv.push_back(tg({}));
+        runs(tg_runs);
+    }
     report("pp", P, ppv);
     printf("bench: pp%d slices %s\n", P, slices.c_str());
+    if (exec.verbose) printf("bench: pp%d runs launched/built %s\n", P, pp_runs.c_str());
     report(seqs > 1 ? ("x" + std::to_string(seqs) + " tg").c_str() : "tg", G, tgv);
+    if (exec.verbose) printf("bench: tg%d runs launched/built %s\n", G, tg_runs.c_str());
     // With the drafter, a round's rollback (docs/SPECULATIVE.md, section 7): after a mark and a verify of kRollbackDrafts drafts, each retract keeping some rows and the decode step after it are timed up to the step's logits.
     // Each repeat takes every rejection position in turn after the same history, and the cost of keeping fewer rows is its difference from keeping all in the same repeat, reported as the median and middle half after one uncounted round.
     if (drafter && seqs <= 1 && G > (int)kRollbackDrafts + 1 && rollback_reach > (size_t)model.context_length())
@@ -1944,7 +1962,8 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          pass, drafting nothing, then time a round's rollback at\n"
             << "                          each kept row and a draft's chain and verify at each\n"
             << "                          draft count (default: off)\n"
-            << "  --draft-max N           Most drafts the draft timing takes, 1 to " << infer::spec::kVerifyRows - 1 << " (default: " << BenchDrafter{}.draft_max << ")\n";
+            << "  --draft-max N           Most drafts the draft timing takes, 1 to " << infer::spec::kVerifyRows - 1 << " (default: " << BenchDrafter{}.draft_max << ")\n"
+            << "  --verbose               Each timed repetition's graph runs launched and built\n";
         model_options(false);
         page << "\nExecution options other than --device and --threads apply only with --model.\n"
             << "Example: llmx bench --model model.gguf --p 512 --n 128 --r 3\n";
@@ -2274,6 +2293,7 @@ int main(int argc, char** argv) {
                 else if (f == "--profile") { profile = true; if (model_only.empty()) model_only = a; }
                 else if (f == "--drafter") { drafter = flag_value(argc, argv, i, a); if (model_only.empty()) model_only = a; }
                 else if (f == "--draft-max") { draft_max = (size_t)int_arg(argc, argv, i, a, 1, (int)infer::spec::kVerifyRows - 1); if (model_only.empty()) model_only = a; }
+                else if (f == "--verbose") { exec.verbose = true; if (model_only.empty()) model_only = a; }
                 else throw UsageError("unknown flag: " + a);
                 given.take(a, i > at);
             }

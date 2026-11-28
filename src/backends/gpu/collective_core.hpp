@@ -41,6 +41,7 @@ struct GroupPeers {
 static_assert(kGroupMembers == 16 && sizeof(GroupPeers) == 288 && offsetof(GroupPeers, status) == 256 && offsetof(GroupPeers, cancel) == 272 && offsetof(GroupPeers, flush) == 280, "kernels/f32.gpu, GroupPeers");
 constexpr size_t kGroupBlocks = 32;       // the kernel's signal slots a member, so the most blocks a chain or meeting takes
 constexpr unsigned kPushTile = 16;        // blocks of a pushing held build whose rows go out together (kernels/int16.gpu, held_push)
+static_assert(kThreads % (2 * kPushTile) == 0, "a walk's taker chunk of kThreads units holds whole tiles of 32- or 64-lane blocks, so one block clears each tile's flag (q8_0_half_walk)");
 constexpr size_t kChainBlocks = 16, kChainUnits = 4096;  // the kernel's chain blocks each way and float4 units a chunk
 constexpr unsigned kProbeTimeoutMs = 1000;   // how long a probe sum's member waits for its peers before the probe finds peer writes unseen
 constexpr unsigned kSumTimeoutMs = 30000;    // how long any other sum's member waits for a peer before it takes the peer's card as gone
@@ -149,7 +150,7 @@ public:
     // `copies` stages and times copies under host writes, where the backend has them (GroupPath::copies).
     GpuCollective(const std::vector<GpuBackend<Api>*>& members, size_t rows, size_t width, const std::vector<GroupTransport>& transports, bool probe = false,
                   std::optional<GpuSumPick> force = std::nullopt, bool copies = false)
-        : members_(members), rows_(rows), width_(width), cap_((size_mul(rows, width) + 63) / 64 * 64), fast_(!transports.empty() && transports[0] != GroupTransport::pulls), copies_(Api::copy_sums && copies), force_(force),
+        : members_(members), rows_(rows), width_(width), cap_((size_mul(rows, width) + 63) / 64 * 64), fast_(!transports.empty() && transports[0] != GroupTransport::pulls), copies_(Api::copy_sums && copies), probe_(probe), force_(force),
           ready_(members.size(), nullptr), timeout_(members.size(), 0), tick_(members.size(), 0), last_(members.size(), 0), before_(members.size(), 0),
           copy_stream_(members.size(), nullptr), added_(members.size(), nullptr), sent_(members.size(), nullptr) {
         if (transports.empty()) throw std::logic_error("backend: a collective of no transport");
@@ -206,9 +207,7 @@ public:
     // A member whose device reported an error cancels the sum, so its peers stop waiting for it now rather than at their deadline.
     void wait(size_t back) noexcept override {
         // A member's held whole sum goes to its stream before any member is waited for, so no wait is on a peer's push the host still holds.
-        for (GpuBackend<Api>* b : members_) {
-            try { b->flush(); } catch (const std::exception&) {}
-        }
+        for (GpuBackend<Api>* b : members_) b->flush_quiet();
         const std::vector<Ticket>& sum = back ? before_ : last_;
         for (size_t m = 0; m < sum.size(); ++m) {
             GpuBackend<Api>& b = *members_[m];
@@ -672,17 +671,41 @@ private:
         // Every member's earlier failure throws before any member launches, so none waits for a peer that never comes.
         for (GpuBackend<Api>* b : members_) b->raise_failed();
         const GpuSumPick p = !fast_ ? GpuSumPick{sets_[0].transport, GpuSumForm::pulls} : lane >= 0 ? lane_pick(n) : form_of(n);
+        // Under graph runs a kernel form's sum on the members' streams stays held with the work around it, and the group's flush issues every member together (GpuBackend::flush), so runs span the sum.
+        // The members are marked before the sum's first launch is held and again after its takes, so any flush in between, a full chunk's or a host wait's, issues every member.
+        bool held = n && lane < 0 && !probe_ && kernel_form(p.form);
+        for (GpuBackend<Api>* b : members_) held = held && b->runs_on();
+        const auto mark = [&](bool in) {
+            for (size_t m = 0; held && m < W; ++m) {
+                members_[m]->group_ = &members_;
+                members_[m]->sum_held_ = true;
+                members_[m]->sum_status_ = &status_[m];
+                members_[m]->sum_cancel_ = &status_[W];
+                members_[m]->in_sum_ = in;
+                if (!in) members_[m]->sum_end_ = members_[m]->ops_.size();
+            }
+        };
+        // A member still marked by another collective issues that group's held sum first and unmarks it, so no member of the other group later issues this group's part of a sum as its own group's.
+        for (size_t m = 0; held && m < W; ++m) {
+            const std::vector<GpuBackend<Api>*>* other = members_[m]->group_;
+            if (!other || other == &members_) continue;
+            if (members_[m]->held_sums()) members_[m]->flush();
+            for (GpuBackend<Api>* b : *other)
+                if (b->group_ == other) b->group_ = nullptr;
+        }
+        mark(true);
+        struct Out {
+            const std::vector<GpuBackend<Api>*>& g;
+            ~Out() { for (GpuBackend<Api>* b : g) b->in_sum_ = false; }
+        } out{members_};
         // A one-shot's rows over peer writes that a member's held row launch still holds go out from that launch, which leaves the member's sum its take (GpuBackend::push_rows).
         std::vector<char> sent(W, 0);
         if (n && p.form == GpuSumForm::one_shot && tiles_.size() == W && !areas(p.transport).host() && !(replace && ((fold == Fold::entry && W == 2) || fold == Fold::whole))) {
             const Areas& s = areas(p.transport);
             // On a member's own stream the build walks its rows and takes the sum too, so the take's re-arm stays ordered before the next push into those slots.
             const bool take = lane < 0 && from == 0;
-            epoch_.resize(W);
             for (size_t m = 0; m < W; ++m) {
-                unsigned epoch = 0;
-                if (take && !(epoch = ++epoch_[m])) epoch = epoch_[m] = 1;
-                const typename GpuBackend<Api>::GroupTail t{s.table[m], tiles_[m], (unsigned long long)s.half * W * cap_, cap_, (int)W, (int)m, kPushTile, epoch, tiles_[m] + (cap_ + 63) / 64,
+                const typename GpuBackend<Api>::GroupTail t{s.table[m], tiles_[m], (unsigned long long)s.half * W * cap_, cap_, (int)W, (int)m, kPushTile, take ? 1u : 0u, tiles_[m] + (cap_ + 63) / 64,
                                                             GpuBackend<Api>::f32(residual[m]), timeout_[m], tick_[m], GpuBackend<Api>::kWalkTakers, replace ? 1 : 0};
                 sent[m] = (char)members_[m]->push_rows(GpuBackend<Api>::f32(CSlice(partial(m))), n, t);
             }
@@ -697,15 +720,24 @@ private:
         try {
             // Every member's held work goes to its stream before the sum and the sum's launches go together, so no member's sum waits on a peer whose launch the host still holds, and the pulls' events follow what they cover.
             // A flush that throws after a member's product pushed cancels the sum like any failed launch, since the parity half it wrote is not advanced.
-            for (GpuBackend<Api>* b : members_) b->flush();
+            if (!held)
+                for (GpuBackend<Api>* b : members_) b->flush();
             std::vector<typename GpuBackend<Api>::TakeDesc> takes;
             if (n) {
                 if (p.form == GpuSumForm::copies) copied(residual, n, replace, areas(p.transport), p, from);
                 else if (p.form != GpuSumForm::pulls) pushed(residual, n, replace, areas(p.transport), p, replace && ((fold == Fold::entry && members_.size() == 2) || fold == Fold::whole) ? &takes : nullptr, sent, from, lane, fold == Fold::whole);
                 else pulled(residual, n, replace, fast_ ? areas(p.transport) : sets_[0], from);
             }
-            for (GpuBackend<Api>* b : members_) b->flush();
+            if (!held)
+                for (GpuBackend<Api>* b : members_) b->flush();
             for (size_t m = 0; m < takes.size(); ++m) members_[m]->pend_take(takes[m]);
+            mark(false);
+            // The chunk flushes the members skipped while the sum was held, asked once for the group.
+            for (size_t m = 0; held && m < W; ++m)
+                if (members_[m]->chunk_full()) {
+                    members_[m]->flush();
+                    break;
+                }
         } catch (...) {
             drop();
             cancel();
@@ -937,13 +969,18 @@ private:
             munmap(p, placed);
 #endif
         } else {
-            free_memory<Api>(p, host);
+            free_memory<Api>(p, host ? Grave::host : Grave::device);
         }
     }
 
     // Every member, copy and beside stream drained first, so no kernel or copy still names what goes; the latter two are the members' and outlive the collective (GpuBackend::sum_stream).
     void release() noexcept {
         for (GpuBackend<Api>* m : members_) m->sync();
+        for (GpuBackend<Api>* m : members_)
+            if (m->group_ == &members_) {
+                m->group_ = nullptr;
+                m->sum_status_ = m->sum_cancel_ = nullptr;
+            }
         for (size_t m = 0; m < copy_stream_.size(); ++m)
             if (copy_stream_[m]) {
                 (void)Api::set_device(members_[m]->dev_.index);
@@ -967,9 +1004,9 @@ private:
             if (ready_[m]) (void)Api::event_destroy(ready_[m]);
             ready_[m] = nullptr;
         }
-        if (status_) free_memory<Api>(status_, true);
+        if (status_) free_memory<Api>(status_, Grave::host);
         status_ = nullptr;
-        if (words_) free_memory<Api>(words_, true);
+        if (words_) free_memory<Api>(words_, Grave::host);
         words_ = nullptr;
     }
 
@@ -978,12 +1015,12 @@ private:
     size_t rows_, width_, cap_;   // cap_: a staging slot's floats, the reserved rows rounded up to 256 bytes so every slot starts on a run
     bool fast_;
     const bool copies_;   // copies are staged and timed under host writes
+    const bool probe_;   // a probe at group formation, whose sums launch as they come rather than held under graph runs
     std::optional<GpuSumPick> force_;   // the pick every fast sum takes, else by size from forms_
     std::map<size_t, GpuSumPick> forms_;
     std::vector<Areas> sets_;   // per staged transport, in the order given; the first is the conservative path's
     std::vector<BufferPtr> tile_bufs_;   // per member, the pushing held build's tile counters, or none where its held builds do not push
     std::vector<unsigned*> tiles_;
-    std::vector<unsigned> epoch_;   // each member's pushes that take in the build, the epoch its pushed flags carry
     std::vector<BufferPtr> partial_;
     std::vector<typename Api::Event> ready_;   // per member, the event behind its pulls' copies
     std::vector<unsigned long long> timeout_, tick_;   // per member in its wall-clock ticks: a probe's kProbeTimeoutMs, else kSumTimeoutMs, and a millisecond
@@ -1391,7 +1428,7 @@ private:
         for (GpuBackend<Api>* b : readers_)
             if (b) b->sync();
         sender_.sync();
-        if (words_) free_memory<Api>(words_, true);
+        if (words_) free_memory<Api>(words_, Grave::host);
     }
     GpuBackend<Api>& sender_;
     std::vector<GpuBackend<Api>*> readers_;   // per reader, null for one this handoff does not serve

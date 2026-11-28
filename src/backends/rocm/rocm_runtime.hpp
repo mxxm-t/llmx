@@ -72,6 +72,12 @@ struct RocmUnavailable : std::runtime_error {
     X(hipStreamWaitEvent, hipError_t(hipStream_t, hipEvent_t, unsigned)) \
     X(hipStreamWaitValue64, hipError_t(hipStream_t, void*, uint64_t, unsigned, uint64_t)) \
     X(hipStreamWriteValue64, hipError_t(hipStream_t, void*, uint64_t, unsigned)) \
+    X(hipGraphCreate, hipError_t(hipGraph_t*, unsigned)) \
+    X(hipGraphAddKernelNode, hipError_t(hipGraphNode_t*, hipGraph_t, const hipGraphNode_t*, size_t, const hipKernelNodeParams*)) \
+    X(hipGraphInstantiate, hipError_t(hipGraphExec_t*, hipGraph_t, hipGraphNode_t*, char*, size_t)) \
+    X(hipGraphDestroy, hipError_t(hipGraph_t)) \
+    X(hipGraphLaunch, hipError_t(hipGraphExec_t, hipStream_t)) \
+    X(hipGraphExecDestroy, hipError_t(hipGraphExec_t)) \
     X(hipGetErrorName, const char*(hipError_t)) \
     X(hipGetErrorString, const char*(hipError_t))
 

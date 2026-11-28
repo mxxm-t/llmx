@@ -2926,7 +2926,7 @@ void classes(Backend& g) {
     require(pairs > 0, "the row-class check compared pairs");
 }
 
-// pass_arg: 9000 decode steps of two layers take the device ring round, and the last step gives a fresh backend's bits.
+// pass_arg and runs: 9000 decode steps of two layers, each reading its own rows, their pass values at the same places each step and their kernels in graph runs, give at the last step a fresh backend's bits.
 void pass_args(Backend& g) {
     const int n_head = 4, n_head_kv = 2, head_dim = 128;
     const size_t steps = 9000, qw = (size_t)n_head * head_dim, kvw = (size_t)n_head_kv * head_dim;
@@ -2936,22 +2936,27 @@ void pass_args(Backend& g) {
         BackendPtr own = fresh ? rocm_backend(0) : nullptr;
         Backend& b = fresh ? *own : g;
         auto kb = b.adopt(keys.data(), keys.size() * 4), vb = b.adopt(vals.data(), vals.size() * 4), qb = b.adopt(q.data(), q.size() * 4);
-        auto ob = b.alloc(2 * qw * 4);
+        auto ob = b.alloc(2 * qw * 4), xb = b.alloc(qw * 4);
         auto st = b.kv_alloc(2, n_head_kv, head_dim, steps, KVType::f16, KVType::f16);
         infer::BlockPool pool;
         pool.configure(st->max_blocks());
         infer::KVSequence s(&pool, b.kv_layout().block_tokens);
         if (!fresh) {
+            (void)b.take_runs();
             for (size_t t = 0; t < steps; ++t) {
                 s.prepare(1);
                 const KVView v = s.view(st.get());
                 for (size_t l = 0; l < 2; ++l) {
+                    for (int k = 0; k < 32; ++k) b.add({xb.get(), 0}, {qb.get(), 0}, qw);   // a scratch row, so the pass holds runs of kMinRun kernels
                     b.kv_write(l, &v, 1, {kb.get(), t * kvw}, {vb.get(), t * kvw});
                     b.attention({qb.get(), 0}, l, &v, 1, {ob.get(), l * qw}, n_head, n_head_kv, head_dim);
                 }
                 s.commit();
                 (void)b.submit();
             }
+            const auto runs = b.take_runs();
+            std::printf("  runs over %zu steps: %zu launched, %zu built\n", steps, runs.first, runs.second);
+            require(runs.first > 0, "the steps' kernels launch in runs");
         } else {
             s.prepare(steps);
             KVView v = s.view(st.get());
@@ -2962,7 +2967,38 @@ void pass_args(Backend& g) {
         }
         out.push_back(read(b, *ob, 2 * qw));
     }
-    require(same(out[0], out[1]), "attention after 9000 decode steps of two layers, its pass values round the device ring, gives a fresh backend's bits");
+    require(same(out[0], out[1]), "attention after 9000 decode steps of two layers, its pass values at the same places and its kernels in runs, gives a fresh backend's bits");
+}
+
+// Runs launched again: 256 decode steps of two layers over the same input rows differ only in their pass values, which sit at the same places each step.
+// So their runs are built only where the history's blocks or splits change the kernels' arguments.
+void run_repeats(Backend& g) {
+    const int n_head = 4, n_head_kv = 2, head_dim = 128;
+    const size_t steps = 256, qw = (size_t)n_head * head_dim, kvw = (size_t)n_head_kv * head_dim;
+    const std::vector<float> keys = row_classes::values(kvw, 97), vals = row_classes::values(kvw, 98), q = row_classes::values(qw, 99, 4.0f);
+    auto kb = g.adopt(keys.data(), keys.size() * 4), vb = g.adopt(vals.data(), vals.size() * 4), qb = g.adopt(q.data(), q.size() * 4);
+    auto ob = g.alloc(2 * qw * 4);
+    auto st = g.kv_alloc(2, n_head_kv, head_dim, steps, KVType::f16, KVType::f16);
+    infer::BlockPool pool;
+    pool.configure(st->max_blocks());
+    infer::KVSequence s(&pool, g.kv_layout().block_tokens);
+    g.sync();
+    (void)g.take_runs();
+    for (size_t t = 0; t < steps; ++t) {
+        s.prepare(1);
+        const KVView v = s.view(st.get());
+        for (size_t l = 0; l < 2; ++l) {
+            for (int k = 0; k < 32; ++k) g.add({ob.get(), l * qw}, {qb.get(), 0}, qw);   // past the first chunk, a run of kMinRun kernels
+            g.kv_write(l, &v, 1, {kb.get(), 0}, {vb.get(), 0});
+            g.attention({qb.get(), 0}, l, &v, 1, {ob.get(), l * qw}, n_head, n_head_kv, head_dim);
+        }
+        s.commit();
+        (void)g.submit();
+    }
+    g.sync();
+    const auto runs = g.take_runs();
+    std::printf("  runs over %zu steps of fixed rows: %zu launched, %zu built\n", steps, runs.first, runs.second);
+    require(runs.first >= steps && runs.second * 8 < runs.first, "decode steps that differ only in their pass values launch their runs again rather than build them");
 }
 
 // Launches HIP was asked to make, and a refusal to give, read by the records check through the HIP call table.
@@ -2974,11 +3010,36 @@ hipError_t issued_launch(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz,
     if (refuse_launch) return hipErrorInvalidValue;
     return issued_real(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
 }
+// A run's kernels reach HIP as one graph launch (docs/src/backends-gpu.md, Runs): each graph's kernel nodes are counted at their adding, and a launch counts its exec's.
+std::map<void*, int> graph_kernels, exec_kernels;
+decltype(HipFn::hipGraphAddKernelNode) add_real = nullptr;
+decltype(HipFn::hipGraphInstantiate) instantiate_real = nullptr;
+decltype(HipFn::hipGraphLaunch) graph_launch_real = nullptr;
+hipError_t counted_add(hipGraphNode_t* n, hipGraph_t g, const hipGraphNode_t* deps, size_t nd, const hipKernelNodeParams* p) {
+    ++graph_kernels[g];
+    return add_real(n, g, deps, nd, p);
+}
+hipError_t counted_instantiate(hipGraphExec_t* x, hipGraph_t g, hipGraphNode_t* at, char* log, size_t size) {
+    const hipError_t e = instantiate_real(x, g, at, log, size);
+    if (e == hipSuccess) exec_kernels[*x] = graph_kernels[g];
+    graph_kernels.erase(g);
+    return e;
+}
+hipError_t counted_graph_launch(hipGraphExec_t x, hipStream_t s) {
+    issued += exec_kernels[x];
+    return graph_launch_real(x, s);
+}
 
 // Held launches reach HIP at the profile's chunk or at a submission, and a decode of two layers through KV growth, copies and pass values gives the same bits at a chunk of 1 (every launch at once), 64 and 100000 (docs/TESTS.md, backend-rocm).
 void records() {
     HipFn& f = hip();
     issued_real = f.hipModuleLaunchKernel;
+    add_real = f.hipGraphAddKernelNode;
+    instantiate_real = f.hipGraphInstantiate;
+    graph_launch_real = f.hipGraphLaunch;
+    f.hipGraphAddKernelNode = counted_add;
+    f.hipGraphInstantiate = counted_instantiate;
+    f.hipGraphLaunch = counted_graph_launch;
     {
         BackendPtr b = rocm_backend(0);
         auto x = b->alloc(4096);
@@ -3029,6 +3090,9 @@ void records() {
         b->add({x.get(), 0}, {x.get(), 0}, 1024);
         require(!throws([&] { b->wait(b->submit()); }), "a backend whose held launch HIP refused did not go on");
     }
+    f.hipGraphAddKernelNode = add_real;
+    f.hipGraphInstantiate = instantiate_real;
+    f.hipGraphLaunch = graph_launch_real;
     const int n_head = 4, n_head_kv = 2, head_dim = 128;
     const size_t steps = 300, qw = (size_t)n_head * head_dim, kvw = (size_t)n_head_kv * head_dim;
     const std::vector<float> keys = row_classes::values(steps * kvw, 94), vals = row_classes::values(steps * kvw, 95), q = row_classes::values(steps * qw, 96, 4.0f);
@@ -3121,17 +3185,23 @@ std::vector<Backend*> raw(const std::vector<BackendPtr>& d, size_t W) {
     return r;
 }
 
-// A sum's launches and copies: one launch a member and no copy on the fast path, a copy for each peer on the conservative one.
+// A sum's launches and copies: one launch a member and no copy on the fast path, a copy for each peer on the conservative one; counted through the wait, whose flush issues a sum held under graph runs.
 void sum_calls(Collective& c, size_t W, bool fast) {
     HipFn& f = hip();
     group_calls.launches = group_calls.copies = 0;
     f.hipModuleLaunchKernel = counted_launch;
     f.hipMemcpyAsync = counted_copy;
     c.sum_in_place(1, 97);
+    c.wait(0);
     f.hipModuleLaunchKernel = real_launch;
     f.hipMemcpyAsync = real_copy;
     require(group_calls.launches == (int)W && group_calls.copies == (fast ? 0 : (int)(W * (W - 1))),
             fast ? "a fast group sum made other launches or copies than one launch a member" : "a conservative group sum made other launches or copies than a launch a member and a copy a peer");
+}
+// A sum in place and the submissions of its first W members, which issue it where graph runs hold it, so a refused launch throws here either way.
+void summed_out(Collective& c, const std::vector<BackendPtr>& d, size_t W, size_t width = 97) {
+    c.sum_in_place(1, width);
+    for (size_t m = 0; m < W; ++m) d[m]->submit();
 }
 
 // Two sequences of three sums of rows_a and rows_b rows, alone and then interleaved with and without waits between them, each ending with its bits alone (docs/TESTS.md).
@@ -3844,8 +3914,9 @@ void hc_entry() {
         for (size_t m = 0; m < 2; ++m) {
             HipFn& f = hip();
             if (fail0 && !m) {
+                // Member 0's flush issues its push, held under graph runs, then its entry, the launch refused.
                 group_calls.launches = 0;
-                group_calls.fail = 1;
+                group_calls.fail = 2;
                 f.hipModuleLaunchKernel = counted_launch;
             }
             bool threw = false;
@@ -3882,6 +3953,271 @@ void hc_entry() {
     const Run again = run(g, {bb.get(), 0}, nullptr, false);
     require(launched(again, "llmx_hc_entry") == 1 && same(again.out, one.out), "a member whose entry launch was refused runs llmx_hc_entry again with the same bytes");
     std::cout << "backend-rocm: a refused llmx_hc_entry launch throws on its member, its peer's entry is exact, and the group's later sums are conservative and exact\n";
+}
+
+// Kernels that reached HIP, by stream, for the held sums' check: a direct launch counts one and a graph launch its exec's kernels.
+std::map<hipStream_t, int> stream_kernels;
+int direct_kernels = 0;
+hipError_t stream_launch(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, unsigned tx, unsigned ty, unsigned tz, unsigned shared, hipStream_t s, void** args, void** extra) {
+    ++stream_kernels[s];
+    ++direct_kernels;
+    return real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
+}
+hipError_t stream_graph_launch(hipGraphExec_t x, hipStream_t s) {
+    stream_kernels[s] += exec_kernels[x];
+    return graph_launch_real(x, s);
+}
+
+// The held sums' free check: a graves thread's free of one buffer waits, bounded, in its hook for member 0 to launch the add after its part of the sum, and the sum fence makes the group's flush wait out the free, so that add launches late.
+std::atomic<int> free_phase{0};   // 1 armed, 2 the free in its hook, 3 member 0 launching the add inside its wait, 4 the free went on to HIP after that launch, 5 its wait ran out first
+std::atomic<int> free_late{0};   // member 0's adds launched after the free's wait ran out
+void* free_target = nullptr;
+hipFunction_t free_add = nullptr;   // the add kernel's function, noted from one add launched alone
+decltype(HipFn::hipMalloc) malloc_real = nullptr;
+decltype(HipFn::hipFree) free_real = nullptr;
+decltype(HipFn::hipSetDevice) free_set_real = nullptr;
+thread_local int free_device = -1;   // the device this thread last set while the check is armed
+hipError_t free_set(int device) {
+    free_device = device;
+    return free_set_real(device);
+}
+hipError_t malloc_noted(void** p, size_t bytes) {
+    const hipError_t e = malloc_real(p, bytes);
+    if (e == hipSuccess) free_target = *p;
+    return e;
+}
+bool phase_reached(int at_least, int ms) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (free_phase.load() < at_least)
+        if (std::chrono::steady_clock::now() > until) return false;
+    return true;
+}
+hipError_t free_behind_launch(void* p) {
+    int armed = 1;
+    if (p == free_target && free_phase.compare_exchange_strong(armed, 2)) {
+        const bool launched = phase_reached(3, 500);
+        free_phase.store(launched ? 4 : 5);
+    }
+    return free_real(p);
+}
+hipError_t launch_around_free(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, unsigned tx, unsigned ty, unsigned tz, unsigned shared, hipStream_t s, void** args, void** extra) {
+    int freeing = 2;
+    if (k == free_add && free_device == used[0] && free_phase.load() == 5) ++free_late;
+    if (k == free_add && free_device == used[0] && free_phase.compare_exchange_strong(freeing, 3) && phase_reached(4, 300))
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));   // the free is inside HIP by now
+    return real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
+}
+hipError_t add_noted(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, unsigned tx, unsigned ty, unsigned tz, unsigned shared, hipStream_t s, void** args, void** extra) {
+    free_add = k;
+    return real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
+}
+
+// Sums held under graph runs (docs/src/backends-gpu.md, Runs): a kernel form's sum stays held with the work around it, and the group's flush issues every member together.
+// The members have issued alike when a sum returns, decode steps around a sum give the oracle's bits, and a dropped view or a member taken into a second group issues the held group.
+void held_sums() {
+    std::vector<BackendPtr> d = rocm_devices(3);
+    if (d.size() < 2) {
+        std::cout << "backend-rocm: one device, so no held sums\n";
+        return;
+    }
+    HipFn& f = hip();
+    real_launch = f.hipModuleLaunchKernel;
+    add_real = f.hipGraphAddKernelNode;
+    instantiate_real = f.hipGraphInstantiate;
+    graph_launch_real = f.hipGraphLaunch;
+    f.hipGraphAddKernelNode = counted_add;
+    f.hipGraphInstantiate = counted_instantiate;
+    const auto hooks = [&](bool on) {
+        f.hipModuleLaunchKernel = on ? stream_launch : real_launch;
+        f.hipGraphLaunch = on ? stream_graph_launch : graph_launch_real;
+    };
+    const size_t width = 97, bytes = width * sizeof(float);
+    const std::vector<Backend*> group = raw(d, 2);
+    // rocm_collective is never probed, so the group's own join enables the peer access its forced form needs.
+    const std::unique_ptr<Collective> joined = d[0]->join(group, 1, width);
+    require(joined != nullptr, "held sums: the two devices joined no collective");
+    if (!joined) return;
+    std::unique_ptr<Collective> c = rocm_collective(group, 64, width, GpuSumForm::one_shot);
+    uint32_t seed = 701;
+    std::vector<BufferPtr> x, staged, scratch, zero;
+    for (Backend* b : group) {
+        x.push_back(b->alloc(bytes));
+        staged.push_back(b->alloc(bytes));
+        scratch.push_back(b->alloc(bytes));
+        zero.push_back(b->alloc(bytes));
+    }
+    const std::vector<Slice> xs = {{x[0].get(), 0}, {x[1].get(), 0}};
+    // The residuals at the case's start and its partials staged, then copied into the sum's partials before each sum.
+    const auto start = [&](const group_sums::Case& k) {
+        for (size_t m = 0; m < 2; ++m) {
+            group[m]->write(*x[m], 0, k.start.data(), bytes);
+            group[m]->write(*staged[m], 0, k.partial[m].data(), bytes);
+            group[m]->wait(group[m]->submit());
+        }
+    };
+    const auto stage = [&] {
+        for (size_t m = 0; m < 2; ++m) {
+            const Slice p = c->partial(m);
+            group[m]->copy(*p.buffer, p.offset * sizeof(float), *staged[m], 0, bytes);
+        }
+    };
+    const auto work = [&](size_t m, size_t n) {
+        for (size_t i = 0; i < n; ++i) group[m]->add({scratch[m].get(), 0}, {zero[m].get(), 0}, width);
+    };
+    const auto bits = [&](const std::vector<float>& want) {
+        bool ok = true;
+        for (size_t m = 0; m < 2; ++m) {
+            group[m]->submit();
+            ok = ok && same(read(*group[m], *x[m], width), want);
+        }
+        return ok;
+    };
+    using clock = std::chrono::steady_clock;
+    const auto seconds = [](clock::time_point t0) { return std::chrono::duration<double>(clock::now() - t0).count(); };
+    // Each count of operations before the sum, the members' copies included, puts the first chunk's flush at another launch of it.
+    for (size_t k = 0; k <= 9; ++k) {
+        const group_sums::Case cs = group_sums::make(2, width, seed++);
+        start(cs);
+        for (size_t m = 0; m < 2; ++m) work(m, k);
+        stage();
+        stream_kernels.clear();
+        hooks(true);
+        c->sum_into(xs, 1, width);
+        hooks(false);
+        std::vector<int> issued;
+        for (const auto& s : stream_kernels) issued.push_back(s.second);
+        const bool alike = issued.empty() || (issued.size() == 2 && issued[0] == issued[1]);
+        require(alike, "a held sum after " + std::to_string(k) + " operations returned with its members issued unalike (" + std::to_string(issued.size()) + " streams, " +
+                           std::to_string(issued.empty() ? 0 : issued[0]) + " kernels on the first): one member's part waits for a peer's the host still holds");
+        require(bits(group_sums::oracle(cs, false)), "a held sum after " + std::to_string(k) + " operations is not the oracle's");
+    }
+    // 256 decode steps: work, the sum and more work in one submission a member, the sums' kernels in the runs around them.
+    // 16 adds before the stage copy are two runs of kMinRun, cut at the first chunk, and the sum with the 12 adds after it a third, so a sum launched outside the runs is the only kernel launched alone; four steps first build every run.
+    {
+        const size_t steps = 256, warm = 4;
+        const group_sums::Case cs = group_sums::make(2, width, seed++);
+        start(cs);
+        group_sums::Case at = cs;
+        hooks(true);
+        for (size_t t = 0; t < warm + steps; ++t) {
+            if (t == warm) {
+                for (Backend* b : group) (void)b->take_runs();
+                direct_kernels = 0;
+            }
+            for (size_t m = 0; m < 2; ++m) work(m, 16);
+            stage();
+            c->sum_into(xs, 1, width);
+            for (size_t m = 0; m < 2; ++m) work(m, 12);
+            for (Backend* b : group) (void)b->submit();
+            at.start = group_sums::oracle(at, false);
+        }
+        for (Backend* b : group) b->sync();
+        hooks(false);
+        const auto runs = group[0]->take_runs();
+        std::printf("  held sums over %zu steps: %zu runs launched, %zu built, %d kernels launched alone\n", steps, runs.first, runs.second, direct_kernels);
+        require(runs.first == 3 * steps && runs.second == 0 && direct_kernels == 0, "decode steps' sums held under graph runs did not launch in the runs around them");
+        require(bits(at.start), "decode steps with their sums held under graph runs are not the oracle's");
+    }
+    // A wrapped view dropped while a sum is held issues the held group before its own stream is waited for, so the wait does not run into the peer's timeout.
+    {
+        const group_sums::Case cs = group_sums::make(2, width, seed++);
+        start(cs);
+        core::HostPages pages(bytes);
+        BufferPtr view = group[0]->wrap_host(pages.data(), bytes);
+        require(view != nullptr, "held sums: wrap_host gave no view, so the drop under a held sum is not checked");
+        stage();
+        c->sum_into(xs, 1, width);
+        const clock::time_point t0 = clock::now();
+        view.reset();
+        const double s = seconds(t0);
+        require(s < 5.0, "a wrapped view dropped while a sum was held waited " + std::to_string(s) + " s, for a peer's held part");
+        require(bits(group_sums::oracle(cs, false)), "a sum held while a wrapped view was dropped is not the oracle's");
+    }
+    // A free on member 0's graves thread that would start between the members' launches of a held sum waits for the group's flush, so it never holds member 1's launch behind member 0's sum.
+    {
+        const group_sums::Case cs = group_sums::make(2, width, seed++);
+        start(cs);
+        f.hipModuleLaunchKernel = add_noted;
+        work(0, 1);
+        group[0]->wait(group[0]->submit());
+        f.hipModuleLaunchKernel = real_launch;
+        malloc_real = f.hipMalloc;
+        f.hipMalloc = malloc_noted;
+        BufferPtr dropped = group[0]->alloc(bytes);
+        f.hipMalloc = malloc_real;
+        free_real = f.hipFree;
+        free_set_real = f.hipSetDevice;
+        f.hipFree = free_behind_launch;
+        f.hipSetDevice = free_set;
+        f.hipModuleLaunchKernel = launch_around_free;
+        free_phase.store(1);
+        dropped.reset();
+        group[0]->submit();
+        const bool entered = phase_reached(2, 2000);
+        stage();
+        c->sum_into(xs, 1, width);
+        work(0, 1);
+        const clock::time_point t0 = clock::now();
+        const bool threw = throws([&] {
+            group[0]->wait(group[0]->submit());
+            group[1]->wait(group[1]->submit());
+        });
+        const double s = seconds(t0);
+        (void)phase_reached(4, 1000);
+        f.hipModuleLaunchKernel = real_launch;
+        f.hipSetDevice = free_set_real;
+        f.hipFree = free_real;
+        const int phase = free_phase.exchange(0);
+        free_target = nullptr;
+        require(free_add != nullptr, "held sums: the free check noted no add kernel, so its trigger never fired");
+        require(entered && phase == 5 && free_late.exchange(0) > 0, "held sums: member 0's add launched while its free was in its hook (free phase " + std::to_string(phase) + "), or the trigger matched no add: the group's flush did not wait for the free");
+        free_add = nullptr;
+        require(entered, "held sums: member 0's graves thread never freed the dropped buffer, so a free between a held sum's launches is not checked");
+        require(!threw && s < 5.0, "a held sum with a free on member 0's graves thread " + std::string(threw ? "gave up" : "waited") + " after " + std::to_string(s) + " s (free phase " + std::to_string(phase) + "): the free held member 1's launch behind member 0's sum");
+        require(bits(group_sums::oracle(cs, false)), "a held sum with a free on a graves thread is not the oracle's");
+    }
+    // A member taken into a second group while the first group's sum is held issues the first group and unmarks it, so a wait on the second group finds every part it waits behind issued.
+    if (d.size() < 3) {
+        std::cout << "backend-rocm: two devices, so no member in two groups\n";
+    } else {
+        const std::vector<Backend*> other = {d[0].get(), d[2].get()};
+        const std::unique_ptr<Collective> joined2 = d[0]->join(other, 1, width);
+        std::unique_ptr<Collective> c2 =rocm_collective(other, 64, width, GpuSumForm::one_shot);
+        const group_sums::Case cs = group_sums::make(2, width, seed++), cs2 = group_sums::make(2, width, seed++);
+        start(cs);
+        std::vector<BufferPtr> y = {other[0]->alloc(bytes), other[1]->alloc(bytes)}, staged2 = {other[0]->alloc(bytes), other[1]->alloc(bytes)};
+        for (size_t m = 0; m < 2; ++m) {
+            other[m]->write(*y[m], 0, cs2.start.data(), bytes);
+            other[m]->write(*staged2[m], 0, cs2.partial[m].data(), bytes);
+            other[m]->wait(other[m]->submit());
+        }
+        stage();
+        c->sum_into(xs, 1, width);
+        for (size_t m = 0; m < 2; ++m) {
+            const Slice p = c2->partial(m);
+            other[m]->copy(*p.buffer, p.offset * sizeof(float), *staged2[m], 0, bytes);
+        }
+        c2->sum_into({{y[0].get(), 0}, {y[1].get(), 0}}, 1, width);
+        // The first group's other member, which holds nothing now, issues nothing on a flush: not the shared member's part of the second group's sum.
+        stream_kernels.clear();
+        hooks(true);
+        group[1]->submit();
+        hooks(false);
+        require(stream_kernels.empty(), "a flush of a first group's member issued the shared member's part of a second group's held sum");
+        const clock::time_point t0 = clock::now();
+        other[1]->wait(other[1]->submit());
+        const double s = seconds(t0);
+        require(s < 5.0, "a wait on a second group's member took " + std::to_string(s) + " s, behind a first group's part the host still held");
+        require(bits(group_sums::oracle(cs, false)), "a held sum of a group whose member a second group took is not the oracle's");
+        const std::vector<float> want2 = group_sums::oracle(cs2, false);
+        for (size_t m = 0; m < 2; ++m) {
+            other[m]->submit();
+            require(same(read(*other[m], *y[m], width), want2), "the second group's sum over a shared member is not the oracle's");
+        }
+    }
+    f.hipGraphAddKernelNode = add_real;
+    f.hipGraphInstantiate = instantiate_real;
+    std::cout << "backend-rocm: sums held under graph runs issue every member together\n";
 }
 
 // The held rows' push (GpuCollective, push_rows): a sum whose rows a held 8-bit product wrote last is the walking build alone, with the bits of the same sum after a copy.
@@ -3972,7 +4308,7 @@ void held_push() {
                     require(same(read(*d[m], *c->partial(m).buffer, s.nout), want[0]), "decode steps whose sum is the walking build lost llmx_group_sum's bits" + at);
                 }
             }
-            // A held product whose launch fails as the sum flushes it, after its peers' products pushed: the sum throws and cancels, and the group's later sums are conservative.
+            // A held product whose launch fails as the sum is issued, the first launch of the sum, while its peers' products push and wait for its rows: the issue throws and cancels, and the group's later sums are conservative.
             HipFn& f = hip();
             const auto held = [&] {
                 for (size_t m = 0; m < W; ++m) {
@@ -3981,29 +4317,20 @@ void held_push() {
                 }
             };
             held();
-            group_calls.launches = 0;
-            f.hipModuleLaunchKernel = counted_launch;
-            c->sum_in_place(1, s.nout);
-            f.hipModuleLaunchKernel = real_launch;
-            // The takes launch after every member's flush, so the last member's product is the last launch before them.
-            int launches = group_calls.launches;
-            for (size_t m = 0; m < W; ++m) {
-                const std::map<std::string, size_t> k = rocm_take_launches(*d[m]);
-                require(k.count(s.kernel) == 1, std::string("the dry sum's ") + s.kernel + " pushes on member " + std::to_string(m));
-                launches -= k.count("llmx_group_take") ? (int)k.at("llmx_group_take") : 0;
-            }
+            summed_out(*c, d, W, s.nout);
+            for (size_t m = 0; m < W; ++m) require(rocm_take_launches(*d[m]).count(s.kernel) == 1, std::string("the dry sum's ") + s.kernel + " pushes on member " + std::to_string(m));
             for (size_t m = 0; m < W; ++m) d[m]->sync();
             held();
             group_calls.launches = 0;
-            group_calls.fail = launches;
+            group_calls.fail = 1;
             f.hipModuleLaunchKernel = counted_launch;
-            require(throws([&] { c->sum_in_place(1, s.nout); }), "a sum whose last held product failed to launch did not throw");
+            require(throws([&] { summed_out(*c, d, W, s.nout); }), "a sum whose first held product failed to launch did not throw");
             f.hipModuleLaunchKernel = real_launch;
             group_calls.fail = 0;
             c->wait(0);
             for (size_t m = 0; m < W; ++m) throws([&] { d[m]->raise(0); });
             sum_calls(*c, W, false);
-            std::cout << "backend-rocm: a sum whose last held product failed to launch at width " << W << " was cancelled; later sums conservative\n";
+            std::cout << "backend-rocm: a sum whose first held product failed to launch at width " << W << " was cancelled; later sums conservative\n";
         }
     std::cout << "backend-rocm: a sum after a held 8-bit product is its walking build alone, with llmx_group_sum's bits, at both halves\n";
 }
@@ -4642,7 +4969,7 @@ void collective() {
         group_calls.fail = 2;
         f.hipModuleLaunchKernel = counted_launch;
         const auto from = std::chrono::steady_clock::now();
-        require(throws([&] { c->sum_in_place(1, 97); }), "a group sum whose peer's launch failed did not throw");
+        require(throws([&] { summed_out(*c, e, 2); }), "a group sum whose peer's launch failed did not throw");
         f.hipModuleLaunchKernel = real_launch;
         group_calls.fail = 0;
         c->wait(0);
@@ -5043,7 +5370,7 @@ void sum_forms() {
         group_calls.launches = 0;
         group_calls.fail = 2;
         f.hipModuleLaunchKernel = counted_launch;
-        require(throws([&] { c->sum_in_place(1, 97); }), std::string(sum_form_name(forms[k])) + ": a group sum whose peer's launch failed did not throw");
+        require(throws([&] { summed_out(*c, e, 2); }), std::string(sum_form_name(forms[k])) + ": a group sum whose peer's launch failed did not throw");
         f.hipModuleLaunchKernel = real_launch;
         group_calls.fail = 0;
         c->wait(0);
@@ -5723,9 +6050,16 @@ int main(int argc, char** argv) {
             std::cout << (failures ? "backend-rocm queues: FAIL\n" : "backend-rocm queues: PASS\n");
             return failures ? 1 : 0;
         }
+        // `held_sums` runs only the checks of sums held under graph runs, on a pair and on three devices where they are visible.
+        if (argc > 1 && std::string(argv[1]) == "held_sums") {
+            held_sums();
+            std::cout << (failures ? "backend-rocm held_sums: FAIL\n" : "backend-rocm held_sums: PASS\n");
+            return failures ? 1 : 0;
+        }
         if (argc > 1 && std::string(argv[1]) == "collective") {
             records_behind_sums();
             collective();
+            held_sums();
             held_push();
             sentinel_sums();
             {
@@ -5935,10 +6269,12 @@ int main(int argc, char** argv) {
         twin_checks::kernel_times(*rocm_backend(0, true), *g, rocm_take_launches, require);
         twin_checks::host_stall(*rocm_backend(0, true), rocm_profile, rocm_delay_launches, require);
         twin_checks::gated_drop(*rocm_backend(0, true), *g, rocm_delay_launches, require);
+        run_repeats(*g);
         records();
         failure();
         records_behind_sums();
         collective();
+        held_sums();
         held_push();
         hc_entry();
         sentinel_sums();

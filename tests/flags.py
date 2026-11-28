@@ -147,6 +147,7 @@ ROWS = [
     ("bench-r", "bench", ["--p", "8", "--n", "4", "--r", "2"], works(r"\(2 runs\)"), "bench-base", True),
     ("bench-seqs", "bench", B + ["--seqs", "2"], works(r"^bench: x2 tg4"), "bench-base", True),
     ("bench-depth", "bench", B + ["--depth", "8"], works(r"depth|d8|@"), "bench-base", True),
+    ("bench-verbose", "bench", B + ["--verbose"], works(r"^bench: tg4 runs launched/built"), "bench-base", True),
     ("bench-profile", "bench", B + ["--profile"], by(cpu=refuses("--profile"), other=SKIP), "bench-base", True),
     ("bench-drafter", "bench", B + ["--drafter", "embedded"], by(mtp=works(r"draft"), other=refuses("embedded drafter")), "bench-base", False),
     ("bench-draft-max", "bench", B + ["--draft-max", "2"], refuses("--draft-max"), "bench-base", True),

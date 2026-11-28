@@ -9,7 +9,8 @@ import tempfile
 
 TARGETS = ["gfx906", "gfx942", "gfx1151"]
 # The kernels that prefetch their own code into L2.
-KERNELS = ["llmx_delta_step", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_route_step_f32", "llmx_route_step_bf16"]
+NORMS = ["llmx_rms_norm_%d%s" % (k, t) for k in (16, 32) for t in ("", "_twin16", "_twin8", "_twin16_major", "_twin8_major")]
+KERNELS = ["llmx_delta_step", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_route_step_f32", "llmx_route_step_bf16"] + NORMS
 # The end label sits at the kernel's last statement, so only its epilogue lies past it.
 END_SLACK = 64
 # The draws flush the member's host data path after each of their two phases (docs/src/backends-gpu.md, the collective).

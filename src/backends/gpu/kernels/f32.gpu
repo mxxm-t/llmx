@@ -995,15 +995,22 @@ extern "C" __global__ void llmx_rms_norm_rows(float* dst, const float* src, cons
 }
 
 // The held builds for rows of up to 4096 and 8192 values, plain and with the twin of either class, the twin's map-free and the map's (_major).
+// Each first reads its own code into L2, since a layer's weight stream evicts it between calls (docs/src/backends-gpu.md, kernels/f32.gpu).
 #define LLMX_NORM(name, K, QT, L)                                                                                                       \
     extern "C" __global__ void __launch_bounds__(kNormThreads) name(float* dst, const float* src, const float* w, int n, unsigned long long stride, \
                                                                 float eps, unsigned parts, QT* q, float* d, void* s) {                \
+        const unsigned pf = GPU_CODE_PREFETCH(name##_end, threadIdx.x, kThreads); \
         rms_norm_held<K, QT, L, true>(dst, src, w, n, stride, eps, parts, q, d, s, nullptr);                                              \
+        code_keep(pf); \
+        GPU_CODE_END(name##_end); \
     }
 #define LLMX_NORM_MAJOR(name, K, QT, L)                                                                                                 \
     extern "C" __global__ void __launch_bounds__(kNormThreads) name(float* dst, const float* src, const float* w, int n, unsigned long long stride, \
                                                                 float eps, unsigned parts, QT* q, float* d, void* s, LLMX_GRID_CONST TwinMap m) {       \
+        const unsigned pf = GPU_CODE_PREFETCH(name##_end, threadIdx.x, kThreads); \
         rms_norm_held<K, QT, L, false>(dst, src, w, n, stride, eps, parts, q, d, s, &m);                                                                     \
+        code_keep(pf); \
+        GPU_CODE_END(name##_end); \
     }
 LLMX_NORM(llmx_rms_norm_16, 16, short, 0)
 LLMX_NORM(llmx_rms_norm_16_twin16, 16, short, 32767)

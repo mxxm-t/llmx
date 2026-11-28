@@ -3,6 +3,7 @@
 The fixture of tests/fixture_inkling2.py is written from the committed golden's seed, its file held to the reference's SHA-256.
 `llmx logits` reads the golden's sequence through --then-ids, and every position's logits must be HF's within 2e-5 and each target's NLL within 1e-5: whole at lengths either side of the window, the relative extent and the log-scale floor, token by token, at ubatch 1, 3, 7 and 16 and at one and three threads.
 Greedy `generate` after the golden's prompt gives HF's ids, and no router or greedy pick of the golden sits within 2e-5 of a tie.
+`generate --drafter lookup` gives the ids it gives with drafts off (`common.check_drafts`), at draft counts past the 5 rows of headroom the fixture's window leaves its rings.
 On a configured device whose backend lacks one of the model's ops the file is refused at load by the op's name, and the component reports SKIP.
 """
 import hashlib
@@ -143,4 +144,6 @@ def run(require=False):
         gate(path, directory, golden, document["margin_floor"])
         grouped(path, directory, golden, require)
         cut(path, directory, golden, require)
+        # The fixture's window of 5 leaves its rings 5 rows of headroom, so drafts past 4 are verified in several passes.
+        common.check_drafts("inkling2", path)
     return True

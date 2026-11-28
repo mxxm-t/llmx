@@ -378,14 +378,19 @@ void entries_kept() {
         require(model.keeps_state() && model.state_slots() == 2, "an entries plan keeps state slots");
         require(model.kv_allocated_bytes() == blocks * (bt / 2 * 16 + bt * 8) * sizeof(float), "a storage of no heads does not hold its pooled rows alone");
     }
-    // A pass after a mark stays within the headroom.
+    // A pass after a mark stays within the headroom: a mark asked past it takes the headroom's rows, and one that leaves no draft is refused.
     options.mark_slots = 1;
     options.mark_rows = 128;
-    { infer::Model model(weights, plan, {cpu}, infer::Placement{}, options); }
+    { infer::Model model(weights, plan, {cpu}, infer::Placement{}, options); require(model.mark_rows() == 128, "a mark within the headroom changed"); }
     options.mark_rows = 129;
-    require(refusal([&] { infer::Model model(weights, plan, {cpu}, infer::Placement{}, options); }) ==
-                "inference: a mark of 129 rows passes the 128 an entries layer's rings hold beyond what its rows read",
-            "a mark past an entries layer's headroom accepted");
+    { infer::Model model(weights, plan, {cpu}, infer::Placement{}, options); require(model.mark_rows() == 128, "a mark past an entries layer's headroom kept its rows"); }
+    infer::ModelPlan narrow = plan;
+    for (infer::LayerPlan& layer : narrow.layers)
+        if (layer.cache == infer::Cache::entries) layer.headroom = 1;
+    options.mark_rows = 2;
+    require(refusal([&] { infer::Model model(weights, narrow, {cpu}, infer::Placement{}, options); }) ==
+                "inference: a mark of 2 rows needs an entries layer's rings to hold 2 rows beyond what its rows read, and one holds 1",
+            "a mark that leaves no draft accepted");
     options.mark_slots = options.mark_rows = 0;
     // An entries plan takes native unless an f32 cache is given, and an f16 cache given is refused by its flag.
     options.kv_k = options.kv_v = backend::KVType::f32;

@@ -2,6 +2,7 @@
 
 What the kernel and speed work on llmx has learned, distilled so a new tuning step starts from it rather than from nothing.
 It holds the measured device limits, the rules that turn those limits into kernel shapes, the changes that worked, the ones that did not, how to measure, and the headroom still open.
+The study of one kernel source per op family for the GPU core and Vulkan, with its microbenchmarks and migration order, is [KERNEL-SOURCE-STUDY](KERNEL-SOURCE-STUDY.md).
 The backends' own designs stay in [ROCM](ROCM.md), [VULKAN](VULKAN.md), [CUDA](CUDA.md) and [DEVICE-EXECUTION](DEVICE-EXECUTION.md); their dated records stay in [STATUS](STATUS.md) and the monthly files beside it.
 
 ## Using this page

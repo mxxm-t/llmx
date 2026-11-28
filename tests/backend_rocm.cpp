@@ -4640,6 +4640,108 @@ void conv_sums(const std::vector<BackendPtr>& all, size_t W) {
     std::cout << "backend-rocm: a sum in place then a ring convolution at width " << W << " runs as llmx_conv_ring_sum once taught, with the separate launches' bits\n";
 }
 
+// The wide whole sum's retry check: the first device allocation an armed test makes is refused for want of memory, so the backend settles its graves and takes it again.
+std::atomic<bool> malloc_refuse{false};
+hipError_t malloc_refused_once(void** p, size_t bytes) {
+    if (malloc_refuse.exchange(false)) return hipErrorOutOfMemory;
+    return malloc_real(p, bytes);
+}
+
+// A wide whole sum with member 0's allocation refused after its convolution is recorded settles without waiting on member 0's sum, which waits for member 1's unissued part.
+void wide_whole_sum_retry() {
+    std::vector<BackendPtr> all = rocm_devices(2);
+    if (all.size() < 2) {
+        std::cout << "backend-rocm: one device, so no wide whole sum with a refused allocation\n";
+        return;
+    }
+    std::vector<Backend*> d = raw(all, 2);
+    const size_t C = 1024, K = 4, R = 5, off = 3, wide = 9, bytes = C * 4;
+    const std::vector<float> taps = row_classes::values(C * K, 181), out0 = row_classes::values(C, 182), table = row_classes::values(C * wide, 183);
+    std::vector<uint32_t> ids(wide);
+    for (size_t i = 0; i < wide; ++i) ids[i] = (uint32_t)i;
+    std::unique_ptr<Collective> c = d[0]->join(d, 2, C);
+    require(c != nullptr, "wide whole sum: the two devices joined no collective");
+    if (!c) return;
+    std::vector<BufferPtr> tb, tab, eb, staged;
+    for (size_t m = 0; m < 2; ++m) {
+        tb.push_back(d[m]->adopt(taps.data(), taps.size() * 4));
+        tab.push_back(d[m]->adopt(table.data(), table.size() * 4));
+        eb.push_back(d[m]->alloc(table.size() * 4));
+        const std::vector<float> p = row_classes::values(C, 190 + m);
+        staged.push_back(d[m]->adopt(p.data(), bytes));
+    }
+    const auto conv = [&](size_t m, backend::StateStorage& st, Buffer& out) {
+        backend::DepthwiseConv a;
+        a.w = {tb[m].get(), 0}, a.channels = C, a.taps = K, a.residual_from = backend::ConvResidual::input, a.divisor = std::sqrt(5.0f);
+        a.history = backend::ConvHistory::ring, a.ring_offset = off, a.ring_rows = R;
+        const backend::StateView v{&st, 0, 0, 0, 1};
+        d[m]->depthwise_conv({&out, 0}, CSlice(c->partial(m)), a, 0, &v, 1);
+    };
+    // One round: a nine-row embed makes each submission a prompt's, the staged partials are summed in place, and member 0's convolution is recorded before member 1's.
+    const auto round = [&](bool refuse) {
+        std::vector<std::unique_ptr<backend::StateStorage>> st;
+        std::vector<BufferPtr> ob;
+        for (size_t m = 0; m < 2; ++m) {
+            st.push_back(d[m]->state_alloc(1, 2, backend::StateShape{}, {off + R * C}));
+            ob.push_back(d[m]->adopt(out0.data(), bytes));
+            d[m]->sync();
+        }
+        BufferPtr dropped = d[0]->alloc(bytes);
+        d[0]->sync();
+        for (size_t m = 0; m < 2; ++m) {
+            d[m]->embed({eb[m].get(), 0}, {quant::GGML_TYPE_F32, {tab[m].get(), 0}}, C, wide, ids.data(), wide);
+            const Slice p = c->partial(m);
+            d[m]->copy(*p.buffer, p.offset * 4, *staged[m], 0, bytes);
+        }
+        dropped.reset();
+        c->sum_in_place(1, C);
+        conv(0, *st[0], *ob[0]);
+        double s = 0;
+        bool threw = false;
+        if (refuse) {
+            // The submit stands in for a ticket a ring wrap records inside member 0's join, which hands the dropped buffer to its graves thread.
+            const auto t0 = std::chrono::steady_clock::now();
+            threw = throws([&] { (void)d[0]->submit(); });
+            // Where the graves thread has freed the dropped buffer first, settle finds nothing to free and the refusal throws, as any allocation past free memory does.
+            malloc_refuse.store(true);
+            try {
+                BufferPtr more = d[0]->alloc(bytes);
+            } catch (const std::bad_alloc&) {
+            }
+            s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            malloc_refuse.store(false);
+        }
+        threw = throws([&] {
+            conv(1, *st[1], *ob[1]);
+            for (Backend* b : d) b->wait(b->submit());
+        }) || threw;
+        std::vector<float> got;
+        for (size_t m = 0; m < 2; ++m) {
+            const std::vector<float> p = read(*d[m], *c->partial(m).buffer, C, c->partial(m).offset), o = read(*d[m], *ob[m], C);
+            got.insert(got.end(), p.begin(), p.end());
+            got.insert(got.end(), o.begin(), o.end());
+        }
+        return std::make_tuple(got, s, threw);
+    };
+    HipFn& f = hip();
+    // The first round teaches both members to take the sum in their convolution; the second, with no refusal, gives the bits and must take it whole.
+    (void)round(false);
+    for (Backend* b : d) (void)rocm_take_launches(*b);
+    const std::vector<float> want = std::get<0>(round(false));
+    for (size_t m = 0; m < 2; ++m) {
+        const std::map<std::string, size_t> l = rocm_take_launches(*d[m]);
+        require(l.count("llmx_conv_ring_sum") && l.at("llmx_conv_ring_sum") == 1 && !l.count("llmx_group_sum"), "wide whole sum: member " + std::to_string(m) + " did not take the sum in its convolution, so the refusal is not checked");
+    }
+    malloc_real = f.hipMalloc;
+    f.hipMalloc = malloc_refused_once;
+    const auto [got, s, threw] = round(true);
+    f.hipMalloc = malloc_real;
+    require(!threw && s < 5.0, "a wide whole sum with an allocation on member 0 refused for want of memory " + std::string(threw ? "gave up" : "waited") + " after " + std::to_string(s) +
+                                   " s: the retry's settle waited on member 0's graves thread, whose stream waits in the sum for member 1's part the host still holds");
+    require(got.size() == want.size() && std::memcmp(got.data(), want.data(), got.size() * 4) == 0, "a wide whole sum with a refused allocation is not the bits of the round without it");
+    std::cout << "backend-rocm: a wide whole sum with an allocation refused on member 0 between the members' convolutions settles in " << s << " s with the bits of the round without it\n";
+}
+
 // A pass cut in two parts (Collective::send): lanes sent while the other crosses, finished in place and into residuals, sent step after step as Model::cut_record sends them, and dropped; each sum bit for bit the member-order sum.
 void lane_sums(const std::vector<Backend*>& group, Collective& c, size_t width, size_t a, size_t b, uint32_t& seed) {
     const size_t W = group.size(), n = (a + b) * width;
@@ -6262,6 +6364,7 @@ int main(int argc, char** argv) {
             collective();
             held_sums();
             held_push();
+            wide_whole_sum_retry();
             sentinel_sums();
             {
                 std::vector<BackendPtr> d = rocm_devices(kMaxTensorWidth);
@@ -6477,6 +6580,7 @@ int main(int argc, char** argv) {
         collective();
         held_sums();
         held_push();
+        wide_whole_sum_retry();
         hc_entry();
         sentinel_sums();
         handoffs();

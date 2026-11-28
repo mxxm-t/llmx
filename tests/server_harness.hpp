@@ -319,7 +319,7 @@ inline std::vector<Reply> serve(infer::Model& model, const bpe::Tokenizer& tok, 
     if (stage_ms) sched.stage_ms = stage_ms;
     std::mutex submitting;
     uint64_t prompt_rows = 0;
-    // The first pass may start while a wave is queued, but cannot retire and advance its request ahead of the rest.
+    // The runner starts after the first wave is queued, so the first pass sees the whole wave; the lock still holds retirement against a later wave being queued.
     sched.on_retire = [&](const server::Scheduler::Retired& t) {
         std::lock_guard<std::mutex> lock(submitting);
         for (size_t e = 0; e < t.requests.size(); ++e)

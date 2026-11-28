@@ -1814,6 +1814,7 @@ private:
         keeps_.clear();
         askers_.clear();
         chained_.clear();
+        rooms_.clear();
         // A request whose chain landed verifies those drafts, within the columns and a free mark, and asks for none; drafts of another history are dropped.
         landed_.clear();
         for (const auto& r : rs) {
@@ -1860,6 +1861,7 @@ private:
             // A draft is priced by its source's acceptance, a history draft's by its match bucket's, each weighed with the server's of the same.
             for (size_t j = 0; j < k; ++j) keeps_.back()[j] = record.drafting().keeps(j, tally_.at(record.drafted, record.bucket));
             chained_.push_back(record.drafted == Source::proposer);
+            rooms_.push_back(positions);
             askers_.push_back(r.get());
         }
         // The pass is priced by the price table at the deepest decoder's band, in server time, for every width the drafts may reach, and by the line where the table has no cell.
@@ -1902,6 +1904,15 @@ private:
             columns -= takes_[i];
             free_marks -= takes_[i] ? 1 : 0;
         }
+        // A chain's asks take its longest ask's rows (Model::draft_begin), so an ask whose room cannot hold them sits the chain out and decodes.
+        size_t longest = 0;
+        for (size_t i = 0; i < askers_.size(); ++i)
+            if (chained_[i]) longest = std::max(longest, takes_[i]);
+        for (size_t i = 0; i < askers_.size(); ++i)
+            if (chained_[i] && takes_[i] && proposer_->fit(longest, rooms_[i]) < longest) {
+                columns += takes_[i];
+                takes_[i] = 0;
+            }
         // The requests that draft: `asked_[i]` is request i's place among the proposer's asks, or none for a draft of its own history.
         size_t n = 0, chains = 0, steps = 0;
         asked_.assign(askers_.size(), SIZE_MAX);
@@ -2855,6 +2866,7 @@ private:
     std::vector<std::pair<std::shared_ptr<const void>, std::string>> failed_restores_;   // restores whose part failed, reported by the stages' threads and met at the round's collect
     std::vector<Request*> askers_;        // the requests that may draft in the pass being formed
     std::vector<uint8_t> chained_;        // per such request, whether the proposer drafts for it, not its own history
+    std::vector<size_t> rooms_;           // per such request, the positions its reservation leaves after its history
     std::vector<size_t> asked_;           // per such request, its place among the proposer's asks
     std::vector<std::vector<double>> keeps_;   // per request that may draft, the chance it keeps each draft
     std::vector<size_t> takes_;           // per request that may draft, the drafts the price gives it

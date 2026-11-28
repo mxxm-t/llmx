@@ -3837,6 +3837,38 @@ void held_push() {
                     require(same(got[m], want[0]), "a pushed sum has the bits of the sum llmx_group_sum gives, run " + std::to_string(r) + " at width " + std::to_string(W) + ", " + std::to_string(s.nout) + " rows, member " + std::to_string(m));
             }
             if (&s != &shapes[0]) continue;
+            // Decode steps of 8 adds, the held product and its walk, and 8 adds more: the first 8 adds go out as their own run at the first-chunk flush (Runs).
+            // The walk's arguments follow only the parity half, so after four steps the walk and the adds after it are a second run on each member and none is built.
+            {
+                const size_t steps = 64, warm = 4, width = 256;
+                std::vector<BufferPtr> scratch, zero;
+                for (size_t m = 0; m < W; ++m) {
+                    scratch.push_back(d[m]->alloc(width * 4));
+                    zero.push_back(d[m]->alloc(width * 4));
+                }
+                // The buffers' zero fills go out first, so the first step's runs are cut as every later step's.
+                for (size_t m = 0; m < W; ++m) d[m]->sync();
+                for (size_t t = 0; t < warm + steps; ++t) {
+                    if (t == warm)
+                        for (size_t m = 0; m < W; ++m) (void)d[m]->take_runs();
+                    for (size_t m = 0; m < W; ++m) {
+                        for (int i = 0; i < 8; ++i) d[m]->add({scratch[m].get(), 0}, {zero[m].get(), 0}, width);
+                        d[m]->matmul({quant::GGML_TYPE_Q8_0, {wb[m].get(), 0}}, {xb[m].get(), 0}, c->partial(m), s.nin, s.nout, 1, {}, Dtype::int8);
+                    }
+                    c->sum_in_place(1, s.nout);
+                    // Every member's adds are recorded before any submits, since the first submit issues every member's held work.
+                    for (size_t m = 0; m < W; ++m)
+                        for (int i = 0; i < 8; ++i) d[m]->add({scratch[m].get(), 0}, {zero[m].get(), 0}, width);
+                    for (size_t m = 0; m < W; ++m) (void)d[m]->submit();
+                }
+                for (size_t m = 0; m < W; ++m) {
+                    d[m]->sync();
+                    const auto runs = d[m]->take_runs();
+                    const std::string at = " at width " + std::to_string(W) + ", member " + std::to_string(m) + ": " + std::to_string(runs.first) + " runs launched, " + std::to_string(runs.second) + " built";
+                    require(runs.first >= 2 * steps && runs.second == 0, "decode steps whose sum is the walking build do not repeat their graph runs" + at);
+                    require(same(read(*d[m], *c->partial(m).buffer, s.nout), want[0]), "decode steps whose sum is the walking build lost llmx_group_sum's bits" + at);
+                }
+            }
             // A held product whose launch fails as the sum flushes it, after its peers' products pushed: the sum throws and cancels, and the group's later sums are conservative.
             HipFn& f = hip();
             const auto held = [&] {

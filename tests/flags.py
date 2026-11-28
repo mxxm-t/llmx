@@ -258,7 +258,7 @@ def completeness():
 def registry_names():
     with open(os.path.join(common.ROOT, "src", "model", "arch", "registry.hpp"), encoding="utf-8") as f:
         table = re.search(r"kArchitectures\[\] = \{(.*?)\n\};", f.read(), re.S)[1]
-    return set(re.findall(r'^\s*\{"([a-z0-9-]+)"', table, re.M))
+    return set(re.findall(r'^\s*\{"([a-z0-9_-]+)"', table, re.M))
 
 
 def norm(text):

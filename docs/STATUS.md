@@ -1254,10 +1254,24 @@ The readback's gap after the last kernel is in the plain run's trace too, so `--
 
 - **Goal:** the server's device-to-host copies of a donor the count evicts stop sitting in the compute stream: on an RTX 3090, Qwen3-0.6B BF16 at c16, they cost 8.8% of output tok/s (S172, docs/DEVICE-TUNING.md, CUDA serving gap to vLLM).
 - **Done:** `Backend::begin_beside`, `submit_beside`, `wait_device` and `runs_beside` give the GPU core a second stream for those copies after a device event of the work before them; the cache holds the donor's blocks and slot (`Cache::held_`, `reap_held`) until the copy's tickets retire, and a copy back waits on the device. `gpu_core` checks the beside tickets, waits and frees. Session S171 (docs/DEVICE-TUNING.md, Lever 1): c16 1906 to 1950 tok/s (+2.3%), c1 360 to 367, texts identical, no change with the host cache off; card-free CUDA CTest 4/4 and CPU CTest with server-resume and server-resume-cache 3 of 3 on 881f46e4 (pve1 jobs 21602, 19177).
+  Session 20261128-0348-S171 (docs/DEVICE-TUNING.md, Session S171 serving arms and microbenchmarks) timed main D0 against D1, this head with the BF16 tensor-core commits, so lever 1's share is not separated there; its texts follow the tensor-core commits.
   Session 20261128-0624-S197 (RTX 3090, Qwen3-0.6B BF16, `--dtype bf16`, 64 requests 512 in / 128 out) timed this head against the tensor-core commit 510707b2 below it, interleaved: c16 2023 / 2016 out tok/s against 1903 / 1857 (+6.3% / +8.6%), c1 349.2 / 348.8 against 348.0 / 347.5, texts the same.
   At the stack head f9f6e2e5 above it the card-free CUDA CTest passes 4/4 and the CPU CTest 92/92 (pve1 job 20261128-043126-CUDA196-9847).
 - **Left:** none of its own; it lands in the CUDA landing stack after Inkling, between the tensor-core commits and the grouped columns. The host cache still costs about 5% at c16 with the copies beside.
 - **Gotchas:** `write` and `read` stage through host memory freed in `submit` order, so they stay outside the beside window (the token tail of `Model::copy_out`); the copies overlap only the tail of their own submission.
+
+## Grouped BF16 decode columns (2026-11-28, CUDA192, branch cuda192/bf16-cols-group on perf/cuda-serve-copy-d 17857c0a)
+
+- **Goal:** a group call of decode rows at --dtype bf16 (q, k and v, gate and up) takes one decode columns launch where the wide build is faster, with every output's bits unchanged; on an RTX 3090 at 16 rows q|k|v 17.0 us against 23.0 and gate|up 21.1 against 26.2 (docs/DEVICE-TUNING.md, Session S171 microbenchmarks and profile).
+- **Done:** `llmx_bf16_cols2_wide` and `_cols4_wide` take a `TileCall` of up to six projections; `brain_columns` takes a projection list and picks the wide build by the call's 16-output blocks; `project_group` sends decode-only BF16 groups there.
+  Session 20261128-0348-S171 (docs/DEVICE-TUNING.md, Session S171 serving arms and microbenchmarks): c16 1918 / 1918 out tok/s against D1's 1893 / 1906, c1 334.7 against 334.9, texts the same as D1's; vLLM 2698 and 368.5.
+  `backend-cuda` failed there only on bf16_class's kernel name at 4100 outputs and 9 rows, which still expected the narrow build inside the new wide band; the test now follows the band and checks its edges and the group call's launches.
+  mb192 set the band at two tiles to 3 to 4 blocks a compute unit for one projection and 3 to 5 for a group (no Qwen3-0.6B call changes kernel).
+  At f9f6e2e5 the card-free CUDA CTest passes 4/4, the CPU CTest 92/92 and `dead-code` and `docs` (pve1 job 20261128-043126-CUDA196-9847), and `backend-cuda` passes on the card in session 20261128-0624-S197 (119938 checks).
+  S197 (docs/DEVICE-TUNING.md, Session S197 serving arms and microbenchmarks): c16 2030 / 2065 out tok/s against D1's 2023 / 2016 and main's 1556 / 1602, c1 349.5 / 348.7 against 349.2 / 348.8 and main's 355.1 / 355.8, texts the same as D1's; vLLM 3235 and 386.3.
+  c1 was 1.7% below main in S197, so (CUDA200) `llmx_bf16_cols1` takes a `TileCall` and `brain_columns` at 1 to 8 rows makes one launch of 16-output blocks for all of a call's projections, both bit-identical in mbc197 (a 28-layer step and the head 1.873 ms at one row against main's 2.020 and S197's 2.058, chained); `bf16_class` checks one `llmx_bf16_cols1` launch and nothing else for a pair and a triple at 1 to 8 rows.
+- **Left:** the rental round of this head against main at c1 and c16 with vLLM, `backend-cuda` on the card; then 12 or 13 outputs a block for o and down, and a grouped narrow launch and a four-stage ring arm at 9 to 32 rows, which may remove the band.
+- **Gotchas:** groups at 17 to 32 rows keep one call a projection; q|k|v there would gain 4.6 us on the wide build, but a grouped narrow launch is the better candidate.
 
 ## CUDA BF16 products on tensor cores at --dtype bf16 (2026-11-26, CUDA168, branch cuda/bf16-cols on main 2b77837f)
 

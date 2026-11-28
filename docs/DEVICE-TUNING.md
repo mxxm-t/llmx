@@ -1174,3 +1174,164 @@ Session S171 (CUDA189, 2026-11-28, cuda160/s/results/20261128-0107-S171): RTX 30
 
 While replies and prompts both wait, a round's prompt chunk is the layout `chunk_plan` gives (src/server/policy.hpp, kReplyTokensPerSecond 8 and kMaxStepGapMs 500), so `--ubatch` bounds only the rounds without replies (src/server/scheduler.hpp, the slice rules), which is why GLU1 and GLU2 matched GL in S172.
 Whether a longer chunk at the reply objective raises the prefill gemm's rate on the 3090 is open: a microbenchmark of the gemm at 512, 1024 and 2048 rows decides it before any scheduler change.
+
+### Session S171 microbenchmarks and profile (CUDA190, CUDA192, 2026-11-28, cuda160/s/results/20261128-0249-S171)
+
+RTX 3090 (82 SMs, driver 580.178), Qwen3-0.6B BF16 shapes at 16 decode rows, production flags, two runs each; every arm's output hashes equal to production's (0 outputs differ).
+mb190 times the BF16 decode columns at ring depths s8 (production) to s2, as `bf16_cols` (cols2) and `bf16_cols_wide` (wide), q|k|v and gate|up with their weights concatenated:
+
+| product (outputs x inputs) | 16-output blocks | s8 cols2 us | s8 wide us | best other depth | separate production calls us |
+|---|---|---|---|---|---|
+| q 2048 x 1024 | 128 | 9.87 | 11.89 | s6 cols2 9.51 | |
+| k or v 1024 x 1024 | 64 | 8.25 | 7.68 | | |
+| o 1024 x 2048 | 64 | 14.04 | 12.19 | | |
+| gate 3072 x 1024 | 192 | 14.10 | 15.86 | s6 cols2 13.55 | |
+| down 1024 x 3072 | 64 | 20.28 | 16.94 | | |
+| q\|k\|v 4096 x 1024 | 256 | 18.43 | 17.04 | s4 cols2 15.56 | 23.04, 23.79 |
+| gate\|up 6144 x 1024 | 384 | 23.67 | 21.07 | | 26.16, 26.77 |
+| head 151936 x 1024 | 9496 | 379.90 (819 GB/s) | | | |
+
+- Grouping q|k|v saves 6.0 us a layer and gate|up 5.1 us on the wide build, about 0.31 ms of a 16-row step over 28 layers, not Fable's 0.9 ms estimate.
+- Wide wins under one block a compute unit and again at 256 and 384 blocks, while cols2 wins at 128 and 192, so `brain_columns` takes wide below 1 and from 3 to 5 blocks a compute unit at two tiles, for one projection or a group (docs/CUDA.md, BF16 decode columns).
+  The band is fitted to two shapes at nin 1024; a sweep of 1024 to 8192 outputs at nin 1024 and 4096, 16 and 32 rows, and the integrated `TileCall` kernel decide it on the next session. Groups at 17 to 32 rows keep one call a projection until then.
+- Ring depth: s8 is best or within 0.6 us at every shape except q|k|v, where s4 cols2 is 1.5 us faster than s8 wide; one depth serves every product, so s8 stays.
+
+mba190 times decode attention as `vec_chunks<G, S>`, G query heads of one KV head by S splits a block, against `llmx_attention_vec` at 16 streams of 520 to 640 tokens (us, then with the merge):
+
+| arm | grid | us | with merge |
+|---|---|---|---|
+| production attention_vec, 20 splits | 5120 | 62.19 | 67.38 |
+| g1s4 | 1280 | 62.63 | 69.82 |
+| g2s2 | 1280 | 63.05 | 69.05 |
+
+- Null: no variant beats production, so per-block overhead is not the decode attention's cost at this shape; it reads its K and V at about 610 GB/s, near the 3090's bandwidth.
+- ncu failed in both arms with ERR_NVGPUCTRPERM: the rental container may not read the performance counters, which needs the host driver's NVreg_RestrictProfilingToAdminUsers=0 or a privileged container; the session now checks that before running ncu.
+
+nsys at c16 of lever 1 (S, 881f46e4) with the host cache on and off (`--host-cache-bytes 0`), us per round:
+
+| round | arm | rounds | span | host idle before first op | colprod | attn | twin | norm | prefill gemm | prefill attn | d2h |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| decode 16 rows | S | 1024 | 5649 | 620 | 2558 | 1890 | 225 | 212 | | | |
+| decode 16 rows | SH | 1009 | 5068 | 6 | 2568 | 1914 | 231 | 213 | | | |
+| prompt + 15 decode | S | 92 | 28376 | 604 | 2547 | 1850 | 994 | 1817 | 11402 | 7700 | 2987 |
+| prompt + 15 decode | SH | 92 | 27451 | 179 | 2561 | 1863 | 996 | 1831 | 11495 | 7787 | |
+
+- Under nsys S gave 1946 out tok/s and SH 1964 (tpot p50 7.76 and 7.71 ms). With lever 1 the copies overlap the prompt round (gaps -2257 us), and the host cache's remaining cost is the 620 us of host work ahead of each decode round's first op, about 11% of its span.
+- With the host cache off, the 16-row decode span, 5.07 ms, already matches vLLM's 4.98 ms tpot. The gap to vLLM is the 92 mixed rounds of about 27.5 ms, a third of the wall time, and in them prefill attention takes 275 us a layer, about 4 TFLOPS against the tensor cores' rate.
+- Plan, ranked by measured cost: prefill attention on BF16 tensor cores (7.7 ms a mixed round), the prefill gemm per projection (11.4 ms), the host cache's work before decode rounds (620 us a round), the prompt round's norm and twin (2.8 ms), then the grouped decode columns above (0.31 ms a step).
+
+### Session S171 serving arms and microbenchmarks (CUDA193, CUDA194, CUDA196, 2026-11-28, cuda160/s/results/20261128-0348-S171)
+
+RTX 3090 (82 SMs, driver 580.178, Threadripper PRO 5975WX host), Qwen3-0.6B BF16 safetensors, `--dtype bf16`, 64 requests of 512 in and 128 out, out tok/s and p50 ms of two interleaved rounds; vLLM bf16 on the same card and files.
+
+| arm | commit | c16 tok/s | c16 TPOT / TTFT | c1 tok/s | c1 TPOT | texts |
+|---|---|---|---|---|---|---|
+| D0, main | 4381ee72 | 1496 / 1496 | 10.05 / 67.3 | 347.6 / 347.2 | 2.70 | 99bacff1 |
+| D1, D0 + BF16 tensor cores + lever 1 | 17857c0a | 1893 / 1906 | 7.99 / 54.6 | 334.9 / 334.9 | 2.84 | 1eacdd62 |
+| G2, D1 + grouped decode columns | 818d8ae9 | 1918 / 1918 | 7.90 / 54.1 | 334.7 / 334.8 | 2.84 | 1eacdd62 |
+| vLLM bf16 | | 2698 | 5.09 / 109.8 | 368.5 | | |
+
+- Texts: D0 and D1 differ in replies 2 and 6; D1 and G2 are the same, and each arm is the same in its two rounds.
+  The difference is the BF16 tensor-core commit (510707b2), which moves decode columns at bf16 from the exact F32 columns to the BF16 tile's bits and records its bound in docs/PRECISION.md; lever 1 was bit-identical on the same base in session 20261128-0107 (M e343b5ed against S 881f46e4, texts the same).
+- c16 +27% D0 to D1: TTFT fell 67.3 to 54.6 ms and TPOT 10.05 to 7.99 ms, most of it the prompt round on tensor cores; lever 1 alone gave +2.3% in 0107 on another host, inside that session's 3% spread, so its share here is not separated.
+- c1 -3.6% D0 to D1 (TPOT +0.14 ms a step, TTFT better): lever 1 was not slower at c1 in 0107, and D0 issues as many launches at one row, so the cost is the one-row BF16 columns (`llmx_bf16_cols1`) or the head against D0's exact F32 one-row product; no D0 profile at c1 exists yet.
+- G2 against D1: +0.6% to +1.3% at c16 (TPOT 7.99 to 7.90), nothing at c1, where `brain_columns` still launches each projection's `cols1` alone.
+
+mb192, the twin columns at 16 and 32 rows, narrow (`bf16_cols`, a warp 16 outputs) against wide (`bf16_cols_wide`, a block of 16 warps 16 outputs), bits the same in every cell, us of run 1 (run 2 within 1 us):
+
+| rows, nin | blocks a compute unit where wide wins | wide loses most |
+|---|---|---|
+| 16, 1024 | 0.78; 3.12 to 4.68 by 0.2 to 1.7 us | 1.17 to 2.73, by 2.5 to 3.2 us |
+| 16, 4096 | 0.78; 3.12 to 3.90 by 2.3 to 4.2 us | 4.29 and 4.68, by 9.4 and 9.1 us |
+| 32, 1024 | 0.78 | 3.12 to 3.90, by 6 to 8 us |
+| 32, 4096 | 0.78; 4.29 and 4.68 by 7.0 and 9.3 us | 3.12, by 36.8 us |
+
+- The narrow build's eight-stage ring holds 32 KB a warp at two tiles and 24 KB at four, so an SM keeps 3 and 4 of its one-warp blocks: narrow steps up at 3 and 4 blocks a compute unit (16 rows, nin 4096: 46.0 us at 224 blocks, 72.6 at 256), and wide wins only the start of narrow's second wave.
+- Groups at 16 rows: q|k|v grouped wide 21.37 us against 27.12 for the production calls, gate|up 25.65 against 27.93; at 32 rows q|k|v grouped wide 29.06 against 33.63 is not taken, and gate|up grouped wide loses (36.00 against 30.97).
+- Edge set from this: at two tiles one projection takes wide from 3 to 4 blocks a compute unit (the 4 to 5 band tied at nin 1024 and lost 9 us at nin 4096) and a group from 3 to 5, which keeps gate|up's launch merge; no Qwen3-0.6B call changes kernel.
+- Untried: a grouped narrow launch (estimated 24.1 to 24.4 us for gate|up from the single 6144 timing) and a four-stage narrow ring (6 warps an SM; mb190 q|k|v 15.56 us against 17.04 wide) could remove the wide band above one block a compute unit.
+
+mba193, prompt attention at head dim 128 against a double softmax, us of run 1 (run 2 within 1.5%):
+
+| shape | A production tile | B 2-head FMA | C f16 mma x3 | D f16 mma x2 | T1 f16 mma x1 |
+|---|---|---|---|---|---|
+| S1 1x512 | 187.7 | 223.8 | 166.8 | 149.2 | 131.7 |
+| S2 16x512 | 2700.9 | 2620.4 | 2327.6 | 1491.7 | 1130.2 |
+| S3 1x512 at 512 history | 521.1 | 489.4 | 453.2 | 342.2 | 274.8 |
+| S4 1x256 at 16128 history | 6224.6 | 6012.5 | 4797.6 | 4088.1 | 3521.8 |
+| S5 1x512 dominant key | 188.1 | 223.9 | 166.9 | 149.4 | 131.8 |
+| err max, S2 | 1.00e-7 | 1.00e-7 | 2.52e-7 | 2.66e-7 | 1.59e-4 |
+
+- B keeps A's bits in every shape but loses 19% on S1, the shape the server's prompt rounds take (one 512-token prompt a round), so it is a null.
+- C and D have the same maximum error on every shape: two f16 terms already carry 22 bits, and what is left is the tensor core's own truncated sum.
+- S1's A at 188 us is below the 265 to 275 us a layer nsys measured in the server's prompt rounds; a replay of a real round's views comes before any design on S1.
+
+f16-probe fits the f16 m16n8k16 mma as `mba193` issues it on sm_86 against 288 sum models over 15 sets, 7.68 million outputs: one model, `1:rz:rz:field:k8:cfirst`, has no miss in any set.
+It reads: the 16 products are two chained sums of 8, C enters the first as a ninth term, every term is aligned to the largest by its inputs' exponent fields with one guard bit and truncated, and the result is truncated to F32.
+Truncation biases a sum of terms of one sign toward zero, which the set's mean signed error over sign-symmetric V cannot show; D needs a one-signed V set at 16k history and products started from zero, as `bf16_cols` starts them, before a docs/PRECISION.md entry is proposed.
+
+mbg194 ran without cuBLAS (the vLLM venv library did not load), so it gives the prompt tile alone: at 128 rows q|k|v 32.54 us (33 TF) and gate|up 43.91 (37 TF), a layer 165 us fused against 214 separate.
+A copy of the tile and its swapped grid keep production's bits and time 3 to 8% under it, which the next session reruns in the other order before reading it as a grid effect; ncu is still refused (ERR_NVGPUCTRPERM).
+
+### Session S197 serving arms and microbenchmarks (CUDA197, CUDA199, 2026-11-28, cuda160/s/results/20261128-0624-S197)
+
+RTX 3090 (82 SMs, driver 615.71.09, EPYC 7702 host), Qwen3-0.6B BF16 safetensors, `--dtype bf16`, 64 requests of 512 in and 128 out, out tok/s and p50 ms, two rounds interleaved D0 T1 D1 G3 G3 D1 T1 D0; vLLM 0.33.0 bf16 on the same card and files. This host is not S171's, so its figures do not subtract from S171's.
+
+| arm | commit | c16 tok/s | c16 TPOT / TTFT | c1 tok/s | c1 TPOT / TTFT | texts |
+|---|---|---|---|---|---|---|
+| D0, main's Inkling head | 4381ee72 | 1556 / 1602 | 9.73 / 65.8 | 355.1 / 355.8 | 2.65 / 24.5 | 99bacff1 |
+| T1, D0 + BF16 tensor cores | 510707b2 | 1903 / 1857 | 7.91 / 58.0 | 348.0 / 347.5 | 2.72 / 22.5 | 1eacdd62 |
+| D1, T1 + lever 1 | 17857c0a | 2023 / 2016 | 7.47 / 50.2 | 349.2 / 348.8 | 2.73 / 19.5 | 1eacdd62 |
+| G3, D1 + grouped decode columns | f9f6e2e5 | 2030 / 2065 | 7.44 / 50.3 | 349.5 / 348.7 | 2.73 / 19.6 | 1eacdd62 |
+| vLLM bf16 | | 3235 | 4.38 / 76.9 | 386.3 | 2.47 / 17.6 | |
+| G3 / vLLM | | 63.3% | 1.69x / 0.65x | 90.4% | 1.11x / 1.11x | |
+
+- Texts: T1, D1 and G3 are the same in every round, so lever 1 and the grouped columns keep every bit; D0 and T1 differ at replies 2 and 6, the tensor-core commit's declared change. `backend-cuda` on G3 passes on the card (119938 checks).
+- c16: the tensor cores give +22% / +16% (T1 against D0), lever 1 +6.3% / +8.6% (D1 against T1, now separated), the grouped columns +0.3% / +2.4%.
+- c1 -1.7% D0 to G3, TPOT +80 us: nsys of 20 requests (rig `prof.txt`) puts decode-1 rounds at D0 1596 us of columns plus 356 us head against D1 2033 us with the head inside, a span of 2723 against 2796 us; launches 373 each and no graph launches in either.
+
+mbc197, one-row and few-row columns at the Qwen3-0.6B shapes, us, D0's products (`llmx_matmul_bf16` at 1 row, `cols_few_bf16` above) against `llmx_bf16_cols1` at 8 and 16 outputs a block (production picks 8 where 16-output blocks fall short of the compute units), bits the same at 8 and 16:
+
+| 1 row | D0 | cols1 at 8 | cols1 at 16 | production pick |
+|---|---|---|---|---|
+| q 2048x1024 | 9.01 | 10.50 | 8.04 | 16 |
+| k 1024x1024 | 6.08 | 6.72 | 5.90 | 8 |
+| o 1024x2048 | 7.71 | 9.00 | 8.07 | 8 |
+| gate 3072x1024 | 10.79 | 11.39 | 10.10 | 16 |
+| down 1024x3072 | 10.14 | 12.34 | 10.72 | 8 |
+| head 151936x1024 | 356.89 | 434.95 | 356.23 | 16 |
+| layer chained | 59.38 | 60.77 (pick) | 54.16 grouped at 16 | |
+
+- 16 outputs a block beat 8 in every cell from 1 to 8 rows: below that, half of each block's warps run their mma and loads on outputs the block drops.
+- A grouped `cols1` copy (q|k|v, gate|up, k|v at 16 outputs) has the same bits as the separate calls; at 1 row q|k|v 14.19 us against D0 19.66 and gate|up 18.24 against 21.56, and a step of 28 layers and the head 1.873 ms against D0 2.020 and production 2.058 (chained, so warmer than the server; the isolated sums put production 2.4 us a layer behind D0, about 68 of the 81 us nsys shows).
+- From 5 rows up D0's few-row products fall behind: at 8 rows the step is D0 2.994 ms against 2.138 for production.
+- Left after grouping: o and down at 16 outputs are 5% behind D0 at 1 row with 64 blocks on 82 SMs; 12 or 13 outputs a block (79 to 86 blocks) is the next arm.
+
+mba197, prompt attention at head dim 128, f16 x2 mma (D) against the production tile (A), every row sampled, one-signed V shapes at 16k history; the gate asked D's relative signed error to stay within 2e-8 of A's:
+
+| shape | A rel. signed | D rel. signed | D - A paired mean (se) |
+|---|---|---|---|
+| S6 1x256 at 16128 | -3.31e-8 | -7.89e-8 | -2.29e-8 (3.7e-9) |
+| S6 seed 1 | -6.07e-8 | -8.02e-8 | -9.78e-9 (3.8e-9) |
+| S6 seed 2 | -5.10e-8 | -7.98e-8 | -1.44e-8 (3.7e-9) |
+| S6 q scale 1 | -1.91e-9 | -6.13e-8 | -2.97e-8 (3.8e-9) |
+| S7 1x512 | -1.39e-9 | -7.62e-8 | -3.82e-8 (3.6e-10) |
+| S8 16x512 | -8.58e-10 | -7.06e-8 | -3.55e-8 (3.6e-10) |
+
+- D fails the bias gate: its excess is -1.9e-8 to -7.5e-8, every shape but seed 1 over 2e-8, and many standard errors from zero; C (f16 x3) shows the same bias, so it comes from the instruction's truncated sum, not from the split of P. No docs/PRECISION.md entry is proposed; an opt-in class would need its own calibrated budget.
+- D's speed: S7 133.8 us against A 190.1, S8 1330 against 2641, S6 3488 against 6626.
+- A itself at q scale 8 (one key dominant over 16k): relative signed error -6.5e-6, mean signed -3.3e-6, about 30 times D's; the 16k HF sequences show no miss, so it is a record, not a failure.
+
+bf16-probe fits mma m16n8k16 with BF16 inputs on sm_86 against 576 sum models over 15 sets, 3.84 million outputs: `1:rz:rz:inputs:k8:cfirst` and `1:rz:rz:field:k8:cfirst` have no miss, which with C at +0 is the calibrated `1:rz:rz:inputs:k8` (docs/PRECISION.md, BF16 group sums of the CUDA BF16 tile).
+
+mbg194 against cuBLAS 13 (vLLM's), the BF16 prompt tile per layer, us, x28 in ms; bits of the tile's copies the same, cuBLAS within 5e-6 of max:
+
+| rows | tile separate | cuBLAS separate | tile fused | cuBLAS fused | twins |
+|---|---|---|---|---|---|
+| 128 | 160.5 | 108.5 | 128.6 | 87.4 | 12.3 |
+| 256 | 189.6 | 149.9 | 177.3 | 133.9 | 14.4 |
+| 512 | 312.3 | 232.9 | 309.4 | 245.7 | 24.4 |
+| 2048 | 1227.9 | 725.5 | 1252.7 | 701.8 | 121.7 |
+
+- The tile holds about 45 to 50 TF from 512 to 2048 rows, cuBLAS 55 to 90; warm L2 changes nothing and the copy and swapped grid 3 to 9%, so it is not the grid or the cache. A 512-row prompt is 8.74 ms of tile against 6.52 of cuBLAS over 28 layers.
+- Fable's reading: operand reuse per warp, 16 mma for 8 fragment loads and a barrier every 32 of k on four warps a 64x64 tile; the next arm is 64x128 or 128x128 on eight warps, the same bits since each output's k order stays.

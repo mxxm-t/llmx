@@ -1115,11 +1115,13 @@ struct Bits {
     // At bf16 a BF16 weight's prompt takes the BF16 tile where the module has it: outputs within the F32 bound of the double sum over BF16-rounded inputs past binary16's range, a row's bits in any row count, the path bf16-mma.
     // Every other product at bf16 has its F32 call's bits: F16 weights, which have no BF16 tile, and BF16 weights where the module has none.
     void bf16_class(Backend& g, bool bf16_tile) {
-        const size_t R = 70;
+        const size_t R = 70, cu = caps.compute_units, half = (5 * cu + 1) / 2;
+        // The twin columns take the wide build under one 16-output block a compute unit and, at two tiles, from 3 to 4 for one projection or 3 to 5 for a group (backend_core.hpp, brain_columns).
+        const auto wide_at = [cu](size_t blocks, size_t rows, size_t parts) { return blocks < cu || (rows <= 16 && blocks >= 3 * cu && blocks < (parts > 1 ? 5 : 4) * cu); };
         for (const bool bf16 : {true, false})
             for (size_t nin : {size_t(32), size_t(96), size_t(2560)})
-                for (size_t nout : {size_t(1), size_t(64), size_t(65), size_t(130), 16 * size_t(caps.compute_units) - 16, 16 * size_t(caps.compute_units) - 15, size_t(4100)}) {
-                    // 4100 outputs fill up to 256 compute units with 16-output blocks of the one-tile columns, the narrower shapes take 8-output blocks; the two around 16 per compute unit are the twin columns' edge between wide and warp builds.
+                for (size_t nout : {size_t(1), size_t(64), size_t(65), size_t(130), 16 * cu - 16, 16 * cu - 15, 16 * half - 16, 16 * half - 15, 48 * cu - 16, 48 * cu - 15, size_t(4100), 64 * cu - 16, 64 * cu - 15}) {
+                    // The pairs sit at the twin columns' wide edges, and 1, 65 and 130 outputs leave the one-tile columns' last 16-output block part full.
                     if (nout > 130 && nin == 2560) continue;
                     const std::string shape = std::string(bf16 ? "BF16 " : "F16 ") + std::to_string(nin) + "->" + std::to_string(nout) + " at bf16";
                     const bool tiled = bf16 && bf16_tile;
@@ -1139,7 +1141,7 @@ struct Bits {
                     const DoubleSums want = double_sums(wf, xb16, nin, nout);
                     auto wb = g.adopt(w.data(), w.size()), xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(nout * R * 4), y1 = g.alloc(nout * R * 4);
                     const WeightView wt{bf16 ? quant::GGML_TYPE_BF16 : quant::GGML_TYPE_F16, {wb.get(), 0}};
-                    for (size_t rows : {size_t(1), size_t(2), size_t(8), size_t(9), size_t(17), size_t(32), size_t(33), size_t(64), size_t(65)}) {
+                    for (size_t rows : {size_t(1), size_t(2), size_t(3), size_t(4), size_t(5), size_t(6), size_t(7), size_t(8), size_t(9), size_t(17), size_t(32), size_t(33), size_t(64), size_t(65)}) {
                         const std::string at = shape + " over " + std::to_string(rows) + " rows";
                         launches(g);
                         MatrixPaths paths;
@@ -1168,7 +1170,8 @@ struct Bits {
                         launches(g);
                         g.matmul(wt, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows, {cols, 1}, Dtype::bf16);
                         const auto took = launches(g);
-                        const std::string wide = (nout + 15) / 16 < caps.compute_units ? "_wide" : "";
+                        const size_t blocks = (nout + 15) / 16;
+                        const std::string wide = wide_at(blocks, rows, 1) ? "_wide" : "";
                         const std::string kernel = rows <= 8 ? "llmx_bf16_cols1" : rows <= 16 ? "llmx_bf16_cols2" + wide : rows <= 32 ? "llmx_bf16_cols4" + wide : "llmx_bf16_tile_bf16";
                         require(took.count(kernel) == 1 && took.size() == (rows > 8 && rows <= 32 ? 2u : 1u), "a " + at + " call of decode columns takes " + kernel + (rows <= 8 ? " on F32 X" : rows <= 32 ? " over the BF16 twin" : ""));
                         require(std::memcmp(read(g, *y1, nout * rows).data(), all.data(), nout * rows * 4) == 0, "a " + at + " call of decode columns has the BF16 tile's bits");
@@ -1176,10 +1179,27 @@ struct Bits {
                         g.matmul(wt, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows + 1, {mixed, 2}, Dtype::bf16);
                         require(std::memcmp(read(g, *y1, nout * rows).data(), all.data(), nout * rows * 4) == 0, "a " + at + " call's decode columns ahead of a prompt row have the BF16 tile's bits");
                         // A group of projections of one X, as q, k and v take, has each one's bits of its own call, so a decode row's output does not depend on how many rows share its step.
-                        auto y2 = g.alloc(nout * rows * 4), y3 = g.alloc(nout * rows * 4);
-                        g.matmul_group({Projection{wt, {y2.get(), 0}, nout}, Projection{wt, {y3.get(), 0}, nout}}, {xb.get(), 0}, nin, rows, {cols, 1}, Dtype::bf16);
-                        require(std::memcmp(read(g, *y2, nout * rows).data(), all.data(), nout * rows * 4) == 0 && std::memcmp(read(g, *y3, nout * rows).data(), all.data(), nout * rows * 4) == 0,
-                                "a " + at + " group call of decode columns has the BF16 tile's bits in each projection");
+                        // Up to 8 rows a pair or a triple, as gate and up or q, k and v, is one one-tile launch and nothing else; up to 32 one wide launch where its blocks together take the wide build, else a launch of each projection's own build.
+                        for (const size_t parts : {size_t(2), size_t(3)}) {
+                            auto y2 = g.alloc(nout * rows * 4), y3 = g.alloc(nout * rows * 4), y4 = g.alloc(nout * rows * 4);
+                            launches(g);
+                            if (parts == 2)
+                                g.matmul_group({Projection{wt, {y2.get(), 0}, nout}, Projection{wt, {y3.get(), 0}, nout}}, {xb.get(), 0}, nin, rows, {cols, 1}, Dtype::bf16);
+                            else
+                                g.matmul_group({Projection{wt, {y2.get(), 0}, nout}, Projection{wt, {y3.get(), 0}, nout}, Projection{wt, {y4.get(), 0}, nout}}, {xb.get(), 0}, nin, rows, {cols, 1}, Dtype::bf16);
+                            const auto grouped = launches(g);
+                            const std::string base = rows <= 16 ? "llmx_bf16_cols2" : "llmx_bf16_cols4";
+                            const bool one = rows <= 8 || (rows <= 32 && wide_at(parts * blocks, rows, parts));
+                            const std::string group_kernel = rows > 8 && one ? base + "_wide" : kernel;
+                            const auto counted = grouped.find(group_kernel);
+                            const size_t want_launches = one ? 1 : parts;
+                            require(rows > 32 || (counted != grouped.end() && counted->second == want_launches && (rows > 8 || grouped.size() == 1)),
+                                    "a " + at + " group call of " + std::to_string(parts) + " decode column projections takes " + group_kernel + " in " + std::to_string(want_launches) + " launches" +
+                                        (rows <= 8 ? " and nothing else" : ""));
+                            bool same = std::memcmp(read(g, *y2, nout * rows).data(), all.data(), nout * rows * 4) == 0 && std::memcmp(read(g, *y3, nout * rows).data(), all.data(), nout * rows * 4) == 0;
+                            if (parts == 3) same = same && std::memcmp(read(g, *y4, nout * rows).data(), all.data(), nout * rows * 4) == 0;
+                            require(same, "a " + at + " group call of " + std::to_string(parts) + " decode column projections has the BF16 tile's bits in each projection");
+                        }
                     }
                 }
     }

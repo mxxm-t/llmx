@@ -947,16 +947,19 @@ public:
             }
             return;
         }
-        // Up to three exact projections of one type into disjoint device memory, every row on the column builds, take one column launch.
+        // Up to three exact projections of one type into disjoint device memory take one launch: every row on the column builds, or, at bf16, every row a decode row on the BF16 columns, each output with the bits of its own call.
         const TypeKernels* kinds = projections.size() ? type_kernels(projections.begin()->weight.type) : nullptr;
-        bool columns = kinds && projections.size() > 1 && projections.size() <= 3 && nin && nbatch && X.buffer;
-        for (auto p = projections.begin(); columns && p != projections.end(); ++p) {
-            columns = p->weight.data.buffer && p->weight.type == projections.begin()->weight.type && !integer(p->weight, dtype) && !p->weight.scales.buffer && p->rows && p->out.buffer &&
-                      !as_gpu<Api>(*p->out.buffer).host_ptr() && all_columns(*kinds, p->weight, f32(X), nin, nbatch, runs, dtype) &&
-                      !overlaps(CSlice(p->out), size_mul(p->rows, nbatch), X, size_mul(nin, nbatch));
-            for (auto q = projections.begin(); columns && q != p; ++q) columns = !overlaps(CSlice(p->out), size_mul(p->rows, nbatch), CSlice(q->out), size_mul(q->rows, nbatch));
+        const bool group = kinds && projections.size() > 1 && projections.size() <= 3 && nin && nbatch && X.buffer;
+        bool columns = group, brain = group && dtype == Dtype::bf16 && nbatch <= kBF16ColsRows && generated_rows(nbatch, runs) && !as_gpu<Api>(*X.buffer).host_ptr() && kernels_[kBF16Cols1];
+        for (auto p = projections.begin(); (columns || brain) && p != projections.end(); ++p) {
+            const bool fits = p->weight.data.buffer && p->weight.type == projections.begin()->weight.type && !integer(p->weight, dtype) && !p->weight.scales.buffer && p->rows && p->out.buffer &&
+                              !as_gpu<Api>(*p->out.buffer).host_ptr() && !overlaps(CSlice(p->out), size_mul(p->rows, nbatch), X, size_mul(nin, nbatch));
+            columns = columns && fits && all_columns(*kinds, p->weight, f32(X), nin, nbatch, runs, dtype);
+            brain = brain && fits && prompt_tile(*kinds, p->weight, bytes(p->weight.data), f32(X), nin, nbatch, dtype) == kBF16TileBF16;
+            for (auto q = projections.begin(); (columns || brain) && q != p; ++q)
+                if (overlaps(CSlice(p->out), size_mul(p->rows, nbatch), CSlice(q->out), size_mul(q->rows, nbatch))) columns = brain = false;
         }
-        if (columns) {
+        if (columns || brain) {
             Proj proj[3];
             size_t n = 0;
             span(*X.buffer, X.offset * sizeof(float), size_mul(size_mul(nin, nbatch), sizeof(float)));
@@ -967,8 +970,9 @@ public:
                 span(*p.out.buffer, p.out.offset * sizeof(float), size_mul(size_mul(p.rows, nbatch), sizeof(float)));
                 proj[n++] = {bytes(p.weight.data), f32(p.out), p.rows};
             }
-            exact_columns(*kinds, proj, n, f32(X), nin, nbatch, 0);
-            record_matrix_path(MatrixPath::f32);
+            if (columns) exact_columns(*kinds, proj, n, f32(X), nin, nbatch, 0);
+            else brain_columns(proj, n, f32(X), true, nin, nbatch, 0);
+            record_matrix_path(columns ? MatrixPath::f32 : MatrixPath::bf16_mma);
             return;
         }
         bool twinned = false;
@@ -5059,7 +5063,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             float* yr = y + begin * nout;
             const bool brain = column && tile == kBF16TileBF16 && kernels_[kBF16Cols1];
             if (brain && rows <= kBF16ColsRows) {
-                brain_columns(w, x + begin * nin, keep, yr, nin, nout, rows, add);
+                const Proj one[1] = {{w, yr, nout}};
+                brain_columns(one, 1, x + begin * nin, keep, nin, rows, add);
                 tiled = true;
             } else if (brain) {
                 // Columns past the column kernel's rows take the tile, whose bits they have.
@@ -5133,24 +5138,6 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     // The most rows llmx_bf16_cols takes, four 8-row tiles, and the threads of its builds' blocks (kernels/int16.gpu, kBf16ColsWarps and kBf16PipeWarps).
     static constexpr size_t kBF16ColsRows = 32;
     static constexpr unsigned kBF16ColsThreads = 512, kBF16PipeThreads = 32, kBF16TileThreads = 128;
-    // X's `rows` rows on llmx_bf16_cols: one 8-row tile rounds F32 X in the kernel, with no twin to launch; 2 or 4 tiles read the BF16 twin (brain_twin).
-    // One-tile blocks take 8 outputs where 16 would leave compute units without one; twin products with fewer 16-output warps than compute units take the wide build, a block of 16 warps for 16 outputs, with the same bits.
-    void brain_columns(const uint8_t* w, const float* x, bool keep, float* y, size_t nin, size_t nout, size_t rows, int add) {
-        const unsigned tiles = rows <= 8 ? 1 : rows <= 16 ? 2 : 4;
-        unsigned long long ni = nin, no = nout, nr = rows;
-        if (tiles == 1) {
-            unsigned long long outs = (nout + 15) / 16 < dev_.caps.compute_units ? 8 : 16;
-            launch_writing({{y, size_mul(nout, rows)}}, kBF16Cols1, (unsigned)((nout + outs - 1) / outs), 1, Args(w, x, y, ni, no, nr, add, outs), 1, kBF16ColsThreads);
-            return;
-        }
-        const void* xs = brain_twin(x, nin, rows, tiles, keep);
-        const unsigned long long warps = (nout + 15) / 16, per = kBF16PipeThreads / 32;
-        if (warps < dev_.caps.compute_units) {
-            launch_writing({{y, size_mul(nout, rows)}}, tiles == 2 ? kBF16Cols2Wide : kBF16Cols4Wide, (unsigned)warps, 1, Args(w, xs, y, ni, no, nr, add), 1, kBF16ColsThreads);
-            return;
-        }
-        launch_writing({{y, size_mul(nout, rows)}}, tiles == 2 ? kBF16Cols2 : kBF16Cols4, (unsigned)((warps + per - 1) / per), 1, Args(w, xs, y, ni, no, nr, add), 1, kBF16PipeThreads);
-    }
     // A projection of a call: its weight rows, its output and their count.
     struct Proj {
         const uint8_t* w;
@@ -5158,6 +5145,44 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         size_t nout;
         const float* f = nullptr;   // the weight's F32 factor, NVFP4's
     };
+    // X's `rows` rows on llmx_bf16_cols for up to kTileProj projections of X: one 8-row tile rounds F32 X in the kernel, with no twin to launch, one launch for all projections; 2 or 4 tiles read the BF16 twin (brain_twin).
+    // Twin products take the wide build, one launch for all projections, under one block a compute unit and, at two tiles, from 3 to 4 (a group 3 to 5), where it timed faster (docs/CUDA.md, BF16 decode columns).
+    void brain_columns(const Proj* proj, size_t n, const float* x, bool keep, size_t nin, size_t rows, int add) {
+        if (n > kTileProj) throw std::logic_error(Api::prefix + "more decode column projections than a call holds");
+        const unsigned tiles = rows <= 8 ? 1 : rows <= 16 ? 2 : 4;
+        unsigned long long ni = nin, nr = rows;
+        // One launch of a 16-output block build for all n projections, each from its own block on, writing only their outputs.
+        const auto blocks16 = [&](Kernel k, const void* xin) {
+            TileCall c{};
+            unsigned blocks = 0;
+            for (size_t i = 0; i < n; ++i) {
+                c.w[i] = proj[i].w, c.y[i] = proj[i].y, c.nout[i] = proj[i].nout, c.start[i] = blocks;
+                blocks += (unsigned)((proj[i].nout + 15) / 16);
+            }
+            c.nproj = (unsigned)n, c.nin = nin, c.nrows = rows, c.add = add;
+            const auto kept = kept_;
+            launch(k, blocks, 1, Args(c, xin), 1, kBF16ColsThreads);
+            kept_ = kept;
+            for (size_t i = 0; i < n; ++i) forget_written(proj[i].y, size_mul(proj[i].nout, rows));
+        };
+        // One tile reads F32 X: 16 outputs a block was faster than 8 at every row count from 1 to 8 on every Qwen3-0.6B shape, and a group's projections share the launch (docs/CUDA.md, BF16 decode columns).
+        if (tiles == 1) return blocks16(kBF16Cols1, x);
+        const void* xs = brain_twin(x, nin, rows, tiles, keep);
+        unsigned long long warps = 0;
+        for (size_t i = 0; i < n; ++i) warps += (proj[i].nout + 15) / 16;
+        const unsigned long long cus = dev_.caps.compute_units, per = kBF16PipeThreads / 32;
+        const auto wide = [&](unsigned long long w16, size_t parts) { return w16 < cus || (tiles == 2 && w16 >= 3 * cus && w16 < (parts > 1 ? 5 : 4) * cus); };
+        if (wide(warps, n)) return blocks16(tiles == 2 ? kBF16Cols2Wide : kBF16Cols4Wide, xs);
+        for (size_t i = 0; i < n; ++i) {
+            unsigned long long no = proj[i].nout, w16 = (no + 15) / 16;
+            if (n > 1 && wide(w16, 1)) {
+                brain_columns(proj + i, 1, x, keep, nin, rows, add);
+                continue;
+            }
+            launch_writing({{proj[i].y, size_mul(no, rows)}}, tiles == 2 ? kBF16Cols2 : kBF16Cols4, (unsigned)((w16 + per - 1) / per), 1, Args(proj[i].w, xs, proj[i].y, ni, no, nr, add), 1,
+                           kBF16PipeThreads);
+        }
+    }
     // The host's copy of the grouped one-row F32 product's call (kernels/f32.gpu, ExactGroup), field for field.
     struct ExactGroup {
         const uint8_t* w[6];

@@ -4749,14 +4749,14 @@ size_t check_collective(const backend::BackendPtr& first) {
             const backend::Slice p = sum->partial(m);
             members[m]->write(*p.buffer, p.offset * sizeof(float), partial[m].data(), a * width * sizeof(float));
         }
-        sum->send(0, 0, a, width);
+        sum->send(0, 0, a, width, nullptr);
         for (size_t m = 0; m < W; ++m) {
             const backend::Slice p = sum->partial(m);
             members[m]->write(*p.buffer, (p.offset + a * width) * sizeof(float), partial[m].data() + a * width, b * width * sizeof(float));
         }
-        sum->send(1, a, b, width);
-        sum->finish(0, 0, a, width, nullptr);
-        sum->finish(1, a, b, width, &xs);
+        sum->send(1, a, b, width, &xs);
+        sum->finish(0, 0, a, width);
+        sum->finish(1, a, b, width);
         for (size_t m = 0; m < W; ++m) {
             members[m]->submit();
             std::vector<float> got(a * width), added(b * width);

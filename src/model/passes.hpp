@@ -1314,15 +1314,8 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
         sent[h] = -1;
         PassPart& q = parts[h];
         const auto from = std::chrono::steady_clock::now();
-        if (!plan_.partial) {
-            std::vector<backend::Slice> x(W);
-            for (size_t m = 0; m < W; ++m) {
-                x[m] = slot(ctx, p, g + m, 0);
-                x[m].offset += q.base * plan_.residual;
-            }
-            sum.finish(h, q.base, q.rows, wide, &x);
-        } else {
-            sum.finish(h, q.base, q.rows, wide, nullptr);
+        sum.finish(h, q.base, q.rows, wide);
+        if (plan_.partial) {
             for (size_t m = 0; m < W; ++m) {
                 Step whole = part(ctx, p, g + m, home_row(m, (size_t)l), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
                 if (keeps_slot(plan_.layers[(size_t)l])) state_views(whole, p, g + m, l);
@@ -1361,7 +1354,13 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
                     // A mixer that splits no role ran whole on every member, so there is nothing to sum.
                     if (!phase && !part_split(layer, Part::mixer)) continue;
                     const auto from = std::chrono::steady_clock::now();
-                    sum.send(h, q.base, q.rows, wide);
+                    // The sum is added to the part's residual rows as it crosses, where the plan keeps no partial for a join.
+                    std::vector<backend::Slice> x;
+                    for (size_t m = 0; m < W && !plan_.partial; ++m) {
+                        x.push_back(slot(ctx, p, g + m, 0));
+                        x.back().offset += q.base * plan_.residual;
+                    }
+                    sum.send(h, q.base, q.rows, wide, plan_.partial ? nullptr : &x);
                     p.sum_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
                     sent[h] = l;
                     closes[h] = phase ? Part::ffn : Part::mixer;

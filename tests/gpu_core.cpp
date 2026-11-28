@@ -32,6 +32,7 @@ struct FakeState {
     std::atomic<uint64_t> waited_value{0};
     bool first_wait_closed = false;
     std::atomic<int*> dead{nullptr};   // a stream whose events report a device error, a member whose card is gone
+    int units = 4;   // the compute units of a device made now
     bool recording = false, watching = false;
     std::vector<GroupLaunch> groups;   // the group sums launched while recording
     std::vector<GroupLaunch> watched;  // every launch while watching
@@ -81,7 +82,7 @@ struct FakeApi {
         d.index = index;
         d.pci_bus = "0000:0" + std::to_string(index) + ":00.0";
         d.caps.subgroup_size = 32;
-        d.caps.compute_units = 4;
+        d.caps.compute_units = fake.units;
         d.caps.shared_bytes = 48 << 10;
         d.caps.device = "fake";
         d.caps.driver = "fake 1";
@@ -464,6 +465,52 @@ int main() {
         require(maxima.empty(), "every sum's blocks are within the kernel's: a block a multiprocessor for the one-shot and the shares, an even number up to 32 for the chain" + (maxima.empty() ? "" : ": " + maxima));
         require(deadline.empty(), "every serving sum gives up after at least a second of its device's clock, so a member whose peer's card is gone does not wait for ever" + (deadline.empty() ? "" : ": " + deadline));
         require(probe.empty(), "a probe sum gives up after kProbeTimeoutMs" + (probe.empty() ? "" : ": " + probe));
+    }
+
+    // The blocks of a cut pass's lane sum beside its members' work: 8 at four or more members where it adds to the residual, else 4, each lane on every member.
+    // The sum's own blocks and the device's units are past both counts, so the cap is what each launch shows.
+    {
+        const size_t rows = 256, width = 5120, half = rows / 2;
+        fake.units = 64;
+        std::string counts, streams;
+        size_t sums = 0;
+        for (const size_t W : {2, 3, 4, 5, 8}) {
+            FakeGroup g(W);
+            GpuCollective<FakeApi> c(g.members, rows, width, {GroupTransport::peer_writes});
+            c.use({{kTimedFloor, {GroupTransport::peer_writes, GpuSumForm::shares}}});
+            std::vector<std::shared_ptr<Buffer>> x;
+            for (size_t m = 0; m < W; ++m) x.push_back(g.members[m]->alloc(rows * width * sizeof(float), Memory::device));
+            const auto recorded = [&](const auto& sum) {
+                fake.groups.clear();
+                fake.recording = true;
+                sum();
+                for (GpuBackend<FakeApi>* b : g.members) (void)b->submit();
+                fake.recording = false;
+                return fake.groups;
+            };
+            const std::vector<GroupLaunch> whole = recorded([&] { c.sum_in_place(half, width); });
+            for (const bool added : {false, true})
+                for (const size_t lane : {0, 1}) {
+                    std::vector<Slice> r;
+                    for (size_t m = 0; m < W; ++m) r.push_back({x[m].get(), lane * half * width});
+                    const std::vector<GroupLaunch> got = recorded([&] { c.send(lane, lane * half, half, width, added ? &r : nullptr); });
+                    c.finish(lane, lane * half, half, width);
+                    ++sums;
+                    const unsigned want = added && W >= 4 ? 8 : 4;
+                    const std::string where = "width " + std::to_string(W) + (added ? ", into the residual" : ", in place") + ", lane " + std::to_string(lane) + ": ";
+                    if (counts.empty() && (got.size() != W || whole.size() != W)) counts = where + std::to_string(got.size()) + " launches";
+                    for (size_t m = 0; m < got.size() && got.size() == W && whole.size() == W; ++m) {
+                        const SumArgs a = sum_args(got[m]);
+                        if (counts.empty() && (got[m].name != "llmx_group_shares" || got[m].blocks != want || whole[m].blocks <= 8 || (a.flags & 64) != (added ? 64 : 0) || (a.flags & 1) != (added ? 0 : 1)))
+                            counts = where + "member " + std::to_string(m) + " launched " + got[m].name + " on " + std::to_string(got[m].blocks) + " blocks, not " + std::to_string(want) + ", flags " + std::to_string(a.flags) +
+                                     ", a whole sum on " + std::to_string(whole[m].blocks);
+                        if (streams.empty() && got[m].stream == whole[m].stream) streams = where + "member " + std::to_string(m) + "'s sum is on its own stream";
+                    }
+                }
+        }
+        fake.units = 4;
+        require(counts.empty(), "each of " + std::to_string(sums) + " lane sums takes 8 blocks where it adds to the residual at four or more members, and 4 in place and at two or three" + (counts.empty() ? "" : ": " + counts));
+        require(streams.empty(), "every lane sum is beside its member's stream" + (streams.empty() ? "" : ": " + streams));
     }
 
     // A member whose card is gone: the others' waits, ported to CPU threads, end at their deadline or where the host learns of its device error, each live member's status word set and none left spinning.

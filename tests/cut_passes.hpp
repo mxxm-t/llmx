@@ -78,13 +78,11 @@ struct BesideCpu final : backend::CpuBackend {
             backend::Slice partial(size_t member) override { return inner->partial(member); }
             void sum_into(const std::vector<backend::Slice>& residual, size_t rows, size_t width) override { inner->sum_into(residual, rows, width); }
             void sum_in_place(size_t rows, size_t width) override { inner->sum_in_place(rows, width); }
-            void send(size_t lane, size_t base, size_t rows, size_t width) override {
+            void send(size_t lane, size_t base, size_t rows, size_t width, const std::vector<backend::Slice>* residual) override {
                 ++*sends;
-                inner->send(lane, base, rows, width);
+                inner->send(lane, base, rows, width, residual);
             }
-            void finish(size_t lane, size_t base, size_t rows, size_t width, const std::vector<backend::Slice>* residual) override {
-                inner->finish(lane, base, rows, width, residual);
-            }
+            void finish(size_t lane, size_t base, size_t rows, size_t width) override { inner->finish(lane, base, rows, width); }
             bool copies_beside(size_t floats) const override { return floats < *below; }
         };
         auto result = std::make_unique<Beside>();

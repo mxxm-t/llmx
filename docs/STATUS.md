@@ -134,6 +134,35 @@ Qwen3.6-27B-MTP-Q8_0 on the same Vulkan pair gives main's ids with drafting off 
 - **Kept after checking:** qwen4exp and deepseek41 in development on the CPU (no released-file CPU record), Inkling-2-Mini Supported on ROCm as ad781e61b set it, the tensor split row, the Docker examples, the conversation cache figures, the four-MI50 serve command (every flag in `serve --help`) and every quoted error string (each found in src/).
 - **Test:** the readme check reads hyphenated architecture names, and fails on main's README, which has no `minimax-m3` row. Gates: `docs` and `dead-code` with a build.bat binary of this tree.
 
+## Cut prompt sums: owner adds and eight blocks at four members (2026-11-28, branch products/lane-owner-add on dc1bfcfb; lands in sums stack 2, after sums stack 1)
+- **Goal:** a tensor group's prompt pass cut in two parts hides more of each part's sum behind the other part's work at four MI50s.
+- **Done:** a lane's sum that adds to the residual takes 8 blocks from four members, and every other lane sum, in place or at two or three members, takes 4 (`GpuCollective::launch`, docs/TENSOR-SPLIT.md, section 4.3), since the harness cap had never reached the backend; and `send` takes the part's residual rows where the plan keeps no partial for a join, so the owner of each share adds its residual before sending the total, which every member stores (flag 64 of `llmx_group_shares`), and `finish` only waits; CPU and Vulkan keep that residual from `send` and add at `finish`. Same bits: the members' residuals are equal, so the add is the one `sum_into` makes.
+- **Harness** (`llmx-backend-rocm-test rates beside - 2 CAPS 512,2048 norm`, eight layers of Qwen3.6-27B Q8_0 int8 shapes, ms a layer, D1 = the cut as recorded on main, 2 rounds, four cards): D1 at 1x4 and 512 / 2048 rows takes 6.40 / 23.72 at cap 4, 5.98 / 22.39 at 8, 6.25 / 22.45 at 12, 6.26 / 22.80 at 16; at 2x2 cap 4 is the fastest (9.75 / 34.75, 8 within 0.5%). The owner add against D1 is -1.6 / -3.5% at cap 4 and 1x4, and +0.5 / +0.7% at cap 8.
+- **In model** (Qwen3.6-27B Q8_0, `--dtype int8`, `bench --p P --n 8 --r 3 --ubatch P`, four MI50s four cards, ROCm, all arms built the same way as `llmx 0.2.1+unknown numerics`, one hold, 4 shuffled rounds, host load 10-17), prompt tok/s:
+
+  | cell | base dc1bfcfb | cap 8 alone | this branch |
+  |---|---|---|---|
+  | tw4 pp512 u512 | 1200.3 | 1247.2 (+3.9%) | 1258.6 (+4.9%) |
+  | tw4 pp2048 u2048 | 1242.5 | 1292.6 (+4.0%) | 1301.4 (+4.7%) |
+  | tw2 pp512 u512 | 724.4 | 724.3 | 726.8 (+0.7%, owner add alone, 2 rounds) |
+  | tw2 pp2048 u2048 | 731.8 | - | 735.3 (+0.5%, owner add alone, 2 rounds) |
+
+  Rounds spread 1-3 tok/s. The owner add alone at cap 4 lost at tw4 (1191.6 and 1221.5, -0.8 and -1.8%), as the harness had it. Greedy ids (64 tokens, `generate --temp 0`, the pass cut) are the base's at tw4 for both arms and at tw2 for the owner add.
+- **In place keeps 4** (Inkling-2-Mini Q8_0 int8, `bench` prompts at depth 0, four MI50s at `--tensor-width 4`, ROCm, one hold a round, against main bfb63f1e3, medians of 5 rounds): the sums of a plan that keeps its partial (Inkling, deepseek4, qwen4exp) are in place, and 8 blocks there cost more than they hide.
+
+  | prompt | main bfb63f1e3 | stack, 8 blocks in place | stack without this change | stack, 4 blocks in place |
+  |---|---|---|---|---|
+  | 128 | 1218.3 | 1184.1 | 1242.4 | 1243.6 |
+  | 256 | 1794.9 | 1694.6 | 1807.2 | 1808.8 |
+  | 512 | 2402.3 | 2364.7 | 2453.6 | 2456.0 |
+  | 1024 | 2936.7 | 2978.0 | 3024.8 | 3022.0 |
+  | 2048 | 3238.8 | 3332.4 | 3339.0 | 3340.2 |
+
+  deepseek4 and qwen4exp take the same path and were not timed; CUDA shares the rule and was not timed. Vulkan's lane sum copies or pushes its rows and adds them in one dispatch sized by the rows, and the CPU's runs on its pool, so neither has a block cap.
+- **Tests:** `gpu-core` holds the blocks of each lane sum at 2, 3, 4, 5 and 8 members (8 into the residual from four, 4 in place and below); `backend-group`, `placement`, `arch-deepseek4` and the suite's `image` (qwen4exp cut passes) pass with the owner add; the full `llmx-backend-rocm-test` on four MI50s runs in the landing hold.
+- **Left:** landing gates in sums stack 2, including `tests/rocm_isa.py` and `tests/cuda_sass.py`, since the shares kernel's code changed; E1 (the finish add fused into the next norm) gains 0.1 to 1% in the harness and is untried in the model (ideas ledger).
+- **Gotchas:** before 82fafc09 of the microbench branch, `rates beside` set a copy of the cap in its own translation unit, so every cap sweep before 2026-11-28 measured cap 4; the harness leaves 21 to 28% of the sums unhidden at 1x4 against about 16% in the model, so its small differences need the model.
+
 ## Multi-device start without the level wait (2026-11-28, ROCSTART1, branch rocstart1/split-settle on main b3e1b74c1; lands as two commits, the failing test and then the fix)
 - **Goal:** a launch over several devices costs what one over a device does; every `llmx` launch over two MI50s took 5.57 s, a tiny fixture's `logits` included, at tensor width 1 or 2, against 0.31 s on one MI50, so the suite's raw-block components ran 54 launches a fixture into their timeouts.
 - **Cause, measured** (`AMD_LOG_LEVEL=3` timestamps and a standalone HIP probe on renderD132/133 and renderD136, main b3e1b74c1 gfx906): 19 to 20 gaps of 250.1 ms each, 4.75 to 5.0 s, between `hipMemGetInfo` reads, which is `settle` with `level_first` (`src/model/place.hpp`): a split fitted to free memory without shares read the devices until their memory had risen no further for 20 reads, whatever the fit said, since the restarted-server fix of 2026-10-01 accepted that cost. The rest per device: `hipInit` 28 to 41 ms, a stream 25 ms, the code objects 185 ms (`f32.hipfb` 21 to 27, `int16.hipfb` 69 to 99, `int16dot.hipfb` 61 to 69 ms, built for gfx906 alone), peer access 0.2 ms, `hipHostMalloc` and `hipMalloc` 0.1 ms, module unloads at exit about 12 ms. Device enumeration does not matter here: the container sees only the locked render nodes. llama.cpp ROCm (`llama-completion -n 1`, Qwen3-0.6B Q8_0) took 0.88 to 1.63 s on one or two cards, llmx `logits` 0.86 to 1.23 s on one and 6.61 to 6.63 s on two.

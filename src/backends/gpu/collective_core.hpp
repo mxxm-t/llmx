@@ -671,10 +671,10 @@ private:
         // Every member's earlier failure throws before any member launches, so none waits for a peer that never comes.
         for (GpuBackend<Api>* b : members_) b->raise_failed();
         const GpuSumPick p = !fast_ ? GpuSumPick{sets_[0].transport, GpuSumForm::pulls} : lane >= 0 ? lane_pick(n) : form_of(n);
-        // Under graph runs a kernel form's sum on the members' streams stays held with the work around it, and the group's flush issues every member together (GpuBackend::flush), so runs span the sum.
+        // Under graph runs, or where ring convolutions take it whole, a kernel form's sum on the members' streams stays held, and the group's flush issues every member together (GpuBackend::flush).
         // The members are marked before the sum's first launch is held and again after its takes, so any flush in between, a full chunk's or a host wait's, issues every member.
         bool held = n && lane < 0 && !probe_ && kernel_form(p.form);
-        for (GpuBackend<Api>* b : members_) held = held && b->runs_on();
+        for (GpuBackend<Api>* b : members_) held = held && (b->runs_on() || (fold == Fold::whole && !b->timing_));
         const auto mark = [&](bool in) {
             for (size_t m = 0; held && m < W; ++m) {
                 members_[m]->group_ = &members_;

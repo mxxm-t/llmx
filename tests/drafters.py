@@ -261,6 +261,10 @@ def check_dspine(directory, tool, variant="dspine"):
             worst = max(worst, max(abs(a - b) for a, b in zip(got, want)))
     assert worst < common.F32_HF_LOGIT_BOUND, "drafters: %s draft logits %.8f from the reference" % (variant, worst)
     common.check_drafts("drafters " + variant, target, drafter=sidecar, device_fed=True)
+    # A reply that fills the target's context of 16, so its last chains have fewer positions after the history than a whole block's rows.
+    off = common.run_process(["generate", target, "ababab", "-n", "1", "--verbose", "--drafter", "off"])
+    prompt = int(re.search(rb"^prompt tokens: (\d+)$", common.cli_stdout(off.stdout), re.M)[1])
+    common.check_drafts("drafters %s to the context's end" % variant, target, n=16 - prompt, drafter=sidecar)
     return worst
 
 

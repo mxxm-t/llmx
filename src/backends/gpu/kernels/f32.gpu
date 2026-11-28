@@ -548,7 +548,7 @@ __device__ void group_draws(const GroupPeers* p, GroupSignal* self, const float*
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_group_shares(const GroupPeers* p, const float* own, float* out, unsigned long long n, unsigned long long cap,
                                                                          int members, int rank, int flags, unsigned long long timeout, unsigned long long tick) {
     __shared__ int failed;
-    const bool replace = flags & 1;
+    const bool replace = flags & 1, owner_adds = !replace && (flags & 64);
     // A share is whole 256-byte runs of 16 units, since shares that start off them cost four MI50 11 us of 90 at 65537 floats (docs/src/backends-gpu.md).
     const unsigned long long units = (n + 3) / 4, share = ((units + members - 1) / members + 15) / 16 * 16;
     const unsigned senders = gridDim.x > 1 ? (gridDim.x + 1) / 2 : 1;
@@ -593,8 +593,20 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_group_shares(const G
                 }
             }
             if (!met) break;
+            // A lane's residual sum (flags 64): the owner adds its residual and sends the total, which every member stores; the members' residuals are equal, so this is their own add.
+            if (owner_adds) {
+                float r[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                if (aligned && i + 4 <= n) {
+                    const float4 v = *(const float4*)(out + i);
+                    r[0] = v.x, r[1] = v.y, r[2] = v.z, r[3] = v.w;
+                } else {
+#pragma unroll 1
+                    for (unsigned long long k = i; k < n && k < i + 4; ++k) r[k - i] = out[k];
+                }
+                t = make_float4(r[0] + t.x, r[1] + t.y, r[2] + t.z, r[3] + t.w);
+            }
             for (int s = 1; s < members; ++s) group_send(p->stage[(rank + s) % members] + half_at + rank * cap, i, n, t);
-            group_out(out, i, n, t, replace, aligned);
+            group_out(out, i, n, t, replace || owner_adds, aligned);
         }
     if (sends)
         for (unsigned long long v = first; v < share && met; v += step)
@@ -604,7 +616,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_group_shares(const G
                 if (u >= lo(k + 1)) continue;
                 float4 t;
                 met = group_take(p, self, mine + k * cap, u * 4, n, deadline, tick, &next, &failed, &t);
-                if (met) group_out(out, u * 4, n, t, replace, aligned);
+                if (met) group_out(out, u * 4, n, t, replace || owner_adds, aligned);
             }
     if (!met) atomic_store_relaxed_block(&failed, 1);
     __syncthreads();

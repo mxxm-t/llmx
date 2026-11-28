@@ -61,7 +61,8 @@ constexpr GpuSumForm kTimedForms[] = {GpuSumForm::one_shot, GpuSumForm::chain, G
 // Copies send a share in at most kCopyChunks chunks, by default one a kCopyChunkFloats, 4 MB a copy, so a chunk's issue and count cost little beside its transfer (docs/src/backends-gpu.md, the collective).
 constexpr size_t kCopyChunks = 16, kCopyChunkFloats = 1048576;
 constexpr size_t kCopyWords = 8;   // a member's words for copies, a cache line: rows sent, totals sent, abort (kernels/f32.gpu, llmx_group_copies)
-// The most blocks a lane's sum beside a member's work takes, since more slow the part computing beside it more than they speed the sum, and the fewest rows of a lane worth sending beside (docs/TENSOR-SPLIT.md, section 4.3).
+// The most blocks a lane's sum beside a member's work takes at two or three members (twice that from four), and the fewest rows of a lane worth sending beside.
+// More blocks slow the part computing beside it more than they speed the sum (docs/TENSOR-SPLIT.md, section 4.3).
 constexpr size_t kBesideBlocks = 4, kBesideRows = 128;
 // The form a lane's sum beside takes: the picks by size are timed uncapped, and a lane runs capped at kBesideBlocks (docs/TENSOR-SPLIT.md, section 4.3).
 constexpr GpuSumForm kLaneForm = GpuSumForm::shares;
@@ -295,32 +296,33 @@ public:
         return true;
     }
 
-    // A lane's sum crosses on a second stream of each member, behind an event of the member's work before it, in a kernel form with at most kBesideBlocks blocks; its finish holds each member's stream for it.
+    // A lane's sum crosses on a second stream of each member, behind an event of the member's work before it, in a kernel form with at most kBesideBlocks blocks, twice that from four members; its finish holds each member's stream for it.
     // A part is worth cutting from kBesideRows rows at two or three members and half that from four, below which the parts lose to the whole pass (docs/TENSOR-SPLIT.md, section 4.3).
     bool copies_beside(size_t floats) const override {
         const size_t least = members_.size() >= 4 ? kBesideRows / 2 : kBesideRows;
         return fast_ && !beside_.empty() && floats >= size_mul(least, width_) && kernel_form(lane_pick(floats).form);
     }
 
-    // The lane's rows summed in place, beside the members' streams where its pick is a kernel form on the fast path, else on them at once; the kernel reads float4 units from `base`.
-    void send(size_t lane, size_t base, size_t rows, size_t width) override {
+    // The lane's rows summed in place or added to residual[m], beside the members' streams where its pick is a kernel form on the fast path, else on them at once; the kernel reads float4 units from `base`.
+    void send(size_t lane, size_t base, size_t rows, size_t width, const std::vector<Slice>* residual) override {
         const size_t W = members_.size(), n = size_mul(rows, width), from = size_mul(base, width);
-        if (lane > 1 || size_add(base, rows) > rows_ || width != width_ || lane_sent_[lane] || from % 4) throw std::logic_error("backend: a sum of a lane, rows or width its collective was not made for");
+        if (lane > 1 || size_add(base, rows) > rows_ || width != width_ || lane_sent_[lane] || from % 4 || (residual && residual->size() != W))
+            throw std::logic_error("backend: a sum of a lane, rows or width its collective was not made for");
         std::vector<Slice> own;
-        for (size_t m = 0; m < W; ++m) own.push_back({partial_[m].get(), from});
+        for (size_t m = 0; m < W; ++m) own.push_back(residual ? (*residual)[m] : Slice{partial_[m].get(), from});
         const bool beside = fast_ && !beside_.empty() && kernel_form(lane_pick(n).form);
         // A lane summed on the members' streams follows the other lane's sum beside, which may still read the staging it writes.
         if (!beside && lane_sent_[lane ^ 1] && lane_beside_[lane ^ 1])
             for (size_t m = 0; m < W; ++m) members_[m]->hold_wait_event(summed_[lane ^ 1][m]);
         lane_sent_[lane] = true;
         lane_beside_[lane] = beside;
-        summed(own, n, true, Fold::none, from, beside ? (int)lane : -1);
+        summed(own, n, !residual, Fold::none, from, beside ? (int)lane : -1);
     }
 
-    // Each member's stream waits for the lane's sum on its device, then adds the summed rows to residual[m] where given, one add of the sum as sum_into makes it.
-    void finish(size_t lane, size_t base, size_t rows, size_t width, const std::vector<Slice>* residual) override {
-        const size_t W = members_.size(), n = size_mul(rows, width), from = size_mul(base, width);
-        if (lane > 1 || !lane_sent_[lane] || (residual && residual->size() != W)) throw std::logic_error("backend: a sum finished that was not sent, or of other members");
+    // Each member's stream waits for the lane's sum on its device, which send already added to the residual where it was given one.
+    void finish(size_t lane, size_t base, size_t rows, size_t width) override {
+        const size_t W = members_.size();
+        if (lane > 1 || !lane_sent_[lane] || size_add(base, rows) > rows_ || width != width_) throw std::logic_error("backend: a sum finished that was not sent, or of other members");
         lane_sent_[lane] = false;
         for (size_t m = 0; m < W; ++m) {
             GpuBackend<Api>& b = *members_[m];
@@ -328,7 +330,6 @@ public:
                 b.hold_wait_event(summed_[lane][m]);
                 b.forget_twins();
             }
-            if (residual) b.add((*residual)[m], CSlice{partial_[m].get(), from}, n);
         }
         before_ = last_;
         for (size_t m = 0; m < W; ++m) last_[m] = members_[m]->tickets_.last() + 1;
@@ -783,7 +784,7 @@ private:
     }
 
     // The blocks of every member's launch follow from n and the form alone, so every member's block b meets its peers' block b.
-    // takes gets the one-shot's take (the push then launches alone), sent (rows pushed by their product) launches the take alone, beside is the stream (kBesideBlocks at most) and whole launches nothing.
+    // takes gets the one-shot's take (the push then launches alone), sent (rows pushed by their product) launches the take alone, beside is the stream (kBesideBlocks at most, twice that from four members) and whole launches nothing.
     void launch(size_t m, const Slice& out, size_t n, bool replace, bool fast, GpuSumPick pick, const Areas& s, unsigned half, std::vector<typename GpuBackend<Api>::TakeDesc>* takes = nullptr, bool sent = false,
                 size_t from = 0, typename Api::Stream beside = nullptr, bool whole = false) {
         GpuBackend<Api>& b = *members_[m];
@@ -797,8 +798,9 @@ private:
         // A one-shot on the member's stream whose out leaves its rows alone splits its blocks into pushers and takers, twice the blocks, where both halves fit a block a multiprocessor (kernels/f32.gpu, llmx_group_sum).
         const size_t own_blocks = launched_blocks(pick, n);
         const bool split = fast && form == GpuSumForm::one_shot && !sent && !takes && !beside && 2 * own_blocks <= one_shot_blocks_ && (o + n <= own || own + n <= o);
-        const size_t blocks = (beside ? std::min(own_blocks, chained ? kBesideBlocks / 2 : kBesideBlocks) : own_blocks) * (chained || split ? 2 : 1);
-        int members = (int)W, rank = (int)m, flags = (replace ? 1 : 0) | (fast ? 2 : 0) | (int)half << 2 | (form == GpuSumForm::wrap ? 8 : 0) | (form == GpuSumForm::draws ? 16 : 0) | (split ? 32 : 0);
+        const size_t most = W >= 4 ? 2 * kBesideBlocks : kBesideBlocks;
+        const size_t blocks = (beside ? std::min(own_blocks, chained ? most / 2 : most) : own_blocks) * (chained || split ? 2 : 1);
+        int members = (int)W, rank = (int)m, flags = (replace ? 1 : 0) | (fast ? 2 : 0) | (int)half << 2 | (form == GpuSumForm::wrap ? 8 : 0) | (form == GpuSumForm::draws ? 16 : 0) | (split ? 32 : 0) | (beside && !replace && form == GpuSumForm::shares ? 64 : 0);
         const Args args(fast || !s.host() ? s.table[m] : s.pull_table[m], own, o, nn, cap, members, rank, flags, timeout, tick);
         if (takes && form == GpuSumForm::one_shot) {
             if (!whole) b.group_push((unsigned)blocks, args);

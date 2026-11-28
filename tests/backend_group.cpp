@@ -101,10 +101,10 @@ static size_t check_collective() {
                     xb.push_back(cpus[m]->adopt(x[m].data(), x[m].size() * sizeof(float)));
                     xs.push_back({xb.back().get(), 0});
                 }
-                sum->send(0, 0, cut, width);
-                sum->send(1, cut, reserved - cut, width);
-                sum->finish(0, 0, cut, width, nullptr);
-                sum->finish(1, cut, reserved - cut, width, &xs);
+                sum->send(0, 0, cut, width, nullptr);
+                sum->send(1, cut, reserved - cut, width, &xs);
+                sum->finish(0, 0, cut, width);
+                sum->finish(1, cut, reserved - cut, width);
                 for (size_t m = 0; m < W; ++m) {
                     require(std::memcmp(all.data(), sum->partial(m).buffer->host_ptr(), cut * width * sizeof(float)) == 0, "a lane's rows summed in place are not the sum in member order");
                     for (size_t i = cut * width; i < n; ++i) {
@@ -125,8 +125,8 @@ static size_t check_collective() {
             require(refused([&] { sum->sum_into(xs, reserved + 1, width); }), "a sum past the reserved rows was taken");
             require(refused([&] { sum->sum_into(xs, 1, width + 1); }), "a sum of another width was taken");
             require(refused([&] { sum->sum_in_place(reserved, width + 1); }), "a sum in place past the reserved rows was taken");
-            require(refused([&] { sum->send(2, 0, 1, width); }), "a sum of a third lane was taken");
-            require(refused([&] { sum->send(0, reserved, 1, width); }), "a lane's sum past the reserved rows was taken");
+            require(refused([&] { sum->send(2, 0, 1, width, nullptr); }), "a sum of a third lane was taken");
+            require(refused([&] { sum->send(0, reserved, 1, width, nullptr); }), "a lane's sum past the reserved rows was taken");
             require(refused([&] { std::vector<backend::Slice> past(W, backend::Slice{sb.get(), 1}); sum->sum_into(past, reserved, width); }), "a sum past a residual's storage was taken");
             std::vector<backend::Backend*> reversed(members.rbegin(), members.rend());
             require(refused([&] { cpus[0]->join(reversed, 1, 1); }), "a collective joined by a member not first was made");

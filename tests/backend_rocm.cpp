@@ -4357,17 +4357,17 @@ void lane_sums(const std::vector<Backend*>& group, Collective& c, size_t width, 
             const Slice p = c.partial(m);
             group[m]->write(*p.buffer, p.offset * sizeof(float), partial[m].data(), a * width * sizeof(float));
         }
-        c.send(0, 0, a, width);
+        c.send(0, 0, a, width, nullptr);
         for (size_t m = 0; m < W; ++m) {
             const Slice p = c.partial(m);
             group[m]->write(*p.buffer, (p.offset + a * width) * sizeof(float), partial[m].data() + a * width, b * width * sizeof(float));
         }
-        c.send(1, a, b, width);
+        c.send(1, a, b, width, &xs);
         bool refused = false;
         try { c.sum_in_place(1, width); } catch (const std::logic_error&) { refused = true; }
         require(refused, "a ROCm sum made in one call while a lane's sum is sent");
-        c.finish(0, 0, a, width, nullptr);
-        c.finish(1, a, b, width, &xs);
+        c.finish(0, 0, a, width);
+        c.finish(1, a, b, width);
         for (size_t m = 0; m < W; ++m) {
             group[m]->submit();
             std::vector<float> got(a * width), added(b * width);
@@ -4403,13 +4403,11 @@ void lane_sums(const std::vector<Backend*>& group, Collective& c, size_t width, 
             res[s].push_back(group[m]->alloc(rows[h] * width * sizeof(float)));
             group[m]->write(*res[s].back(), 0, start.data(), rows[h] * width * sizeof(float));
         }
-        c.send(h, base[h], rows[h], width);
-    };
-    const auto finished = [&](size_t s) {
         std::vector<Slice> xs;
         for (size_t m = 0; m < W; ++m) xs.push_back({res[s][m].get(), 0});
-        c.finish(s % 2, base[s % 2], rows[s % 2], width, &xs);
+        c.send(h, base[h], rows[h], width, &xs);
     };
+    const auto finished = [&](size_t s) { c.finish(s % 2, base[s % 2], rows[s % 2], width); };
     sent(0);
     sent(1);
     for (size_t s = 2; s < kSteps; ++s) {
@@ -4432,13 +4430,13 @@ void lane_sums(const std::vector<Backend*>& group, Collective& c, size_t width, 
         }
     }
     bool refused = false;
-    try { c.finish(0, 0, a, width, nullptr); } catch (const std::logic_error&) { refused = true; }
+    try { c.finish(0, 0, a, width); } catch (const std::logic_error&) { refused = true; }
     require(refused, "a ROCm lane's sum finished that was not sent");
     // A failure between a send and its finish drops the lane, after which a sum in one call is taken again and the dropped lane cannot be finished.
     sent(0);
     c.drop();
     refused = false;
-    try { c.finish(0, 0, a, width, nullptr); } catch (const std::logic_error&) { refused = true; }
+    try { c.finish(0, 0, a, width); } catch (const std::logic_error&) { refused = true; }
     require(refused, "a ROCm lane's sum finished after it was dropped");
     std::vector<std::vector<float>> whole(W, std::vector<float>(a * width));
     for (size_t m = 0; m < W; ++m) {
@@ -4589,16 +4587,13 @@ void beside_rates(const GpuSumForm* lanes) {
                             }
                             for (size_t hh = 0; hh < 2; ++hh) {
                                 const std::vector<Slice> r = residual(G, hh * R);
-                                if (sent[hh]) C.finish(hh, hh * R, R, width, &r);
+                                if (sent[hh]) C.finish(hh, hh * R, R, width);
                                 for (size_t m = 0; m < W; ++m) phase(G, C, m, ph, hh * R, R, T);
-                                C.send(hh, hh * R, R, width);
+                                C.send(hh, hh * R, R, width, &r);
                                 sent[hh] = true;
                             }
                         }
-                    for (size_t hh = 0; hh < 2 && arm == 2; ++hh) {
-                        const std::vector<Slice> r = residual(G, hh * R);
-                        C.finish(hh, hh * R, R, width, &r);
-                    }
+                    for (size_t hh = 0; hh < 2 && arm == 2; ++hh) C.finish(hh, hh * R, R, width);
                 }
                 for (Group& G : groups)
                     for (Backend* b : G.members) b->sync();
@@ -4653,9 +4648,9 @@ void queues() {
                 const Slice p = c->partial(m);
                 group[m]->write(*p.buffer, p.offset * sizeof(float), held[m].data(), rows * width * sizeof(float));
             }
-        for (size_t k = 0; k + 1 < cs.size(); ++k) cs[k]->send(0, 0, half, width), cs[k]->send(1, half, half, width);
+        for (size_t k = 0; k + 1 < cs.size(); ++k) cs[k]->send(0, 0, half, width, nullptr), cs[k]->send(1, half, half, width, nullptr);
         cs.back()->sum_in_place(rows, width);
-        for (size_t k = 0; k + 1 < cs.size(); ++k) cs[k]->finish(0, 0, half, width, nullptr), cs[k]->finish(1, half, half, width, nullptr);
+        for (size_t k = 0; k + 1 < cs.size(); ++k) cs[k]->finish(0, 0, half, width), cs[k]->finish(1, half, half, width);
         for (Backend* b : group) b->sync();
         worst = std::max(worst, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
         if (worst >= 5.0) break;
@@ -4729,8 +4724,8 @@ void records_behind_sums() {
                 const Slice p = c->partial(m);
                 group[m]->write(*p.buffer, p.offset * sizeof(float), held[m].data(), rows * width * sizeof(float));
             }
-        for (const auto& c : cs) c->send(0, 0, half, width), c->send(1, half, half, width);
-        for (const auto& c : cs) c->finish(0, 0, half, width, nullptr), c->finish(1, half, half, width, nullptr);
+        for (const auto& c : cs) c->send(0, 0, half, width, nullptr), c->send(1, half, half, width, nullptr);
+        for (const auto& c : cs) c->finish(0, 0, half, width), c->finish(1, half, half, width);
         for (Backend* b : group) b->sync();
     }
     f.hipEventRecord = real_record;

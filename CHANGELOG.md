@@ -24,6 +24,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- ROCm tensor groups of four MI50s run prompts about 4.7% faster, hiding more of each cut part's sum ([tensor split](docs/TENSOR-SPLIT.md)).
 - Decode sums at tensor width 2 on ROCm take beside their push, about 0.7% faster on two MI50s ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - Faster int8 decode at four MI50s: the held Q8_0 build takes the tensor group's sum itself ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - ROCm tensor groups on MI50 run prompt passes of 32 to 127 rows faster by fusing each sum with the next norm ([tensor split](docs/TENSOR-SPLIT.md)).

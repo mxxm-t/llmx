@@ -4083,12 +4083,16 @@ private:
             for (const BufferPtr& b : partials_) x.push_back((float*)b->host_ptr());
             sum(x, n, true);
         }
-        // The members compute as they are called, so send has nothing to start and finish sums.
-        void send(size_t lane, size_t base, size_t rows, size_t width) override {
+        // The members compute as they are called, so send only keeps the lane's residual and finish sums.
+        void send(size_t lane, size_t base, size_t rows, size_t width, const std::vector<Slice>* residual) override {
             if (lane > 1 || size_add(base, rows) > rows_ || width > width_) throw std::logic_error("backend: a sum of a lane, rows or width its collective was not made for");
+            held_[lane] = residual ? *residual : std::vector<Slice>{};
         }
-        void finish(size_t lane, size_t base, size_t rows, size_t width, const std::vector<Slice>* residual) override {
-            send(lane, base, rows, width);
+        void finish(size_t lane, size_t base, size_t rows, size_t width) override {
+            if (lane > 1 || size_add(base, rows) > rows_ || width > width_) throw std::logic_error("backend: a sum of a lane, rows or width its collective was not made for");
+            const std::vector<Slice> kept = std::move(held_[lane]);
+            held_[lane].clear();
+            const std::vector<Slice>* residual = kept.empty() ? nullptr : &kept;
             const size_t n = size_mul(rows, width), first = size_mul(base, width);
             std::vector<float*> x;
             if (residual) {
@@ -4127,6 +4131,7 @@ private:
         CpuBackend& lead_;
         size_t rows_, width_;
         std::vector<BufferPtr> partials_;
+        std::vector<Slice> held_[2];   // per lane, the residual its send was given, empty where it sums in place
     };
 
     int threads_ = 1;

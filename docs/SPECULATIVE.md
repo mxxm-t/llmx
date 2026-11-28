@@ -149,6 +149,7 @@ A reply's rows are decode rows, which a follow-up's prompt class does not share,
 class Proposer {
     virtual Reads reads() const = 0;             // nothing, the committed tokens, the target's final rows, or rows entering listed layers
     virtual size_t block() const;                // the most drafts one chain gives, unbounded unless the drafter bounds it (section 9)
+    virtual size_t fit(size_t k, size_t left) const; // the most drafts up to k whose chain's rows fit in the positions left after the history
     virtual void draft(const Req& r, size_t k, std::vector<uint32_t>& out) = 0;
     virtual void settle(const Req& r, size_t kept) = 0;   // its own history retracted to the kept tokens
 };
@@ -417,6 +418,7 @@ It drafts through the round of section 3 and the embedded proposer (`spec::Embed
   The ids and logits keep their layout, draft i of sequence p at row i * R + p, and `DraftStep` gives a call its count (`ids`) and that stride; the chain's rows, positions and buffers and the fit round k up to whole calls (`draft_calls`, `Model::draft_span`).
 - **The bound it defines.** `spec::Proposer::block` is the most drafts one chain gives, the embedded proposer's from `Model::draft_block`, unbounded for every other proposer and for a drafter of one draft a call; `spec::draft_length` takes it as one more bound beside the pass's columns, so a block drafter never asks past its block while an MTP chain keeps the bound of the pass's mark rows.
   A draft of the history ahead of the proposer (section 8), and the rest of a long draft in `generate`, take no block bound.
+- **The rows a chain writes.** An embedded drafter's chain writes its rows after the history (`Model::draft_span`): k rounded up to whole calls of its block, each with its anchor row, or for DSpine, which cuts its block to the chain, k and the anchor; a batch's chain takes its longest ask's rows for every ask. `spec::Proposer::fit` (`Model::draft_fit`) lowers a count from `spec::draft_length` to the most whose rows fit in the positions the history leaves, so near the end of the context a DSpine chain drafts fewer and a whole DFlash block that no longer fits drafts none, rather than the chain being refused.
 - **Its cache.** A drafter whose plan keeps entries takes one more state layer on the head's device instead of a KV layer, so slots, checkpoints, forks, parking and the host and disk tiers cover it as they cover a trunk layer's; `settle_cache` gives it the plan's cache type with the layers'.
   A draft call reads the slot the history's last stage left and writes its rows past the history into the live slot, which the verify writes again, and takes no KV rows.
 - **A prompt's context rows inside the window.** A drafter whose drafts read only the context rows of the last `ModelPlan::draft_window` positions, DSpark's window rings, has `Model::prefill` clear `BatchEntry::context` on a prompt's slices that end that far or more before the prompt's end and before its kept state, and a pass of such slices alone runs no context call.

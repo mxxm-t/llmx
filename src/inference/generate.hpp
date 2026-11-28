@@ -61,7 +61,7 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
         bool on_device = false;   // the verify takes the proposer's drafts on the device (Model::draft_verify)
         if (drafting) {
             // One request alone: its verify is the pass, so every column its kernels hold is its own.
-            const size_t left = (size_t)gp.max_tokens - gen.size(), room = (size_t)model.context_length() - (size_t)model.n_tokens();
+            const size_t left = (size_t)gp.max_tokens - gen.size(), room = model.positions() - std::min(model.positions(), (size_t)model.n_tokens());
             spec::Record& record = drafting->record;
             if (!rest.empty()) {
                 drafts.swap(rest);
@@ -79,6 +79,7 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
                 if (!k) {
                     k = spec::draft_length(drafting->draft_max, left, room, drafting->proposer->on_device() ? pass_drafts : drafting->draft_max,
                                            drafting->proposer->block(), record.proposer);
+                    k = drafting->proposer->fit(k, room);
                     on_device = k && drafting->proposer->feeds_verify();
                     if (k && !on_device) drafting->proposer->draft(nullptr, history, k, drafts, drafting->images);
                 }

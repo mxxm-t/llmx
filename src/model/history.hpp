@@ -1467,12 +1467,15 @@ inline std::unique_ptr<Model::Chain> Model::draft_begin(const DraftAsk* asks, si
         // A paired drafter writes no state, so it reads the slot the last stage left even where no pass has fed a restored history yet.
         if (!L || (!a.seq->state_.held() && (plan_.draft_pairs.empty() || a.seq->from_[S - 1] == Sequence::kLive)))
             throw std::logic_error("inference: a draft of a history no pass has fed");
-        if (draft_span(a.k) > positions_ - std::min(positions_, L))
-            throw std::runtime_error("inference: context length exceeded (" + std::to_string(positions_) + " tokens)");
         c->order.push_back(i);
         c->steps = std::max(c->steps, a.k);
     }
     if (c->order.empty()) return nullptr;
+    // Every ask's rows are the chain's, which follow its longest ask (draft_span).
+    const size_t span = draft_span(c->steps);
+    for (size_t i : c->order)
+        if (span > positions_ - std::min(positions_, history(*asks[i].seq)))
+            throw std::runtime_error("inference: context length exceeded (" + std::to_string(positions_) + " tokens)");
     c->block = std::max<size_t>(plan_.draft_block, 1);
     c->call_rows = draft_call_rows(plan_);
     // A drafter with anchor rows that attends causally inside its block (DSpine) gives a chain's drafts from a block cut to the longest chain; a DFlash or DFlash2 block runs whole.
@@ -1515,7 +1518,7 @@ inline std::unique_ptr<Model::Chain> Model::draft_begin(const DraftAsk* asks, si
     }
     try {
         // A paired drafter's block reads past the history's last block where its length is a whole number of blocks, so its history's KV on each stage's device is prepared for the block and handed back as a KV drafter's.
-        for (; (kv || paired) && c->prepared < c->kv.size(); ++c->prepared) c->kv[c->prepared]->prepare(draft_span(asks[c->order[c->prepared % R]].k));
+        for (; (kv || paired) && c->prepared < c->kv.size(); ++c->prepared) c->kv[c->prepared]->prepare(span);
         c->rows.resize(steps);
         c->pos.assign(backend::size_mul(backend::size_mul(steps, R), A), 0);
         const size_t K = draft_devices_.size();

@@ -81,6 +81,8 @@ public:
     virtual bool on_device() const { return true; }
     // The most drafts one chain gives, as the drafter defines it, beside the pass's bound on a chain's rows.
     virtual size_t block() const { return SIZE_MAX; }
+    // The most drafts up to k whose chain fits in `left` positions after the history; a proposer whose chain writes no rows of the model's takes k.
+    virtual size_t fit(size_t k, size_t) const { return k; }
     virtual bool on_head() const { return false; }
     // Whether generate's verify may take this proposer's drafts of the model's own sequence on the device (Model::draft_verify) in place of draft.
     virtual bool feeds_verify() const { return false; }
@@ -174,6 +176,7 @@ public:
     bool on_head() const override { return true; }
     bool feeds_verify() const override { return model_.feeds_drafts(); }
     size_t block() const override { return model_.draft_block(); }
+    size_t fit(size_t k, size_t left) const override { return model_.draft_fit(k, left); }
 
 private:
     void batch(Ask* asks, size_t n) {

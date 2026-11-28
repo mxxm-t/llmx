@@ -58,6 +58,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 
+- `generate` and `chat` with a block drafter run to the end of the context ([speculative decoding](docs/SPECULATIVE.md)).
 - `bench --profile` on ROCm and CUDA no longer books the host's launch time into decode kernels, and says how many ops it timed ([usage](docs/USAGE.md)).
 - Small split Vulkan float-weight products no longer overflow to infinity, and add to their output as unsplit ones do ([Vulkan](docs/VULKAN.md#kernel-notes)).
 - GPU tensor groups no longer stall for 30 s and give up a sum when device memory is freed during lane sums ([GPU backends](docs/src/backends-gpu.md)).

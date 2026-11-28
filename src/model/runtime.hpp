@@ -1368,8 +1368,15 @@ public:
     void reserve_drafting();
     // The model's own context's arena for a prompt pass of up to `rows` rows, made as the model is built (build_fitted), so its first pass makes no arena.
     void reserve_prompt(size_t rows);
-    // The draft rows a chain of k drafts takes, k rounded up to whole calls of the drafter's block, each with its anchor rows (draft_call_rows).
-    size_t draft_span(size_t k) const { return draft_calls(plan_, k) * draft_call_rows(plan_); }
+    // The draft rows a chain of k drafts takes, k rounded up to whole calls of the drafter's block, each with its anchor rows (draft_call_rows), or for DSpine, which cuts its block to the chain, k and its anchor rows.
+    size_t draft_span(size_t k) const {
+        return plan_.draft_anchor && plan_.draft_causal && k < std::max<size_t>(plan_.draft_block, 1) ? k + plan_.draft_anchor : draft_calls(plan_, k) * draft_call_rows(plan_);
+    }
+    // The most drafts up to k whose chain fits in `left` positions after a history, 0 where none does.
+    size_t draft_fit(size_t k, size_t left) const {
+        while (k && draft_span(k) > left) --k;
+        return k;
+    }
     void draft(Sequence& s, uint32_t last, size_t k, std::vector<uint32_t>& out) {
         DraftAsk a{&s, last, k, &out};
         draft(&a, 1);

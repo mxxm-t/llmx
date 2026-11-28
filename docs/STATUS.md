@@ -5,6 +5,11 @@
 - **Done:** a `{"R9700", "AMD proprietary"}` row in `tuned_devices` with the measured `tile_from` values 32, 64, 40 and 112, in place of the defaults 32, 64, 64, 64 the card ran; sweep and ratios in DEVICE-TUNING.md (Tile crossover on the R9700).
 - **Left:** code review of the values; the landing's R9700 prompt timing around each threshold (for example 36 and 44 tokens on 8B Q4_K) with a kernel witness. PR 696 adds the same row with its own flags and rebases onto this one, keeping one row.
 - **Test:** no hosted runner has an R9700; the forced-kernel sweep on the box is the check (records in DEVICE-TUNING.md).
+## Block drafters to the context's end (2026-11-28, branch fix/draft-span-context-end on main 381168f90; lands as two commits, the failing test and then the fix)
+- **Goal:** `generate` and `chat` with a DSpine, DFlash2 or DFlash drafter run to the end of the context they were sized for; Qwen3.6-27B Q8_0 with Qwen3.8-27B-DSpine-b16 on the 63-token chat prompt and `-n 256` stopped with "context length exceeded (320 tokens)".
+- **Done:** `Model::draft_span` gives the rows a chain writes, k and the anchor for DSpine, which cuts its block to the chain, instead of the whole block; `draft_begin` checks and prepares every ask for its chain's rows, those of the longest ask; `Model::draft_fit` and `spec::Proposer::fit` lower the proposer's count to the most whose rows fit, so a whole DFlash block that no longer fits drafts none; `generate` takes the room from the model's positions, not the plan's context. `drafters` runs each sidecar's generate to the fixture's context of 16: fails on main with "context length exceeded (16 tokens)" and passes with the fix (pve1, CPU build, `--only drafters --require-tools`, offload job 20261128-215542-861).
+- **Left:** a server batch's chain takes its longest ask's rows for every ask, so a short ask near its reservation's end can still be refused; the scheduler bounds each ask alone.
+- **Gotchas:** generate's room came from `context_length()`, the plan's context, which was never the bound; the tokens left were.
 
 ## README audit (2026-11-28, README2, branch docs/readme-audit on main ad781e61b)
 

@@ -8,6 +8,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <new>
 #include <set>
 #include <string>
 #include <thread>
@@ -332,6 +333,16 @@ int main() {
         std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
         if (!ok) ++failures;
     };
+    // A held launch's argument bytes are the same whatever memory the Args was made in, the gaps alignment leaves included, since a run's key is those bytes (Runs).
+    {
+        alignas(Args) unsigned char m0[sizeof(Args)], m1[sizeof(Args)];
+        std::memset(m0, 0xA5, sizeof m0);
+        std::memset(m1, 0x5A, sizeof m1);
+        const float* p = nullptr;
+        const Args* a0 = new (m0) Args(p, 7, p, 3ull);
+        const Args* a1 = new (m1) Args(p, 7, p, 3ull);
+        require(a0->size == 32 && a1->size == 32 && std::memcmp(a0->bytes, a1->bytes, a0->size) == 0, "a launch's arguments are the same bytes wherever they were made, the gap after an int before a pointer zeroed");
+    }
     {
         GpuBackend<FakeApi> core(0, false);
         Backend& b = core;

@@ -919,7 +919,7 @@ private:
             {ffn_gate_exps, Part::ffn, RoleKind::experts, pre + "ffn_gate_exps.weight", "", E, F, X, Stream::window},
             {ffn_up_exps, Part::ffn, RoleKind::experts, pre + "ffn_up_exps.weight", "", E, F, X, Stream::window},
             {ffn_down_exps, Part::ffn, RoleKind::experts, pre + "ffn_down_exps.weight", "", F, E, X, Stream::window},
-            {ffn_gate_inp_shexp, Part::ffn, RoleKind::norm, pre + "ffn_gate_inp_shexp.weight", "", E, 1, 0, Stream::copy},
+            {ffn_gate_inp_shexp, Part::ffn, RoleKind::matrix, pre + "ffn_gate_inp_shexp.weight", "", E, 1, 0, Stream::copy},
             {ffn_gate_shexp, Part::ffn, RoleKind::matrix, pre + "ffn_gate_shexp.weight", "", E, S, 0, Stream::copy},
             {ffn_up_shexp, Part::ffn, RoleKind::matrix, pre + "ffn_up_shexp.weight", "", E, S, 0, Stream::copy},
             {ffn_down_shexp, Part::ffn, RoleKind::matrix, pre + "ffn_down_shexp.weight", "", S, E, 0, Stream::copy}});

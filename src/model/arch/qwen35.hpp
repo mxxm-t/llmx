@@ -410,13 +410,13 @@ inline void ffn_roles(const Config& c, LayerPlan& layer, const TensorIndex& tens
     }
     const uint64_t X = (uint64_t)c.n_expert, Fe = (uint64_t)c.n_ff_exp, Fs = (uint64_t)c.n_ff_shexp;
     layer.routed = true;
-    // The shared expert's gate is a vector of E weights, one dot product a row, checked as an F32 row.
+    // The shared expert's gate is a vector of E weights, one dot product a row, checked as a matrix of one column of any type, since an MTP block may store it in BF16 beside an F32 trunk.
     layer.roles.insert(layer.roles.end(), {{post_attention_norm, part, RoleKind::norm, pre + "post_attention_norm.weight", "", E, 1, 0, Stream::copy},
                                            {ffn_gate_inp, part, RoleKind::matrix, pre + "ffn_gate_inp.weight", "", E, X, 0, Stream::copy},
                                            {ffn_gate_exps, part, RoleKind::experts, pre + "ffn_gate_exps.weight", "", E, Fe, X, Stream::window},
                                            {ffn_up_exps, part, RoleKind::experts, pre + "ffn_up_exps.weight", "", E, Fe, X, Stream::window},
                                            {ffn_down_exps, part, RoleKind::experts, pre + "ffn_down_exps.weight", "", Fe, E, X, Stream::window},
-                                           {ffn_gate_inp_shexp, part, RoleKind::norm, pre + "ffn_gate_inp_shexp.weight", "", E, 1, 0, Stream::copy},
+                                           {ffn_gate_inp_shexp, part, RoleKind::matrix, pre + "ffn_gate_inp_shexp.weight", "", E, 1, 0, Stream::copy},
                                            {ffn_gate_shexp, part, RoleKind::matrix, pre + "ffn_gate_shexp.weight", "", E, Fs, 0, Stream::copy},
                                            {ffn_up_shexp, part, RoleKind::matrix, pre + "ffn_up_shexp.weight", "", E, Fs, 0, Stream::copy},
                                            {ffn_down_shexp, part, RoleKind::matrix, pre + "ffn_down_shexp.weight", "", Fs, E, 0, Stream::copy}});

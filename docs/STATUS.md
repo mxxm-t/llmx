@@ -72,6 +72,16 @@
 - **Done:** `tests/flags.py` reads registry names with an underscore, so `inkling2_loop` is matrixed (the failing test), and `sensenova_loop` gains a fixture; the fixture's rows expect its native F32 cache (f16 refused, f32 equal to the default), `--yarn` refused for want of a rope, and `--cpu-moe` and `--n-cpu-moe` refused as its feed-forward parts read their layers' state slots, each refusal checked against the code; `server.check_served_ids` holds served ids alone, four at once and after a donor to `generate` in `inkling2` and `minimax`, and `minimax` runs `common.check_drafts`.
 - **Left:** the landing gates. The README serve cells for both models change in docs/readme-serve-cells, in the same stack, after the lookup fix that Inkling's `check_drafts` needs.
 - **Gotchas:** no CHANGELOG line, the change being tests and docs alone.
+## BF16 shared expert gate in an MTP block (2026-11-29, branch fix/mtp-shexp-gate-layout on main f92898f77; lands as two commits, the failing test and then the fix)
+
+**Goal:** `--drafter embedded` loads Qwen3.6-35B-A3B-MTP-Q8_0, which main refused with "incompatible tensor layout blk.40.ffn_gate_inp_shexp.weight".
+**Done:** the cause is the role check, not the backends: the MTP block stores `ffn_gate_inp` and `ffn_gate_inp_shexp` in BF16 beside an F32 trunk, and the gate was declared a norm role, which `role_fits` holds to F32, though every backend reads it as a typed product of one column.
+The gate is now a `RoleKind::matrix` of one column, which `role_fits` (`model/architecture.hpp`) takes stored as a vector `[in]` of any type; qwen35 and qwen4exp declare it so. `arch-qwen35` checks a routed MTP block with a BF16 router and gate against the same file in F32.
+**Checked (dev, the test rig, 2026-11-29):** `arch-qwen35` on the test commit fails with "incompatible tensor layout blk.4.ffn_gate_inp_shexp.weight" and passes on the fix (1340 checks).
+Qwen3.6-35B-A3B-MTP-Q8_0, greedy, 64 tokens, `ids:` lines: ROCm gfx906 dev build on rocm:0,rocm:1 (renderD132+133) gives the same ids with `--drafter embedded --draft-max 4` as without (drafts kept 20/31 7/31 2/31 2/30), and so does Vulkan on vulkan:0,vulkan:1, where they also match main with drafting off; `llmx-backend-rocm-test` passes.
+Qwen3.6-27B-MTP-Q8_0 on the same Vulkan pair gives main's ids with drafting off and on (drafts kept 15/15 13/15 10/14 10/14).
+**Left:** the landing gates: CTest, the CPU suite and byte identity at the landing head.
+**Gotchas:** on Vulkan the trunk's F32 gates now also get `prepare_matrix`'s padded copy, one row a layer, so the fit grows by that much; the values and the fused route are unchanged.
 
 ## README audit (2026-11-28, README2, branch docs/readme-audit on main ad781e61b)
 

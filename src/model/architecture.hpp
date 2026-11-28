@@ -24,7 +24,7 @@ enum class Part : uint8_t { embed, mixer, ffn, head, draft };
 // How the model checks a role's tensor, and whether the fit counts it as a product.
 enum class RoleKind : uint8_t {
     norm,     // F32, [in], trailing axes of one
-    matrix,   // [in, out], trailing axes of one, read by a matrix product
+    matrix,   // [in, out], trailing axes of one, read by a matrix product; one of a single column may be stored as a vector [in]
     gather,   // checked as a matrix, its rows gathered by the embedding
     experts,  // exactly [in, out, experts], a routed stack
     table,    // F32, [in, out], trailing axes of one, or [in, out / sides, sides] (Role::sides), read whole by an op rather than by a matrix product
@@ -72,7 +72,7 @@ struct Role {
 };
 
 // Whether a tensor of `shape` and `type` fits `role` by its kind: a stack's or a sided table's exact three axes, or `in` first, F32 for a norm or a table, `out` second for the rest, or rows inside `tensor_rows`, and every further axis one.
-// A norm and a source of one column are vectors, whose second axis may be absent.
+// A norm and a matrix or source of one column are vectors, whose second axis may be absent.
 inline bool role_fits(const Role& role, const std::vector<uint64_t>& shape, uint32_t type) {
     if (role.kind == RoleKind::experts) {
         const bool run = !role.tensor_rows || (role.first_row <= role.tensor_rows && role.out <= role.tensor_rows - role.first_row);
@@ -80,10 +80,10 @@ inline bool role_fits(const Role& role, const std::vector<uint64_t>& shape, uint
     }
     if (role.kind == RoleKind::table && role.sides)
         return shape.size() == 3 && shape[0] == role.in && shape[2] == role.sides && shape[1] * role.sides == role.out && type == quant::GGML_TYPE_F32;
-    const bool norm = role.kind == RoleKind::norm || (role.kind == RoleKind::source && role.out == 1);
+    const bool norm = role.kind == RoleKind::norm || ((role.kind == RoleKind::source || (role.kind == RoleKind::matrix && !role.tensor_rows)) && role.out == 1);
     bool valid = !shape.empty() && shape[0] == role.in;
     if (norm) {
-        valid = valid && (role.kind == RoleKind::source || type == quant::GGML_TYPE_F32);
+        valid = valid && (role.kind != RoleKind::norm || type == quant::GGML_TYPE_F32);
     } else {
         const bool run = role.tensor_rows && role.kind == RoleKind::matrix && role.first_row <= role.tensor_rows && role.out <= role.tensor_rows - role.first_row;
         valid = valid && shape.size() >= 2 && (role.tensor_rows ? run && shape[1] == role.tensor_rows : shape[1] == role.out);

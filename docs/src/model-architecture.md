@@ -61,7 +61,7 @@ never sees devices, placements, stages or caches beyond what a call hands it.
   The drafter's cache is KV, or a state slot where its `LayerPlan` keeps entries.
   - A `RoleKind` says how a role's tensor is checked and whether the fit
     counts it as a product: `norm` is F32 `[in]`, `matrix` is `[in, out]`
-    read by a product, `gather` is checked as a matrix and gathered by the
+    read by a product, of one column also stored as a vector `[in]`, `gather` is checked as a matrix and gathered by the
     embedding, `experts` is exactly `[in, out, experts]`, and `table` is
     an F32 `[in, out]` an op reads whole, such as a convolution's taps, or
     one a role with `sides` set holds as exactly `[in, out / sides, sides]`,

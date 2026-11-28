@@ -244,7 +244,7 @@ Shapes are in GGUF order, input width first, as `llmx info` prints them.
 | `blk.N.ffn_gate_inp.weight` | [E, X] | all, qwen35moe | the router; F32 in the decoder layers (types, below) |
 | `blk.N.ffn_gate_exps.weight`, `blk.N.ffn_up_exps.weight` | [E, Fe, X] | all, qwen35moe | |
 | `blk.N.ffn_down_exps.weight` | [Fe, E, X] | all, qwen35moe | |
-| `blk.N.ffn_gate_inp_shexp.weight` | [E] | all, qwen35moe | the shared expert's gate, F32 in the decoder layers (types, below); HF's `shared_expert_gate`, [1, E] there |
+| `blk.N.ffn_gate_inp_shexp.weight` | [E] | all, qwen35moe | the shared expert's gate, F32 in the decoder layers and BF16 in some MTP blocks (types, below), read as a one-column product; HF's `shared_expert_gate`, [1, E] there |
 | `blk.N.ffn_gate_shexp.weight`, `blk.N.ffn_up_shexp.weight` | [E, Fs] | all, qwen35moe | |
 | `blk.N.ffn_down_shexp.weight` | [Fs, E] | all, qwen35moe | |
 | `blk.L.nextn.eh_proj.weight` | [2E, E] | MTP | HF's `mtp.fc` |
@@ -256,7 +256,7 @@ The MTP block's attention, norm and FFN tensors sit under `blk.L` with the names
 Types in the files here:
 
 - The norms, `ssm_a`, `ssm_dt.bias` and `ssm_conv1d` are F32, and so are the router and the shared expert's gate of every decoder layer.
-  The MTP block of the Qwen3.6-35B-A3B-MTP Q8_0 and UD-Q4_K_XL files stores its router and shared expert's gate in BF16.
+  The MTP block of the Qwen3.6-35B-A3B-MTP Q8_0 and UD-Q4_K_XL files stores its router and shared expert's gate in BF16, and both load as products of their stored type.
 - `ssm_alpha` and `ssm_beta` are quantized in most files, although they have only 16 to 64 output rows.
   The Qwen3.6-27B-MTP Q4_1 and Qwen3.6-35B-A3B-MTP UD-Q4_K_XL files store them in F32, and the Qwen3.6-27B BF16, Qwen3.5-35B-A3B-UD-Q8_K_XL and Qwen3.5-122B-A10B-UD-Q8_K_XL files store them in BF16 or F16.
 - Mixed files mix types within a layer: in the 27B Q4_K_M, layer 0's `attn_qkv` is Q6_K while its `attn_gate`, `ssm_alpha` and `ssm_beta` are Q4_K, and in the 0.8B `attn_qkv` is Q5_K.

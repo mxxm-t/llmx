@@ -66,6 +66,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - In a memory-limited container, a model read earlier no longer takes room from the next load ([host memory](docs/src/core-host_memory.md)).
 - `serve` with a block drafter keeps a batch's drafts when one request nears its context's end ([speculative decoding](docs/SPECULATIVE.md)).
 - Qwen, MiniMax and SenseNova-Loop files with `attention.sliding_window` are refused at load ([registry](docs/src/model-arch-registry.md)).
+- `--drafter embedded` loads Qwen3.6-35B-A3B-MTP, whose MTP block stores its shared expert's gate in BF16 ([Qwen3.5](docs/QWEN35.md)).
 - `bench --profile` on ROCm and CUDA no longer books the host's launch time into decode kernels, and says how many ops it timed ([usage](docs/USAGE.md)).
 - Small split Vulkan float-weight products no longer overflow to infinity, and add to their output as unsplit ones do ([Vulkan](docs/VULKAN.md#kernel-notes)).
 - GPU tensor groups no longer stall for 30 s and give up a sum when device memory is freed during lane sums ([GPU backends](docs/src/backends-gpu.md)).

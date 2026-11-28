@@ -797,3 +797,118 @@ Qwen3.6-27B Q8_0 `--dtype int8` tg128 tok/s, 6 interleaved rounds a take, gfx906
 
 C adds one unused kernel to the f32 module and moved tw2 by +0.5% alone; S0 is S with the split forced off, the same GPU code object, and measures the base, so the split's own gain at tw2 is +0.33 tok/s (+0.7%), about 1.2 us a sum against the matbench's 1.8.
 Taking the sum inside the next one-block norm loses: with the push and take on that one block, 0.8 to 4.4 us behind split plus norm; with wide push blocks and block 0 taking before the unchanged norm, 0.7 to 1.4 us ahead of split plus norm in matbench (one launch fewer), not integrated (sums104/mb, mb5.cpp).
+
+## Microbenchmark translation (2026-11-28, KCAL1 and KCAL2, branch kcal1/calibration on main 5cfe8cb1c)
+
+How well a per-op microbenchmark at a model's real shapes predicts the model's own time, so kernel work can target a model no card holds.
+Three figures per op and phase: a, the shape bench (`tools/shape_bench.cpp`, target `llmx-shape-bench`) device time a call times the calls a pass; b, the same kernel's time in `llmx bench --profile` on the real model; c, the pass time from `llmx bench` tok/s.
+Phases: tg128 from an empty history (shape bench rows 1, context 64), pp512 (rows 512), pp2048 (four 512-row slices at contexts 0, 512, 1024 and 1536, as the model slices it; one 2048-row call picks `matmul_tile_q8_tall`, which the model never runs).
+The shape bench groups layers by identical roles, shapes and types, rotates each cell over weight copies past a 256 MB ring and over 8 KV or state layers and 16 inputs, warms each cell for 200 ms of back-to-back calls and times at least 100 ms; `--untimed` gives wall time without timestamps (u).
+Records: rig `kcal1/r2-V` (MI50 RADV, renderD136), `kcal1/out-R` (MI50 ROCm 7.2.1, first shape bench build: 50 calls, no long warmup), `kcal1/r97` (R9700, Windows AMD Vulkan driver, box contention not monitored), tables by `kcal1/analyze.py`.
+
+### Pass sums, Qwen3 Q8_0, one device
+
+| device | model | phase | sum a ms | sum b ms | b/a | c ms | c/sum(b) | c/u |
+|---|---|---|---|---|---|---|---|---|
+| MI50 RADV | 0.6B | tg128 | 2.77 | 2.05 | 0.74 | 2.76 (363 tok/s) | 1.34 | 0.95 |
+| MI50 RADV | 0.6B | pp512 | 56.5 | 59.0 | 1.05 | 57.6 | 0.98 | 1.00 |
+| MI50 RADV | 0.6B | pp2048 | 311.1 | 304.7 | 0.98 | 308.0 | 1.01 | 0.97 |
+| MI50 RADV | 8B | tg128 | 12.68 | 12.23 | 0.96 | 13.66 (73.2 tok/s) | 1.12 | 1.04 |
+| MI50 RADV | 8B | pp512 | 583.1 | 594.3 | 1.02 | 595.0 | 1.00 | 1.02 |
+| MI50 RADV | 8B | pp2048 | 2520.7 | 2560.5 | 1.02 | 2560.9 | 1.00 | 1.01 |
+| MI50 ROCm | 0.6B | tg128 | 4.01 | 4.03 | 1.00 | 2.53 (395 tok/s) | 0.63 | 1.00 |
+| MI50 ROCm | 0.6B | pp512 | 54.2 | 55.2 | 1.02 | 53.7 | 0.97 | 1.01 |
+| MI50 ROCm | 8B | tg128 | 15.45 | 16.13 | 1.04 | 13.48 (74.2 tok/s) | 0.84 | 1.01 |
+| MI50 ROCm | 8B | pp512 | 556.2 | 571.8 | 1.03 | 567.9 | 0.99 | 1.02 |
+| R9700 Vulkan | 0.6B | tg128 | 2.35 | 1.50 | 0.64 | 1.75 (571 tok/s) | 1.17 | 0.88 |
+| R9700 Vulkan | 0.6B | pp512 | 43.6 | 51.0 | 1.17 | 40.5 | 0.79 | 0.89 |
+| R9700 Vulkan | 0.6B | pp2048 | 211.2 | 215.6 | 1.02 | 214.4 | 0.99 | 0.98 |
+| R9700 Vulkan | 8B | tg128 | 13.88 | 13.59 | 0.98 | 13.86 (72.2 tok/s) | 1.02 | 1.01 |
+| R9700 Vulkan | 8B | pp512 | 481.6 | 491.9 | 1.02 | 481.7 | 0.98 | 1.00 |
+| R9700 Vulkan | 8B | pp2048 | 2061.1 | 2077.1 | 1.01 | 2067.1 | 1.00 | 1.00 |
+
+ROCm pp2048 rows of the first build ran one 2048-row call and are left out.
+
+### Per op, against the prior
+
+The prior (Fable, 11-28) was b/a 1.0-1.1 for weight products over 4 MB, 1.3-1.6 for small kernels, plus 2.4-4 us a dependent launch on ROCm.
+- Weight products hold the prior everywhere: decode products 0.99 (MI50 RADV and R9700, 8B), 1.05-1.06 (MI50 ROCm); prompt tiles 1.00-1.03 on all three.
+- Small decode kernels miss it the other way on Vulkan: alone they measure slower than in the model, attention_vec 0.62-0.88 and attention_merge 0.26-0.52, 0.6B products 0.73-0.83 (R9700, MI50 RADV), so a pass of small kernels is overpredicted by up to 1.5x (0.6B tg sum 0.64-0.74). On ROCm small kernels sit at 0.96-1.18.
+- The cause is the clock, not the timestamps (KCAL3, rig `kcal1/clk`). Sampling `pp_dpm_sclk` every 28 ms, read-only, on renderD128 put the MI50 at 930 MHz in about 60% of samples during the isolated 0.6B decode cells, with short rises to 1725 MHz. Through `llmx bench` it stayed at 1725 MHz. A chain of small kernels on its own leaves the device idle enough for its power management to drop the clock; in the model the products between them keep it up.
+- The start-stamp hypothesis (the TOP_OF_PIPE stamp counting queueing behind the predecessor) does not hold for ordered calls, because RADV emits the pending barrier's flush before the stamp. Its removal arm, a BOTTOM_OF_PIPE start stamp, was dropped before running: back-to-back BOTTOM stamps tile the timeline, so their sum equals the timed wall by construction.
+- The stamps do overlap inside an unordered region. In the 27B `delta_step` cell, whose products run under `unordered(true)`, the stamp sum was 232 us a call against an untimed wall of 163 us. There the sum of kernel times in `--profile` double counts, and the untimed wall is the reading to use.
+- The harness fix (KCAL3, redesigned by KCAL4): in a decode cell (rows 1), every call runs after repeats of a spacer, the pass's largest layer product other than the head and the routed step, as many as make the spacer three times the cell's own wall, so the device stays about 75% busy as between a model's products. Blocks of the spacer alone, as many spacer calls as the cell's block holds, are interleaved with the cell's and subtracted from its wall and, kernel by kernel, from its device time. Where the cell and the spacer share a kernel the difference is noisy and can go negative (27B ssm_out -12.86 us, R9700 8B attn_output -8.22 us with one spacer call); the head's kernels carry " head" and the small kernels' names differ from the spacer's, so those come out exact.
+- With one spacer call, MI50 RADV small decode kernels came to b/a 1.04-1.14 (rms_norm 1.13 and 1.14, attention_vec 1.10 and 1.04 on 0.6B and 8B; 27B 0.98-1.08), from 0.26-0.88 alone; decode c/u 1.09 (0.6B), 1.06 (8B), 1.01 (27B). MI50 ROCm: c/u 0.97 on 0.6B and 8B. On the R9700 small kernels stayed at b/a 0.53-0.72 and c/u moved to 1.07 (0.6B) and 0.99 (8B), and a split of device time by position in the issue order (KCAL4) missed the head on 0.6B, 8B and the Next-shaped file (dev 5.3, 57 and 13 us against walls of 235, 1042 and 822 us; right on 122B, 1288 against 1291 us), because a call's ops depend on what ran before it: the backend skips `quantize_x` while an input's 8-bit twin is current, a spacer that quantizes its own input displaces it, and the head then issues one op more than 16 back-to-back calls of it counted (Fable a0158f1a). The split by name above replaced it, and on the R9700 (KCAL6, `C:/mxh/kcal6/r97h`) it puts the head right: 0.6B dev 226 against a wall of 229 us, 8B 967 against 1043. Names the spacer also issues still come out noisy there, the 0.6B spacer's `matmul_row_q8w` leaving -6 to -40 us in cells that run none, so a decode pass is read from untimed walls (c/u 1.02 on 0.6B, 0.99 on 8B) and per-name device time only for kernels the spacer does not issue. A single spacer did not hold the MI50 clock either (930 MHz in 2399 of 3060 samples over the whole run), so the repeats above replace it.
+- The launch term: what the profile does not cover is c - sum(b), 0.7 ms a token on 0.6B RADV (277 dispatches, 2.5 us each) and 1.4 ms on 8B RADV (355, 4.0 us); on R9700 0.25 ms and 0.27 ms (0.7-0.9 us a dispatch).
+- ROCm decode b is still high after PROFFIX1 (`fix/profile-host-gaps`, b8895b125, in the base): b exceeds c by 19% on 8B and 59% on 0.6B, and only the first 4096 ops (about 11 tokens) are timed, so ROCm tg b/a and c/sum(b) above are not trusted. The untimed shape-bench wall is: c/u 1.00-1.01 on ROCm decode.
+- Prompt passes: c/sum(b) 0.97-1.01 and c/u 0.97-1.02 on all three devices for 8B; one outlier, R9700 0.6B pp512 (b 51.0 against c 40.5), is a profile-run effect, not a kernel one.
+
+Rule for targeting a model no card holds, from these: predict a pass from the first-K fit of the real graph (below), times the measured c/u where the shape route is used; use a for attribution and products (b/a 0.99-1.06), not for a decode token.
+
+### First-K fits
+
+`tools/gguf_layers.py` writes the first K layers with real weights; `llmx bench` on K = 4, 8 and 16 gives t(K) = fixed + K x slope from the two largest K, predicted at the full depth (rig `kcal1/fitk.py`).
+
+| device | model | tg128 pred/full | pp512 pred/full | pp2048 pred/full | K=4 residual (tg) |
+|---|---|---|---|---|---|
+| MI50 RADV | Qwen3-8B Q8_0 | 1.075 (78.7 vs 73.2 tok/s, full arm at load 19-25; 1.001 interleaved, below) | 1.004 | 1.000 | -3.7% |
+| MI50 RADV | Qwen3.6-27B MTP Q8_0 | 0.994 (23.6 vs 23.75) | 1.004 | 1.005 | -0.9% |
+| R9700 Vulkan | Qwen3-8B Q8_0 | 0.996 (71.9 vs 72.17) | 0.995 | 0.996 | +0.4% |
+| MI50 ROCm | Qwen3.6-27B MTP Q8_0 | 1.009 (22.9 vs 22.73) | 1.001 | 1.001 | +0.1% |
+| MI50 ROCm | Qwen3.6-35B-A3B Q4_K_M | 1.020 (103.8 vs 101.76) | 0.986 | 0.994 | -1.5% |
+
+The 8B tg miss on MI50 RADV was the full arm's host load, not the fit (KCAL5, rig `kcal1/ck8`): that full run locked at load 19-25 and read 73.20 +- 4.50 tok/s, while the same card and binary at load 12 read 77.56 +- 0.03. Rerun interleaved, full file, L16 and L8 in four rounds on renderD134 at load 16-20 (prompt 16, tg128, 3 runs a cell), the full file read 76.82-77.65 tok/s and each round's own 8/16 fit predicted it at 0.994-1.014 (mean 1.001). The 35B-A3B full arm locked at load 25 against 8-15 for its first-K arms, so its +3.2% likely shares the cause. Bands for first-K decode with both arms in one hold: +-1.5% dense (MI50 RADV, R9700), +-4% routed (Fable a979d891); a fit from K=4 and 8 reads 3-6% slow (8B 0.968, 35B 0.939), so the two largest K should be 8 and 16; prompt passes +-2%.
+The 122B UD-Q8_K_XL file reads the same bytes a token in every layer (278.6 MiB, `kcal1/lbytes.py`), so its first layers stand for all; the 35B-A3B Q4_K_M first 8 read 3% more than its mean.
+
+### Predictions for models no card holds (KCAL7)
+
+Layer split, one request: a pass is one card's first-K fit, t = fixed + layers x slope, plus the hand-over between cards fitted on Qwen3.6-35B-A3B Q4_K_M over 1, 2 and 3 cards (rig `kcal1/ls35`, `C:/mxh/kcal6/pred.py`).
+Decode adds a hop a card boundary: 0.26 ms on RADV with no one-off, 0.37 ms once plus 0.29 a boundary on ROCm.
+A prompt pipelines across cards: 35B-A3B pp2048 on 1, 2 and 3 cards read 1265, 1926 and 2430 tok/s on RADV and 1561, 2516 and 2978 on ROCm, which T_n = (sqrt(T_1 / n) + sqrt((n - 1) f))^2 fits with a hand-over term f per boundary; f is measured at 2 and 3 cards and carried to 6 as a/n + h with a scaled by 48/40 layers.
+Tensor width 2 scales the one-card pass by the measured 35B-A3B Q4_K_M ratio of width 2 to one card on the same backend and phase (rig `kcal1/tw35`): RADV tg 132.1 to 106.2 tok/s, pp512 1320 to 1934, pp2048 1265 to 1872; ROCm tg 102.5 to 117.0, pp512 1473 to 1952, pp2048 1561 to 2490.
+A model splits by width only where the width divides its KV heads or is a multiple of them and leaves whole quant blocks (TENSOR-SPLIT.md), so the Next-shaped Q4_K_M file and 122B (2 KV heads each) take width 2, and the Vulkan backend on Windows forms no group, so the R9700 has no width rows.
+Next-shaped: the 35B-A3B Q4_K_M layers with 512 experts, 10 used (`tools/gguf_layers.py --experts 512 --experts-used 10`), 48 layers, about 49 GB; 122B: Qwen3.5-122B-A10B UD-Q8_K_XL, 48 layers, 170.8 GB (3.51 GB a layer plus 2.35 GB).
+Fits: MI50 Next from K = 8 and 16 (rig `kcal1/r2-V`, `kcal1/r2-R`), 122B from K = 4 and 6 (`kcal1/k122`, `kcal1/k122b`).
+The R9700 Next fit uses the smaller K the link allowed (K = 4 and 8, `C:/mxh/kcal7/r97j`), times the MI50 RADV ratio of its large-K to its small-K fit of the same file (Next tg 0.931, pp512 0.973, pp2048 0.969; 122B 0.971, 0.993, 0.949).
+
+| model | device, cards, layout | tg128 tok/s | pp512 tok/s | pp2048 tok/s | band (tg / pp) |
+|---|---|---|---|---|---|
+| Next-shaped | 1 MI50 RADV (does not fit, per-card base) | 106.4 | 922 | 891 | |
+| Next-shaped | 2 MI50 RADV, layer split | 103.5 | 1079 | 1413 | -6/+5% / +-8% |
+| Next-shaped | 2 MI50 RADV, tensor width 2 | 85.5 | 1351 | 1318 | ratio only, no band |
+| Next-shaped | 1 MI50 ROCm (does not fit, per-card base) | 81.3 | 970 | 1097 | |
+| Next-shaped | 2 MI50 ROCm, layer split | 77.2 | 1451 | 1828 | -6/+5% / +-8% |
+| Next-shaped | 2 MI50 ROCm, tensor width 2 | 92.8 | 1286 | 1749 | +-8% |
+| Next-shaped | 1 R9700 (does not fit, per-card base) | 155.7 | 814 | 814 | |
+| Next-shaped | 2 R9700, layer split (RADV hand-over as proxy) | 149.6 | 981* | 1304* | -10/+8% / -25/+10% |
+| 122B | 1 MI50 RADV (per-card base) | 37.5 | 243 | 245 | |
+| 122B | 6 MI50 RADV, layer split | 35.7 | 657* | 952* | -6/+5% / -25/+10% |
+| 122B | 6 MI50 RADV, 3 groups of width 2 | 29.7* | 637* | 847* | ratio only, no band |
+| 122B | 1 MI50 ROCm (per-card base) | 33.8 | 158 | 164 | |
+| 122B | 6 MI50 ROCm, layer split | 31.8 | 563* | 669* | -6/+5% / -25/+10% |
+| 122B | 6 MI50 ROCm, 3 groups of width 2 | 37.2* | 481* | 642* | +-25% |
+| 122B | 1 R9700 (per-card base, from K = 2) | 35.4* | 428* | 432* | |
+| 122B | 6 R9700, layer split (RADV hand-over as proxy) | 33.9* | 942* | 1481* | -12/+10% / -30/+15% |
+
+Starred figures are extrapolated beyond what was measured: 6-card prompts from the 35B-A3B hand-over on at most 3 cards, groups of width 2 handing over between groups as single cards do (unmeasured), two R9700s from the MI50 RADV hand-over, since no second R9700 was in the box, and the R9700 122B pass from its K = 2 file alone, as the MI50 RADV full-depth fit times the R9700 to MI50 ratio at K = 2 (tg 1.057, pp512 0.569, pp2048 0.568), its K = 4 file still on the box link at 2-4 MB/s.
+The bands follow the calibration: first-K decode +-1.5% dense and +-4% routed with matched host load (8B, 27B, 35B-A3B; on ROCm the 35B-A3B fit read 1.020, 0.986 and 0.994 of the full file and 27B 1.009, 1.001 and 1.001), prompt +-2%, widened by the layer-split hand-over, by the Next-shaped file standing in for Qwen3-Next's own weights (Fable a979d891), by the width ratio taken from another model (Fable afe70765: ROCm +-8% for the Next-shaped file, +-25% for 122B, whose groups hand over unmeasured; RADV no band, as Sums per tensor width (below) gives) and, on the R9700, by the small-K correction taken from the MI50.
+ROCm decode of the routed 35B-A3B matches its shape-bench untimed wall at c/u 0.98, pp512 0.92 (`kcal1/moe-R` walls against `kcal1/r2-R`).
+
+### Sums per tensor width (KCAL7)
+
+KCAL6's model of a width-w decode token, t(w) = F + M / w + S x s, with one cost s a sum fitted at width 2 on Qwen3.6-27B Q8_0, put width 4 on RADV at 54.7 tok/s against 41.39 measured.
+27B refuses width 3 (4 KV heads, 16 delta-net groups), so the cost a sum is measured per width on synthetic qwen3 Q8_0 files instead, hidden 5120, 24 heads over 12 KV heads, ffn 17280, 2 and 8 layers, and 8 layers at ffn 8640 and 8448 to separate product scaling, at widths 1 to 4 on four MI50s (rig `kcal1/tw3`, `kcal1/tw3q`, generator `kcal1/syngen.py`, analysis `kcal1/syn.py`).
+From the slope of the 8-layer file over the 2-layer one, two sums a layer, the effective cost s(w) = (slope(w) - slope(1) / w) / 2:
+
+| backend | s(2) us | s(3) us | s(4) us | in-place sum of 5120 floats, w 2 / 3 / 4 |
+|---|---|---|---|---|
+| ROCm | 22.4 | 28.2 | 37.4 (the half-ffn file ran slower at width 4 than at 3, so not a cost) | 7 / 11 / 15 us |
+| RADV | 76.6 | 89.7 | 100.2 | not printed |
+
+On ROCm the product share scales as 1/w at widths 2 and 3 (the ffn pair gives 0.484 and 0.290), so s(w) is the sum and its wait on the slowest member, about three times the isolated sum. With S = 129 sums a token on 27B and F 2.29, M 41.70 ms from width 1 and 2, width 4 reads 57.0 tok/s at s(4) 37.4 us (-7.2% against 61.43 measured) and 64.1 at a constant 22.4 (+4.3%); the measured 16.28 ms implies 27.6 us a sum, so on ROCm a sum costs 22 to 37 us at widths 2 to 4, bracketed by one validation point, not fitted (Fable afe70765).
+On RADV the products scale worse than 1/w (0.59 and 0.67 at width 2 from the two ffn pairs, taken in holds at host load 20-27 and 6, with 8-layer rounds 8% apart), and 27B's width 1 and 2 give F below zero, so the same model puts width 4 at 49.7 tok/s against 41.39 (+20%): the cost a sum growing with width explains about a third of KCAL6's miss, and RADV has no fit yet, so its width rows quote the measured ratio with no band (Fable afe70765).
+
+### Shape bench fixes for routed layers (KCAL4)
+
+- 35B-A3B gave empty files on RADV and the Next-shaped and 122B files "matrix outside its allocation" on the R9700: the shared expert's weights were freed when their cell was built, while `MoeShared` kept their raw buffer pointers (a backtrace under rocgdb on the CPU backend stopped in `CpuBackend::mat` from `moe_step`). They are now kept beside the cells.
+- The 122B 512-row cells then ran out of the R9700's memory: the activation slots were sized by the experts used twice over (26 GB for 16 slots); they now hold one pick's rows per expert used, the shared expert's past them and the picks' down outputs.

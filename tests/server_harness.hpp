@@ -309,7 +309,7 @@ inline void ledger(const server::Scheduler::Stats& s, const infer::Model& model,
 }
 
 // Runs `waves` through one scheduler over `model` with `passes` in flight (the scheduler's own number when 0) and `host` bytes of host memory for evicted donors, each pass priced by `stage_ms` where given.
-// With a `proposer` it drafts up to `draft_max` a verify, `priced` by measured pass cost or by decode columns; a wave is fully queued before any pass retires, which `observe` sees.
+// With a `proposer` it drafts up to `draft_max` a verify, `priced` by measured pass cost or by decode columns; the first wave is fully queued before the first pass starts, which `observe` sees.
 inline std::vector<Reply> serve(infer::Model& model, const bpe::Tokenizer& tok, size_t max_seqs,
                          const std::vector<std::vector<Req>>& waves, server::Scheduler::Stats* stats = nullptr, size_t passes = 0,
                          size_t host = 0, infer::spec::Proposer* proposer = nullptr, size_t draft_max = 0, bool priced = false,
@@ -327,7 +327,7 @@ inline std::vector<Reply> serve(infer::Model& model, const bpe::Tokenizer& tok, 
                 prompt_rows += t.from[e] + row < t.requests[e]->prompt_tokens();
         if (observe) observe(t);
     };
-    std::thread runner([&] { sched.run(); });
+    std::thread runner;
     std::vector<Reply> replies;
     try {
         for (const auto& wave : waves) {
@@ -336,6 +336,7 @@ inline std::vector<Reply> serve(infer::Model& model, const bpe::Tokenizer& tok, 
                 std::lock_guard<std::mutex> lock(submitting);
                 for (const Req& r : wave) handles.push_back(sched.submit(r.prompt, params_of(r), std::numeric_limits<size_t>::max(), 0, server::Request::Clock::now(), {}, images_of(r)));
             }
+            if (!runner.joinable()) runner = std::thread([&] { sched.run(); });
             for (auto& h : handles) replies.push_back(drain(*h));
             const auto current = sched.stats();
             ledger(current, model, "after a wave");
@@ -347,11 +348,11 @@ inline std::vector<Reply> serve(infer::Model& model, const bpe::Tokenizer& tok, 
         if (stats) *stats = sched.stats();
     } catch (...) {
         sched.stop();
-        runner.join();
+        if (runner.joinable()) runner.join();
         throw;
     }
     sched.stop();
-    runner.join();
+    if (runner.joinable()) runner.join();
     return replies;
 }
 

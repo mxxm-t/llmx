@@ -244,6 +244,63 @@ struct Astray final : infer::spec::Proposer {
     bool on_device() const override { return false; }
 };
 
+// A proposer whose chain takes its longest ask's rows, k and one anchor row a chain, for every ask, as DSpine's does (Model::draft_begin), and throws where an ask's history leaves the model too few positions for them.
+// It drafts each request's reply alone, so every draft is kept and both requests ask for as many as their room allows.
+struct LongestRows final : infer::spec::Proposer {
+    const infer::Model& model;
+    std::vector<std::pair<std::vector<uint32_t>, Reply>> replies;   // each request's prompt and its reply alone
+    mutable size_t cut = 0;   // fits that gave fewer drafts than asked, which only the scheduler's check of an asker's room against the chain asks for
+    explicit LongestRows(const infer::Model& m) : model(m) {}
+    void draft(infer::Sequence*, const std::vector<uint32_t>& h, size_t k, std::vector<uint32_t>& out, const infer::spec::ImageRows& = {}) override {
+        out.assign(k, 0);
+        for (const auto& [prompt, reply] : replies)
+            if (h.size() >= prompt.size() && std::equal(prompt.begin(), prompt.end(), h.begin()))
+                for (size_t j = 0, at = h.size() - prompt.size(); j < k && at + j < reply.size(); ++j) out[j] = reply[at + j].id;
+    }
+    void draft_all(Ask* asks, size_t n) override {
+        size_t longest = 0;
+        for (size_t i = 0; i < n; ++i) longest = std::max(longest, asks[i].k);
+        for (size_t i = 0; i < n; ++i)
+            if (asks[i].k && longest + 1 > model.positions() - std::min(model.positions(), asks[i].seq->length()))
+                throw std::runtime_error("context length exceeded (" + std::to_string(model.positions()) + " tokens)");
+        infer::spec::Proposer::draft_all(asks, n);
+    }
+    bool on_device() const override { return false; }
+    size_t fit(size_t k, size_t left) const override {
+        size_t f = k;
+        while (f && f + 1 > left) --f;
+        cut += f < k;
+        return f;
+    }
+};
+
+// A request whose reply runs to the last of the model's positions beside one with room: with two tokens left it asks one draft, and a chain of the other's three would not fit its history.
+// The scheduler leaves it out of the chain in those passes, so no draft fails and both replies are their replies alone.
+void chain_room(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const std::string what = "a reply to the end of the positions beside one with room, a chain of the longest ask's rows";
+    const Make plain = on(weights, [] { return cpus(1); });
+    const Make drafting = on(weights, [] { return wide(1); }, 8, 0, 4, kDraftMax + 1);
+    const size_t pool = 8192;
+    const size_t positions = drafting(pool, 0)->positions();
+    require(positions > 64 && positions <= 4096, what + ": the model holds " + std::to_string(positions) + " positions");
+    const std::vector<Req> reqs{{prompt_of(7, positions - 23, vocab), 23}, {prompt_of(9, 30, vocab), 120}};
+    std::vector<Reply> alone;
+    for (const Req& r : reqs) {
+        auto model = plain(pool, 0);
+        alone.push_back(serve(*model, tok, 2, {{r}}, nullptr, 1).back());
+    }
+    auto model = drafting(pool, static_cast<int>(reqs[0].prompt.size() + reqs[1].prompt.size()));
+    LongestRows proposer(*model);
+    for (size_t i = 0; i < reqs.size(); ++i) proposer.replies.emplace_back(reqs[i].prompt, alone[i]);
+    server::Scheduler::Stats stats;
+    // One ubatch holds both prompts, so both decode together from the second pass and no price or timing decides who is in a pass.
+    const std::vector<Reply> got = serve(*model, tok, 2, {reqs}, &stats, 1, 0, &proposer, kDraftMax);
+    for (size_t i = 0; i < reqs.size(); ++i) same(alone[i], got[i], what + ", request " + std::to_string(i));
+    require(stats.draft_failures == 0, what + ": " + std::to_string(stats.draft_failures) + " drafts failed");
+    require(total(stats.kept) > 0 && proposer.cut > 0, what + ": " + std::to_string(total(stats.kept)) + " drafts kept, " + std::to_string(proposer.cut) + " asks left out of a chain");
+    std::cout << "server-spec: " << what << ": " << total(stats.kept) << " of " << total(stats.drafted) << " drafts kept, " << proposer.cut << " asks left out of a chain" << std::endl;
+}
+
 // Lookup ahead of a proposer in the scheduler (docs/SPECULATIVE.md, section 8): greedy replies that come to repeat themselves draft their own continuation, the proposer drafting for the others in the same passes, each reply its own alone.
 void own_history(const Make& plain, const Make& drafting, const bpe::Tokenizer& tok, uint32_t vocab, size_t stages, const std::string& what) {
     const MakeProposer astray = [vocab](infer::Model&) {
@@ -1128,6 +1185,7 @@ int main(int argc, char** argv) {
         resumed_by_fork(on(hybrid, [] { return cpus(1); }, 4, 3), on(hybrid, [] { return wide(1); }, 4, 3, 4, kDraftMax + 1, true), embedded, hybrid_tok, hybrid_vocab,
                         "a request resumed by a fork of its whole history, the hybrid model with its embedded drafter");
         drafts_while_one_waits(on(q8, [] { return cpus(1); }), on(q8, [] { return wide(1); }, 8, 0, 4, kDraftMax + 1), lookup, q8_tok, q8_vocab, "drafts while a request waits, Q8_0 with lookup");
+        chain_room(q8, q8_tok, q8_vocab);
         columns_to_likelier(on(q8, [] { return cpus(1); }), on(q8, [] { return wide(1); }, 8, 0, 4, 15), q8_tok, q8_vocab);
         timed_phases(on(hybrid, [] { return cpus(1); }, 4), on(hybrid, [] { return wide(1); }, 4, 0, 4, kDraftMax + 1, true), embedded, hybrid_tok, hybrid_vocab,
                      "a timed scheduler, the hybrid model with its embedded drafter");

@@ -265,7 +265,25 @@ def check_dspine(directory, tool, variant="dspine"):
     off = common.run_process(["generate", target, "ababab", "-n", "1", "--verbose", "--drafter", "off"])
     prompt = int(re.search(rb"^prompt tokens: (\d+)$", common.cli_stdout(off.stdout), re.M)[1])
     common.check_drafts("drafters %s to the context's end" % variant, target, n=16 - prompt, drafter=sidecar)
+    check_dspine_served(target, sidecar, variant)
     return worst
+
+
+def check_dspine_served(target, sidecar, variant):
+    """Served at once, a reply near the context's end beside one with room: a chain takes its longest ask's rows, so the nearer reply sits a chain out rather than failing it, and each reply is its reply alone."""
+    import server
+    bodies = []
+    for text in ("abababababab", "ab"):
+        p = common.run_process(["generate", target, text, "-n", "1", "--verbose", "--drafter", "off"])
+        prompt = int(re.search(rb"^prompt tokens: (\d+)$", common.cli_stdout(p.stdout), re.M)[1])
+        bodies.append({"prompt": text, "temperature": 0, "max_tokens": 16 - prompt, "ignore_eos": True})
+    srv = server.Server(target, "--max-seqs", "2", "--drafter", sidecar)
+    try:
+        server.alone_and_together(srv, bodies)
+        drafting = srv.get("/v1/health")["drafting"]["since_start"]
+        assert drafting["drafted"] > 0 and drafting["failed"] == 0, "drafters %s served to the context's end: %r" % (variant, drafting)
+    finally:
+        srv.close()
 
 
 def run(require=False):

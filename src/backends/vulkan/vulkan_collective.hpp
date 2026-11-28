@@ -237,9 +237,11 @@ public:
         summed(own, n, true);
     }
 
-    void send(size_t lane, size_t base, size_t rows, size_t width) override {
+    void send(size_t lane, size_t base, size_t rows, size_t width, const std::vector<Slice>* residual) override {
         const size_t W = members_.size(), at = size_mul(size_mul(base, width), sizeof(float)), bytes = size_mul(size_mul(rows, width), sizeof(float));
-        if (lane > 1 || size_add(base, rows) > rows_ || width > width_ || sent_[lane] >= 0) throw std::logic_error("backend: a sum of a lane, rows or width its collective was not made for");
+        if (lane > 1 || size_add(base, rows) > rows_ || width > width_ || sent_[lane] >= 0 || (residual && residual->size() != W)) throw std::logic_error("backend: a sum of a lane, rows or width its collective was not made for");
+        // The members' sums land at finish, so the lane keeps its residual until then.
+        held_[lane] = residual ? *residual : std::vector<Slice>{};
         if (signal_.empty()) throw std::runtime_error("vulkan: a tensor group's semaphores could not be made again after a failed sum");
         const int p = int(2 * lane) + lane_parity_[lane];
         lane_parity_[lane] ^= 1;
@@ -260,11 +262,14 @@ public:
         sent_[lane] = p;
     }
 
-    void finish(size_t lane, size_t base, size_t rows, size_t width, const std::vector<Slice>* residual) override {
+    void finish(size_t lane, size_t base, size_t rows, size_t width) override {
         const size_t W = members_.size(), n = size_mul(rows, width), at = size_mul(base, width);
-        if (lane > 1 || sent_[lane] < 0 || (residual && residual->size() != W)) throw std::logic_error("backend: a sum finished that was not sent, or of other members");
+        if (lane > 1 || sent_[lane] < 0) throw std::logic_error("backend: a sum finished that was not sent, or of other members");
         const int p = sent_[lane];
         sent_[lane] = -1;
+        const std::vector<Slice> kept = std::move(held_[lane]);
+        held_[lane].clear();
+        const std::vector<Slice>* residual = kept.empty() ? nullptr : &kept;
         try {
             if (beside_) {
                 wait_peers(sent_count_[lane]);
@@ -843,6 +848,7 @@ private:
     std::vector<VulkanBackend*> members_;
     size_t rows_, width_;
     int lane_parity_[2] = {0, 0};
+    std::vector<Slice> held_[2];   // per lane, the residual its send was given, empty where it sums in place
     int sent_[2] = {-1, -1};                  // per lane, the inbox parity its sent sum's copies went to, -1 once finished
     uint64_t sent_count_[2] = {0, 0};         // per lane, the exchange count of its sent sum, which the peers wait for at its finish
     std::vector<uint64_t> copied_[2];         // per lane and member, the copy submission of its last sent sum, which its finish waits for alone

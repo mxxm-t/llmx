@@ -134,7 +134,10 @@ gguf::GGUFModel routed(gguf::GGUFModel m) {
         m.tensors.push_back({name, std::move(shape), quant::GGML_TYPE_F32, 0});
         m.offsets.push_back(at);
     };
-    for (int l = 0; l < 4; ++l) {
+    const auto dense_at = [&](int l) {
+        return std::any_of(m.tensors.begin(), m.tensors.end(), [&](const auto& t) { return t.name == "blk." + std::to_string(l) + ".ffn_gate.weight"; });
+    };
+    for (int l = 0; dense_at(l); ++l) {
         const std::string pre = "blk." + std::to_string(l) + ".";
         for (const char* dense : {"ffn_gate.weight", "ffn_up.weight", "ffn_down.weight"}) rename(m, pre + dense, "unused." + pre + dense);
         add(pre + "ffn_gate_inp.weight", {E, X}, 4.0f);
@@ -2372,6 +2375,46 @@ void drafter_pairs() {
     }
 }
 
+// A routed MTP block may store its router and its shared expert's gate in BF16 beside an F32 trunk, as Qwen3.6-35B-A3B-MTP-Q8_0 does.
+// The drafter loads, and its prompt logits and drafts are those of the same file with those tensors in F32, whose values BF16 holds exactly.
+void routed_drafter() {
+    auto file = [](bool bf16) {
+        gguf::GGUFModel m = routed(tiny_mtp());
+        for (size_t i = 0; bf16 && i < m.tensors.size(); ++i) {
+            auto& t = m.tensors[i];
+            if (t.name != "blk.4.ffn_gate_inp.weight" && t.name != "blk.4.ffn_gate_inp_shexp.weight") continue;
+            size_t count = 1;
+            for (uint64_t d : t.ne) count *= size_t(d);
+            for (size_t k = 0; k < count; ++k) {
+                float v;
+                std::memcpy(&v, m.blob.data() + m.offsets[i] + k * sizeof(float), sizeof(v));
+                const uint16_t h = f32_to_bf16(v);
+                require(bf16_to_f32(h) == v, "a gate value BF16 does not hold");
+                std::memcpy(m.blob.data() + m.offsets[i] + k * sizeof(h), &h, sizeof(h));
+            }
+            t.type = quant::GGML_TYPE_BF16;
+        }
+        return m;
+    };
+    const gguf::GGUFModel f32 = file(false), bf16 = file(true);
+    infer::ModelOptions options;
+    options.dtype = backend::Dtype::f32;
+    std::vector<uint32_t> prompt(40);
+    for (size_t i = 0; i < prompt.size(); ++i) prompt[i] = (uint32_t)((i * 11 + 5) % VOCAB);
+    std::vector<float> logits[2];
+    std::vector<uint32_t> drafts[2];
+    for (int b = 0; b < 2; ++b) {
+        const infer::ModelWeights w = infer::gguf_weights(b ? bf16 : f32);
+        const infer::ModelPlan plan = infer::plan_model(w, true);
+        require(plan.drafter && std::any_of(plan.drafter->roles.begin(), plan.drafter->roles.end(), [](const infer::Role& r) { return r.name == "blk.4.ffn_gate_inp_shexp.weight" && r.tensor; }), "the routed MTP block's drafter plan");
+        infer::Model model(w, plan, {backend::make_cpu_backend()}, infer::Placement{}, options);
+        logits[b] = model.prefill(prompt);
+        model.draft(7, 4, drafts[b]);
+    }
+    require(same(logits[0], logits[1]), "a BF16 router and shared gate in the MTP block changed the prompt logits");
+    require(drafts[1].size() == 4 && drafts[0] == drafts[1], "a BF16 router and shared gate in the MTP block changed the drafts");
+}
+
 // The tiny model with a DSpine drafter joined as dflash::normalize_beside leaves it: 2 layers of 2 query heads and 1 KV head 4 wide, a block of 4 rows, 3 candidates a row and a window of 3.
 gguf::GGUFModel tiny_dspine() {
     return tiny([](gguf::GGUFModel& m) {
@@ -2978,6 +3021,7 @@ int main(int argc, char** argv) {
             drafts();
             drafter_layers();
             drafter_pairs();
+            routed_drafter();
             dspine_yarn();
             dspine_block();
             slices(tiny());

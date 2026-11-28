@@ -2,6 +2,8 @@
 
 Design for ROADMAP #5, written before any code and open for review. It extends [EXECUTION](EXECUTION.md), whose placement, tickets and crossing already run a model over two backends, and replaces its decision to drop tensor-parallel work: that returns here as the tensor split, built after the layer split and designed with it. The server side extends [SERVER](SERVER.md).
 
+[SPLIT-STUDY](SPLIT-STUDY.md) counts, per op class and phase, whether more MI50s make each component faster, and plans a split per component from microbenchmarks.
+
 ## Why, and what must hold
 
 At the start of this work, models past one card's memory could not be run or gated (Qwen3-32B Q8_0 at about 35 GB, Qwen3-30B-A3B Q8_0 at 32.5 GB without CPU experts, Qwen3-235B-A22B at about 142 GB in Q4_K_M), and a server with many users should turn every added card into throughput. The design is judged on the multi-user case first.

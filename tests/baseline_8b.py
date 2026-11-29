@@ -195,8 +195,8 @@ def consume(argv, description, select, refusals=()):
         rankings_and_nll(docs, golden["bounds"])
         require(not failures(), "failed checks: " + ", ".join(failures()))
         report["status"] = "pass"
-        print("%s PASS: %d checks, 20 tokenizer cases, %ssix rankings and four NLL cases batched and per token"
-              % (title(), len(report["checks"]), "the file-exact goldens' and the model's " if exact else ""), flush=True)
+        print("%s PASS: %d checks, %d tokenizer cases, %ssix rankings and four NLL cases batched and per token"
+              % (title(), len(report["checks"]), len(docs["baseline_tokenizer.json"]["cases"]), "the file-exact goldens' and the model's " if exact else ""), flush=True)
     except Refused as refused:
         if failures():
             report.update(status="fail", error="failed checks: %s, then llmx refused the model: %s" % (", ".join(failures()), refused))

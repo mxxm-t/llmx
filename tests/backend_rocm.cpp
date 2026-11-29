@@ -734,7 +734,7 @@ void query_mix_norm_planes(Backend& g) {
             size_t total = 0, launched = 0;
             for (const auto& [name, times] : mixed) total += times;
             for (const auto& [name, times] : group) launched += times;
-            const size_t lists = count(group, "llmx_q8_0_half8_1h2_list") + count(group, "llmx_q8_0_half8_1h3_list") + count(group, "llmx_q8_0_half8_1h4_list") + count(group, "llmx_q8_0_half8_1h5_list");
+            const size_t lists = count(group, "llmx_q8_0_half8_1h2_list") + count(group, "llmx_q8_0_half8_1h3_list") + count(group, "llmx_q8_0_half8_1h4_list") + count(group, "llmx_q8_0_half8_1h5_list") + count(group, "llmx_q8_0_half8_1h6_list") + count(group, "llmx_q8_0_half8_1h7_list") + count(group, "llmx_q8_0_half8_1h8_list") + count(group, "llmx_q8_0_half8_1h9_list");
             if (items <= 6) require(total == 1 && count(mixed, "llmx_query_mix_norm") == 1, "a normed mix of three queries is one llmx_query_mix_norm launch, " + at);
             else require(count(mixed, "llmx_query_mix_norm") == 0 && total == 4, "seven items are the mix and three norms, " + at);
             if (items <= 6 && dtype == Dtype::int8) require(lists == 1 && launched == 1, "the five products of the three planes are one held list launch and no twin, " + at);
@@ -1881,7 +1881,7 @@ void pair_rows_bits(Backend& g) {
     const size_t fill = size_t(rocm_profile(g).row_walk_waves_per_cu) * rocm_device(used[0]).caps.compute_units;
     const auto count = [&](const std::map<std::string, size_t>& m, const std::string& name) { return m.count(name) ? m.at(name) : size_t(0); };
     const auto held_pairs = [&](const std::map<std::string, size_t>& m) {
-        return count(m, "llmx_q8_0_half8_1h2_pair") + count(m, "llmx_q8_0_half8_1h3_pair") + count(m, "llmx_q8_0_half8_1h4_pair") + count(m, "llmx_q8_0_half8_1h5_pair");
+        return count(m, "llmx_q8_0_half8_1h2_pair") + count(m, "llmx_q8_0_half8_1h3_pair") + count(m, "llmx_q8_0_half8_1h4_pair") + count(m, "llmx_q8_0_half8_1h5_pair") + count(m, "llmx_q8_0_half8_1h6_pair") + count(m, "llmx_q8_0_half8_1h7_pair") + count(m, "llmx_q8_0_half8_1h8_pair") + count(m, "llmx_q8_0_half8_1h9_pair");
     };
     struct Case {
         size_t nin;
@@ -1929,7 +1929,7 @@ void pair_rows_bits(Backend& g) {
     const Case split_cases[] = {{2304, {1024, 1024}}, {2304, {1024, 24, 1024, 24}}, {512, {64, 8, 32, 40}}, {2304, {3072, 24, 384, 3072, 1024}}};
     const size_t splits[] = {1, 2, 3, 4};
     const auto held_lists = [&](const std::map<std::string, size_t>& m) {
-        return count(m, "llmx_q8_0_half8_1h2_list") + count(m, "llmx_q8_0_half8_1h3_list") + count(m, "llmx_q8_0_half8_1h4_list") + count(m, "llmx_q8_0_half8_1h5_list");
+        return count(m, "llmx_q8_0_half8_1h2_list") + count(m, "llmx_q8_0_half8_1h3_list") + count(m, "llmx_q8_0_half8_1h4_list") + count(m, "llmx_q8_0_half8_1h5_list") + count(m, "llmx_q8_0_half8_1h6_list") + count(m, "llmx_q8_0_half8_1h7_list") + count(m, "llmx_q8_0_half8_1h8_list") + count(m, "llmx_q8_0_half8_1h9_list");
     };
     for (size_t c = 0; c < 4; ++c)
         for (const Dtype dtype : {Dtype::f16, Dtype::int8}) {

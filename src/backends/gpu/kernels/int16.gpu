@@ -579,18 +579,21 @@ __device__ void q8_0_half_held(const RowCall& rc, const signed char* q, const fl
     const unsigned blocks = (unsigned)(nin / 32);
     const unsigned long long o = (unsigned long long)bx * (kThreads / lanes) + threadIdx.x / lanes;
     // The twin goes into LDS once a block, so a wave loads only its row's weights; every wave meets the barrier, a wave past the call's rows loading the last row.
-    constexpr int XQ = NS * 64, XF = (XQ + kThreads - 1) / kThreads;
-    static_assert(NS * 32 <= kThreads, "a thread stages at most one block scale");
+    constexpr int XQ = NS * 64, XF = (XQ + kThreads - 1) / kThreads, XD = (NS * 32 + kThreads - 1) / kThreads;
     __shared__ int4 sq[XQ];
     __shared__ float sd[NS * 32];
     int4 fq[XF];
-    float fd = 0.0f;
+    float fd[XD];
 #pragma unroll
     for (int i = 0; i < XF; ++i) {
         const unsigned t = threadIdx.x + i * kThreads;
         fq[i] = t < 2 * blocks ? *(const int4*)(q + 16ull * t) : int4{0, 0, 0, 0};
     }
-    if (threadIdx.x < blocks) fd = dx[threadIdx.x];
+#pragma unroll
+    for (int i = 0; i < XD; ++i) {
+        const unsigned t = threadIdx.x + i * kThreads;
+        fd[i] = t < blocks ? dx[t] : 0.0f;
+    }
     const unsigned long long oc = o < rc.total ? o : rc.total - 1;
     // The weight base is the wave's, in scalar registers; the output pointer stays per lane, since both in scalar form took 48 us against 8 at 2048 rows of 2048 on an MI50.
     const unsigned* w = (const unsigned*)row_of(rc, first_lane((unsigned)oc), blocks * kQ8).w;
@@ -602,7 +605,11 @@ __device__ void q8_0_half_held(const RowCall& rc, const signed char* q, const fl
         const unsigned t = threadIdx.x + i * kThreads;
         if (t < 2 * blocks) sq[t] = fq[i];
     }
-    if (threadIdx.x < blocks) sd[threadIdx.x] = fd;
+#pragma unroll
+    for (int i = 0; i < XD; ++i) {
+        const unsigned t = threadIdx.x + i * kThreads;
+        if (t < blocks) sd[t] = fd[i];
+    }
     __syncthreads();
     if (o >= rc.total) return;
     const float v = wave_sum(held_dot(l, sq, sd, blocks, lane));
@@ -3570,36 +3577,56 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_half8_1s1(RowCa
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_half8_1r2s1(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add) {
     q8_0_half_one<2, kNarrowSteps>(c, q, dx, nin, add);
 }
-// The held builds by the row's spans of blocks, two to five (backend_core.hpp, product_twin).
+// The held builds by the row's spans of blocks, two to nine (backend_core.hpp, kHeldSpans).
 #define LLMX_HELD(name, NS)                                                                                                                                           extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add) {         q8_0_half_held<NS>(c, q, dx, nin, add, blockIdx.x);                                                                                                                     }
 LLMX_HELD(llmx_q8_0_half8_1h2, 2)
 LLMX_HELD(llmx_q8_0_half8_1h3, 3)
 LLMX_HELD(llmx_q8_0_half8_1h4, 4)
 LLMX_HELD(llmx_q8_0_half8_1h5, 5)
-// The held builds that also push the call's rows to the tensor group's peers (held_push).
-#define LLMX_HELD_PUSH(name, NS) extern "C" __global__ void LLMX_TILE8_BOUNDS(4) name(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add, GroupTail t) { q8_0_half_held<NS>(c, q, dx, nin, add, blockIdx.x); held_push(c, t); }
+LLMX_HELD(llmx_q8_0_half8_1h6, 6)
+LLMX_HELD(llmx_q8_0_half8_1h7, 7)
+LLMX_HELD(llmx_q8_0_half8_1h8, 8)
+LLMX_HELD(llmx_q8_0_half8_1h9, 9)
+// The held builds that also push the call's rows to the tensor group's peers (held_push); past five spans CUDA, whose 32-lane waves never select them, holds them to one block an SM so they keep their registers.
+#define LLMX_HELD_PUSH(name, NS) extern "C" __global__ void LLMX_TILE8_BOUNDS(NS > 5 ? 1 : 4) name(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add, GroupTail t) { q8_0_half_held<NS>(c, q, dx, nin, add, blockIdx.x); held_push(c, t); }
 LLMX_HELD_PUSH(llmx_q8_0_half8_1h2p, 2)
 LLMX_HELD_PUSH(llmx_q8_0_half8_1h3p, 3)
 LLMX_HELD_PUSH(llmx_q8_0_half8_1h4p, 4)
 LLMX_HELD_PUSH(llmx_q8_0_half8_1h5p, 5)
+LLMX_HELD_PUSH(llmx_q8_0_half8_1h6p, 6)
+LLMX_HELD_PUSH(llmx_q8_0_half8_1h7p, 7)
+LLMX_HELD_PUSH(llmx_q8_0_half8_1h8p, 8)
+LLMX_HELD_PUSH(llmx_q8_0_half8_1h9p, 9)
 // The held builds as pair builds: two calls over the grid's y, call b on its own twin, so up to six projections of one or two inputs take one launch (backend_core.hpp, rows_pair).
 #define LLMX_HELD_PAIR(name, NS) extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall a, RowCall b, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add, const signed char* qb, const float* dxb) { q8_0_half_held<NS>(pair_call(a, b), blockIdx.y ? qb : q, blockIdx.y ? dxb : dx, nin, add, blockIdx.x); }
 LLMX_HELD_PAIR(llmx_q8_0_half8_1h2_pair, 2)
 LLMX_HELD_PAIR(llmx_q8_0_half8_1h3_pair, 3)
 LLMX_HELD_PAIR(llmx_q8_0_half8_1h4_pair, 4)
 LLMX_HELD_PAIR(llmx_q8_0_half8_1h5_pair, 5)
+LLMX_HELD_PAIR(llmx_q8_0_half8_1h6_pair, 6)
+LLMX_HELD_PAIR(llmx_q8_0_half8_1h7_pair, 7)
+LLMX_HELD_PAIR(llmx_q8_0_half8_1h8_pair, 8)
+LLMX_HELD_PAIR(llmx_q8_0_half8_1h9_pair, 9)
 // The held builds over a list of up to four calls, each block one call's rows on that call's twin (backend_core.hpp, inputs_list).
 #define LLMX_HELD_LIST(name, NS) extern "C" __global__ void __launch_bounds__(kThreads) name(RowList l, unsigned long long nin, int add) { const unsigned bx = blockIdx.x; const int i = (bx >= l.start[0]) + (bx >= l.start[1]) + (bx >= l.start[2]); q8_0_half_held<NS>(list_call(l, i), pick4(i, l.q[0], l.q[1], l.q[2], l.q[3]), pick4(i, l.dx[0], l.dx[1], l.dx[2], l.dx[3]), nin, add, bx - pick4(i, 0u, l.start[0], l.start[1], l.start[2])); }
 LLMX_HELD_LIST(llmx_q8_0_half8_1h2_list, 2)
 LLMX_HELD_LIST(llmx_q8_0_half8_1h3_list, 3)
 LLMX_HELD_LIST(llmx_q8_0_half8_1h4_list, 4)
 LLMX_HELD_LIST(llmx_q8_0_half8_1h5_list, 5)
-// The walking held builds that also take the sum (q8_0_half_walk).
-#define LLMX_HELD_WALK(name, NS) extern "C" __global__ void LLMX_TILE8_BOUNDS(4) name(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add, GroupTail t) { q8_0_half_walk<NS>(c, q, dx, nin, add, t); }
+LLMX_HELD_LIST(llmx_q8_0_half8_1h6_list, 6)
+LLMX_HELD_LIST(llmx_q8_0_half8_1h7_list, 7)
+LLMX_HELD_LIST(llmx_q8_0_half8_1h8_list, 8)
+LLMX_HELD_LIST(llmx_q8_0_half8_1h9_list, 9)
+// The walking held builds that also take the sum (q8_0_half_walk), bounded as the pushing ones.
+#define LLMX_HELD_WALK(name, NS) extern "C" __global__ void LLMX_TILE8_BOUNDS(NS > 5 ? 1 : 4) name(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add, GroupTail t) { q8_0_half_walk<NS>(c, q, dx, nin, add, t); }
 LLMX_HELD_WALK(llmx_q8_0_half8_1h2w, 2)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h3w, 3)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h4w, 4)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h5w, 5)
+LLMX_HELD_WALK(llmx_q8_0_half8_1h6w, 6)
+LLMX_HELD_WALK(llmx_q8_0_half8_1h7w, 7)
+LLMX_HELD_WALK(llmx_q8_0_half8_1h8w, 8)
+LLMX_HELD_WALK(llmx_q8_0_half8_1h9w, 9)
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_half8_1r2s4(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add) {
     q8_0_half_one<2, kSteps>(c, q, dx, nin, add);
 }

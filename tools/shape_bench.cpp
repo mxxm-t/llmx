@@ -1,5 +1,5 @@
 // Times each op a model's pass issues at the model's real shapes on synthetic full-size weights, from the GGUF header alone, so kernel work can start on a model no card can run (docs/DEVICE-TUNING.md, Microbenchmark translation).
-// Usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--untimed]; each line is one cell with its calls a pass, device and wall microseconds a call and their product a pass.
+// Usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--type NAME] [--extent E] [--untimed]; a line a cell: calls a pass, device and wall us a call, and their products a pass.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -32,6 +32,10 @@ struct Options {
     std::string model, device = "0";
     size_t rows = 1, context = 512, iters = 50, ring_mb = 256;
     bool timed = true;
+    int type = -1;   // --type: the storage type every weight the file does not keep in F32 takes, where its rows are whole blocks of it
+    // --extent: the run's extent; 0 takes 1 up to 16 rows, as generated rows and verified drafts run, and context + rows past that, as a prompt slice does.
+    size_t extent = 0;
+
 };
 
 // One weight of a layer: its type and its rows of nin values, with as many experts as it stacks.
@@ -97,15 +101,22 @@ int main(int argc, char** argv) {
         else if (a == "--context") o.context = std::stoul(next());
         else if (a == "--iters") o.iters = std::stoul(next());
         else if (a == "--ring-mb") o.ring_mb = std::stoul(next());
+        else if (a == "--extent") o.extent = std::stoul(next());
         else if (a == "--untimed") o.timed = false;
+        else if (a == "--type") {
+            const std::string name = next();
+            for (uint32_t id = 0; id < 64 && o.type < 0; ++id)
+                if (const quant::StorageType* st = quant::storage_type(id); st && name == st->name) o.type = (int)id;
+            if (o.type < 0) throw std::runtime_error("--type: unknown storage type " + name);
+        }
         else if (o.model.empty() && a[0] != '-') o.model = a;
         else {
-            std::fprintf(stderr, "usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--untimed]\n");
+            std::fprintf(stderr, "usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--type NAME] [--extent E] [--untimed]\n");
             return 2;
         }
     }
     if (o.model.empty() || !o.rows || !o.iters) {
-        std::fprintf(stderr, "usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--untimed]\n");
+        std::fprintf(stderr, "usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--type NAME] [--extent E] [--untimed]\n");
         return 2;
     }
     try {
@@ -131,6 +142,7 @@ int main(int argc, char** argv) {
             size_t layer = 0;
             const std::string r = role_of(t.name, layer);
             Shape s{t.type, (size_t)t.ne[0], t.ne.size() > 1 ? (size_t)t.ne[1] : 1, t.ne.size() > 2 ? (size_t)t.ne[2] : 1};
+            if (o.type >= 0 && t.type != quant::GGML_TYPE_F32 && s.nin % quant::storage_type((uint32_t)o.type)->block_size == 0) s.type = (uint32_t)o.type;
             if (t.name == "output.weight") head = s;
             if (t.name == "token_embd.weight") embd = s;
             if (!r.empty() && layer < n_layer) per[layer][r] = s;
@@ -142,7 +154,7 @@ int main(int argc, char** argv) {
         auto bp = backend::make_backend(o.device, o.timed);
         Backend& b = *bp;
         const size_t T = o.rows, ctx = o.context;
-        const backend::RowRun run{T, T == 1 ? (size_t)1 : ctx + T};
+        const backend::RowRun run{T, o.extent ? o.extent : T <= 16 ? (size_t)1 : ctx + T};
         const backend::RowRuns runs{&run, 1};
         const size_t ring = o.ring_mb << 20;
 
@@ -353,8 +365,8 @@ int main(int argc, char** argv) {
             for (const auto& [r, s] : l)
                 if (std::find_if(std::begin(covered), std::end(covered), [&](const char* c) { return r == c; }) == std::end(covered)) left[r] += n;
 
-        std::printf("model %s arch %s layers %zu in %zu groups, device %s, rows %zu, context %zu, %zu iterations, ring %zu MB, %s\n", o.model.c_str(), arch.c_str(), n_layer,
-                    groups.size(), b.identity().c_str(), T, ctx, o.iters, o.ring_mb, o.timed ? "kernel timestamps" : "untimed");
+        std::printf("model %s arch %s layers %zu in %zu groups, device %s, rows %zu, extent %zu, context %zu, %zu iterations, ring %zu MB, %s\n", o.model.c_str(), arch.c_str(), n_layer,
+                    groups.size(), b.identity().c_str(), T, run.extent, ctx, o.iters, o.ring_mb, o.timed ? "kernel timestamps" : "untimed");
         if (!left.empty()) {
             std::printf("not covered:");
             for (const auto& [r, n] : left) std::printf(" %s(%zu)", r.c_str(), n);
@@ -444,8 +456,8 @@ int main(int argc, char** argv) {
             dev = o.timed ? dev : 0.0;
             pass_dev += dev * (double)c.count;
             pass_wall += wall * (double)c.count;
-            std::printf("cell\t%s\tcount %zu\tdev_us %.2f\twall_us %.2f\tGB/s %.1f\tpass_dev_ms %.3f\tpass_wall_ms %.3f\tdispatches %zu\titers %zu\tspacer x%zu\t%s\n", c.name.c_str(), c.count, dev,
-                        wall, c.bytes / (std::max(o.timed ? dev : wall, 1e-3) * 1e3), dev * (double)c.count * 1e-3, wall * (double)c.count * 1e-3, disp, iters, reps, kernels.c_str());
+            std::printf("cell\t%s\tcount %zu\tdev_us %.2f\twall_us %.2f\tGB/s %.1f\tbytes %.0f\tpass_dev_ms %.3f\tpass_wall_ms %.3f\tdispatches %zu\titers %zu\tspacer x%zu\t%s\n", c.name.c_str(), c.count, dev,
+                        wall, c.bytes / (std::max(o.timed ? dev : wall, 1e-3) * 1e3), c.bytes, dev * (double)c.count * 1e-3, wall * (double)c.count * 1e-3, disp, iters, reps, kernels.c_str());
         }
         std::printf("pass\tdev_ms %.3f\twall_ms %.3f\n", pass_dev * 1e-3, pass_wall * 1e-3);
         if (seq) seq->abort();

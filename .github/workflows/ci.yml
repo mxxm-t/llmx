@@ -75,6 +75,7 @@ jobs:
             python -X utf8 "$tool" --help > /dev/null
           done
           python -X utf8 tests/test_ci_annotations.py
+          python -X utf8 tests/test_speed_matrix.py
           python -X utf8 .github/test_ci_scope.py
       - name: Docker Hub overview render
         if: runner.os == 'Linux'

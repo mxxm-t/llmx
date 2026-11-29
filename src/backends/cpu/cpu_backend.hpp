@@ -215,6 +215,7 @@ public:
         {
             std::lock_guard<std::mutex> lk(m_);
             job_ = &job;
+            job_entrants_ = false;
             pending_.store(threads_ - 1, std::memory_order_relaxed);
             epoch_++;
         }
@@ -233,6 +234,39 @@ public:
         worker_error_ = nullptr;
         lk.unlock();
         // The borrowed callable must stay alive until all workers finish, including when the calling participant fails.
+        if (error) std::rethrow_exception(error);
+    }
+
+    // Run fn, a loop over shared tasks that ignores its participant index, on the caller and whichever workers enter before the caller's own loop ends.
+    // The dispatch waits for entrants only, so a worker still in the run queue never stalls it; the gate word holds the epoch, an open bit and the entrant count.
+    template <class F>
+    void run_entrants(F&& fn) {
+        held();
+        if (pool_.empty()) start_pool();
+        std::function<void(int)> job(std::ref(fn));
+        unsigned e;
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            job_ = &job;
+            job_entrants_ = true;
+            e = epoch_ + 1;
+            gate_.store(uint64_t(e) << 32 | GATE_OPEN, std::memory_order_relaxed);
+            epoch_++;
+        }
+        cv_work_.notify_all();
+        std::exception_ptr error;
+        try { fn(0); }
+        catch (...) { error = std::current_exception(); }
+        const uint64_t closed = uint64_t(e) << 32;
+        gate_.fetch_and(~GATE_OPEN, std::memory_order_acq_rel);
+        for (int i = 0; i < SPIN_LIMIT && gate_.load(std::memory_order_acquire) != closed; i++)
+            _mm_pause();
+        std::unique_lock<std::mutex> lk(m_);
+        cv_done_.wait(lk, [&] { return gate_.load(std::memory_order_acquire) == closed; });
+        job_ = nullptr;
+        if (!error) error = worker_error_;
+        worker_error_ = nullptr;
+        lk.unlock();
         if (error) std::rethrow_exception(error);
     }
 
@@ -3651,9 +3685,11 @@ private:
     void tasks(size_t n, const Fn& fn) {
         if (!n) return;
         std::atomic<size_t> next{0};
-        run_parallel([&](int) {
+        auto loop = [&](int) {
             for (size_t t = next.fetch_add(1); t < n; t = next.fetch_add(1)) fn(t);
-        });
+        };
+        if (threads_ <= 1) { held(); loop(0); return; }
+        run_entrants(loop);
     }
 
     // Validate the companion span and shape before any output is written; an F8_E4M3 grid's count against its matrices is checked where nin and nout are known (fp8_scales).
@@ -4212,6 +4248,11 @@ private:
     std::atomic<unsigned> epoch_{0};
     std::atomic<int> pending_{0};
     std::atomic<bool> stop_{false};
+    // run_entrants' job: the gate is epoch << 32 | GATE_OPEN while workers may enter, plus one per worker inside.
+    // job_entrants_ stays set after the job ends, so a worker that wakes late finds a closed gate rather than a run_parallel count to decrement.
+    bool job_entrants_ = false;
+    static constexpr uint64_t GATE_OPEN = uint64_t(1) << 31;
+    std::atomic<uint64_t> gate_{0};
 
     // A partial start joins the threads it created and keeps the count, so the dispatch that asked fails and the next one starts the pool again.
     // Keeping the count means a server that outlives the failed request never runs every later one on one thread without a word.
@@ -4245,6 +4286,7 @@ private:
         unsigned seen = 0;
         for (;;) {
             const std::function<void(int)>* job = nullptr;
+            bool entrant = false;
             for (int i = 0; i < SPIN_LIMIT && epoch_ == seen && !stop_; i++)
                 _mm_pause();
             {
@@ -4253,6 +4295,28 @@ private:
                 if (stop_) return;
                 seen = epoch_;
                 job = job_;
+                entrant = job_entrants_;
+            }
+            if (entrant) {
+                // Enter only while this epoch's gate is open; a late worker leaves the closed job alone.
+                const uint64_t open = uint64_t(seen) << 32 | GATE_OPEN;
+                uint64_t g = gate_.load(std::memory_order_acquire);
+                bool in = false;
+                while ((g & ~uint64_t(GATE_OPEN - 1)) == open)
+                    if (gate_.compare_exchange_weak(g, g + 1, std::memory_order_acq_rel)) { in = true; break; }
+                if (!in) continue;
+                std::exception_ptr error;
+                try { if (job) (*job)(idx); }
+                catch (...) { error = std::current_exception(); }
+                if (error) {
+                    std::lock_guard<std::mutex> lk(m_);
+                    if (!worker_error_) worker_error_ = error;
+                }
+                if (gate_.fetch_sub(1, std::memory_order_acq_rel) == (uint64_t(seen) << 32 | 1)) {
+                    std::lock_guard<std::mutex> lk(m_);
+                    cv_done_.notify_one();
+                }
+                continue;
             }
             std::exception_ptr error;
             try { if (job) (*job)(idx); }

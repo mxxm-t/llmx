@@ -27,6 +27,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - Prompts on the Radeon AI PRO R9700 under the AMD Vulkan driver take the tile kernel at its measured crossovers ([Vulkan](docs/VULKAN.md)).
 - The CPU MoE decode step reads each picked expert once, so `--cpu-moe` decodes faster ([CPU backend](docs/src/backends-cpu.md)).
+- CPU MoE steps no longer wait for pool workers a busy host has not scheduled yet ([CPU backend](docs/src/backends-cpu.md)).
 - Decode sums at tensor width 2 on ROCm take beside their push, about 0.7% faster on two MI50s ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - Faster int8 decode of 27B Q8_0 on one and two MI50s: the held Q8_0 build takes rows of up to 288 blocks ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - Faster int8 decode at four MI50s: the held Q8_0 build takes the tensor group's sum itself ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).

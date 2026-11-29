@@ -979,6 +979,7 @@ On that model over two stages of groups at two passes, where each stage is recor
 before error propagation, and exercises pool reuse and thread reconfiguration.
 It also checks valid empty CPU transfers, rejected offsets/null sources,
 unchanged storage and a zero thread hint preserving the current pool.
+It runs 4000 rounds of `run_entrants`, the dispatch `tasks` uses, each followed by a `run_parallel`: every task runs once, a worker that wakes after the gate closed never joins or recounts the next `run_parallel`, and a task's exception reaches the caller with the pool whole after it.
 It pins that construction and count changes start no threads, and that the first dispatch at a count starts one pool of that size, which later dispatches reuse.
 A start that fails partway fails its dispatch and keeps the count, and the next dispatch starts the whole pool without a new count.
 It checks `quant::row_bytes` against the block layouts over one row and over several, zero rows taking zero bytes however wide a whole-block row, and its refusals of an unknown type and a partial block, with rows or with none, and of a size that wraps in one row or across rows.

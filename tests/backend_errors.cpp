@@ -7,6 +7,7 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 #include "backends/cpu/cpu_backend.hpp"
@@ -287,10 +288,44 @@ static void check_lazy_start() {
     std::printf("lazy pool start: %zu workers started for pools of 5 and 2\n", cpu.workers_started());
 }
 
+// A run_entrants job ends with the caller's loop and the workers inside it, so a worker that wakes late must skip it, never run a later run_parallel job twice or under a stale count, and a task's exception reaches the caller.
+static void check_entrants() {
+    backend::CpuBackend cpu;
+    cpu.set_threads(4);
+    for (int round = 0; round < 4000; ++round) {
+        const size_t n = round % 3 == 0 ? 0 : 64;
+        std::vector<std::atomic<int>> done(64);
+        std::atomic<size_t> next{0};
+        cpu.run_entrants([&](int) {
+            for (size_t t = next.fetch_add(1); t < n; t = next.fetch_add(1)) ++done[t];
+        });
+        for (size_t t = 0; t < n; ++t) require(done[t] == 1, "a run_entrants task ran other than once");
+        std::atomic<int> seen[4] = {};
+        cpu.run_parallel([&](int i) { ++seen[i]; });
+        for (auto& s : seen) require(s == 1, "a late entrant changed the next run_parallel's participants");
+    }
+    std::atomic<size_t> next{0};
+    bool threw = false;
+    try {
+        cpu.run_entrants([&](int) {
+            for (size_t t = next.fetch_add(1); t < 64; t = next.fetch_add(1))
+                if (t == 37) throw std::runtime_error("task 37");
+        });
+    } catch (const std::runtime_error& e) {
+        threw = std::string(e.what()) == "task 37";
+    }
+    require(threw, "a run_entrants task's exception did not reach the caller");
+    std::atomic<int> participants{0};
+    cpu.run_parallel([&](int) { ++participants; });
+    require(participants == 4, "the pool after a failed run_entrants job lost participants");
+    std::printf("entrants: 4000 rounds of run_entrants then run_parallel, each task once\n");
+}
+
 int main() {
     try {
         check_startup();
         check_lazy_start();
+        check_entrants();
         backend::CpuBackend cpu;
         check_interface(cpu);
         check_contracts(cpu);

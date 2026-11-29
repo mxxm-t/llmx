@@ -30,6 +30,9 @@ A compile without them stops at one `#error` at the top of the header.
   A failed start joins the threads it created and fails the dispatch that asked for it before any participant runs; the count stays and the next dispatch retries, so a lasting failure fails every dispatch rather than leaving the backend serial.
   A count change allocates its scratch before stopping anything, so a failed change keeps the previous count and pool.
   Concurrent or recursive submissions remain unsupported.
+- `tasks`, the dispatch of shared tasks that `moe_step` and the expert products use, runs through `run_entrants`: the caller takes tasks until none are left, closes the job's gate and waits only for the workers that entered, so a worker still in the run queue of a busy host does not hold the step; a worker that wakes after the gate closed leaves the job alone.
+  The gate word holds the dispatch's epoch beside the open bit and the entrant count, so a worker late by a whole dispatch cannot enter a later one with the earlier job.
+  `run_parallel` keeps waiting for every participant, since its callers split work by participant index.
 - `set_threads(0)` leaves the current pool unchanged, including inside a prefill scope.
 - `submit` counts tickets, the ops having run at issue, and keeps the time each submission held the CPU, from its first dispatch, `write` or `copy` to the submit, in a ring of 256 for `busy_ms`; the host's waits on other devices come before that first op and stay outside it. The ticket is atomic, since the prefill's completion lane asks `busy_ms` from its own thread.
   The constructor takes the initial automatic count from `core::automatic_threads()` ([cpus](core-cpus.md)).

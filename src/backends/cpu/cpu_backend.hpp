@@ -3472,14 +3472,11 @@ public:
         const size_t GR = 32, per_entry = (ff + GR - 1) / GR, gate_tasks = step_entries_.size() * per_entry;
         tasks(gate_tasks + (s ? rows : 0), [&](size_t t) {
             if (t < gate_tasks) {
-                const size_t i = step_entries_[t / per_entry], e = ids[i], o0 = (t % per_entry) * GR;
+                const size_t i = step_entries_[t / per_entry], e = ids[i], o0 = (t % per_entry) * GR, o1 = std::min(ff, o0 + GR);
                 const float *ge = gsc ? gsc + e * gss : nullptr, *ue = usc ? usc + e * uss : nullptr;
-                for (size_t o = o0; o < std::min(ff, o0 + GR); ++o) {
-                    const size_t at_o = i * ff + o;
-                    gout[at_o] = dot(gk, gate.type, gate.matrix(e) + o * gate.row_bytes, xq8_, X, nin, i / k, ge);
-                    uout[at_o] = dot(uk, up.type, up.matrix(e) + o * up.row_bytes, xq8_, X, nin, i / k, ue);
-                    act[at_o] = swiglu(gout[at_o], uout[at_o], m.glu);
-                }
+                products(gk == RowDot::q8, gate, e, o0, o1, xq8_, X, nin, i / k, ge, gout + i * ff);
+                products(uk == RowDot::q8, up, e, o0, o1, xq8_, X, nin, i / k, ue, uout + i * ff);
+                for (size_t o = o0; o < o1; ++o) act[i * ff + o] = swiglu(gout[i * ff + o], uout[i * ff + o], m.glu);
                 return;
             }
             const size_t c = t - gate_tasks;
@@ -3499,25 +3496,48 @@ public:
             shared_q8_.reset(sact, rows, sff);
             prepare_q8(shared_q8_);
         }
-        // (3) each output's routed down rows summed in slot order and added, then the shared expert's down row added.
-        const size_t DR = 16;
-        tasks((nin + DR - 1) / DR, [&](size_t t) {
-            for (size_t o = t * DR; o < std::min(nin, t * DR + DR); ++o)
-                for (size_t r = 0; r < rows; ++r) {
-                    float sum = 0.0f;
-                    for (size_t j = 0; j < k; ++j) {
-                        const size_t i = r * k + j;
-                        if (ids[i] == kNoExpert) continue;
-                        const float p = dot(dk, down.type, down.matrix(ids[i]) + o * down.row_bytes, act_q8_, act, ff, i, dsc ? dsc + ids[i] * dss : nullptr);
-                        sum += wts[i] * p;
-                    }
-                    Y[r * nin + o] += sum;
-                    if (shared_in) {
-                        const float p = dot(sdk, sdown.type, sdown.data + o * sdown.row_bytes, shared_q8_, sact, sff, r, nullptr);
-                        Y[r * nin + o] += p;
-                    }
-                }
+        // (3) the down products, a task a picked expert's DR rows for all its entries, so each row is read once; then each output's routed products summed in slot order and added, then the shared one.
+        const size_t DR = 128, per_down = (nin + DR - 1) / DR;
+        size_t picked = 0;
+        step_expert_of_.assign(E, kNoExpert);
+        for (uint32_t i : step_entries_) {
+            uint32_t& slot = step_expert_of_[ids[i]];
+            if (slot == kNoExpert) {
+                if (step_experts_.size() <= picked) step_experts_.emplace_back();
+                step_experts_[picked].e = ids[i];
+                step_experts_[picked].entries.clear();
+                slot = (uint32_t)picked++;
+            }
+            step_experts_[slot].entries.push_back(i);
+        }
+        step_products_.resize(size_mul(entries + (shared_in ? rows : 0), nin));
+        float* P = step_products_.data();
+        float* PS = P + entries * nin;
+        const size_t routed_tasks = picked * per_down;
+        tasks(routed_tasks + (shared_in ? per_down : 0), [&](size_t t) {
+            const size_t o0 = (t % per_down) * DR, o1 = std::min(nin, o0 + DR);
+            if (t < routed_tasks) {
+                const StepExpert& pick = step_experts_[t / per_down];
+                for (uint32_t i : pick.entries) products(dk == RowDot::q8, down, pick.e, o0, o1, act_q8_, act, ff, i, dsc ? dsc + pick.e * dss : nullptr, P + i * nin);
+                return;
+            }
+            for (size_t r = 0; r < rows; ++r) products(sdk == RowDot::q8, sdown, 0, o0, o1, shared_q8_, sact, sff, r, nullptr, PS + r * nin);
         });
+        if (step_sum_.size() < nin) step_sum_.resize(nin);
+        float* S = step_sum_.data();
+        for (size_t r = 0; r < rows; ++r) {
+            std::fill_n(S, nin, 0.0f);
+            for (size_t j = 0; j < k; ++j) {
+                const size_t i = r * k + j;
+                if (ids[i] == kNoExpert) continue;
+                const float w = wts[i], *p = P + i * nin;
+                for (size_t o = 0; o < nin; ++o) S[o] += w * p[o];
+            }
+            float* yr = Y + r * nin;
+            for (size_t o = 0; o < nin; ++o) yr[o] += S[o];
+            if (shared_in)
+                for (size_t o = 0; o < nin; ++o) yr[o] += PS[r * nin + o];
+        }
         if (s && !shared_in) matmul_add(s->down, s->act, y, sff, nin, rows, runs, dtype);
     }
 
@@ -3533,6 +3553,12 @@ private:
         std::vector<const uint8_t*> read;           // each read expert's matrix, empty when the call reads in place
         const uint8_t* matrix(size_t e) const { return read.empty() ? data + e * stride : read[e]; }
     };
+    // Rows o0 to o1 of matrix e of `w` against activation row c, in xq's decode dots or row_dot over float x of `width` values, into out[o0..o1).
+    void products(bool quantized, const Mat& w, size_t e, size_t o0, size_t o1, const q8::Activations& xq, const float* x, size_t width, size_t c, const float* sc, float* out) {
+        const uint8_t* base = w.matrix(e);
+        for (size_t o = o0; o < o1; ++o)
+            out[o] = quantized ? q8::dot(w.type, base + o * w.row_bytes, xq, c) : row_dot(w.type, base + o * w.row_bytes, x + c * width, width, sc);
+    }
     // `count` matrices of `rows` rows, or the window of `rows` rows from `first` in matrices of `pitch` rows.
     static Mat mat(const WeightView& w, size_t nin, size_t rows, size_t count, size_t first = 0, size_t pitch = 0) {
         Mat m{w.type, nullptr, quant::row_bytes(w.type, nin), 0};
@@ -3985,6 +4011,14 @@ private:
     std::array<std::vector<uint8_t>, 3> staged_;   // the experts read_experts read, one staging a stack of a call
     q8::Activations act_q8_, shared_q8_;   // moe_step's routed and shared SiLU outputs
     std::vector<uint32_t> step_entries_;   // moe_step's entries with an expert
+    // moe_step's picked experts, each with the entries that picked it, the slot of each expert among them, and the down products and their sums.
+    struct StepExpert {
+        uint32_t e = 0;
+        std::vector<uint32_t> entries;
+    };
+    std::vector<StepExpert> step_experts_;
+    std::vector<uint32_t> step_expert_of_;
+    std::vector<float> step_products_, step_sum_;
     // Resolve a slice once per op so the kernels receive plain float arrays.
     static float* at(Slice s) {
         if (!s.buffer) throw std::runtime_error("backend: operand without storage");

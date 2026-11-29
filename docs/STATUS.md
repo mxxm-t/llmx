@@ -395,6 +395,27 @@ The int8 budget 0.0790 of docs/PRECISION.md is the tiny-fixture class budget, no
 - **Gates so far:** `server-passes` (round_steps fed cases) and the whole `server-passes-cpu` (`fed_chain`, `device_ids` with void rows on every pass) pass at e64b5380f on one CPU; `fed_chain` failed on the model half before one stage reserved two passes; Vulkan ordering of an argmax write before a fed `embed_ids` read checked on an MI50 (64 pairs exact); `docs` and `dead-code`.
 - **Left:** landing gates once PR 631 lands (CTest, CPU suite, `server` component on an MI50 with `--device vulkan:0 --only server`, 0.6B byte identity CPU and device, hosted run, Radeon VII for the Vulkan embed path).
 - **Gotchas:** on CPU the fed chain cannot show host uploads of pass N+1 sharing a buffer with pass N still running; the MI50 ids identity covers it, and a differing id points at the backend upload rings first. A cancel or a natural end landing mid-chain has no unit check of its own; the MI50 ids run covers end and stop.
+## CPU MoE step down products by expert (2026-11-29, branch cpuoff1/moe-step-down on main f92898f77)
+
+- **Goal:** `CpuBackend::moe_step`'s down products read each picked expert's rows once, as one stream a worker, instead of walking every entry's row of one output before the next (8 to 80 interleaved streams of a few hundred bytes each), with every output's bits unchanged.
+- **Done:** the third dispatch's tasks are a picked expert's stretch of 128 rows for every entry that picked it, beside the shared down's stretches, writing each entry's products; the caller sums them in slot order, adds them, then adds the shared product, the order the base keeps (docs/src/backends-cpu.md, moe_step). Gate and up rows go through the same `products` helper.
+- **Measured** (EPYC 7262 on the rig, 2 of 8 memory channels populated, DDR4-2400, read ceiling about 30 GB/s from 4 cores; moe_step at the files' shapes with random weights, 4 workers pinned to cores 4-7, random experts over several layers, one process timing main's and this loop interleaved, `y` equal in every call):
+
+  | shape | rows | main ms | branch ms | down ms main / branch |
+  |---|---:|---:|---:|---|
+  | Qwen3.6-35B-A3B Q4_K_M | 1 | 1.108 | 0.870 | 0.581 / 0.360 |
+  | | 4 | 5.287 | 3.705 | 3.020 / 1.566 |
+  | | 8 | 9.299 | 6.724 | 5.642 / 2.949 |
+  | Qwen3.6-35B-A3B Q8_0 | 1 | 1.184 | 1.107 | 0.401 / 0.350 |
+  | | 8 | 9.561 | 8.498 | 3.554 / 2.608 |
+  | DeepSeek-V4.1-Flash MXFP4 (4096, 2048 rows, 6 picks) | 1 | 5.172 | 4.819 | 1.932 / 1.600 |
+  | | 8 | 35.847 | 33.300 | 13.474 / 10.765 |
+
+  Every output of the step (y, gate, up, activations, scores), op and base, f16 and f32, rows 1 to 8, hashed the same as main's at nine shapes including `moe::inputs`' zero, huge, tiny and NaN rows. Reading an expert's gate and up rows once for all its entries as well gained 0 to 5% and is not taken.
+- **Model cell** (Qwen3.6-35B-A3B Q4_K_M, `--cpu-moe`, one MI50 on ROCm, `--threads 8`, `bench --p 64 --n 64 --r 3`, main f92898f77 against this branch with cpuoff1/row-dots stacked at 4954874ac, run main, branch, branch, main at host load 20 to 24): tg64 9.26 and 10.53 tok/s on main (mean 9.90), 11.40 and 11.03 on the branches (mean 11.22), +13%; pp64 33.4 against 34.2 tok/s, within noise. 32 greedy tokens are the same ids in both arms. The cell holds both branches; this block's own share is the microbenchmark above.
+- **Left:** the landing gates of a kernel change.
+- **Gotchas:** the products of a step take `entries * nin` floats of scratch beside the step (`step_products_`), 0.8 MB at 8 rows of Qwen3.8-Flash-Next.
+
 ## CPU MoE decode step for every weight type (2026-11-25, GENQ1 and GENQ2, branch gq/cpu-moe-step on main 63657ff21)
 
 - **Goal:** `CpuBackend::moe_step`'s three-dispatch decode step takes each product's dot from the plain path's owner (`decode_dot`) instead of a type list, so Q8_0, Q5_K/Q6_K downs, Q5_1, BF16 and F32 steps no longer fall back to the six-dispatch base silently (qgate1 AUDIT row 10).

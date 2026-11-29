@@ -67,6 +67,11 @@
 - **Done:** the Model caps `mark_rows` at the smallest entries headroom and refuses only a headroom under 2; the scheduler caps its drafts a pass at the model's mark rows less one, and `bench` times draft counts up to it. Failing test: `inkling2` runs `common.check_drafts`, and `placement` takes a mark past the headroom at the headroom's rows.
 - **Left:** CPU suite `--only inkling2` and CTest `placement` on the fixed build, the device runs, the real Inkling-2-Mini Q8_0 at `--draft-max 63` (headroom 64 there, so its mark of 64 rows is not capped and the file was never refused), the landing gates.
 - **Gotchas:** no published file has an entries window under 64 rows (Inkling-2-Mini 1024, DeepSeek-V4.1 windows past 64), so no user saw the refusal and the change has no CHANGELOG line; the fit still sizes for the uncapped rows, which only over-reserves.
+## Serve and flags checks for Inkling-2-Mini and MiniMax-M3 (2026-11-29, branch tests/arch-serve-checks on main 9326a5ea9; lands as two commits, the failing test and then the change)
+- **Goal:** every architecture of the registry is in the flags matrix, and `serve` is held to the CLI's greedy ids on Inkling-2-Mini's and MiniMax-M3's fixtures.
+- **Done:** `tests/flags.py` reads registry names with an underscore, so `inkling2_loop` is matrixed (the failing test), and `sensenova_loop` gains a fixture; the fixture's rows expect its native F32 cache (f16 refused, f32 equal to the default), `--yarn` refused for want of a rope, and `--cpu-moe` and `--n-cpu-moe` refused as its feed-forward parts read their layers' state slots, each refusal checked against the code; `server.check_served_ids` holds served ids alone, four at once and after a donor to `generate` in `inkling2` and `minimax`, and `minimax` runs `common.check_drafts`.
+- **Left:** the landing gates. The README serve cells for both models change in docs/readme-serve-cells, in the same stack, after the lookup fix that Inkling's `check_drafts` needs.
+- **Gotchas:** no CHANGELOG line, the change being tests and docs alone.
 
 ## README audit (2026-11-28, README2, branch docs/readme-audit on main ad781e61b)
 

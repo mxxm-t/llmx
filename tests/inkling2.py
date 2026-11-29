@@ -26,6 +26,7 @@ DEVICE = "which the backend of its device does not implement"
 F32 = ["--cache-type-k", "f32", "--cache-type-v", "f32"]
 LOGIT_BOUND = 2e-5
 NLL_BOUND = 1e-5
+SERVED = ["helloworld", "abc", "thequickbrownfox", "0123456789"]
 CUT_ROWS = 320   # a pass a group of two GPU backends cuts: two parts of at least 128 rows each (kBesideRows)
 
 
@@ -146,4 +147,6 @@ def run(require=False):
         cut(path, directory, golden, require)
         # The fixture's window of 5 leaves its rings 5 rows of headroom, so drafts past 4 are verified in several passes.
         common.check_drafts("inkling2", path)
+        import server
+        server.check_served_ids("inkling2", path, SERVED)
     return True

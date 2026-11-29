@@ -808,10 +808,12 @@ def settle_findings(found, checks, listed, say=print):
 
 def arch_fixtures(directory):
     """One small GGUF for each architecture of src/model/arch/registry.hpp, written into `directory` by the suite's own generators, as {name: (path, architecture, tags)}.
-    The tags say what a fixture holds: routed (expert layers), recurrent (layers that keep a state), lookup (lookup tables), mtp (an embedded drafter) and native (a native cache format)."""
+    The tags say what a fixture holds: routed (expert layers), recurrent (layers that keep a state), lookup (lookup tables), mtp (an embedded drafter), native (a native cache format), f32native (one that is the F32 widths), norope (no rope, so --yarn is refused) and stateffn (feed-forward parts that read their layers' state slots, so --cpu-moe is refused)."""
     import f32
     import fixture_deepseek4
+    import fixture_inkling2
     import fixture_minimax
+    import fixture_sensenova_loop
     import moe
     import qwen35
     import tensor_split as ts
@@ -838,6 +840,13 @@ def arch_fixtures(directory):
         args, state, engram = fixture_deepseek4.fixture_from_document(json.load(f))
     out["deepseek41"] = (str(fixture_deepseek4.write_deepseek41(os.path.join(directory, "deepseek41.gguf"), dict(args, max_seq_len=1024), state, engram, "fork")),
                          "deepseek41", {"routed", "recurrent", "lookup", "native"})
+    with open(os.path.join(data, "inkling2_reference.json"), encoding="utf-8") as f:
+        ink = json.load(f)["fixture"]
+    out["inkling2_loop"] = (str(fixture_inkling2.write_inkling2(os.path.join(directory, "inkling2.gguf"), ink["config"], fixture_inkling2.make_state(ink["config"], ink["seed"]))),
+                            "inkling2_loop", {"routed", "recurrent", "native", "f32native", "norope", "stateffn"})
+    with open(os.path.join(data, "sensenova_loop_reference.json"), encoding="utf-8") as f:
+        seed = json.load(f)["fixture"]["seed"]
+    out["sensenova_loop"] = (fixture_sensenova_loop.write_sensenova_loop(os.path.join(directory, "sensenova_loop.gguf"), fixture_sensenova_loop.make_state(seed)), "sensenova_loop", {"recurrent"})
     # The Flash-Next fixture is the checked-in text model of the image component, which tools/vision_reference.py writes with tests/image.py's write_qwen4exp_fixture.
     out["qwen4exp"] = (os.path.join(data, "vision", "tiny-qwen4exp-image.gguf"), "qwen4exp", {"routed", "recurrent", "lookup"})
     return out

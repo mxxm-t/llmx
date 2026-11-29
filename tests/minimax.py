@@ -20,6 +20,7 @@ import fixture_minimax
 
 GOLDEN = os.path.join(common.ROOT, "tests", "data", "minimax_m3_reference.json")
 F32 = ["--cache-type-k", "f32", "--cache-type-v", "f32"]
+SERVED = ["helloworld", "abc", "thequickbrownfox", "0123456789"]
 LOGIT_BOUND = 2e-5
 NLL_BOUND = 1e-5
 
@@ -139,6 +140,10 @@ def run(require=False):
             with open(path, "rb") as f:
                 assert hashlib.sha256(f.read()).hexdigest() == golden["file_sha256"], "minimax: the %s file is not the reference's" % name
             gate(name, path, directory, golden, document["margin_floor"])
+            if name == "small":
+                import server
+                server.check_served_ids("minimax", path, SERVED)
+                common.check_drafts("minimax", path)
             if any(d != "cpu" for d in os.environ.get("LLMX_DEVICE", "cpu").split(",")):
                 # The experts' offload keeps the attention on the device and moves the routed experts to the CPU, held to HF's bounds the same way.
                 gate(name, path, directory, golden, document["margin_floor"], ["--cpu-moe"])

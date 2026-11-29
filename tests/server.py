@@ -383,6 +383,32 @@ def alone_and_together(srv, bodies):
         assert status == 200 and reply["ids"] == alone[i], (body, reply, alone[i])
 
 
+def check_served_ids(name, model, prompts, n=12):
+    """Greedy ids served alone, all at once and after a donor of a prompt's first half equal greedy `generate`'s, both on the f32 cache sides; `prompts` are text of single-byte tokens."""
+    want = {}
+    for text in prompts:
+        p = common.run_process(["generate", model, text, "-n", str(n), "--temp", "0", "--ignore-eos", "--verbose"], cache="f32")
+        assert p.returncode == 0, "%s: generate failed: %s" % (name, p.stderr.decode("utf-8", "replace"))
+        want[text] = [int(i) for i in re.search(rb"^ids:(.*)$", common.cli_stdout(p.stdout), re.M)[1].replace(b",", b" ").split()]
+    def body(text, k=n):
+        return {"prompt": text, "temperature": 0, "max_tokens": k, "ignore_eos": True}
+    srv = Server(model, "--max-seqs", "4")
+    try:
+        alone_and_together(srv, [body(text) for text in prompts])
+        for text in prompts:
+            assert post_ok(srv, "/v1/generate", body(text))["ids"] == want[text], (name, text)
+    finally:
+        srv.close()
+    text = max(prompts, key=len)
+    srv = Server(model, "--max-seqs", "4")
+    try:
+        post_ok(srv, "/v1/generate", body(text[:len(text) // 2], 1))
+        assert post_ok(srv, "/v1/generate", body(text))["ids"] == want[text], (name, "after a donor", text)
+    finally:
+        srv.close()
+    print("%s: served greedy ids alone, %d at once and after a donor of half a prompt equal the CLI's" % (name, len(prompts)))
+
+
 # ignore_eos on the synthetic model, whose token b below 256 is the byte b, so the bytes the CLI prints are its ids.
 def check_ignore_eos_synthetic(directory):
     """Without ignore_eos a greedy reply ends at the model's end token, and with it the reply runs to its limit, through the CLI and the server alike, greedy and seeded; uncapped, it runs to the context, as the CLI asked for the room its prompt leaves does; requests with and without it give their own ids side by side; a non-boolean value is refused."""

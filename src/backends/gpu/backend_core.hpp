@@ -3454,13 +3454,12 @@ public:
         const size_t table_bytes = size_mul(size_add(in.pos[0], 1), half * sizeof(float));
         span(*in.cos.buffer, in.cos.offset * sizeof(float), table_bytes);
         span(*in.sin.buffer, in.sin.offset * sizeof(float), table_bytes);
-        // The view's blocks, its end and the new token's (block, slot) in one pass argument.
-        std::vector<int32_t> table(view.blocks, view.blocks + used);
+        // The view's end, then its blocks, in one pass argument, so both pointers keep their places as the table grows a block (runs).
         const int32_t len = (int32_t)(view.length + 1);
-        table.push_back(len);
-        const size_t nt = used;
-        const int* tp = (const int*)pass_arg(table.data(), table.size() * sizeof(int32_t));
-        const int* ep = tp + nt;
+        std::vector<int32_t> table{len};
+        table.insert(table.end(), view.blocks, view.blocks + used);
+        const int* ep = (const int*)pass_arg(table.data(), table.size() * sizeof(int32_t));
+        const int* tp = ep + 1;
         const unsigned* pp = (const unsigned*)pass_arg(in.pos, sizeof(uint32_t));
         const float* raw = f32(in.raw);
         const float* qw = f32(in.q_w);
@@ -3472,16 +3471,22 @@ public:
         float* o = f32(out);
         float eps = in.eps, scale = 1.0f / std::sqrt((float)head_dim);
         int hf = (int)half, hq = n_head, hkv = n_head_kv, bt = (int)kBlockTokens, kh = t.k_half, vh = t.v_half;
-        int chunk = (int)dev_.profile.attention_split_chunk, nsplit = (int)attention_splits(D, (size_t)len), max_parts = (int)dev_.profile.attention_split_max_wide;
-        const size_t vneed = attention_parts_bytes(1, Hq, (size_t)nsplit, D);
-        if (nsplit > 1 && (!parts_ || parts_->size() < vneed)) parts_ = alloc(vneed, Memory::device);
-        float* parts = nsplit > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
+        // The grid takes the splits rounded up to a power of two and the kernels count the length's own splits from the end, so a decode's launches change shape 7 times over a context, not every chunk (runs).
+        int chunk = (int)dev_.profile.attention_split_chunk, max_parts = (int)dev_.profile.attention_split_max_wide;
+        const size_t splits = attention_splits(D, (size_t)len);
+        size_t pow2 = 1;
+        while (pow2 < splits) pow2 *= 2;
+        const int width = (int)std::min(pow2, (size_t)max_parts);
+        // Sized for the most splits, so the pointer stays put as the splits grow.
+        const size_t vneed = attention_parts_bytes(1, Hq, (size_t)max_parts, D);
+        if (width > 1 && (!parts_ || parts_->size() < vneed)) parts_ = alloc(vneed, Memory::device);
+        float* parts = width > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
         StreamTwin tw = stream_twin(out, 1, floats, g.runs);
-        const int tl = nsplit > 1 ? 0 : tw.level;
-        const Args args(raw, qw, kr, vp, kw, eps, c, sn, pp, hf, o, t.kc, t.vc, tp, ep, t.blocks, hq, hkv, bt, kh, vh, scale, nsplit, chunk, max_parts, parts, tw.q, tw.d, tw.s, tl, tw.map, tw.major);
-        launch_writing({{o, floats}}, kAttentionGated256, (unsigned)(Hq * nsplit), 1, args);
-        if (nsplit > 1) {
-            const Args margs(parts, o, nsplit, raw, tw.q, tw.d, tw.s, tw.level, tw.map, tw.major);
+        const int tl = width > 1 ? 0 : tw.level;
+        const Args args(raw, qw, kr, vp, kw, eps, c, sn, pp, hf, o, t.kc, t.vc, tp, ep, t.blocks, hq, hkv, bt, kh, vh, scale, width, chunk, max_parts, parts, tw.q, tw.d, tw.s, tl, tw.map, tw.major);
+        launch_writing({{o, floats}}, kAttentionGated256, (unsigned)(Hq * width), 1, args);
+        if (width > 1) {
+            const Args margs(parts, o, ep, chunk, max_parts, raw, tw.q, tw.d, tw.s, tw.level, tw.map, tw.major);
             launch_writing({{o, floats}}, kAttentionGatedMerge256, (unsigned)Hq, 1, margs);
         }
         keep(tw.t, o, floats);

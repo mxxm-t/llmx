@@ -37,7 +37,7 @@ DeviceProfile (`src/backends/device_profile.hpp`) is runtime values the host rea
 
 ## Designs weighed (2026-11-29)
 
-Each was weighed with Fable before any prototype was written.
+Each was weighed before any prototype was written.
 
 | Design | Speed risk | Build and dependency cost | Debugging | Numerics | Verdict |
 |---|---|---|---|---|---|
@@ -73,14 +73,14 @@ The R9700 was not run: its box takes a Windows build of the harness, left for a 
 The shared body costs nothing measurable on either backend: equal bits in all six pairs, identical HIP ISA for rows and tile, and timings inside run-to-run noise.
 For scale, production's held Q8_0 floor fit gives 3.3 us + bytes / 889 GB/s, about 116 us at this size, against the stand-in's 133 us; the stand-in's skeletons are not tuned, which is the point of keeping skeletons per backend.
 
-Across backends the same body did not give the same bits, and Fable was asked before concluding.
+Across backends the same body did not give the same bits, and the result was reviewed before concluding.
 The integer tile matched exactly (2621440 of 2621440 words).
 Q8_0 rows differed in 1014 of 5120 outputs by at most 2 ULP, and attention in most outputs.
 RADV's ISA for the six pipelines holds 1424 `v_mad_f32`/`v_mac_f32` and no `v_fma_f32`: on gfx9 RADV lowers GLSL `fma()` to an unfused multiply-add, while `fmaf` under HIP is a true fused `v_fma_f32`.
 Attention adds a second cause: HIP's `exp2f` is `v_exp_f32` with range scaling (`v_ldexp_f32`), GLSL `exp2` is `v_exp_f32` alone.
 This is a property of the arithmetic, not of sharing it, and two sources have the same hazard; production already keeps separate products and additions where the MI50 failed identity ([VULKAN](VULKAN.md)).
 It adds one requirement to the design: a body is written in the form every target computes identically, a rounded product then a rounded add wherever a driver may split `fma`, `fma` only where every target's ISA shows it fused, no library transcendentals, and a cross-backend float hash as a gate beside the integer one.
-Not measured yet: the HIP cost of the unfused form on Q8_0 rows, the separating arm Fable proposed; if it exceeds the layout band it goes to the owner before a form is chosen.
+Not measured yet: the HIP cost of the unfused form on Q8_0 rows, the separating arm proposed; if it exceeds the layout band it is decided before a form is chosen.
 
 ## Migration order
 

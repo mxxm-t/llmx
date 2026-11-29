@@ -86,7 +86,7 @@ Every execution layer is an entries layer (`Cache::entries`), the kind deepseek4
 
 - A sliding-window layer keeps a ring of [k|v] rows, 1023 positions plus the headroom, and four convolution rings of three rows plus the headroom (keys 1024, values 1024, after attention 2304, after the feed-forward part 2304 wide), in its state slot.
 - A full-attention layer keeps its keys and values as pooled [k|v] rows of one position in the KV blocks and its convolution rings in its slot. They are to move to ordinary K/V heads (`kv_write`, `KVViews`, per-layer heads and width through `KVShape` once it lands from the DSpine stream), so the cache types and the device attention layout apply to them.
-- The sliding layers keep their rings for memory: paged K/V over every position would hold about 10 GB at 32k tokens against 0.36 GB of rings (Fable estimate, unmeasured), until KV storage can release the blocks below a window.
+- The sliding layers keep their rings for memory: paged K/V over every position would hold about 10 GB at 32k tokens against 0.36 GB of rings (estimate, unmeasured), until KV storage can release the blocks below a window.
 - The headroom is 64 rows, the most a verified draft takes, or the window where that is smaller, as the fixture's is.
   `depthwise_conv` over a ring and `attention_rel_sink` read a pass's own rows from their inputs and write only the last rows of a pass that fit a ring, after reading the history, so a pass longer than a ring needs no sub-blocks.
 - A rejected draft or a failed pass of at most the headroom rolls back by length, so no layer needs a rerun; a longer failed pass rewinds the history.
@@ -104,7 +104,7 @@ New ops, each on the CPU, Vulkan and once in the GPU core for ROCm and CUDA:
 - `attention_rel_sink`: attention over a ring or pooled rows with a per-row, per-head bias table of 1024 floats indexed by distance, a per-row, per-head sink and a window.
   The bias table itself is a matmul of the relative states by the 16 x 1024 table.
   Its optional `RelClip` clips q and rel first as `l2_clip` clips them; the GPU row kernel applies it to the heads it stages with the same sums where a block holds one head and the row one key part, so the shallow decode clip takes no launch of its own, and deeper rows, the tile path and the other backends run `l2_clip` first.
-  When the full-attention layers move to ordinary K/V heads, the bias and the sink become an optional extras struct on `attention` (Fable ac643fa4): a precomputed bias `[rows][heads][extent]` from that matmul, its extent and a sink `[rows][heads]`, built into the device attention kernels as a variant the way the window is.
+  When the full-attention layers move to ordinary K/V heads, the bias and the sink become an optional extras struct on `attention`: a precomputed bias `[rows][heads][extent]` from that matmul, its extent and a sink `[rows][heads]`, built into the device attention kernels as a variant the way the window is.
   `attention_rel_sink` then keeps only the sliding layers' ring and drops its pooled rows, the CPU sharing one softmax helper between the two; the full layers pin f32 K/V until an f16 cache is calibrated for them.
 - `l2_clip`: per-head scale, clip to a threshold, and the optional position log scale.
 - `depthwise_conv` over a ring (`Op::depthwise_conv_ring`, the PLE convolution's op with a ring history, no activation, the input as residual and a divisor): a ring of past rows, static taps, optional per-row, per-head taps, and the residual over the square root.
@@ -152,7 +152,7 @@ The full-attention queries and relative states are scaled, clipped and then log-
 The file's template renders once the chat renderer takes Jinja's `float` filter (fix/chat-filter-float, its own branch off main), byte for byte as transformers renders it.
 It has no generation prompt: the model writes `<|message_model|>` and then a content tag itself, and only a reply ends with the end token, `<|content_model_end_sampling|>` (id 200006, the file's `eos_token_id` and `eot_token_id`).
 A reply is a run of segments, `<|message_model|>` [name] tag body `<|end_message|>`, with the tag `<|content_thinking|>` for reasoning, `<|content_text|>` for text and `<|content_invoke_tool_json|>` for a call whose body is `{"name":...,"args":{...}}`, closed by the end token.
-Every concern below has an owner main already has; each is extended there, with no second path (Fable a985d458, the plan reviewed by Fable ad26f586), on feat/chat-inkling (gitea PR 570, stacked on fix/chat-filter-float):
+Every concern below has an owner main already has; each is extended there, with no second path, on feat/chat-inkling (stacked on fix/chat-filter-float):
 
 - Generation prompt: nothing is appended, so the prompt stays the reference's bytes; `chat::ChatFormat::opens_reasoning` is false under segments, so a `<think>` a user types opens no reasoning, and `chat::stable_prefix` holds since the renders with and without a generation prompt are equal.
 - Stop: `is_eos` on 200006 ends a reply in `generate` and the scheduler. A second stop id is added only if a run shows the model writing `<|endoftext|>` or `<|message_user|>`, and then as a stop-id set `bpe::Tokenizer` reads from the file, not as server stop strings.

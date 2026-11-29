@@ -46,7 +46,7 @@ Widths 8 and 10 ("8c", "10c") are one card running its share, with no sum.
 
 Count: the 27B FFN keeps gaining to N=4 (3.1x) and flattens near N=8 (predicted 3.7x, sum extrapolated); a K-split product of 7.5 MB is slower at N=2 than on one card.
 The crossover depends on the sum's width: with a 5120-float output a K-split product needs about 15 MB a call at N=2 and 40 MB at N=4 to gain, while Inkling's 22.6 MB expert down with a 2304-float output still gains at N=4 (29.9 / 26.4 / 23.0 us, 2.2).
-The fit is optimistic at small shares: at 8c/10c the 27B calls run 18-29% above it, and a K-split call has a floor near 7 us (0.94 MB takes 7.0 us split by K, 3.0 us split by rows), so a refit needs a per-row term (Fable review).
+The fit is optimistic at small shares: at 8c/10c the 27B calls run 18-29% above it, and a K-split call has a floor near 7 us (0.94 MB takes 7.0 us split by K, 3.0 us split by rows), so a refit needs a per-row term.
 
 ### 2.2 MoE decode: expert-parallel against tensor split (us a layer, gate+up then down with its sum)
 
@@ -160,12 +160,12 @@ Measured EP over TP (card) against 2.5's count:
 
 Count:
 - TP scales poorly on the routed kernels: 1.62x at N=2 and 1.88x at N=4 for B1 (2.97x in the 2.2 stand-in), 1.75x and 2.81x at B16.
-  A card's mean time fits fixed + bytes/N: B1 78 + 252/N us, B16 713 + 4174/N us (Fable fit), so at N=4 B1 about half of a TP card's time does not shrink with its slice.
+  A card's mean time fits fixed + bytes/N: B1 78 + 252/N us, B16 713 + 4174/N us (fit), so at N=4 B1 about half of a TP card's time does not shrink with its slice.
   That fixed part grows with B (about 9x from B1 to B16), so it is per routed entry and independent of FF: the down product's B x k entries over 5120 output rows, its combine and the clear (not yet split by removal arms).
 - Counting distinct experts (2.5) charges EP for that fixed part on every card it does not touch, so it overstates EP's loss by 2-4x: naive EP loses 14-17% at B1, not 32-87%.
 - Memory-neutral, width 2 (pairs splitting rows, experts cyclic over the pairs) beats TP at N=4 B1 under uniform routing: 155.9 against 175.4 us a card, 160.2 against 183.4 chained (-13%), and loses 6% at B16 (1894 against 1786); real routing (below) makes B1 a tie and B16 a 8% win.
   EPLB R=E beats TP at both batches (-10% B1, -5% B16) but doubles expert memory.
-- Biases toward EP in this bench (Fable review): each card's ids are on the card before timing, while real decode must build and send them per layer after routing (TP needs none); routing is uniform here, and real skew raises EP's busiest card (2.5: real DeepSeek routing matches uniform within 2% at N=2-4 B1, 5% at B16).
+- Biases toward EP in this bench: each card's ids are on the card before timing, while real decode must build and send them per layer after routing (TP needs none); routing is uniform here, and real skew raises EP's busiest card (2.5: real DeepSeek routing matches uniform within 2% at N=2-4 B1, 5% at B16).
 - The threaded chain (cards driven by one thread each with a barrier a step) reads up to 70 us above `chain1` for the EP arms (R=E 227.5 against 155.4): one thread enqueues a whole N=4 step in 64-131 us, so the chain is host-bound and thread wake-ups add to it; `chain1` is the figure to compare.
 
 Real DeepSeek-V4.1 routing, the same bench: 48 steps of (random layer, B random tokens) from the route dump of the held-out long prompt, placements fitted on short and chat as in 2.5 (`/opt/claude-work/split3/cases.ds41.w24`); raw `/opt/claude-work/split3/out/s4r4.csv` (renderD128-131, 20:43, host load 8-13).
@@ -192,7 +192,7 @@ Count, real routing:
   An EP card's time follows the distinct experts it holds and a TP card's follows the routed entries, which N does not shrink.
   Width 2 is 9% faster than TP a card and 8% chained (1643 against 1781), memory-neutral; naive EP 4%, R=E 7%.
 - At B1, width 2 ties TP (155.9 against 152.4 a card, 160.1 against 159.4 chained); the 13% win under uniform routing came from that run's TP arm, not from width 2, which read 155.9 / 160.2 in both runs.
-  The uniform run's TP arm had one slow card (busiest minus mean card 24 us against 10 here; Fable review), so the B1 result stands as a tie until the interleaved drift control (section 6) repeats it.
+  The uniform run's TP arm had one slow card (busiest minus mean card 24 us against 10 here), so the B1 result stands as a tie until the interleaved drift control (section 6) repeats it.
 - EPLB fitted on history again does no better than naive (2.5), and R=E reads 21% above TP at N=4 B1 under real routing against 10% below it under uniform, with the same mean card (118-120 us): its busiest card is unexplained and is rerun with per-card times (section 6).
 
 ## 3. Per op class: does N help? (crossover N, best split per phase)
@@ -255,7 +255,7 @@ Calibration of the whole-model figures:
 
 ## 5. Top three split changes by predicted gain
 
-Reviewed by Fable (2026-11-27, agent a15ecf8cf69a4d266), whose findings are folded in above; XDEV review asked in the devlog.
+Reviewed (2026-11-27), whose findings are folded in above.
 
 1. **Sequence-split the row-local prefill chain, gather on a side stream** (INKPP10 is building it for Inkling; this study adds that the seam is generic: any op between two sums that is row-local, norms, mixes, router, gates, convs with a halo).
    Measured chain -45% at N=2 and -67% at N=4 with the gather hidden, -18%/-25% with it serial.

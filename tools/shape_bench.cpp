@@ -19,6 +19,7 @@
 #include "backends/devices.hpp"
 #include "bench_weights.hpp"
 #include "format/gguf.hpp"
+#include "format/weight_scales.hpp"
 #include "model/arch/metadata.hpp"
 #include "model/kv_cache.hpp"
 #include "quant/types.hpp"
@@ -142,7 +143,8 @@ int main(int argc, char** argv) {
             size_t layer = 0;
             const std::string r = role_of(t.name, layer);
             Shape s{t.type, (size_t)t.ne[0], t.ne.size() > 1 ? (size_t)t.ne[1] : 1, t.ne.size() > 2 ? (size_t)t.ne[2] : 1};
-            if (o.type >= 0 && t.type != quant::GGML_TYPE_F32 && s.nin % quant::storage_type((uint32_t)o.type)->block_size == 0) s.type = (uint32_t)o.type;
+            if (o.type >= 0 && t.type != quant::GGML_TYPE_F32 && s.nin % quant::storage_type((uint32_t)o.type)->block_size == 0 &&
+                (o.type != (int)quant::GGML_TYPE_F8_E4M3 || s.nin % gguf::kFp8ScaleInputs == 0)) s.type = (uint32_t)o.type;
             if (t.name == "output.weight") head = s;
             if (t.name == "token_embd.weight") embd = s;
             if (!r.empty() && layer < n_layer) per[layer][r] = s;
@@ -189,16 +191,29 @@ int main(int argc, char** argv) {
         std::vector<std::vector<uint8_t>> host_keep;
         auto copies_for = [&](size_t bytes) { return std::max<size_t>(1, (ring + bytes - 1) / std::max<size_t>(bytes, 1)); };
         using Copies = std::shared_ptr<std::vector<BufferPtr>>;
+        std::map<const void*, BufferPtr> grids;
         auto upload = [&](const Shape& s, size_t copies, uint32_t seed) {
             const size_t one = weight_bytes(s);
             host_keep.push_back(fill(s.type, one, seed));
             auto out = std::make_shared<std::vector<BufferPtr>>();
             for (size_t c = 0; c < copies; ++c) out->push_back(b.adopt(host_keep.back().data(), one));
+            if (s.type == quant::GGML_TYPE_F8_E4M3) {
+                const std::vector<float> grid(gguf::fp8_grid_count(s.nin, s.nout, 0, s.experts), 1.0f / 256);
+                host_keep.emplace_back((const uint8_t*)grid.data(), (const uint8_t*)(grid.data() + grid.size()));
+                grids[out.get()] = b.adopt(host_keep.back().data(), host_keep.back().size());
+            }
             return out;
         };
-        auto proj = [](const Shape& s, const Copies& w, size_t c, backend::Slice out) {
-            return backend::Projection({s.type, {(*w)[c % w->size()].get(), 0}}, out, s.nout);
+        // A weight of a cell's copy `c`, with its scale grid at row shift 0 where its type runs beside one (F8_E4M3).
+        auto weight_of = [&](const Shape& s, const Copies& w, size_t c) {
+            backend::WeightView v{s.type, {(*w)[c % w->size()].get(), 0}};
+            if (const auto g = grids.find(w.get()); g != grids.end()) {
+                v.scales = {g->second.get(), 0};
+                v.scale_count = gguf::fp8_grid_count(s.nin, s.nout, 0, s.experts);
+            }
+            return v;
         };
+        auto proj = [&](const Shape& s, const Copies& w, size_t c, backend::Slice out) { return backend::Projection(weight_of(s, w, c), out, s.nout); };
 
         // Attention history and recurrent state over up to 8 layers, rotated between calls so a call reads cold history as the pass's next layer does.
         size_t attn_layers = 0, delta_layers = 0, norms = 1;
@@ -258,7 +273,7 @@ int main(int argc, char** argv) {
             const size_t copies = copies_for(weight_bytes(s));
             Copies w = upload(s, copies, seed++);
             cells.push_back({role + " " + dims(s), n, (double)weight_bytes(s), copies,
-                             [&, s, w, in](size_t i) { b.matmul_add({s.type, {(*w)[i % w->size()].get(), 0}}, slot(in), {xa.get(), 0}, s.nin, s.nout, T, runs); }});
+                             [&, s, w, in](size_t i) { b.matmul_add(weight_of(s, w, i), slot(in), {xa.get(), 0}, s.nin, s.nout, T, runs); }});
         };
         for (const auto& [l, n] : groups) {
             // Attention layers: grouped q/k/v, then q/k norm, RoPE, the KV write and attention, plain or with qwen35's output gate, then the output product joining the residual.
@@ -330,14 +345,14 @@ int main(int argc, char** argv) {
                     const size_t routed = T * k_used * g.nout;
                     auto past = [&](int i) { return backend::Slice{slots[(size_t)i].get(), routed}; };
                     shared_keep.push_back(std::make_unique<backend::MoeShared>(backend::MoeShared{
-                        proj(sg, wsg, 0, past(6)), proj(su, wsu, 0, past(7)), {sd.type, {(*wsd)[0].get(), 0}}, past(8),
+                        proj(sg, wsg, 0, past(6)), proj(su, wsu, 0, past(7)), weight_of(sd, wsd, 0), past(8),
                         wsr ? proj(srs, wsr, 0, slot(15)) : backend::Projection{}, {}}));
                     shared = shared_keep.back().get();
                     name += " +shared " + std::to_string(sg.nout);
                 }
                 cells.push_back({name, n, read, wr->size(), [&, r, g, u, d, wr, wg, wu, wd, shared](size_t i) {
                     const backend::MoeStep st{proj(r, wr, i, slot(9)), k_used, backend::RouteRule::softmax(true), slot(10), slot(11), proj(g, wg, 0, slot(6)),
-                                              proj(u, wu, 0, slot(7)), {d.type, {(*wd)[0].get(), 0}}, slot(8), shared, nullptr, &moe_scratch, {}};
+                                              proj(u, wu, 0, slot(7)), weight_of(d, wd, 0), slot(8), shared, nullptr, &moe_scratch, {}};
                     b.moe_step(st, input(i), {xa.get(), 0}, E, T, runs, backend::Dtype::f16);
                 }});
             }
@@ -351,7 +366,7 @@ int main(int argc, char** argv) {
             const backend::RowRun one_row{1, 1};
             logits = b.alloc(head.nout * 4);
             cells.push_back({"head " + dims(head), 1, (double)weight_bytes(head), copies, [&, w, one_row](size_t i) {
-                b.matmul_logits({head.type, {(*w)[i % w->size()].get(), 0}}, slot(1), {logits.get(), 0}, head.nin, head.nout, 1, {&one_row, 1});
+                b.matmul_logits(weight_of(head, w, i), slot(1), {logits.get(), 0}, head.nin, head.nout, 1, {&one_row, 1});
             }});
         }
 

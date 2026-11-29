@@ -136,6 +136,12 @@ struct TunedDevice {
 // The tuned devices: the tile crossover moves with the driver and with the tile kernel it runs, and a row measured against the integer-dot tile applies only where the device has the integer dot (docs/VULKAN.md).
 inline const TunedDevice* tuned_devices(size_t& count) {
     static const TunedDevice table[] = {
+        {"R9700", "AMD proprietary", [](DeviceProfile& p) {
+             p.tile_from_8bit = 32;
+             p.tile_from_8bit_narrow = 64;
+             p.tile_from_other = 40;
+             p.tile_from_other_narrow = 112;
+         }},
         {"Radeon VII", "AMD proprietary", [](DeviceProfile& p) {
              p.tile_from_8bit = 32;
              p.tile_from_8bit_narrow = 48;

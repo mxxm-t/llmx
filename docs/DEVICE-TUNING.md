@@ -250,6 +250,22 @@ Its HIP backend runs quantized products as int8 WMMA MMQ on RDNA4 (PR 17156) wit
 
 Gaps: no cache latency chase, no sustained clock beyond 1.5 s or power reading, no bit-field or conversion rates, no RADV measurement, no sparse path in Vulkan (none exists), and the datasheet footnotes were not read on amd.com.
 
+### Tile crossover on the R9700, measured 2026-11-29
+
+Two sweeps forced each kernel (`tile_from_*` patched to SIZE_MAX and to 1, not committed) and swept llmx-shape-bench at the prompt extent on the R9700 under the AMD Vulkan driver, two interleaved repeats, on Qwen3-0.6B (every product under 4096 inputs, narrow), Qwen3-8B and Qwen3.6-27B (wide).
+The figure is a pass's tile time over its row time, summed over qkv, attn_output, glu and ffn_down; below 1 the tile wins.
+
+| Knob | Type, width | Ratio at rows | Value |
+|---|---|---|---|
+| tile_from_8bit | Q8_0 wide (8B, 27B) | 24: 1.26, 1.17; 32: 0.96, 0.88 | 32 |
+| tile_from_8bit_narrow | Q8_0 narrow (0.6B); F16 shares it | 48: 1.27; 64: 1.00 (F16 0.82) | 64 |
+| tile_from_other | Q4_K wide (8B, 27B) | 32: 1.23, 1.11; 40: 1.00, 0.90 | 40 |
+| tile_from_other_narrow | Q4_K narrow (0.6B) | 64: 1.34; 96: 1.05; 112: 0.93 | 112 |
+
+The defaults the R9700 ran before (32, 64, 64, 64) left wide Q4_K prompts of 40 to 63 rows on the row kernel, about 15 percent slower at 48 rows, and put narrow Q4_K prompts of 64 to 111 rows on the tile, up to 34 percent slower.
+The tile's time is nearly flat in rows up to 64 (8B Q4_K qkv 784 us at 8 rows, 801 at 64), so its fixed cost sets the crossovers; a tile bounded by the real extent is the lever left (untried).
+Records: Windows PC `fit.txt` (extent 4096 + rows), `fit2.txt` and `sweep3.out` (extent = rows), bench binaries in `hashes.txt`.
+
 ## From specs to shapes (2026-11-23)
 
 A memory-bound kernel's shape follows from a few device numbers, and most DeviceProfile knobs are a measured knee of one of the rules below.

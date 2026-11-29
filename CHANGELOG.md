@@ -24,6 +24,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- Prompts on the Radeon AI PRO R9700 under the AMD Vulkan driver take the tile kernel at its measured crossovers ([Vulkan](docs/VULKAN.md)).
 - Decode sums at tensor width 2 on ROCm take beside their push, about 0.7% faster on two MI50s ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - Faster int8 decode at four MI50s: the held Q8_0 build takes the tensor group's sum itself ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - ROCm tensor groups on MI50 run prompt passes of 32 to 127 rows faster by fusing each sum with the next norm ([tensor split](docs/TENSOR-SPLIT.md)).

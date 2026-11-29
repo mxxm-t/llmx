@@ -1,5 +1,11 @@
 # llmx - Development Status
 
+## R9700 tile crossover row (2026-11-29, branch tune/r9700-tile-from on main 2c9c29872)
+
+- **Done:** a `{"R9700", "AMD proprietary"}` row in `tuned_devices` with the measured `tile_from` values 32, 64, 40 and 112, in place of the defaults 32, 64, 64, 64 the card ran; sweep and ratios in DEVICE-TUNING.md (Tile crossover on the R9700).
+- **Left:** code review of the values; the landing's R9700 prompt timing around each threshold (for example 36 and 44 tokens on 8B Q4_K) with a kernel witness. PR 696 adds the same row with its own flags and rebases onto this one, keeping one row.
+- **Test:** no hosted runner has an R9700; the forced-kernel sweep on the box is the check (records in DEVICE-TUNING.md).
+
 ## README audit (2026-11-28, README2, branch docs/readme-audit on main ad781e61b)
 
 - **Done:** README read line by line against main. MiniMax-M3.1-Flash gains its models row (`minimax-m3`): Supported on the CPU, where the published file meets the file-exact HF reference over three 512-token windows (MiniMax-M3.1, step 6), and in development on Vulkan and ROCm, where only the tiny fixtures are held to HF and the published file's nine-MI50 run compared ids with another build (land-20261133); `serve` untested, no tensor split, no image input. The Windows ROCm zip and the `rocm10` image are marked as coming with the next release and in the nightly now, since v0.2.1's assets and GHCR's tags have neither. How fast it is points to where measurements are recorded. The drafting line names DSpine, DFlash2 and DFlash; the CUDA row says the qwen4exp, minimax-m3 and inkling2_loop kernels have not run on a card; CUDA's `bf16` cell says BF16 prompts take the BF16 tile; MINIMAX.md loses its stale refusal of the published file; PRECISION.md lists int8 on MI50 Vulkan; MINIMAX joins the Documentation list; CHANGELOG's MiniMax line names the CPU.

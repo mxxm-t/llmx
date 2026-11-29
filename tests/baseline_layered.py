@@ -1,4 +1,4 @@
-"""Optional check of llmx on the qwen35 files that the layered HF reference (tools/gen_layered_reference.py) made goldens for; no downloads.
+"""Optional check of llmx on the qwen35 and sensenova_loop files that the layered HF reference (tools/gen_layered_reference.py) made goldens for; no downloads.
 
     python -X utf8 tests/baseline_layered.py --exe build/llmx --model path/to/Qwen3.5-9B-Q4_K_M.gguf --output-dir hf-9b-review
 
@@ -65,6 +65,20 @@ GOLDENS = {
         "provenance_limit": ("The GGUF has no known Hub source; 289 of its 301 F32 tensors equal the checkpoint's under the converter's conventions, "
                              "every router and shared-expert gate among them, and its other 12 ssm_a tensors differ in 22 values, "
                              "each one float32 step from -exp(A_log) as torch computes it here" + UNCOMPARED),
+    },
+    # The BF16 file's goldens are its checkpoint's, whose BF16 tensors the file holds unchanged, so it is held to the file-exact bounds; they were frozen before llmx first ran on it.
+    "489f1a439f9794a4cb3cf2eb27d82ebdce8ba3f5627f00c60dd2cca9cb6d81cd": {
+        "name": "SenseNova-Loop-9B BF16", "data": DATA / "sensenova-loop-9b",
+        "fixture_sha256": {
+            "baseline_tokenizer.json": "a062dba19732417db571239f8c3e6aeb263133563dc58f26e27ed69828084b5e",
+            "baseline_logits.json": "cfd0bba35c30e8cae52b5f2e7e372bd7670610b92e4ee9f012bd0c4d083d2d5f",
+            "baseline_perplexity.json": "abc3f5d0aed1478ff074629a3845f0865aab9426d3db0756e25d792556b4b498",
+        },
+        # The file declares yarn factor 2 over 262144 positions, which llmx runs as a 524288-token context.
+        "bounds": FILE_EXACT_BOUNDS, "vocab": VOCAB_SIZE, "context": 2 * MODEL_CONTEXT, "scope": SCOPE,
+        "provenance_limit": ("The GGUF's Hub revision is not in its goldens; its 250 BF16 tensors equal the checkpoint's, 259 of its 273 compared F32 tensors equal the checkpoint's "
+                             "under the converter's conventions, and its other 14 ssm_a tensors differ in 19 values, each one float32 step from -exp(A_log) as torch computes it here; "
+                             "the MTP head's 7 F32 norms are not compared"),
     },
 }
 

@@ -12,6 +12,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - An experimental Windows ROCm zip runs llmx on the AMD driver's HIP runtime ([build](docs/BUILD.md#the-rocm-backend-on-windows)).
 - Inkling-2-Mini runs on the CPU, Vulkan and ROCm ([Inkling-2](docs/INKLING2.md)).
+- SenseNova-Loop-9B runs on the CPU, with Vulkan and ROCm in development ([SenseNova-Loop](docs/SENSENOVA.md)).
 - Inkling-2-Mini reads images with `--mmproj` on the CPU, Vulkan and ROCm ([vision](docs/VISION.md#12-inkling-2-inkling2v)).
 - A `rocm10` release image runs llmx on the ROCm 10.2 runtime ([ROCm](docs/ROCM.md)).
 - A DFly2 drafter (`--drafter FILE`) drafts beside DeepSeek-V4.1-Flash, not yet faster than plain decoding ([speculative decoding](docs/SPECULATIVE.md)).

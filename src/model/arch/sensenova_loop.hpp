@@ -39,6 +39,9 @@ inline int physical(const Config& c, int e) {
     return e - span * (c.loop_count - 1);
 }
 
+// The block a physical layer's tensors are stored under: the execution layer of its first visit, so layers after the loop sit past its repeats.
+inline int stored(const Config& c, int l) { return l < c.loop_end ? l : l + (c.loop_end - c.loop_start) * (c.loop_count - 1); }
+
 inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const rope::Request& request) {
     using metadata::integer;
     Config c;
@@ -80,7 +83,7 @@ public:
         b.rope_policy = rope::bind(b.rope_policy, {rope::Base::negative_power, b.rope_theta, size_t(b.rope_dim), size_t(b.context_length)});
     }
 
-    // Every visit lists its physical layer's tensors, so the fit places a layer's weights once; the fused qkv-gate and beta-alpha tensors are read as row runs.
+    // Every visit lists its physical layer's tensors, stored under its first visit's block, so the fit places a layer's weights once; the fused qkv-gate and beta-alpha tensors are read as row runs.
     ModelPlan plan(const TensorIndex& tensors) const override {
         using namespace qwen35;
         const qwen35::Config& c = cfg_.base;
@@ -99,7 +102,7 @@ public:
         for (int e = 0; e < c.n_layer; ++e) {
             const int l = physical(cfg_, e);
             const bool loop = l >= cfg_.loop_start && l < cfg_.loop_end;
-            const std::string pre = "blk." + std::to_string(l) + ".";
+            const std::string pre = "blk." + std::to_string(stored(cfg_, l)) + ".";
             LayerPlan& layer = p.layers[size_t(e)];
             layer.roles = {{attn_norm, Part::mixer, RoleKind::norm, pre + "attn_norm.weight", "", E}};
             if (c.full[size_t(e)]) {

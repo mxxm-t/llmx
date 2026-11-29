@@ -1,0 +1,34 @@
+{
+ "_comment": "Written by tools/gen_layered_reference.py equality. Do not hand-edit.",
+ "reference_repo": "tests/fixture_sensenova_loop.py at the seed of tests/data/sensenova_loop_reference.json, against HF's whole loop model",
+ "reference_revision": null,
+ "reference_dtype": "float32",
+ "attention": "eager",
+ "device": "cpu",
+ "threads": 1,
+ "layered_attention": "eager",
+ "layered_chunked_attention_calls": 0,
+ "torch_version": "2.11.0+cpu",
+ "transformers_version": "5.18.0",
+ "parameters": 94,
+ "parameters_equal": 94,
+ "inv_freq_equal": true,
+ "unexpected_keys_ignored": 1,
+ "experts_implementation": "eager",
+ "cases": [
+  {
+   "label": "sequence",
+   "tokens": 64,
+   "full_sha256": "9c7c67e0648ff0d77fcd24b1b6aaeeb76c41881b53491d88df47eddfe681815e",
+   "layered_sha256": "9c7c67e0648ff0d77fcd24b1b6aaeeb76c41881b53491d88df47eddfe681815e",
+   "max_abs_difference": 0.0
+  },
+  {
+   "label": "prompt",
+   "tokens": 19,
+   "full_sha256": "7d55f3d05cf51916f7179835d332a5bf340c1d90c653b8b3b998c4a534d01def",
+   "layered_sha256": "7d55f3d05cf51916f7179835d332a5bf340c1d90c653b8b3b998c4a534d01def",
+   "max_abs_difference": 0.0
+  }
+ ]
+}

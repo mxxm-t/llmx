@@ -1153,6 +1153,7 @@ It ran once, on 6 threads in a container pinned to four CPUs, the layered forwar
 A chunk keeps eager's arithmetic for its rows, and only its two products see fewer rows: torch multiplies 1 to 3 rows another way, whose float32 sums differ (up to 1.4e-6 in an attention output, 1.05e-5 in a logit), so a tail under 4 rows joins the chunk before it and a chunk under 4 is refused.
 Random float32 attention at head dimension 256 equals eager bit for bit at 24 heads over 4 KV heads and 600, 2048, 2049, 6144 and 6145 queries, chunks of 4 to 40, 64 to 1024 and 2048, at 6 heads over one KV head and 16895 and 16897 queries, and at 24 heads and 16895 and 16897 queries over 2048 and 1024 keys, on 6 threads; at 2 heads and 16897 queries the last row differs by 1.4e-7 for every chunk size, where torch splits one head's rows over its threads.
 `equality --fp8-fixture --output tests/data/layered_equality_fp8.json` runs the safetensors component's tiny Qwen 3.6 FP8 directory (`tests/safetensors_dir.py`, `QWEN35_FP8`, block scales) layered and its float32 twin of the decoded values through `from_pretrained`, and all 34 rows, all 53 parameters and the 52 FP8 weights' values are equal bit for bit, since each E4M3 code times its BF16 scale is exact in float32.
+`equality --loop-fixture --modeling FILE --threads 1 --output tests/data/layered_equality_sensenova_loop.json` runs the tiny fixture of `tests/fixture_sensenova_loop.py` layered, each loop visit reloading its physical layer, against HF's whole loop model in the sensenova_loop tiny reference's pinned environment (The sensenova_loop tiny reference, above), and both rows, the 64-id sequence and the 19-byte prompt, are equal bit for bit, as are all 94 parameters and the rotary inverse frequencies.
 
 **Long-context reference.**
 `tools/gen_layered_reference.py taps` gives, on a GGUF's own weights and with the config of the checkpoint named, the stream entering each llmx block listed in `--layers` (HF's output of `model.layers.(N-1)`) at every position of each row of `--inputs` as `NAME.npy` of [tokens, layers, hidden] float32, with the last position's top logits in `report.json`.
@@ -1167,7 +1168,7 @@ Every sequence runs in one layered pass, so each layer's weights are read once.
 Like the 8B's, they run the checkpoint's own weights, bf16 widened to float32, not the GGUF's dequantized ones; the GGUF labels them.
 Each records the checkpoint's repository, commit and safetensors SHA-256, the GGUF's name, source, SHA-256 and size, and a comparison of every F32 tensor of the GGUF with the checkpoint's under the converter's conventions ([QWEN35](QWEN35.md), What the converter folds): every norm but `ssm_norm` as 1 + w summed in float32, `ssm_a` as -exp(`A_log`), `ssm_conv1d` without its middle axis, and the V side in tiled order.
 A tensor that differs records how many of its values differ and by how many float32 steps at most, since `ssm_a` is compared with -exp(`A_log`) as torch computes it on the host, and an exp that rounds another way moves a value one step.
-An F32 tensor the decoder layers give nothing to compare with, such as an MTP block's norm, is named in the record; no file here has one.
+An F32 tensor the decoder layers give nothing to compare with, such as an MTP block's norm, is named in the record, as the SenseNova-Loop-9B file's are.
 On a routed model the router and the shared expert's gate are compared as stored, the gate's [1, 2048] as the file's vector, where the file keeps them in F32.
 transformers' tokenizer gives the same ids as the checkpoint's `tokenizer.json` on every golden text, which the tool checks.
 
@@ -1189,6 +1190,14 @@ A goldens run of the tool on Qwen3.5-0.8B, whose checkpoint stores `A_log` in fl
 The other 12 are `ssm_a`, which differ from -exp(`A_log`) as torch computes it in 22 of their 384 values, each by one float32 step, as the 27B's do.
 The 27B goldens are for the Qwen3.6-27B Q4_K_M; the Linux host's Qwen3.6-27B Q8_0 and Qwen3.8-27B Q8_0 have none.
 The 35B-A3B goldens are for the Qwen3.6-35B-A3B Q4_K_M; the host's Q8_0 of that model is `unsloth/Qwen3.6-35B-A3B-GGUF`'s at `cc399b8001019928aceb718c37c24ab0c5afaa70` (SHA-256 `d1a395809f65a43a13ad119eb4e7acdef1ac6d68120f39902c8ab96e72794a59`), and it, the Q5_K_M and the Q6_K have none.
+
+`tests/data/sensenova-loop-9b` holds the same three goldens for `SenseNova-Loop-9B-BF16.gguf` of `sensenova/SenseNova-Loop-9B-GGUF` (SHA-256 `489f1a439f9794a4cb3cf2eb27d82ebdce8ba3f5627f00c60dd2cca9cb6d81cd`, 18,419,909,536 bytes), from `sensenova/SenseNova-Loop-9B` at `3cc220e9c14bd7a74813c1299765e22147b1a3d5` run layered with its loop and routers, in the sensenova_loop tiny reference's environment (transformers 5.18.0, torch 2.11.0+cpu) on 12 threads of pve1.
+All 250 of the file's BF16 tensors equal the checkpoint's, so the goldens are file-exact for it and `tests/baseline_layered.py` holds it to `FILE_EXACT_BOUNDS`; 259 of its 273 compared F32 tensors equal the checkpoint's, the other 14 `ssm_a` differ in 19 values by one float32 step each, and the 7 F32 norms of the MTP block at `blk.56` are named as not compared.
+The layered forward took 638 s for 13 distinct rows, at a peak RSS of 10.17 GiB (pve1 job 20261129-144738-21200).
+
+```
+python -X utf8 tools/gen_layered_reference.py goldens --repo sensenova/SenseNova-Loop-9B --revision 3cc220e9c14bd7a74813c1299765e22147b1a3d5 --gguf SenseNova-Loop-9B-BF16.gguf --threads 12 --output-dir tests/data/sensenova-loop-9b
+```
 
 The runs, on the Linux host's CPU in a container of six CPUs, one at a time, each started with at least 20 GiB of memory available:
 

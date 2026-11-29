@@ -50,13 +50,14 @@ Without curl 8.4, download a GGUF file yourself and pass its path.
 | `deepseek41` ([details](docs/DEEPSEEK4.md)) | DeepSeek-V4.1-Flash-1017 | In development | Supported | Supported | Supported |
 | `inkling2_loop` ([details](docs/INKLING2.md)) | Inkling-2-Mini | Supported | Supported | Supported | Untested |
 | `minimax-m3` ([details](docs/MINIMAX.md)) | MiniMax-M3.1-Flash | Supported | In development | In development | Untested |
-| `sensenova_loop` ([details](docs/SENSENOVA.md)) | SenseNova-Loop-9B | In development | In development | In development | Untested |
+| `sensenova_loop` ([details](docs/SENSENOVA.md)) | SenseNova-Loop-9B | Supported | In development | In development | Untested |
 | Hy4, GLM-5.3 | | Planned | Planned | Planned | Planned |
 
 - `llmx serve` reuses the shared beginning of follow-up turns on every architecture.
 - `llmx serve` loads Inkling-2-Mini and reads its chat format and tool calls, but no run of the model under the server has been checked yet.
 - Image input (`--mmproj`) works with `qwen35`, `qwen35moe` and `qwen4exp` on the CPU, Vulkan and ROCm, with Inkling-2-Mini on the CPU, Vulkan and ROCm, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([VISION](docs/VISION.md)).
 - MiniMax-M3.1-Flash's published file is held to HF on the CPU over three 512-token windows; on Vulkan and ROCm the model runs whole or with `--cpu-moe` and is held to HF on small test models, and the published file has run on nine MI50s but is not yet checked against HF there. It has no tensor split (`--tensor-width` above 1 is refused) and no image input.
+- SenseNova-Loop-9B's BF16 file is held to HF on the CPU over short prompts and four NLL windows; its 16k-token checks and the Vulkan and ROCm runs are still to come.
 - On ROCm a model runs when every weight format it holds is in the ROCm column below.
 
 ## How fast is it
@@ -236,7 +237,7 @@ For users:
 - [ASSETS](docs/ASSETS.md): the models llmx is checked with.
 - [ROADMAP](docs/ROADMAP.md): what is planned.
 
-For contributors: [AGENTS](AGENTS.md), [ARCHITECTURE](docs/ARCHITECTURE.md), [ADDING-AN-ARCHITECTURE](docs/ADDING-AN-ARCHITECTURE.md), [EXECUTION](docs/EXECUTION.md), [DEVICE-EXECUTION](docs/DEVICE-EXECUTION.md), [DEVICE-TUNING](docs/DEVICE-TUNING.md), [KV-CACHE](docs/KV-CACHE.md), [CACHE-PLAN](docs/CACHE-PLAN.md), [TESTS](docs/TESTS.md), [CI](docs/CI.md) and [STATUS](docs/STATUS.md); the design plans [DEEPSEEK4](docs/DEEPSEEK4.md), [INKLING2](docs/INKLING2.md), [MINIMAX](docs/MINIMAX.md), [CUDA](docs/CUDA.md) and [DISK-TIER](docs/DISK-TIER.md).
+For contributors: [AGENTS](AGENTS.md), [ARCHITECTURE](docs/ARCHITECTURE.md), [ADDING-AN-ARCHITECTURE](docs/ADDING-AN-ARCHITECTURE.md), [EXECUTION](docs/EXECUTION.md), [DEVICE-EXECUTION](docs/DEVICE-EXECUTION.md), [DEVICE-TUNING](docs/DEVICE-TUNING.md), [KV-CACHE](docs/KV-CACHE.md), [CACHE-PLAN](docs/CACHE-PLAN.md), [TESTS](docs/TESTS.md), [CI](docs/CI.md) and [STATUS](docs/STATUS.md); the design plans [DEEPSEEK4](docs/DEEPSEEK4.md), [INKLING2](docs/INKLING2.md), [MINIMAX](docs/MINIMAX.md), [SENSENOVA](docs/SENSENOVA.md), [CUDA](docs/CUDA.md) and [DISK-TIER](docs/DISK-TIER.md).
 
 ## License
 

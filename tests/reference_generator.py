@@ -1459,7 +1459,7 @@ class LayeredReference(unittest.TestCase):
             Path(directory, "config.json").write_text(json.dumps({"model_type": "qwen3_moe"}))
             gguf = Path(directory, "model.gguf")
             gguf.write_bytes(b"GGUF")
-            args = SimpleNamespace(repo="a/model", revision="b" * 40, threads=1, file_exact=True, fp8_fixture=False, attention_chunk=None,
+            args = SimpleNamespace(repo="a/model", revision="b" * 40, threads=1, file_exact=True, fp8_fixture=False, loop_fixture=False, attention_chunk=None,
                                    gguf=str(gguf), gguf_repo="a/gguf", gguf_revision="c" * 40)
             for entry in (layered.goldens, layered.equality):
                 with self.subTest(entry=entry.__name__), patch.object(layered, "snapshot", return_value=directory), \
@@ -1734,6 +1734,7 @@ class LayeredReference(unittest.TestCase):
             ("blk.0.attn_norm.weight", 0), ("blk.0.attn_qkv.weight", 12), ("blk.64.nextn.enorm.weight", 0))])
         provenance.equal, provenance.differ, provenance.linear_layers, provenance.grouped = 1, [], 0, 0
         provenance.k_heads = provenance.v_heads = 16
+        provenance.loop = False
         provenance.compared = {"blk.0.attn_norm.weight"}
         self.assertEqual(provenance.record()["f32_not_compared"], ["blk.64.nextn.enorm.weight"])
         provenance.compared.add("blk.64.nextn.enorm.weight")
@@ -1811,22 +1812,41 @@ class LayeredReference(unittest.TestCase):
                         self.assertRegex(case["full_sha256"], r"^[0-9a-f]{64}$")
                         self.assertEqual((case["layered_sha256"], case["max_abs_difference"]), (case["full_sha256"], 0.0))
 
+    def test_committed_loop_equality_record_shows_the_layered_forward_equal(self):
+        # The sensenova_loop record runs the tiny loop fixture layered, each visit reloading its layer, against HF's whole loop model in the loop reference's pinned environment.
+        sys.path.insert(0, str(SCRIPT.parent))
+        import sensenova_loop_reference as reference
+        doc = json.loads((Path(generator.OUT_DIR) / "layered_equality_sensenova_loop.json").read_text(encoding="utf-8"))
+        self.assertTrue(doc["reference_repo"].startswith("tests/fixture_sensenova_loop.py") and doc["reference_revision"] is None)
+        self.assertEqual((doc["transformers_version"], doc["torch_version"], doc["reference_dtype"], doc["attention"], doc["layered_attention"]),
+                         (reference.TRANSFORMERS_VERSION, reference.TORCH_VERSION, "float32", "eager", "eager"))
+        self.assertTrue(doc["parameters"] > 0 and doc["parameters_equal"] == doc["parameters"] and doc["inv_freq_equal"])
+        self.assertEqual([(case["label"], case["tokens"]) for case in doc["cases"]], [("sequence", reference.LENGTH), ("prompt", len(reference.PROMPT))])
+        for case in doc["cases"]:
+            self.assertRegex(case["full_sha256"], r"^[0-9a-f]{64}$")
+            self.assertEqual((case["layered_sha256"], case["max_abs_difference"]), (case["full_sha256"], 0.0))
+
     def test_committed_layered_goldens_are_the_generators(self):
         import baseline_layered
+        sys.path.insert(0, str(SCRIPT.parent))
+        import sensenova_loop_reference as loop
+        # The sensenova_loop goldens ran in the loop reference's pinned environment, on 12 threads.
+        envs = {"SenseNova-Loop-9B BF16": (loop.TRANSFORMERS_VERSION, loop.TORCH_VERSION, 12, "eager")}
         for digest, golden in baseline_layered.GOLDENS.items():
             with self.subTest(golden=golden["name"]):
                 docs = {name: json.loads((golden["data"] / name).read_text(encoding="utf-8")) for name in golden["fixture_sha256"]}
                 self.assertEqual([case["text"] for case in docs["baseline_tokenizer.json"]["cases"]], generator.CASES)
                 self.assertEqual([case["text"] for case in docs["baseline_logits.json"]["cases"]], generator.LOGIT_PROMPTS)
                 self.assertTrue(all(doc["_comment"] == layered.COMMENT and doc["gguf_sha256"] == digest for doc in docs.values()))
+                transformers, torch, threads, experts = envs.get(golden["name"], (generator.QWEN35_ENV["transformers"], generator.QWEN35_ENV["torch"], 6, None))
                 for name in ("baseline_logits.json", "baseline_perplexity.json"):
                     doc = docs[name]
                     self.assertEqual((doc["transformers_version"], doc["torch_version"], doc["reference_dtype"], doc["attention"], doc["threads"]),
-                                     (generator.QWEN35_ENV["transformers"], generator.QWEN35_ENV["torch"], "float32", "eager", 6))
+                                     (transformers, torch, "float32", "eager", threads))
                     self.assertRegex(doc["reference_revision"], r"^[0-9a-f]{40}$")
                     self.assertTrue(doc["layered"]["safetensors_sha256"])
                     # A routed model's goldens name the experts implementation HF's default ran.
-                    self.assertEqual(doc["layered"].get("experts_implementation"), "grouped_mm" if golden["name"].startswith("Qwen3.6-35B-A3B") else None)
+                    self.assertEqual(doc["layered"].get("experts_implementation"), "grouped_mm" if golden["name"].startswith("Qwen3.6-35B-A3B") else experts)
 
 
 class DtypeCalibration(unittest.TestCase):

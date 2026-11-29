@@ -756,11 +756,15 @@ class LayeredConsumer(unittest.TestCase):
                 record = docs["baseline_logits.json"]["layered"]["gguf_provenance"]
                 self.assertEqual(docs["baseline_perplexity.json"]["layered"]["gguf_provenance"], record)
                 self.assertEqual(record["f32_tensors_compared"], record["equal"] + len(record["differ"]))
-                self.assertNotIn("f32_not_compared", record)
+                if "f32_not_compared" in record:
+                    self.assertIn("F32 norms are not compared", golden["provenance_limit"])
+                    self.assertTrue(all(name.startswith("blk.56.") for name in record["f32_not_compared"]))
+                else:
+                    self.assertNotIn("F32 norms are not compared", golden["provenance_limit"])
                 for item in record["differ"]:
                     self.assertRegex(item["tensor"], r"^blk\.\d+\.ssm_a$")
                     self.assertTrue(0 < item["values"] <= item["of"] and item["max_float32_steps"] == 1)
-                counts = "%d F32 tensors equal" % record["equal"] if not record["differ"] else "%d of its %d F32 tensors equal" % (record["equal"], record["f32_tensors_compared"])
+                counts = "%d F32 tensors equal" % record["equal"] if not record["differ"] else "%d of its %d %sF32 tensors equal" % (record["equal"], record["f32_tensors_compared"], "compared " if "f32_not_compared" in record else "")
                 self.assertIn(counts, golden["provenance_limit"])
                 if record["differ"]:
                     self.assertIn("%d ssm_a tensors differ in %d values" % (len(record["differ"]), sum(item["values"] for item in record["differ"])), golden["provenance_limit"])
@@ -771,7 +775,7 @@ class LayeredConsumer(unittest.TestCase):
                 continue
             with self.subTest(golden=golden["name"]):
                 docs = consumer.load_goldens(golden["data"], golden["fixture_sha256"])
-                code, report, printed, _ = self.consume(digest, simulated_llmx(docs, docs["baseline_perplexity.json"]["n_tokens"], layered.MODEL_CONTEXT))
+                code, report, printed, _ = self.consume(digest, simulated_llmx(docs, docs["baseline_perplexity.json"]["n_tokens"], golden.get("context", layered.MODEL_CONTEXT)))
                 self.assertEqual((code, report["status"], report["golden"]), (0, "pass", golden["name"]))
                 self.assertEqual(len(report["checks"]), 46)
                 self.assertIn(golden["name"] + " HF check PASS", printed)
@@ -830,7 +834,7 @@ class LayeredConsumer(unittest.TestCase):
                 case = dict(docs["baseline_logits.json"]["cases"][0])
                 case["top_ids"] = case["top_ids"][1::-1] + case["top_ids"][2:]
                 turned = dict(docs, **{"baseline_logits.json": dict(docs["baseline_logits.json"], cases=[case] + docs["baseline_logits.json"]["cases"][1:])})
-                code, report, _, _ = self.consume(digest, simulated_llmx(turned, docs["baseline_perplexity.json"]["n_tokens"], layered.MODEL_CONTEXT))
+                code, report, _, _ = self.consume(digest, simulated_llmx(turned, docs["baseline_perplexity.json"]["n_tokens"], golden.get("context", layered.MODEL_CONTEXT)))
                 self.assertEqual((code, report["status"], [item["label"] for item in report["checks"] if item["status"] == "fail"]), (1, "fail", ["logits-00"]))
 
     def test_refusal_of_the_architecture_is_one_skip_line(self):

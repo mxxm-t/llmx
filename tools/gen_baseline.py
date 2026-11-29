@@ -517,7 +517,7 @@ def take_columns(values, cols, order, numpy):
 
 
 def qwen35_tensors(model, numpy, tensors=None):
-    """The tensors of the qwen35 or qwen35moe GGUF `model` as HF holds them, with the converter's changes undone: (HF name, HF shape, flat values, type name).
+    """The tensors of the qwen35, qwen35moe or sensenova_loop GGUF `model` as HF holds them, with the converter's changes undone: (HF name, HF shape, flat values, type name).
     Only `tensors`, a list of the file's tensors, are decoded when it is given; a routed layer's gate and up stacks give one gate_up_proj, where its gate stack is listed.
     The MTP block, which HF has no module for, is left out."""
     import spec_decode
@@ -538,44 +538,63 @@ def qwen35_tensors(model, numpy, tensors=None):
     def v_rows(block, offset=0):
         return list(range(offset)) + [offset + heads[i] * block + j for i in range(hv) for j in range(block)]
 
+    # A sensenova_loop file fuses two qwen35 tensors into one, the first's rows then the second's, and holds its routers untransformed.
+    from fixture_sensenova_loop import FUSED, ROUTERS, file_loop, physical_layer
+    loop = file_loop(model)
+    first_rows = {"attn_qkv_gate.weight": 2 * hk * dk + hv * dv, "ssm_beta_alpha.weight": hv}
+    if arch == "sensenova_loop":
+        block_names = dict(block_names, **{"%s.%s" % (gguf, part): ("%s.%s" % (hf, part), None) for hf, gguf in ROUTERS.items() for part in ("weight", "bias")})
+
+    def runs(t, match):
+        """The tensor `t` as (name within its block or the file's name, values or None to decode it whole, rows) runs, a fused tensor's two apart."""
+        if not (match and match[2] in FUSED):
+            yield (match[2] if match else t.name), None, None
+            return
+        cols, rows = t.shape
+        values = model.decode(t, numpy=numpy)
+        cut = first_rows[match[2]]
+        yield FUSED[match[2]][0], values[:cut * cols], cut
+        yield FUSED[match[2]][1], values[cut * cols:], rows - cut
+
     for t in model.weight_tensors(tensors):
         match = re.fullmatch(r"blk\.(\d+)\.(.+)", t.name)
         if match and int(match[1]) >= layers:
             continue
-        hf, kind = block_names.get(match[2], (None, None)) if match else names.get(t.name, (None, None))
-        if hf is None:
-            raise SystemExit("GGUF tensor %s has no HF Qwen3.5 parameter" % t.name)
-        if kind == "halves":
-            # HF's gate_up_proj is [E, 2I, H], each expert's gate rows then its up rows, and the file stacks the two halves apart.
-            parts = [by_name["blk.%s.%s" % (match[1], part)] for part in BLOCK_TENSORS[hf][0]]
-            if t is not parts[0]:
+        for part, values, rows in runs(t, match):
+            hf, kind = block_names.get(part, (None, None)) if match else names.get(part, (None, None))
+            if hf is None:
+                raise SystemExit("GGUF tensor %s has no HF Qwen3.5 parameter" % t.name)
+            if kind == "halves":
+                # HF's gate_up_proj is [E, 2I, H], each expert's gate rows then its up rows, and the file stacks the two halves apart.
+                stacks = [by_name["blk.%s.%s" % (match[1], name)] for name in BLOCK_TENSORS[hf][0]]
+                if t is not stacks[0]:
+                    continue
+                experts, rows, width = reversed(stacks[0].shape)
+                halves = [model.decode(stack, numpy=numpy) for stack in stacks]
+                size = rows * width
+                values = (np.concatenate([h.reshape(experts, rows, width) for h in halves], axis=1).reshape(-1) if numpy else
+                          [v for e in range(experts) for h in halves for v in h[e * size:(e + 1) * size]])
+                yield "model.layers.%s.%s" % (match[1], hf), [experts, 2 * rows, width], values, spec_decode.type_name(t.type)
                 continue
-            experts, rows, width = reversed(parts[0].shape)
-            halves = [model.decode(part, numpy=numpy) for part in parts]
-            size = rows * width
-            values = (np.concatenate([h.reshape(experts, rows, width) for h in halves], axis=1).reshape(-1) if numpy else
-                      [v for e in range(experts) for h in halves for v in h[e * size:(e + 1) * size]])
-            yield "model.layers.%s.%s" % (match[1], hf), [experts, 2 * rows, width], values, spec_decode.type_name(t.type)
-            continue
-        hf = "model.layers.%s.%s" % (match[1], hf) if match else hf
-        shape = list(reversed(t.shape))
-        values = model.decode(t, numpy=numpy)
-        cols = shape[1] if len(shape) == 2 else 1
-        if kind == "vector":
-            shape = [1, shape[0]]
-        elif kind == "norm":
-            values = values - np.float32(1) if numpy else [v - 1.0 for v in values]
-        elif kind == "a":
-            values = take_rows(values, 1, heads, numpy)
-            values = np.log(-values.astype(np.float64)).astype(np.float32) if numpy else [math.log(-v) for v in values]
-        elif kind == "heads":
-            values = take_rows(values, cols, v_rows(shape[0] // hv), numpy)
-        elif kind in ("channels", "conv"):
-            values = take_rows(values, cols, v_rows(dv, 2 * hk * dk), numpy)
-            shape = [shape[0], 1, shape[1]] if kind == "conv" else shape
-        elif kind == "columns":
-            values = take_columns(values, cols, v_rows(dv), numpy)
-        yield hf, shape, values, spec_decode.type_name(t.type)
+            hf = "model.layers.%s.%s" % (physical_layer(int(match[1]), loop) if loop else match[1], hf) if match else hf
+            shape = list(reversed(t.shape)) if rows is None else [rows, t.shape[0]]
+            values = model.decode(t, numpy=numpy) if values is None else values
+            cols = shape[1] if len(shape) == 2 else 1
+            if kind == "vector":
+                shape = [1, shape[0]]
+            elif kind == "norm":
+                values = values - np.float32(1) if numpy else [v - 1.0 for v in values]
+            elif kind == "a":
+                values = take_rows(values, 1, heads, numpy)
+                values = np.log(-values.astype(np.float64)).astype(np.float32) if numpy else [math.log(-v) for v in values]
+            elif kind == "heads":
+                values = take_rows(values, cols, v_rows(shape[0] // hv), numpy)
+            elif kind in ("channels", "conv"):
+                values = take_rows(values, cols, v_rows(dv, 2 * hk * dk), numpy)
+                shape = [shape[0], 1, shape[1]] if kind == "conv" else shape
+            elif kind == "columns":
+                values = take_columns(values, cols, v_rows(dv), numpy)
+            yield hf, shape, values, spec_decode.type_name(t.type)
 
 
 def qwen3moe_tensors(model, numpy, tensors=None):

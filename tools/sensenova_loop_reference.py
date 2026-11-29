@@ -98,18 +98,22 @@ class _Settings:
         return copy.deepcopy(self.raw)
 
 
+def loop_model(modeling, configuration, loop, raw):
+    """HF's Qwen3_5ForCausalLM of the checkpoint config `raw` (config.json's dict) with eager attention, the loop and routers installed by the model's own code, on the current default device."""
+    text = {key: value for key, value in raw["text_config"].items() if key not in ("architectures", "model_type", "dtype")}
+    config = configuration.Qwen3_5TextConfig(**text)
+    config._attn_implementation = "eager"
+    model = modeling.Qwen3_5ForCausalLM(config).float().eval()
+    loop._configure_text_model(model.model, _Settings(raw))
+    return model
+
+
 def _build(torch, modeling, configuration, loop, seed):
     """HF's text model holding the fixture's state of `seed`, the loop and routers installed by the model's own code, every parameter checked by name and shape."""
     raw = fixture.hf_config()
     if list(loop.execution_plan(raw)) != fixture.visits():
         raise RuntimeError("sensenova_loop reference: HF's execution plan is not the fixture's visits")
-    text = dict(raw["text_config"])
-    for key in ("architectures", "model_type", "dtype"):
-        text.pop(key)
-    config = configuration.Qwen3_5TextConfig(**text)
-    config._attn_implementation = "eager"
-    model = modeling.Qwen3_5ForCausalLM(config).float().eval()
-    loop._configure_text_model(model.model, _Settings(raw))
+    model = loop_model(modeling, configuration, loop, raw)
     state = fixture.make_state(seed)
     want = {name: tuple(tensor.shape) for name, tensor in model.state_dict().items()}
     if want != {name: tuple(shape) for name, (shape, _) in state.items()}:

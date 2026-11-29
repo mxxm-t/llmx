@@ -29,6 +29,11 @@ struct GroupLaunch {
 struct FakeState {
     std::atomic<long> memory{0}, host{0}, streams{0}, events{0}, modules{0}, launches{0}, runs{0};
     std::atomic<bool> refuse_malloc{false}, refuse_elapsed{false}, refuse_launch{false}, no_binary{false};
+    // Pinned blocks of the argument ring's size placed end to end in one arena, as a driver may place them, and a copy refused if it spans two, as CUDA refuses it.
+    bool pinned_end_to_end = false;
+    std::vector<uint8_t> arena;
+    size_t arena_used = 0;
+    std::atomic<long> spanning{0};   // copies refused for spanning two of those blocks
     std::atomic<uint64_t*> waited_word{nullptr};   // the word of the last wait_word, and the value it waited for
     std::atomic<uint64_t> waited_value{0};
     bool first_wait_closed = false;
@@ -112,14 +117,24 @@ struct FakeApi {
         --fake.memory;
         return kSuccess;
     }
+    static constexpr size_t kPinnedBlock = size_t(1) << 20;   // the argument ring's slot (kArgBytes)
+    static bool in_arena(const void* p) {
+        return !fake.arena.empty() && (const uint8_t*)p >= fake.arena.data() && (const uint8_t*)p < fake.arena.data() + fake.arena.size();
+    }
     static Error host_malloc(void** p, size_t bytes, bool coherent) {
+        if (fake.pinned_end_to_end && bytes == kPinnedBlock && fake.arena_used + bytes <= fake.arena.size()) {
+            *p = fake.arena.data() + fake.arena_used;
+            fake.arena_used += bytes;
+            ++fake.host;
+            return kSuccess;
+        }
         *p = std::calloc(1, bytes ? bytes : 1);
         if (coherent && bytes == sizeof(uint64_t)) std::memset(*p, 1, bytes);
         ++fake.host;
         return kSuccess;
     }
     static Error host_free(void* p) {
-        std::free(p);
+        if (!in_arena(p)) std::free(p);
         --fake.host;
         return kSuccess;
     }
@@ -136,6 +151,10 @@ struct FakeApi {
     }
     // The fake's stream runs every call at once, so a copy is done when it returns.
     static Error copy_async(void* dst, const void* src, size_t bytes, CopyKind, Stream) {
+        if (bytes && in_arena(src) && ((const uint8_t*)src - fake.arena.data()) / kPinnedBlock != ((const uint8_t*)src + bytes - 1 - fake.arena.data()) / kPinnedBlock) {
+            ++fake.spanning;
+            return kRefused;
+        }
         std::memmove(dst, src, bytes);
         return kSuccess;
     }
@@ -880,6 +899,49 @@ int main() {
         require(exact1 && exact2 && exact3, "every gather reads its own ids, those taken before the block grew and after, across a record within the submission");
         require(grown > before, "pass values past the first block grow it");
         require(second == third && fake.memory == kept, "the next passes take the grown block from its start, at the same places, and grow nothing more");
+    }
+    {
+        // Pass values over a submission whose argument ring moves to its next slot, the slots placed end to end: a slot is its own pinned block, and one copy never spans two (pass_arg).
+        fake.pinned_end_to_end = true;
+        fake.arena.assign(4 * FakeApi::kPinnedBlock, 0);
+        fake.arena_used = 0;
+        fake.spanning = 0;
+        {
+            GpuBackend<FakeApi> core(0, false);
+            Backend& b = core;
+            constexpr size_t kIds = 64, kSets = 3, kRounds = 6000;   // 256 bytes a set, a ring take each, so a slot fills exactly between two sets of one submission
+            require(fake.arena_used == 4 * FakeApi::kPinnedBlock, "the argument ring's four slots sit end to end in the arena");
+            BufferPtr x = b.alloc(kIds * sizeof(float), Memory::device), y = b.alloc(kIds * sizeof(float), Memory::device);
+            b.wait(b.submit());
+            auto read = [&](const std::string& k) {
+                const size_t at = std::strlen("llmx_gather|") + 2 * sizeof(void*);
+                const uint32_t* ids = nullptr;
+                std::memcpy(&ids, k.data() + at, sizeof(ids));
+                return std::vector<uint32_t>(ids, ids + kIds);
+            };
+            bool exact = true;
+            std::string error;
+            try {
+                for (size_t r = 0; r < kRounds; ++r) {
+                    std::vector<std::vector<uint32_t>> sets(kSets, std::vector<uint32_t>(kIds));
+                    for (size_t s = 0; s < kSets; ++s)
+                        for (size_t i = 0; i < kIds; ++i) sets[s][i] = uint32_t((i + r * kSets + s) % kIds);
+                    fake.issued.clear();
+                    for (size_t s = 0; s < kSets; ++s) b.gather_rows(Slice{x.get(), 0}, CSlice{y.get(), 0}, 1, sets[s].data(), kIds);
+                    b.sync();
+                    exact = exact && fake.issued.size() == kSets;
+                    for (size_t s = 0; exact && s < kSets; ++s) exact = read(fake.issued[s]) == sets[s];
+                    b.wait(b.submit());
+                }
+            } catch (const std::exception& e) {
+                error = e.what();
+            }
+            require(error.empty() && fake.spanning == 0, "no pass copy spans two pinned blocks placed end to end: " + std::to_string(fake.spanning) + " refused " + error);
+            require(exact, "every gather reads its own ids across the argument ring's slots");
+            require(fake.arena_used == 4 * FakeApi::kPinnedBlock && kRounds * kSets * 256 > 4 * FakeApi::kPinnedBlock, "the sets pass every slot boundary of the ring");
+        }
+        fake.pinned_end_to_end = false;
+        fake.arena.clear();
     }
     require(fake.runs == 0, "every run's exec is freed with the backend");
     require(fake.memory == 0 && fake.host == 0, "every device and host allocation is freed with the backend");

@@ -1,11 +1,42 @@
 # llmx - Development Status
 
+## Landing of the prompt attention tiles (2026-12-01, on main cdbfa7e9e, lands by fast-forward)
+
+**What lands.** The two changes of the next two blocks, tested at 7ec688df8 on bfb63f1e3; between bfb63f1e3 and cdbfa7e9e only tests, tools, docs and the changelog differ.
+**Gates.** The ROCm CTest passes 107 tests, the ROCm suite on one MI50 passes its 56 components and the vision checks, the card-free CUDA SASS test reports 92 PASS and 0 FAIL, the CPU build and CTest pass, the ids equal main's in every compared case, and the 16k-token HF comparison has 0 misses.
+With `--dtype int8` the suite fails in q3-k, low-bits and nvfp4, in the same way as main, and passes elsewhere; those three are open faults of main.
+**Timing** (27B Q8_0 int8, MI50, main d7015c6d7 against the change, two rounds in swapped order; band is main against main):
+
+| cell | main tok/s | change tok/s | change |
+|---|---|---|---|
+| 2 cards, pp2048 at depth 16384 | 264.9 / 265.0 | 532.5 / 532.4 | +101% |
+| 2 cards, tg512 at depth 16384 | 38.56 / 38.56 | 38.63 / 38.62 | +0.2% |
+| 2 cards, pp2048 at depth 0 | 742.1 / 740.8 | 804.6 / 804.4 | +8.4 to +8.6% |
+| 2 cards, tg512 at depth 0 | 47.54 / 47.55 | 47.68 / 47.65 | +0.2 to +0.3% |
+| 4 cards, pp2048 at depth 16384 | 460.3 / 451.1 | 891.1 / 889.0 | +94 to +97% |
+| 4 cards, tg512 at depth 16384 | 58.93 / 56.99 | 59.94 / 59.83 | +1.7 to +5.0% |
+| 4 cards, pp2048 at depth 0 | 1254.6 / 1253.1 | 1325.6 / 1325.4 | +5.7 to +5.8% |
+| 4 cards, tg512 at depth 0 | 74.80 / 74.73 | 73.68 / 73.52 | **-1.5 to -1.6%** |
+
+**The four-card decode loss is real and lands by decision.** Five more tg128 rounds at four cards read -1.31% at the median.
+Main with unused code added, which changes no executed instruction of decode, reads -1.19% at the median of five rounds against the change's -1.35% in the same rounds, and main against main +0.01%; the host was disturbed in two of those five rounds.
+Most of the loss therefore fits code placement; that the rest is placement too is not proven, and no build that avoids the loss has been found.
+**Not run:** the ROCm suite at width 2 and 4 on this head (with a third change stacked on top, width 2 read 38 pass, 15 skip and the deepseek4 failure main shares, and width 4 ran tensor-split and server only), the CUDA kernels on a card (compiled, SASS only), gfx942, gfx1151 and gfx1201 cards, and file-exact 16k HF for the 27B, Inkling, the 14B and the 35B.
+
+## Prompt attention tiles stage halves on wave64 (2026-11-29, branch perf/attention-tile-halves on perf/prefill-attn-depth)
+- **Goal:** the prompt tiles over an f16 cache stop widening K and V to floats in shared memory, so 27B prompts at depth 16384 lose less to attention.
+- **Done:** `attention_tile<DIM, REL, HALVES>` (`kernels/f32.gpu`): HALVES stages the halves in LDS, widens them in the products (`tile_values`, `v_fma_mix_f32` on gfx9) and loads the next tile's raw words a tile ahead; entries `llmx_attention_tile_h` and `llmx_attention_tile256_h` exist on wave64 alone, the backend takes them for an f16 cache where the module has them (`backend_core.hpp`). gfx906: 82 VGPRs and 0 B at 128 wide, 128 VGPRs and 108 B at 256 (the f32 staging 132 B). The plain tiles and `llmx_attention_rel_tile` keep 3b11cb028's gfx906 ISA (label numbers aside); gfx942, wave32 targets and CUDA keep its registers for them. `attention_tiles::check` and `check_long` require the `_h` launch on gfx9 and the same bits as an f32 cache of the same values, subnormal halves and negative zeros included.
+- **Measured** (one MI50, production gfx906 code objects loaded by `hipModuleLoad`, f32 staging against halves, 16384 tokens of history, same bits in every shape): 256 wide 2048 rows 12/2 heads 114.98 to 78.64 ms (1.46x), 6/1 64.27 to 42.80 (1.50x); 128 wide 2048 rows 8/2 32.60 to 22.45 (1.45x), 512 rows 32/8 31.49 to 21.58 (1.46x). Fetching at the tile's start instead is 2 to 4% slower at 256 wide and ties at 128 (DEVICE-TUNING.md, Patterns that worked).
+- **Gates:** the top five logits of the last 32 positions after a 16k-token prompt are main 2c9c29872's on Qwen3.8-27B Q8_0 and Inkling-2-Mini Q8_0 at tw2 and tw4 and on Qwen3-14B Q8_0 at tw1, raw and chat, --dtype int8, ROCm on MI50; `llmx-backend-rocm-test` and the ROCm suite pass.
+- **Left:** HO2 (one running sum at 256 wide, 0 B scratch, 1.65x in the harness, changes bits) and the K/V re-read bound.
+- **Gotchas:** the microbench harness that includes f32.gpu compiles a host pass with GPU_WAVE 32 and reports other resources than the production module; read resources and time from the code object itself. The relative form keeps f32 staging (`static_assert`).
+
 ## Prompt attention tiles in registers on gfx9 (2026-11-29, branch perf/prefill-attn-depth on main 2c9c29872)
 - **Goal:** the prompt attention tiles stop spilling on gfx9, so prompts at depth (27B pp512 at d16384) lose less to attention.
 - **Done:** `llmx_attention_tile` and `llmx_attention_tile256` had no launch bound, so gfx906 compiled them for 1024 threads at 64 VGPRs and kept the rows' state in scratch (36 and 408 bytes a lane). On wave64 every loop of `attention_tile` is unrolled (`LLMX_UNROLL`, `kernels/port.h`) and the tiles are held to three and two waves a SIMD (`LLMX_TILE_BOUNDS`, `kernels/f32.gpu`): 82 VGPRs and no scratch at 128 wide, 128 VGPRs and 132 bytes at 256 wide; gfx942 loses its 256-wide spill (128 VGPRs and 160 bytes to 164 and none). Wave32 targets and CUDA compile main's code: gfx1100, gfx1151 and gfx1201 and sm_70 to sm_120 report main's registers for both tiles and `llmx_attention_rel_tile`.
 - **Measured** (one MI50, gfx906, production flags, kernels main against the branch, same bits in every shape): 256 wide, 6/1 heads, 512 rows at depth 16384 38.46 to 16.47 ms, 16384 rows at depth 0 574.5 to 203.6; 128 wide, 512 rows at depth 16384, 32/8 heads 34.71 to 31.19, 16384 rows at depth 0 125.4 to 115.3 (DEVICE-TUNING.md, Patterns that worked).
 - **Gates:** the top five logits of the last 32 positions after a 16k-token prompt are main 2c9c29872's on Qwen3.8-27B Q8_0 and Inkling-2-Mini Q8_0 at tw2 and tw4 and on Qwen3-14B Q8_0 at tw1, raw and chat, --dtype int8, ROCm on MI50 (with perf/attention-tile-halves on top); `llmx-backend-rocm-test` and the ROCm suite pass.
-- **Left:** the landing gates: the ROCm and CUDA builds with the card-free CUDA CTest, CTest, the CPU and ROCm suites, identity against main, the timing round and the hosted run; next, the 256-wide tile's remaining 132 bytes of scratch, and its occupancy of two.
+- **Left:** the 256-wide tile's remaining 132 bytes of scratch, and its occupancy of two.
 - **Gotchas:** the bound alone changes wave32 and CUDA code (gfx1100 tile256 158 VGPRs at occupancy 9 to 250 at 5; CUDA tile128 85-99 registers to 80 with 12-16 bytes of spill), so it applies on wave64 only; the unroll without a bound is no faster on gfx906.
 
 ## R9700 tile crossover row (2026-11-29, branch tune/r9700-tile-from on main 2c9c29872)

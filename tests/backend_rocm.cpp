@@ -2427,6 +2427,9 @@ void scratch_reserved(const std::string& file, int index) {
     require(scratch_growth::held(infer::gguf_weights(m), make, name, used, false, why), file + ": " + why);
 }
 
+// Whether the device's f16 cache takes the prompt tiles that stage halves, which the module builds for wave64 alone (kernels/f32.gpu, llmx_attention_tile_h).
+bool tile_halves(Backend& g) { return g.identity().find(" gfx9") != std::string::npos; }
+
 // A prompt's rows whose histories cross a change in the attention's chunks, at heads 128 and 256 wide and at 16K on the tile: each row the bits of that row alone in its class.
 void attention_chunks(Backend& g) {
     const int n_head = 4, n_head_kv = 2;
@@ -5695,8 +5698,8 @@ int main(int argc, char** argv) {
             gated_attention_layer_bits(*g, Dtype::f16);
             gated_attention_layer_bits(*g, Dtype::int8);
             attention_chunks(*g);
-            attention_tiles::check(*g, rocm_take_launches, require);
-            attention_tiles::check_long(*g, rocm_take_launches, require);
+            attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g));
+            attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g));
             dspine_checks::window(*g, *c, rocm_take_launches, require);
             vec_bits(*g);
             ds4::sparse_grouped(*g, rocm_caps, rocm_take_launches, require);
@@ -5793,8 +5796,8 @@ int main(int argc, char** argv) {
         host_output(*g);
         host_copies(*g);
         attention_chunks(*g);
-        attention_tiles::check(*g, rocm_take_launches, require);
-        attention_tiles::check_long(*g, rocm_take_launches, require);
+        attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g));
+        attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g));
         dspine_checks::window(*g, *c, rocm_take_launches, require);
         dspine_checks::ops(*g, *c, require, {1, 4, 1}); dspine_checks::dflash2_ops(*g, *c, require, 0, 1);
         vec_bits(*g);

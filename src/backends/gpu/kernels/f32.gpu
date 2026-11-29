@@ -2782,18 +2782,28 @@ struct RelTile {
     unsigned NR, extent, window, tile_rows;
 };
 constexpr int kRelTileValues = 16;   // the most relative values a row the tile stages
+// Four staged values of the tile as floats: as they are, or four halves widened, which gfx9 folds into the products' v_fma_mix_f32.
+__device__ __forceinline__ float4 tile_values(const float4& v) { return v; }
+__device__ __forceinline__ float4 tile_values(const uint2& w) {
+    return make_float4(__half2float(__ushort_as_half((unsigned short)(w.x & 0xffffu))), __half2float(__ushort_as_half((unsigned short)(w.x >> 16))),
+                       __half2float(__ushort_as_half((unsigned short)(w.y & 0xffffu))), __half2float(__ushort_as_half((unsigned short)(w.y >> 16))));
+}
 
 // Causal attention of a prompt's rows in Vulkan's tile design: a block a tile of 32 query rows of one view and one head, heads DIM wide, 128 or 256; REL is attention_rel_sink's form (docs/src/backends-gpu.md).
 // A row's softmax runs online over the tiles from token 0 in order, so its result depends on its own history alone.
-template <int DIM, bool REL = false>
+template <int DIM, bool REL = false, bool HALVES = false>
 __device__ inline void attention_tile(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head,
                                       int heads_kv, int bt, int k_half, int v_half, float scale, const RelTile& rt = RelTile{}) {
+    // HALVES, for an f16 cache, stages the keys and values as halves, widened inside the products, and loads a tile ahead; the widening is exact, so its bits are the f32 staging's.
+    static_assert(!(REL && HALVES), "the relative form reads f32 keys");
     constexpr int TQ = 32, TK = DIM == 128 ? 16 : 8, OWN = TK / 8, RUNS = DIM / 32;
     constexpr bool FOLDED = DIM == 256 && !REL;
     constexpr int FOLD = 256 / TK;
     constexpr int RV = REL ? kRelTileValues : 1, SPAN = REL ? TQ + TK : 1;
-    __shared__ float4 ks[TK * DIM / 4];
-    __shared__ float4 vs[TK * DIM / 4];
+    // Four staged values an element: floats, or halves on the HALVES path.
+    using Word = std::conditional_t<HALVES, uint2, float4>;
+    __shared__ Word ks[TK * DIM / 4];
+    __shared__ Word vs[TK * DIM / 4];
     __shared__ float ps[TQ * TK];
     __shared__ float rsl[TQ * RV];     // REL: the tile rows' relative values
     __shared__ float tbl[RV * SPAN];   // REL: the table's columns of the distances a chunk meets, zero outside [0, extent)
@@ -2855,12 +2865,24 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
         t_first = (w && first + 1 > w ? first + 1 - w : 0) / TK * TK;
     }
     // A thread stages one chunk of eight keys and eight values a tile (and REL TB table columns); REL loads them into registers a tile ahead, so the loads run under the previous tile's sums.
-    // The plain tiles load at the tile's start: the registers a tile ahead would cost them occupancy (docs/src/backends-gpu.md).
+    // HALVES holds the tile ahead as raw words, half the registers; the f32 staging loads at the tile's start, since the registers a tile ahead would cost it occupancy (docs/src/backends-gpu.md).
     static_assert(TK * DIM / 8 == kThreads, "a thread stages one chunk of keys and values a tile");
+    constexpr bool AHEAD = REL || HALVES;
     constexpr int TB = REL ? (RV * SPAN + kThreads - 1) / kThreads : 1;
     const int sj = lid / (DIM / 8), sd = (lid % (DIM / 8)) * 8;
-    float kv8[8], vv8[8], tb[TB];
+    [[maybe_unused]] float kv8[8], vv8[8], tb[TB];
+    [[maybe_unused]] uint4 kw, vw;
     const auto fetch = [&](int t0) {
+        if constexpr (HALVES) {
+            const int t = t0 + lid / (DIM / 8);
+            kw = make_uint4(0u, 0u, 0u, 0u), vw = kw;
+            if (t < tile_end) {
+                const unsigned long long at = (((unsigned long long)blocks[t / bt] * heads_kv + kvh) * bt + t % bt) * DIM + (lid % (DIM / 8)) * 8;
+                kw = *(const uint4*)((const __half*)kc + at);
+                vw = *(const uint4*)((const __half*)vc + at);
+            }
+            return;
+        }
         if constexpr (REL) {
             // Column c holds distance first - t0 - (TK - 1) + c, so tile row r's key t0 + j sits at column r + TK - 1 - j.
             const int d0 = hist + tile * TQ - t0 - (TK - 1);
@@ -2885,19 +2907,25 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
             }
         }
     };
-    if (REL && t_first < tile_end) fetch(t_first);
+    if (HALVES || (REL && t_first < tile_end)) fetch(t_first);
     for (int t0 = t_first; t0 < tile_end; t0 += TK) {
-        if constexpr (!REL) fetch(t0);
+        if constexpr (!AHEAD) fetch(t0);
         if constexpr (REL)
             for (int u = 0; u < TB; ++u)
                 if (lid + u * kThreads < RV * SPAN) tbl[lid + u * kThreads] = tb[u];
-        const int s4 = (sj * DIM + sd) / 4;
-        ks[s4] = make_float4(kv8[0], kv8[1], kv8[2], kv8[3]);
-        ks[s4 + 1] = make_float4(kv8[4], kv8[5], kv8[6], kv8[7]);
-        vs[s4] = make_float4(vv8[0], vv8[1], vv8[2], vv8[3]);
-        vs[s4 + 1] = make_float4(vv8[4], vv8[5], vv8[6], vv8[7]);
+        if constexpr (HALVES) {
+            // Thread lid's chunk is the tile's eight halves at lid * 8, since a thread stages one chunk.
+            ((uint4*)ks)[lid] = kw;
+            ((uint4*)vs)[lid] = vw;
+        } else {
+            const int s4 = (sj * DIM + sd) / 4;
+            ks[s4] = make_float4(kv8[0], kv8[1], kv8[2], kv8[3]);
+            ks[s4 + 1] = make_float4(kv8[4], kv8[5], kv8[6], kv8[7]);
+            vs[s4] = make_float4(vv8[0], vv8[1], vv8[2], vv8[3]);
+            vs[s4 + 1] = make_float4(vv8[4], vv8[5], vv8[6], vv8[7]);
+        }
         __syncthreads();
-        if (REL && t0 + TK < tile_end) fetch(t0 + TK);
+        if (AHEAD && t0 + TK < tile_end) fetch(t0 + TK);
         // Partial dots eight tokens at a time over the lane's dimensions, then the butterfly, which leaves token 8 g + lane's score in this lane.
         float sc[OWN];
         float mt = -INFINITY;
@@ -2909,7 +2937,7 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
                 float s = 0.0f;
                 LLMX_UNROLL
                 for (int k = 0; k < RUNS; ++k) {
-                    const float4 kk = ks[(8 * g + j) * (DIM / 4) + 8 * k + lane];
+                    const float4 kk = tile_values(ks[(8 * g + j) * (DIM / 4) + 8 * k + lane]);
                     s = fmaf(qv[k].x, kk.x, s);
                     s = fmaf(qv[k].y, kk.y, s);
                     s = fmaf(qv[k].z, kk.z, s);
@@ -2964,7 +2992,7 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
             const float w = ps[r * TK + j];
             LLMX_UNROLL
             for (int k = 0; k < RUNS; ++k) {
-                const float4 vv = vs[j * (DIM / 4) + 8 * k + lane];
+                const float4 vv = tile_values(vs[j * (DIM / 4) + 8 * k + lane]);
                 acc[k] = make_float4(fmaf(w, vv.x, acc[k].x), fmaf(w, vv.y, acc[k].y), fmaf(w, vv.z, acc[k].z), fmaf(w, vv.w, acc[k].w));
             }
         }
@@ -3007,13 +3035,18 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
 #else
 #define LLMX_TILE_BOUNDS(waves)
 #endif
-#define LLMX_ATTENTION_TILE(name, DIM, B)                                                                                                                  \
+#define LLMX_ATTENTION_TILE(name, DIM, B, HALVES)                                                                                                          \
     extern "C" __global__ void B name(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, \
                                     int heads_kv, int bt, int k_half, int v_half, float scale) {                                                         \
-        attention_tile<DIM>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, k_half, v_half, scale);                                             \
+        attention_tile<DIM, false, HALVES>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, k_half, v_half, scale);                              \
     }
-LLMX_ATTENTION_TILE(llmx_attention_tile, 128, LLMX_TILE_BOUNDS(3))
-LLMX_ATTENTION_TILE(llmx_attention_tile256, 256, LLMX_TILE_BOUNDS(2))
+LLMX_ATTENTION_TILE(llmx_attention_tile, 128, LLMX_TILE_BOUNDS(3), false)
+LLMX_ATTENTION_TILE(llmx_attention_tile256, 256, LLMX_TILE_BOUNDS(2), false)
+// The f16 cache's tiles, built for wave64 alone, where the products widen the halves in v_fma_mix_f32; elsewhere the module lacks them and the launch takes the tiles above.
+#if GPU_WAVE == 64
+LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, LLMX_TILE_BOUNDS(3), true)
+LLMX_ATTENTION_TILE(llmx_attention_tile256_h, 256, LLMX_TILE_BOUNDS(2), true)
+#endif
 // attention_rel_sink's prompt rows, 128-wide heads: the tile's REL form over the views whose prompt's extent reaches rt.tile_rows, a block a tile of a view and a head in view order.
 // Launched at kThreads, which lets a thread hold its rows and the tile ahead in registers: unbounded, the compiler assumed 1024 threads, capped it at 64 VGPRs and spilled.
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_attention_rel_tile(const float* Q, float* O, LLMX_GRID_CONST RelTile rt, int nviews, int n_head, int heads_kv, float scale) {

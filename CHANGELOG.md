@@ -30,6 +30,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - CPU MoE steps no longer wait for pool workers a busy host has not scheduled yet ([CPU backend](docs/src/backends-cpu.md)).
 - Faster CPU decode of Q5_1 weights ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - Faster ROCm prompt attention on MI50: up to 2.8x at 256-wide heads (Qwen3.8-27B), about 10% at 128-wide ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
+- ROCm prompt attention over the default f16 cache is about 1.45x faster again on MI50 ([GPU backends](docs/src/backends-gpu.md)).
 - Decode sums at tensor width 2 on ROCm take beside their push, about 0.7% faster on two MI50s ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - Faster int8 decode of 27B Q8_0 on two MI50s ([result](docs/results/2026-11-30-27b-int8-decode.md)).
 - Faster int8 decode at four MI50s: the held Q8_0 build takes the tensor group's sum itself ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).

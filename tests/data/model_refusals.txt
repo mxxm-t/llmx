@@ -154,6 +154,7 @@ sliding window qwen35: inference: unsupported metadata qwen35.attention.sliding_
 sliding window qwen35moe: inference: unsupported metadata qwen35moe.attention.sliding_window
 sliding window qwen4exp: inference: unsupported metadata qwen4exp.attention.sliding_window
 sliding window minimax-m3: inference: unsupported metadata minimax-m3.attention.sliding_window
+sliding window sensenova_loop: inference: unsupported metadata sensenova_loop.attention.sliding_window
 invalid qwen3.rope.scaling.factor: inference: invalid positive float qwen3.rope.scaling.factor
 invalid qwen3.rope.scaling.factor: inference: scaled RoPE is unsupported
 invalid qwen3.rope.scaling.factor: inference: scaled RoPE is unsupported

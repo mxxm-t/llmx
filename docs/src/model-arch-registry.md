@@ -23,6 +23,7 @@ which variant it reads and under which prefix.
   `general.architecture` is read as qwen3, since the tests' fixtures write
   none; an unknown name, or one that is not a string, is refused
   ("inference: unsupported metadata general.architecture").
+- `ArchEntry::windowed`: set for the entries whose module computes `attention.sliding_window` (deepseek41 and inkling2_loop); `gguf_weights` refuses the key under any other entry's prefix by name ("inference: unsupported metadata qwen35.attention.sliding_window") before its module reads the file, so no file is run with full attention in place of its window.
 - `gguf_weights(GGUFModel, request)`: a GGUF model's weights (`ModelWeights`,
   [weights](model-weights.md)): the architecture its entry reads, whose
   configuration is read once with the rope request (empty by default, the file's own rope) and, before any backend storage exists, a

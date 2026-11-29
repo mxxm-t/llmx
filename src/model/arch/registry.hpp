@@ -33,6 +33,8 @@ struct ArchEntry {
     void (*normalize_drafter)(const gguf::GGUFModel& target, gguf::GGUFModel& side) = nullptr;
     // The table that reads a Hugging Face directory of the architecture (model/arch/hf_config.hpp), or null for one llmx reads only from GGUF.
     const hf::Table& (*hf_table)() = nullptr;
+    // Whether the module computes `attention.sliding_window`; a file carrying the key for another module is refused rather than read with full attention.
+    bool windowed = false;
 };
 
 // GGUF has no source dtype; these are architecture defaults, not declarations inferred from weight storage.
@@ -42,9 +44,9 @@ inline const ArchEntry kArchitectures[] = {
     {"qwen35", qwen35::open_dense, backend::Dtype::bf16, dflash::normalize_beside, qwen35::hf_table},
     {"qwen35moe", qwen35::open_routed, backend::Dtype::bf16, dflash::normalize_beside},
     {"qwen4exp", qwen4exp::open, backend::Dtype::bf16, qwen4exp::normalize_drafter},
-    {"deepseek41", deepseek4::open_v41, backend::Dtype::bf16, deepseek4::normalize_drafter},
+    {"deepseek41", deepseek4::open_v41, backend::Dtype::bf16, deepseek4::normalize_drafter, nullptr, true},
     {"minimax-m3", minimax_m3::open, backend::Dtype::bf16},
-    {"inkling2_loop", inkling2::open, backend::Dtype::bf16},
+    {"inkling2_loop", inkling2::open, backend::Dtype::bf16, nullptr, nullptr, true},
     {"sensenova_loop", sensenova_loop::open, backend::Dtype::bf16},
 };
 
@@ -68,8 +70,10 @@ inline const ArchEntry& hf_architecture(const std::string& model_type) {
 // A tensor table whose storage count does not match its tensors, with a rank above four, or an offset or extent outside the payload is refused, which includes a payload its owner released; read_gguf has refused duplicate names already.
 inline ModelWeights gguf_weights(const gguf::GGUFModel& m, const rope::Request& request = {}) {
     const ArchEntry& entry = architecture_of(m);
+    const std::string prefix = std::string(entry.name) + ".";
+    if (!entry.windowed && m.find(prefix + "attention.sliding_window")) throw std::runtime_error("inference: unsupported metadata " + prefix + "attention.sliding_window");
     ModelWeights w;
-    w.arch = entry.read(m, std::string(entry.name) + ".", request);
+    w.arch = entry.read(m, prefix, request);
     w.declared_dtype = entry.dtype;
     if (m.offsets.size() != m.tensors.size())
         throw std::runtime_error("inference: tensor storage count mismatch");

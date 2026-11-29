@@ -57,6 +57,11 @@
 - **Measured** (the test rig, docker `--memory 4g`, Qwen3-4B Q4_K_M copied in, mapped and read three times, main's binary): `memory.stat` 3133435904 active and 0 inactive file bytes, `memory.current` 3147583488; the CPU plan for Qwen3-0.6B printed 3.92 GiB free fresh and 1.00 GiB after; the same container then touched 3.3 GB of anonymous memory with no kill, leaving 49152 active and 816447488 inactive file bytes.
 - **Done:** the working set is the usage less both file LRUs less dirty and writeback (`total_` keys on v1), each key 0 when missing; shmem stays in it. `host-memory` holds the measured stats, shmem, dirty past the LRUs, key order and v1's keys, and fails at the test commit (`gave 6442450944, expected 7516192768`).
 - **Left:** landing gates. Run so far on a CPU build machine: CTest 93 of 93 and the CPU suite (39 PASS); Qwen3-0.6B Q8_0 byte identity against main 2c9c29872 is the same in 4 of 4 cases (dtype auto and f32, two prompts, text without the pp and tg lines and the 64 generated ids of `--verbose`). The hosted run is still to come.
+## Sliding window refused (2026-11-29, branch fix/sliding-window-refuse on main 2c9c29872; lands as two commits, the failing test and then the fix)
+
+- **Goal:** a qwen3, qwen3moe, qwen35, qwen35moe, qwen4exp or minimax-m3 GGUF carrying `attention.sliding_window` loaded and ran with full attention.
+- **Done:** `gguf_weights` refuses the key by name for every entry whose `windowed` flag is unset, once, before the module reads the file; deepseek41 and inkling2_loop set it. `model-validation` refuses the key under each of the six names and sensenova_loop and holds the text.
+- **Left:** none. No known file carries the key.
 
 ## README audit (2026-11-28, README2, branch docs/readme-audit on main ad781e61b)
 

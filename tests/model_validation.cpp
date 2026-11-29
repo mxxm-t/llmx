@@ -440,7 +440,7 @@ void metadata_checks() {
         }
     }
     // No module of these architectures computes a window, so its key is refused by name before the module reads the file.
-    for (const char* arch : {"qwen3", "qwen3moe", "qwen35", "qwen35moe", "qwen4exp", "minimax-m3"}) {
+    for (const char* arch : {"qwen3", "qwen3moe", "qwen35", "qwen35moe", "qwen4exp", "minimax-m3", "sensenova_loop"}) {
         auto m = base;
         set(m, "general.architecture", text(arch));
         const std::string key = std::string(arch) + ".attention.sliding_window";

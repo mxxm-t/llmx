@@ -775,6 +775,55 @@ static size_t check_float_routed_prompts(backend::CpuBackend& cpu) {
     return checks;
 }
 
+// Routed decode entries of the types row_dot widens (no decode dot of their own, or none at the dtype) against the registry decoder's floats summed in double in index order and rounded once, as one row's dot is.
+// 19 rows an expert reach the eight-row stretches and their remainder, at one and four generated rows over 1 to 16 threads; a NaN result need only be NaN, since its payload follows the compiler's operand order.
+static size_t check_widened_routed_decode(backend::CpuBackend& cpu) {
+    const size_t nin = 256, nout = 19, n_expert = 3, k = 2;
+    uint32_t seed = 11;
+    auto byte = [&] { seed = seed * 1664525u + 1013904223u; return uint8_t(seed >> 24); };
+    size_t checks = 0;
+    const backend::Dtype f32 = backend::Dtype::f32, f16 = backend::Dtype::f16;
+    const std::pair<uint32_t, backend::Dtype> cases[] = {{quant::GGML_TYPE_Q5_1, f16}, {quant::GGML_TYPE_Q5_0, f16}, {quant::GGML_TYPE_Q2_K, f16}, {quant::GGML_TYPE_Q3_K, f16},
+                                                         {quant::GGML_TYPE_Q4_0, f32}, {quant::GGML_TYPE_Q4_1, f32}, {quant::GGML_TYPE_MXFP4, f32}, {quant::GGML_TYPE_Q5_1, f32}};
+    for (const auto& [type, dtype] : cases) {
+        const quant::QuantType* qt = quant::Registry::instance().get(type);
+        const size_t rb = quant::row_bytes(type, nin), nb = nin / qt->block_size;
+        std::vector<uint8_t> w(n_expert * nout * rb);
+        for (auto& b : w) b = byte();
+        const auto wb = cpu.adopt(w.data(), w.size());
+        std::vector<float> dq(n_expert * nout * nin);
+        for (size_t o = 0; o < n_expert * nout; ++o) qt->dequantize(w.data() + o * rb, dq.data() + o * nin, nb);
+        for (size_t rows : {size_t(1), size_t(4)})
+            for (int threads : {1, 3, 16}) {
+                cpu.set_threads(threads);
+                std::vector<float> x(rows * nin), ids_f(rows * k), wts(rows * k, 1.0f), out(rows * k * nout, 0.0f);
+                for (size_t i = 0; i < x.size(); ++i) x[i] = float(int(byte()) - 128) / 64.0f;
+                for (size_t r = 0; r < rows; ++r)
+                    for (size_t j = 0; j < k; ++j) { const uint32_t e = uint32_t((r + j) % n_expert); std::memcpy(&ids_f[r * k + j], &e, 4); }
+                const auto xb = cpu.adopt(x.data(), x.size() * sizeof(float)), ib = cpu.adopt(ids_f.data(), ids_f.size() * sizeof(float));
+                const auto wtb = cpu.adopt(wts.data(), wts.size() * sizeof(float)), ob = cpu.adopt(out.data(), out.size() * sizeof(float));
+                const std::vector<backend::RowRun> runs = moe::decode_runs(rows);
+                const backend::Backend::Routing routing{{ib.get(), 0}, {wtb.get(), 0}, k, n_expert};
+                cpu.matmul_experts({backend::Projection({type, {wb.get(), 0}}, {ob.get(), 0}, nout)}, {xb.get(), 0}, nin, rows, routing, {runs.data(), runs.size()}, dtype);
+                cpu.sync();
+                for (size_t i = 0; i < rows * k; ++i) {
+                    uint32_t e;
+                    std::memcpy(&e, &ids_f[i], 4);
+                    for (size_t o = 0; o < nout; ++o) {
+                        const float* row = dq.data() + (e * nout + o) * nin;
+                        double s = 0.0;
+                        for (size_t j = 0; j < nin; ++j) s += (double)row[j] * (double)x[(i / k) * nin + j];
+                        const float want = (float)s, got = out[i * nout + o];
+                        require(std::memcmp(&want, &got, 4) == 0 || (std::isnan(want) && std::isnan(got)), "a widened routed decode row differs from its double sum in index order");
+                        ++checks;
+                    }
+                }
+            }
+    }
+    cpu.set_threads(1);
+    return checks;
+}
+
 // The CPU half of backend-vulkan's no-candidate routing check (backend.hpp route_experts): NaN scores give kNoExpert with weight 0, one finite score among -inf that expert, then the others by id.
 // The routed gate-up and down calls leave an entry without an expert unwritten and add nothing for it, on two decode rows and on a 70-row prompt, every second row without candidates.
 size_t check_route_edges(backend::CpuBackend& cpu) {
@@ -900,6 +949,7 @@ int main() {
         const size_t summed = check_collective();
         const size_t routed = check_route_edges(cpu);
         const size_t float_routed = check_float_routed_prompts(cpu);
+        const size_t widened_routed = check_widened_routed_decode(cpu);
         const size_t busy = check_busy(cpu);
         const moe::Matrix matrix = [](uint32_t type, size_t nin, size_t rows, uint32_t seed) {
             (void)seed;
@@ -954,7 +1004,7 @@ int main() {
         require(rejected, "projection without storage was accepted");
         std::cout << "grouped projections: " << cases << " cases, " << values
                   << " outputs checked against separate calls and double dots; "
-                  << inputs << " Q8 products on original inputs; " << summed << " collective sums in member order; " << routed << " routing edge cases; " << float_routed << " float routed prompt rows and entries; " << busy << " busy times; "
+                  << inputs << " Q8 products on original inputs; " << summed << " collective sums in member order; " << routed << " routing edge cases; " << float_routed << " float routed prompt rows and entries; " << widened_routed << " widened routed decode rows against their double sums; " << busy << " busy times; "
                   << steps << " routed step outputs equal to the calls it replaced; " << decode_steps << " CPU routed step outputs equal to the base step's; " << from_file << " routed outputs of experts read from their file and " << windows << " of expert row windows read from it equal to those held in memory; " << step_classes << " pairs of extents of one class with the same bits through the routed step; "
                   << classes << " pairs of extents of one class with the same bits; "
                   << scales << " exact finite Q8 scale/weight cases; "

@@ -596,11 +596,7 @@ public:
         for (size_t o = o0; o < o1; o += RB) {
             const size_t nr = std::min(RB, o1 - o);
             const float* r = f32 ? (const float*)(data + o * rowbytes) : buf.data();
-            if (!f32)
-                for (size_t k = 0; k < nr; k++) dequantize_row(type, qt, data + (o + k) * rowbytes, buf.data() + k * nin, nblocks);
-            // Round the reconstructed weight to F32 before any activation product.
-            if (scales)
-                for (size_t i = 0; i < nr * nin; ++i) buf[i] *= scales[0];
+            if (!f32) widen_rows(type, qt, data + o * rowbytes, rowbytes, nin, nblocks, nr, scales, buf.data());
             size_t b = 0;
             // Three activation columns at a time where the row block is full, so weight loads amortise across all three.
             for (; b + 3 <= ncols && nr == RB; b += 3)
@@ -3556,8 +3552,8 @@ private:
     // Rows o0 to o1 of matrix e of `w` against activation row c, in xq's decode dots or row_dot over float x of `width` values, into out[o0..o1).
     void products(bool quantized, const Mat& w, size_t e, size_t o0, size_t o1, const q8::Activations& xq, const float* x, size_t width, size_t c, const float* sc, float* out) {
         const uint8_t* base = w.matrix(e);
-        for (size_t o = o0; o < o1; ++o)
-            out[o] = quantized ? q8::dot(w.type, base + o * w.row_bytes, xq, c) : row_dot(w.type, base + o * w.row_bytes, x + c * width, width, sc);
+        if (!quantized) return row_dots(w.type, base + o0 * w.row_bytes, w.row_bytes, o1 - o0, x + c * width, width, sc, out + o0);
+        for (size_t o = o0; o < o1; ++o) out[o] = q8::dot(w.type, base + o * w.row_bytes, xq, c);
     }
     // `count` matrices of `rows` rows, or the window of `rows` rows from `first` in matrices of `pitch` rows.
     static Mat mat(const WeightView& w, size_t nin, size_t rows, size_t count, size_t first = 0, size_t pitch = 0) {
@@ -3903,13 +3899,20 @@ private:
                 for (size_t r = r0; r < r1; ++r) {
                     const size_t s = r / nout, o = r - s * nout, i = single[s];
                     const uint8_t* w = stack.matrix(expert_of[s]) + o * row_bytes;
+                    if (!q8 && !fp8) {
+                        // The entry's rows of this range at once, so row_dots widens them together.
+                        const size_t n = std::min(r1, (s + 1) * nout) - r;
+                        row_dots(type, w, row_bytes, n, X + (i / per) * nin, nin, scales ? scales + expert_of[s] * scale_stride : nullptr, out + i * nout + o);
+                        r += n - 1;
+                        continue;
+                    }
                     if (fp8) {
                         fp8_widen(w, wide.data(), nin);
                         const float* g = scales + expert_of[s] * scale_stride + (o >> weight.scale_shift) * (nin / quant::F8_E4M3_SCALE_INPUTS);
                         out[i * nout + o] = fp8_dot(wide.data(), X + (i / per) * nin, nin, g);
                         continue;
                     }
-                    out[i * nout + o] = q8 ? q8::dot(type, w, xq8_, i / per) : row_dot(type, w, X + (i / per) * nin, nin, scales ? scales + expert_of[s] * scale_stride : nullptr);
+                    out[i * nout + o] = q8::dot(type, w, xq8_, i / per);
                 }
             });
         }
@@ -3970,7 +3973,7 @@ private:
     // One weight row against one activation row in float: a dense decode row of float storage, Q8_0, IQ4 or a K-quant, and a routed decode entry of any type, each through its fused dot where it has one.
     // Types without one, routed Q4_0 and Q4_1 decode among them, take the dequantized dot in double, where their dense decode keeps the batched float path.
     float row_dot(uint32_t type, const uint8_t* row, const float* x, size_t nin, const float* scales = nullptr) {
-        if (scales) return dot_row_dequant(type, row, x, nin, nin / quant::NVFP4_BLOCK, scales);
+        if (widened(type, scales)) return dot_row_dequant(type, row, x, nin, scales);
         switch (type) {
         case quant::GGML_TYPE_F32: return dot_f32((const float*)row, x, nin);
         case quant::GGML_TYPE_IQ4_NL: return dot_float<quant::GGML_TYPE_IQ4_NL>(row, x, nin);
@@ -3984,13 +3987,29 @@ private:
             const size_t nb = nin / quant::Q4_K_BLOCK;
             const float v = type == quant::GGML_TYPE_Q4_K ? dot_row_q4_K(row, x, nb)
                           : type == quant::GGML_TYPE_Q5_K ? dot_row_q5_K(row, x, nb) : dot_row_q6_K(row, x, nb);
-            return std::isfinite(v) ? v : dot_row_dequant(type, row, x, nin, nb);
+            return std::isfinite(v) ? v : dot_row_dequant(type, row, x, nin);
         }
-        default: {
-            const quant::QuantType* qt = quant::Registry::instance().get(type);
-            return dot_row_dequant(type, row, x, nin, nin / qt->block_size);
+        default: return dot_row_dequant(type, row, x, nin);
         }
+    }
+
+    // Whether row_dot widens a row of this type to f32 and sums it in double (dot_row_dequant) rather than taking a dot of its own.
+    static bool widened(uint32_t type, const float* scales) {
+        if (scales) return true;
+        switch (type) {
+        case quant::GGML_TYPE_F32: case quant::GGML_TYPE_IQ4_NL: case quant::GGML_TYPE_IQ4_XS: case quant::GGML_TYPE_F16: case quant::GGML_TYPE_BF16:
+        case quant::GGML_TYPE_Q8_0: case quant::GGML_TYPE_Q4_K: case quant::GGML_TYPE_Q5_K: case quant::GGML_TYPE_Q6_K: return false;
+        default: return true;
         }
+    }
+
+    // row_dot of nr rows `rowbytes` apart against one activation row, with the bits of nr calls; widened rows go eight at a time through widen_rows and dot_widened.
+    void row_dots(uint32_t type, const uint8_t* rows, size_t rowbytes, size_t nr, const float* x, size_t nin, const float* scales, float* out) {
+        if (!widened(type, scales)) {
+            for (size_t k = 0; k < nr; ++k) out[k] = row_dot(type, rows + k * rowbytes, x, nin, scales);
+            return;
+        }
+        dequant_dots(type, rows, rowbytes, nr, x, nin, scales, out);
     }
 
     // Slot `slot` of a state storage's layer as host floats.
@@ -4364,19 +4383,61 @@ private:
     }
 
     // Applies each scale before multiplying by the activation and accumulates in double: a K-quant row whose fused dot overflowed, and a routed decode row of a type without a fused dot.
-    // Local scratch avoids reserving a buffer per worker for paths the default decode, over quantized activations, does not take.
-    float dot_row_dequant(uint32_t type, const uint8_t* row, const float* x,
-                          size_t nin, size_t nb, const float* scales = nullptr) {
+    float dot_row_dequant(uint32_t type, const uint8_t* row, const float* x, size_t nin, const float* scales = nullptr) {
+        float v;
+        dequant_dots(type, row, 0, 1, x, nin, scales, &v);
+        return v;
+    }
+
+    // nr rows widened eight at a time into this thread's scratch, each scaled by scales[0] where it has one, then summed by dot_widened.
+    void dequant_dots(uint32_t type, const uint8_t* rows, size_t rowbytes, size_t nr, const float* x, size_t nin, const float* scales, float* out) {
         const quant::QuantType* qt = quant::Registry::instance().get(type);
         if (!qt || !qt->dequantize)
             throw std::runtime_error("backend: no dequantizer for fallback dot");
-        std::vector<float> buf(nin);
-        qt->dequantize(row, buf.data(), nb);
+        const size_t nb = scales ? nin / quant::NVFP4_BLOCK : nin / qt->block_size;
+        thread_local std::vector<float> buf;
+        if (buf.size() < 8 * nin) buf.resize(8 * nin);
+        for (size_t o = 0; o < nr; o += 8) {
+            const size_t n = std::min<size_t>(8, nr - o);
+            widen_rows(type, qt, rows + o * rowbytes, rowbytes, nin, nb, n, scales, buf.data());
+            dot_widened(buf.data(), n, x, nin, out + o);
+        }
+    }
+
+    // n rows of nin values widened to f32 into buf (dequantize_row), each value then times scales[0] where there is one, rounded to f32 before any activation product.
+    static void widen_rows(uint32_t type, const quant::QuantType* qt, const uint8_t* rows, size_t rowbytes, size_t nin, size_t nblocks, size_t n, const float* scales, float* buf) {
+        for (size_t k = 0; k < n; k++) dequantize_row(type, qt, rows + k * rowbytes, buf + k * nin, nblocks);
         if (scales)
-            for (float& value : buf) value *= scales[0];
-        double s = 0.0;
-        for (size_t i = 0; i < nin; i++) s += (double)buf[i] * (double)x[i];
-        return (float)s;
+            for (size_t i = 0; i < n * nin; ++i) buf[i] *= scales[0];
+    }
+
+    // Dots of up to eight f32 rows of nin values, a multiple of four as every widened type's block is, with x: each a double sum from zero of (double)w * (double)x in index order rounded to f32, four rows a vector and one lane a row.
+    static void dot_widened(const float* rows, size_t n, const float* x, size_t nin, float* out) {
+        const float* r[8];
+        for (size_t k = 0; k < 8; ++k) r[k] = rows + std::min(k, n - 1) * nin;
+        __m256d s0 = _mm256_setzero_pd(), s1 = _mm256_setzero_pd();
+        const bool two = n > 4;
+        for (size_t i = 0; i < nin; i += 4) {
+            __m128 a0 = _mm_loadu_ps(r[0] + i), a1 = _mm_loadu_ps(r[1] + i), a2 = _mm_loadu_ps(r[2] + i), a3 = _mm_loadu_ps(r[3] + i);
+            _MM_TRANSPOSE4_PS(a0, a1, a2, a3);
+            const __m128 a[4] = {a0, a1, a2, a3};
+            if (two) {
+                __m128 b0 = _mm_loadu_ps(r[4] + i), b1 = _mm_loadu_ps(r[5] + i), b2 = _mm_loadu_ps(r[6] + i), b3 = _mm_loadu_ps(r[7] + i);
+                _MM_TRANSPOSE4_PS(b0, b1, b2, b3);
+                const __m128 b[4] = {b0, b1, b2, b3};
+                for (int j = 0; j < 4; ++j) {
+                    const __m256d xv = _mm256_set1_pd((double)x[i + j]);
+                    s0 = _mm256_add_pd(s0, _mm256_mul_pd(_mm256_cvtps_pd(a[j]), xv));
+                    s1 = _mm256_add_pd(s1, _mm256_mul_pd(_mm256_cvtps_pd(b[j]), xv));
+                }
+            } else {
+                for (int j = 0; j < 4; ++j) s0 = _mm256_add_pd(s0, _mm256_mul_pd(_mm256_cvtps_pd(a[j]), _mm256_set1_pd((double)x[i + j])));
+            }
+        }
+        double lane[8];
+        _mm256_storeu_pd(lane, s0);
+        _mm256_storeu_pd(lane + 4, s1);
+        for (size_t k = 0; k < n; ++k) out[k] = (float)lane[k];
     }
 
     float dot_row_q4_K(const uint8_t* row, const float* x, size_t nblocks) {

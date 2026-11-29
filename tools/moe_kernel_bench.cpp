@@ -37,8 +37,8 @@ int main(int argc, char** argv) {
     backend::Backend& b = *bp;
 
     // Every expert's gate, up and down, stacked as a GGUF stacks them.
-    const auto gate_w = weights(row_bytes(gt, E) * F * NE, 1), up_w = weights(row_bytes(gt, E) * F * NE, 2);
-    const auto down_w = weights(row_bytes(dt, F) * E * NE, 3);
+    const auto gate_w = weights(gt, row_bytes(gt, E) * F * NE, 1), up_w = weights(gt, row_bytes(gt, E) * F * NE, 2);
+    const auto down_w = weights(dt, row_bytes(dt, F) * E * NE, 3);
     const auto gate = b.adopt(gate_w.data(), gate_w.size()), up = b.adopt(up_w.data(), up_w.size());
     const auto down = b.adopt(down_w.data(), down_w.size());
 
@@ -65,9 +65,9 @@ int main(int argc, char** argv) {
     const backend::Backend::Routing routing{{idb.get(), 0}, {wb.get(), 0}, K, NE};
 
     // Dense stand-ins: the same bytes as k experts' gate and up (or down) as one matrix of short rows and one of long rows.
-    const auto dense_short = weights(row_bytes(gt, E) * F * K * 2, 4);
-    const auto dense_long = weights(row_bytes(gt, 4 * E) * F * K / 2, 5);
-    const auto dense_down = weights(row_bytes(dt, F * K) * E, 6);
+    const auto dense_short = weights(gt, row_bytes(gt, E) * F * K * 2, 4);
+    const auto dense_long = weights(gt, row_bytes(gt, 4 * E) * F * K / 2, 5);
+    const auto dense_down = weights(dt, row_bytes(dt, F * K) * E, 6);
     const auto ds = b.adopt(dense_short.data(), dense_short.size()), dl = b.adopt(dense_long.data(), dense_long.size());
     const auto dd = b.adopt(dense_down.data(), dense_down.size());
     const auto dense_prompt_out = b.alloc(TMAX * 2 * F * K * sizeof(float));
@@ -126,7 +126,7 @@ int main(int argc, char** argv) {
         b.matmul_add({dt, {dd.get(), 0}}, {xf.get(), 0}, {y.get(), 0}, F * K, E, 1);
     }});
     // A dense model's shapes, where the row kernels are known to read near the card's rate.
-    const auto big = weights(row_bytes(gt, 4 * E) * 3 * 4 * E, 8);
+    const auto big = weights(gt, row_bytes(gt, 4 * E) * 3 * 4 * E, 8);
     const auto bw = b.adopt(big.data(), big.size());
     const auto by = b.alloc(3 * 4 * E * sizeof(float));
     for (auto [nin, nout] : {std::pair<size_t, size_t>{4 * E, 4 * E}, {4 * E, 12 * E}, {12 * E, 4 * E}, {E, 3 * F}}) {

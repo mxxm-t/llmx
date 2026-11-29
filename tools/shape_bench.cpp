@@ -72,7 +72,7 @@ std::string role_of(const std::string& name, size_t& layer) {
 
 // Fills `bytes` of weights for `type`: F32 rows as small floats, any other type as bytes whose halves are finite fp16.
 std::vector<uint8_t> fill(uint32_t type, size_t bytes, uint32_t seed) {
-    if (type != quant::GGML_TYPE_F32) return weights(bytes, seed);
+    if (type != quant::GGML_TYPE_F32) return weights(type, bytes, seed);
     std::vector<uint8_t> v(bytes);
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> u(-0.02f, 0.02f);

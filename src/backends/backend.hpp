@@ -613,6 +613,8 @@ inline size_t check_state_views(const StateView* views, size_t n_views, size_t l
 
 // The sign signed_sqrt_gate gives a dot of zero: none, the three-way sign (0 at +0 and -0, a gate of 0.5), or kept, the zero's own sign bit as copysign takes it.
 enum class ZeroSign : uint8_t { none, kept };
+// How hc_expand reads a row's hc x hc mix: comb[source][dest] (deepseek4) or comb[dest][source] (sensenova_loop).
+enum class CombOrder : uint8_t { source_dest, dest_source };
 // The ops some backends lack, which a model's plan names for each part that issues one, so a backend without one refuses the model at load rather than in a pass (Backend::implements).
 // sqrt_softplus_routing to sparse_attention_blocks and glu_softcap are modes of other calls, each named in docs/src/backends-backend.md beside the call it changes.
 enum class Op : uint8_t { causal_conv_silu, gated_delta_rule, gated_rms_norm, norm_rope_partial, sigmoid_mul, routed_experts, mixed_experts, argmax_rows, embed_ids,
@@ -1663,8 +1665,9 @@ public:
         hc_collapse_norm(dst, stream, pre_in, w, rows, hc, dim, eps);
     }
 
-    // The expansion of a sublayer's dim-wide output f back to hc streams, X'_k = post[k] f + sum over j in order of comb[j][k] X_j; dst may be the stream exactly, in place.
-    virtual void hc_expand(Slice /*dst*/, CSlice /*f*/, CSlice /*stream*/, CSlice /*post*/, CSlice /*comb*/, size_t /*rows*/, size_t /*hc*/, size_t /*dim*/) {
+    // The expansion of a sublayer's dim-wide output f back to hc streams, X'_k = post[k] f + sum over j in order of comb[j][k] X_j, or comb[k][j] where `order` is dest_source; dst may be the stream exactly, in place.
+    virtual void hc_expand(Slice /*dst*/, CSlice /*f*/, CSlice /*stream*/, CSlice /*post*/, CSlice /*comb*/, size_t /*rows*/, size_t /*hc*/, size_t /*dim*/,
+                           CombOrder /*order*/ = CombOrder::source_dest) {
         lacks(Op::hc_expand);
     }
 

@@ -521,6 +521,24 @@ void mhc() {
         require(same_bits(expand(false), y) && same_bits(expand(true), y), "hc_expand at " + std::to_string(t) + " threads, out of place and in place");
     }
 
+    // dest_source reads comb[k][j]: the same bits as source_dest over every row's comb transposed.
+    {
+        std::vector<float> transposed(comb.size());
+        for (size_t r = 0; r < rows; ++r)
+            for (size_t j = 0; j < hc; ++j)
+                for (size_t k = 0; k < hc; ++k) transposed[r * hc * hc + k * hc + j] = comb[r * hc * hc + j * hc + k];
+        BufferPtr tb = upload(cpu, transposed);
+        for (int t : kThreads) {
+            cpu.set_threads(t);
+            for (bool in_place : {false, true}) {
+                BufferPtr out = in_place ? upload(cpu, x) : cpu.alloc(rows * width * 4, backend::Memory::device);
+                cpu.hc_expand({out.get(), 0}, {fb.get(), 0}, {in_place ? out.get() : xb.get(), 0}, {postb.get(), 0}, {tb.get(), 0}, rows, hc, dim,
+                              backend::CombOrder::dest_source);
+                require(same_bits(download(cpu, *out, rows * width), y), "hc_expand dest_source at " + std::to_string(t) + " threads");
+            }
+        }
+    }
+
     // Refusals: no streams, an output overlapping its inputs, and an expansion over part of the stream.
     refused([&] { cpu.hc_coeffs({preb.get(), 0}, {postb.get(), 0}, {combb.get(), 0}, {mb.get(), 0}, {xb.get(), 0}, {sb.get(), 0}, {bb.get(), 0}, rows, 0, dim, norm_eps, eps, iters); }, "hc_coeffs of no streams");
     refused([&] { cpu.hc_coeffs({preb.get(), 0}, {preb.get(), 1}, {combb.get(), 0}, {mb.get(), 0}, {xb.get(), 0}, {sb.get(), 0}, {bb.get(), 0}, rows, hc, dim, norm_eps, eps, iters); }, "hc_coeffs with pre and post overlapping");

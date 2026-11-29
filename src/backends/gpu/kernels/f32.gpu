@@ -5955,7 +5955,8 @@ extern "C" __global__ void __launch_bounds__(kCollapseThreads) llmx_hc_coeffs_co
 }
 
 // A thread a (row, channel): X'_k = post[k] f + sum over j in order of comb[j][k] X_j with the CPU's multiply-adds, every old stream read before a new one is written, so dst may be the stream.
-extern "C" __global__ void llmx_hc_expand(float* dst, const float* f, const float* x, const float* post, const float* comb, unsigned hc, unsigned dim, unsigned long long n) {
+extern "C" __global__ void llmx_hc_expand(float* dst, const float* f, const float* x, const float* post, const float* comb, unsigned hc, unsigned dim, unsigned js,
+                                          unsigned ks, unsigned long long n) {
     const unsigned long long i = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;
     if (i >= n) return;
     const unsigned long long r = i / dim, d = i - r * dim, width = (unsigned long long)hc * dim;
@@ -5964,8 +5965,8 @@ extern "C" __global__ void llmx_hc_expand(float* dst, const float* f, const floa
     for (unsigned j = 0; j < hc; ++j) old[j] = x[r * width + j * dim + d];
     const float fv = f[r * dim + d];
     for (unsigned k = 0; k < hc; ++k) {
-        float sum = c[k] * old[0];
-        for (unsigned j = 1; j < hc; ++j) sum = fmaf(c[j * hc + k], old[j], sum);
+        float sum = c[k * ks] * old[0];
+        for (unsigned j = 1; j < hc; ++j) sum = fmaf(c[j * js + k * ks], old[j], sum);
         out[k] = fmaf(post[r * hc + k], fv, sum);
     }
     for (unsigned k = 0; k < hc; ++k) dst[r * width + k * dim + d] = out[k];

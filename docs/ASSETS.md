@@ -675,6 +675,17 @@ The seed is the first from 312026 whose router and index cuts and greedy picks a
 The same weights keeping every block give rows past the first drop 0.92 and 0.10 away, recorded as the witness that the selection ran.
 It also writes each fixture's GGUF and records its SHA-256, so the suite's writer is held to the reference's file; a second run gives the same bytes.
 
+#### The sensenova_loop tiny reference
+
+`tools/sensenova_loop_reference.py --modeling FILE [DIR]` writes `sensenova_loop_reference.json`, the golden of the suite's `sensenova-loop` component (docs/TESTS.md), from transformers' `Qwen3_5ForCausalLM` with the loop and routers that the modeling_sensenova_loop.py of `sensenova/SenseNova-Loop-9B` installs (docs/SENSENOVA.md, 4. Correctness).
+The environment is Python 3.12.13 in the `python:3.12.13-slim` image with torch 2.11.0+cpu and transformers 5.18.0, the version the checkpoint's config.json names, run with no network; the tool refuses another Python, torch or transformers, transformers sources other than the pinned ones (the qwen3_5 modeling and configuration modules and the cache utilities) and a modeling file other than the pinned one, each by SHA-256.
+transformers 5.23.0 does not run the remote code, which returns a `Qwen3_5ModelOutputWithPast` that 5.23.0 no longer defines.
+
+The fixture of `tests/fixture_sensenova_loop.py` is built from its seed torch-free, loaded into HF's model with every parameter checked by name and shape, and run in float32 with eager attention on one CPU thread; HF's execution plan must be the fixture's visits, and every forward must call two routers for each loop visit.
+The scored sequence is 64 ids from 0 to 255, run whole and token by token through HF's cache, whose rows must agree within 1e-4; the golden keeps the cached run's logits and next-token NLL, HF's `inv_freq` and attention scaling, and the router mixes' range.
+Greedy decoding takes 24 ids after the prompt `the quick brown fox`, its bytes as ids; the seed is the first from 412026 whose greedy picks clear 2e-5: 412026, least margin 4.6e-3, whole and cached rows within 3.9e-6, 1440 router calls over the 90 forwards, router mixes in [1.0e-11, 1] and attention scaling 1.06931.
+It also writes the fixture's GGUF and records its SHA-256, so the suite's writer is held to the reference's file.
+
 #### The minimax-m3 file-exact reference
 
 `tools/minimax_file_reference.py` runs transformers' own `MiniMaxM3VLForCausalLM` on a GGUF's stored weights, in the minimax tiny reference's pinned environment (above), float32 with eager attention and eager experts.

@@ -118,6 +118,12 @@ size_t check_mhc(Pair& p, const Exact& exact) {
         auto xr = p.results(x2);
         values += same(xr.first, er.first, "hc_expand in place differs from the CPU's out of place");
         values += same(xr.second, er.second, "hc_expand in place on the device differs from the device's out of place");
+        // dest_source reads the same comb as its transpose: each backend against the CPU within the same bound.
+        Pair::Out t = p.out(rows * hc * dim);
+        p.cpu.hc_expand(t.cs(), fi.cs(), xi.cs(), qi.cs(), ci.cs(), rows, hc, dim, backend::CombOrder::dest_source);
+        p.dev.hc_expand(t.vs(), fi.vs(), xi.vs(), qi.vs(), ci.vs(), rows, hc, dim, backend::CombOrder::dest_source);
+        auto tr = p.results(t);
+        values += meet(exact, "hc_expand dest_source", tr.first, tr.second, 1e-6, "hc_expand dest_source differs beyond 1e-6");
     }
     return values;
 }

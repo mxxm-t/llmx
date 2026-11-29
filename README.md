@@ -50,6 +50,7 @@ Without curl 8.4, download a GGUF file yourself and pass its path.
 | `deepseek41` ([details](docs/DEEPSEEK4.md)) | DeepSeek-V4.1-Flash-1017 | In development | Supported | Supported | Supported |
 | `inkling2_loop` ([details](docs/INKLING2.md)) | Inkling-2-Mini | Supported | Supported | Supported | Untested |
 | `minimax-m3` ([details](docs/MINIMAX.md)) | MiniMax-M3.1-Flash | Supported | In development | In development | Untested |
+| `sensenova_loop` ([details](docs/SENSENOVA.md)) | SenseNova-Loop-9B | In development | In development | In development | Untested |
 | Hy4, GLM-5.3 | | Planned | Planned | Planned | Planned |
 
 - `llmx serve` reuses the shared beginning of follow-up turns on every architecture.

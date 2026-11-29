@@ -1984,7 +1984,8 @@ public:
         });
     }
 
-    void hc_expand(Slice dst_s, CSlice f_s, CSlice stream_s, CSlice post_s, CSlice comb_s, size_t rows, size_t hc, size_t dim) override {
+    void hc_expand(Slice dst_s, CSlice f_s, CSlice stream_s, CSlice post_s, CSlice comb_s, size_t rows, size_t hc, size_t dim,
+                   CombOrder order = CombOrder::source_dest) override {
         if (!hc || !dim) throw std::runtime_error("backend: invalid mHC expansion dimensions");
         if (!rows) return;
         const size_t width = size_mul(hc, dim), count = size_mul(rows, width), f_count = size_mul(rows, dim);
@@ -2003,6 +2004,7 @@ public:
         const float* x = at(stream_s);
         const float* post = at(post_s);
         const float* comb = at(comb_s);
+        const size_t js = order == CombOrder::source_dest ? hc : 1, ks = order == CombOrder::source_dest ? 1 : hc;
         spread(rows, [&](size_t r) {
             // Every new stream reads every old one, so a row in place is built aside first.
             thread_local std::vector<float> row;
@@ -2011,8 +2013,8 @@ public:
             const float* c = comb + r * hc * hc;
             for (size_t k = 0; k < hc; ++k)
                 for (size_t d = 0; d < dim; ++d) {
-                    float sum = c[k] * xr[d];
-                    for (size_t j = 1; j < hc; ++j) sum = std::fma(c[j * hc + k], xr[j * dim + d], sum);
+                    float sum = c[k * ks] * xr[d];
+                    for (size_t j = 1; j < hc; ++j) sum = std::fma(c[j * js + k * ks], xr[j * dim + d], sum);
                     row[k * dim + d] = std::fma(post[r * hc + k], f[r * dim + d], sum);
                 }
             std::copy(row.begin(), row.end(), out + r * width);

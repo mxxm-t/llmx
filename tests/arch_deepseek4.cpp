@@ -1271,9 +1271,10 @@ struct Recorder : backend::CpuBackend {
         candidate_k = k;
     }
     size_t candidate_k = 0;
-    void hc_expand(backend::Slice dst, backend::CSlice f, backend::CSlice stream, backend::CSlice post, backend::CSlice comb, size_t rows, size_t hc, size_t dim) override {
+    void hc_expand(backend::Slice dst, backend::CSlice f, backend::CSlice stream, backend::CSlice post, backend::CSlice comb, size_t rows, size_t hc, size_t dim,
+                   backend::CombOrder order = backend::CombOrder::source_dest) override {
         outputs.push_back(take(f, rows * dim));
-        CpuBackend::hc_expand(dst, f, stream, post, comb, rows, hc, dim);
+        CpuBackend::hc_expand(dst, f, stream, post, comb, rows, hc, dim, order);
     }
 };
 
@@ -1570,9 +1571,10 @@ void native_cache(const std::string& path) {
 struct FailingExpand : backend::CpuBackend {
     FailingExpand() { set_threads(1); }
     int fail_at = 0;
-    void hc_expand(backend::Slice dst, backend::CSlice f, backend::CSlice stream, backend::CSlice post, backend::CSlice comb, size_t rows, size_t hc, size_t dim) override {
+    void hc_expand(backend::Slice dst, backend::CSlice f, backend::CSlice stream, backend::CSlice post, backend::CSlice comb, size_t rows, size_t hc, size_t dim,
+                   backend::CombOrder order = backend::CombOrder::source_dest) override {
         if (fail_at && --fail_at == 0) throw std::runtime_error("injected after a source stage");
-        CpuBackend::hc_expand(dst, f, stream, post, comb, rows, hc, dim);
+        CpuBackend::hc_expand(dst, f, stream, post, comb, rows, hc, dim, order);
     }
 };
 

@@ -2164,7 +2164,8 @@ public:
         if (quant) keep_twin(slot, bind(dst), dn, 0);
     }
 
-    void hc_expand(Slice dst, CSlice f, CSlice stream, CSlice post, CSlice comb, size_t rows, size_t hc, size_t dim) override {
+    void hc_expand(Slice dst, CSlice f, CSlice stream, CSlice post, CSlice comb, size_t rows, size_t hc, size_t dim,
+                   CombOrder order = CombOrder::source_dest) override {
         if (!hc || hc > 16 || !dim) throw std::runtime_error("vulkan: invalid mHC expansion dimensions");
         if (!rows) return;
         const size_t n = size_mul(rows, size_mul(hc, dim)), fn = size_mul(rows, dim), pn = size_mul(rows, hc), cn = size_mul(pn, hc);
@@ -2174,7 +2175,8 @@ public:
         if ((!in_place && overlaps(CSlice(dst), n, stream, n)) || overlaps(CSlice(dst), n, f, fn) || overlaps(CSlice(dst), n, post, pn) || overlaps(CSlice(dst), n, comb, cn))
             throw std::runtime_error("vulkan: mHC expansion output must be disjoint or exactly the stream");
         const size_t lanes = size_mul(rows, dim);
-        const struct { uint32_t rows, hc, dim, n; } pc{u32(rows), u32(hc), u32(dim), u32(lanes)};
+        const uint32_t js = order == CombOrder::source_dest ? u32(hc) : 1u, ks = order == CombOrder::source_dest ? 1u : u32(hc);
+        const struct { uint32_t rows, hc, dim, n, js, ks; } pc{u32(rows), u32(hc), u32(dim), u32(lanes), js, ks};
         dispatch(K_HC_EXPAND, {bind(dst), bind(f), bind(stream), bind(post), bind(comb)}, &pc, sizeof(pc), groups(lanes, 256));
     }
 

@@ -1,7 +1,7 @@
 #version 450
-// One lane a (row, channel): X'_k = post[k] f + sum over j in order of comb[j][k] X_j with the CPU's multiply-adds, every old stream read before any new one is written, so dst may be the stream.
+// One lane a (row, channel): X'_k = post[k] f + sum over j in order of comb[j js + k ks] X_j with the CPU's multiply-adds, every old stream read before any new one is written, so dst may be the stream.
 layout(local_size_x = 256) in;
-layout(push_constant) uniform P { uint rows; uint hc; uint dim; uint n; } p;
+layout(push_constant) uniform P { uint rows; uint hc; uint dim; uint n; uint js; uint ks; } p;
 layout(set = 0, binding = 0) buffer D { float dst[]; };
 layout(set = 0, binding = 1) readonly buffer F { float f[]; };
 layout(set = 0, binding = 2) readonly buffer X { float x[]; };
@@ -16,8 +16,8 @@ void main() {
     float fv = f[r * p.dim + d];
     precise float outs[16];
     for (uint k = 0u; k < hc; ++k) {
-        precise float sum = comb[r * hc * hc + k] * old[0];
-        for (uint j = 1u; j < hc; ++j) sum = fma(comb[r * hc * hc + j * hc + k], old[j], sum);
+        precise float sum = comb[r * hc * hc + k * p.ks] * old[0];
+        for (uint j = 1u; j < hc; ++j) sum = fma(comb[r * hc * hc + j * p.js + k * p.ks], old[j], sum);
         outs[k] = fma(post[r * hc + k], fv, sum);
     }
     for (uint k = 0u; k < hc; ++k) dst[r * width + k * p.dim + d] = outs[k];

@@ -2720,7 +2720,8 @@ public:
                             CSlice w, size_t rows, size_t hc, size_t dim, float eps) override {
         hc_launch(&pre, post, comb, mixes, stream, scale, base, hc_eps, iters, &dst, pre_in, w, rows, hc, dim, eps);
     }
-    void hc_expand(Slice dst, CSlice f, CSlice stream, CSlice post, CSlice comb, size_t rows, size_t hc, size_t dim) override {
+    void hc_expand(Slice dst, CSlice f, CSlice stream, CSlice post, CSlice comb, size_t rows, size_t hc, size_t dim,
+                   CombOrder order = CombOrder::source_dest) override {
         if (!hc || hc > 16 || !dim) throw std::runtime_error(Api::prefix + "invalid mHC expansion dimensions");
         if (!rows) return;
         const size_t n = size_mul(rows, size_mul(hc, dim)), fn = size_mul(rows, dim), pn = size_mul(rows, hc), cn = size_mul(pn, hc);
@@ -2731,8 +2732,9 @@ public:
         float* o = f32(dst);
         const float *fp = f32(f), *x = f32(stream), *p = f32(post), *c = f32(comb);
         unsigned h = (unsigned)hc, d = u32(dim);
+        unsigned js = order == CombOrder::source_dest ? h : 1u, ks = order == CombOrder::source_dest ? 1u : h;
         unsigned long long lanes = fn;
-        const Args args(o, fp, x, p, c, h, d, lanes);
+        const Args args(o, fp, x, p, c, h, d, js, ks, lanes);
         launch(kHcExpand, u32((fn + kThreads - 1) / kThreads), 1, args);
     }
     // qdq and pack are one kernel, a lane a value (kernels/f32.gpu, llmx_model_format_qdq), writing values in place or each row's packed blocks to `out`.

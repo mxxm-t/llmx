@@ -336,6 +336,138 @@ inline std::vector<size_t> slot_widths(const Config& c) {
     return w;
 }
 
+// A full-attention layer's mixer roles under `pre`, run with `part`: its kind, its KV cache and its ops.
+inline void full_roles(const Config& c, LayerPlan& layer, const std::string& pre, Part part) {
+    const uint64_t E = (uint64_t)c.n_embd, D = (uint64_t)c.head_dim, Q = (uint64_t)c.n_head * D, KV = (uint64_t)c.n_head_kv * D;
+    layer.kind = full;
+    layer.cache = Cache::kv;
+    layer.roles.insert(layer.roles.end(), {{attn_q, part, RoleKind::matrix, pre + "attn_q.weight", "", E, 2 * Q},
+                                           {attn_k, part, RoleKind::matrix, pre + "attn_k.weight", "", E, KV},
+                                           {attn_v, part, RoleKind::matrix, pre + "attn_v.weight", "", E, KV},
+                                           {attn_q_norm, part, RoleKind::norm, pre + "attn_q_norm.weight", "", D},
+                                           {attn_k_norm, part, RoleKind::norm, pre + "attn_k_norm.weight", "", D},
+                                           {attn_output, part, RoleKind::matrix, pre + "attn_output.weight", "", Q, E}});
+    layer.ops.push_back({part, backend::Op::norm_rope_partial});
+    layer.ops.push_back({part, backend::Op::sigmoid_mul});
+    // A tensor group splits it by heads, a q head with its gate, each member's q heads reading its KV heads.
+    const ShardSection heads{(uint64_t)c.n_head, 2 * D, 1, "heads"}, kv_heads{(uint64_t)c.n_head_kv, D, 1, "KV heads", true};
+    blocks::shard(layer.roles, attn_q, Axis::rows, {heads});
+    blocks::shard(layer.roles, attn_k, Axis::rows, {kv_heads});
+    blocks::shard(layer.roles, attn_v, Axis::rows, {kv_heads});
+    blocks::shard(layer.roles, attn_output, Axis::columns, {{(uint64_t)c.n_head, D, 1, "heads"}});
+}
+
+// A tensor group splits a linear-attention layer by K heads: each member takes its K heads' q and k rows and the V heads that read them (V head j reads K head j mod Hk).
+// attn_qkv's sections and the conv's channels follow, as do z, alpha, beta, the decay, the time step and ssm_out's columns by V head.
+inline void shard_linear(const Config& c, LayerPlan& layer) {
+    const uint64_t Hk = (uint64_t)c.k_heads, tiles = (uint64_t)(c.v_heads / c.k_heads), Kd = (uint64_t)c.k_dim, Vd = (uint64_t)c.v_dim;
+    const ShardSection k{Hk, Kd, 1, "K heads"}, v{Hk, Vd, tiles, "V heads of each tile"}, one{Hk, 1, tiles, "V heads of each tile"};
+    blocks::shard(layer.roles, attn_qkv, Axis::rows, {k, k, v});
+    blocks::shard(layer.roles, ssm_conv1d, Axis::rows, {k, k, v});
+    blocks::shard(layer.roles, attn_gate, Axis::rows, {v});
+    blocks::shard(layer.roles, ssm_alpha, Axis::rows, {one});
+    blocks::shard(layer.roles, ssm_beta, Axis::rows, {one});
+    blocks::shard(layer.roles, ssm_a, Axis::columns, {one});
+    blocks::shard(layer.roles, ssm_dt, Axis::columns, {one});
+    blocks::shard(layer.roles, ssm_out, Axis::columns, {v});
+}
+
+// A linear-attention layer's mixer roles under `pre`: its kind, its recurrent state, its ops and the rows a retract's rerun reads.
+inline void linear_roles(const Config& c, LayerPlan& layer, const std::string& pre) {
+    const uint64_t E = (uint64_t)c.n_embd;
+    const uint64_t Hv = (uint64_t)c.v_heads, V = Hv * (uint64_t)c.v_dim, C = 2 * (uint64_t)c.k_heads * (uint64_t)c.k_dim + V;
+    layer.kind = linear;
+    layer.cache = Cache::state;
+    layer.roles.insert(layer.roles.end(), {{attn_qkv, Part::mixer, RoleKind::matrix, pre + "attn_qkv.weight", "", E, C},
+                                           {attn_gate, Part::mixer, RoleKind::matrix, pre + "attn_gate.weight", "", E, V},
+                                           {ssm_alpha, Part::mixer, RoleKind::matrix, pre + "ssm_alpha.weight", "", E, Hv},
+                                           {ssm_beta, Part::mixer, RoleKind::matrix, pre + "ssm_beta.weight", "", E, Hv},
+                                           {ssm_conv1d, Part::mixer, RoleKind::table, pre + "ssm_conv1d.weight", "", backend::kConvTaps, C},
+                                           {ssm_a, Part::mixer, RoleKind::norm, pre + "ssm_a", "", Hv},
+                                           {ssm_dt, Part::mixer, RoleKind::norm, pre + "ssm_dt.bias", "", Hv},
+                                           {ssm_norm, Part::mixer, RoleKind::norm, pre + "ssm_norm.weight", "", (uint64_t)c.v_dim},
+                                           {ssm_out, Part::mixer, RoleKind::matrix, pre + "ssm_out.weight", "", V, E}});
+    layer.ops = {{Part::mixer, backend::Op::causal_conv_silu}, {Part::mixer, backend::Op::gated_delta_rule},
+                 {Part::mixer, backend::Op::gated_rms_norm}};
+    shard_linear(c, layer);
+    layer.saved = {{2, (size_t)C}, {5, (size_t)Hv}, {5, (size_t)Hv, 1}};
+    // The conv's output and the recurrence's, the conv first, since the recurrence reads its output.
+    layer.recur_writes = {3, 6};
+    layer.recur_phases = 2;
+}
+
+// A layer's feed-forward roles under `pre`, run with `part`: Qwen3's dense block, or on qwen35moe the router, the expert stacks and the shared expert with its gate.
+// A routed layer run beside its mixer copies the norm, router and shared expert and writes its stacks into a window.
+inline void ffn_roles(const Config& c, LayerPlan& layer, const TensorIndex& tensors, const std::string& pre, Part part) {
+    const uint64_t E = (uint64_t)c.n_embd, F = (uint64_t)c.n_ff;
+    if (!c.n_expert) {
+        layer.roles.insert(layer.roles.end(), {{post_attention_norm, part, RoleKind::norm, pre + "post_attention_norm.weight", "", E},
+                                               {ffn_gate, part, RoleKind::matrix, pre + "ffn_gate.weight", "", E, F},
+                                               {ffn_up, part, RoleKind::matrix, pre + "ffn_up.weight", "", E, F},
+                                               {ffn_down, part, RoleKind::matrix, pre + "ffn_down.weight", "", F, E}});
+        blocks::shard_swiglu(layer.roles, ffn_gate, ffn_up, ffn_down, F);
+        return;
+    }
+    const uint64_t X = (uint64_t)c.n_expert, Fe = (uint64_t)c.n_ff_exp, Fs = (uint64_t)c.n_ff_shexp;
+    layer.routed = true;
+    // The shared expert's gate is a vector of E weights, one dot product a row, checked as an F32 row.
+    layer.roles.insert(layer.roles.end(), {{post_attention_norm, part, RoleKind::norm, pre + "post_attention_norm.weight", "", E, 1, 0, Stream::copy},
+                                           {ffn_gate_inp, part, RoleKind::matrix, pre + "ffn_gate_inp.weight", "", E, X, 0, Stream::copy},
+                                           {ffn_gate_exps, part, RoleKind::experts, pre + "ffn_gate_exps.weight", "", E, Fe, X, Stream::window},
+                                           {ffn_up_exps, part, RoleKind::experts, pre + "ffn_up_exps.weight", "", E, Fe, X, Stream::window},
+                                           {ffn_down_exps, part, RoleKind::experts, pre + "ffn_down_exps.weight", "", Fe, E, X, Stream::window},
+                                           {ffn_gate_inp_shexp, part, RoleKind::norm, pre + "ffn_gate_inp_shexp.weight", "", E, 1, 0, Stream::copy},
+                                           {ffn_gate_shexp, part, RoleKind::matrix, pre + "ffn_gate_shexp.weight", "", E, Fs, 0, Stream::copy},
+                                           {ffn_up_shexp, part, RoleKind::matrix, pre + "ffn_up_shexp.weight", "", E, Fs, 0, Stream::copy},
+                                           {ffn_down_shexp, part, RoleKind::matrix, pre + "ffn_down_shexp.weight", "", Fs, E, 0, Stream::copy}});
+    layer.ops.push_back({part, backend::Op::sigmoid_mul});
+    blocks::routed_ops(layer, tensors, ffn_gate_exps, ffn_up_exps);
+    // A tensor group splits each routed expert's hidden rows and the shared expert's, one more expert, each covered by whole blocks of its down projection; the router and the shared expert's gate vector are whole on every member.
+    blocks::shard_experts(layer.roles, tensors, ffn_gate_exps, ffn_up_exps, ffn_down_exps, Fe, X);
+    blocks::shard_experts(layer.roles, tensors, ffn_gate_shexp, ffn_up_shexp, ffn_down_shexp, Fs, 1);
+}
+
+// Gated attention (docs/QWEN35.md): attn_q gives each head's q and gate side by side, q and k are normed per head and rotated over rope_dim.
+// The output is gated by sigmoid(gate), and the gated rows are returned for the caller's output projection.
+inline backend::Slice full_attention(const Step& s, const Config& c, backend::Slice h) {
+    backend::Backend& b = s.b;
+    const Weight* w = s.w;
+    // On a tensor group each member runs its share of the heads, a KV head replicated where the width is a multiple of them.
+    const size_t E = (size_t)c.n_embd, D = (size_t)c.head_dim, Hq = (size_t)c.n_head / s.width;
+    const size_t Hkv = kv_share((size_t)c.n_head_kv, s.width);
+    const backend::Slice r = s.slot(2), k = s.slot(3), v = s.slot(4), q = s.slot(5), o = s.slot(6);
+    b.matmul_group({blocks::projection(w[attn_q], r), blocks::projection(w[attn_k], k), blocks::projection(w[attn_v], v)}, h, E, s.rows, s.runs, s.dtype);
+    const backend::CSlice cos{s.tables[0].get(), 0}, sin{s.tables[1].get(), 0};
+    const backend::Backend::GatedLayer in{q, r, k, v, (size_t)c.rope_dim, w[attn_q_norm].slice(), w[attn_k_norm].slice(), c.rms_eps, cos, sin, s.pos, s.streams};
+    b.gated_attention_layer(in, s.kv_layer, s.views, s.n_views, o, (int)Hq, (int)Hkv, (int)D, {backend::CSlice{r.buffer, r.offset + D}, s.rows, 2 * Hq * D, 2 * D, s.runs});
+    return o;
+}
+
+// The gated delta net (docs/QWEN35.md, Linear attention): one delta_step over slots 2 (qkv), 4 (z), 5 (alpha, beta), 3 (conv) and 6 (out), returned for the caller's output projection.
+// The step leaves slots 2 and 5 as recur's phases read them, so a retract's rerun is recur over them.
+inline backend::Slice linear_attention(const Step& s, const Config& c, backend::Slice h) {
+    const Weight* w = s.w;
+    // On a tensor group each member runs its K heads and the V heads that read them, over its own state.
+    const size_t E = (size_t)c.n_embd, Hv = (size_t)c.v_heads / s.width;
+    const backend::Slice alpha = s.slot(5), beta{alpha.buffer, alpha.offset + s.rows * Hv}, o = s.slot(6);
+    const backend::DeltaStep d{blocks::projection(w[attn_qkv], s.slot(2)), blocks::projection(w[attn_gate], s.slot(4)), blocks::projection(w[ssm_alpha], alpha),
+                               blocks::projection(w[ssm_beta], beta), w[ssm_conv1d].slice(), w[ssm_a].slice(), w[ssm_dt].slice(), w[ssm_norm].slice(), s.slot(3),
+                               o, c.rms_eps, backend::NormGate::silu};
+    s.b.delta_step(d, h, E, s.rows, s.state_layer, s.states, s.n_views, s.runs, s.dtype);
+    return o;
+}
+
+// A linear-attention layer's recurrence over the rows its step saved, phase 0 the conv and phase 1 the delta rule.
+inline void recur(const Step& s, const Config& c) {
+    backend::Backend& b = s.b;
+    const Weight* w = s.w;
+    const size_t Hv = (size_t)c.v_heads / s.width;
+    const backend::Slice raw = s.slot(2), u = s.slot(3), alpha = s.slot(5), o = s.slot(6);
+    const backend::Slice beta{alpha.buffer, alpha.offset + s.rows * Hv};
+    if (s.phase != 1) b.causal_conv_silu(u, raw, w[ssm_conv1d].slice(), s.state_layer, s.states, s.n_views);
+    if (s.phase != 0) b.gated_delta_rule(o, u, alpha, beta, w[ssm_a].slice(), w[ssm_dt].slice(), s.state_layer, s.states, s.n_views);
+}
+
 class Qwen35 final : public Architecture {
 public:
     explicit Qwen35(const Config& cfg) : cfg_(cfg) {
@@ -355,7 +487,6 @@ public:
         p.role_ids = ffn_down_shexp + 1;
         p.vocab = embedding.shape[1];
         const uint64_t E = (uint64_t)c.n_embd;
-        const uint64_t Hv = (uint64_t)c.v_heads, V = Hv * (uint64_t)c.v_dim, C = 2 * (uint64_t)c.k_heads * (uint64_t)c.k_dim + V;
         p.pass = {{token_embd, Part::embed, RoleKind::gather, "token_embd.weight", "", E, p.vocab},
                   {output, Part::head, RoleKind::matrix, "output.weight", "token_embd.weight", E, p.vocab},
                   {output_norm, Part::head, RoleKind::norm, "output_norm.weight", "", E}};
@@ -369,30 +500,13 @@ public:
             if (c.full[(size_t)l]) {
                 if (tensors.find(pre + "attn_qkv.weight"))
                     throw std::runtime_error("inference: a full-attention layer holds the linear-attention tensor " + pre + "attn_qkv.weight");
-                full_layer(layer, pre, Part::mixer);
+                full_roles(c, layer, pre, Part::mixer);
             } else {
                 if (tensors.find(pre + "attn_q.weight"))
                     throw std::runtime_error("inference: a linear-attention layer holds the full-attention tensor " + pre + "attn_q.weight");
-                layer.kind = linear;
-                layer.cache = Cache::state;
-                layer.roles.insert(layer.roles.end(), {{attn_qkv, Part::mixer, RoleKind::matrix, pre + "attn_qkv.weight", "", E, C},
-                                                       {attn_gate, Part::mixer, RoleKind::matrix, pre + "attn_gate.weight", "", E, V},
-                                                       {ssm_alpha, Part::mixer, RoleKind::matrix, pre + "ssm_alpha.weight", "", E, Hv},
-                                                       {ssm_beta, Part::mixer, RoleKind::matrix, pre + "ssm_beta.weight", "", E, Hv},
-                                                       {ssm_conv1d, Part::mixer, RoleKind::table, pre + "ssm_conv1d.weight", "", backend::kConvTaps, C},
-                                                       {ssm_a, Part::mixer, RoleKind::norm, pre + "ssm_a", "", Hv},
-                                                       {ssm_dt, Part::mixer, RoleKind::norm, pre + "ssm_dt.bias", "", Hv},
-                                                       {ssm_norm, Part::mixer, RoleKind::norm, pre + "ssm_norm.weight", "", (uint64_t)c.v_dim},
-                                                       {ssm_out, Part::mixer, RoleKind::matrix, pre + "ssm_out.weight", "", V, E}});
-                layer.ops = {{Part::mixer, backend::Op::causal_conv_silu}, {Part::mixer, backend::Op::gated_delta_rule},
-                             {Part::mixer, backend::Op::gated_rms_norm}};
-                shard_linear(layer);
-                layer.saved = {{2, (size_t)C}, {5, (size_t)Hv}, {5, (size_t)Hv, 1}};
-                // The conv's output and the recurrence's, the conv first, since the recurrence reads its output.
-                layer.recur_writes = {3, 6};
-                layer.recur_phases = 2;
+                linear_roles(c, layer, pre);
             }
-            ffn_roles(layer, tensors, pre, Part::ffn);
+            ffn_roles(c, layer, tensors, pre, Part::ffn);
             layer.entry[0] = c.full[(size_t)l] ? LayerPlan::Entry{attn_norm, {attn_q, attn_k, attn_v}} : LayerPlan::Entry{attn_norm, {attn_qkv, attn_gate, ssm_alpha, ssm_beta}};
             if (!c.n_expert) layer.entry[1] = {post_attention_norm, {ffn_gate, ffn_up}};
         }
@@ -444,9 +558,9 @@ public:
         if (s.kind & writes_tap) tap(s);
         blocks::enter(s, w[attn_norm], h, E, cfg_.rms_eps);
         if ((s.kind & ~writes_tap) == full) {
-            full_attention(s, h);
+            blocks::join(s, w[attn_output], full_attention(s, cfg_, h));
         } else {
-            linear_attention(s, h);
+            blocks::join(s, w[ssm_out], linear_attention(s, cfg_, h));
         }
     }
 
@@ -486,8 +600,8 @@ public:
                    {nextn_eh_proj, Part::draft, RoleKind::matrix, pre + "nextn.eh_proj.weight", "", 2 * E, E},
                    {nextn_shared_head_norm, Part::draft, RoleKind::norm, pre + "nextn.shared_head_norm.weight", "", E},
                    {attn_norm, Part::draft, RoleKind::norm, pre + "attn_norm.weight", "", E}};
-        full_layer(d, pre, Part::draft);
-        ffn_roles(d, tensors, pre, Part::draft);
+        full_roles(c, d, pre, Part::draft);
+        ffn_roles(c, d, tensors, pre, Part::draft);
         for (infer::Role& r : d.roles) r.stream = Stream::none;
         d.routed = false;
         blocks::shard_vocab(d.roles, output, p.vocab);
@@ -554,13 +668,7 @@ public:
 
     // A linear-attention layer's state update: phase 0 the causal conv over the raw rows (slot 2) into slot 3, phase 1 the recurrence over it with alpha and beta (slot 5) into slot 6, each reading the views' src slots and writing their dst slots.
     void recur(const Step& s) const override {
-        backend::Backend& b = s.b;
-        const Weight* w = s.w;
-        const size_t Hv = (size_t)cfg_.v_heads / s.width;
-        const backend::Slice raw = s.slot(2), u = s.slot(3), alpha = s.slot(5), o = s.slot(6);
-        const backend::Slice beta{alpha.buffer, alpha.offset + s.rows * Hv};
-        if (s.phase != 1) b.causal_conv_silu(u, raw, w[ssm_conv1d].slice(), s.state_layer, s.states, s.n_views);
-        if (s.phase != 0) b.gated_delta_rule(o, u, alpha, beta, w[ssm_a].slice(), w[ssm_dt].slice(), s.state_layer, s.states, s.n_views);
+        qwen35::recur(s, cfg_);
     }
 
     const rope::Policy& rope_policy() const override { return cfg_.rope_policy; }
@@ -894,105 +1002,10 @@ private:
         b.chain_pick(s.next, score, cand, R, U, K);
     }
 
-    // A full-attention layer's mixer roles under `pre`, run with `part`: its kind, its KV cache and its ops.
-    void full_layer(LayerPlan& layer, const std::string& pre, Part part) const {
-        const uint64_t E = (uint64_t)cfg_.n_embd, D = (uint64_t)cfg_.head_dim, Q = (uint64_t)cfg_.n_head * D, KV = (uint64_t)cfg_.n_head_kv * D;
-        layer.kind = full;
-        layer.cache = Cache::kv;
-        layer.roles.insert(layer.roles.end(), {{attn_q, part, RoleKind::matrix, pre + "attn_q.weight", "", E, 2 * Q},
-                                               {attn_k, part, RoleKind::matrix, pre + "attn_k.weight", "", E, KV},
-                                               {attn_v, part, RoleKind::matrix, pre + "attn_v.weight", "", E, KV},
-                                               {attn_q_norm, part, RoleKind::norm, pre + "attn_q_norm.weight", "", D},
-                                               {attn_k_norm, part, RoleKind::norm, pre + "attn_k_norm.weight", "", D},
-                                               {attn_output, part, RoleKind::matrix, pre + "attn_output.weight", "", Q, E}});
-        layer.ops.push_back({part, backend::Op::norm_rope_partial});
-        layer.ops.push_back({part, backend::Op::sigmoid_mul});
-        // A tensor group splits it by heads, a q head with its gate, each member's q heads reading its KV heads.
-        const ShardSection heads{(uint64_t)cfg_.n_head, 2 * D, 1, "heads"}, kv_heads{(uint64_t)cfg_.n_head_kv, D, 1, "KV heads", true};
-        blocks::shard(layer.roles, attn_q, Axis::rows, {heads});
-        blocks::shard(layer.roles, attn_k, Axis::rows, {kv_heads});
-        blocks::shard(layer.roles, attn_v, Axis::rows, {kv_heads});
-        blocks::shard(layer.roles, attn_output, Axis::columns, {{(uint64_t)cfg_.n_head, D, 1, "heads"}});
-    }
-
-    // A tensor group splits a linear-attention layer by K heads: each member takes its K heads' q and k rows and the V heads that read them (V head j reads K head j mod Hk).
-    // attn_qkv's sections and the conv's channels follow, as do z, alpha, beta, the decay, the time step and ssm_out's columns by V head.
-    void shard_linear(LayerPlan& layer) const {
-        const uint64_t Hk = (uint64_t)cfg_.k_heads, tiles = (uint64_t)(cfg_.v_heads / cfg_.k_heads), Kd = (uint64_t)cfg_.k_dim, Vd = (uint64_t)cfg_.v_dim;
-        const ShardSection k{Hk, Kd, 1, "K heads"}, v{Hk, Vd, tiles, "V heads of each tile"}, one{Hk, 1, tiles, "V heads of each tile"};
-        blocks::shard(layer.roles, attn_qkv, Axis::rows, {k, k, v});
-        blocks::shard(layer.roles, ssm_conv1d, Axis::rows, {k, k, v});
-        blocks::shard(layer.roles, attn_gate, Axis::rows, {v});
-        blocks::shard(layer.roles, ssm_alpha, Axis::rows, {one});
-        blocks::shard(layer.roles, ssm_beta, Axis::rows, {one});
-        blocks::shard(layer.roles, ssm_a, Axis::columns, {one});
-        blocks::shard(layer.roles, ssm_dt, Axis::columns, {one});
-        blocks::shard(layer.roles, ssm_out, Axis::columns, {v});
-    }
-
-    // A layer's feed-forward roles under `pre`, run with `part`: Qwen3's dense block, or on qwen35moe the router, the expert stacks and the shared expert with its gate.
-    // A routed layer run beside its mixer copies the norm, router and shared expert and writes its stacks into a window.
-    void ffn_roles(LayerPlan& layer, const TensorIndex& tensors, const std::string& pre, Part part) const {
-        const Config& c = cfg_;
-        const uint64_t E = (uint64_t)c.n_embd, F = (uint64_t)c.n_ff;
-        if (!c.n_expert) {
-            layer.roles.insert(layer.roles.end(), {{post_attention_norm, part, RoleKind::norm, pre + "post_attention_norm.weight", "", E},
-                                                   {ffn_gate, part, RoleKind::matrix, pre + "ffn_gate.weight", "", E, F},
-                                                   {ffn_up, part, RoleKind::matrix, pre + "ffn_up.weight", "", E, F},
-                                                   {ffn_down, part, RoleKind::matrix, pre + "ffn_down.weight", "", F, E}});
-            blocks::shard_swiglu(layer.roles, ffn_gate, ffn_up, ffn_down, F);
-            return;
-        }
-        const uint64_t X = (uint64_t)c.n_expert, Fe = (uint64_t)c.n_ff_exp, Fs = (uint64_t)c.n_ff_shexp;
-        layer.routed = true;
-        // The shared expert's gate is a vector of E weights, one dot product a row, checked as an F32 row.
-        layer.roles.insert(layer.roles.end(), {{post_attention_norm, part, RoleKind::norm, pre + "post_attention_norm.weight", "", E, 1, 0, Stream::copy},
-                                               {ffn_gate_inp, part, RoleKind::matrix, pre + "ffn_gate_inp.weight", "", E, X, 0, Stream::copy},
-                                               {ffn_gate_exps, part, RoleKind::experts, pre + "ffn_gate_exps.weight", "", E, Fe, X, Stream::window},
-                                               {ffn_up_exps, part, RoleKind::experts, pre + "ffn_up_exps.weight", "", E, Fe, X, Stream::window},
-                                               {ffn_down_exps, part, RoleKind::experts, pre + "ffn_down_exps.weight", "", Fe, E, X, Stream::window},
-                                               {ffn_gate_inp_shexp, part, RoleKind::norm, pre + "ffn_gate_inp_shexp.weight", "", E, 1, 0, Stream::copy},
-                                               {ffn_gate_shexp, part, RoleKind::matrix, pre + "ffn_gate_shexp.weight", "", E, Fs, 0, Stream::copy},
-                                               {ffn_up_shexp, part, RoleKind::matrix, pre + "ffn_up_shexp.weight", "", E, Fs, 0, Stream::copy},
-                                               {ffn_down_shexp, part, RoleKind::matrix, pre + "ffn_down_shexp.weight", "", Fs, E, 0, Stream::copy}});
-        layer.ops.push_back({part, backend::Op::sigmoid_mul});
-        blocks::routed_ops(layer, tensors, ffn_gate_exps, ffn_up_exps);
-        // A tensor group splits each routed expert's hidden rows and the shared expert's, one more expert, each covered by whole blocks of its down projection; the router and the shared expert's gate vector are whole on every member.
-        blocks::shard_experts(layer.roles, tensors, ffn_gate_exps, ffn_up_exps, ffn_down_exps, Fe, X);
-        blocks::shard_experts(layer.roles, tensors, ffn_gate_shexp, ffn_up_shexp, ffn_down_shexp, Fs, 1);
-    }
 
     // The first of the drafter's four arena slots (plan_drafter), after those of slot_widths.
     size_t draft_slot() const { return slot_widths(cfg_).size(); }
 
-    // Gated attention (docs/QWEN35.md): attn_q gives each head's q and gate side by side; q and k are normed per head and rotated over rope_dim, and the output is gated by sigmoid(gate) before the projection joins the residual.
-    void full_attention(const Step& s, backend::Slice h) const {
-        backend::Backend& b = s.b;
-        const Weight* w = s.w;
-        // On a tensor group each member runs its share of the heads, a KV head replicated where the width is a multiple of them.
-        const size_t E = (size_t)cfg_.n_embd, D = (size_t)cfg_.head_dim, Hq = (size_t)cfg_.n_head / s.width;
-        const size_t Hkv = kv_share((size_t)cfg_.n_head_kv, s.width);
-        const backend::Slice r = s.slot(2), k = s.slot(3), v = s.slot(4), q = s.slot(5), o = s.slot(6);
-        b.matmul_group({blocks::projection(w[attn_q], r), blocks::projection(w[attn_k], k), blocks::projection(w[attn_v], v)}, h, E, s.rows, s.runs, s.dtype);
-        const backend::CSlice cos{s.tables[0].get(), 0}, sin{s.tables[1].get(), 0};
-        const backend::Backend::GatedLayer in{q, r, k, v, (size_t)cfg_.rope_dim, w[attn_q_norm].slice(), w[attn_k_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, s.streams};
-        b.gated_attention_layer(in, s.kv_layer, s.views, s.n_views, o, (int)Hq, (int)Hkv, (int)D, {backend::CSlice{r.buffer, r.offset + D}, s.rows, 2 * Hq * D, 2 * D, s.runs});
-        blocks::join(s, w[attn_output], o);
-    }
-
-    // The gated delta net (docs/QWEN35.md, Linear attention): one delta_step over slots 2 (qkv), 4 (z), 5 (alpha, beta), 3 (conv) and 6 (out), then the output projection.
-    // The step leaves slots 2 and 5 as recur's phases read them, so a retract's rerun is recur over them.
-    void linear_attention(const Step& s, backend::Slice h) const {
-        const Weight* w = s.w;
-        // On a tensor group each member runs its K heads and the V heads that read them, over its own state.
-        const size_t E = (size_t)cfg_.n_embd, Hv = (size_t)cfg_.v_heads / s.width;
-        const backend::Slice alpha = s.slot(5), beta{alpha.buffer, alpha.offset + s.rows * Hv}, o = s.slot(6);
-        const backend::DeltaStep d{blocks::projection(w[attn_qkv], s.slot(2)), blocks::projection(w[attn_gate], s.slot(4)), blocks::projection(w[ssm_alpha], alpha),
-                                   blocks::projection(w[ssm_beta], beta), w[ssm_conv1d].slice(), w[ssm_a].slice(), w[ssm_dt].slice(), w[ssm_norm].slice(), s.slot(3),
-                                   o, cfg_.rms_eps, backend::NormGate::silu};
-        s.b.delta_step(d, h, E, s.rows, s.state_layer, s.states, s.n_views, s.runs, s.dtype);
-        blocks::join(s, w[ssm_out], o);
-    }
 };
 
 // The registry's readers: a qwen35 file's architecture, and a qwen35moe file's.

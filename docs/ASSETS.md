@@ -664,7 +664,7 @@ The layered file-exact reference on the real file is a later branch.
 #### The minimax-m3 tiny reference
 
 `python tools/gen_baseline.py minimax-tiny --output-dir DIR` runs `tools/minimax_reference.py`, which writes `minimax_m3_reference.json`, the golden of the suite's `minimax` component (docs/TESTS.md), from transformers' own `MiniMaxM3VLForCausalLM`.
-The environment is the HF reference venv of [MINIMAX](MINIMAX.md): Python 3.12.13 in the `python:3.12.13-slim` image, torch 2.11.0+cpu and transformers 5.23.0, on the test machine `/opt/claude-work/mmx2/hfenv`, run with no network; the tool refuses another Python, torch or transformers, or transformers sources other than the pinned ones (the minimax_m3_vl modeling and configuration modules and the cache utilities, each by SHA-256), and keeps the Hub offline.
+The environment is the HF reference venv of [MINIMAX](MINIMAX.md): Python 3.12.13 in the `python:3.12.13-slim` image, torch 2.11.0+cpu and transformers 5.23.0, built with `python -m venv ENV`, `ENV/bin/pip install torch==2.11.0+cpu --index-url https://download.pytorch.org/whl/cpu` and `ENV/bin/pip install transformers==5.23.0 numpy` in that image (numpy 2.5.5 on 2026-11-29), run with no network; the tool refuses another Python, torch or transformers, or transformers sources other than the pinned ones (the minimax_m3_vl modeling and configuration modules and the cache utilities, each by SHA-256), and keeps the Hub offline.
 The mode is not part of `all` and downloads nothing.
 
 Each fixture of `tests/fixture_minimax.py` (`small` and `wide`, docs/MINIMAX.md, Classes and checks) is built from its seed by that module's generator, torch-free, loaded into HF's model with every parameter and buffer, the router bias among them, checked by name and shape, and run in float32 with eager attention on one CPU thread.
@@ -704,6 +704,10 @@ The hook is `RouteFollower`, which tools/inkling2_file_reference.py takes as wel
 `hf.json` then gives each row's `routes`: the margin, each routed layer's followed, exact-tie and beyond counts with its largest score and router logit deviations from llmx's and the position of its largest score deviation, every differing pick with its distance in ulps, and the first position where a pick differs.
 `compare` adds those counts, fails a row with a pick beyond the margin, and prints `PASS with N tie picks followed`, so the claim names the picks HF could not order.
 The pinned tie case builds a fixture whose router scores tie at the cut at every position and holds the reference, given each pick of the tie, to HF's model with that expert biased a step ahead, and a pick outside the tie to HF's own output, counted beyond the margin.
+
+A device check of the real file (docs/MINIMAX.md, Classes and checks) needs two references of its row, rebuilt from the file and the checkpoint whenever they are lost:
+`rows --hf DIR --output-dir OUT` (the tokenizer alone, seconds), then `llmx-route-probe SHARD1 IDS CPU/raw 512 512` on the CPU with IDS the `raw` ids of `rows.json` space separated, which writes `raw.txt`, the CPU F32 rows a device row is held to, and `raw.routes`, then `run --hf DIR --gguf SHARD... --output-dir OUT --rows raw --routes CPU`, which writes `hf-raw.npy` and `hf.json` for `compare`.
+Neither holds the file in anonymous memory: the probe maps it and the reference reads each span with `read`, so both run on a machine with less memory than the file.
 
 #### The qwen35 tokenizer reference
 

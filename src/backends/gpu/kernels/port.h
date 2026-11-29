@@ -33,6 +33,12 @@
 #define LLMX_WAVES_BOUNDS(threads, waves) __launch_bounds__(threads) LLMX_WAVES(waves)
 // A kernel held to the registers that keep `waves` waves a SIMD, beside launch bounds of its own; CUDA has no such bound.
 #define LLMX_WAVES(waves) __attribute__((amdgpu_waves_per_eu(waves)))
+// A loop unrolled whole on gfx9, whose 64-lane waves keep the unrolled state in registers; wave32 targets keep the compiler's choice and their code.
+#if GPU_WAVE == 64
+#define LLMX_UNROLL _Pragma("unroll")
+#else
+#define LLMX_UNROLL
+#endif
 // A kernel's by-value struct parameter, which HIP leaves as it is so gfx9 keeps its code.
 #define LLMX_GRID_CONST
 // A device helper CUDA must inline so its caller keeps no call frame; HIP inlines as it chooses, so gfx9 keeps its code.
@@ -359,6 +365,7 @@ __device__ __forceinline__ void mma_bf16(float (&d)[4], const unsigned (&a)[4], 
 #define LLMX_TILE8_BOUNDS(blocks) __launch_bounds__(kThreads, blocks)
 #define LLMX_WAVES_BOUNDS(threads, waves) __launch_bounds__(threads)
 #define LLMX_WAVES(waves)
+#define LLMX_UNROLL
 #define LLMX_BLOCK_BOUNDS(threads, blocks) __launch_bounds__(threads, blocks)
 // A kernel's by-value struct parameter read in place, since a kernel taking its address otherwise copies it to local memory (docs/STATUS.md, CUDA prompt gap).
 #define LLMX_GRID_CONST const __grid_constant__

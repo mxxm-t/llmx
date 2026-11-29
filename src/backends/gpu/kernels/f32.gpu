@@ -2829,6 +2829,7 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
     // REL scales the dot as attention_rel_sink does, (q.k) scale + bias; the plain tile scales q first.
     const float qscale = REL ? 1.0f : scale;
     float4 qv[RUNS], acc[RUNS], tot[RUNS];
+    LLMX_UNROLL
     for (int k = 0; k < RUNS; ++k) {
         const int d = 32 * k + 4 * lane;
         qv[k] = make_float4(Q[qbase + d] * qscale, Q[qbase + d + 1] * qscale, Q[qbase + d + 2] * qscale, Q[qbase + d + 3] * qscale);
@@ -2870,6 +2871,7 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
         }
         // Eight values a load, zero past the tile's last token so a masked score meets a finite value.
         const int t = t0 + sj;
+        LLMX_UNROLL
         for (int e = 0; e < 8; ++e) kv8[e] = 0.0f, vv8[e] = 0.0f;
         if (t < tile_end) {
             if constexpr (REL) {
@@ -2899,10 +2901,13 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
         // Partial dots eight tokens at a time over the lane's dimensions, then the butterfly, which leaves token 8 g + lane's score in this lane.
         float sc[OWN];
         float mt = -INFINITY;
+        LLMX_UNROLL
         for (int g = 0; g < OWN; ++g) {
             float part[8];
+            LLMX_UNROLL
             for (int j = 0; j < 8; ++j) {
                 float s = 0.0f;
+                LLMX_UNROLL
                 for (int k = 0; k < RUNS; ++k) {
                     const float4 kk = ks[(8 * g + j) * (DIM / 4) + 8 * k + lane];
                     s = fmaf(qv[k].x, kk.x, s);
@@ -2912,8 +2917,10 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
                 }
                 part[j] = s;
             }
+            LLMX_UNROLL
             for (int half = 4; half >= 1; half /= 2) {
                 const bool upper = (lane & half) != 0;
+                LLMX_UNROLL
                 for (int j = 0; j < half; ++j) {
                     const float lo = part[j], hi = part[j + half];
                     part[j] = (upper ? hi : lo) + shuffle_xor(upper ? lo : hi, half, 8);
@@ -2936,6 +2943,7 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
         // A row with nothing unmasked yet keeps m at -inf; its weights are zero rather than the NaN of inf - inf.
         const float corr = mn == -INFINITY ? 1.0f : expf(m - mn);
         float sum = 0.0f;
+        LLMX_UNROLL
         for (int g = 0; g < OWN; ++g) {
             const float w = sc[g] == -INFINITY ? 0.0f : expf(sc[g] - mn);
             ps[r * TK + 8 * g + lane] = w;
@@ -2946,12 +2954,15 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
         sum += shuffle_xor(sum, 4, 8);
         l = fmaf(l, corr, sum);
         m = mn;
+        LLMX_UNROLL
         for (int k = 0; k < RUNS; ++k) acc[k] = make_float4(acc[k].x * corr, acc[k].y * corr, acc[k].z * corr, acc[k].w * corr);
         // A row's weights are its own eight lanes', which share a wave.
         lanes_sync();
         // The weighted sum of the tile's values.
+        LLMX_UNROLL
         for (int j = 0; j < TK; ++j) {
             const float w = ps[r * TK + j];
+            LLMX_UNROLL
             for (int k = 0; k < RUNS; ++k) {
                 const float4 vv = vs[j * (DIM / 4) + 8 * k + lane];
                 acc[k] = make_float4(fmaf(w, vv.x, acc[k].x), fmaf(w, vv.y, acc[k].y), fmaf(w, vv.z, acc[k].z), fmaf(w, vv.w, acc[k].w));
@@ -2966,6 +2977,7 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
                 const float lo = ae + ce + se + tll * fa;
                 tl = s + lo;
                 tll = lo - (tl - s);
+                LLMX_UNROLL
                 for (int k = 0; k < RUNS; ++k) {
                     tot[k] = make_float4(fmaf(acc[k].x, fb, tot[k].x * fa), fmaf(acc[k].y, fb, tot[k].y * fa), fmaf(acc[k].z, fb, tot[k].z * fa),
                                          fmaf(acc[k].w, fb, tot[k].w * fa));
@@ -2977,6 +2989,7 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
             }
     }
     if (live)
+        LLMX_UNROLL
         for (int k = 0; k < RUNS; ++k) {
             const int d = 32 * k + 4 * lane;
             const float4 o = FOLDED ? tot[k] : acc[k];
@@ -2987,13 +3000,20 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
             O[qbase + d + 3] = o.w / den;
         }
 }
-#define LLMX_ATTENTION_TILE(name, DIM)                                                                                                                    \
-    extern "C" __global__ void name(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, \
+// Held on gfx9 to three waves a SIMD at 128 wide and two at 256: unbounded, gfx9 assumed 1024 threads, held a thread at 64 VGPRs and put the rows' state in scratch.
+// Wave32 targets and CUDA keep the unbounded kernels, whose registers the bound would change (docs/src/backends-gpu.md).
+#if GPU_WAVE == 64
+#define LLMX_TILE_BOUNDS(waves) LLMX_WAVES_BOUNDS(kThreads, waves)
+#else
+#define LLMX_TILE_BOUNDS(waves)
+#endif
+#define LLMX_ATTENTION_TILE(name, DIM, B)                                                                                                                  \
+    extern "C" __global__ void B name(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, \
                                     int heads_kv, int bt, int k_half, int v_half, float scale) {                                                         \
         attention_tile<DIM>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, k_half, v_half, scale);                                             \
     }
-LLMX_ATTENTION_TILE(llmx_attention_tile, 128)
-LLMX_ATTENTION_TILE(llmx_attention_tile256, 256)
+LLMX_ATTENTION_TILE(llmx_attention_tile, 128, LLMX_TILE_BOUNDS(3))
+LLMX_ATTENTION_TILE(llmx_attention_tile256, 256, LLMX_TILE_BOUNDS(2))
 // attention_rel_sink's prompt rows, 128-wide heads: the tile's REL form over the views whose prompt's extent reaches rt.tile_rows, a block a tile of a view and a head in view order.
 // Launched at kThreads, which lets a thread hold its rows and the tile ahead in registers: unbounded, the compiler assumed 1024 threads, capped it at 64 VGPRs and spilled.
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_attention_rel_tile(const float* Q, float* O, LLMX_GRID_CONST RelTile rt, int nviews, int n_head, int heads_kv, float scale) {

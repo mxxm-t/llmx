@@ -1,5 +1,13 @@
 # llmx - Development Status
 
+## Prompt attention tiles in registers on gfx9 (2026-11-29, branch perf/prefill-attn-depth on main 2c9c29872)
+- **Goal:** the prompt attention tiles stop spilling on gfx9, so prompts at depth (27B pp512 at d16384) lose less to attention.
+- **Done:** `llmx_attention_tile` and `llmx_attention_tile256` had no launch bound, so gfx906 compiled them for 1024 threads at 64 VGPRs and kept the rows' state in scratch (36 and 408 bytes a lane). On wave64 every loop of `attention_tile` is unrolled (`LLMX_UNROLL`, `kernels/port.h`) and the tiles are held to three and two waves a SIMD (`LLMX_TILE_BOUNDS`, `kernels/f32.gpu`): 82 VGPRs and no scratch at 128 wide, 128 VGPRs and 132 bytes at 256 wide; gfx942 loses its 256-wide spill (128 VGPRs and 160 bytes to 164 and none). Wave32 targets and CUDA compile main's code: gfx1100, gfx1151 and gfx1201 and sm_70 to sm_120 report main's registers for both tiles and `llmx_attention_rel_tile`.
+- **Measured** (one MI50, gfx906, production flags, kernels main against the branch, same bits in every shape): 256 wide, 6/1 heads, 512 rows at depth 16384 38.46 to 16.47 ms, 16384 rows at depth 0 574.5 to 203.6; 128 wide, 512 rows at depth 16384, 32/8 heads 34.71 to 31.19, 16384 rows at depth 0 125.4 to 115.3 (DEVICE-TUNING.md, Patterns that worked).
+- **Gates:** the top five logits of the last 32 positions after a 16k-token prompt are main 2c9c29872's on Qwen3.8-27B Q8_0 and Inkling-2-Mini Q8_0 at tw2 and tw4 and on Qwen3-14B Q8_0 at tw1, raw and chat, --dtype int8, ROCm on MI50 (with perf/attention-tile-halves on top); `llmx-backend-rocm-test` and the ROCm suite pass.
+- **Left:** the landing gates: the ROCm and CUDA builds with the card-free CUDA CTest, CTest, the CPU and ROCm suites, identity against main, the timing round and the hosted run; next, the 256-wide tile's remaining 132 bytes of scratch, and its occupancy of two.
+- **Gotchas:** the bound alone changes wave32 and CUDA code (gfx1100 tile256 158 VGPRs at occupancy 9 to 250 at 5; CUDA tile128 85-99 registers to 80 with 12-16 bytes of spill), so it applies on wave64 only; the unroll without a bound is no faster on gfx906.
+
 ## R9700 tile crossover row (2026-11-29, branch tune/r9700-tile-from on main 2c9c29872)
 
 - **Done:** a `{"R9700", "AMD proprietary"}` row in `tuned_devices` with the measured `tile_from` values 32, 64, 40 and 112, in place of the defaults 32, 64, 64, 64 the card ran; sweep and ratios in DEVICE-TUNING.md (Tile crossover on the R9700).

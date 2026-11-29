@@ -97,25 +97,27 @@ inline std::optional<uint64_t> stat_value(std::string_view stat, std::string_vie
     return value;
 }
 
-// A cgroup's limit less its working set, 0 past the limit: its usage less the inactive file pages its memory.stat gives under `key`, which the kernel reclaims before it would kill the process, else the usage whole.
-inline std::optional<size_t> cgroup_room(std::optional<uint64_t> limit, std::optional<uint64_t> usage, std::string_view stat, std::string_view key) {
+// A cgroup's limit less its working set, 0 past the limit: its usage less its clean file pages (memory.stat's active and inactive file less dirty and writeback), which the kernel reclaims before it would kill the process.
+// `keys` names active, inactive, dirty and writeback in that order; a key memory.stat lacks or gives malformed counts 0, so without memory.stat the usage stands whole.
+inline std::optional<size_t> cgroup_room(std::optional<uint64_t> limit, std::optional<uint64_t> usage, std::string_view stat, const std::string_view (&keys)[4]) {
     if (!limit || !usage) return std::nullopt;
-    const auto inactive = stat_value(stat, key);
-    return memory_room(*limit, inactive ? (*usage > *inactive ? *usage - *inactive : 0) : *usage);
+    const auto at = [&](int i) { return stat_value(stat, keys[i]).value_or(0); };
+    const uint64_t lru = at(0) + at(1), pinned = at(2) + at(3), clean = lru > pinned ? lru - pinned : 0;
+    return memory_room(*limit, *usage > clean ? *usage - clean : 0);
 }
 
 }  // namespace detail
 
 // Bytes a cgroup v2 memory.max text leaves over its memory.current and memory.stat texts: the limit less the working set, 0 past the limit; nothing for "max" or a text it cannot read.
 inline std::optional<size_t> cgroup_v2_memory_room(std::string_view memory_max, std::string_view memory_current, std::string_view memory_stat) {
-    return detail::cgroup_room(detail::file_number(memory_max), detail::file_number(memory_current), memory_stat, "inactive_file");
+    return detail::cgroup_room(detail::file_number(memory_max), detail::file_number(memory_current), memory_stat, {"active_file", "inactive_file", "file_dirty", "file_writeback"});
 }
 
-// Bytes a cgroup v1 memory.limit_in_bytes text leaves over its memory.usage_in_bytes and memory.stat texts the same way, with total_inactive_file, which covers the cgroups under it; nothing for a limit of 2^62 bytes or more, v1's no limit.
+// Bytes a cgroup v1 memory.limit_in_bytes text leaves over its memory.usage_in_bytes and memory.stat texts the same way, with the total_ keys, which cover the cgroups under it; nothing for a limit of 2^62 bytes or more, v1's no limit.
 inline std::optional<size_t> cgroup_v1_memory_room(std::string_view limit_in_bytes, std::string_view usage_in_bytes, std::string_view memory_stat) {
     const auto limit = detail::file_number(limit_in_bytes);
     if (limit && *limit >= (uint64_t(1) << 62)) return std::nullopt;
-    return detail::cgroup_room(limit, detail::file_number(usage_in_bytes), memory_stat, "total_inactive_file");
+    return detail::cgroup_room(limit, detail::file_number(usage_in_bytes), memory_stat, {"total_active_file", "total_inactive_file", "total_dirty", "total_writeback"});
 }
 
 // Bytes the cgroup memory limits over a process leave it, the fewest, from its /proc/self/cgroup and /proc/self/mountinfo texts and `read`, which gives a file's text or nothing.

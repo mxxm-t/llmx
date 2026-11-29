@@ -3,6 +3,7 @@
 #include <iostream>
 #include <cmath>
 #include <cstring>
+#include <array>
 #include <atomic>
 #include <numeric>
 #include <chrono>
@@ -595,12 +596,44 @@ void flash_sidecar(bool split, int compression, int layout, const std::vector<st
     require(total(stats.drafted) > total(stats.kept) && total(stats.kept) > 0,
             what + ": need fed, kept and rejected drafts, got " + std::to_string(total(stats.kept)) + "/" + std::to_string(total(stats.drafted)));
     require(stats.prefix_hits == 2 && stats.prefix_tokens == 256, what + ": follow-up/edit did not reuse the exact checkpoints");
-    if (devices.size() != 4 || passes == 1) require(proposer.batched, what + ": unequal requests never drafted together");
+    const bool served_batched = proposer.batched;
+    // The served requests may fall out of step, one asking while the other verifies, so the batched chain the scheduler records on the head stage's thread is checked here on the loaded model.
+    // Each history is its prompt fed and its first pick, and unequal chains in either order give each request's drafts alone.
+    {
+        infer::Model& m = *loaded->model;
+        infer::Sequence first = m.make_sequence(), second = m.make_sequence();
+        infer::Sequence* seqs[2] = {&first, &second};
+        std::vector<uint32_t> histories[2];
+        for (size_t i = 0; i < 2; ++i) {
+            infer::ExecContext ctx;
+            infer::BatchEntry entry{seqs[i], reqs[i].prompt.data(), reqs[i].prompt.size(), true};
+            entry.extent = reqs[i].prompt.size();
+            m.forward(ctx, &entry, 1);
+            histories[i] = reqs[i].prompt;
+            histories[i].push_back(wants[i][0].id);
+        }
+        for (const auto& ks : {std::array<size_t, 2>{kDraftMax, 1}, std::array<size_t, 2>{1, kDraftMax}}) {
+            std::vector<uint32_t> alone[2];
+            for (size_t i = 0; i < 2; ++i) proposer.draft(seqs[i], histories[i], ks[i], alone[i]);
+            infer::spec::Proposer::Ask asks[2];
+            for (size_t i = 0; i < 2; ++i) {
+                asks[i].seq = seqs[i];
+                asks[i].history = histories[i];
+                asks[i].k = ks[i];
+            }
+            const auto chain = proposer.begin_all(asks, 2);
+            require(chain != nullptr, what + ": unequal requests began no chain");
+            m.draft_record(*chain);
+            m.draft_end(*chain);
+            for (size_t i = 0; i < 2; ++i)
+                require(!alone[i].empty() && asks[i].out == alone[i], what + ": unequal requests drafted together differ from request " + std::to_string(i) + "'s drafts alone");
+        }
+    }
     if (grouped) require(stats.passes == (passes ? passes : devices.size() / 2 > 1 ? devices.size() / 2 + 1 : 1), what + ": scheduler did not retain the requested pass count");
     require(wants[0][0].logprob != wants[3][0].logprob, what + ": edited suffix did not change the target row");
     require(stats.draft_failures == 0, what + ": drafter failed");
     std::cout << "server-spec: " << what << ": " << total(stats.kept) << " of " << total(stats.drafted)
-              << " drafts kept, " << stats.prefix_tokens << " prefix tokens reused, passes=" << stats.passes << " batched=" << proposer.batched << '\n';
+              << " drafts kept, " << stats.prefix_tokens << " prefix tokens reused, passes=" << stats.passes << " batched=" << served_batched << '\n';
 }
 
 // A CPU backend that counts the times two threads were inside its recording calls at once, each call held a little so an overlap is seen.

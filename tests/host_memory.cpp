@@ -69,18 +69,27 @@ void v1_room() {
     }
 }
 
-// The limit less the working set, the usage less the inactive file pages memory.stat gives (inactive_file on v2, total_inactive_file on v1), a working set below 0 taken as 0.
-// The usage stands whole when memory.stat is missing, lacks the key or gives it as anything but one decimal number.
+// The limit less the working set, the usage less the clean file pages on the file LRUs memory.stat gives (active and inactive file less dirty and writeback, total_ keys on v1), a working set below 0 taken as 0.
+// Each key missing or not one decimal number counts 0, so the usage stands whole without memory.stat, and shmem, which the file LRUs do not hold, stays in the working set.
 void working_set() {
     struct Case { const char* limit; const char* usage; const char* stat; std::optional<size_t> room; };
     const char* const v2_stat = "anon 1073741824\nfile 5368709120\ninactive_anon 0\nactive_anon 1073741824\ninactive_file 4294967296\nactive_file 1073741824\n";
     const Case v2_cases[] = {
-        {"8589934592\n", "6442450944\n", v2_stat, 6 * G},
+        {"8589934592\n", "6442450944\n", v2_stat, 7 * G},
+        {"4294967296\n", "3147583488\n", "anon 634880\nfile 3133435904\nshmem 0\nfile_mapped 286720\nfile_dirty 0\ninactive_file 0\nactive_file 3133435904\n", 4294967296 - 14147584},
+        {"4294967296\n", "832434176\n", "anon 638976\nfile 816513024\nshmem 0\nfile_dirty 0\ninactive_file 816447488\nactive_file 49152\n", 4294967296 - 15937536},
+        {"8589934592\n", "6442450944\n", "file 1073741824\nshmem 1073741824\ninactive_file 0\nactive_file 0\n", 2 * G},
+        {"8589934592\n", "6442450944\n", "inactive_file 2147483648\nactive_file 2147483648\nfile_dirty 1073741824\nfile_writeback 1073741824\n", 4 * G},
+        {"8589934592\n", "6442450944\n", "inactive_file 1073741824\nfile_dirty 3221225472\n", 2 * G},
+        {"8589934592\n", "1073741824\n", "active_file 2147483648\n", 8 * G},
+        {"8589934592\n", "6442450944\n", "active_file 1073741824\ninactive_file 2147483648\n", 5 * G},
+        {"8589934592\n", "6442450944\n", "inactive_file 2147483648\nactive_file 1073741824\n", 5 * G},
+        {"8589934592\n", "6442450944\n", "total_active_file 4294967296\ndirty 1073741824\n", 2 * G},
         {"8589934592\n", "1073741824\n", "inactive_file 2147483648\n", 8 * G},
         {"8589934592\n", "8589000000\n", "anon 500000000\ninactive_file 8000000000\n", 8589934592 - 589000000},
         {"1073741824\n", "3221225472\n", "inactive_file 1073741824\n", 0},
         {"8589934592\n", "6442450944\n", "anon 0\ninactive_file 4294967296", 6 * G},
-        {"8589934592\n", "6442450944\n", "anon 1073741824\nfile 5368709120\nactive_file 1073741824\n", 2 * G},
+        {"8589934592\n", "6442450944\n", "anon 1073741824\nfile 5368709120\nactive_file 1073741824\n", 3 * G},
         {"8589934592\n", "6442450944\n", "", 2 * G},
         {"8589934592\n", "6442450944\n", "inactive_anon 4294967296\n", 2 * G},
         {"8589934592\n", "6442450944\n", "total_inactive_file 4294967296\n", 2 * G},
@@ -104,6 +113,9 @@ void working_set() {
         {"8589934592\n", "6442450944\n", "cache 5368709120\ninactive_file 4294967296\n", 2 * G},
         {"8589934592\n", "6442450944\n", "", 2 * G},
         {"8589934592\n", "6442450944\n", "total_inactive_file x\n", 2 * G},
+        {"8589934592\n", "6442450944\n", "active_file 1073741824\ninactive_file 1073741824\ntotal_active_file 2147483648\ntotal_inactive_file 2147483648\ntotal_dirty 1073741824\ntotal_writeback 0\n", 5 * G},
+        {"8589934592\n", "6442450944\n", "total_active_file 4294967296\n", 6 * G},
+        {"8589934592\n", "6442450944\n", "active_file 4294967296\nfile_dirty 1073741824\n", 2 * G},
         {"9223372036854771712\n", "6442450944\n", "total_inactive_file 4294967296\n", std::nullopt},
     };
     for (const auto& c : v1_cases) {
@@ -191,7 +203,7 @@ void walk() {
           {v2 + "/unified/system.slice/x.service/memory.current", "1073741824\n"}}, 1 * G},
         {"a container whose usage is mostly file cache", "0::/\n", v2_own_namespace,
          {{v2 + "/memory.max", "8589934592\n"}, {v2 + "/memory.current", "8547991552\n"},
-          {v2 + "/memory.stat", "anon 41943040\nfile 8506048512\ninactive_file 8455716864\nactive_file 50331648\n"}}, 8 * G - 92274688},
+          {v2 + "/memory.stat", "anon 41943040\nfile 8506048512\ninactive_file 8455716864\nactive_file 50331648\n"}}, 8 * G - 41943040},
         {"each cgroup's memory.stat read at its own level", "0::/a/b\n", v2_host,
          {{v2 + "/a/b/memory.max", "8589934592\n"}, {v2 + "/a/b/memory.current", "1073741824\n"},
           {v2 + "/a/memory.max", "4294967296\n"}, {v2 + "/a/memory.current", "3758096384\n"},

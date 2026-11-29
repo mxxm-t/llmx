@@ -4385,6 +4385,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             dirty[slot] = true;
             return p;
         }
+        // Whether p, a take's start, begins its slot: each slot is its own pinned block, so nothing taken before continues into it, wherever the driver placed the blocks.
+        bool starts_slot(const void* p) const { return p == as_gpu<Api>(*slots[slot]).data(); }
         void tag(Ticket t) {
             for (size_t i = 0; i < kRingSlots; ++i)
                 if (dirty[i]) tags[i] = t;
@@ -4771,8 +4773,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         }
         void* d = (uint8_t*)as_gpu<Api>(*pass_.buffer).data() + pass_.used;
         pass_.used += take;
-        // Sets taken end to end in both rings since the last flush go by one copy, which grows over each, rather than a copy a set.
-        if (pass_.copy < ops_.size() && (const uint8_t*)ops_[pass_.copy].src + pass_.copied == h && (uint8_t*)ops_[pass_.copy].dst + pass_.copied == d) {
+        // Sets taken end to end in both rings since the last flush go by one copy, which grows over each, rather than a copy a set; a set that starts a ring slot starts a copy, as CUDA refuses one copy over two pinned blocks.
+        if (pass_.copy < ops_.size() && !args_.starts_slot(h) && (const uint8_t*)ops_[pass_.copy].src + pass_.copied == h && (uint8_t*)ops_[pass_.copy].dst + pass_.copied == d) {
             ops_[pass_.copy].bytes = pass_.copied + bytes;
             pass_.copied += take;
         } else {

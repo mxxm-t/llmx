@@ -439,6 +439,21 @@ void metadata_checks() {
             rejects("invalid " + item.first, [&] { infer::gguf_weights(m); });
         }
     }
+    // No module of these architectures computes a window, so its key is refused by name before the module reads the file.
+    for (const char* arch : {"qwen3", "qwen3moe", "qwen35", "qwen35moe", "qwen4exp", "minimax-m3"}) {
+        auto m = base;
+        set(m, "general.architecture", text(arch));
+        const std::string key = std::string(arch) + ".attention.sliding_window";
+        set(m, key, integer(4));
+        try { infer::gguf_weights(m); }
+        catch (const std::runtime_error& e) {
+            require(e.what() == "inference: unsupported metadata " + key, std::string("sliding_window refused with another text for ") + arch + ": " + e.what());
+            refusals.push_back(std::string("sliding window ") + arch + ": " + e.what());
+            ++checks;
+            continue;
+        }
+        throw std::runtime_error(std::string("accepted invalid model: sliding window ") + arch);
+    }
     for (const char* key : {"qwen3.rope.scaling.factor", "qwen3.rope.scale_linear"}) {
         for (const auto& value : std::vector<gguf::MetaValue>{real(0), real(0.5), real(2), real(1 + 1e-10),
                 real(std::numeric_limits<double>::infinity()), real(std::numeric_limits<double>::quiet_NaN()),

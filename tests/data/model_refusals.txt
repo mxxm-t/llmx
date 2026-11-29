@@ -148,6 +148,12 @@ invalid qwen3.rope.scaling.type: inference: unsupported metadata qwen3.rope.scal
 invalid qwen3.tensor_data_layout: inference: unsupported metadata qwen3.tensor_data_layout
 invalid qwen3.tensor_data_layout: inference: unsupported metadata qwen3.tensor_data_layout
 invalid qwen3.tensor_data_layout: inference: unsupported metadata qwen3.tensor_data_layout
+sliding window qwen3: inference: unsupported metadata qwen3.attention.sliding_window
+sliding window qwen3moe: inference: unsupported metadata qwen3moe.attention.sliding_window
+sliding window qwen35: inference: unsupported metadata qwen35.attention.sliding_window
+sliding window qwen35moe: inference: unsupported metadata qwen35moe.attention.sliding_window
+sliding window qwen4exp: inference: unsupported metadata qwen4exp.attention.sliding_window
+sliding window minimax-m3: inference: unsupported metadata minimax-m3.attention.sliding_window
 invalid qwen3.rope.scaling.factor: inference: invalid positive float qwen3.rope.scaling.factor
 invalid qwen3.rope.scaling.factor: inference: scaled RoPE is unsupported
 invalid qwen3.rope.scaling.factor: inference: scaled RoPE is unsupported

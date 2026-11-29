@@ -1062,3 +1062,31 @@ A dash is a class the run did not reach; R is a type the backend refused, E a ru
 | vulkan gfx1201 MXFP4 product decode 8 bound glu 17408x5120 | 0% of floor fit, bound 62% |
 
 <!-- speed-matrix:end -->
+
+## Dense int8 GLU join on the held h5 grid (2026-11-29, 27B Q8_0, one MI50, main 2c9c298)
+
+The dense int8 feed-forward runs gate and up on llmx_q8_0_half8_1h5, then llmx_silu_mul_twin8, then down: three dispatches a layer.
+A fused candidate (llmx_q8_0_half8_1h5_glu) remaps the rows so a group of blocks holds 32 gate and 32 up rows, and a per-group counter lets the last block form the GLU and its int8 twin.
+Arms differ only in the join; T1 to T5 compute wrong outputs and time the join alone.
+llmx-shape-bench `--glu-int8 W --rows 1 --iters 100`, Qwen3.6-27B shapes (5120 in, 17408 feed-forward), renderD136, 2 rounds forward and reverse under the timing lock, median of 12 cells, us a layer (dev is kernel time, wall is the back-to-back dispatch wall).
+
+| arm | tw2 (8704 rows) dev / wall | tw4 (4352 rows) dev / wall |
+|---|---|---|
+| base, three dispatches | 138.0 / 146.5 | 79.7 / 89.7 |
+| T0 fused, group counter join | 142.5 / 145.3 | 78.9 / 84.8 |
+| T1 remap only, no join, no tail | 133.9 / 137.1 | 74.4 / 79.4 |
+| T2 two block barriers | 134.6 / 137.2 | 74.7 / 80.2 |
+| T3 returning atomic, no fence | 140.1 / 142.5 | 77.8 / 82.3 |
+| T4 full join, no tail work | 139.6 / 142.7 | 78.8 / 83.9 |
+| T5 ticket issued with the loads only | 136.6 / 139.7 | 74.9 / 80.4 |
+| T6 per-wave counter to 64, last wave forms the tail | 142.9 / 145.6 | 81.3 / 85.9 |
+| T7 early ticket, non-returning done, one wave polls done, then the tail | 144.6 / 147.3 | 81.9 / 87.3 |
+
+- T1 is the floor for any join: base wall minus T1 wall is 9.4 us a layer at tw2, about 0.6 ms a token over 64 layers, so the whole prize is about 3 percent of a 21.3 ms token.
+- The returning atomic at block end costs about 6 us (T3 over T2) and the fence nothing measurable (T4 against T3); the same atomic issued under the weight loads costs 2.7 (T5), so the cost is a finished wave waiting on the returned value and delaying the next block's launch, not atomic throughput (estimate, a removal arm with the result unused is untried).
+- The tail costs about 3 us at tw2 (T0 over T4) and is in the noise at tw4.
+- T6 and T7 lose to T0 at both widths: T6 is T3's atomic plus the tail on every wave, and T7 adds about 5 us more than its parts, attributed to the polling wave holding its block's slot while 63 atomics write the line it reads (estimate).
+- An earlier estimate put T7 at 119 to 122 us at tw2, below the T1 floor, so it could not hold.
+- The dense walk5_glu build was rejected earlier on occupancy (84 VGPR, one block a CU): tw2 148.5 against 138 base.
+- Gate and up in this harness stream at about 707 GB/s (94.7 MB in 133.9 us) while a model trace at tw2 shows 816 GB/s for the same kernel, so few-microsecond differences here may not carry to the model.
+- Bits of T0, T6 and T7 pass llmx-backend-rocm-test moe.

@@ -2969,6 +2969,41 @@ void run_repeats(Backend& g) {
     require(runs.first >= steps && runs.second * 8 < runs.first, "decode steps that differ only in their pass values launch their runs again rather than build them");
 }
 
+// 512 decode steps of a gated attention layer from an empty history, each in a run with the adds before it, build a run only for each power of two of the length's splits.
+// The length's own splits change every 32 tokens and its blocks every 64; neither may reach the kernels' grid or argument bytes, or a long decode rebuilds its runs past the cache's kRuns.
+void gated_run_repeats(Backend& g) {
+    const size_t Hq = 8, Hkv = 2, D = 256, qw = Hq * D, kvw = Hkv * D, steps = 512, rope = 64;
+    const std::vector<float> cosv = row_classes::values(steps * rope / 2, 101), sinv = row_classes::values(steps * rope / 2, 102), qwt = row_classes::values(D, 103), kwt = row_classes::values(D, 104);
+    const std::vector<float> r = row_classes::values(2 * qw, 105, 4.0f), k = row_classes::values(kvw, 106, 3.0f), v = row_classes::values(kvw, 107);
+    auto cb = g.adopt(cosv.data(), cosv.size() * 4), sb = g.adopt(sinv.data(), sinv.size() * 4), qwb = g.adopt(qwt.data(), qwt.size() * 4), kwb = g.adopt(kwt.data(), kwt.size() * 4);
+    auto rb = g.adopt(r.data(), r.size() * 4), kb = g.adopt(k.data(), k.size() * 4), vb = g.adopt(v.data(), v.size() * 4);
+    auto qb = g.alloc(qw * 4), ob = g.alloc(qw * 4), xb = g.alloc(qw * 4);
+    auto st = g.kv_alloc(1, Hkv, D, steps, KVType::f16, KVType::f16);
+    // Backed whole, as a server's cache is, so no growth copy cuts a step's run.
+    st->back_all();
+    infer::BlockPool pool;
+    pool.configure(st->max_blocks());
+    infer::KVSequence s(&pool, g.kv_layout().block_tokens);
+    const RowRun run{1, 1};
+    g.sync();
+    (void)g.take_runs();
+    for (size_t t = 0; t < steps; ++t) {
+        s.prepare(1);
+        const KVView view = s.view(st.get());
+        const uint32_t pos = (uint32_t)t;
+        for (int a = 0; a < 32; ++a) g.add({xb.get(), 0}, {qb.get(), 0}, qw);   // past the first chunk, a run of kMinRun kernels
+        const Backend::GatedLayer in{{qb.get(), 0}, {rb.get(), 0}, {kb.get(), 0}, {vb.get(), 0}, rope, {qwb.get(), 0}, {kwb.get(), 0}, 1e-6f, {cb.get(), 0}, {sb.get(), 0}, &pos, {}};
+        g.gated_attention_layer(in, 0, &view, 1, {ob.get(), 0}, (int)Hq, (int)Hkv, (int)D, Backend::OutputGate{{rb.get(), D}, 1, 2 * qw, 2 * D, {&run, 1}});
+        s.commit();
+        (void)g.submit();
+    }
+    g.sync();
+    const auto runs = g.take_runs();
+    // Two runs a step: the first chunk of adds, one key, then the rest with the layer, one key a power of two of the splits, 5 over 512 steps.
+    std::printf("  gated attention runs over %zu decode steps: %zu launched, %zu built\n", steps, runs.first, runs.second);
+    require(runs.second <= 6 && runs.first + runs.second >= 2 * steps, "decode steps of a gated attention layer build a run only where the power of two of the length's splits changes");
+}
+
 // Launches HIP was asked to make, and a refusal to give, read by the records check through the HIP call table.
 int issued = 0;
 bool refuse_launch = false;
@@ -6430,6 +6465,7 @@ int main(int argc, char** argv) {
             gated_attention_bits(*g, Dtype::int8);
             gated_attention_layer_bits(*g, Dtype::f16);
             gated_attention_layer_bits(*g, Dtype::int8);
+            gated_run_repeats(*g);
             attention_chunks(*g);
             attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g));
             attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g));
@@ -6541,6 +6577,7 @@ int main(int argc, char** argv) {
         twin_checks::host_stall(*rocm_backend(0, true), rocm_profile, rocm_delay_launches, require);
         twin_checks::gated_drop(*rocm_backend(0, true), *g, rocm_delay_launches, require);
         run_repeats(*g);
+        gated_run_repeats(*g);
         records();
         failure();
         records_behind_sums();

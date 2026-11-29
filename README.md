@@ -48,13 +48,13 @@ Without curl 8.4, download a GGUF file yourself and pass its path.
 | `qwen35moe` | Qwen3.6-35B-A3B | Supported | Supported | Supported | Supported |
 | `qwen4exp` ([details](docs/QWEN38-FLASH.md)) | Qwen3.8-Flash-Next | In development | Supported | Supported | Supported |
 | `deepseek41` ([details](docs/DEEPSEEK4.md)) | DeepSeek-V4.1-Flash-1017 | In development | Supported | Supported | Supported |
-| `inkling2_loop` ([details](docs/INKLING2.md)) | Inkling-2-Mini | Supported | Supported | Supported | Untested |
-| `minimax-m3` ([details](docs/MINIMAX.md)) | MiniMax-M3.1-Flash | Supported | In development | In development | Untested |
+| `inkling2_loop` ([details](docs/INKLING2.md)) | Inkling-2-Mini | Supported | Supported | Supported | Supported |
+| `minimax-m3` ([details](docs/MINIMAX.md)) | MiniMax-M3.1-Flash | Supported | In development | In development | Supported |
 | `sensenova_loop` ([details](docs/SENSENOVA.md)) | SenseNova-Loop-9B | Supported | In development | In development | Untested |
 | Hy4, GLM-5.3 | | Planned | Planned | Planned | Planned |
 
 - `llmx serve` reuses the shared beginning of follow-up turns on every architecture.
-- `llmx serve` loads Inkling-2-Mini and reads its chat format and tool calls, but no run of the model under the server has been checked yet.
+- `llmx serve` reads Inkling-2-Mini's chat format and tool calls, and its greedy replies equal the CLI's on the small Inkling-2-Mini and MiniMax-M3.1-Flash test models, alone, four at once and after a shared prompt start.
 - Image input (`--mmproj`) works with `qwen35`, `qwen35moe` and `qwen4exp` on the CPU, Vulkan and ROCm, with Inkling-2-Mini on the CPU, Vulkan and ROCm, and with DeepSeek-V4.1-Flash's `-vl` files on Vulkan and ROCm ([VISION](docs/VISION.md)).
 - MiniMax-M3.1-Flash's published file is held to HF on the CPU over three 512-token windows; on Vulkan and ROCm the model runs whole or with `--cpu-moe` and is held to HF on small test models, and the published file has run on nine MI50s but is not yet checked against HF there. It has no tensor split (`--tensor-width` above 1 is refused) and no image input.
 - SenseNova-Loop-9B's BF16 file is held to HF on the CPU over short prompts and four NLL windows; its 16k-token checks and the Vulkan and ROCm runs are still to come.

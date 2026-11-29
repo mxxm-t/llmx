@@ -83,6 +83,17 @@
   Radeon VII, Qwen3.5-0.8B Q4_K_M f16 and int8 on Vulkan: logits rows 939-954 differ from main by up to about 1e-3 with the same top tokens, each arm stable over two runs; the same command on an MI50, the CPU on Windows and Vulkan f32 on Windows are identical, 0.6B is identical, and every generated Vulkan shader is byte identical for qwen35.
   A control, main plus one unused inline function in `src/model/runtime.hpp`, built on Windows, equals the head and differs from main, so the difference is the Windows build's code layout and not a DFly2 path; the head's HF error was not re-measured since no executed path of qwen35 changed.
 
+## Landing stack land-b1 (2026-11-29, LANDB1 and LANDB2, on main 9326a5ea9, lands by fast-forward)
+
+**What lands.** Six commits on main 9326a5ea9, by fast-forward, in order: docs/split-study (PR 694), fix/sampler-stage-cut-in (PR 695), tests/rocm-wave32-hc (PR 681), kcal1/calibration (PR 697), docs/kernel-source-study (PR 698), and this record.
+The branch blocks and the docs they add give each change; this record gives the gates of the head.
+docs/split-study's commit wrote docs/MULTI-DEVICE.md with CRLF line ends, which showed as a rewrite of the whole file; the stacked commit keeps the file's LF ends and adds only its two lines.
+kcal1/calibration conflicted with main in docs/DEVICE-TUNING.md, where both add a section at the end; the stack keeps both.
+**Gates.** The stack changes docs, tests and tools only (tests/sampler.cpp, tests/backend_rocm.cpp, tools/shape_bench.cpp, tools/gguf_layers.py and cmake/tests.cmake), so it runs the checks of that scope and no byte identity or timing round.
+On the tree of 0d9b58961: the ROCm gfx906 build passes with no errors; `sampler`, whose stage_cut_in 695 changes, passes 400 runs in four concurrent loops; 697's smoke (`tools/gguf_layers.py --layers 2` on Qwen3-0.6B, `llmx info` of the written file and `llmx-shape-bench` on rocm:0 for it and for Qwen3-0.6B) exits 0; the ROCm CTest on four MI50s passes 99 of 99 tests (renderD128 to renderD131).
+A first CTest run mounted the build at other paths than it was configured with and ran no test; a second passed tests 1 to 15, was frozen by the rig pause at test 16 and stopped by cardwatch at its limit, and the third is the result above.
+The `docs` and `dead-code` components pass on this head, and so does the hosted run of this head.
+
 ## Landing stack sums stack 1 (2026-11-28, LANDSUM1 to LANDSUM4, on main f92898f77, lands by fast-forward)
 
 **What lands.** Ten commits on main f92898f77, by fast-forward, in order: docs/sums-skew-host (PR 673, the host ring null result), docs/sums92-overlap-null (the in-product push null result), sums83-take (PR 669), products/sum-split-roles (PR 675), products/sum-norm-gather (PR 674), rocstart1/split-settle (PR 676, its failing test and then the fix), twsuite1/tw2-suite, products/delta-rule-carry (PR 677), and this record.

@@ -143,7 +143,47 @@ def main():
     found = sm.shortfalls({i: r for i, r in enumerate([ok, slow, mixed])})
     check([r["cell"] for _, r, _ in found] == [slow["cell"], mixed["cell"]], "shortfalls: %r" % [(r["cell"], why) for _, r, why in found])
 
+    # A 16-row decode cell and the prompt tail of as many rows keep their own medians: 46.5 and 138.1 us, not 92.3 for both.
+    dec = row("ffn_down 1024x3072 t2", 16, 46.5, 1769472, 1, "Q4_0")
+    tail = row("ffn_down 1024x3072 t2", 16, 138.1, 1769472, 2, "Q4_0", phase="tail")
+    med = sm.medians([dec, tail])
+    check(sorted(float(r["us"]) for r in med.values()) == [46.5, 138.1], "medians: decode and tail %r" % [(r["class"], r["us"]) for r in med.values()])
+    stale = list(sm.medians([dict(dec, shape="bound", floor_pct="0.9", **{"class": "product decode 16 bound"})]).values())[0]
+    check((stale["shape"], stale["class"], stale["floor_pct"]) == ("launch", "product decode 16 launch", "0.170"), "medians: stored scores recomputed %r" % [stale[k] for k in ("shape", "class", "floor_pct")])
+
+    # Products at peak bind past one row: 5120x17408 at 16 rows is 2.85 Gop, 107.6 us at 26.5 T, against 62.3 us of Q4_K bytes.
+    q4k, b4k = "ffn_down 5120x17408 t12", 5120 * 17408 * 144 / 256
+    floor = sm.score("vulkan", "gfx906", "product", 16, q4k, 397.0, b4k, 1)[0]
+    check(abs(floor - (4.1 + 107.6) / 397.0) < 0.002, "score: 16-row floor %.3f" % floor)
+    floor = sm.score("vulkan", "gfx906", "product", 1, q4k, 100.0, b4k, 1)[0]
+    check(abs(floor - (4.1 + b4k / 805e3) / 100.0) < 0.002, "score: one-row floor is its bytes %.3f" % floor)
+    # Allowed 1.25 launches and the products at 35% of peak, 312.6 us: 300 passes and 397 fails.
+    near, far = row(q4k, 16, 300.0, b4k, 1, "Q4_K"), row(q4k, 16, 397.0, b4k, 1, "Q4_K", model="n")
+    found = sm.shortfalls({0: near, 1: far})
+    check([r["us"] for _, r, _ in found] == ["397.00"], "shortfalls: 16 rows %r" % [(r["us"], why) for _, r, why in found])
+    # At 2 rows the bytes bind, and at 16 a packed type costs Q8_0's products, so its time is held to the floors' ratio and not to the bytes'.
+    found = sm.shortfalls({0: row(q4k, 2, 110.0, b4k, 1, "Q4_K")})
+    check([r["us"] for _, r, _ in found] == ["110.00"], "shortfalls: 2 rows %r" % found)
+    found = sm.shortfalls({0: row("ffn_down 5120x17408 t8", 16, 200.0, 5120 * 17408 * 34 / 32, 1), 1: row(q4k, 16, 225.0, b4k, 1, "Q4_K")})
+    check(not found, "shortfalls: Q4_K at 1.13x Q8_0 and 16 rows %r" % [why for _, _, why in found])
+    small = sm.shortfalls({0: row("ffn_down 1024x3072 t8", 1, 16.0, 3342336, 1), 1: row("ffn_down 1024x3072 t10", 1, 12.4, 1032192, 1, "Q2_K")})
+    check(not any("Q8_0's time" in why for _, _, why in small), "shortfalls: a launch-bound row and its byte ratio %r" % [why for _, _, why in small])
+
+    # A glu runs gate and up; the head computes one row whatever the run's, and keeps one cell.
+    check(sm.products_ops("glu 17408x5120 t8", 512) == 4.0 * 512 * 17408 * 5120, "products_ops: glu")
+    check(sm.products_ops("head 151936x1024 t8", 16) == 2.0 * 151936 * 1024, "products_ops: head")
+    check(len(sm.medians([row("head 151936x1024 t8", n, 216.0, 165306368, 1) for n in (1, 2, 16)])) == 1, "medians: one head cell")
+
     with tempfile.TemporaryDirectory() as d:
+        # compare pairs a cell with its own phase: a tail slower by a third fails beside an equal decode cell.
+        base, head = os.path.join(d, "b.tsv"), os.path.join(d, "h.tsv")
+        write(base, [tail, dec])
+        write(head, [dict(tail, us="184.10"), dec])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = sm.main(["speed_matrix.py", "compare", base, head])
+        check(rc == 1 and "2 cells, 1 slower" in out.getvalue(), "compare: phases %r" % out.getvalue())
+
         # 30 short cells of one stream make one alert line, and 25 streams stop at the limit with one overflow line.
         many = [row("ffn_down %dx3072 t8" % (1024 + i), 1, 40.0, 3342336, 2) for i in range(30)]
         many += [row("attn_output 1024x3072 t%d" % i, 1, 40.0, 3342336, 2, typ="T%d" % i) for i in range(25)]

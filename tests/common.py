@@ -10,6 +10,7 @@ import sys
 import struct
 import tempfile
 import time
+import unittest
 import urllib.request
 
 # Shared helpers for synthetic tests, the optional real-model HF baseline and the tools in tools/ that run the CLI or a server.
@@ -26,6 +27,14 @@ CPU_DTYPE_PATHS = {
 
 # What a component returns when it compared nothing, which tests/run_tests.py reports as SKIP, neither a pass nor a failure.
 SKIPPED = "skipped"
+
+
+def run_unittests(component, suite):
+    """Run a component's unittest suite and print each test it skipped with its reason, which the runner only counts."""
+    result = unittest.TextTestRunner(stream=sys.stdout).run(suite)
+    for test, reason in result.skipped:
+        print("%s: SKIP %s - %s" % (component, test.id(), reason))
+    return result.wasSuccessful()
 REQUIRED_DEVICE_TYPES = {}
 
 

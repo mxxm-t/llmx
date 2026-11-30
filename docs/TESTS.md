@@ -1352,7 +1352,27 @@ Over two CPU stages, the synthetic Q8_0 model's 40-token prompt and its 199 gree
 A carried slot (`ModelPlan::carried`) that layer 0 fills and layer 1 adds to its residual gives one CPU's bytes over two CPU stages, prompt and steps, with a handoff row of the residual and the slot, carried from layer 0 or 1, and differs when the slot is not carried or carried from layer 2, past the crossing before layer 1, whose handoff row keeps the slot's region; a carried slot 0 or past the arena is refused.
 Readers of an earlier layer's pooled rows (`LayerPlan::entry_source`) over one, two and three CPU stages: a reader on its source's device takes its storage layer, the first reader on another device a replica it fills (`Step::appends`) and a later reader there the same, each device holding the source's pooled rows once, the fit charging a stage its replica once, and a reader of a later layer refused.
 
+## The skip rule
+
+A landing gate is a named run of CTest or the suite whose skips are all known (`tests/skips.py`).
+`python -X utf8 tests/run_tests.py --gate NAME` runs the suite as a gate and `python -X utf8 tests/skips.py ctest --gate NAME --build DIR` a build's CTest; a run without a gate keeps every skip it had.
+Under a gate these fail: a skip that `tests/data/expected_skips.txt` does not list for that gate and test, inside a pass too; a component that skips without saying why; a component or CTest that passes and prints nothing; a registered CTest that did not run; another device backend, device count, tensor width or dtype than the gate's; `--only`; a listed skip marked `always` that no longer occurs; `LLMX_BASELINE_GGUF` not naming the 0.6B Q8_0 in a gate that runs `baseline`; and, where the gate runs `docs`, a tree whose git history is missing or shallow, which counts as a skip of `docs` reading `history missing` and fails unless it is listed.
+A check that compares with git history prints `history missing` where there is none or where it would compare a commit with itself; one that says nothing is covered by the gate's own look at the tree, and only there (`tests/skips.py`, `history_fault`).
+What one machine lacks, a file, package or device, is in no list of the tree: `--machine CLASS --machine-skips FILE` reads it from a file of the caller's, `gates | may@CLASS | test | pattern | reason` a line, where CLASS is any word such as `cpu-host` or `gpu-host`.
+Such a line is accepted, and need not occur, only in a run of its class, and the run prints the file's SHA-256; a class the file does not have is refused.
+A machine file names only `MACHINE_MAY`'s tests in `tests/skips.py`, so it cannot excuse `baseline`, `docs`, `dead-code`, `skips` or any test it does not list, nor `vision` in a ROCm gate, and the absence of a file those gates need fails on every machine.
+It cannot hold a pattern that matches a bare skip line, a whole component's or test's skip, or `history missing`, and its lines never excuse a whole skipped component.
+The gate prints the class, the file and its hash into the summary.
+A CTest gate also fails where the build does not register its backend's tests (`CTEST_REQUIRED`).
+The lists are for Linux.
+A suite gate implies `--require-tools`, and runs every component unless `SUITE_GATES` names its own.
+A suite skip is a printed line with `SKIP`, `skipped`, `not checked`, `not compared`, `history missing` or `[skip]`, and a CTest one a line with those, `skip`, `unavailable`, `no second device`, `not built` or `refuses`; a check left out silently is not seen.
+A check that takes 0.00 s is not a fault by itself, since many real ones do.
+`tools/landing_gate.py` runs the gates of a landing in steps (docs/CI.md, Landing gates).
+
 ## Suite components
+
+- **The skip rule** (`tests/skips.py`, component `skips`): planted skips, listed and not, the wordings components use, silent passes and skips, trees without history, inside another checkout and cloned shallow, stale and malformed lines, gates run in another configuration, CTest reports with skipped, missing, silent and failed tests; a `may` line off its machine, an absent baseline or vision file and a run without its baseline file; then `tools/landing_gate.py`'s identity verdicts on equal and other texts, ids and logits, outputs without any and failed arms, the cells it takes and refuses, and the commands of the `--then-ids` and short kinds.
 
 - **Dead code** (`tests/dead_code.py`, component `dead-code`): what no product path reaches, from the source, standard library only; the product is `llmx` and the tools, so code only tests reach is a finding too.
   Its findings and the list they are held to are described in Dead code and stale docs (`AGENTS.md`, Dead code and stale docs).

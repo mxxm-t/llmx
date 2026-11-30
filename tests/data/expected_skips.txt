@@ -1,0 +1,37 @@
+# The skips the landing gates accept (docs/TESTS.md, The skip rule); any other skip under a gate is a failure.
+# One per line: gates | always | suite component or CTest | pattern | reason, where a line that does not occur fails too; what one machine lacks is in a `--machine-skips` file outside the tree (tests/skips.py).
+
+# The suite.
+cpu,rocm,rocm-int8,rocm-width2 | always | reference-generator | Windows short-path aliases | a Windows file system feature
+cpu,rocm,rocm-int8 | always | reference-consumer | width-two server group needs two configured devices | one device
+rocm-width2 | always | reference-consumer | shared expert of 7 rows does not split at tensor width 2 | the group test pads it to 8
+cpu,rocm,rocm-int8 | always | inkling2 | SKIP the cut pass - it needs two GPU devices configured | rocm-pair runs it
+cpu,rocm,rocm-int8,rocm-width2 | always | baseline | baseline-ppl\[Qwen3-0\.6B-Q4_0\.gguf\]: SKIP - fixture model not on disk | LLMX_BASELINE_GGUF names the Q8_0; the hosted HF job requires them all
+cpu,rocm,rocm-int8,rocm-width2 | always | baseline | baseline-ppl\[Qwen3-0\.6B-Q5_K_M\.gguf\]: SKIP - fixture model not on disk | LLMX_BASELINE_GGUF names the Q8_0; the hosted HF job requires them all
+cpu,rocm,rocm-int8,rocm-width2 | always | baseline | baseline-ppl\[Qwen3-0\.6B-Q4_K_M\.gguf\]: SKIP - fixture model not on disk | LLMX_BASELINE_GGUF names the Q8_0; the hosted HF job requires them all
+cpu,rocm,rocm-int8,rocm-width2 | always | baseline | baseline-ppl\[Qwen3-0\.6B-UD-Q8_K_XL\.gguf\]: SKIP - fixture model not on disk | LLMX_BASELINE_GGUF names the Q8_0; the hosted HF job requires them all
+cpu,rocm,rocm-int8,rocm-width2 | always | baseline | baseline-qwen35\[Qwen3\.5-0\.8B-Q8_0\.gguf\]: SKIP - LLMX_BASELINE_GGUF selects one Qwen3 fixture | the hosted HF job runs it
+cpu,rocm,rocm-int8,rocm-width2 | always | baseline | baseline-qwen35\[Qwen3\.5-0\.8B-Q4_K_M\.gguf\]: SKIP - LLMX_BASELINE_GGUF selects one Qwen3 fixture | the hosted HF job runs it
+rocm-int8 | always | flags | each flag is compared against a base run without the suite's configured flags | the rocm gate runs it
+rocm-int8 | always | half-weights | the capture tool uses auto activation and loading | the rocm gate runs it
+rocm-width2 | always | flags | each flag is compared against a base run without the suite's configured flags | the rocm gate runs it
+rocm-width2 | always | perplexity | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | f32 | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | safetensors | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | bf16-tile | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | moe | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | int8 | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | mxfp4 | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | qwen35 | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | minimax | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | sensenova-loop | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | inkling2 | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | image | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | drafters | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | shards | do not split whole at tensor width 2 | a fixture a group refuses
+
+# CTest: what is skipped.
+ctest-cpu,ctest-rocm | always | server-resume-device | no Vulkan device, device cases skipped | its device half is Vulkan's; ctest-vulkan runs it
+ctest-cpu,ctest-rocm | always | server-resume | no Vulkan device, device cases skipped | the binary's device half, which ctest-vulkan runs
+ctest-cpu,ctest-rocm | always | server-resume-cache | no Vulkan device, device cases skipped | the binary's device half, which ctest-vulkan runs
+ctest-cpu,ctest-rocm,ctest-vulkan | always | stream-ops | activation-twin matmul: skipped on CPU | the CPU has no activation twin

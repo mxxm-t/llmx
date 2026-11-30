@@ -59,6 +59,7 @@ import device_reference
 import baseline
 import vision
 import image
+import skips
 import common
 
 
@@ -86,6 +87,10 @@ def main():
                         help="store both KV cache sides as this type in every command that takes --cache-type-k/-v")
     parser.add_argument("--load-mode", default=None, choices=["auto", "mapped", "direct"],
                         help="read every model's weights this way in every command that takes --load-mode")
+    parser.add_argument("--machine", default=None, metavar="CLASS", help="the class of the machine a --gate run is on, whose `may` lines of --machine-skips apply")
+    parser.add_argument("--machine-skips", default=None, metavar="FILE", help="the file of one site's `may` lines (docs/TESTS.md, The skip rule)")
+    parser.add_argument("--gate", default=None, choices=list(skips.SUITE_GATES),
+                        help="hold the run to a landing gate (tests/skips.py): its configuration, every component, --require-tools, and no skip that tests/data/expected_skips.txt does not list for it")
     parser.add_argument("--only", default=None, metavar="NAMES",
                         help="run only these components, comma separated, e.g. baseline or split,server")
     args = parser.parse_args()
@@ -99,6 +104,18 @@ def main():
             parser.error("unknown required device type %s; the types are %s"
                          % (", ".join(repr(name) for name in unknown), ", ".join(names)))
         common.REQUIRED_DEVICE_TYPES = {names[name]: name for name in required}
+    expected = None
+    if (args.machine or args.machine_skips) and not args.gate:
+        parser.error("--machine and --machine-skips need --gate")
+    if args.gate:
+        fault = skips.configuration_fault(args.gate, args.device, args.tensor_width, args.dtype, args.only, os.environ.get("LLMX_BASELINE_GGUF"))
+        if fault:
+            parser.error(fault)
+        try:
+            expected = skips.read_expected(args.gate, args.machine, args.machine_skips)
+        except (ValueError, OSError) as e:
+            parser.error(str(e))
+        args.require_tools = True
     common.EXE = os.path.abspath(args.exe)
     common.exe_path()
     if args.device:
@@ -126,6 +143,7 @@ def main():
                   ("reference-generator", lambda: reference_generator.run(require=args.require_tools)),
                   ("reference-consumer", lambda: reference_consumer.run(require=args.require_tools)),
                   ("device-reference", lambda: device_reference.run(require=args.require_tools)),
+                  ("skips", skips.run),
                   ("roundtrip", roundtrip.run),
                   ("raw-blocks", lambda: raw_blocks.run(require=args.require_tools)),
                   ("perf", lambda: perf.run(enforce_floor=not args.no_perf_floor)),
@@ -179,14 +197,26 @@ def main():
             parser.error("unknown component %s; the components are %s"
                          % (", ".join(repr(name) for name in unknown), ", ".join(name for name, _ in components)))
         components = [(name, fn) for name, fn in components if name in only]
+    if args.gate and "only" in skips.SUITE_GATES[args.gate]:
+        components = [(name, fn) for name, fn in components if name in skips.SUITE_GATES[args.gate]["only"]]
     results = []
+    outcomes = []
     for name, fn in components:
+        tee = skips.Tee(sys.stdout)
+        sys.stdout = tee
         try:
             ok = fn()
             results.append((name, ok))
         except Exception as e:
             results.append((name, False))
             print("  error:", e)
+        finally:
+            sys.stdout = tee.stream
+        outcomes.append((name, results[-1][1], tee.text()))
+        history = skips.history_fault(common.ROOT) if args.gate and name == "docs" else None
+        if history:
+            print("docs: " + history)
+            outcomes.append((name, True, "docs: " + history))
 
     print()
     failed = [n for n, ok in results if not ok]
@@ -194,7 +224,8 @@ def main():
         print("  %-10s %s" % (n, "SKIP" if ok == common.SKIPPED else "PASS" if ok else "FAIL"))
     if args.annotate and failed:
         print("::error title=Suite components failed::%s" % ", ".join(failed))
-    return 1 if failed else 0
+    held = skips.report(args.gate, skips.suite_faults(expected, outcomes)) if args.gate else True
+    return 1 if failed or not held else 0
 
 
 if __name__ == "__main__":

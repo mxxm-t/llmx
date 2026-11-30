@@ -18,6 +18,27 @@ GOLDEN = Path(__file__).resolve().parent / "data" / "minimax_m3_reference.json"
 
 
 class Rows(unittest.TestCase):
+    def test_environment_checks_versions_before_model_sources(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        import minimax_reference as reference
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            transformers = SimpleNamespace(__file__=str(root / "__init__.py"), __version__="0.0")
+            modules = {"torch": SimpleNamespace(__version__=reference.TORCH_VERSION), "transformers": transformers}
+            with (patch.dict(sys.modules, modules),
+                  patch.object(reference.platform, "python_version", return_value=reference.PYTHON_VERSION),
+                  patch.dict(reference.os.environ)):
+                with self.assertRaisesRegex(RuntimeError, "requires transformers"):
+                    reference.pinned_environment()
+                transformers.__version__ = reference.TRANSFORMERS_VERSION
+                for name in reference.SOURCE_SHA256:
+                    path = root / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("changed", encoding="ascii")
+                with self.assertRaisesRegex(RuntimeError, "not the pinned ones"):
+                    reference.pinned_environment()
+
     def test_rows_take_every_id_and_refuse_a_partial_row(self):
         if spec_decode.np is None:
             self.skipTest("numpy required by the comparison")

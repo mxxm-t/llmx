@@ -665,6 +665,7 @@ The layered file-exact reference on the real file is a later branch.
 
 `python tools/gen_baseline.py minimax-tiny --output-dir DIR` runs `tools/minimax_reference.py`, which writes `minimax_m3_reference.json`, the golden of the suite's `minimax` component (docs/TESTS.md), from transformers' own `MiniMaxM3VLForCausalLM`.
 The environment is the HF reference venv of [MINIMAX](MINIMAX.md): Python 3.12.13 in the `python:3.12.13-slim` image, torch 2.11.0+cpu and transformers 5.23.0, built with `python -m venv ENV`, `ENV/bin/pip install torch==2.11.0+cpu --index-url https://download.pytorch.org/whl/cpu` and `ENV/bin/pip install transformers==5.23.0 numpy` in that image (numpy 2.5.5 on 2026-11-29), run with no network; the tool refuses another Python, torch or transformers, or transformers sources other than the pinned ones (the minimax_m3_vl modeling and configuration modules and the cache utilities, each by SHA-256), and keeps the Hub offline.
+If a version differs, the diagnostic names the required and installed versions before the tool reads the modeling files.
 The mode is not part of `all` and downloads nothing.
 
 Each fixture of `tests/fixture_minimax.py` (`small` and `wide`, docs/MINIMAX.md, Classes and checks) is built from its seed by that module's generator, torch-free, loaded into HF's model with every parameter and buffer, the router bias among them, checked by name and shape, and run in float32 with eager attention on one CPU thread.

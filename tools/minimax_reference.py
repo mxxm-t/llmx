@@ -52,13 +52,13 @@ def _sha256(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def check_environment(python_version, torch_version, transformers_version, source_hashes):
+def check_environment(python_version, torch_version, transformers_version, source_root):
     """Refuse a Python, torch, transformers or transformers source other than the pinned ones."""
     for name, found, wanted in (("Python", python_version, PYTHON_VERSION), ("torch", torch_version, TORCH_VERSION),
                                 ("transformers", transformers_version, TRANSFORMERS_VERSION)):
         if found != wanted:
             raise RuntimeError("minimax reference requires %s %s, found %s" % (name, wanted, found))
-    if source_hashes != SOURCE_SHA256:
+    if {name: _sha256(source_root / name) for name in SOURCE_SHA256} != SOURCE_SHA256:
         raise RuntimeError("minimax reference: the installed transformers sources are not the pinned ones")
 
 
@@ -68,8 +68,7 @@ def pinned_environment():
     import torch
     import transformers
     root = Path(transformers.__file__).resolve().parent
-    check_environment(platform.python_version(), torch.__version__, transformers.__version__,
-                      {name: _sha256(root / name) for name in SOURCE_SHA256})
+    check_environment(platform.python_version(), torch.__version__, transformers.__version__, root)
     return torch, importlib.import_module("transformers.models.minimax_m3_vl.modeling_minimax_m3_vl"), \
         importlib.import_module("transformers.models.minimax_m3_vl.configuration_minimax_m3_vl")
 

@@ -1096,6 +1096,15 @@ The full server component on one Vulkan MI50 passed at 2c5984d4a with the publis
 **Left.** Fast-forward after its applicable checks.
 
 **Gotchas.** The same expert may recur in different rows. Only repeats within a single selection are invalid.
+## MiniMax reference environment diagnostic (2026-11-24)
+
+**Goal.** Diagnose an incompatible reference environment before checking the pinned modeling files.
+
+**Done.** A mismatched installation now reports the required and installed versions. The hosted reference-generator regression also checks that the pinned versions with modified source still fail validation. The offline pinned suite passed all five cases, including both fixture comparisons against HF.
+
+**Left.** Fast-forward after the applicable landing checks.
+
+**Gotchas.** A matching version must still pass every source hash before its model is imported.
 
 ## CUDA BF16 prompt tile (2026-11-21, CUDA105, branch cuda/bf16-prompt-tile on main c494eea6f)
 

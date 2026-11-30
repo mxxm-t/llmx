@@ -1145,6 +1145,19 @@ state.paused = false;
 state.view = null;
 render();
 check('empty queue and empty detail snapshot report idle', rowCount() === '0 live');
+state.latest.requests.now = {active: 1, queued: 0, paused: 0};
+state.latest.requests.live = {sample_elapsed_ms: 31000, limit: 64, total: 2, omitted: 0,
+  items: ['one', 'two'].map(id => ({id, phase: 'generate', prefilled_tokens: 8, published_tokens: 4}))};
+updateLiveRequests(state.latest);
+render();
+check('completed request rows are identified as sampled', rowCount() === '1 request' &&
+  $('live-requests-summary').textContent.includes('2 rows from the last scheduler snapshot') &&
+  $('live-requests-rows').children.length === 2);
+state.latest.requests.now.active = 2;
+render();
+check('matching counts return to the live summary', rowCount() === '2 live' &&
+  $('live-requests-summary').textContent.includes('2 of 2 live requests'));
+
 check('startup panel fits viewport without overflow', document.documentElement.scrollWidth <= innerWidth);
 globalThis.rateTestResults = outcomes;
 document.querySelector('#rate-test-results').textContent = JSON.stringify(outcomes);
@@ -1154,7 +1167,7 @@ document.querySelector('#rate-test-results').textContent = JSON.stringify(outcom
             with self.subTest(width=width):
                 script = cases.replace("TEST_WIDTH", str(width))
                 document = source.replace("</body>", "<pre id='rate-test-results'></pre><script>" + script + "</script></body>")
-                self.assertEqual(len(self.run_browser(document, width)), 27)
+                self.assertEqual(len(self.run_browser(document, width)), 29)
 
     def test_image_encode_progress_rendering(self):
         source = without_stream_start(HTML_FILE.read_text(encoding="utf-8"))

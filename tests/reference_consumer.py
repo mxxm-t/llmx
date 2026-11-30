@@ -240,6 +240,32 @@ class ReferenceConsumer(unittest.TestCase):
             else:
                 self.assertRegex(text.getvalue(), r"baseline\s+SKIP")
 
+    def test_a_stopped_run_names_every_component(self):
+        import signal
+        import f32, moe, perplexity, run_tests, version
+
+        def failing():
+            raise AssertionError("planted")
+
+        def stopped_inside_unittest():
+            case = unittest.FunctionTestCase(lambda: signal.raise_signal(signal.SIGTERM))
+            return case.run(unittest.TestResult()).wasSuccessful()
+
+        # The signal arrives inside a unittest case of f32: the verdicts before it stand, f32 is STOPPED, and moe, never started, is NOT RUN.
+        started, text = [], io.StringIO()
+        args = ["run_tests.py", "--exe", sys.executable, "--only", "version,perplexity,f32,moe"]
+        with patch.object(sys, "argv", args), patch.object(common, "EXE", sys.executable), patch.dict(os.environ), \
+                patch.object(version, "run", lambda: True), patch.object(perplexity, "run", failing), \
+                patch.object(f32, "run", lambda: stopped_inside_unittest()), patch.object(moe, "run", lambda: started.append("moe")), \
+                contextlib.redirect_stdout(text):
+            self.assertEqual(run_tests.main(), 1)
+        out = text.getvalue()
+        self.assertEqual(started, [])
+        self.assertIn("component version: PASS", out)
+        self.assertLess(out.index("component perplexity: FAIL"), out.index("component f32: START"))
+        for line in (r"  version +PASS", r"  perplexity +FAIL", r"  f32 +STOPPED", r"  moe +NOT RUN"):
+            self.assertRegex(out, line)
+
     def test_a_component_that_compared_nothing_is_a_skip(self):
         # A component that ran none of its comparisons returns common.SKIPPED, which the runner prints as SKIP, not PASS.
         import decode_probe, f32, moe, server, shards, split

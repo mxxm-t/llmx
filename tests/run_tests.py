@@ -1,5 +1,7 @@
 import os
+import signal
 import sys
+import time
 import argparse
 
 # llmx test runner: each test generates its own fixtures and cleans up.
@@ -60,6 +62,18 @@ import baseline
 import vision
 import image
 import common
+
+
+class Stopped(KeyboardInterrupt):
+    """A signal that ends the run, such as a cap's SIGTERM; a component's `except Exception` and unittest's own catch leave it alone."""
+
+
+def stop(signum, frame):
+    raise Stopped(signum)
+
+
+def verdict(ok):
+    return "SKIP" if ok == common.SKIPPED else "PASS" if ok else "FAIL"
 
 
 def main():
@@ -180,20 +194,37 @@ def main():
                          % (", ".join(repr(name) for name in unknown), ", ".join(name for name, _ in components)))
         components = [(name, fn) for name, fn in components if name in only]
     results = []
-    for name, fn in components:
-        try:
-            ok = fn()
-            results.append((name, ok))
-        except Exception as e:
-            results.append((name, False))
-            print("  error:", e)
+    running, stopped = None, False
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        for running, fn in components:
+            print("component %s: START" % running, flush=True)
+            began = time.time()
+            try:
+                ok = fn()
+            except Exception as e:
+                ok = False
+                print("  error:", e)
+            results.append((running, ok))
+            print("component %s: %s (%.1f s)" % (running, verdict(ok), time.time() - began), flush=True)
+    except Stopped:
+        stopped = True
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
     print()
     failed = [n for n, ok in results if not ok]
     for n, ok in results:
-        print("  %-10s %s" % (n, "SKIP" if ok == common.SKIPPED else "PASS" if ok else "FAIL"))
+        print("  %-10s %s" % (n, verdict(ok)))
+    # A run stopped before its end fails: the component it stopped in, then those that never started.
+    if stopped:
+        done = {n for n, _ in results}
+        for n in (n for n, _ in components if n not in done):
+            print("  %-10s %s" % (n, "STOPPED" if n == running else "NOT RUN"))
+        failed += ["stopped"]
     if args.annotate and failed:
         print("::error title=Suite components failed::%s" % ", ".join(failed))
+    sys.stdout.flush()
     return 1 if failed else 0
 
 

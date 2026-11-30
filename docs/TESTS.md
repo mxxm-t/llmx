@@ -1793,6 +1793,7 @@ Readers of an earlier layer's pooled rows (`LayerPlan::entry_source`) over one, 
   A model with file-exact goldens must have them made from its file and held to the family's file-exact bounds: answers from them pass their 21 checks and then the model's, 68 checks, where the Qwen3.6-35B-A3B Q4_K_M keeps its quality bound of five top-1 of six and fails with four, answers from the model's goldens fail the file-exact checks before any of the model's rankings runs, and file-exact goldens made from another file are refused before they run.
   Only that file's SHA-256 keeps fewer than every top-1: each other file with layered goldens fails on one ranking turned over.
   A component that compared nothing must return `common.SKIPPED`, which the runner prints as SKIP rather than PASS: `split` and `decode-probe` without their tool, `f32`, `safetensors`, `moe`, `server` and `shards` under another cache type, the components `common.tensor_width_skip` names under a tensor width, and `baseline` with no fixture model on disk.
+  The runner prints each component's START and, as it ends, its verdict and seconds, so a run that is cut keeps every verdict it reached; on SIGTERM it names the running component STOPPED and the rest NOT RUN and exits 1, which `test_a_stopped_run_names_every_component` checks.
   It is included in the ordinary suite; it does not load or download the 8B model or the qwen35 models.
 - **Fixture downloader** (`tests/fetch_models.py`): seventeen offline tests
   of `tools/fetch_test_models.py` against simulated responses: a verified

@@ -1129,6 +1129,22 @@ state.view = null;
 state.latest.requests.now.paused = 1;
 render();
 check('resumed view shows paused scheduler work', capacity() === 'PAUSED WORK');
+state.latest.requests.live = {sample_elapsed_ms: 30000, total: 0, omitted: 0, limit: 64, items: []};
+state.latest.requests.now = {active: 0, queued: 1, paused: 0};
+updateLiveRequests(state.latest);
+render();
+const rowCount = () => $('live-requests-count').textContent;
+check('queued request awaits its first detail snapshot', rowCount() === '1 request' &&
+  $('live-requests-summary').textContent.includes('next scheduler snapshot') && $('live-requests-table-wrap').hidden);
+state.paused = true;
+state.view = snapshot();
+state.latest = {...state.latest, requests: {...state.latest.requests, now: {active: 0, queued: 0, paused: 0}}};
+render();
+check('paused request count comes from the saved view', rowCount() === '1 request');
+state.paused = false;
+state.view = null;
+render();
+check('empty queue and empty detail snapshot report idle', rowCount() === '0 live');
 check('startup panel fits viewport without overflow', document.documentElement.scrollWidth <= innerWidth);
 globalThis.rateTestResults = outcomes;
 document.querySelector('#rate-test-results').textContent = JSON.stringify(outcomes);
@@ -1138,7 +1154,7 @@ document.querySelector('#rate-test-results').textContent = JSON.stringify(outcom
             with self.subTest(width=width):
                 script = cases.replace("TEST_WIDTH", str(width))
                 document = source.replace("</body>", "<pre id='rate-test-results'></pre><script>" + script + "</script></body>")
-                self.assertEqual(len(self.run_browser(document, width)), 24)
+                self.assertEqual(len(self.run_browser(document, width)), 27)
 
     def test_image_encode_progress_rendering(self):
         source = without_stream_start(HTML_FILE.read_text(encoding="utf-8"))

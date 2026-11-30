@@ -6378,6 +6378,7 @@ int main(int argc, char** argv) {
                 std::printf("server-resume: device cases pass\n");
             } else {
                 std::printf("server-resume: no Vulkan device, device cases skipped\n");
+                if (only == "device") return 77;
             }
         }
         std::cout << "server-resume: " << checks << " checks pass\n";

@@ -30,6 +30,7 @@ VISION = os.path.join(common.ROOT, "tests", "data", "deepseek41_vision_reference
 # The refusal of the image marker typed as text (chat::ChatFormat::refuse_image_text).
 MARKER = "which only an image part gives"
 UPSTREAM = "inference: unsupported metadata deepseek41.ple.layers"
+DFLY2_GROUP = "the DFly2 drafter does not run on a tensor group yet"
 DEVICE = common.DEVICE_REFUSAL
 F32 = ["--cache-type-k", "f32", "--cache-type-v", "f32"]
 NATIVE = ["--cache-type-k", "native", "--cache-type-v", "native"]
@@ -250,11 +251,21 @@ def dspark(fork, directory, args, state, engram):
     return sidecar, dargs, dstate
 
 
+def dfly2_group_refused(fork, sidecar):
+    """A tensor group refuses to draft with a DFly2 sidecar, by the message it ends with, so a group that comes to run it fails here until check_drafts holds its ids."""
+    p = common.run_process(["generate", fork, "ababab", "-n", "40", "--ignore-eos", "--temp", "0", "--drafter", sidecar, "--draft-max", "4"], text=True)
+    assert p.returncode != 0, "deepseek4: a tensor group drafts with DFly2 now, so hold its ids with check_drafts instead of this refusal"
+    lines = p.stderr.strip().splitlines()
+    assert p.returncode == 1 and lines and lines[-1].endswith(DFLY2_GROUP), "deepseek4: DFly2 on a tensor group exited %d, not refused with %r: %s" % (p.returncode, DFLY2_GROUP, p.stderr)
+    print("deepseek4: info lists the DFly2 sidecar, and a tensor group refuses to draft with it")
+
+
 def dfly2(fork, directory, args, state, engram, require=False):
     """The DFly2 reference held to its committed golden, its tiny sidecar listed by info and drafting beside the trunk without changing generate's ids, and the sidecars whose target layers, block attention or window do not fit the trunk refused."""
     try:
         import numpy
     except ImportError:
+        assert not require, "deepseek4: the DFly2 reference needs numpy"
         print("deepseek4: SKIP DFly2 - the numpy reference needs numpy")
         return
     import sys
@@ -287,8 +298,11 @@ def dfly2(fork, directory, args, state, engram, require=False):
     fixture_deepseek4.write_whole(sidecar, meta, tensors)
     p = common.run_process(["info", sidecar], text=True)
     assert p.returncode == 0 and "dflash.kind" in p.stdout, "deepseek4: info on the DFly2 sidecar failed: %s" % p.stderr
-    common.check_drafts("deepseek4", fork, n=40, drafter=sidecar)
-    print("deepseek4: info lists the DFly2 sidecar, and generate with it at --draft-max 1, 4, 8 and 16, greedy and seeded, gives the ids it gives with drafts off")
+    if os.environ.get("LLMX_TENSOR_WIDTH", "1") == "1":
+        common.check_drafts("deepseek4", fork, n=40, drafter=sidecar)
+        print("deepseek4: info lists the DFly2 sidecar, and generate with it at --draft-max 1, 4, 8 and 16, greedy and seeded, gives the ids it gives with drafts off")
+    else:
+        dfly2_group_refused(fork, sidecar)
     # Two devices with layers 0-5 on the first: stage 0 runs beside target layer 5 there, stages 1 and 2 and the correction with layers 6 and 7 on the head's.
     listed = os.environ.get("LLMX_DEVICE", "cpu").split(",")
     apart = os.environ.get("LLMX_TENSOR_WIDTH", "1") == "1"

@@ -87,10 +87,17 @@ Historical activation forms before this policy, from `main` at 4970a071 and the 
 | Vulkan, MI50 (integer dot preferred) | block-int16 (integer tile) | Q8_0 block-int16; other quantized types block-int8 | Q4_0, Q4_1, Q6_K block-int16 | f32 (predecoded F32 tile, wide range recompute) | block-int16 | f32 |
 | Vulkan, Radeon VII | f32 (float tile) | block-int16 | block-int16 | f32 | block-int16 | f32 |
 
-The CPU prompt cell above describes dense products. Routed expert prompts use block-int8 for Q4_K/Q5_K and block-int16 for Q4_0/Q4_1/Q6_K at every valid supported width, without the dense 4096 cutoff; Q8_0, MXFP4 and F32 routed prompts retain F32 activations.
+The CPU prompt cell above describes dense products. Routed expert prompts use block-int8 for Q4_K/Q5_K and block-int16 for Q4_0/Q4_1/Q6_K at every valid supported width, without the dense 4096 cutoff; Q8_0, MXFP4 and F32 routed prompts retain F32 activations, and so do Q5_1's.
+
+Each side of a routed MXFP4 or Q5_1 product is bounded at the precision it computes in (`q8-dots`, `docs/TESTS.md`).
+A generated entry has the bits of its expert's one-column decode row, which is held to 1e-5 of its magnitudes against a double reference fed the same block-int16 activations.
+A prompt entry has the bits of the plain float product of that entry alone, which reads exactly the decoder's weights (`backend-group`) and is held to (n + 1) times 2^-24 of its magnitudes against the unrounded double reference.
+Between the two, a prompt entry may differ from a generated one by the decode's activation rounding, at most half a block step times the weight magnitudes, plus both bounds.
+Before Q5_1's dot, `q8-dots` held MXFP4 to 64e-5 of (1 + |value|) across the two precisions, a bound that does not scale with the rounding it measures: it passed on main for the random draws its seed gave, and failed when adding Q5_1 to the type list moved them.
+On `q8-dots`' draws the float prompt rows reach at most 0.0444 of their F32 bound, a headroom of 22.5 times, and the routed MXFP4 and Q5_1 prompts against their generated entries 0.115 of the rounding bound, a headroom of 8.7 times.
 
 Under auto every Qwen model resolves to F16 on these three, and each path becomes:
-- **CPU:** Q4_K/Q5_K generated rows, wide dense prompts and routed products use block-int16 activations, alongside the other qualified 16-bit integer paths. Existing F32 prompt paths remain documented wider implementations. AVX2/F16C does not provide a literal F16 dot kernel; the completed path record distinguishes block-int16 and F32 products.
+- **CPU:** Q4_K/Q5_K generated rows, wide dense prompts and routed products, and Q5_1 generated rows, use block-int16 activations, alongside the other qualified 16-bit integer paths. Existing F32 prompt paths remain documented wider implementations. AVX2/F16C does not provide a literal F16 dot kernel; the completed path record distinguishes block-int16 and F32 products.
 - **MI50:** eligible prompts use the block-int16 tile, and quantized rows use block-int16. Eligible dense MXFP4 prompts use exact weight copies in the bounded scratch buffer; projections beyond its budget and routed MXFP4 prompts use the wider F32 tile. Unsafe ranges retain wider recomputation. The device profile, rather than the dtype resolver, chooses the eligible kernel.
 - **Radeon VII:** the supported F16 policy uses block-int16 rows and the existing wider F32 prompt tile. A block-int16 prompt tile remains a possible measured optimization, not a separate precision policy.
 - **BF16 hardware:** a future backend advertises native BF16 only after its kernels conform. Current CPU and eligible Vulkan backends emulate an explicit BF16 request by rounding inputs and widening for F32 arithmetic; auto selects F16.

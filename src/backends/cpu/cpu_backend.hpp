@@ -3906,8 +3906,8 @@ private:
         }
         if (fp8) X = fp8_input(X, size_mul(xrows, nin), dtype);
         const bool q8 = decode_dot(type, nin, dtype, true) == RowDot::q8;
-        // MXFP4 prompts retain original activations, as the plain prompt product does.
-        const bool prompt_q8 = q8 && type != quant::GGML_TYPE_MXFP4;
+        // MXFP4 and Q5_1 prompts retain original activations, as the plain prompt product does.
+        const bool prompt_q8 = q8 && type != quant::GGML_TYPE_MXFP4 && type != quant::GGML_TYPE_Q5_1;
         if (q8 && (prompt_q8 || std::find(decode.begin(), decode.end(), char(1)) != decode.end())) {
             if (xq8_.src != X || xq8_.rows != xrows || xq8_.nin != nin) xq8_.reset(X, xrows, nin);
             prepare_x();

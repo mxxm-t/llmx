@@ -105,6 +105,15 @@ inline __m256i nibbles32(const uint8_t* qs) {
     const __m128i m = _mm_set1_epi8(0x0F);
     return _mm256_set_m128i(_mm_and_si128(_mm_srli_epi16(raw, 4), m), _mm_and_si128(raw, m));
 }
+// Q5_1's fifth bits: byte j of the result is 16 where bit j of the block's 32-bit high word is set, so OR with nibbles32 gives the codes 0 to 31 in value order.
+inline __m256i high16(const uint8_t* qh) {
+    uint32_t h;
+    std::memcpy(&h, qh, 4);
+    const __m256i pick = _mm256_setr_epi8(0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3, 3, 3);
+    const __m256i bit = _mm256_set1_epi64x(0x8040201008040201ll);
+    return _mm256_and_si256(_mm256_cmpeq_epi8(_mm256_and_si256(_mm256_shuffle_epi8(_mm256_set1_epi32((int)h), pick), bit), bit), _mm256_set1_epi8(16));
+}
+inline __m256i codes_q5_1(const uint8_t* p) { return _mm256_or_si256(nibbles32(p + 8), high16(p + 4)); }
 // 32 signed weight bytes against 32 16-bit activations into eight 32-bit lanes: lanes 0 to 3 hold values 0 to 15 two at a time, lanes 4 to 7 values 16 to 31.
 inline __m256i dot16(__m256i w8, const int16_t* x) {
     const __m256i lo = _mm256_madd_epi16(_mm256_cvtepi8_epi16(_mm256_castsi256_si128(w8)), _mm256_loadu_si256((const __m256i*)x));
@@ -184,6 +193,21 @@ inline float dot_q4_1(const uint8_t* row, const Rows16& x, size_t r) {
     for (size_t b = 0; b < nb; ++b) {
         const uint8_t* p = row + b * quant::Q4_1_TYPESIZE;
         acc = _mm256_fmadd_ps(_mm256_set1_ps(half(p) * d[b]), _mm256_cvtepi32_ps(dot16(nibbles32(p + 4), q + b * 32)), acc);
+        mins += half(p + 2) * d[b] * (float)s[b];
+    }
+    return hsum(acc) + mins;
+}
+// Q4_1 with a fifth bit per value: codes 0 to 31 under the block's scale and minimum.
+inline float dot_q5_1(const uint8_t* row, const Rows16& x, size_t r) {
+    const size_t nb = x.nin / 32;
+    const int16_t* q = x.qs(r);
+    const float* d = x.ds(r);
+    const int32_t* s = x.sums(r);
+    __m256 acc = _mm256_setzero_ps();
+    float mins = 0.0f;
+    for (size_t b = 0; b < nb; ++b) {
+        const uint8_t* p = row + b * quant::Q5_1_TYPESIZE;
+        acc = _mm256_fmadd_ps(_mm256_set1_ps(half(p) * d[b]), _mm256_cvtepi32_ps(dot16(codes_q5_1(p), q + b * 32)), acc);
         mins += half(p + 2) * d[b] * (float)s[b];
     }
     return hsum(acc) + mins;
@@ -289,20 +313,21 @@ inline __m256i dot16(const int16_t* w, const int16_t* x) {
                             _mm256_madd_epi16(loada(w + 16), _mm256_loadu_si256((const __m256i*)(x + 16))));
 }
 
-// Q4_0, and with MIN Q4_1, whose nibbles are unsigned under a per-block minimum; eight blocks at a time.
-template <bool MIN>
+// Q4_0, with MIN Q4_1, whose nibbles are unsigned under a per-block minimum, and with FIVE Q5_1, Q4_1 with a fifth bit; eight blocks at a time.
+template <bool MIN, bool FIVE = false>
 struct KQ4 {
+    static_assert(MIN || !FIVE, "a five-bit code here has a minimum");
     using X = Rows16;
     struct U { alignas(32) int16_t w[256]; __m256 ws, mw; __m256i lanes; size_t ng; };
     static size_t steps(size_t nin) { return (nin / 32 + 7) / 8; }
     static void unpack(const uint8_t* row, size_t t, size_t nin, U& u) {
-        const size_t g0 = t * 8, bytes = MIN ? quant::Q4_1_TYPESIZE : quant::Q4_0_TYPESIZE;
+        const size_t g0 = t * 8, bytes = FIVE ? quant::Q5_1_TYPESIZE : MIN ? quant::Q4_1_TYPESIZE : quant::Q4_0_TYPESIZE;
         u.ng = std::min<size_t>(8, nin / 32 - g0);
         const __m256i eight = _mm256_set1_epi8(MIN ? 0 : 8);
         alignas(32) float ws[8] = {0.0f}, mw[8] = {0.0f};
         for (size_t g = 0; g < u.ng; ++g) {
             const uint8_t* p = row + (g0 + g) * bytes;
-            const __m256i v = _mm256_sub_epi8(nibbles32(p + (MIN ? 4 : 2)), eight);
+            const __m256i v = FIVE ? codes_q5_1(p) : _mm256_sub_epi8(nibbles32(p + (MIN ? 4 : 2)), eight);
             _mm256_store_si256((__m256i*)(u.w + 32 * g), widen_lo(v));
             _mm256_store_si256((__m256i*)(u.w + 32 * g + 16), widen_hi(v));
             ws[g] = half(p);
@@ -591,7 +616,7 @@ inline void block_dots(const uint8_t* w, size_t row_bytes, size_t nrows, const t
 }
 // Whether a type has a packed dot here.
 inline bool has_dot(uint32_t type) {
-    return type == quant::GGML_TYPE_Q4_0 || type == quant::GGML_TYPE_Q4_1 ||
+    return type == quant::GGML_TYPE_Q4_0 || type == quant::GGML_TYPE_Q4_1 || type == quant::GGML_TYPE_Q5_1 ||
            type == quant::GGML_TYPE_Q4_K || type == quant::GGML_TYPE_Q5_K || type == quant::GGML_TYPE_Q6_K || type == quant::GGML_TYPE_MXFP4;
 }
 // The activation rows of a call, quantized once; `par(rows, fn)` fills disjoint ranges, from several threads if it likes.
@@ -622,6 +647,7 @@ inline void dot_block(uint32_t type, const uint8_t* w, size_t row_bytes, size_t 
     switch (type) {
     case quant::GGML_TYPE_Q4_0: block_dots<KQ4<false>>(w, row_bytes, nrows, x.x16, r, n, out, o0); break;
     case quant::GGML_TYPE_Q4_1: block_dots<KQ4<true>>(w, row_bytes, nrows, x.x16, r, n, out, o0); break;
+    case quant::GGML_TYPE_Q5_1: block_dots<KQ4<true, true>>(w, row_bytes, nrows, x.x16, r, n, out, o0); break;
     case quant::GGML_TYPE_Q4_K: block_dots<KQ45_K<false>>(w, row_bytes, nrows, x.x16, r, n, out, o0); break;
     case quant::GGML_TYPE_Q5_K: block_dots<KQ45_K<true>>(w, row_bytes, nrows, x.x16, r, n, out, o0); break;
     case quant::GGML_TYPE_Q6_K: block_dots<KQ6_K>(w, row_bytes, nrows, x.x16, r, n, out, o0); break;
@@ -634,6 +660,7 @@ inline float dot(uint32_t type, const uint8_t* row, const Activations& x, size_t
     switch (type) {
     case quant::GGML_TYPE_Q4_0: return dot_q4_0(row, x.x16, r);
     case quant::GGML_TYPE_Q4_1: return dot_q4_1(row, x.x16, r);
+    case quant::GGML_TYPE_Q5_1: return dot_q5_1(row, x.x16, r);
     case quant::GGML_TYPE_Q4_K: return dot_q45_K(row, x.x16, r, false);
     case quant::GGML_TYPE_Q5_K: return dot_q45_K(row, x.x16, r, true);
     case quant::GGML_TYPE_Q6_K: return dot_q6_K(row, x.x16, r);

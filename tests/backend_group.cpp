@@ -573,7 +573,7 @@ static size_t check_moe_decode_step(const moe::Matrix& matrix) {
         {{256, 16, 4, 256, {q8, q8, q8, q8}, false, 0.0f, f32, q8}, true, "Qwen3.6-35B-A3B Q8_0's step, its row gate Q8_0"},
         {{256, 16, 4, 256, {q4k, q5k, q8, q8}, false}, true, "a Q5_K down beside a Q8_0 shared expert"},
         {{256, 16, 4, 64, {mx, mx, bf16, bf16}, false, 7.0f, bf16, f32, false, softplus}, true, "DeepSeek's step with a BF16 router and shared expert"},
-        {{256, 16, 4, 64, {q51, q50, q51, q51}, false, 0.0f, q50, q51}, true, "Q5_0 and Q5_1 everywhere, whose dense rows have no row dot"},
+        {{256, 16, 4, 64, {q51, q50, q51, q51}, false, 0.0f, q50, q51}, true, "Q5_0 and Q5_1 everywhere, whose dense Q5_0 rows have no row dot"},
     };
     StepWitness cpu;
     size_t values = 0;
@@ -786,6 +786,8 @@ static size_t check_widened_routed_decode(backend::CpuBackend& cpu) {
     const std::pair<uint32_t, backend::Dtype> cases[] = {{quant::GGML_TYPE_Q5_1, f16}, {quant::GGML_TYPE_Q5_0, f16}, {quant::GGML_TYPE_Q2_K, f16}, {quant::GGML_TYPE_Q3_K, f16},
                                                          {quant::GGML_TYPE_Q4_0, f32}, {quant::GGML_TYPE_Q4_1, f32}, {quant::GGML_TYPE_MXFP4, f32}, {quant::GGML_TYPE_Q5_1, f32}};
     for (const auto& [type, dtype] : cases) {
+        // Q5_1 at f16 has a decode dot of its own (q8_dots.hpp), so its entries have the bits of their expert's one-column product.
+        const bool own_dot = type == quant::GGML_TYPE_Q5_1 && dtype == f16;
         const quant::QuantType* qt = quant::Registry::instance().get(type);
         const size_t rb = quant::row_bytes(type, nin), nb = nin / qt->block_size;
         std::vector<uint8_t> w(n_expert * nout * rb);
@@ -809,12 +811,19 @@ static size_t check_widened_routed_decode(backend::CpuBackend& cpu) {
                 for (size_t i = 0; i < rows * k; ++i) {
                     uint32_t e;
                     std::memcpy(&e, &ids_f[i], 4);
+                    std::vector<float> alone(own_dot ? nout : 0);
+                    if (own_dot) {
+                        const auto ab = cpu.adopt(alone.data(), alone.size() * sizeof(float));
+                        cpu.matmul({type, {wb.get(), (e * nout * rb) / sizeof(float)}}, {xb.get(), (i / k) * nin}, {ab.get(), 0}, nin, nout, 1, {}, dtype);
+                        cpu.sync();
+                    }
                     for (size_t o = 0; o < nout; ++o) {
                         const float* row = dq.data() + (e * nout + o) * nin;
                         double s = 0.0;
                         for (size_t j = 0; j < nin; ++j) s += (double)row[j] * (double)x[(i / k) * nin + j];
-                        const float want = (float)s, got = out[i * nout + o];
-                        require(std::memcmp(&want, &got, 4) == 0 || (std::isnan(want) && std::isnan(got)), "a widened routed decode row differs from its double sum in index order");
+                        const float want = own_dot ? alone[o] : (float)s, got = out[i * nout + o];
+                        require(std::memcmp(&want, &got, 4) == 0 || (std::isnan(want) && std::isnan(got)),
+                                own_dot ? "a routed Q5_1 decode row differs from its expert's one-column product" : "a widened routed decode row differs from its double sum in index order");
                         ++checks;
                     }
                 }
@@ -1004,7 +1013,7 @@ int main() {
         require(rejected, "projection without storage was accepted");
         std::cout << "grouped projections: " << cases << " cases, " << values
                   << " outputs checked against separate calls and double dots; "
-                  << inputs << " Q8 products on original inputs; " << summed << " collective sums in member order; " << routed << " routing edge cases; " << float_routed << " float routed prompt rows and entries; " << widened_routed << " widened routed decode rows against their double sums; " << busy << " busy times; "
+                  << inputs << " Q8 products on original inputs; " << summed << " collective sums in member order; " << routed << " routing edge cases; " << float_routed << " float routed prompt rows and entries; " << widened_routed << " routed decode rows against their double sums or one-column products; " << busy << " busy times; "
                   << steps << " routed step outputs equal to the calls it replaced; " << decode_steps << " CPU routed step outputs equal to the base step's; " << from_file << " routed outputs of experts read from their file and " << windows << " of expert row windows read from it equal to those held in memory; " << step_classes << " pairs of extents of one class with the same bits through the routed step; "
                   << classes << " pairs of extents of one class with the same bits; "
                   << scales << " exact finite Q8 scale/weight cases; "

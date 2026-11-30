@@ -459,7 +459,8 @@ Covering blocks: on a routed plan whose experts are three 256-value blocks wide,
 `backend-group` checks mixed types, uneven rows, batches, thread counts,
 output boundaries and fallback behavior against separate calls and double dots.
 Routed prompt entries of MXFP4 and Q5_1, which take float products, must equal their expert's prompt product of each entry alone bit for bit, and unit columns through the plain prompt product must give every weight as the registry decoder writes it, over every finite MXFP4 scale byte.
-Routed decode entries of the types `row_dot` widens, Q5_1, Q5_0, Q2_K and Q3_K at f16 and Q4_0, Q4_1, MXFP4 and Q5_1 at f32, 19 rows an expert at 1 and 4 generated rows on 1, 3 and 16 threads, must equal the registry decoder's floats summed in double in index order and rounded once, bit for bit, or both be NaN.
+Routed decode entries of the types `row_dot` widens, Q5_0, Q2_K and Q3_K at f16 and Q4_0, Q4_1, MXFP4 and Q5_1 at f32, 19 rows an expert at 1 and 4 generated rows on 1, 3 and 16 threads, must equal the registry decoder's floats summed in double in index order and rounded once, bit for bit, or both be NaN.
+Q5_1 at f16, which has a decode dot of its own, must on the same rows equal the expert's one-column product at f16 the same way; `q8-dots` bounds that product's values.
 Expert stacks adopted with their file over zeros in memory (`Backend::adopt_file`), at offsets no multiple of a page, must give every output of the routed step, its decode step, the base and the prompt products, on 1 and 4 threads, with the bits of the stacks held in memory, so the products read the file.
 Expert row windows (`Projection::first` and `pitch`) of a Q8_0 stack that ends its file, the last expert's window at its matrix end and experts 0 and 3 of four picked, must give the bits of the same windows over the stack in memory, so a window reads its rows and nothing past the tensor.
 It checks the CPU's busy times (`Backend::busy_ms`): copies held a positive time within the wall time around them, no answer for tickets out of order or not yet submitted, and a submission whose host slept 50 ms before its first op held under 10 ms.
@@ -493,17 +494,18 @@ Q8_0 keeps the float dots in both settings; the other types also run decode dots
 
 `quantize-range` checks Q4_0 packing from finite F32 inputs against exact integer expectations: every code from -7 to 7 at every position, with power-of-two scales across exponents -149 through 124, half-way rounding, rounded subnormal scales, output guards and a scale that underflows even in F32. Binary16 scale underflow and overflow remain format limits; this checks defined packed codes, not finite decoded weights for every magnitude. It runs with gradual underflow and does not establish nonfinite-input handling.
 
-`matrix_precision.hpp` is the shared CPU and Vulkan unit-weight regression: two signed inputs beside a peak cover small-value preservation and distinguish F32 from block-int16 arithmetic through each of the six matrix calls, prompt/decode/mixed runs, widths 256/3840/4096/4352 and output tails for Q4_0/Q4_1/Q5_1/Q4_K/Q5_K/Q6_K. It checks output guards and actual execution witnesses. CPU K-quant products must also match the independently expected F32 or block-int16 reconstruction for each row, beside their exact path lists, at one and four threads.
+`matrix_precision.hpp` is the shared CPU and Vulkan unit-weight regression: two signed inputs beside a peak cover small-value preservation and distinguish F32 from block-int16 arithmetic through each of the six matrix calls, prompt/decode/mixed runs, widths 256/3840/4096/4352 and output tails for Q4_0/Q4_1/Q5_1/Q4_K/Q5_K/Q6_K. It checks output guards and actual execution witnesses. CPU K-quant products, and Q5_1 products on generated rows, must also match the independently expected F32 or block-int16 reconstruction for each row, beside their exact path lists, at one and four threads.
 
 `q8-dots` checks those decode dots (`backends/cpu/q8_dots.hpp`), 16-bit for
-Q4_0/Q4_1/Q4_K/Q5_K/Q6_K/MXFP4 (Q8_0 uses F32 inputs), against a double-precision
+Q4_0/Q4_1/Q5_1/Q4_K/Q5_K/Q6_K/MXFP4 (Q8_0 uses F32 inputs), against a double-precision
 reference fed the same quantized activations, and that a decode row computes
 the same alone, beside other rows and in a grouped call, bit for bit. It also
 checks activation quantization independently against the original inputs over
 float exponent boundaries, tiny/subnormal blocks and reciprocal-overflow
 thresholds: packed range/sign/zero, exact integer sums, nearest reconstruction,
 ties to even, and the blocks beside a range that crosses a row boundary left untouched, with the input unchanged.
-It holds the K-quants' prompt dots at a width of 4096 to the same reference, a decode row beside a prompt's rows to its bits alone, and the routed products of every type: each generated token's entry the bits of a one-column matmul of its expert, a prompt's entries within a stated bound of them, and the down projection their weighted sum.
+It holds the K-quants' prompt dots at a width of 4096 to the same reference, the prompt rows that take the float path to an unrounded double reference within an F32 sum's bound, (n + 1) times 2^-24 of the magnitudes for n products, a decode row beside a prompt's rows to its bits alone, and the routed products of every type: each generated token's entry the bits of a one-column matmul of its expert, a prompt's entries within a stated bound of them, and the down projection their weighted sum.
+For MXFP4 and Q5_1, whose routed prompts keep F32 activations, that bound is the decode's activation rounding, half a block step times the weight magnitudes, plus both sides' own bounds, and the test prints the worst error over each bound (`docs/PRECISION.md`, beside the CPU prompt cell).
 Dense Q4_K/Q5_K prompts also match their one-column prompt calls bit for bit at
 the eight-column packing threshold, two-output-row by sixteen-column tiles,
 four-output-row by eight-column tails, widths 4096, 4352 and 14336, and 1, 3

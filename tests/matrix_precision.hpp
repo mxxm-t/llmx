@@ -314,6 +314,8 @@ inline size_t check_matrix_precision(backend::Backend& device) {
     size_t checked = 0;
     for (uint32_t type : {quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K}) {
         const bool kquant = type == quant::GGML_TYPE_Q4_K || type == quant::GGML_TYPE_Q5_K || type == quant::GGML_TYPE_Q6_K;
+        // Q5_1 takes the packed dots on decode rows only; its prompts, routed ones too, keep F32 activations.
+        const bool q51 = type == quant::GGML_TYPE_Q5_1;
         for (size_t width : {size_t(256), size_t(3840), size_t(4096), size_t(4352)})
         for (float selected : {1.0f / 1024.0f, 1.006111f}) {
             constexpr size_t rows = 37, cols = 3, count = rows * cols;
@@ -377,8 +379,9 @@ inline size_t check_matrix_precision(backend::Backend& device) {
                             require(std::isfinite(y[i + 1]) && std::fabs(double(y[i + 1]) - expected) <= scale / 32767.0 + 3e-8,
                                     "matrix activation precision: type " + std::to_string(type) + " width " + std::to_string(width) +
                                     " op " + std::to_string(op) + " got " + std::to_string(y[i + 1]) + " expected " + std::to_string(expected));
-                            if (device.is_cpu() && kquant) {
-                                const bool integer = op >= 4 || width >= 4096 || runs.runs == decode || (runs.runs == mixed && column == 0);
+                            const bool wide = kquant && (op >= 4 || width >= 4096);
+                            if (device.is_cpu() && (kquant || q51)) {
+                                const bool integer = wide || runs.runs == decode || (runs.runs == mixed && column == 0);
                                 const double value = integer ? std::nearbyint(small * 32767.0 / 2.0) * (2.0 / 32767.0) : small;
                                 require(std::fabs(double(y[i + 1]) - (initial + scale * value)) < 2e-7,
                                         "CPU K arithmetic differs from its threshold witness");
@@ -388,10 +391,11 @@ inline size_t check_matrix_precision(backend::Backend& device) {
                         require(y.front() == 19.0f && y.back() == 19.0f, "matrix precision output guard changed");
                         for (size_t i = values + 1; i + 1 < y.size(); ++i) require(y[i] == initial, "matrix precision wrote past output");
                         const auto paths = take_matrix_paths(device);
-                        if (device.is_cpu() && kquant) {
+                        if (device.is_cpu() && (kquant || q51)) {
+                            const bool wide = kquant && (op >= 4 || width >= 4096);
                             std::vector<std::string> expected_paths;
-                            if (op < 4 && width < 4096 && runs.runs != decode) expected_paths.push_back("f32");
-                            if (op >= 4 || width >= 4096 || runs.runs != prompt) expected_paths.push_back("block-int16");
+                            if (!wide && runs.runs != decode) expected_paths.push_back("f32");
+                            if (wide || runs.runs != prompt) expected_paths.push_back("block-int16");
                             require(paths == expected_paths, "CPU K activation precision witness");
                         }
                         require(!paths.empty() && std::all_of(paths.begin(), paths.end(), [](const std::string& path) {

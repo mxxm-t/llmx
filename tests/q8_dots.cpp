@@ -177,6 +177,10 @@ void rounded(const float* x, size_t n, float levels, std::vector<double>& q, std
     }
 }
 
+// An F32 dot of n products in any order and any fusing rounds at most n + 1 times, each by at most 2^-24 of the magnitude sum.
+double float_bound(size_t n) { return double(n + 1) * 0x1p-24; }
+double worst_float = 0.0, worst_cross = 0.0;   // largest error over its bound, printed as the bounds' headroom
+
 size_t check_type(uint32_t type, size_t nin, std::mt19937& rng) {
     const quant::QuantType* qt = quant::Registry::instance().get(type);
     const size_t rows = 37, cols = 3;
@@ -238,6 +242,19 @@ size_t check_type(uint32_t type, size_t nin, std::mt19937& rng) {
                 require(std::isfinite(got) && std::fabs(got - ref) <= 1e-5 * mag + 1e-30,
                         "type " + std::to_string(type) + " nin " + std::to_string(nin) + ": " + std::to_string(got) +
                         " against " + std::to_string(ref));
+            // The float path's prompt rows read exact weights and unrounded activations, so they meet the unrounded reference at an F32 sum's bound.
+            if (!dots) {
+                double fref = 0.0, fmag = 0.0;
+                for (size_t i = 0; i < nin; ++i) {
+                    const double t = (double)wf[o * nin + i] * x[c * nin + i];
+                    fref += t;
+                    fmag += std::fabs(t);
+                }
+                const double err = std::fabs(prompt[c * rows + o] - fref), bound = float_bound(nin) * fmag + 1e-30;
+                worst_float = std::max(worst_float, err / bound);
+                require(std::isfinite(prompt[c * rows + o]) && err <= bound,
+                        "type " + std::to_string(type) + " nin " + std::to_string(nin) + ": a float prompt row strays from the unrounded reference");
+            }
         }
     }
     return rows * cols;
@@ -360,9 +377,34 @@ size_t check_experts(uint32_t type, std::mt19937& rng) {
                 "type " + std::to_string(type) + ": a routed entry differs beside other kinds of row");
     }
     // A prompt's products on the prompt dots stay within the quantized reference's bound of the decode dots'.
-    for (size_t i = 0; i < entries * nout; ++i)
+    const bool prompt_dots = type != quant::GGML_TYPE_MXFP4 && type != quant::GGML_TYPE_Q5_1;
+    for (size_t i = 0; prompt_dots && i < entries * nout; ++i)
         require(std::fabs(ups[i] - up[i]) <= 1e-5f * (1.0f + std::fabs(up[i])) * 64.0f,
                 "type " + std::to_string(type) + ": a prompt's routed entry strays from a generated token's");
+    // MXFP4 and Q5_1 prompts keep F32 activations, so a prompt entry differs from a generated one by at most half a block step times the weight magnitudes.
+    // To that the bound adds the float prompt's F32 bound and the decode's 1e-5 of its rounded magnitudes, as check_type holds them.
+    if (!prompt_dots) {
+        std::vector<float> wf(n_expert * nout * nin);
+        qt->dequantize(w.data(), wf.data(), wf.size() / qt->block_size);
+        std::vector<double> q, d;
+        for (size_t e = 0; e < entries; ++e) {
+            uint32_t id;
+            std::memcpy(&id, &ids[e], sizeof(id));
+            const float* xe = x.data() + (e / k) * nin;
+            rounded(xe, nin, 32767.0f, q, d);
+            for (size_t o = 0; o < nout; ++o) {
+                const float* wr = wf.data() + (id * nout + o) * nin;
+                double mag = 0.0, step = 0.0;
+                for (size_t i = 0; i < nin; ++i) {
+                    mag += std::fabs((double)wr[i] * xe[i]);
+                    step += std::fabs((double)wr[i]) * d[i / 32] * 0.5;
+                }
+                const double got = std::fabs(ups[e * nout + o] - up[e * nout + o]), bound = step + float_bound(nin) * mag + 1e-5 * (mag + step) + 1e-30;
+                worst_cross = std::max(worst_cross, got / bound);
+                require(got <= bound, "type " + std::to_string(type) + ": a prompt's routed entry strays from a generated token's beyond the decode's activation rounding");
+            }
+        }
+    }
     std::vector<float> y(rows * nout, 0.0f);
     const auto yb = cpu.adopt(y.data(), y.size() * sizeof(float));
     cpu.matmul_experts_add({type, {wb.get(), 0}}, {x2b.get(), 0}, {yb.get(), 0}, nin, nout, rows, routing, runs);
@@ -386,14 +428,15 @@ int main() {
         std::printf("prompt tiles: %zu guarded dense/grouped/residual/mixed values across shapes and threads passed\n", tiled);
         std::mt19937 rng(7);
         size_t n = 0;
-        for (uint32_t type : {quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1,
+        for (uint32_t type : {quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_1,
                               quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_MXFP4})
             for (size_t nin : {size_t(256), size_t(2048), size_t(4096)}) n += check_type(type, nin, rng);
         for (size_t nin : {size_t(32), size_t(96), size_t(288), size_t(2880)}) n += check_type(quant::GGML_TYPE_MXFP4, nin, rng);
         size_t routed = 0;
-        for (uint32_t type : {quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1,
+        for (uint32_t type : {quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_1,
                               quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_MXFP4})
             routed += check_experts(type, rng);
+        std::printf("float prompt rows: worst error %.3g of the F32 bound; MXFP4/Q5_1 routed prompts against generated: worst %.3g of the rounding bound\n", worst_float, worst_cross);
         std::printf("q8 dots: %zu rows against the reference, alone, beside others and grouped; %zu routed entries against their experts\n",
                     n, routed);
         return 0;

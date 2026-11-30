@@ -26,11 +26,11 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - Prompts on the Radeon AI PRO R9700 under the AMD Vulkan driver take the tile kernel at its measured crossovers ([Vulkan](docs/VULKAN.md)).
-- The CPU MoE decode step reads each picked expert once, so `--cpu-moe` decodes faster ([CPU backend](docs/src/backends-cpu.md)).
+- `--cpu-moe` decodes faster, as the CPU MoE step reads each expert once ([result](docs/results/2026-11-30-cpu-moe-decode.md)).
 - CPU MoE steps no longer wait for pool workers a busy host has not scheduled yet ([CPU backend](docs/src/backends-cpu.md)).
 - Faster CPU decode of Q5_1 weights ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - Decode sums at tensor width 2 on ROCm take beside their push, about 0.7% faster on two MI50s ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
-- Faster int8 decode of 27B Q8_0 on one and two MI50s: the held Q8_0 build takes rows of up to 288 blocks ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
+- Faster int8 decode of 27B Q8_0 on two MI50s ([result](docs/results/2026-11-30-27b-int8-decode.md)).
 - Faster int8 decode at four MI50s: the held Q8_0 build takes the tensor group's sum itself ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - ROCm tensor groups on MI50 run prompt passes of 32 to 127 rows faster by fusing each sum with the next norm ([tensor split](docs/TENSOR-SPLIT.md)).
 - A command split over several idle devices starts at once, not after a five-second wait for their free memory ([placement](docs/src/model-place.md)).

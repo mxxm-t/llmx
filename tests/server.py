@@ -553,9 +553,13 @@ def check_service(srv, requests, n):
         assert set(q) == {"count", "p50", "p95", "p99", "max"} and 0 <= q["p50"] <= q["p95"] <= q["p99"] <= q["max"], (name, q)
     assert times["queue_wait_ms"]["count"] == times["first_token_ms"]["count"] >= requests and times["inter_token_ms"]["count"] > 0, times
     assert times["first_token_ms"]["max"] > 0 and times["inter_token_ms"]["max"] > 0, times
+    check_live_request_times(srv, min(400, health["server"]["request_tokens"] - 8))
+
+
+def check_live_request_times(srv, max_tokens):
     # A request generating: each poll asks the next round boundary for a snapshot and gives the one before, so it is polled until its item shows tokens.
     done = []
-    worker = threading.Thread(target=lambda: done.append(srv.post("/v1/generate", {"prompt": "a", "max_tokens": min(400, health["server"]["request_tokens"] - 8), "temperature": 0, "ignore_eos": True})))
+    worker = threading.Thread(target=lambda: done.append(srv.post("/v1/generate", {"prompt": "a", "max_tokens": max_tokens, "temperature": 0, "ignore_eos": True})))
     worker.start()
     seen = None
     try:

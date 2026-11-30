@@ -468,6 +468,28 @@ class ReferenceConsumer(unittest.TestCase):
                     self.assertEqual(report["commands"][0]["status"], "launch-failed")
 
 
+    def test_live_timing_request_completion(self):
+        import server
+
+        client = unittest.mock.Mock()
+        item = dict(published_tokens=3, queued_ms=0, first_token_ms=1, elapsed_ms=5, inter_token_ms=2)
+        client.get.return_value = {"requests": {"live": {"items": [item]}}}
+        client.post.return_value = 400, {"error": "rejected probe"}
+        with self.assertRaisesRegex(AssertionError, "rejected probe"):
+            server.check_live_request_times(client, 8)
+
+        failure = TimeoutError("live request read timed out")
+        client.post.side_effect = failure
+        with self.assertRaises(TimeoutError) as raised:
+            server.check_live_request_times(client, 8)
+        self.assertIs(raised.exception, failure)
+
+        client.post.side_effect = None
+        client.post.return_value = 200, {"ids": [1] * 8}
+        client.get.return_value["requests"]["live"]["items"] = []
+        server.check_live_request_times(client, 8)
+
+
 class Qwen35Consumer(unittest.TestCase):
     """tests/baseline_qwen35.py over simulated llmx outputs on the pinned 0.8B Q8_0 file and its model's committed goldens."""
 

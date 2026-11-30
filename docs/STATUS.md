@@ -1076,6 +1076,15 @@ Reports: rig `/opt/claude-work/conffix1/arms7a/r-{vd1,vtw2,rd1}/report.json`.
 - **Gates so far:** `server-passes` (round_steps fed cases) and the whole `server-passes-cpu` (`fed_chain`, `device_ids` with void rows on every pass) pass at e64b5380f on one CPU; `fed_chain` failed on the model half before one stage reserved two passes; Vulkan ordering of an argmax write before a fed `embed_ids` read checked on an MI50 (64 pairs exact); `docs` and `dead-code`.
 - **Left:** the 3090 arm (lserve, beside S145); it lands with the landing stack land-20261135, whose gates are recorded there (Landing stack land-20261135, below).
 - **Gotchas:** on CPU the fed chain cannot show host uploads of pass N+1 sharing a buffer with pass N still running; the MI50 ids identity covers it, and a differing id points at the backend upload rings first. A cancel or a natural end landing mid-chain has no unit check of its own; the MI50 ids run covers end and stop.
+## Live request timing check (2026-11-24)
+
+**Goal.** Report a failed generation request when the server test checks live timing.
+
+**Done.** A real HTTP 400 from the timing request returned normally from the check on main. The caller ignored its return value.
+
+**Left.** Verify the request finishes successfully whether or not a live snapshot was observed.
+
+**Gotchas.** A short successful generation can finish between health polls.
 
 ## CUDA BF16 prompt tile (2026-11-21, CUDA105, branch cuda/bf16-prompt-tile on main c494eea6f)
 

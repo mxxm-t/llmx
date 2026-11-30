@@ -224,19 +224,22 @@ struct Graves {
     const TicketLedger* tickets = nullptr;                          // null once the backend has drained its stream, when a drop frees at once
     typename Api::Stream stream = nullptr;                                   // the backend's stream, null once it is drained
     std::function<void()> flush;                                    // issues the backend's held stream operations, before a drop waits for its stream
+    std::function<void(Ticket)> await;                              // waits for a recorded ticket's work, without waiting for what was issued after it
     bool stop = false;                                              // set as the backend goes, which frees what is left and ends the thread
     std::thread thread;
 
-    // The thread: a grave whose covering ticket is recorded has its work on the stream, which a stream synchronise ends without holding another thread's query or launch.
+    // The thread: a grave whose covering ticket is recorded has its work done once that ticket's event is; a stream synchronise would also wait for a held sum's part issued after it (docs/src/backends-gpu.md, Held sums).
     void run(int device) {
         (void)Api::set_device(device);
         std::unique_lock<std::mutex> lock(m);
         for (;;) {
             const Ticket last = tickets ? tickets->last() : ~Ticket(0);
             std::vector<std::pair<void*, Grave>> ready;
+            Ticket upto = 0;
             const auto kept = std::remove_if(held.begin(), held.end(), [&](const auto& g) {
                 if (g.first > last) return false;
                 ready.push_back(g.second);
+                upto = std::max(upto, g.first);
                 return true;
             });
             held.erase(kept, held.end());
@@ -246,9 +249,12 @@ struct Graves {
                 continue;
             }
             freeing = ready.size();
-            const typename Api::Stream s = stream;
+            const std::function<void(Ticket)> w = stream ? await : nullptr;
             lock.unlock();
-            if (s) sync_stream<Api>(s);
+            if (w) {
+                const Fenced fenced(false);
+                w(upto);
+            }
             for (const auto& r : ready) free_memory<Api>(r.first, r.second);
             lock.lock();
             freeing = 0;
@@ -374,6 +380,7 @@ public:
         Api::check(Api::stream_create(&stream_), "stream_create");
         graves_->stream = stream_;
         graves_->flush = [this]() noexcept { flush_quiet(); };
+        graves_->await = [this](Ticket t) noexcept { wait(t); };
         Api::check(Api::host_malloc((void**)&fault_, sizeof(unsigned), true), "host_malloc");
         *fault_ = 0;
         for (auto* set : {&events_, &starts_})
@@ -432,6 +439,7 @@ public:
             graves_->tickets = nullptr;
             graves_->stream = nullptr;
             graves_->flush = nullptr;
+            graves_->await = nullptr;
             graves_->stop = true;
             graves_->wake.notify_all();
         }

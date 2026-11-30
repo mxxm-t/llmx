@@ -3,6 +3,7 @@ import signal
 import sys
 import time
 import argparse
+import traceback
 
 # llmx test runner: each test generates its own fixtures and cleans up.
 # Exit code 0 = no component failed; one that compared nothing reports SKIP.
@@ -229,6 +230,7 @@ def main():
             except (Exception, SystemExit) as e:
                 ok = False
                 print("  error:", e)
+                traceback.print_exc(file=sys.stdout)
             finally:
                 sys.stdout = stdout
             outcomes.append((running, ok, tee.text()))

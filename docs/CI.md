@@ -339,6 +339,7 @@ The log needs a login, the check run's annotations do not.
 After each non-cancelled `Backend tests` step, the CPU, UBSan and Vulkan jobs run `tools/ci_annotations.py build --outcome <step outcome>`. On failure it reads names from `Testing/Temporary/LastTestsFailed.log` and adds a bounded tail excerpt from each matching `Output:` block in `LastTest.log`. It skips the CTest `Command` and `Directory` headers; captured test output itself is passed through. Output is capped at 2,200 characters per test, eight failures and 8 MiB of log input. Missing, malformed or truncated logs produce a diagnostic annotation only when CTest failed; on success, a missing failure list is normal.
 The helper also preserves the `::notice title=CTest times::` annotation with times of `cache-scenario`, `server-resume` and `arch-qwen35-fit` (by name prefix) from `CTestCostData.txt`. It uses `continue-on-error`, so its result cannot change the CTest step's outcome.
 The suite runs with `--annotate` and prints one `::error title=Suite components failed::` line naming the components that failed.
+When a component raises an exception, its traceback appears under the component name in the test output. The runner continues with the remaining components.
 The focused `tests/test_ci_annotations.py` fixture test covers success with no failure list, malformed lists, multiple output blocks, missing logs, bounded excerpts and workflow-command escaping.
 The annotations are read without a credential:
 

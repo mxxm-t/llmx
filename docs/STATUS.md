@@ -1460,6 +1460,11 @@ Greedy ids of 48 tokens after a 2649-token prompt equal main's and the stack's o
 - **Left:** check `picks_all` for DSpark's drafted rows and after a rollback, and the image rows of the -vl path; README unchanged (kernel speed only).
 - **Landing:** with the landing stack land-20261130, whose gates are recorded there (Landing stack land-20261130, below).
 - **Gotchas:** the skip ends at the first pass that sees more than top-k entries at a ratio, so long-context decode keeps every indexer launch.
+## Suite component failure locations
+
+Two ROCm server runs ended with the same bare timeout after different progress markers.
+The suite now prints the component name and the traceback on failure. A regression check raises a timeout, checks its location, and verifies that the next component runs and the suite reports failure.
+The check failed on main and passed with the change. Windows reference-consumer passed (78 tests, four skips) with the tools available beside the test executable. Docs and dead-code passed.
 
 ## A chat reply read again with the reasoning its client sends back
 

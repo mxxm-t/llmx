@@ -1822,6 +1822,8 @@ A check that takes 0.00 s is not a fault by itself, since many real ones do.
   A component that compared nothing must return `common.SKIPPED`, which the runner prints as SKIP rather than PASS: `split` and `decode-probe` without their tool, `f32`, `safetensors`, `moe`, `server` and `shards` under another cache type, the components `common.tensor_width_skip` names under a tensor width, and `baseline` with no fixture model on disk.
   The runner prints each component's START and, as it ends, its verdict and seconds, so a run that is cut keeps every verdict it reached; on SIGTERM it names the running component STOPPED and the rest NOT RUN and exits 1, which `test_a_stopped_run_names_every_component` checks.
   Under a gate each of those is also a fault, and a component that exits fails with or without a gate; `test_a_stopped_gate_is_never_held` checks both.
+  A timeout raised by a component must identify the failing call in the log.
+  The runner must still execute the next component, report both outcomes and exit with failure.
   It is included in the ordinary suite; it does not load or download the 8B model or the qwen35 models.
 - **Fixture downloader** (`tests/fetch_models.py`): seventeen offline tests
   of `tools/fetch_test_models.py` against simulated responses: a verified

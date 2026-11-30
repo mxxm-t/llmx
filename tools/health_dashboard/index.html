@@ -3158,7 +3158,11 @@ function drawLiveRequests(view, now) {
     return
   }
   const omitted = number(live.omitted) ? live.omitted : 0;
-  txt('live-requests-count', number(live.total) ? fmt(live.total) + ' live' : fmt(live.items.length) + ' shown');
+  const counts = [now?.active, now?.queued, now?.paused];
+  const current = counts.every(n => Number.isSafeInteger(n) && n >= 0) ? now.active + now.queued + now.paused : null;
+  const different = !live.invalid && current !== null && Number.isSafeInteger(live.total) && current !== live.total;
+  count.textContent = different ? fmt(current) + (current === 1 ? ' request' : ' requests') :
+    number(live.total) ? fmt(live.total) + ' live' : fmt(live.items.length) + ' shown';
   if (live.invalid) {
     summary.className = 'live-request-summary no-data';
     summary.textContent = 'Waiting for a valid runtime sample timestamp.';
@@ -3167,19 +3171,15 @@ function drawLiveRequests(view, now) {
   if (!live.items.length) {
     summary.className = 'live-request-summary no-data';
     summary.textContent = omitted > 0 ? fmt(omitted) + ' live requests omitted by the API limit.' : 'No live requests in the latest runtime sample.';
-    if (live.total === 0 && omitted === 0 && now) {
-      const counts = [now.active, now.queued, now.paused];
-      const total = counts.every(n => Number.isSafeInteger(n) && n >= 0) ? now.active + now.queued + now.paused : 0;
-      if (total > 0) {
-        count.textContent = fmt(total) + (total === 1 ? ' request' : ' requests');
-        summary.textContent = 'Request details update with the next scheduler snapshot.';
-      }
-    }
+    if (different && live.total === 0 && omitted === 0) summary.textContent = 'Request details update with the next scheduler snapshot.';
     return
   }
   summary.className = 'live-request-summary';
   const ageText = number(live.sampleAgeMs) ? 'Runtime snapshot unchanged for ' + fmt(live.sampleAgeMs / 1000) + ' s.' : '';
-  summary.textContent = 'Showing ' + fmt(live.items.length) + (number(live.total) ? ' of ' + fmt(live.total) : '') + ' live requests' + (omitted > 0 ? '; ' + fmt(omitted) + ' omitted by the API limit.' : '.') + ' Rates use consecutive runtime samples.';
+  const shown = fmt(live.items.length);
+  const rows = different ? 'Showing ' + shown + (live.items.length === 1 ? ' row' : ' rows') + ' from the last scheduler snapshot' :
+    'Showing ' + shown + (number(live.total) ? ' of ' + fmt(live.total) : '') + ' live requests';
+  summary.textContent = rows + '.' + (omitted > 0 ? ' ' + fmt(omitted) + ' omitted by the API limit.' : '') + ' Rates use consecutive runtime samples.';
   const fragment = document.createDocumentFragment();
   const valueText = value => number(value) ? fmt(value) : value === undefined || value === null ? '--' : String(value);
   const counter = (label, value) => {

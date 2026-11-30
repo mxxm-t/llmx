@@ -1350,10 +1350,11 @@ The full server component on one Vulkan MI50 passed at 2c5984d4a with the publis
 
 **Gotchas.** No user-visible change today, so no CHANGELOG line: every op a model uses on Vulkan is listed.
 ## Monitor request count before detail sampling
+## Monitor request counts and sampled rows
 
-- Monitor shows the reported active, queued and paused request count if the detailed snapshot has no rows yet. A paused view retains the count it showed when paused.
-- The previous view showed zero live while one request was queued. The regression failed at 390 and 1440 px before the fix. All 24 dashboard tests pass, including the transition back to idle at both widths. The inline JavaScript parses.
-- Static presentation change prepared for fast-forward after the scoped Monitor, docs and dead-code checks. The collector and health contract are unchanged.
+- The request count follows the displayed health response as requests arrive or finish. When row details lag, Monitor identifies their snapshot and preserves the rows until the next sample. Pausing freezes both.
+- A three-request run returned three rows while two requests remained. Before the fix Chrome reported stale counts at 390 and 1440 px for both arrivals and completions. The browser regression covers both transitions, pause and recovery.
+- Across the ready Monitor and CI changes, all 25 dashboard tests passed with a browser required. JavaScript parsed, docs reported zero findings and dead-code matched its list. The change lands by fast-forward.
 
 ## CUDA sm_90 spill of the pushing held Q8_0 build (2026-11-23, SASS1, branch fix/cuda-sm90-held-push on main bfb7f517e)
 

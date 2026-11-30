@@ -23,6 +23,7 @@ What each native test (CTest) and each suite component checks, and the real-mode
 The standalone [health dashboard](../tools/health_dashboard/README.md) runs with
 `python -X utf8 -m unittest discover -s tools/health_dashboard -v`. Its local HTTP
 fixtures cover health collection, startup, recovery, shared history and streams.
+Desktop and mobile browser checks cover request counts when detailed rows lag behind arrivals or completions.
 Key-file checks cover anonymous and authenticated startup, file validation before
 listening, ready and startup bearer requests, rejected keys, redirect refusal and
 credentials excluded from browser snapshots. Fixed shared-asset routes check exact
@@ -31,7 +32,6 @@ do not require a model. Dashboard browser coverage distinguishes healthy idle
 throughput readouts, held active rates, historical selection, disconnected
 gaps and the independently buffered chart timeline. Startup checks distinguish model
 information that is pending, a failed startup and a ready server that omits a field.
-The live request list checks the interval between admission and the first detailed snapshot at desktop and mobile widths.
 Request capacity retains the last counts on disconnect and distinguishes stale, frozen and live views.
 
 The standalone [chat companion](../tools/chat_ui/README.md) is checked with

@@ -4011,6 +4011,78 @@ hipError_t add_noted(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, uns
     free_add = k;
     return real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
 }
+// The held sums' stream-wait check: a graves thread's wait before its free stays in its hook, bounded, until member 0's part of the sum is on its stream, and then goes on to HIP while member 0 issues what follows the sum.
+decltype(HipFn::hipStreamSynchronize) stream_sync_real = nullptr;
+decltype(HipFn::hipEventSynchronize) event_sync_real = nullptr;
+std::thread::id caller_thread;   // the test's own thread, whose waits the check leaves alone
+hipFunction_t sum_kernel = nullptr;   // member 0's sum kernel, noted from one sum launched alone
+std::set<void*> sum_graphs, sum_execs;   // the graphs being built and the execs that hold it
+std::atomic<int> wait_at{0};   // the graves thread's armed wait: 1 given to HIP, 2 back from it
+hipStream_t sum_stream = nullptr;   // member 0's stream, noted with its sum kernel
+uint64_t* test_gate = nullptr;   // a host word member 0's stream waits behind until the test sets it
+std::atomic<int> gated_frees{0}, open_frees{0};   // frees of the dropped buffer that reached HIP with the gate closed and open
+bool gate_is_open() { return host_load(reinterpret_cast<unsigned*>(test_gate)) != 0; }
+void open_gate() { host_store(test_gate, uint64_t(1)); }
+hipError_t free_at_gate(void* p) {
+    if (p == free_target) ++(gate_is_open() ? open_frees : gated_frees);
+    return free_real(p);
+}
+std::atomic<int> sum_in_run{0}, kernels_behind_sum{0}, runs_behind_sum{0};   // member 0's sum launched in an exec, and its kernels and execs launched after the sum
+bool wait_behind_launch() {
+    int armed = 1;
+    if (std::this_thread::get_id() == caller_thread || !free_phase.compare_exchange_strong(armed, 2)) return false;
+    free_phase.store(phase_reached(3, 500) ? 4 : 5);
+    return true;
+}
+template <class Wait> hipError_t wait_timed(Wait wait) {
+    const bool taken = wait_behind_launch();
+    if (taken) wait_at.store(1);
+    const hipError_t e = wait();
+    if (taken) wait_at.store(2);
+    return e;
+}
+hipError_t stream_sync_behind_launch(hipStream_t s) {
+    return wait_timed([&] { return stream_sync_real(s); });
+}
+hipError_t event_sync_behind_launch(hipEvent_t e) {
+    return wait_timed([&] { return event_sync_real(e); });
+}
+// Member 0's part of the sum is on its stream: the graves thread's wait goes on to HIP, and member 0's next call finds it there.
+void sum_issued() {
+    int waiting = 2;
+    if (free_phase.compare_exchange_strong(waiting, 3) && phase_reached(4, 300)) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+}
+hipError_t sum_noted(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, unsigned tx, unsigned ty, unsigned tz, unsigned shared, hipStream_t s, void** args, void** extra) {
+    if (free_device == used[0]) sum_kernel = k, sum_stream = s;
+    return real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
+}
+hipError_t launch_behind_sum(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, unsigned tx, unsigned ty, unsigned tz, unsigned shared, hipStream_t s, void** args, void** extra) {
+    const bool mine = free_device == used[0];
+    if (mine && free_phase.load() >= 3) ++kernels_behind_sum;
+    const hipError_t e = real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
+    if (mine && k == sum_kernel) sum_issued();
+    return e;
+}
+hipError_t graph_add_noted(hipGraphNode_t* n, hipGraph_t g, const hipGraphNode_t* deps, size_t nd, const hipKernelNodeParams* p) {
+    if (p->func == (void*)sum_kernel) sum_graphs.insert(g);
+    return counted_add(n, g, deps, nd, p);
+}
+hipError_t graph_instantiate_noted(hipGraphExec_t* x, hipGraph_t g, hipGraphNode_t* at, char* log, size_t size) {
+    const bool sum = sum_graphs.erase(g) > 0;
+    const hipError_t e = counted_instantiate(x, g, at, log, size);
+    if (sum && e == hipSuccess) sum_execs.insert(*x);
+    return e;
+}
+hipError_t graph_launch_behind_sum(hipGraphExec_t x, hipStream_t s) {
+    const bool mine = free_device == used[0];
+    if (mine && free_phase.load() >= 3) ++runs_behind_sum;
+    const hipError_t e = graph_launch_real(x, s);
+    if (mine && sum_execs.count(x)) {
+        ++sum_in_run;
+        sum_issued();
+    }
+    return e;
+}
 
 // Sums held under graph runs (docs/src/backends-gpu.md, Runs): a kernel form's sum stays held with the work around it, and the group's flush issues every member together.
 // The members have issued alike when a sum returns, decode steps around a sum give the oracle's bits, and a dropped view or a member taken into a second group issues the held group.
@@ -4175,6 +4247,135 @@ void held_sums() {
         require(entered, "held sums: member 0's graves thread never freed the dropped buffer, so a free between a held sum's launches is not checked");
         require(!threw && s < 5.0, "a held sum with a free on member 0's graves thread " + std::string(threw ? "gave up" : "waited") + " after " + std::to_string(s) + " s (free phase " + std::to_string(phase) + "): the free held member 1's launch behind member 0's sum");
         require(bits(group_sums::oracle(cs, false)), "a held sum with a free on a graves thread is not the oracle's");
+    }
+    // A wait for member 0's work on its graves thread that starts once member 0's part of a held sum is out never holds member 0's next launch behind that sum, whose peer part the host has not issued.
+    // The sum goes out once alone with an add behind it and once inside a graph run with a copy and a second run behind it, each time behind long work the awaited ticket covers.
+    {
+        group_sums::Case at = group_sums::make(2, width, seed++);
+        start(at);
+        const auto finish = [&] {
+            for (Backend* b : group) b->wait(b->submit());
+            at.start = group_sums::oracle(at, false);
+        };
+        // Under runs: seven adds leave with the stage copy at the first chunk, the sum and seven adds are one run, a copy ends it, and eight adds are the next run.
+        const auto step = [&](bool runs) {
+            if (runs) work(0, 7);
+            stage();
+            c->sum_into(xs, 1, width);
+            work(0, runs ? 7 : 1);
+            if (!runs) return;
+            group[0]->copy(*scratch[0], 0, *zero[0], 0, bytes);
+            work(0, 8);
+        };
+        free_set_real = f.hipSetDevice;
+        f.hipSetDevice = free_set;
+        f.hipModuleLaunchKernel = sum_noted;
+        stage();
+        c->sum_into(xs, 1, width);
+        finish();
+        f.hipModuleLaunchKernel = real_launch;
+        require(sum_kernel != nullptr, "held sums: the stream-wait check noted no sum kernel on member 0, so its trigger never fires");
+        // Four steps build the run that holds the sum at both of its halves.
+        f.hipGraphAddKernelNode = graph_add_noted;
+        f.hipGraphInstantiate = graph_instantiate_noted;
+        for (int i = 0; i < 4; ++i) {
+            step(true);
+            finish();
+        }
+        f.hipGraphAddKernelNode = counted_add;
+        f.hipGraphInstantiate = counted_instantiate;
+        require(!sum_execs.empty(), "held sums: no run was built that holds member 0's sum, so the sum under runs is not checked");
+        // Member 0's stream waits behind a word only the test sets, so the awaited ticket's work cannot be done before the test looks.
+        hip_check(f.hipSetDevice(used[0]), "hipSetDevice");
+        hip_check(f.hipHostMalloc((void**)&test_gate, sizeof(uint64_t), hipHostMallocCoherent), "hipHostMalloc");
+        void* gate_device = nullptr;
+        hip_check(f.hipHostGetDevicePointer(&gate_device, test_gate, 0), "hipHostGetDevicePointer");
+        for (const bool runs : {false, true}) {
+            const std::string how = runs ? " under graph runs" : "";
+            malloc_real = f.hipMalloc;
+            f.hipMalloc = malloc_noted;
+            BufferPtr dropped = group[0]->alloc(bytes);
+            f.hipMalloc = malloc_real;
+            // Both members' work is done and their recorded graves freed, so no earlier wait of a graves thread takes the armed one.
+            for (Backend* b : group) {
+                b->sync();
+                (void)b->memory_available();
+            }
+            caller_thread = std::this_thread::get_id();
+            stream_sync_real = f.hipStreamSynchronize;
+            event_sync_real = f.hipEventSynchronize;
+            f.hipStreamSynchronize = stream_sync_behind_launch;
+            f.hipEventSynchronize = event_sync_behind_launch;
+            f.hipModuleLaunchKernel = launch_behind_sum;
+            f.hipGraphLaunch = graph_launch_behind_sum;
+            free_real = f.hipFree;
+            f.hipFree = free_at_gate;
+            wait_at.store(0);
+            gated_frees.store(0);
+            open_frees.store(0);
+            host_store(test_gate, uint64_t(0));
+            hip_check(f.hipSetDevice(used[0]), "hipSetDevice");
+            hip_check(f.hipStreamWaitValue64(sum_stream, gate_device, 1, hipStreamWaitValueGte, ~0ull), "hipStreamWaitValue64");
+            // A launch that blocks behind the gate would hold the test for good, so the gate opens after 10 s and the check fails.
+            std::atomic<bool> looked{false}, gave_up{false};
+            std::thread watchdog([&] {
+                const auto until = clock::now() + std::chrono::seconds(10);
+                while (!looked.load() && clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                if (looked.load()) return;
+                gave_up.store(true);
+                open_gate();
+            });
+            group[0]->add({dropped.get(), 0}, {zero[0].get(), 0}, width);
+            free_phase.store(1);
+            dropped.reset();
+            group[0]->submit();
+            const bool entered = phase_reached(2, 2000);
+            if (!entered) open_gate();   // no wait to check, so nothing below may block behind the gate
+            const clock::time_point t0 = clock::now();
+            bool held = false;
+            const bool threw = throws([&] {
+                step(runs);
+                const Ticket a = group[0]->submit(), b = group[1]->submit();
+                // Every launch is out while the gate is closed: the graves thread is still in its wait and has freed nothing.
+                held = !gate_is_open() && wait_at.load() == 1 && !gated_frees.load();
+                looked.store(true);
+                open_gate();
+                group[0]->wait(a);
+                group[1]->wait(b);
+            });
+            looked.store(true);
+            watchdog.join();
+            open_gate();
+            const double s = seconds(t0);
+            // The graves thread wakes on its own time, so the test waits for its wait's return and its free before it reads them.
+            const auto back = clock::now() + std::chrono::seconds(10);
+            while (entered && (wait_at.load() != 2 || !(open_frees.load() + gated_frees.load())) && clock::now() < back) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            group[0]->sync();
+            (void)group[0]->memory_available();
+            f.hipFree = free_real;
+            free_target = nullptr;
+            f.hipGraphLaunch = graph_launch_real;
+            f.hipModuleLaunchKernel = real_launch;
+            f.hipEventSynchronize = event_sync_real;
+            f.hipStreamSynchronize = stream_sync_real;
+            const int phase = free_phase.exchange(0), came_back = wait_at.load(), early = gated_frees.load(), late = open_frees.load();
+            const int in_run = sum_in_run.exchange(0), kernels = kernels_behind_sum.exchange(0), execs = runs_behind_sum.exchange(0);
+            at.start = group_sums::oracle(at, false);
+            require(entered && phase == 4, "held sums: member 0's graves thread did not start its wait as member 0's part of the sum went out" + how + " (phase " + std::to_string(phase) + "), so that wait is not checked");
+            require(runs ? in_run == 1 && execs >= 1 : in_run == 0 && kernels >= 1, "held sums: member 0's sum did not go out" + std::string(runs ? " in a run with a run launched behind it" : " alone with an add launched behind it") + " (" + std::to_string(in_run) + " sums in runs, " + std::to_string(kernels) + " kernels and " + std::to_string(execs) + " runs behind), so the launch behind the sum is not checked");
+            require(held && !gave_up, "held sums: the graves thread's wait" + how + " was not in HIP with every member's launches out and the test's gate closed (wait " + std::to_string(came_back) + ", " + std::to_string(early) + " frees behind the gate" + (gave_up ? ", the gate opened by its 10 s limit)" : ")"));
+            require(came_back == 2 && early == 0 && late == 1, "held sums: the dropped buffer" + how + " was not freed once and only after the work it waited for (wait " + std::to_string(came_back) + ", " + std::to_string(early) + " frees before it, " + std::to_string(late) + " after)");
+            require(!threw && s < 5.0, "a held sum with a wait on member 0's graves thread" + how + " " + std::string(threw ? "gave up" : "waited") + " after " + std::to_string(s) + " s: the wait held member 0's launch after its part of the sum behind that sum");
+            if (threw) break;
+            require(bits(at.start), "a held sum with a wait on a graves thread" + how + " is not the oracle's");
+        }
+        f.hipSetDevice = free_set_real;
+        (void)f.hipHostFree(test_gate);
+        test_gate = nullptr;
+        sum_kernel = nullptr;
+        sum_stream = nullptr;
+        sum_graphs.clear();
+        sum_execs.clear();
     }
     // A member taken into a second group while the first group's sum is held issues the first group and unmarks it, so a wait on the second group finds every part it waits behind issued.
     if (d.size() < 3) {

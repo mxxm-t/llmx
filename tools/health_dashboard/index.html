@@ -3128,7 +3128,7 @@ function updateLiveRequests(raw, alignedWindows = null, alignWindows = false) {
   liveRequestSample = snapshot;
   state.liveRequests = {available: true, items: rows, total: live.total, omitted: live.omitted, stale: false, sampleAgeMs: 0, invalid: false}
 }
-function drawLiveRequests(view) {
+function drawLiveRequests(view, now) {
   const summary = $('live-requests-summary');
   const count = $('live-requests-count');
   const wrap = $('live-requests-table-wrap');
@@ -3167,6 +3167,14 @@ function drawLiveRequests(view) {
   if (!live.items.length) {
     summary.className = 'live-request-summary no-data';
     summary.textContent = omitted > 0 ? fmt(omitted) + ' live requests omitted by the API limit.' : 'No live requests in the latest runtime sample.';
+    if (live.total === 0 && omitted === 0 && now) {
+      const counts = [now.active, now.queued, now.paused];
+      const total = counts.every(n => Number.isSafeInteger(n) && n >= 0) ? now.active + now.queued + now.paused : 0;
+      if (total > 0) {
+        count.textContent = fmt(total) + (total === 1 ? ' request' : ' requests');
+        summary.textContent = 'Request details update with the next scheduler snapshot.';
+      }
+    }
     return
   }
   summary.className = 'live-request-summary';
@@ -4547,7 +4555,7 @@ function render() {
   const view = state.paused && state.view ? state.view: snapshot();
   const raw = view.latest || {
   };
-  drawLiveRequests(view.liveRequests);
+  drawLiveRequests(view.liveRequests, raw.requests?.now);
   const m = p => get(raw, p);
   const workMode = configureWorkRates(raw);
   const startupActive = !!view.startup && ['starting', 'failed'].includes(view.startup.status);

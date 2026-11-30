@@ -113,6 +113,8 @@ The Runtime configuration card shows the effective RoPE policy, factor, original
 - When `requests.live` is present, the live-request cards show the capped
   request IDs, phase, elapsed time and prominent PP/TG rates. Expand a card's
   token-counter details for prompt/reused/prefilled/published counts.
+  If the server reports active, queued or paused work before a snapshot has any rows,
+  the panel shows the request count until details arrive.
   Rates use counter changes across consecutive distinct runtime samples and
   their `sample_elapsed_ms` timestamps, not browser poll timing. A new or reset
   request has unavailable rates until two distinct snapshots are available;

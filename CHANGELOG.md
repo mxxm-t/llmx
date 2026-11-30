@@ -82,6 +82,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - GELU on Vulkan, ROCm and CUDA keeps its precision for negative inputs, as image encoders need ([GPU backends](docs/src/backends-gpu.md)).
 - `--mmproj` no longer runs a card out of memory: the fit leaves room for the vision encoder before the KV ([vision](docs/VISION.md)).
 - Qwen3.8-Flash-Next's MTP drafts after an image use the image's positions, as the model's layers do ([vision](docs/VISION.md)).
+- Monitor shows the server's request count while it waits for the first request details.
 - A tensor group no longer hangs when one of its cards fails; its sums give up after 30 seconds ([tensor split](docs/TENSOR-SPLIT.md)).
 - A load that keeps `--moe-stream-from` or `--expert-cache` layers on the host says why in one line ([usage](docs/USAGE.md)).
 - Vulkan prompt products over float weights sum in 256-input blocks, so long F32 rows stay near float32 rounding ([Vulkan](docs/VULKAN.md#kernel-notes)).

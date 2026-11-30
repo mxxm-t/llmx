@@ -1349,6 +1349,11 @@ The full server component on one Vulkan MI50 passed at 2c5984d4a with the publis
 **Landing.** With the landing stack land-20261132, whose gates are recorded there (Landing stack land-20261132, below).
 
 **Gotchas.** No user-visible change today, so no CHANGELOG line: every op a model uses on Vulkan is listed.
+## Monitor request count before detail sampling
+
+- Monitor shows the reported active, queued and paused request count if the detailed snapshot has no rows yet. A paused view retains the count it showed when paused.
+- The previous view showed zero live while one request was queued. The regression failed at 390 and 1440 px before the fix. All 24 dashboard tests pass, including the transition back to idle at both widths. The inline JavaScript parses.
+- Static presentation change prepared for fast-forward after the scoped Monitor, docs and dead-code checks. The collector and health contract are unchanged.
 
 ## CUDA sm_90 spill of the pushing held Q8_0 build (2026-11-23, SASS1, branch fix/cuda-sm90-held-push on main bfb7f517e)
 

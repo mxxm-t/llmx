@@ -32,6 +32,20 @@ class Rows(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "whole vocabulary"):
                 reference.llmx_rows(path, 3)
 
+    def test_routes_require_distinct_experts_in_range_for_each_row(self):
+        import struct
+        import minimax_file_reference as reference
+        with tempfile.TemporaryDirectory(prefix="minimax_routes_") as directory:
+            path = Path(directory) / "row.routes"
+            for ids in ((1, 0), (0, 0), (0, 3)):
+                with self.subTest(ids=ids):
+                    path.write_bytes(struct.pack("<4i4I6f", 7, 2, 2, 3, 0, 1, *ids, *([0.0] * 6)))
+                    if ids == (1, 0):
+                        self.assertEqual(list(reference.read_routes(path)[7][0]), [0, 1, 1, 0])
+                    else:
+                        with self.assertRaisesRegex(ValueError, "expert ids"):
+                            reference.read_routes(path)
+
     def test_routes_join_a_layers_records_and_refuse_a_cut_record(self):
         import struct
         import minimax_file_reference as reference

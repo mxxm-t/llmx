@@ -16,6 +16,7 @@
 #include "backends/devices.hpp"
 #include "core/fp16.hpp"
 #include "quant/quant.hpp"
+#include "device_absent.hpp"
 
 namespace {
 using backend::BufferPtr;
@@ -820,6 +821,7 @@ int main(int argc, char** argv) {
         if (argc >= 3 && std::string(argv[1]) == "--device") device = argv[2], at = 3;
         const bool timed = argc == at + 1 && std::string(argv[at]) == "--rates";
         if (argc != at + timed) throw std::runtime_error("usage: stream-ops-test [--device cpu|vulkan:N|rocm:N|cuda:N] [--rates]");
+        if (device_absent(device)) return 77;
         active_backend = backend::make_backend(device);
         active_device = device;
         // --rates prints the ops' times at Flash-Next's shapes instead of checking them.

@@ -24,6 +24,7 @@
 #include "backends/devices.hpp"
 #include "core/json.hpp"
 #include "gpu_core_hooks.hpp"
+#include "device_absent.hpp"
 
 namespace {
 using backend::Backend;
@@ -979,6 +980,7 @@ int main(int argc, char** argv) {
         const std::vector<float> qnorm = state_weight(state, "model.layers.1.self_attn.indexer.q_layernorm.weight", c.dim);
         const std::vector<float> knorm = state_weight(state, "model.layers.1.self_attn.indexer.k_layernorm.weight", c.dim);
         const RopeTables rope = rope_tables(c, 4096);
+        if (device_absent(device_name)) return 77;
         backend::BackendPtr device = backend::make_backend(device_name);
         const auto cases = fixture_cases(root);
         require(!cases.empty(), "HF reference has no QSA cases");

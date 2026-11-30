@@ -58,6 +58,12 @@ def read_routes(path):
         at += 4 * rows * n
         if len(ids) != rows * k or len(scores) != rows * n or sys.byteorder != "little":
             raise ValueError("a routes record cut short")
+        if not 0 < k <= n:
+            raise ValueError("layer %d has an invalid expert count" % layer)
+        for start in range(0, len(ids), k):
+            picked = ids[start:start + k]
+            if max(picked) >= n or len(set(picked)) != k:
+                raise ValueError("layer %d has out-of-range or repeated expert ids" % layer)
         have = layers.setdefault(layer, (array("I"), array("f"), k, n))
         if have[2:] != (k, n):
             raise ValueError("layer %d's records disagree on k or the expert count" % layer)

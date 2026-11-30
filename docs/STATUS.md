@@ -1087,6 +1087,15 @@ The full server component on one Vulkan MI50 passed at 2c5984d4a with the publis
 **Landing.** Ready for fast-forward.
 
 **Gotchas.** A short successful generation can finish between health polls.
+## File-exact reference expert selections (2026-11-24)
+
+**Goal.** Accept only valid top-k selections when the HF reference follows llmx's router ties.
+
+**Done.** The shared route reader rejects repeated and out-of-range expert IDs. Both cases failed the regression before the fix. All five MiniMax reference tests passed in the pinned HF environment, including bit identity on 64 and 272 fixture positions. The two saved 16k Inkling route files each have 786432 valid router rows.
+
+**Left.** Fast-forward after its applicable checks.
+
+**Gotchas.** The same expert may recur in different rows. Only repeats within a single selection are invalid.
 
 ## CUDA BF16 prompt tile (2026-11-21, CUDA105, branch cuda/bf16-prompt-tile on main c494eea6f)
 

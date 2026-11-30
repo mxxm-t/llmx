@@ -165,6 +165,8 @@ conversations and tools. There is no multi-user account or role system.
 
 ### In containers
 
+To connect Chat to a server you already run, start the published `ghcr.io/mxxm-t/llmx:chat-X.Y.Z` image. [Container commands](../../docs/RELEASE.md#the-images).
+
 On Linux, [docker/compose.yaml](../../docker/compose.yaml) runs `llmx serve` from the release image beside this companion, built from this directory and the monitor's `tools/health_dashboard` on `python:3.12-slim` ([README](../../README.md#server-and-chat-companion-in-containers) gives the commands).
 Both containers use the host's network and listen on `127.0.0.1` alone, so the companion keeps its loopback rules and needs no password, and the server is reachable from this machine only.
 One file, `docker/api-key`, holds a single key: the server reads it as its key file and the companion sends it upstream.

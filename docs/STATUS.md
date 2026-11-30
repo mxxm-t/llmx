@@ -1763,7 +1763,7 @@ lists made no remote media requests.
 - **Checks:** on the MI50 rig (Docker 29.8, Compose 5.5) with one locked card and Qwen3-0.6B Q8_0, both profiles of `mxxm/llmx` 0.2.0 came up; the server answered 401 without the key, the companion listed the model through the key and served its monitor, and a conversation's reply streamed back (15 and 12 delta events, Vulkan and ROCm) and was saved; `down` stopped both in about 2 seconds.
   The first run found that the companion embeds `tools/health_dashboard`, which the image now copies.
   The change is docs and a deployment file, so its gates are the `docs` and `dead-code` components, which pass, and it lands by fast-forward.
-- **Left:** a companion image in the release workflow, which would remove the build from a checkout, is a proposal for the owner.
+- The release workflow now publishes the companion image as `chat-X.Y.Z` and `nightly-chat`. The [image commands](RELEASE.md#the-images) run Chat or Monitor against an existing server.
 - **Gotchas:** the companion serves a non-loopback address only with a password and an HTTPS public origin, and Docker's published ports reach a container's own address, never its loopback, so both containers use the host network rather than a private one; the browser's port must be the companion's `--port`, which its Host check compares.
 
 ## Tile push (2026-11-22, SUMS36, branch products/tile-push-main on main aeecb4ec1; first built as products/tile-push-b2 84120c182 by CUTS15 to CUTS18 on c494eea6f)

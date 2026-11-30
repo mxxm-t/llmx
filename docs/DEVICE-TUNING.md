@@ -62,7 +62,7 @@ Percent of HBM always names its denominator: the MI50's nominal 1024 GB/s, or a 
 | First memory access | a kernel's first dependent L2 load 1.28 us, each later dependent load, glc load or atomic with return 0.25 us (one thread); a kernel cannot hide it, so a launch chain pays it per launch | | inkdec6/lr5 |
 | Clock | idle mclk 350 MHz; after 2-9 ms idle the core runs about 1478 MHz for 1.3-9 ms; a 2 ms idle costs the next gate+up 22% | power cap 225 W | A:12722, D:297, D:1467 |
 | Cross-card hop | 1.70-1.75 us one way (kernel polling own VRAM flag); 3.7-3.9 us through the CP barrier-AND | | bypass mb1c, sums4 |
-| Link | 14.25 GB/s push per pair, Gen4 x8; 9.0 each way duplex; renderD137 Gen3 x8 about 7 | | vksum17 D:419, sums29 |
+| Link | 14.25 GB/s push per pair, Gen4 x8; 9.0 each way duplex | | measured |
 | Sum ceilings | kernel_sum_ceiling 8.71 / 8.30 / 8.74 GB/s per member at W2/3/4; all-reduce 9.3 / 8.99 / 8.97 | | sums4, D:1323 |
 | Sum floor | per-epoch 3.9-5.4 us; real W4 decode sum 9.5 us = dispatch 2 + work 6.4 + re-arm 1.1 | small n | D:1294, D:1843 |
 | Sums against RCCL | per window 5.82 / 7.60 / 10.95 us vs RCCL 16.79 / 24.87 / 31.07 at 256 floats W2/3/4 | | STATUS, Sums timed per window of calls (2026-11-23) |

@@ -3,21 +3,13 @@
 ## R9700 tile crossover row (2026-11-29, branch tune/r9700-tile-from on main 2c9c29872)
 
 - **Done:** a `{"R9700", "AMD proprietary"}` row in `tuned_devices` with the measured `tile_from` values 32, 64, 40 and 112, in place of the defaults 32, 64, 64, 64 the card ran; sweep and ratios in DEVICE-TUNING.md (Tile crossover on the R9700).
-- **Left:** code review of the values; the landing's R9700 prompt timing around each threshold (for example 36 and 44 tokens on 8B Q4_K) with a kernel witness. PR 696 adds the same row with its own flags and rebases onto this one, keeping one row.
+- **Left:** a kernel witness at 60 tokens; the prompt timing is in Landing stack land-b3, below. PR 696 adds the same row with its own flags and rebases onto this one, keeping one row.
 - **Test:** no hosted runner has an R9700; the forced-kernel sweep on the box is the check (records in DEVICE-TUNING.md).
 ## Block drafters to the context's end (2026-11-28, branch fix/draft-span-context-end on main 381168f90; lands as two commits, the failing test and then the fix)
 - **Goal:** `generate` and `chat` with a DSpine, DFlash2 or DFlash drafter run to the end of the context they were sized for; Qwen3.6-27B Q8_0 with Qwen3.8-27B-DSpine-b16 on the 63-token chat prompt and `-n 256` stopped with "context length exceeded (320 tokens)".
 - **Done:** `Model::draft_span` gives the rows a chain writes, k and the anchor for DSpine, which cuts its block to the chain, instead of the whole block; `draft_begin` checks and prepares every ask for its chain's rows, those of the longest ask; `Model::draft_fit` and `spec::Proposer::fit` lower the proposer's count to the most whose rows fit, so a whole DFlash block that no longer fits drafts none; `generate` takes the room from the model's positions, not the plan's context. `drafters` runs each sidecar's generate to the fixture's context of 16: fails on main with "context length exceeded (16 tokens)" and passes with the fix (pve1, CPU build, `--only drafters --require-tools`, offload job 20261128-215542-861).
 - **Left:** a server batch's chain takes its longest ask's rows for every ask, so a short ask near its reservation's end can still be refused; the scheduler bounds each ask alone.
 - **Gotchas:** generate's room came from `context_length()`, the plan's context, which was never the bound; the tokens left were.
-## Held Q8_0 rows to nine spans (2026-11-29, branch held-nine on main 9326a5ea9)
-
-- **Goal:** the one-column int8 Q8_0 rows of six to nine spans of blocks (161 to 288 blocks on a 64-lane wave), Qwen3.6-27B's down projection at tensor width 2 (8704 values a member, 272 blocks), on the held build in place of the stepped two-row build, every output main's bits.
-- **Done:** `q8_0_half_held` stages the twin's scales `XD` a thread, so a workgroup of 256 threads stages more than 256 blocks' scales; `llmx_q8_0_half8_1h6` to `_1h9` in all five forms (plain, pushing, walking, pair, list); one member table set in `backend_core.hpp` (`kHeldSpans`, `kHeld`, `kHeldPush`, `kHeldWalk`, `kHeldPair`, `kHeldList`) that `rows_build`, `pair_build`, `list_build` and the push read; `q8_decode_bits` reaches the held rule's new edge (286 to 290 blocks) and its five- and six-span step (160 to 162), and `backend-rocm` counts the new names.
-- **Kernel rates (one MI50, gfx906 standalone builds with -DLLMX_DOT16, bits equal to main in every shape):** 5120 rows, us a call, main's stepped two-row build against the held build: 6144 values 47.73 against 42.72 (-10.5%), 7168 54.84 against 48.93 (-10.8%), 8192 62.13 against 55.33 (-10.9%), 8704 (27B tw2 down) 67.00 against 61.22 (-8.6%), repeated 67.28 against 61.14 (mbk/run.out).
-- **Model timing:** Qwen3.6-27B Q8_0, `bench --p 16 --n 128`, ROCm on renderD132-135, three interleaved rounds (ABC, CBA, ABC), host load 5-12, mean tok/s of main 9326a5ea9 / layout control (every held build compiled, main's five selected) / this branch: int8 tw2 46.71 / 46.50 / 47.50 (+1.7% on main, +2.2% on the control), int8 tw4 75.02 / 75.52 / 75.39 (tw4's down is 136 blocks, below six spans, so unchanged); f16 at tw2 and tw4 and Qwen3-0.6B and Qwen3-8B Q8_0 int8 and f16 on one card within the control's band (tm/summary). 27B int8 generated ids at tw2 and tw4 equal main's, and `llmx-backend-rocm-test types` and `pair` pass. 47.50 tok/s is 80 to 86% of the tw2 read ceiling of 55 to 59.
-- **Left:** the landing gates at the stack head.
-- **Gotchas:** a span holds about 11 VGPRs a lane, so six spans and more run below four waves a SIMD; the build wins anyway where it does because every step's loads issue before the first wait.
 ## SenseNova-Loop-9B (`sensenova_loop`) (2026-11-29, branch feat/sensenova-loop-na11 on main 2c9c29872)
 
 - **Goal:** first support of sensenova/SenseNova-Loop-9B, the Qwen3.5-9B backbone with layers 4-27 run twice and two mHC streams over them, designed in [SENSENOVA](SENSENOVA.md): CPU held to HF on the tiny fixture and the BF16 file, then Vulkan and ROCm; speed against mx-llama.cpp recorded.
@@ -25,7 +17,7 @@
 - **CPU (steps 2 to 5):** `hc_expand`'s order parameter (`CombOrder`) on the CPU, Vulkan and the GPU core; qwen35's layer pieces as free functions in `qwen35.hpp`, with `llmx-split-check` on Qwen3.5-0.8B Q4_K_M over `cpu,cpu` and `cpu,cpu,cpu` identical on the change and its base and qwen35 ids identity on the CPU (pve1 jobs 20261129-075134-31344 and 23113); the module `src/model/arch/sensenova_loop.hpp`, its registry entry and `arch-sensenova-loop`. The tiny golden `tests/data/sensenova_loop_reference.json` comes from HF 5.18.0 with the model's own modeling_sensenova_loop.py, pinned since 5.23.0 lacks the `Qwen3_5ModelOutputWithPast` the remote code returns; `sensenova-loop` holds every logit within 1.92e-6 of HF's (bound 2e-5), NLL within 1.13e-6 (bound 1e-5) and HF's 24 greedy ids.
 - **Storage:** the upstream 9B GGUF stores each physical layer under its first visit's execution layer, layers 28 to 31 at `blk.52` to `blk.55` (confirmed from the file's blocks 0-27, 52-55 and the MTP at 56); the first 9B generate refused with `missing tensor blk.28.attn_norm.weight`, which the tiny fixture, then storing by physical layer, had missed. `sensenova_loop::stored` names the block; the branch's first commit holds the CTest's plan and the tiny fixture storing that way, and fails `arch-sensenova-loop` and `sensenova-loop` (pve1 job 20261129-145349-29243: `visit 52 reads blk.28.attn_norm.weight`), and the second passes them.
 - **9B BF16 file:** `generate` on the CPU gives coherent text raw (`The capital of France is` -> ` Paris. Paris is the largest city in France.`) and with `--chat` (job 29243). `tools/gen_layered_reference.py` runs the loop checkpoint layered: `tests/data/layered_equality_sensenova_loop.json` shows the layered forward equal bit for bit to HF's whole loop model on the tiny fixture, and `tests/data/sensenova-loop-9b` holds the file's checkpoint goldens, file-exact for it since its 250 BF16 tensors equal the checkpoint's (pve1 job 20261129-144738-21200, docs/ASSETS.md). `tests/baseline_layered.py` holds the file to them at `FILE_EXACT_BOUNDS` and passes all 46 checks on the CPU (pve1 job 20261129-153736-26449, llmx 0.2.1+gb88e3394ca46, 6 threads): the 25 tokenizer cases, top-1 and 5 of 5 of the top five on the six prompts, and the four NLL cases batched and per token within 1.6e-6 to 4.8e-5 of HF's (bound 0.02), at the file's context 524288; the README's CPU column says Supported.
-- **Left:** the ROCm and CUDA compiles of `hc_expand`'s order and deepseek41 byte identity on the CPU and a device, which the landing runs with the Radeon VII check since the branch changes Vulkan and GPU-core code; the BF16 file's raw and chat-template 16k sequences against file-exact HF; then the device checks and steps 6 and 7 of SENSENOVA.md section 5.
+- **Left:** the BF16 file's raw and chat-template 16k sequences against file-exact HF; then the device checks and steps 6 and 7 of SENSENOVA.md section 5.
 - **Gotchas:** the GGUF fuses `attn_qkv_gate` (qkv rows, then gate) and `ssm_beta_alpha` (beta, then alpha), checked against the safetensors; Sinkhorn in probability space underflows at a logit spread above about 87 where HF's log space does not; a layer split cannot cut visits 4 to 51; the MTP layer is `blk.56.nextn`, after the 56 execution layers.
 
 ## README audit (2026-11-28, README2, branch docs/readme-audit on main ad781e61b)
@@ -116,6 +108,117 @@
   Timing, Qwen3.6-35B-A3B Q4_K_M on one MI50 with ROCm, main against the branch, 18 interleaved blocks: tg128 -0.17%, pp512 +0.11%, paired median -0.19%, control -0.04%, inside the rule.
   Radeon VII, Qwen3.5-0.8B Q4_K_M f16 and int8 on Vulkan: logits rows 939-954 differ from main by up to about 1e-3 with the same top tokens, each arm stable over two runs; the same command on an MI50, the CPU on Windows and Vulkan f32 on Windows are identical, 0.6B is identical, and every generated Vulkan shader is byte identical for qwen35.
   A control, main plus one unused inline function in `src/model/runtime.hpp`, built on Windows, equals the head and differs from main, so the difference is the Windows build's code layout and not a DFly2 path; the head's HF error was not re-measured since no executed path of qwen35 changed.
+
+## Landing stack land-b3 (2026-11-30, on main 2c9c29872, lands by fast-forward)
+
+**What lands.** Fourteen commits on main 2c9c29872, by fast-forward, in order: tune/r9700-tile-from (PR 715), tools/speed-matrix (PR 702, PR 710), cpuoff1/moe-step-down and cpuoff1/row-dots (PR 711, PR 712), fix/draft-span-context-end (PR 690), the DFly2 passes by drafts read (PR 713), feat/sensenova-loop (PR 714), the `matrix` change of `docs` (below), and this record.
+Two branches were taken out: graph15/held-nine (PR 703), whose kernels spill in the card-free CUDA test, and PR 692, whose new `server-spec` witness fails in 2 of 28 runs alone.
+The first commit of feat/sensenova-loop carried graph15/held-nine's STATUS block by a rebase; this record removes it.
+
+**The `matrix` check.** 43817b119 changes kernel paths after the matrix page's last commit 4b44fa903, and the touched families were not rerun.
+`docs` failed on that in a full clone; by decision it no longer does, and the stale table is a `covmat-table` line of `tools/speed_matrix.py alerts`, which `docs` prints as a note.
+Where the git history is missing or shallow, as in the hosted checkouts, `docs` prints that it was not checked; before it passed in silence.
+The sentence of [DEVICE-TUNING](DEVICE-TUNING.md), Speed coverage matrix, that the check fails a table older than the last kernel commit is stale until the table is regenerated; the page is left alone, as an edit would mark the old table as current.
+
+**Gates.** The tested head was 69504374f, and later gates ran at 492863d92; between 69504374f and this record only docs, four test files (reference_consumer, reference_generator, docs_check, test_speed_matrix) and tools/speed_matrix.py differ, no source and no CMake, so the results below carry.
+
+| gate | tree | result |
+|---|---|---|
+| ROCm CTest on MI50s | 69504374f | 100 of 100 |
+| Byte identity against main, ROCm at tw1, tw2, tw4 | 69504374f | 92 same, 0 different |
+| Byte identity against main, CPU | 69504374f | 20 same, 0 different |
+| CPU CTest; Vulkan CTest; card-free CUDA CTest | 69504374f | 94 of 94; 115 of 115; 4 of 4 |
+| Server on an MI50, Vulkan (`--only server`) | 69504374f | pass |
+| Byte identity against main, Vulkan and DeepSeek (CPU, ROCm, Vulkan) | 69504374f | 42 same, 0 different; DeepSeek auto and f32 give one hash |
+| CPU suite | 69504374f | 52 components pass; `reference-generator` and `reference-consumer` fail, stale tests, fixed at 492863d92 |
+| ROCm suite, one MI50, tw1 | 69504374f | 45 pass, 7 skip (tools absent), the same two fail |
+| ROCm suite, two MI50s, tw2 | 69504374f | 29 pass, 21 skip, the same two fail, `deepseek4` and `chat` fail (as on main, Gap gate below) |
+| `dead-code`, `docs`, `reference-generator`, `reference-consumer` | 492863d92, a copy without git history, where the `matrix` check cannot compare commits | pass |
+| `dead-code`, `docs` | this record's tree, a worktree with the whole git history | pass; `docs` notes the table behind 43817b119 |
+| `tests/test_speed_matrix.py` | this record's tree | 0 failures; fails at the commit before the `matrix` change |
+| Radeon VII | 492863d92 | CTest 116, 0 failed, `format-output-link` skipped; byte identity against main 18 same, 0 different (0.6B and 0.8B at auto, f32 and int8: logits, per-token and text) |
+| Hosted run | 492863d92 | run 46363868159 passed, Windows included (CTest 95 of 95, suite 99 pass); it fetched two commits, where `docs` compared the oldest fetched commit with itself, so its pass was no evidence for the `matrix` check; this record's head takes a hosted run of its own before it lands |
+
+**Gap gate on MI50s** (492863d92's tests against the 69504374f binaries and against main 2c9c29872's, ROCm gfx906, a components list of 18 at width 1 and 2, three more at width 1 over two cards): the stack and main give the same state for every component, the same skips (7, 19 and 2 lines) and the same failures.
+At width 1 all 18 pass; at width 2 six skip whole (`mxfp4`, `qwen35`, `minimax`, `inkling2`, `drafters`, `flags`), ten pass and two fail, `deepseek4` and `chat`, in both arms, the first with "inference: the DFly2 drafter does not run on a tensor group yet", the second on the sum transports timed at load; main's failing text is the stack's. The stack's run adds one unit test (131 against 130), which passes. Not run here: the DFly2 real pair (no pair configured), a tw4 tensor split, the stack's `sensenova-loop` component on a device, and several components that run on the CPU on ROCm (`drafters` probes, `decode-probe`, `device-reference`, `split`, the CPU parts of `inkling2`, `minimax`, `qwen35` and `vision`); a pass there is not a device result.
+
+**Timing.** ROCm on MI50s (gfx906), weights Q8_0, baseline main 2c9c29872 against the stack (69504374f): the table gives medians over every round outside 08:56 to 09:25, when file scans loaded the host, except the last six rounds of pp512, which are judged apart below; n counts the rounds, the change is the median of the per-round changes, and no round is dropped for its spread. Several rounds have one arm slow by 5 to 18 percent, on either side, cause not established. Rows with n=2 are thin.
+**Verdict.** One cell has a blocking rule written before its rounds (tw2 Inkling pp512), which does not block; for CPU MoE only the statistic of c5 and c6 was written before they ran. These two cells and the three others below land with their uncertainty stated, not as "no loss".
+- tw2 Inkling-2-Mini Q8_0 pp512 d0: main 1900.01, stack 1898.95, control 1897.84 tok/s (medians of six rounds' best repetitions, reconstructed as mean + sd/sqrt(3)); stack -0.15 percent, control -0.09; the rule written before the rounds (block only below -0.5 percent and more than 0.5 below the control) does not block. A loss under 0.5 percent is not excluded, and the stack reads lower by best repetition in seven of the first eight rounds and five of the six; the void block, which is not judged, reads lower in two of its five complete rounds.
+- CPU MoE pp64 (Qwen3.6-35B-A3B Q4_K_M, `--cpu-moe`, 8 threads, one MI50): main 49.01, stack 48.30 tok/s over all eight blocks, 48.95 against 48.88 in the two run under a written rule. No loss is shown by the pooled figures, and a loss under about 4 percent is not excluded. Blocks b3 and b4 lie 13 and 9 percent below main and differ from the six later blocks, which do not show it; the cause is open.
+- tw2 Inkling-2-Mini Q8_0 tg512 d0: main 88.63, stack 87.94 tok/s, -0.76 percent, lower in eight of nine rounds. Two of the rounds have a control (-0.27 and +0.17 percent against main), too few to clear or confirm a loss.
+- tw2 Qwen3.8-27B Q8_0 tg512 d16384: main 37.93, stack 37.40 tok/s, -0.16 percent (median of the round changes), lower in all five rounds, one of which has a control. A loss is not excluded.
+- Serving 27B Q8_0 tw2 c4: main 38.8 38.8, stack 37.3 38.6 tok/s, lower in both runs of one set, not repeated.
+
+| cell (tok/s) | n | main | stack | change |
+|---|---|---|---|---|
+| Inkling-2-Mini Q8_0 tw2 pp2048 d0 | 8 | 2384.35 | 2387.07 | +0.03% |
+| Inkling-2-Mini Q8_0 tw2 pp512 d0 | 7 | 1896.76 | 1891.72 | -0.13% |
+| Inkling-2-Mini Q8_0 tw2 tg512 d0 | 8 | 88.63 | 87.94 | -0.76% |
+| Inkling-2-Mini Q8_0 tw2 pp2048 d16384 | 6 | 1661.85 | 1668.36 | +0.38% |
+| Inkling-2-Mini Q8_0 tw2 tg512 d16384 | 6 | 72.61 | 72.58 | -0.01% |
+| Qwen3.8-27B Q8_0 tw2 pp2048 d0 | 2 | 724.26 | 729.04 | +0.68% |
+| Qwen3.8-27B Q8_0 tw2 tg512 d0 | 2 | 46.42 | 46.68 | +0.55% |
+| Qwen3.8-27B Q8_0 tw2 pp2048 d16384 | 5 | 263.41 | 263.49 | +0.03% |
+| Qwen3.8-27B Q8_0 tw2 tg512 d16384 | 5 | 37.93 | 37.40 | -0.16% |
+| Inkling-2-Mini Q8_0 tw4 pp2048 d0 | 4 | 3247.16 | 3247.03 | -0.12% |
+| Inkling-2-Mini Q8_0 tw4 tg512 d0 | 4 | 82.48 | 81.47 | +0.10% |
+| Inkling-2-Mini Q8_0 tw4 pp2048 d16384 | 2 | 2453.41 | 2455.32 | +0.08% |
+| Inkling-2-Mini Q8_0 tw4 tg512 d16384 | 2 | 69.54 | 69.59 | +0.06% |
+| Qwen3.8-27B Q8_0 tw4 pp2048 d0 | 2 | 1240.69 | 1239.39 | -0.10% |
+| Qwen3.8-27B Q8_0 tw4 tg512 d0 | 2 | 74.51 | 74.78 | +0.36% |
+| Qwen3.8-27B Q8_0 tw4 pp2048 d16384 | 6 | 459.86 | 460.65 | -0.01% |
+| Qwen3.8-27B Q8_0 tw4 tg512 d16384 | 6 | 61.03 | 60.62 | -0.03% |
+
+Where the arm medians and the change disagree (tw4 Inkling tg512 d0, 27B tg512 d16384 at tw2 and tw4), single slow stack rounds move the stack's median.
+
+Cells where the stack read lower in most rounds, every round in order (W is the disturbed window):
+tw2 Inkling tg512 d0: -0.54 -0.98 -0.03W -0.05 -3.24 -1.22 -5.22 -0.12 +0.92, the control (main with one unused function) -0.27 and +0.17 in the last two.
+tw2 Inkling pp512 d0, first eight rounds: -0.42 -0.13 -0.58W +1.13 +0.23 -7.78 -0.05 -1.05, with standard deviations of 8 to 15 percent in an arm of the +1.13 and -7.78 rounds. By the best of the three repetitions, -0.31 -0.13 -0.48W -0.88 -0.08 +0.97 -0.13 -0.45: the stack is lower in seven of eight. The control (main with one unused function) ran in the last two of them only: -0.22 -0.09 by mean, -0.19 +0.27 by best, too few to clear or confirm a loss of 0.1 to 0.5 percent.
+A block of six rounds with the control was then declared, every order of the three arms once on one pair of cards, with the rule above. The first such block was cut in its 17th run by a reboot of the host at 13:49:59 and is void: 16 of its 18 runs had finished, the last main run is partial and the last control run never started. Its rows, not used: main 1896.69 1898.76 1896.28 1896.05 1896.92, stack 1900.10 1896.90 1898.43 1896.67 1897.53 1897.08 (the last without a main run), control 1879.11 1898.31 1895.17 1897.13 1886.43 tok/s.
+No number of that block was read before the same rule was declared for a full new block, to which it was applied once (18 of 18 runs finished, no run lost). Score per run: the best repetition reconstructed as mean + sd/sqrt(3), exact only where the other two repetitions are equal.
+
+| round | main mean | stack mean | control mean | stack by score | control by score | tg128 main / stack / control |
+|---|---|---|---|---|---|---|
+| 1 | 1901.04 | 1899.11 | 1895.24 | -0.14% | -0.32% | 88.70 / 88.98 / 88.53 |
+| 2 | 1896.08 | 1894.21 | 1894.44 | -0.17% | -0.16% | 88.88 / 88.55 / 88.88 |
+| 3 | 1898.35 | 1895.04 | 1898.21 | -0.16% | -0.02% | 88.89 / 89.01 / 89.14 |
+| 4 | 1898.16 | 1898.77 | 1898.57 | +0.05% | +0.06% | 88.59 / 88.91 / 88.67 |
+| 5 | 1900.09 | 1898.81 | 1895.73 | -0.05% | -0.21% | 89.16 / 88.92 / 88.77 |
+| 6 | 1901.56 | 1897.16 | 1902.09 | -0.22% | +0.07% | 89.46 / 88.89 / 89.28 |
+
+Median by score: stack -0.146 percent, control -0.088, difference -0.059; the rule blocks only if the stack's median is below -0.5 and lies more than 0.5 below the control's; neither holds. By mean the medians are -0.10 and -0.05, by the printed best slice -0.13 and -0.11. The stack is below main in 5 of 6 rounds and the control in 4 of 6.
+tw2 27B tg512 d16384: -0.03 -0.15 -1.37 -0.16 -12.54, lower in all five; main 37.93 and stack 37.40 tok/s are the medians; the control read -12.51 in the last round, so that round does not separate them, and the other four have no control.
+CPU MoE, Qwen3.6-35B-A3B Q4_K_M, `--cpu-moe --threads 8 --p 64 --n 64 --r 3`, one MI50, pp64 in tok/s, every run of every block that has eight CPUs for its eight threads (b3, b4, c1 to c6; the control is main with one unused function):
+
+| set | arm | n | mean | median | sd | min | max |
+|---|---|---|---|---|---|---|---|
+| c5, c6 (rule written before they ran) | main | 12 | 48.95 | 48.94 | 2.04 | 46.39 | 52.32 |
+| | stack | 12 | 48.88 | 49.76 | 2.63 | 43.35 | 52.06 |
+| | control | 12 | 47.12 | 47.96 | 3.45 | 40.66 | 51.55 |
+| all eight blocks | main | 24 | 49.01 | 49.23 | 2.26 | 42.27 | 52.32 |
+| | stack | 24 | 48.30 | 48.83 | 3.25 | 38.28 | 52.06 |
+| | control | 20 | 48.51 | 49.31 | 3.34 | 40.66 | 51.94 |
+
+The stack is -0.13 percent by mean on c5 and c6 (one-sided 95 percent bound -3.6) and -1.45 percent over all blocks (bound -4.0); the control is -3.73 on c5 and c6 and -0.82 on c1 to c6, the only blocks it ran in, where the stack is +0.52.
+The pooled figures show no loss; b3 and b4 do, and c1 to c6 do not reproduce it (post hoc p about 0.01 for the difference). Losses under about 4 percent are not excluded: the smallest loss this design finds with 80 percent power is about 3.7 to 4.2 percent by the way it is computed (5.0 to 5.1 for c5 and c6 alone). The bounds take every block's change for one change, which b3 and b4 contradict.
+The blocks do not agree: the stack is below every main run of its own block in b3 (-13.3 percent) and b4 (-9.1), and between -2.0 and +8.7 in c1 to c6. The cause is open. Single control runs fell to 40.7 (main's lowest is 42.27, the stack's 38.28). The b4 load was the same as the later blocks', so load alone does not explain b4; b3's load was not compared. Reading the model header took 0.4 to 2.0 s in b3 and b4 against 0.2 s in the later blocks, unexplained.
+Beside the pool, a counter run of the same model with another command (p1, `--n 1 --r 8`): main 48.83 46.93, stack 46.22 46.42, control 49.22 50.04, the stack below every main and control run.
+The control is an unused function in another file, so it does not test the stack's own layout changes, and no same-file control was run.
+Blocks b1 and b2 ran eight threads on four CPUs and are not used: main 22.79 27.72 18.91 27.47, stack 24.75 24.96 28.09 18.08.
+The same runs give tg64: main 19.53, stack 22.87 tok/s over all eight blocks (control 19.66), +17 percent, the effect PR 711 and PR 712 are for.
+Other raw cells (the other pp512 cells, pp16384, tg16, tg128) were timed in the same rounds and are not on the decision list; tg16 is outside the landing template, and tw4 27B d0 tg16 is slower in all five clean rounds (median -0.52%, rounds -0.27 to -6.72) and is recorded, not explained. Other off-list medians below -0.5 percent, also unexplained: tw4 Inkling d0 tg16 -1.02 (n=6, control -0.87 in its one round), tw2 27B d16384 tg128 -1.56, tw4 Inkling d16384 tg16 -0.59 and tw4 Inkling d16384 pp16384 -0.52 (n=2 each). 22 queued repeats and controls were withdrawn unmeasured and not run; no measurement taken was removed for its value.
+Also taken for CPU MoE, with every layer on the CPU (`--device cpu`, 8 threads, p64, 4 runs, order M S K K S M): main 31.67 31.29, stack 30.86 31.33, control 30.91 29.94 tok/s; it does not run `--cpu-moe` and does not clear the cell. A second machine's run (order M S S M M S S M: 7.69 10.47 12.47 25.68 46.22 47.40 43.84 44.05 at host load 2 to 83) is unusable.
+Serving 27B Q8_0, set 2, two runs an arm, tok/s: tw2 c1 median per request main 44.9 45.4, stack 45.3 45.4; tw2 c4 aggregate main 38.8 38.8, stack 37.3 38.6; tw4 c1 main 73.6 55.2, stack 73.6 73.7; tw4 c4 aggregate main 58.4 48.8, stack 61.3 61.5. Set 1 varies more within an arm than between arms.
+Drafting, 27B tw2, M S S M, embedded (a rerun beside the block the window touched) and lookup,embedded: token ids and acceptance equal on both arms; stack 73.4 to 77.7 tok/s, main 73.4 to 77.8 apart from two hard runs at 65.3 and 67.2. The DSpine drafter on the 27B at tw2 fails on main (PR 690's bug), so it has no comparison.
+R9700 (Vulkan, AMD Windows driver, Qwen3-8B Q4_K, `--dtype int8`, reported as falling back to f16 paths, 3 rounds of 5 runs, mean tok/s of main 2c9c29872 / stack at 94dd4eee8, which has the landing head's device_profile and Vulkan source): pp24 333.8 / 333.9, pp36 331.5 / 331.7, pp44 333.0 / 389.0, pp60 335.3 / 516.5, pp72 448.5 / 448.1, pp100 612.1 / 611.9, pp120 720.0 / 719.9. The profile shows the tile kernel at 44 tokens and the row kernel at 36; there is no witness at 60.
+
+**Failures and gaps.** Failures: `deepseek4` and `chat` at width 2, in both arms (Gap gate, above), and the two stale reference tests of the first suites, fixed in the stack.
+Not run: the `sensenova-loop` component on a device, the tw4 tensor split, the DFly2 real pair, CUDA beyond the card-free tests.
+The first device suites ran without llmx's ROCm tools beside the binary; the gap gate reran 18 named components with every tool present, and a part of another component skipped for a missing tool was not rerun.
+Open in timing: CPU MoE pp64 blocks b3 and b4, tw2 Inkling pp512 and tg512 d0, tw2 27B tg512 d16384, serving tw2 c4; the first declared pp512 block is void.
+The DSpine drafter on the 27B at tw2 fails on main, so it has no comparison.
+No timing was taken of a same-file layout control.
 
 ## Landing stack land-b1 (2026-11-29, LANDB1 and LANDB2, on main 9326a5ea9, lands by fast-forward)
 
@@ -424,7 +527,7 @@ The int8 budget 0.0790 of docs/PRECISION.md is the tiny-fixture class budget, no
 - **Measured** (as the block below; one process each for main and the branch, interleaved three times, host load 6 to 17, medians): Qwen3.8-Flash-Next shape (2560, 512 experts, 10 picks, 640 rows, Q4_K gate and up, Q5_1 down) 4 workers rows 1 15.40 -> 2.97 ms, rows 4 54.0 -> 12.3 ms, 8 workers on 4 cores rows 1 10.23 -> 2.83 ms; Qwen3.6-35B-A3B Q4_K_M rows 1 1.235 -> 1.024 ms, rows 4 4.62 -> 3.59 ms (the block below's change); Q8_0 and DeepSeek MXFP4 within noise of the block below. Within-step phases at Flash-Next rows 1: down 11.9 of 13.3 ms on main.
   Every output of the step hashed as main's at nine shapes, rows 1 to 8, op and base, f16 and f32, except the NaN payloads of the Q2_K/Q3_K shape whose random scales make NaN weights; with NaNs made one pattern the hashes match.
 - **Model cell:** with the block below, Qwen3.6-35B-A3B Q4_K_M `--cpu-moe` on one MI50 decodes at 11.22 tok/s against main's 9.90, the same 32 greedy ids (the block below gives the setup). Qwen3.8-Flash-Next UD-Q4_K_XL `--n-cpu-moe 8` on four MI50s on ROCm, `--threads 8`, run main, branch, branch, main at host load 19 to 28, decodes at 18.02 tok/s (16.58, 19.46) against main's 9.10 (8.08, 10.11), the same 32 greedy ids; pp64 81.6 against main's 79.2 (main's first run, 59.9, read cold pages).
-- **Left:** the landing gates of a kernel change.
+- **Left:** nothing for this change; it lands with land-b3, whose record gives the gates (Landing stack land-b3, below).
 - **Gotchas:** an add of two NaNs returns the first operand's payload, and GCC may swap the operands of a commutative add, so a NaN's payload is not held; four operand orders of the vector sum all gave the same payloads, unlike main's scalar loop.
 
 ## CPU MoE step down products by expert (2026-11-29, branch cpuoff1/moe-step-down on main f92898f77)
@@ -445,7 +548,7 @@ The int8 budget 0.0790 of docs/PRECISION.md is the tiny-fixture class budget, no
 
   Every output of the step (y, gate, up, activations, scores), op and base, f16 and f32, rows 1 to 8, hashed the same as main's at nine shapes including `moe::inputs`' zero, huge, tiny and NaN rows. Reading an expert's gate and up rows once for all its entries as well gained 0 to 5% and is not taken.
 - **Model cell** (Qwen3.6-35B-A3B Q4_K_M, `--cpu-moe`, one MI50 on ROCm, `--threads 8`, `bench --p 64 --n 64 --r 3`, main f92898f77 against this branch with cpuoff1/row-dots stacked at 4954874ac, run main, branch, branch, main at host load 20 to 24): tg64 9.26 and 10.53 tok/s on main (mean 9.90), 11.40 and 11.03 on the branches (mean 11.22), +13%; pp64 33.4 against 34.2 tok/s, within noise. 32 greedy tokens are the same ids in both arms. The cell holds both branches; this block's own share is the microbenchmark above.
-- **Left:** the landing gates of a kernel change.
+- **Left:** nothing for this change; it lands with land-b3, whose record gives the gates (Landing stack land-b3, below).
 - **Gotchas:** the products of a step take `entries * nin` floats of scratch beside the step (`step_products_`), 0.8 MB at 8 rows of Qwen3.8-Flash-Next.
 
 ## CPU MoE decode step for every weight type (2026-11-25, GENQ1 and GENQ2, branch gq/cpu-moe-step on main 63657ff21)

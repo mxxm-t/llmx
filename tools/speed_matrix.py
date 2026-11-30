@@ -41,11 +41,11 @@ CEILINGS = {
 }
 # Alert bounds (2026-11-28): fraction of the floor fit a cell reaches, by class; prompt products by fraction of peak.
 FLOOR_WIDE, FLOOR_PACKED, FLOOR_ROUTED, PROMPT_PEAK = 0.74, 0.625, 0.67, 0.35
-# Shape classes by rho, a call's byte time (a prompt product's time at peak) over its launches' fixed time (2026-11-29).
+# Shape classes by rho, a call's work (work_us) over its launches' fixed time (2026-11-29).
 # A launch-bound call is scored by its microseconds a launch past its bytes against LAUNCH_SLACK fixed costs, not by the floor fit, which its launches dominate.
 SHAPES = ((1.0, "launch"), (8.0, "mixed"), (float("inf"), "bound"))
 LAUNCH_SLACK = 1.25
-BYTE_RATIO_SLACK = 1.25   # a decode product of another type may take at most this many times its byte ratio to Q8_0's time
+Q8_RATIO_SLACK = 1.25   # a decode product of another type may take at most this many times its floor's ratio to Q8_0's floor, of Q8_0's time
 DROP, DROP_MAD, HISTORY = 0.10, 3.0, 5
 GATE_SLOWER = 0.05
 NOISE_FIXED = 3.0
@@ -103,30 +103,37 @@ def parse(text, rows, context):
 
 
 def products_ops(name, rows):
-    """Multiply-adds a call of a product cell does: rows x outputs x inputs, from its name."""
+    """Multiply-adds a call of a product cell does: rows x outputs x inputs, from its name; a glu runs gate and up, two projections of its shape, and the head computes the last row only."""
     m = re.search(r"(\d+(?:\+\d+)*)x(\d+)", name)
     if not m:
         return 0.0
-    nout = sum(int(x) for x in m.group(1).split("+"))
-    return 2.0 * rows * nout * int(m.group(2))
+    op = name.split()[0]
+    nout = sum(int(x) for x in m.group(1).split("+")) * (2 if op == "glu" else 1)
+    return 2.0 * (1 if op == "head" else rows) * nout * int(m.group(2))
+
+
+def work_us(c, fam, rows, name, bytes_):
+    """A call's work at the device's ceilings: a prompt product's time at peak, a smaller product's larger of its bytes at the read ceiling and its products at peak, a routed step's byte time."""
+    read = bytes_ / (c["read"] * 1e3)
+    ops = products_ops(name, rows) / (c["peak"] * 1e6) if fam == "product" else 0.0
+    return ops if fam == "product" and rows > 16 else max(read, ops)
 
 
 def shape_of(backend, gpu, fam, rows, name, bytes_, disp):
-    """A product's or routed step's shape class: launch, mixed or bound, by its byte time (a prompt product's time at peak) over its launches' fixed time."""
+    """A product's or routed step's shape class: launch, mixed or bound, by its work over its launches' fixed time."""
     c = CEILINGS.get((backend, gpu))
     if not c or fam not in ("product", "moe"):
         return ""
-    work = products_ops(name, rows) / (c["peak"] * 1e6) if fam == "product" and rows > 16 else bytes_ / (c["read"] * 1e3)
-    rho = work / (max(1, disp) * c["fixed"])
+    rho = work_us(c, fam, rows, name, bytes_) / (max(1, disp) * c["fixed"])
     return next(n for edge, n in SHAPES if rho < edge)
 
 
 def score(backend, gpu, fam, rows, name, us, bytes_, disp=1):
-    """(floor fit, T ops/s, fraction of peak): the floor is a fixed cost a launch the call makes plus its bytes at the read ceiling."""
+    """(floor fit, T ops/s, fraction of peak): the floor is a fixed cost a launch the call makes plus its work."""
     c = CEILINGS.get((backend, gpu))
     if not c or us <= 0:
         return 0.0, 0.0, 0.0
-    floor = (max(1, disp) * c["fixed"] + bytes_ / (c["read"] * 1e3)) / us if bytes_ else 0.0
+    floor = (max(1, disp) * c["fixed"] + work_us(c, fam, rows, name, bytes_)) / us if bytes_ else 0.0
     tops = products_ops(name, rows) / (us * 1e6) if fam == "product" and rows > 16 else 0.0
     return floor, tops, tops / c["peak"] if tops else 0.0
 
@@ -169,8 +176,8 @@ def cmd_run(a):
                         continue
                     for op, name, ctype, dev, wall, nbytes, disp, kern in cells:
                         fam, cls = classify(op, rows, ctx, tail)
-                        # The head computes the last row's logits only, so its prompt runs repeat its decode cell.
-                        if op == "head" and (rows > 16 or tail):
+                        # The head computes the last row's logits only, so larger runs repeat its one-row cell.
+                        if op == "head" and (rows > 1 or tail):
                             continue
                         if fam not in fams or (t == "" and fam not in ("attention", "delta")) or (t and t != types[0] and fam in ("attention", "delta", "norm")) or (tail and fam not in ("product", "moe")):
                             continue
@@ -200,22 +207,28 @@ def read_rows(paths):
 
 
 def key(r):
-    return (r["backend"], r["gpu"], r["model"], r["cell"], r["rows"], r["context"])
+    """A cell across repeats and nights; the phase parts a 16-row decode cell from the prompt tail of as many rows."""
+    return (r["backend"], r["gpu"], r["model"], r["cell"], r["rows"], r["context"], phase_of(r))
 
 
 def medians(rows):
-    """One row a cell: the median time over its repeats, with the spread kept."""
+    """One row a cell: the median time over its repeats, with its shape and scores computed from that time."""
     by = collections.defaultdict(list)
     for r in rows:
-        if r["status"] == "ok":
+        # The head repeats its one-row cell at every row count.
+        if r["status"] == "ok" and not (r["cell"].split()[0] == "head" and int(r["rows"]) > 1):
             by[key(r)].append(r)
     out = {}
     for k, rs in by.items():
         us = sorted(float(r["us"]) for r in rs)
         m = dict(rs[0], us="%.2f" % statistics.median(us))
         f = float(m["us"]) / float(rs[0]["us"]) if float(rs[0]["us"]) else 1.0
-        for col in ("floor_pct", "peak_pct", "gbs", "tops"):
-            m[col] = "%.3f" % (float(rs[0][col]) / f) if f else rs[0][col]
+        m["gbs"] = "%.3f" % (float(rs[0]["gbs"]) / f) if f else rs[0]["gbs"]
+        n, nbytes, disp = int(m["rows"]), float(m["bytes"]), int(float(m["dispatches"] or 1))
+        floor, tops, peak = score(m["backend"], m["gpu"], m["family"], n, m["cell"], float(m["us"]), nbytes, disp)
+        shape = shape_of(m["backend"], m["gpu"], m["family"], n, m["cell"], nbytes, disp)
+        cls = re.sub(r" (launch|mixed|bound)$", "", m["class"]) + (" " + shape if shape else "")
+        m.update({"floor_pct": "%.3f" % floor, "tops": "%.3f" % tops, "peak_pct": "%.3f" % peak, "shape": shape, "class": cls})
         m["n"] = len(us)
         out[k] = m
     return out
@@ -225,6 +238,10 @@ def floor_bound(r):
     if r["family"] == "moe":
         return FLOOR_ROUTED
     return FLOOR_WIDE if r["type"] in WIDE else FLOOR_PACKED
+
+
+def floor_us(r, c):
+    return max(1, int(float(r.get("dispatches") or 1))) * c["fixed"] + work_us(c, r["family"], int(r["rows"]), r["cell"], float(r["bytes"]))
 
 
 def short_cell(r):
@@ -241,8 +258,14 @@ def shortfalls(cells):
         us, nbytes, disp, rows = float(r["us"]), float(r["bytes"]), max(1, int(float(r.get("dispatches") or 1))), int(r["rows"])
         if phase_of(r) in ("decode", "tail") and nbytes and us >= NOISE_FIXED * c["fixed"]:
             # A spaced decode wall under NOISE_FIXED launches is within the spacer subtraction's noise (docs/DEVICE-TUNING.md, Speed coverage matrix), so it is not scored.
-            shape = r.get("shape") or shape_of(r["backend"], r["gpu"], r["family"], rows, r["cell"], nbytes, disp)
-            if shape == "launch":
+            shape = shape_of(r["backend"], r["gpu"], r["family"], rows, r["cell"], nbytes, disp)
+            if r["family"] == "product" and rows > 1:
+                # Past the launches, bytes are held to the byte bound and products to the prompt bound, whichever takes longer.
+                want = LAUNCH_SLACK * disp * c["fixed"] + max(nbytes / (c["read"] * 1e3 * floor_bound(r)), products_ops(r["cell"], rows) / (c["peak"] * 1e6 * PROMPT_PEAK))
+                if us > want:
+                    pct = 100 * score(r["backend"], r["gpu"], r["family"], rows, r["cell"], us, nbytes, disp)[0]
+                    out.append((want / us, r, "%.1f us, bound %.1f (%.0f%% of floor fit)" % (us, want, pct)))
+            elif shape == "launch":
                 per = (us - nbytes / (c["read"] * 1e3)) / disp
                 if per > LAUNCH_SLACK * c["fixed"]:
                     out.append((LAUNCH_SLACK * c["fixed"] / per, r, "%.1f us a launch past its bytes, bound %.1f" % (per, LAUNCH_SLACK * c["fixed"])))
@@ -252,16 +275,17 @@ def shortfalls(cells):
                     out.append((floor / b, r, "%.0f%% of floor fit, bound %.0f%%" % (100 * floor, 100 * b)))
         if r["family"] == "product" and phase_of(r) == "prompt" and 0 < float(r["peak_pct"]) < PROMPT_PEAK:
             out.append((float(r["peak_pct"]) / PROMPT_PEAK, r, "%.0f%% of peak, bound %.0f%%" % (100 * float(r["peak_pct"]), 100 * PROMPT_PEAK)))
-    # A decode product of a packed type that takes much more than its byte share of the same shape's Q8_0 time.
+    # A decode product that takes much more of the same shape's Q8_0 time than its floor, launches and work, is of Q8_0's floor.
     q8 = {(r["backend"], r["gpu"], r["model"], re.sub(r" t\d+", "", r["cell"]), r["rows"], phase_of(r)): r for r in cells.values() if r["type"] == "Q8_0"}
     for r in cells.values():
         q = q8.get((r["backend"], r["gpu"], r["model"], re.sub(r" t\d+", "", r["cell"]), r["rows"], phase_of(r)))
-        if not q or r is q or r["family"] != "product" or float(q["us"]) < NOISE_FIXED * CEILINGS.get((r["backend"], r["gpu"]), {"fixed": 0})["fixed"] or phase_of(r) != "decode" or not float(q["bytes"]) or not float(q["us"]):
+        c = CEILINGS.get((r["backend"], r["gpu"]))
+        if not q or not c or r is q or r["family"] != "product" or phase_of(r) != "decode" or not float(q["bytes"]) or min(float(q["us"]), float(r["us"])) < NOISE_FIXED * c["fixed"]:
             continue
-        want = float(r["bytes"]) / float(q["bytes"])
+        want = floor_us(r, c) / floor_us(q, c)
         got = float(r["us"]) / float(q["us"])
-        if want and got > BYTE_RATIO_SLACK * want:
-            out.append((BYTE_RATIO_SLACK * want / got, r, "%.2fx Q8_0's time for %.2fx its bytes" % (got, want)))
+        if got > Q8_RATIO_SLACK * want:
+            out.append((Q8_RATIO_SLACK * want / got, r, "%.2fx Q8_0's time for %.2fx its floor" % (got, want)))
     return sorted(out, key=lambda x: x[0])
 
 
@@ -416,7 +440,7 @@ def cmd_table(a):
     commits = sorted({r["commit"] for r in rows})
     lines = [BEGIN, "", "### Generated %s at main %s" % (dates[-1] if dates else "-", ",".join(commits)), "",
              "Generated by `python tools/speed_matrix.py table`; do not edit by hand. Each figure is the worst cell of its class: the percent of the floor fit (launch + bytes / read ceiling) for decode products and routed steps, the percent of peak for prompt products, and microseconds a call for attention, the delta step and norms.",
-             "Launch-bound decode classes give microseconds a launch past their bytes; ~ is a decode wall under the noise line; the file column is cells at the file's own types, in microseconds.",
+             "Launch-bound decode classes give microseconds a launch past their work; ~ is a decode wall under the noise line; the file column is cells at the file's own types, in microseconds.",
              "A dash is a class the run did not reach; R is a type the backend refused, E a run that failed.", ""]
     groups = collections.defaultdict(dict)
     for r in cells.values():
@@ -426,7 +450,7 @@ def cmd_table(a):
         if c and small and us < NOISE_FIXED * c["fixed"]:
             v = "~"
         elif c and small and r["family"] == "product" and (r.get("shape") or "") == "launch":
-            v = "%.1f us/launch" % ((us - float(r["bytes"]) / (c["read"] * 1e3)) / max(1, int(float(r.get("dispatches") or 1))))
+            v = "%.1f us/launch" % ((us - work_us(c, r["family"], int(r["rows"]), r["cell"], float(r["bytes"]))) / max(1, int(float(r.get("dispatches") or 1))))
         else:
             v = float(r["floor_pct"]) * 100 if r["family"] in ("moe",) or (r["family"] == "product" and small) else \
                 float(r["peak_pct"]) * 100 if r["family"] == "product" else us

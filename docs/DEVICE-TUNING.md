@@ -940,12 +940,16 @@ Each cell is one TSV row: the kernels it took, its microseconds a call, its GB/s
 A ROCm cell takes the wall time, since ROCm's per-op stamps absorb host launch latency in decode (Measurement method, above); a Vulkan cell takes device time, or the wall where stamps overlap.
 
 Scores, with the constants in `tools/speed_matrix.py` (proposed 2026-11-28, to be tuned against the first nights):
-- Decode and tail products and routed steps: the fraction of the floor fit they reach, floor = a fixed cost for each launch the call makes (the bench's `dispatches`, two where the activations are quantized first) + bytes / read ceiling (`CEILINGS`: MI50 ROCm 3.3 us + bytes / 889 GB/s, RADV 4.1 us a dependent launch + bytes / 805, R9700 618 GB/s; Radeon VII has no measured ceiling, so its cells alert only on drops).
-  The bound is `FLOOR_WIDE` for Q8_0, F16, BF16 and F8_E4M3, `FLOOR_PACKED` for the packed types and `FLOOR_ROUTED` for routed steps.
-- Shape classes (2026-11-29): rho is a call's byte time (a prompt product's time at peak) over its launches' fixed time; under 1 the call is `launch` bound, under 8 `mixed`, else `bound`, and the class names it, so a 0.6B, 8B, 27B or 35B shape is read in its own class.
-  A launch-bound call is not held to the floor fit, which its launches dominate: it alerts when its microseconds a launch past its bytes exceed `LAUNCH_SLACK` fixed costs. On RADV with two launches the edges fall at 6.6 and 53 MB, so every Qwen3-0.6B product is launch bound.
-- A decode product of another type that takes more than `BYTE_RATIO_SLACK` times its byte share of the same shape's Q8_0 time, which is the Q4/Q5/Q6 decode at 1.3x Q8_0 that bandwidth puts at 1.7-1.9x.
-- Prompt products: the fraction of the device's f16 peak (`PROMPT_PEAK`).
+- Decode and tail products and routed steps: the fraction of the floor fit they reach, floor = a fixed cost for each launch the call makes (the bench's `dispatches`, two where the activations are quantized first) + its work (`work_us`), the larger of its bytes at the read ceiling and its products at the peak (`CEILINGS`: MI50 ROCm 3.3 us a launch and 889 GB/s, RADV 4.1 us a dependent launch and 805 GB/s, 26.5 T ops/s on both, R9700 618 GB/s; Radeon VII has no measured ceiling, so its cells alert only on drops); a routed step's work is its bytes alone.
+  The 26.5 T peak is the f16 one, so it is lenient for a row kernel on the int8 dot, whose own peak is about twice that.
+  At one row the bound is `FLOOR_WIDE` for Q8_0, F16, BF16 and F8_E4M3 and `FLOOR_PACKED` for the packed types, and at every row count `FLOOR_ROUTED` for routed steps.
+  At 2 to 16 rows a product alerts past `LAUNCH_SLACK` fixed costs a launch plus the larger of its bytes at that bound and its products at `PROMPT_PEAK` of peak, so a tail is held to what a prompt is.
+- Shape classes: rho is a call's work over its launches' fixed time; under 1 the call is `launch` bound, under 8 `mixed`, else `bound`, and the class names it, so a 0.6B, 8B, 27B or 35B shape is read in its own class.
+  A launch-bound call of one row is not held to the floor fit, which its launches dominate: it alerts when its microseconds a launch past its bytes exceed `LAUNCH_SLACK` fixed costs.
+- A decode product of another type that takes more than `Q8_RATIO_SLACK` times its floor's share of the same shape's Q8_0 time, launches included, which is the Q4/Q5/Q6 decode at 1.3x Q8_0 that bandwidth puts at 1.7-1.9x.
+- Prompt products: the fraction of the device's f16 peak (`PROMPT_PEAK`); a glu counts gate and up.
+- The head computes the last row only, so it is one cell, its one-row run.
+- A cell's shape and scores are computed from its median time when a file is read, so an older night is scored by the current rules; a 16-row decode cell and the 16-row tail are two cells in every median, drop and comparison.
 - Attention, the delta step and norms have no ceiling here, so they alert only on drops.
 - Alerts are one line a stream, `covmat-TYPE-FAMILY-PHASE-BACKEND-GPU`, with its worst cell and how many cells fall short, at most 20 lines (`--limit`); a device whose identity matches no `tuned_devices` row in `backends/device_profile.hpp` runs on the profile defaults and alerts as `covmat-profile-BACKEND-GPU`, and `speed_matrix.py profiles` lists each device's row.
 - A drop: slower than the median of the last `HISTORY` nights by more than `DROP` or `DROP_MAD` times their median deviation, on two nights running, so one slow night neither alerts nor rebases.

@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
-"""Checks of tools/speed_matrix.py's scoring: decode rows run at extent 1, shape classes, launch-bound scoring, alerts one line a stream under a cap, and DeviceProfile row matching (docs/DEVICE-TUNING.md, Speed coverage matrix)."""
+"""Checks of tools/speed_matrix.py's scoring: decode rows run at extent 1, shape classes, launch-bound scoring, alerts one line a stream under a cap, the stale table's alert, and DeviceProfile row matching (docs/DEVICE-TUNING.md, Speed coverage matrix)."""
 import contextlib
+import datetime
 import io
 import os
+import pathlib
+import subprocess
 import sys
 import tempfile
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
 import speed_matrix as sm  # noqa: E402
+
+import docs_check  # noqa: E402
 
 FAILS = []
 
@@ -15,6 +21,78 @@ FAILS = []
 def check(cond, what):
     if not cond:
         FAILS.append(what)
+
+
+def git(repo, *args):
+    subprocess.run(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"] + list(args), check=True, capture_output=True)
+
+
+def commit(repo, path, text):
+    path = os.path.join(repo, path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "c")
+
+
+def docs_matrix(repo, text):
+    """Whether the docs component passes on a tree at `repo` whose tuning page is `text`, with its other checks left out, and the note lines it prints."""
+    tree = docs_check.Tree.__new__(docs_check.Tree)
+    tree.texts = {docs_check.MATRIX_DOC: text}
+    out = io.StringIO()
+    with mock.patch.multiple(docs_check, Tree=lambda *a: tree, all_findings=lambda t, d: docs_check.matrix_findings(t), self_test=lambda *a: (True, 0)), \
+         mock.patch.multiple(docs_check.common, ROOT=repo, read_tree=lambda: ({}, []), load_known_findings=dict), \
+         mock.patch.object(docs_check, "comment_allowance", lambda t: ({}, {})), contextlib.redirect_stdout(out):
+        ok = docs_check.run()
+    return ok, "\n".join(l for l in out.getvalue().splitlines() if "note, not a finding" in l)
+
+
+def check_stale_table(d):
+    """A kernel commit after the table's alerts every night and fails no tree, and a tree without the history to tell says so, as an alert and in the docs component."""
+    page = "## Speed coverage matrix\n\n### Generated %s at main 0123abc\n" % datetime.date.today().isoformat()
+    rows = os.path.join(d, "stale.tsv")
+    write(rows, [row("qkv 2048+1024+1024x1024 t8", 1, 14.0, 4456448, 2)])
+
+    def alerts(repo, *more):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            sm.main(["speed_matrix.py", "alerts", rows, "--repo", repo, *more])
+        return [l for l in out.getvalue().splitlines() if "covmat-table" in l]
+
+    repo = os.path.join(d, "repo")
+    os.mkdir(repo)
+    git(repo, "init", "-q")
+    commit(repo, "src/backends/gpu/a.gpu", "1")
+    commit(repo, docs_check.MATRIX_DOC, page)
+    commit(repo, "src/server/a.hpp", "1")
+    check(alerts(repo) == [], "stale table: a current table alerts: %r" % alerts(repo))
+    check(docs_matrix(repo, page) == (True, ""), "stale table: docs on a current table: %r" % (docs_matrix(repo, page),))
+    commit(repo, "src/backends/gpu/a.gpu", "2")
+    got = alerts(repo)
+    check(len(got) == 1 and "changes a kernel path" in got[0], "stale table: no alert: %r" % got)
+    got = alerts(repo, "--limit", "0")
+    check(len(got) == 1, "stale table: the limit cut its alert: %r" % got)
+    check(alerts(repo, "--rev", "HEAD~1") == [], "stale table: the revision before the kernel commit alerts")
+    ledger = os.path.join(d, "streams.tsv")
+    with open(ledger, "w", encoding="utf-8") as f:
+        f.write("covmat-table\towner\trunning\n")
+    check(alerts(repo, "--ledger", ledger) == [], "stale table: alert despite its ledger row")
+    ok, note = docs_matrix(repo, page)
+    check(ok and "changes a kernel path" in note, "stale table: docs must note it and not fail: %r %r" % (ok, note))
+
+    # Without the whole history, or the revision, nothing is known of the table.
+    shallow, none = os.path.join(d, "shallow"), os.path.join(d, "none")
+    git(d, "clone", "-q", "--depth", "2", pathlib.Path(repo).as_uri(), shallow)
+    os.mkdir(none)
+    for what, where in (("a shallow clone", shallow), ("no history", none)):
+        got = alerts(where)
+        check(len(got) == 1 and "not checked" in got[0] and "git history" in got[0], "stale table: %s alerts %r" % (what, got))
+        check(alerts(where, "--ledger", ledger) == got, "stale table: %s is hidden by the ledger row" % what)
+        ok, note = docs_matrix(where, page)
+        check(ok and "not checked" in note, "stale table: docs on %s: %r %r" % (what, ok, note))
+    got = alerts(repo, "--rev", "gone")
+    check(len(got) == 1 and "not checked" in got[0], "stale table: an unknown revision alerts %r" % got)
 
 
 MI50 = "vulkan 4098:26273 AMD Instinct MI60 / MI50 (RADV VEGA20); radv Mesa 25.0"
@@ -77,7 +155,7 @@ def main():
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             sm.main(["speed_matrix.py", "alerts", path, "--limit", "20", "--source", src])
-        lines = out.getvalue().splitlines()
+        lines = [l for l in out.getvalue().splitlines() if "covmat-table" not in l]
         check(len(lines) == 21 and lines[-1].startswith("speed-matrix: 6 more"), "alerts: %d lines, last %r" % (len(lines), lines[-1:]))
         check(any("covmat-q8_0-product-decode-vulkan-gfx906: 30 cells short" in l for l in lines), "alerts: one line for 30 Q8_0 cells")
 
@@ -88,6 +166,11 @@ def main():
             sm.main(["speed_matrix.py", "alerts", path, "--source", src])
         check("covmat-profile-vulkan-gfx1201: %s runs on the DeviceProfile defaults" % R9700 in out.getvalue(), "alerts: R9700 on defaults: %r" % out.getvalue())
         check("covmat-profile-vulkan-gfx906" not in out.getvalue(), "alerts: MI50 has a tuned row")
+        # A git directory named by the environment, as a hook sets, would answer for the planted repositories.
+        for name in [n for n in os.environ if n.startswith("GIT_")]:
+            del os.environ[name]
+        os.environ["GIT_CEILING_DIRECTORIES"] = d
+        check_stale_table(d)
     check(sm.profile_row(MI50, sm.tuned_rows()) == "MI60 / MI50, radv", "tuned_rows: the tree's MI50 RADV row")
 
     for f in FAILS:

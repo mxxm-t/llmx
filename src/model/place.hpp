@@ -1117,19 +1117,30 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         resident = weights;
         for (const LookupCandidate& candidate : candidates) resident->tensors[candidate.tensor].row_source.reset();
     }
-    // A lookup's host admission counts the expert payload the host holds in its own memory beside the device as well; experts read in place from the mapping are page cache the kernel reclaims and count nothing.
+    // A lookup's host admission counts the expert payload the host holds beside the device as well; experts read from their file under the expert cache count nothing.
     size_t host_experts = 0;
-    if (!candidates.empty() && adds_host_for_experts(backends, request) && !experts_mapped) {
-        std::vector<size_t> counted;
-        for (size_t l = 0; l < plan.layers.size(); ++l)
-            if (ffn_on_host(request, plan.layers, l))
-                for (const Role& role : plan.layers[l].roles)
-                    if (role.part == Part::ffn && role.tensor && std::find(counted.begin(), counted.end(), *role.tensor) == counted.end()) {
-                        counted.push_back(*role.tensor);
-                        host_experts = backend::size_add(host_experts, weights.tensors[*role.tensor].bytes);
-                        host_experts = backend::size_add(host_experts, backend::size_mul(weight_scale_count(weights, *role.tensor), sizeof(float)));
-                    }
-        host_experts = backend::size_mul(backend::blocks_for(host_experts, core::page_size()), core::page_size());
+    if (adds_host_for_experts(backends, request) && !experts_mapped) {
+        // The feed-forward bytes of the routed layers the host holds, and of every routed layer, each tensor counted once.
+        const auto ffn_bytes = [&](bool host_only) {
+            std::vector<size_t> counted;
+            size_t bytes = 0;
+            for (size_t l = 0; l < plan.layers.size(); ++l)
+                if (host_only ? ffn_on_host(request, plan.layers, l) : plan.layers[l].routed)
+                    for (const Role& role : plan.layers[l].roles)
+                        if (role.part == Part::ffn && role.tensor && std::find(counted.begin(), counted.end(), *role.tensor) == counted.end()) {
+                            counted.push_back(*role.tensor);
+                            bytes = backend::size_add(bytes, weights.tensors[*role.tensor].bytes);
+                            bytes = backend::size_add(bytes, backend::size_mul(weight_scale_count(weights, *role.tensor), sizeof(float)));
+                        }
+            return backend::size_mul(backend::blocks_for(bytes, core::page_size()), core::page_size());
+        };
+        host_experts = ffn_bytes(true);
+        // The host's experts and the expert cache's rings stay in host memory for the model's life, so a host without room for both is refused before any split is tried.
+        const size_t rings = expert_rings(weights, plan, request, backends.size());
+        if (host_room && backend::size_add(host_experts, rings) > *host_room)
+            throw std::runtime_error(experts_flag + ": the host holds " + std::to_string(host_experts) + " of the model's " + std::to_string(ffn_bytes(false)) +
+                                     " expert bytes and " + std::to_string(rings) + " bytes of expert-cache rings, but has " + std::to_string(*host_room) +
+                                     " bytes free; give the CPU fewer layers or add devices");
     }
     // The fitted budget's reading of the devices is the one the split places its layers by, so both see the same settled memory.
     std::vector<DeviceBudget> budgets;
@@ -1233,6 +1244,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         const size_t rows = fitted_rows(request);
         Footprint fp = fit_footprint(weights, experts_host ? device_held_plan(plan, request) : plan, options, request);
         if (experts_host) reserve_slot(fp, weights, plan, request);
+        fp.host_state = backend::size_add(fp.host_state, host_experts);
         // A device expert cache's rings take host memory beside the split; its slots take what the split leaves each device (cached_slots).
         const size_t rings = experts_host ? expert_rings(weights, plan, request, backends.size()) : 0;
         const std::optional<size_t> room = host_room ? std::optional<size_t>(*host_room > rings ? *host_room - rings : 0) : std::nullopt;
@@ -1307,6 +1319,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             const std::vector<DeviceBudget> one = group_budgets(budgets, request.width, sum_width(plan));
             Footprint fp = footprint(weights, held, options, request.width);
             reserve_slot(fp, weights, plan, request);
+            fp.host_state = backend::size_add(fp.host_state, host_experts);
             const LayerSplit split = split_layers(fp, one, fitted_rows(request), request.shares, room, request.slots,
                                                   request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt, reply_rows(request));
             place.expert_slots = cached_slots(weights, plan, request, split, one);
@@ -1466,9 +1479,11 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
 }
 
 // The model fitted (plan_placement) and built (build_fitted); `fitted` runs before the first build and as each build is given up, dropping what it recorded.
+// `experts_from_file` says the CPU's experts stay the file's pages, read from the file, so the fit leaves them out of the host's room.
 inline PlacedModel place_model(const ModelWeights& weights, std::vector<backend::BackendPtr> backends, const PlacementRequest& request,
-                               ModelOptions options, const AdoptWeight& adopt = {}, const std::function<void()>& fitted = {}) {
-    return build_fitted(weights, plan_placement(weights, std::move(backends), request, options), request, adopt, fitted);
+                               ModelOptions options, const AdoptWeight& adopt = {}, const std::function<void()>& fitted = {}, bool experts_from_file = false,
+                               std::optional<size_t> host_room = core::host_memory_available()) {
+    return build_fitted(weights, plan_placement(weights, std::move(backends), request, options, {}, experts_from_file, host_room), request, adopt, fitted);
 }
 
 } // namespace infer

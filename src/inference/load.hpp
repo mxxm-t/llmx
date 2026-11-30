@@ -532,11 +532,12 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         reader_of(f);
         lookups.push_back({i, std::make_shared<const WeightRows>(t.type, size_t(t.shape[0]), size_t(t.shape[1]), readers[f], span.offset, span.bytes)});
     }
+    // Under a device expert cache every mode but direct leaves the CPU's experts as the file's pages, read from the file; otherwise they are mapped and warmed, or copied by direct, into memory the fit counts.
+    const bool experts_from_file = mode != LoadMode::direct && request.expert_cache;
     std::optional<PlannedModel> placement;
     if (!lookups.empty()) {
         if (report) report({"fit"});
-        // Under a device expert cache every mode but direct leaves the CPU's experts as the file's pages, read from the file; otherwise they are mapped and warmed, or copied by direct, into memory the fit counts.
-        placement = plan_placement(weights, backends, request, options, lookups, mode != LoadMode::direct && request.expert_cache);
+        placement = plan_placement(weights, backends, request, options, lookups, experts_from_file);
     }
     // A table read from its file reads through its own reader, so the payload is mapped only for weights a host reads in place; the table never joins the stream or the warming.
     if (mode == LoadMode::mapped || (mode == LoadMode::automatic && host)) gguf::map_payload(file);
@@ -606,6 +607,8 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
             }
         }
     }
+    // Read before the warming, whose pages Windows counts against what the host can take, so the fit counts the experts once.
+    const std::optional<size_t> host_room = core::host_memory_available();
     if (mode == LoadMode::mapped) {
         std::vector<size_t> warmed;
         for (size_t i : every) if (!external[i] && !plan.files[i].first) warmed.push_back(i);
@@ -628,7 +631,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     };
     if (!placement && report) report({"fit"});
     PlacedModel placed = placement ? build_fitted(weights, std::move(*placement), request, adopt, allocating)
-                                   : place_model(weights, std::move(backends), request, options, adopt, allocating);
+                                   : place_model(weights, std::move(backends), request, options, adopt, allocating, experts_from_file, host_room);
     // The host's composites are made side by side on as many threads as the host computes on, largest first, before any weight is streamed.
     // Their readers open first, since reader_of opens them lazily and the fill reads from several threads.
     if (!unfilled.empty()) {

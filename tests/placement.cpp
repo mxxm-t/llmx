@@ -1776,12 +1776,21 @@ void mapped_experts_fit() {
     std::string refused;
     try { infer::plan_placement(weights, {device}, request, options, {{tensor, source}}, false, room); }
     catch (const std::runtime_error& e) { refused = e.what(); }
-    require(refused.find("the host's") != std::string::npos, "experts in the host's own memory past what it can take were not refused by the host's budget");
+    unsigned long long held = 0, total = 0, rings = 0, left = 0;
+    require(std::sscanf(refused.c_str(), "--cpu-moe: the host holds %llu of the model's %llu expert bytes and %llu bytes of expert-cache rings, but has %llu bytes free",
+                        &held, &total, &rings, &left) == 4 && held >= stacks * GiB && left == *room,
+            ("experts in the host's own memory past what it can take were not refused by the flag's name: " + refused).c_str());
+    // A host with room for exactly its experts and rings has none for the table's staging and the rest of its state, which the lookup fit refuses by the host's budget.
+    std::string beside;
+    try { infer::plan_placement(weights, {device}, request, options, {{tensor, source}}, false, size_t(held + rings)); }
+    catch (const std::runtime_error& e) { beside = e.what(); }
+    require(beside.rfind("--cpu-moe: the host holds ", 0) != 0 && beside.find("the host's") != std::string::npos,
+            ("the lookup fit did not count the host's experts beside its other state: " + beside).c_str());
     std::string mapped;
     try { infer::plan_placement(weights, {device}, request, options, {{tensor, source}}, true, room); }
     catch (const std::runtime_error& e) { mapped = e.what(); }
     require(mapped.empty(), ("experts read in place from the mapping were counted as the host's own memory: " + mapped).c_str());
-    checked += 2;
+    checked += 3;
 }
 
 // One host budget for the lookup tables' hot rows and a server's evicted prefixes (infer::host_shares): the rows first, at most half the budget and at most their cap, the prefixes the rest;

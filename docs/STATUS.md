@@ -82,6 +82,12 @@ Qwen3.6-35B-A3B-MTP-Q8_0, greedy, 64 tokens, `ids:` lines: ROCm gfx906 dev build
 Qwen3.6-27B-MTP-Q8_0 on the same Vulkan pair gives main's ids with drafting off and on (drafts kept 15/15 13/15 10/14 10/14).
 **Left:** the landing gates: CTest, the CPU suite and byte identity at the landing head.
 **Gotchas:** on Vulkan the trunk's F32 gates now also get `prepare_matrix`'s padded copy, one row a layer, so the fit grows by that much; the values and the fused route are unchanged.
+## Host expert fit refusal (2026-11-30, branch host-expert-fit on main 2c9c29872; lands as two commits, the failing test and then the fix)
+- **Goal:** a host without room for the experts `--cpu-moe` or `--n-cpu-moe` puts on it, and the expert cache's rings, is refused by the flag's name before any split, instead of placing them and paging from disk (DeepSeek-V4.1-Flash's experts on a host without the room).
+- **Done:** `plan_placement` counts the host's routed feed-forward bytes whenever experts go to the host and are not read from the file, not only beside lookup tables, refuses by the flag's name before `fitted_kv`, and adds them to `fp.host_state` in the split and single-device paths; the loader passes `experts_from_file` (`--expert-cache` in every mode but direct) through `place_model` as well as the lookup path. `placement` checks a room of 1 parsed by name, one byte short of experts and rings refused, the edge not refused by name, the edge plus 64 MiB fitting, and experts read from the file not counted.
+- **Measured:** on one MI50 under Vulkan, Qwen3.6-35B-A3B Q4_K_M gives main 2c9c29872's 64 generated ids and text in 4 of 4 cases (two prompts under `--n-cpu-moe 12` and under `--cpu-moe --expert-cache 4G`), and the suite on `vulkan:0` passes with `baseline` skipped, its fixture models being absent there.
+- **Left:** landing gates: CPU CTest and suite, Qwen3-0.6B byte identity against main, the suite with the baseline fixtures, the hosted run.
+- **Gotchas:** mapped experts without `--expert-cache` are counted, as they are mapped and warmed into memory the fit counts; whether experts read from the file under `--expert-cache` should count for DeepSeek-V4.1 is undecided. The test leaves `expert_cache` off, so its rings are 0, and does not cover `--n-cpu-moe` with fewer layers than the model has.
 
 ## README audit (2026-11-28, README2, branch docs/readme-audit on main ad781e61b)
 

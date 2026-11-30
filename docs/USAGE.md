@@ -503,6 +503,8 @@ offloaded layer. `--threads` then sets the CPU's workers. With `--verbose` the p
 `--device cpu` alone, where the experts already run, `--cpu-moe` and a nonzero `--n-cpu-moe` are refused, naming the flag (`--n-cpu-moe 0` asks for none and is taken), and a model without routed
 layers refuses them on every device, the CPU included, naming the flag
 given.
+The experts the host holds and the expert cache's rings stay in host memory for the model's life, so a host without room for both is refused before any split is tried, naming the flag, as `--cpu-moe: the host holds X of the model's Y expert bytes and R bytes of expert-cache rings, but has Z bytes free; give the CPU fewer layers or add devices`.
+Under `--expert-cache` with any load mode but `direct` the CPU reads its experts from the file, and they do not count against that room.
 Over a `--device` list the same first `N` routed layers keep their experts on the CPU, whichever device runs their attention, and the fit gives each device its layers by what it holds without those experts, so the device with them takes more layers.
 A prompt then runs through the devices one after another rather than in chunks that overlap, and a server keeps one pass in flight.
 `generate`, `chat`, `logits`, `perplexity`,

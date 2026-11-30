@@ -266,6 +266,24 @@ class ReferenceConsumer(unittest.TestCase):
         for line in (r"  version +PASS", r"  perplexity +FAIL", r"  f32 +STOPPED", r"  moe +NOT RUN"):
             self.assertRegex(out, line)
 
+    def test_runner_reports_component_exception_location(self):
+        import run_tests
+
+        def read_followup():
+            raise TimeoutError("timed out")
+
+        args = ["run_tests.py", "--exe", sys.executable, "--only", "version,baseline", "--annotate"]
+        output = io.StringIO()
+        with patch.object(sys, "argv", args), patch.object(common, "EXE"), patch.object(common, "REQUIRED_DEVICE_TYPES"), \
+                patch.object(run_tests.version, "run", read_followup), patch.object(baseline, "run", return_value=True), contextlib.redirect_stdout(output):
+            self.assertEqual(run_tests.main(), 1)
+        log = output.getvalue()
+        self.assertRegex(log, r'reference_consumer\.py", line \d+, in read_followup')
+        self.assertIn("TimeoutError: timed out", log)
+        self.assertRegex(log, r"version\s+FAIL")
+        self.assertRegex(log, r"baseline\s+PASS")
+        self.assertIn("::error title=Suite components failed::version", log)
+
     def test_a_component_that_compared_nothing_is_a_skip(self):
         # A component that ran none of its comparisons returns common.SKIPPED, which the runner prints as SKIP, not PASS.
         import decode_probe, f32, moe, server, shards, split

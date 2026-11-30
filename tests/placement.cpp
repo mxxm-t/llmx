@@ -3683,6 +3683,43 @@ void experts_beside_split() {
         require(first && second && pl.embed_device == 1 && pl.output_device == 2, "the least room for a split with every expert on the CPU left a device without layers");
         ++checked;
     }
+    // The host's experts count against the host's room with no lookup table beside them: a room one byte short of the experts and rings is refused by the flag's name, and one with the rest of the host's state beside them fits.
+    {
+        size_t exps = 0;
+        for (const auto& t : infer::gguf_weights(moe).tensors)
+            if (t.name.find("_exps") != std::string::npos) exps += t.bytes;
+        auto host_fit = [&](size_t host_room, bool from_file = false) -> std::string {
+            std::vector<backend::BackendPtr> v{std::make_shared<SizedDevice>(), std::make_shared<SizedDevice>()};
+            for (auto& d : v) {
+                static_cast<SizedDevice*>(d.get())->room = size_t(1) << 30;
+                d->set_threads(1);
+            }
+            infer::PlacementRequest request;
+            request.names = {"a", "b"};
+            request.shares = {1, 1};
+            request.cpu_moe = -1;
+            infer::ModelOptions o;
+            o.kv_tokens = 128;
+            try {
+                infer::plan_placement(infer::gguf_weights(moe), v, request, o, {}, from_file, host_room);
+                return "";
+            } catch (const std::runtime_error& e) {
+                return e.what();
+            }
+        };
+        unsigned long long held = 0, total = 0, rings = 0, room = 0;
+        const std::string first = host_fit(1);
+        require(std::sscanf(first.c_str(), "--cpu-moe: the host holds %llu of the model's %llu expert bytes and %llu bytes of expert-cache rings, but has %llu bytes free",
+                            &held, &total, &rings, &room) == 4 && room == 1,
+                ("a host without room for its experts was not refused by the flag's name: " + first).c_str());
+        require(held >= exps && held == total, "the host's expert bytes under --cpu-moe left out a routed tensor");
+        const std::string short_by_one = host_fit(size_t(held + rings - 1));
+        require(short_by_one.rfind("--cpu-moe: the host holds ", 0) == 0, ("a host one byte short of its experts was not refused by the flag's name: " + short_by_one).c_str());
+        require(host_fit(1, true).rfind("--cpu-moe: the host holds ", 0) != 0, "experts read from their file under the expert cache were counted against the host's room");
+        require(host_fit(size_t(held + rings)).rfind("--cpu-moe: the host holds ", 0) != 0, "a host with room for exactly its experts and rings was refused for them");
+        require(host_fit(size_t(held + rings) + (size_t(64) << 20)).empty(), "a host with room for its experts and its other state refused the split");
+        ++checked;
+    }
     // A tensor group and a CPU listed among several devices are refused by the flag's name, the device reporting no free memory so the fit does not wait for it to settle.
     auto silent = std::make_shared<SizedDevice>();
     silent->unknown = true;

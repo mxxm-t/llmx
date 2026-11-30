@@ -22,7 +22,7 @@
 - **Done:** `q8_0_half_held` stages the twin's scales `XD` a thread, so a workgroup of 256 threads stages more than 256 blocks' scales; `llmx_q8_0_half8_1h6` to `_1h9` in all five forms (plain, pushing, walking, pair, list); one member table set in `backend_core.hpp` (`kHeldSpans`, `kHeld`, `kHeldPush`, `kHeldWalk`, `kHeldPair`, `kHeldList`) that `rows_build`, `pair_build`, `list_build` and the push read; `q8_decode_bits` reaches the held rule's new edge (286 to 290 blocks) and its five- and six-span step (160 to 162), and `backend-rocm` counts the new names.
 - **Kernel rates (one MI50, gfx906 standalone builds with -DLLMX_DOT16, bits equal to main in every shape):** 5120 rows, us a call, main's stepped two-row build against the held build: 6144 values 47.73 against 42.72 (-10.5%), 7168 54.84 against 48.93 (-10.8%), 8192 62.13 against 55.33 (-10.9%), 8704 (27B tw2 down) 67.00 against 61.22 (-8.6%), repeated 67.28 against 61.14.
 - **Model timing:** Qwen3.8-27B Q8_0 int8 at tw2, ROCm on renderD134-135 and its pair set, gfx906-only builds of stack 69504374f / this branch without the CUDA bound / this branch, three interleaved rounds (MNP, PNM, MNP), host load 11-24, mean tok/s: `bench --p 512 --n 128` tg128 46.54 / 47.09 / 47.52 (+2.1% on the stack), `--p 2048 --n 512` tg512 46.57 / 47.19 / 47.36 (+1.7%), pp512 719.0 / 718.9 / 718.8 and pp2048 727.6 / 723.2 / 726.4, flat. The first round, on Qwen3.6-27B Q8_0 with `bench --p 16 --n 128` against main 9326a5ea9 and a layout control (every held build compiled, main's five selected), gave int8 tw2 46.71 / 46.50 / 47.50, int8 tw4 75.02 / 75.52 / 75.39 (tw4's down is 136 blocks, below six spans, so unchanged), and f16 at tw2 and tw4 and Qwen3-0.6B and Qwen3-8B Q8_0 int8 and f16 on one card within the control's band. 27B int8 generated ids at tw2 and tw4 equal main's, Qwen3.8-27B int8 tw2 ids equal the stack's, and `llmx-backend-rocm-test types` and `pair` pass. 47.5 tok/s is 80 to 86% of the tw2 read ceiling of 55 to 59.
-- **Left:** the landing gates at the stack head.
+- **Left:** nothing for this change; it lands with land-b4, whose record gives the gates (Landing stack land-b4, below).
 - **Gotchas:** a span holds about 11 VGPRs a lane, so six spans and more run below four waves a SIMD; the build wins anyway where it does because every step's loads issue before the first wait.
 - **CUDA (2026-11-29, held-nine):** the card-free cuda-sass check failed on the first push: the pushing and walking forms of six to nine spans, held to four blocks an SM (64 registers) by `LLMX_TILE8_BOUNDS(4)`, spilled on sm_70 to sm_120. On CUDA those forms now take one block an SM, which HIP's launch bounds ignore, so the gfx906 code objects keep their machine code and resource notes (the bundles differ only in the `__hip_cuid` hash of the source path), and a 32-lane wave's held rule stops at five spans (`kHeldSpans32`), so CUDA and wave32 HIP targets keep main's selection; their six to nine spans (81 to 144 blocks) are untimed on a device.
 
@@ -178,6 +178,174 @@ Qwen3.6-27B-MTP-Q8_0 on the same Vulkan pair gives main's ids with drafting off 
   Timing, Qwen3.6-35B-A3B Q4_K_M on one MI50 with ROCm, main against the branch, 18 interleaved blocks: tg128 -0.17%, pp512 +0.11%, paired median -0.19%, control -0.04%, inside the rule.
   Radeon VII, Qwen3.5-0.8B Q4_K_M f16 and int8 on Vulkan: logits rows 939-954 differ from main by up to about 1e-3 with the same top tokens, each arm stable over two runs; the same command on an MI50, the CPU on Windows and Vulkan f32 on Windows are identical, 0.6B is identical, and every generated Vulkan shader is byte identical for qwen35.
   A control, main plus one unused inline function in `src/model/runtime.hpp`, built on Windows, equals the head and differs from main, so the difference is the Windows build's code layout and not a DFly2 path; the head's HF error was not re-measured since no executed path of qwen35 changed.
+
+## Landing stack land-b4 (2026-11-30, on land-b3 9a0eb7446, lands by fast-forward)
+
+**What lands.** 27 commits of 19 branches, the two commits of PR 735 and this record: PRs 703, 716, 720, 718, 692, 719, 722, 704, 705, 707, 700, 721, 725, 727, 726, 724, 723, 729 and 733.
+The branch blocks give each change; this record gives the gates.
+PR 735 changes tools/speed_matrix.py, its test and docs only; its scoring had no separate review here.
+**What was tested.** The binaries are built from 245cc736e, before the rebase, on land-b3 492863d92.
+The tested head is 01f6571a2, which differs from 245cc736e in tests/backend_group.cpp, docs/TESTS.md and docs/STATUS.md only.
+These are the hashes before the rebase; they are not in main's history.
+"Base" is land-b3 (69504374f, whose src is that of 492863d92).
+Byte identity compares 245cc736e with main 2c9c29872, not with land-b3.
+After the rebase on 9a0eb7446, src, cmake, CMakeLists.txt and README.md equal those of 01f6571a2; the files that differ are in docs, CHANGELOG.md, tests/docs_check.py, tests/test_speed_matrix.py and tools/speed_matrix.py: land-b3's own changes, PR 735 and wording.
+The speed table in docs/DEVICE-TUNING.md was not regenerated at this head; a change of that file after the kernel commits quiets the table's stale check, so a quiet check says nothing about the table's age here.
+
+**Gates.**
+
+| gate | where | result |
+|---|---|---|
+| ROCm build, Vulkan build at 245cc736e | CPU | both built |
+| CTest, CPU build, at 01f6571a2 | CPU | 94 of 94 |
+| CTest, CPU build, at 245cc736e | CPU | 93 of 94: backend-group FAILS (below) |
+| CPU suite at 245cc736e | CPU | exit 0, baseline PASS |
+| ids, CPU (Qwen3-0.6B, Qwen3.5-0.8B, 27B, 35B) | CPU | 20 SAME, 0 DIFF |
+| CTest, ROCm build, four MI50s (245cc736e build with the backend-group binary of 01f6571a2 swapped in) | MI50 | 100 of 100; backend checks twice, exit 0 both times |
+| ids, four MI50s | MI50 | 38 SAME, 0 DIFF, 3 to 21 lines a row |
+| ids, one MI50 (27B int8 width 1 among them) | MI50 | 54 SAME, 0 DIFF |
+| ids, Vulkan rows (0.6B, 0.8B, 35B) and DeepSeek on CPU, ROCm and Vulkan | MI50 and CPU | 46 SAME, 0 DIFF |
+| ROCm suite, one card, first run | MI50 | 54 components, exit 0: 47 PASS, 7 SKIP (device-reference, half-weights, vision, split, tensor-split, decode-probe, drafters) |
+| ROCm suite, one card, 18 components, those 7 among them, with every tool beside the binary | MI50 | 18 of 18 PASS; inside them inkling2 skips the cut pass (it needs two devices) and vision skips two file-exact mmproj cases (files not on disk) |
+| device-reference, qwen35, deepseek4, inkling2 on a pair at width 1 | MI50 | 4 of 4 PASS |
+| whole ROCm suite on a pair at width 2 | MI50 | 54 ran: 38 PASS, 15 SKIP, 1 FAIL (below); its own docs and version ran without .git, so its docs result is no evidence |
+| tensor-split and server at width 4 | MI50 | 2 of 2 PASS; no base run to compare with |
+| server, minimax, inkling2 on Vulkan | MI50 | PASS |
+| flags on Vulkan | MI50 | first run FAIL, 1 case of 445; a run with a fixed CPU set PASS, 445 cases (below) |
+| Vulkan CTest, one MI50, at 245cc736e | MI50 | 114 of 115: backend-group FAILS (below) |
+| backend-group of 01f6571a2 in the Vulkan build and in the ROCm build | CPU, no card | 3 of 3 each, 4560 rows a run |
+| backend-group of 01f6571a2 on the CPU class that failed | CPU | 6 of 6, 4560 rows a run |
+| CUDA build, gpu-core, gpu-port, cuda-driver, cuda-sass | no card | 4 of 4 |
+| docs and dead-code at 01f6571a2 with the full git history | no card | both PASS (docs 0 findings, dead-code its 25 listed ones) |
+| docs at land-b3 492863d92, same way | no card | FAIL, one `matrix` finding (docs/DEVICE-TUNING.md behind 43817b1197ea); land-b3's record gives its later state |
+| docs, dead-code, version, test_speed_matrix, builds and CTest at the rebased head | CPU | @GATES@ |
+| hosted run of the landing head | hosted | not started |
+
+**Failures and how each was settled.**
+- backend-group: the routed check listed Q5_1 under f16 as a widened type, which the Q5_1 decode dots (PR 720) end. The case now compares with the same expert's one-column f16 product, bit for bit or both NaN; the other seven cases and every bound are unchanged. The old case failed 6 of 6 at 245cc736e and passed 6 of 6 at land-b3. Absolute values at random scales rest on q8-dots, whose values are made by the quantizer. No Vulkan card ran the corrected check.
+- deepseek4 at width 2 FAILS with the same two error lines as on main and land-b3: the DFly2 drafter does not run on a tensor group. Not fixed here.
+- flags on Vulkan: the likely cause is a CPU set narrowed while the component ran, which changes the automatic number of sampling threads between two runs of the same arguments. The failing run's own difference was not recorded. In 50 repeats each, main and the stack showed no difference and land-b3 showed one, in the control and in the flag arm.
+- The width 2 suite and the four-card ROCm run were each cut short once. Both were rerun whole, and the cut results are not used.
+- chat, reference-generator and reference-consumer PASS at width 2 here and FAIL in land-b3's run; main's run fails chat and deepseek4 only.
+
+**Skipped or not covered.**
+- 15 components skip at width 2 and are not tested there: flags, perplexity, f32, safetensors, bf16-tile, moe, int8, mxfp4, qwen35, minimax, sensenova-loop, inkling2, image, drafters and shards. land-b3's run skips the same ones.
+- Held Q8_0 builds of six to nine spans: their pair and list forms passed the unit check once on one MI50 (row lengths 6144, 7168, 8192 and 8704; the printed kernel names show the h6, h7, h8 and h9 build taken once in each form). The check is a patched copy of the backend test, not in this tree, and it ran once. The push and walk forms have no unit check either. Nine spans in a group and six at width 1 are reached by the 27B's ids; six, seven and eight in a group, and seven and eight at width 1, by no file at hand. Qwen3-14B Q8_0 at width 2 (nine spans) is in no check or cell.
+- The drafting rows are single runs with no sd; the first base run has the fastest prompt in 5 of 6 rows.
+- CTest (ROCm) ran on the 245cc736e ROCm build with one test binary swapped in, not on a build of 01f6571a2.
+- CUDA: the device code of the base and stack builds was compared as text on six targets (the base built twice, the stack once). Under F32 all 1830 kernels are equal; under int16 the stack has 120 new kernels (the six- to nine-span builds) and the two- to five-span builds are equal to the base on every target. Ten other kernel and target pairs differ, in families where two builds of the base differ as well, so the comparison cannot separate them from compile variation. The 120 new kernels did not run on CUDA, and whether CUDA selects them was not checked.
+- The BF16 shared-expert gate loads in the CPU CTest only at this head. The branch block records device loads of the file at its development build.
+- Drafts past an entries ring's headroom have no timing, and Inkling with `--drafter lookup` was not run on the real file.
+- The room changes (PRs 718 and 729) have no comparison of placement lines on real loads.
+- Unit tests skipped inside the width 1 (4) and width 2 (8) runs equal main's by count, not by name.
+- Inkling drafting with its DSpark sidecar cannot run: neither main nor the stack runs it beside this model.
+- The mapped-load change of PR 729 has no test of its own and no Windows run.
+- serve is untimed, plain and drafted, though PR 692 and PR 704 change the scheduler. The `--p 1000 --n 16` cell was not run.
+- The suite results at width 1, pair and width 2 were compared with main's and land-b3's by printed lines with the digits normalised, so a changed number inside a line is not seen.
+
+**Timing.** Base against stack on MI50s, ROCm, `--dtype int8`, `--r 3`, Qwen3.8-27B Q8_0 and Inkling-2-Mini Q8_0.
+`--cpu-moe` is Qwen3.6-35B-A3B Q4_K_M on one card, default dtype, 8 CPU threads.
+Round 1 runs base then stack, round 2 stack then base, both arms on the same cards; the rounds can be on other cards and beside other cells. The host was shared, with load 0.7 to 13.
+"Repeat" is the pair run once more after a round whose printed sd was over 1 percent of its mean. It stands beside the round and replaces nothing.
+Best repetition is mean + sd / sqrt(3), reconstructed for both phases; bench prints the single prompt runs, so the real prompt best exists, and no sign of a pair below base twice changes with it.
+The three repeats ran on other cards and another CPU set than the round they repeat.
+0.2.1 (ed836276d, built with the same image and flags) ran one round, last in round 1, on the 27B d0 cells only; those percents are one round against one round, and its pp2048 ran in 4 slices where base and stack ran in 1. 0.2.1 has no Inkling.
+
+| cell | round: base / stack, mean (sd) tok/s | best repetition % | mean % | 0.2.1 tok/s, stack round 1 against it % |
+|---|---|---|---|---|
+| 27B width 2 pp512 | r1 717.89 (0.22) / 718.60 (0.23) ; r2 732.28 (0.26) / 731.92 (0.02) | +0.10 -0.07 | +0.10 -0.05 | 641.56, +12.01 |
+| 27B width 2 tg128 | r1 46.77 (0.01) / 47.55 (0.00) ; r2 46.92 (0.02) / 47.72 (0.02) | +1.66 +1.70 | +1.67 +1.71 | 44.91, +5.82 |
+| 27B width 2 pp2048 | r1 743.70 (0.62) / 741.77 (0.35) ; r2 741.34 (0.20) / 742.17 (0.50) | -0.28 +0.14 | -0.26 +0.11 | 604.37, +22.76 |
+| 27B width 2 tg512 | r1 46.76 (0.05) / 47.55 (0.04) ; r2 46.77 (0.01) / 47.54 (0.05) | +1.68 +1.70 | +1.69 +1.65 | 44.91, +5.90 |
+| 27B width 2 pp2048 at 16384 | r1 263.04 (0.12) / 263.11 (0.06) ; r2 258.62 (3.93) / 263.18 (0.05) ; r2 repeat 264.96 (0.02) / 264.97 (0.01) | +0.01 +0.89 +0.00 | +0.03 +1.76 +0.00 | - |
+| 27B width 2 tg512 at 16384 | r1 37.87 (0.04) / 38.32 (0.06) ; r2 35.53 (0.20) / 38.32 (0.05) ; r2 repeat 38.06 (0.02) / 38.59 (0.01) | +1.22 +7.58 +1.38 | +1.19 +7.85 +1.39 | - |
+| Inkling width 2 pp512 | r1 1895.08 (0.52) / 1893.60 (1.38) ; r2 1890.36 (2.48) / 1893.67 (1.09) | -0.05 +0.13 | -0.08 +0.18 | - |
+| Inkling width 2 tg128 | r1 88.43 (0.15) / 88.34 (0.08) ; r2 89.09 (0.06) / 89.61 (0.06) | -0.15 +0.58 | -0.10 +0.58 | - |
+| Inkling width 2 pp2048 | r1 2382.11 (2.53) / 2379.13 (2.24) ; r2 2411.93 (0.87) / 2411.83 (1.44) | -0.13 +0.01 | -0.13 -0.00 | - |
+| Inkling width 2 tg512 | r1 88.65 (0.24) / 88.18 (0.35) ; r2 88.20 (0.42) / 87.96 (0.56) | -0.46 -0.18 | -0.53 -0.27 | - |
+| Inkling width 2 pp2048 at 16384 | r1 1693.58 (1.06) / 1690.63 (0.97) ; r2 1691.04 (0.25) / 1691.87 (0.77) | -0.18 +0.07 | -0.17 +0.05 | - |
+| Inkling width 2 tg512 at 16384 | r1 72.70 (0.16) / 72.48 (0.31) ; r2 72.57 (0.04) / 72.56 (0.04) | -0.18 -0.01 | -0.30 -0.01 | - |
+| 27B width 4 pp512 | r1 1201.86 (0.78) / 1201.32 (1.25) ; r2 1211.07 (1.48) / 1210.72 (0.99) | -0.02 -0.05 | -0.04 -0.03 | 825.18, +45.65 |
+| 27B width 4 tg128 | r1 74.69 (0.19) / 75.27 (0.07) ; r2 74.34 (0.16) / 75.06 (0.10) | +0.68 +0.92 | +0.78 +0.97 | 69.97, +7.40 |
+| 27B width 4 pp2048 | r1 1255.48 (0.52) / 1253.56 (0.18) ; r2 1240.97 (0.35) / 1241.00 (0.24) | -0.17 -0.00 | -0.15 +0.00 | 792.56, +58.17 |
+| 27B width 4 tg512 | r1 73.63 (0.40) / 74.93 (0.62) ; r2 74.74 (0.69) / 75.02 (0.49) | +1.93 +0.22 | +1.77 +0.37 | 69.41, +8.13 |
+| 27B width 4 pp2048 at 16384 | r1 458.99 (0.20) / 458.94 (0.14) ; r2 460.47 (0.12) / 460.46 (0.03) | -0.02 -0.01 | -0.01 -0.00 | - |
+| 27B width 4 tg512 at 16384 | r1 61.21 (0.07) / 61.73 (0.05) ; r2 60.24 (0.13) / 60.93 (0.13) | +0.83 +1.14 | +0.85 +1.15 | - |
+| Inkling width 4 pp512 | r1 2397.36 (4.25) / 2394.40 (5.51) ; r2 2398.90 (1.93) / 2394.45 (0.66) | -0.09 -0.22 | -0.12 -0.19 | - |
+| Inkling width 4 tg128 | r1 79.89 (0.54) / 80.62 (0.13) ; r2 81.05 (0.17) / 80.31 (0.26) | +0.62 -0.85 | +0.91 -0.91 | - |
+| Inkling width 4 pp2048 | r1 3258.42 (2.20) / 3253.08 (2.36) ; r2 3253.27 (1.61) / 3252.65 (4.29) ; r1 repeat 3235.57 (0.73) / 3236.58 (2.54) | -0.16 +0.03 +0.06 | -0.16 -0.02 +0.03 | - |
+| Inkling width 4 tg512 | r1 79.01 (0.95) / 79.80 (0.91) ; r2 78.27 (0.57) / 80.49 (0.28) ; r1 repeat 82.88 (0.42) / 82.25 (0.16) | +0.96 +2.61 -0.94 | +1.00 +2.84 -0.76 | - |
+| Inkling width 4 pp2048 at 16384 | r1 2476.71 (2.49) / 2474.46 (1.70) ; r2 2454.35 (1.09) / 2454.72 (2.98) | -0.11 +0.06 | -0.09 +0.02 | - |
+| Inkling width 4 tg512 at 16384 | r1 68.31 (0.15) / 68.02 (0.21) ; r2 69.45 (0.21) / 69.10 (0.14) | -0.37 -0.56 | -0.42 -0.50 | - |
+| 27B width 1 pp512 | r1 413.38 (0.19) / 412.24 (0.13) ; r2 410.68 (0.11) / 412.35 (0.19) | -0.28 +0.42 | -0.28 +0.41 | 409.99, +0.55 |
+| 27B width 1 tg128 | r1 26.52 (0.01) / 26.75 (0.02) ; r2 26.53 (0.01) / 26.76 (0.02) | +0.89 +0.89 | +0.87 +0.87 | 26.15, +2.32 |
+| 35B --cpu-moe pp64 | b1 52.88 (0.06) / 54.58 (0.22) ; b2 54.77 (0.16) / 54.33 (0.10) ; b2 repeat (4 CPUs) 29.14 (0.22) / 27.09 (0.09) | +3.39 -0.87 -7.26 | +3.21 -0.80 -7.04 | - |
+| 35B --cpu-moe tg64 | b1 27.29 (0.23) / 28.30 (0.04) ; b2 22.32 (2.14) / 28.09 (0.10) ; b2 repeat (4 CPUs) 14.44 (0.04) / 16.03 (0.18) | +3.28 +19.50 +11.55 | +3.70 +25.85 +11.01 | - |
+| 27B-Q5_1 CPU f16 pp32 | pair 1 9.30 (0.19) / 9.24 (0.08) ; pair 2 8.92 (0.08) / 9.15 (0.20) | -1.31 +3.34 | -0.65 +2.58 | - |
+| 27B-Q5_1 CPU f16 tg32 | pair 1 0.99 (0.05) / 1.45 (0.02) ; pair 2 1.03 (0.01) / 1.45 (0.02) | +43.45 +41.11 | +46.46 +40.78 | - |
+
+The method: a cell whose best repetition is over 0.5 percent slower in both rounds gets four more rounds and a base-against-base control, and a loss that repeats or has a mechanism blocks at any size.
+Spread was read as the printed sd over the mean after the two-round table had been seen; by range, six more pairs would have been repeated, and they were not.
+- No cell is over 0.5 percent slower in both rounds, so those rounds have no control; the two blocks below do.
+- 27B decode is faster in every round. At width 2: +1.66 and +1.70 (tg128), +1.68 and +1.70 (tg512), and at 16384 +1.22 and, in the repeat, +1.38. Round 2 at 16384 (+7.58) is a disturbed base run, below round 1 by 6 percent, and is not a gain of the change. At width 1: +0.89 twice. At width 4: +0.22 to +1.93. The width 4 gain is not attributed, as its rows run five-span builds whose code is the same in both binaries.
+- Inkling is not reached by the new builds of six to nine spans; its rows (up to 144 blocks) run the two- to five-span builds, whose source changed. In the gfx906 code of the two timed binaries the four- and five-span builds are byte for byte the same, and the two- and three-span ones have the same size and differ in the place of 1 `v_mov` instruction (disassembled for the plain h2; h3 differs in 2 bytes alike). The other 189 kernels that differ are IQ kernels with at most 12 bytes changed and no size change. The Inkling and width 4 cells are therefore controls for the kernels, not for the host code. Four of its cells are below base in both rounds: width 2 tg512 (-0.46, -0.18), width 2 tg512 at 16384 (-0.18, -0.01), width 4 pp512 (-0.09, -0.22) and width 4 tg512 at 16384 (-0.37, -0.56).
+- Inkling at width 4, tg512 at 16384, has four more rounds with a control (Inkling rounds 3 to 6, below). The width 4 tg512 cell at d0, the same model and width, gave +0.96, +2.61 and -0.94.
+- 27B prompts at width 4 are below base in both rounds by 0.00 to 0.17 percent in three cells (pp512, pp2048, pp2048 at 16384).
+- CPU MoE pp64 in rounds 1 and 2 and the repeat: +3.39, -0.87, and -7.26 in the repeat of round 2. The repeat ran 8 threads on a 4-CPU set under a host load of 11 to 12, where rounds 1 and 2 had 8 CPUs, and both arms ran at about half the speed. It is not a repeat of the same conditions. In all three pairs the arm that ran second was the faster one in prompt speed, so run order is a rival explanation, and PR 716 changes how a step waits for its workers, which is a possible mechanism on few CPUs. The branch block also has the pp64 cell on one MI50 below main in its own rounds. No gain is claimed from tg64 (+3.28, +19.50, +11.55); round 2's base run had a spread of 9.6 percent. The block of 18 runs below gives the verdict.
+- CPU Q5_1 (Qwen3.6-27B Q5_1, `--dtype f16`, CPU, 12 threads, a shared host with load 24 to 31): decode 0.99 and 1.03 to 1.45 and 1.45 tok/s, +43 and +41 percent by best repetition; prompt -1.31 and +3.34. Both pairs have a printed sd over 1 percent (base decode 5.1, base prompt 2.0), so the two pairs were repeated (Q5_1 pairs, below).
+
+Inkling rounds 3 to 6: Inkling-2-Mini Q8_0, ROCm, width 4, `--dtype int8`, `bench --p 2048 --n 512 --depth 16384 --r 3`, four MI50s, the binaries of rounds 1 and 2 with the base binary run again as a control.
+The rule was written before the runs: the score is mean + sd / sqrt(3), and the stack is a loss if its median tg512 change is more than 1.0 point below the control's, or if it is below base in all four rounds with a median below the lowest control.
+
+| round, order | base tg512, mean (sd) tok/s | stack | control | stack % | control % |
+|---|---|---|---|---|---|
+| 3, base stack control | 68.01 (0.46) | 68.26 (0.25) | 68.24 (0.15) | +0.19 | +0.07 |
+| 4, control stack base | 68.37 (0.06) | 68.10 (0.08) | 68.21 (0.09) | -0.38 | -0.21 |
+| 5, stack control base | 68.44 (0.68) | 68.50 (0.15) | 68.50 (0.27) | -0.36 | -0.26 |
+| 6, base control stack | 69.09 (0.89) | 69.05 (0.05) | 67.98 (2.15) | -0.75 | -0.55 |
+
+The percents are of the score; medians: stack -0.37, control -0.23. Neither part of the rule holds: inconclusive, not shown to be a loss. Rounds 1 and 2 are not pooled with these.
+pp2048 at 16384 in the same runs: stack -0.18 +0.08 +0.11 -0.09, control -0.04 +0.10 +0.17 -0.11 percent; it decides nothing.
+
+CPU MoE pp64 block: Qwen3.6-35B-A3B Q4_K_M, `--cpu-moe --threads 8 --p 64 --n 64 --r 3`, ROCm, one MI50, default dtype (f16), eight CPUs (four cores with both threads), host load 18 to 33, six triples over every order after one discarded run; a run's score is the best of its three pp64 slices.
+The rule was written before the runs: a loss if the stack's median change is below -1.0 percent and more than 1.0 point below the control's median. **By that rule this is a LOSS, and it is open.**
+
+| triple, order | base pp64 tok/s | stack | control | stack % | control % | tg64 stack %, control % |
+|---|---|---|---|---|---|---|
+| 1, base stack control | 49.00 | 39.61 | 45.23 | -19.16 | -7.69 | -7.89, -9.49 |
+| 2, control stack base | 44.78 | 43.83 | 50.34 | -2.12 | +12.42 | -2.90, -2.98 |
+| 3, stack control base | 50.47 | 50.38 | 39.76 | -0.18 | -21.22 | +25.65, -20.27 |
+| 4, base control stack | 47.22 | 41.20 | 48.38 | -12.75 | +2.46 | +13.08, +37.27 |
+| 5, control base stack | 51.86 | 47.77 | 43.75 | -7.89 | -15.64 | +1.50, -7.87 |
+| 6, stack base control | 46.02 | 48.29 | 49.97 | +4.93 | +8.58 | +35.44, +41.56 |
+
+Medians: stack -5.00 (range -19.16 to +4.93), control -2.62 (range -21.22 to +12.42).
+Mean by place in the triple, first, second, third: base 48.11 48.94 47.62, stack 49.34 41.72 44.48, control 47.05 44.07 47.60.
+The control is the base binary and spreads more than the stack's median change, so the block does not resolve a loss of a few percent; a loss up to the 19 percent end of the stack's range is not excluded.
+The placement, dtype and path lines of one run of each arm are equal. Read in the code, the changed task dispatch is reached by generated rows only, and a prompt pass of this file takes one added flag store a dispatch and one flag read a wake. The cause is open; no layout control was run.
+
+Q5_1 pairs: Qwen3.6-27B Q5_1, `--dtype f16`, CPU, 12 threads, a shared CPU build machine, in the order base, stack, stack, base; the four pairs stand beside each other and replace nothing.
+Repeat: tg32 base 0.81 (0.01) and 1.00 (0.01), stack 1.43 (0.02) and 1.06 (0.54) tok/s, +76.5 and +6.0 percent by mean; pp32 base 7.33 (0.03) and 8.49 (0.27), stack 8.07 (0.02) and 8.36 (0.05), +10.1 and -1.5 percent. The second stack run's decode sd is half its mean.
+
+Drafting: 27B Q8_0, width 2, `--drafter embedded`, int8, the set's old form of 512 tokens with thinking off through a chat template, one run an arm in the order base, stack, stack, base. Thinking on was not run.
+Each prompt's 512 ids were compared whole across all eight of its runs, drafts off and on, both binaries: no difference. Draft count 3, prompts of 1365, 1097 and 1067 tokens. Tokens fed, kept, acceptance and tokens a pass are equal in the four arms of a prompt.
+
+| prompt | arm | tok/s of runs 1 to 4 by arm: base 1, 4 | stack 2, 3 | pair 1 (2/1), pair 2 (3/4) % | fed, kept, acceptance, tokens a pass |
+|---|---|---|---|---|---|
+| hard | drafts off decode | 44.85, 44.88 | 45.55, 45.53 | +1.56 +1.45 | - |
+| hard | drafts off prompt | 737.47, 734.88 | 734.68, 734.51 | -0.38 -0.05 | - |
+| hard | embedded decode | 67.41, 67.52 | 67.62, 67.63 | +0.31 +0.16 | 641, 297, 46.3%, 2.39 |
+| hard | embedded prompt | 732.26, 730.88 | 730.91, 730.67 | -0.18 -0.03 | - |
+| medium | drafts off decode | 45.33, 45.27 | 46.04, 46.02 | +1.57 +1.66 | - |
+| medium | drafts off prompt | 722.83, 721.35 | 721.98, 721.60 | -0.12 +0.03 | - |
+| medium | embedded decode | 77.83, 77.79 | 77.98, 78.00 | +0.19 +0.27 | 564, 323, 57.3%, 2.72 |
+| medium | embedded prompt | 718.53, 717.71 | 718.13, 717.87 | -0.06 +0.02 | - |
+| easy | drafts off decode | 45.35, 45.35 | 46.03, 46.09 | +1.50 +1.63 | - |
+| easy | drafts off prompt | 738.44, 738.10 | 738.08, 738.38 | -0.05 +0.04 | - |
+| easy | embedded decode | 118.39, 118.27 | 118.45, 118.54 | +0.05 +0.23 | 384, 383, 99.7%, 3.99 |
+| easy | embedded prompt | 734.15, 734.16 | 733.51, 733.83 | -0.09 -0.04 | - |
+
+Decode with drafts off is 1.45 to 1.66 percent faster, drafted decode 0.05 to 0.31 percent. Three prompt-phase rows are below base in both pairs (hard off -0.38 -0.05, hard drafted -0.18 -0.03, easy drafted -0.09 -0.04), with no control.
 
 ## Landing stack land-b3 (2026-11-30, on main 2c9c29872, lands by fast-forward)
 

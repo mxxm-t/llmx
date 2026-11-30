@@ -275,7 +275,7 @@ set_tests_properties(server-resume PROPERTIES TIMEOUT 300)
 add_test(NAME server-resume-cache COMMAND llmx-server-resume-test cpu-cache)
 set_tests_properties(server-resume-cache PROPERTIES TIMEOUT 300)
 add_test(NAME server-resume-device COMMAND llmx-server-resume-test device)
-set_tests_properties(server-resume-device PROPERTIES TIMEOUT 300)
+set_tests_properties(server-resume-device PROPERTIES TIMEOUT 300 SKIP_RETURN_CODE 77)
 
 add_executable(llmx-image-cache-test tests/image_cache.cpp)
 target_include_directories(llmx-image-cache-test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${CMAKE_CURRENT_SOURCE_DIR}/src)

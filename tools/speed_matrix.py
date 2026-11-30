@@ -4,7 +4,7 @@
 Usage:
   speed_matrix.py run --bench EXE --backend NAME --gpu ARCH --device D --out FILE.tsv MODEL.gguf... [--types T,...] [--rows R,...] [--tail-rows R,...] [--contexts L,...] [--families F,...] [--reps N] [--rep-base I] [--commit C] [--runner CMD]
   speed_matrix.py table FILE.tsv... --doc docs/DEVICE-TUNING.md
-  speed_matrix.py alerts FILE.tsv [--history DIR] [--ledger streams.tsv] [--limit N] [--source device_profile.hpp]
+  speed_matrix.py alerts FILE.tsv [--history DIR] [--ledger streams.tsv] [--limit N] [--source device_profile.hpp] [--repo DIR] [--rev REV]
   speed_matrix.py profiles FILE.tsv... [--source device_profile.hpp]
   speed_matrix.py families PATH...
   speed_matrix.py compare BASE.tsv HEAD.tsv
@@ -58,9 +58,10 @@ COLUMNS = ("date", "commit", "backend", "gpu", "model", "type", "family", "class
 FAMILIES = ("product", "attention", "delta", "moe", "norm")
 OPS = {"qkv": "product", "attn_output": "product", "ssm_out": "product", "glu": "product", "ffn_down": "product", "head": "product",
        "attention": "attention", "norm_rope_kv": "attention", "gated_attention_layer": "attention", "delta_step": "delta", "moe_step": "moe", "rms_norm": "norm"}
-# Paths whose change can move a family's cells, for the landing gate and the staleness check; a path naming no family's word reaches every family of its backends.
+# Paths whose change can move a family's cells, for the landing gate and the stale table's alert; a path naming no family's word reaches every family of its backends.
 KERNEL_PATHS = {"src/backends/gpu/": ("rocm", "cuda"), "src/backends/rocm/": ("rocm",), "src/backends/cuda/": ("cuda",), "src/backends/vulkan/": ("vulkan",),
                 "src/backends/device_profile.hpp": ("rocm", "cuda", "vulkan"), "src/quant/": ("rocm", "cuda", "vulkan"), "tools/shape_bench.cpp": ("rocm", "cuda", "vulkan")}
+TABLE_DOC = "docs/DEVICE-TUNING.md"
 WORDS = {"attention": ("attention", "attn", "flash", "kv", "rope", "softcap", "indexer"), "delta": ("delta", "ssm", "conv", "state", "recurrent"),
          "moe": ("moe", "expert", "route", "topk", "routed"), "norm": ("norm", "rms"), "product": ("matmul", "tile", "dot", "quant", "iq", "tq", "low", "xquant", "gemv", "rows")}
 
@@ -290,6 +291,26 @@ def cmd_profiles(a):
     return 0
 
 
+def table_note(repo, rev="HEAD", owned=False):
+    """A line when the last commit of `rev` touching a kernel path is missing from the history of TABLE_DOC's last commit, unless a stream owns it, and when `repo` lacks the whole history to tell; else empty."""
+    def git(*args):
+        try:
+            p = subprocess.run(["git", "-C", repo] + list(args), capture_output=True, text=True)
+        except OSError:
+            return 1, ""
+        return p.returncode, p.stdout.strip()
+    kernel = git("rev-list", "-1", rev, "--", *KERNEL_PATHS)[1]
+    doc = git("rev-list", "-1", rev, "--", TABLE_DOC)[1]
+    # A shallow clone's oldest commit seems to touch every path, so both would be it.
+    whole = git("rev-parse", "--is-shallow-repository")[1] == "false"
+    code = git("merge-base", "--is-ancestor", kernel, doc)[0] if whole and kernel and doc else None
+    if code not in (0, 1):
+        return "covmat-table: not checked whether a kernel path changed after %s's table: the git history is missing or shallow at %s, %s" % (TABLE_DOC, repo, rev)
+    if code == 0 or owned:
+        return ""
+    return "covmat-table: commit %s changes a kernel path the matrix covers after %s's last commit %s; rerun the touched families and regenerate the table" % (kernel[:12], TABLE_DOC, doc[:12])
+
+
 def cmd_alerts(a):
     rows = read_rows([a.file])
     cells = medians(rows)
@@ -329,6 +350,9 @@ def cmd_alerts(a):
                     if float(r["us"]) / m > d[1]:
                         d[1:] = [float(r["us"]) / m, "%s: %.1f us against the %d-night median %.1f, band %.0f%%" % (short_cell(r), float(r["us"]), len(past), m, 100 * band)]
             lines += ["speed-matrix: %s: %d cells slower two nights, worst %s" % (st, n, why) for st, (n, _, why) in drops.items()]
+    note = table_note(a.repo, a.rev, "covmat-table" in ledger)
+    if note:
+        print("speed-matrix: " + note)
     print("\n".join(lines[:a.limit]))
     if len(lines) > a.limit:
         print("speed-matrix: %d more alert lines in %s" % (len(lines) - a.limit, a.file))
@@ -468,6 +492,8 @@ def main(argv):
     al.add_argument("--ledger")
     al.add_argument("--limit", type=int, default=20)
     al.add_argument("--source", default=PROFILE_SOURCE, help="the device_profile.hpp whose tuned_devices rows the cells' devices are matched against")
+    al.add_argument("--repo", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."), help="the git clone whose history tells whether a kernel path changed after the table; a shallow one or none is reported")
+    al.add_argument("--rev", default="HEAD", help="the revision of --repo the table is checked at")
     pr = sub.add_parser("profiles")
     pr.add_argument("files", nargs="+")
     pr.add_argument("--source", default=PROFILE_SOURCE)

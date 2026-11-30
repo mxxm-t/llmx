@@ -15,7 +15,6 @@ import json
 import os
 import re
 import shlex
-import subprocess
 import sys
 import tempfile
 import time
@@ -987,14 +986,14 @@ def changelog_findings(tree):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# The speed coverage matrix: its generated section of docs/DEVICE-TUNING.md is no older than MATRIX_DAYS and no older than the last change of a kernel path it covers.
+# The speed coverage matrix: its generated section of docs/DEVICE-TUNING.md is no older than MATRIX_DAYS; a kernel path changed since is an alert of tools/speed_matrix.py.
 
-MATRIX_DOC = "docs/DEVICE-TUNING.md"
+MATRIX_DOC = speed_matrix.TABLE_DOC
 MATRIX_DAYS = 14
 
 
 def matrix_findings(tree):
-    """`matrix`: the speed coverage matrix in docs/DEVICE-TUNING.md exists, is at most MATRIX_DAYS old, and no commit touching a kernel path it covers is newer than the doc's last commit."""
+    """`matrix`: the speed coverage matrix in docs/DEVICE-TUNING.md exists and is at most MATRIX_DAYS old."""
     found = Findings()
     m = re.search(r"^## Speed coverage matrix\n(?:.*\n)*?### Generated (\d{4}-\d\d-\d\d) at main (\S+)", tree.texts.get(MATRIX_DOC, ""), re.M)
     if not m:
@@ -1003,29 +1002,12 @@ def matrix_findings(tree):
     age = (datetime.date.today() - datetime.date.fromisoformat(m.group(1))).days
     if age > MATRIX_DAYS:
         found.add("matrix", MATRIX_DOC, "older than %d days" % MATRIX_DAYS, 1, "the speed coverage matrix is %d days old; rerun it and regenerate its table" % age)
-    revs = getattr(tree, "matrix_revs", None) or matrix_revs()
-    if revs and not revs[2]:
-        found.add("matrix", MATRIX_DOC, "behind " + revs[0], 1, "commit %s changes a kernel path the matrix covers after the doc's last commit %s; rerun the touched families and regenerate the table" % revs[:2])
     return found
 
 
-def matrix_revs():
-    """(the last commit touching a kernel path speed_matrix covers, the last commit of the matrix doc, whether the first is in the second's history), or None without git history."""
-    def git(*args):
-        p = subprocess.run(["git", "-C", common.ROOT] + list(args), capture_output=True, text=True)
-        return p.returncode, p.stdout.strip()
-    kernel = git("rev-list", "-1", "HEAD", "--", *speed_matrix.KERNEL_PATHS)[1]
-    doc = git("rev-list", "-1", "HEAD", "--", MATRIX_DOC)[1]
-    if not kernel or not doc:
-        return None
-    return kernel[:12], doc[:12], git("merge-base", "--is-ancestor", kernel, doc)[0] == 0
-
-
-def matrix_planted(tree, text, revs=None):
-    """`tree` with the matrix doc's text replaced and, when `revs` is given, its (kernel commit, doc commit, kernel commit is in the doc's history) in place of git's."""
-    copy = planted_text(tree, MATRIX_DOC, text)
-    copy.matrix_revs = revs
-    return copy
+def matrix_note():
+    """A line when a kernel path has changed since the matrix doc, or when the git history at hand cannot tell; it fails nothing, as the nightly alerts own it."""
+    return speed_matrix.table_note(common.ROOT)
 
 
 def all_findings(tree, digests):
@@ -1191,7 +1173,7 @@ def release_notes_cli_ok():
 
 
 def self_test(tree, found, listed):
-    """The planted faults: a dangling path, a broken link, an unpinned line number, a command line with a flag it does not take, a script given a flag of a module it imports without handing it its arguments, a heading reference without backticks in a record, a missing heading of the same doc, a comment naming a doc that does not exist, a qualified name whose member only a string holds, a wrong flag and a wrong default in USAGE.md, a page for a file that does not exist, two CTests removed while docs/TESTS.md describes them, README rows, a flag and a doc the README check must report, changelog faults, a missing, an old and a behind speed matrix, and a stale list entry.
+    """The planted faults: a dangling path, a broken link, an unpinned line number, a command line with a flag it does not take, a script given a flag of a module it imports without handing it its arguments, a heading reference without backticks in a record, a missing heading of the same doc, a comment naming a doc that does not exist, a qualified name whose member only a string holds, a wrong flag and a wrong default in USAGE.md, a page for a file that does not exist, two CTests removed while docs/TESTS.md describes them, README rows, a flag and a doc the README check must report, changelog faults, a missing and an old speed matrix, and a stale list entry.
     A correct pinned line reference must give no finding.
     The faults one check reports share a copy of the tree, so each check runs once."""
     page = "docs/src/core-utf8.md"
@@ -1266,11 +1248,9 @@ def self_test(tree, found, listed):
             ("a release version without notes", ("changelog", CHANGELOG, "version 98.0.0"))]),
         (changelog_findings, planted(tree, [("CMakeLists.txt", "project(llmx VERSION", "project(llmx")]), [
             ("a moved version line in CMakeLists.txt", ("changelog", CHANGELOG, "anchor project(llmx VERSION"))]),
-        (matrix_findings, matrix_planted(tree, "# Device tuning\n"), [("a tuning page without its speed matrix", ("matrix", MATRIX_DOC, "missing"))]),
-        (matrix_findings, matrix_planted(tree, "## Speed coverage matrix\n\n### Generated 2000-01-01 at main 0123abc\n"), [
+        (matrix_findings, planted_text(tree, MATRIX_DOC, "# Device tuning\n"), [("a tuning page without its speed matrix", ("matrix", MATRIX_DOC, "missing"))]),
+        (matrix_findings, planted_text(tree, MATRIX_DOC, "## Speed coverage matrix\n\n### Generated 2000-01-01 at main 0123abc\n"), [
             ("a speed matrix older than MATRIX_DAYS", ("matrix", MATRIX_DOC, "older than %d days" % MATRIX_DAYS))]),
-        (matrix_findings, matrix_planted(tree, "## Speed coverage matrix\n\n### Generated %s at main 0123abc\n" % datetime.date.today().isoformat(), ("1111111", "2222222", False)), [
-            ("a kernel change newer than the speed matrix", ("matrix", MATRIX_DOC, "behind 1111111"))]),
     ]
     ok, count = True, 2
     for check, planted_tree, faults in cases:
@@ -1333,6 +1313,9 @@ def run():
     planted_ok, count = self_test(tree, found, listed)
     ok = common.settle_findings(found, CHECKS, listed)
     counts = collections.Counter(k[0] for k in found)
+    note = matrix_note()
+    if note:
+        print("docs: note, not a finding: " + note)
     print("docs: %d findings (%s) against the list; %d planted faults; %.1f s  [%s]" % (
         len(found), ", ".join("%s %d" % (c, counts[c]) for c in CHECKS if counts[c]) or "none", count, time.time() - t0,
         "ok" if ok and planted_ok else "FAIL"))

@@ -2236,6 +2236,7 @@ class DtypeCalibration(unittest.TestCase):
 
 
 def run(require=False):
+    import common
     import reference_deepseek4
     import reference_qwen4exp
     import reference_qwen4exp_file
@@ -2246,8 +2247,7 @@ def run(require=False):
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(reference_deepseek4))
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(reference_qwen4exp_file.ShardStorage))
     suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(reference_minimax_file.Rows))
-    result = unittest.TextTestRunner(stream=sys.stdout).run(suite)
-    return result.wasSuccessful()
+    return common.run_unittests("reference-generator", suite)
 
 
 if __name__ == "__main__":

@@ -303,7 +303,7 @@ def run(require=False):
     tool = Path(common.EXE).with_name("llmx-model-logits" + (".exe" if os.name == "nt" else ""))
     cases = [StorageComparisonPolicy, DeviceReference] + ([NativeCapture] if tool.exists() else [])
     suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in cases)
-    ok = unittest.TextTestRunner(stream=sys.stdout).run(suite).wasSuccessful()
+    ok = common.run_unittests("device-reference", suite)
     if not tool.exists():
         print("device-reference: " + ("FAIL" if require else "SKIP") + " - llmx-model-logits missing beside executable")
         return False if require or not ok else common.SKIPPED

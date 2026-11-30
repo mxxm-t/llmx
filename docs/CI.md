@@ -279,6 +279,38 @@ These public releases are merged into the published runtime without removing
 its native, HF or UBSan checks. Every job except the Vulkan build runs the
 offline downloader checks.
 
+## Landing gates
+
+`tools/landing_gate.py` runs a landing's gates on a built tree, and fails unless every step it was given passes.
+It runs where it is started: the containers, cards, locks and models are the caller's, and one start takes the steps one image and set of cards can run.
+The build directory must hold `llmx` and all its tools, and the binary must report `--revision` from a clean tree.
+The step `docs` and a suite step that runs it need a full clone: without git history, or with a shallow one, a check that compares commits can pass on nothing, so the gate fails (docs/TESTS.md, The skip rule).
+The image needs Python with numpy, git that reads the tree (`safe.directory` where it is mounted), and CTest 3.21 or later for the steps that run it.
+
+| Step | Device | What it runs |
+|---|---|---|
+| `ctest:ctest-cpu`, `ctest:ctest-rocm`, `ctest:ctest-vulkan` | none, four ROCm devices, one or more Vulkan devices | the build's whole CTest under the skip rule (docs/TESTS.md, The skip rule) |
+| `ctest:ctest-cuda` | none | the CUDA checks that need no card |
+| `suite:cpu` | none | the suite, with every tool |
+| `suite:rocm` | `rocm:0` | the suite |
+| `suite:rocm-int8` | `rocm:0` | the suite with `--dtype int8` |
+| `suite:rocm-pair` | `rocm:0,rocm:1` | `qwen35`, `deepseek4` and `inkling2` over two devices at width 1 |
+| `suite:rocm-width2` | `rocm:0,rocm:1` | the suite at tensor width 2 |
+| `suite:vulkan-server` | `vulkan:0` | the suite's `server` component |
+| `repeat:BINARY` | the binary's | a test binary `--repeat` more times |
+| `ids` | each cell's | the outputs of `--main` against the candidate's, per `--cell`; nothing to compare is a failure, and a difference keeps both outputs |
+| `docs` | none | the `docs` and `dead-code` components |
+
+A `--cell` is `"MODEL DEVICE[,DEVICE...] DTYPE [kinds=KIND,...] [--flag ...]"`, and both arms take its flags, such as `--tensor-width 2 --kv-tokens 4k`.
+A kind is `logits`, `per-token`, `generate`, `lookup`, `shortN` (the logits after the prompt's first N words) or `idlN` and `idpN` (the logits after the ids of `--ids-dir`'s file `idsN`, in batches and one by one, for files whose tokenizer reads no text); without `kinds=` a cell compares all but the last two.
+A generation is compared by its whole text and its ids, a logits listing by every line but the timed ones.
+`--machine CLASS --machine-skips FILE` names the machine's class and the file outside the tree that has the `may` lines of that class (docs/TESTS.md, The skip rule).
+The suite gates that run `baseline` need `LLMX_BASELINE_GGUF` to name an existing `Qwen3-0.6B-Q8_0.gguf`, and the ROCm ones of those a Hub cache with the two `mmproj-BF16.gguf` files of the `vision` component.
+
+Off unless a landing that touches prompt, cache or attention code names them: `--long-prompts 2048,16384`, which adds generations from prompts of those lengths to each `ids` cell, and the step `long-context`, which runs `tools/long_context_check.py` on one model and device.
+That step is a device-against-CPU check: it holds a device to its own repeat and its tokens to llmx on the CPU, and is no comparison with HF.
+Timing, the speed matrix and builds are not part of it.
+
 ## Gitea runs
 
 The owner's Gitea server (`admin/llmx`) has one act_runner, Linux only that serves the Ubuntu 24.04 label, so a Windows or macOS job there would queue forever.

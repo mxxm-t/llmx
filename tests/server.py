@@ -1,3 +1,4 @@
+import concurrent.futures
 import http.client
 import json
 import math
@@ -553,26 +554,24 @@ def check_service(srv, requests, n):
         assert set(q) == {"count", "p50", "p95", "p99", "max"} and 0 <= q["p50"] <= q["p95"] <= q["p99"] <= q["max"], (name, q)
     assert times["queue_wait_ms"]["count"] == times["first_token_ms"]["count"] >= requests and times["inter_token_ms"]["count"] > 0, times
     assert times["first_token_ms"]["max"] > 0 and times["inter_token_ms"]["max"] > 0, times
-    check_live_request_times(srv, min(400, health["server"]["request_tokens"] - 8))
+    return check_live_request_times(srv, min(400, health["server"]["request_tokens"] - 8))
 
 
 def check_live_request_times(srv, max_tokens):
     # A request generating: each poll asks the next round boundary for a snapshot and gives the one before, so it is polled until its item shows tokens.
-    done = []
-    worker = threading.Thread(target=lambda: done.append(srv.post("/v1/generate", {"prompt": "a", "max_tokens": max_tokens, "temperature": 0, "ignore_eos": True})))
-    worker.start()
+    body = {"prompt": "a", "max_tokens": max_tokens, "temperature": 0, "ignore_eos": True}
     seen = None
-    try:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        request = pool.submit(post_ok, srv, "/v1/generate", body)
         for _ in range(2000):
             items = [i for i in srv.get("/v1/health")["requests"]["live"]["items"] if i["published_tokens"] > 2]
             if items:
                 seen = items[0]
                 break
-            if done:
+            if request.done():
                 break
             time.sleep(0.005)
-    finally:
-        worker.join()
+        request.result()
     if seen:
         assert seen["first_token_ms"] <= seen["elapsed_ms"] and seen["queued_ms"] <= seen["first_token_ms"], seen
         assert seen["inter_token_ms"] > 0, seen

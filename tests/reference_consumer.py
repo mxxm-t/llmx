@@ -467,7 +467,6 @@ class ReferenceConsumer(unittest.TestCase):
                 elif scenario == "launch-error":
                     self.assertEqual(report["commands"][0]["status"], "launch-failed")
 
-
     def test_live_timing_request_completion(self):
         import server
 
@@ -487,7 +486,7 @@ class ReferenceConsumer(unittest.TestCase):
         client.post.side_effect = None
         client.post.return_value = 200, {"ids": [1] * 8}
         client.get.return_value["requests"]["live"]["items"] = []
-        server.check_live_request_times(client, 8)
+        self.assertFalse(server.check_live_request_times(client, 8))
 
 
 class Qwen35Consumer(unittest.TestCase):

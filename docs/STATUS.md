@@ -1080,9 +1080,11 @@ Reports: rig `/opt/claude-work/conffix1/arms7a/r-{vd1,vtw2,rd1}/report.json`.
 
 **Goal.** Report a failed generation request when the server test checks live timing.
 
-**Done.** A real HTTP 400 from the timing request returned normally from the check on main. The caller ignored its return value.
+**Done.** The live timing check now waits for the generation response and propagates its HTTP or transport error. On main, a real HTTP 400 returned normally from the check. The regression failed on that response and now covers an HTTP error, a client timeout and a successful request that finishes between samples. The corrected check surfaced the same real error and passed a successful local CPU generation. Reference-consumer, docs and dead-code passed on Windows.
 
-**Left.** Verify the request finishes successfully whether or not a live snapshot was observed.
+The full server component on one Vulkan MI50 passed at 2c5984d4a with the published e25f862ff runtime. It exercised the synthetic fixtures and the real Qwen3-0.6B Q8_0 model, including 48 prompts alone and four at a time, client disconnects and paused and resumed requests. The updated TESTS.md describes the probe and the successful case between polls.
+
+**Landing.** Ready for fast-forward.
 
 **Gotchas.** A short successful generation can finish between health polls.
 

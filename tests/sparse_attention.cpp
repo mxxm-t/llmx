@@ -21,6 +21,7 @@
 #include "gpu_core_hooks.hpp"
 #include "backends/kv_storage.hpp"
 #include "core/fp16.hpp"
+#include "device_absent.hpp"
 #if LLMX_HAS_BACKEND_VULKAN
 #include "backends/vulkan/vulkan_backend.hpp"
 #endif
@@ -652,6 +653,7 @@ int main(int argc, char** argv) {
             else if (arg == "--rates") timing = true;
             else throw std::runtime_error("usage: sparse-attention-test [--device cpu|vulkan:N|rocm:N|cuda:N] [--rates]");
         }
+        if (device_absent(device_name)) return 77;
         backend::BackendPtr device = backend::make_backend(device_name, 1);
         // `--rates` prints each call's time and checks nothing.
         if (timing) {

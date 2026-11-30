@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "backends/devices.hpp"
+#include "device_absent.hpp"
 
 namespace {
 using backend::Backend;
@@ -504,6 +505,7 @@ int main(int argc, char** argv) {
         std::string device_name = "cpu";
         if (argc == 3 && std::string(argv[1]) == "--device") device_name = argv[2];
         else if (argc != 1) throw std::runtime_error("usage: dilated-conv-test [--device cpu|vulkan:N|rocm:N|cuda:N]");
+        if (device_absent(device_name)) return 77;
         auto device = backend::make_backend(device_name);
         std::mt19937 rng(20261014);
         run_case(*device, rng, 1, 4, 2);

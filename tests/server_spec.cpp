@@ -13,6 +13,7 @@
 #include "inference/load.hpp"
 #include "qwen4exp_mtp_fixture.hpp"
 #include "tiny_qwen.hpp"
+#include "device_absent.hpp"
 
 namespace {
 
@@ -1036,7 +1037,7 @@ int main(int argc, char** argv) {
             write_flash_http(std::filesystem::u8path(argv[2]));
             return 0;
         }
-        const char* usage = "usage: llmx-server-spec-test [--flash-only [--device cpu|vulkan:N] [--group-devices D0,D1[,D2,D3]]] | --write-flash-http EMPTY_DIRECTORY";
+        const char* usage = "usage: llmx-server-spec-test [--flash-only [--device cpu|vulkan:N|rocm:N] [--group-devices D0,D1[,D2,D3]]] | --write-flash-http EMPTY_DIRECTORY";
         bool flash_only = false, device_given = false, groups_given = false;
         std::string device = "cpu";
         std::vector<std::string> group_devices;
@@ -1057,6 +1058,7 @@ int main(int argc, char** argv) {
                         throw std::runtime_error("--group-devices requires distinct device names except cpu");
             }
         }
+        if (device_absent(device)) return 77;
         flash_sidecars({device});
         if (device == "cpu") flash_marked_rerun_failure();
         if (device == "cpu" && !flash_only) {

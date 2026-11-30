@@ -18,6 +18,7 @@
 #include "core/json.hpp"
 #include "model/arch/qwen4exp.hpp"
 #include "quant/quant.hpp"
+#include "device_absent.hpp"
 
 namespace {
 using backend::Backend;
@@ -350,6 +351,7 @@ int main(int argc, char** argv) {
         const Json& state = field(root, "state_dict");
         const std::vector<FixtureCase> tests = cases(root);
         require(tests.size() == 3, "HF reference must contain all three PLE cases");
+        if (device_absent(device)) return 77;
         backend::BackendPtr device_backend = backend::make_backend(device);
         auto* cpu = dynamic_cast<backend::CpuBackend*>(device_backend.get());
         float ple_worst = 0.0f, mix_worst = 0.0f, inject_worst = 0.0f;

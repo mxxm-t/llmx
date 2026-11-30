@@ -21,6 +21,7 @@
 #include "qwen4exp_mtp_fixture.hpp"
 #include "moe_step.hpp"
 #include "tiny_qwen.hpp"
+#include "device_absent.hpp"
 
 namespace {
 using Vec = std::vector<double>;
@@ -664,7 +665,7 @@ void groups(bool split, int compression, const std::vector<std::string>& devices
 
 int main(int argc, char** argv) {
     try {
-        const char* usage = "usage: llmx-qwen4exp-mtp-test [--device cpu|vulkan:N] [--group-devices D0,D1[,D2,D3] [--group-width 2|4]]";
+        const char* usage = "usage: llmx-qwen4exp-mtp-test [--device cpu|vulkan:N|rocm:N] [--group-devices D0,D1[,D2,D3] [--group-width 2|4]]";
         std::string device = "cpu";
         std::vector<std::string> group_devices;
         size_t group_width = 2;
@@ -689,6 +690,7 @@ int main(int argc, char** argv) {
             }
         }
         if (group_devices.empty() && group_width != 2) throw std::runtime_error(usage);
+        if (device_absent(device)) return 77;
         qwen35_pairing();
         routed_steps();
         image_rows_rope(0, {2, 2, 2, 7, 11, 5});

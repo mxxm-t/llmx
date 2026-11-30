@@ -17,6 +17,7 @@
 #include "model/place.hpp"
 #include "model/runtime.hpp"
 #include "tiny_qwen.hpp"
+#include "device_absent.hpp"
 
 namespace {
 
@@ -559,6 +560,7 @@ int main(int argc, char** argv) {
         std::string device = "cpu";
         if (argc == 3 && std::string(argv[1]) == "--device") device = argv[2];
         else if (argc != 1) throw std::runtime_error("usage: kv-auxiliary-test [--device cpu|vulkan:N|rocm:N]");
+        if (device_absent(device)) return 77;
         backend::BackendPtr storage_device = backend::make_backend(device);
         storage_contract(*storage_device);
         growth_failure_is_atomic();

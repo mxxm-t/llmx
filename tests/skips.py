@@ -403,6 +403,16 @@ class SkipRule(unittest.TestCase):
         self.assertEqual(faults(("a", "run", "done"), names=("a", "b")), ["b: did not run"])
         self.assertIn("no test ran", faults(names=()))
 
+    def test_the_cuda_driver_pass_is_no_skip(self):
+        message = "a driver that does not initialise is unavailable once every call resolved: cuda: the driver did not initialise"
+        line = "ctest-cuda | always | cuda-driver | ^PASS %s$ | r" % message
+        def faults(name, text):
+            return ctest_faults(Expected("ctest-cuda", line), (name,), self.junit((name, "run", text)))
+        self.assertEqual(faults("cuda-driver", "PASS " + message), [])
+        for text in ("SKIP " + message, "PASS a driver that does not initialise is unavailable: cuda: no driver", "PASS " + message + " twice"):
+            self.assertTrue(any("unexpected skip in a pass" in f for f in faults("cuda-driver", text)), text)
+        self.assertTrue(any("unexpected skip in a pass" in f for f in faults("other", "PASS " + message)))
+
     def test_the_tree_s_list_is_well_formed(self):
         for gate in list(SUITE_GATES) + list(CTEST_GATES):
             read_expected(gate)

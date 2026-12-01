@@ -35,3 +35,4 @@ ctest-cpu,ctest-rocm | always | server-resume-device | no Vulkan device, device 
 ctest-cpu,ctest-rocm | always | server-resume | no Vulkan device, device cases skipped | the binary's device half, which ctest-vulkan runs
 ctest-cpu,ctest-rocm | always | server-resume-cache | no Vulkan device, device cases skipped | the binary's device half, which ctest-vulkan runs
 ctest-cpu,ctest-rocm,ctest-vulkan | always | stream-ops | activation-twin matmul: skipped on CPU | the CPU has no activation twin
+ctest-cuda | always | cuda-driver | ^PASS a driver that does not initialise is unavailable once every call resolved: cuda: the driver did not initialise$ | the test checks that a driver that does not initialise is unavailable, a pass and no skip

@@ -1375,6 +1375,7 @@ The lists are for Linux.
 A suite gate implies `--require-tools`, and runs every component unless `SUITE_GATES` names its own.
 A suite skip is a printed line with `SKIP`, `skipped`, `not checked`, `not compared`, `history missing` or `[skip]`, and a CTest one a line with those, `skip`, `unavailable`, `no second device`, `not built` or `refuses`; a check left out silently is not seen.
 A check that takes 0.00 s is not a fault by itself, since many real ones do.
+`cuda-driver` prints a `PASS` line that says a driver which does not initialise is unavailable; the list names that exact line for `ctest-cuda`, so a `SKIP` line or another wording of it, and the same words from another test, still fail.
 `tools/landing_gate.py` runs the gates of a landing in steps (docs/CI.md, Landing gates).
 
 ## Suite components

@@ -775,6 +775,29 @@ int main() {
         require(growing.first == 14 && growing.second == 4, "the runs around a growing sparse attention repeat while it grows, and the whole pass repeats once it holds: " +
                                                                std::to_string(growing.first) + " runs, " + std::to_string(growing.second) + " built");
     }
+    // A pass of fewer runs than the cache keeps builds every one of them the second time, whatever their hashes: 60 runs a pass, no two passes of the 32 the same.
+    {
+        constexpr size_t kPasses = 32, kEach = 60;
+        std::string lost;
+        for (size_t p = 0; p < kPasses; ++p) {
+            GpuBackend<FakeApi> core(0, false);
+            Backend& b = core;
+            BufferPtr x = b.alloc(4096 * sizeof(float), Memory::device), y = b.alloc(4096 * sizeof(float), Memory::device);
+            b.wait(b.submit());
+            auto pass = [&] {
+                for (size_t r = 1; r <= kEach; ++r) {
+                    for (int k = 0; k < 8; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 2 * (p * kEach + r));
+                    b.wait(b.submit());
+                }
+                return core.take_runs();
+            };
+            const auto first = pass(), second = pass(), third = pass();
+            if (lost.empty() && !(first.first == 0 && second.second == kEach && third.first == kEach && third.second == 0))
+                lost = ": pass " + std::to_string(p) + " launched " + std::to_string(first.first) + "/" + std::to_string(second.first) + "/" + std::to_string(third.first) + " runs and built " +
+                       std::to_string(second.second) + "/" + std::to_string(third.second);
+        }
+        require(lost.empty(), "each of the " + std::to_string(kEach) + " runs of " + std::to_string(kPasses) + " passes builds the second time it is seen and launches the third" + lost);
+    }
     for (int fill = 0; fill < 2; ++fill) {
         // The run cache: a cycle of more runs than kRuns, then (fill) a decode after a prompt that filled it.
         GpuBackend<FakeApi> core(0, false);

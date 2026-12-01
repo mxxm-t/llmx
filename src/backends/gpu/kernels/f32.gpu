@@ -2994,6 +2994,14 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
     };
     // Where token j's four values of run k for this lane are staged.
     const auto word = [&](int j, int k) { return IN_OUT ? j * (DIM / 4) + 16 * (k >> 1) + 2 * lane + (k & 1) : j * (DIM / 4) + 8 * k + lane; };
+    // IN_OUT reads a token's staged words half a token ahead of their products, so a product does not wait on its own read of shared memory.
+    // Half u is runs HT * (u & 1) and up of token u >> 1; q[k] holds run k's word of the half last read.
+    constexpr int HT = RUNS / 2;
+    [[maybe_unused]] Word kq[RUNS], vq[RUNS];
+    [[maybe_unused]] const auto read_half = [&](Word* q, const Word* staged, int u) {
+        LLMX_UNROLL
+        for (int e = 0; e < HT; ++e) q[HT * (u & 1) + e] = staged[word(u >> 1, HT * (u & 1) + e)];
+    };
     if (HALVES || (REL && t_first < tile_end)) fetch(t_first);
     for (int t0 = t_first; t0 < tile_end; t0 += TK) {
         if constexpr (!AHEAD) fetch(t0);
@@ -3024,18 +3032,42 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
         LLMX_UNROLL
         for (int g = 0; g < OWN; ++g) {
             float part[8];
-            LLMX_UNROLL
-            for (int j = 0; j < 8; ++j) {
-                float s = 0.0f;
+            if constexpr (IN_OUT) {
+                // The sums and their order are the other forms', a token's two halves in turn, each read while the half before it is multiplied; IN_OUT has one group of eight tokens.
+                read_half(kq, ks, 0);
                 LLMX_UNROLL
-                for (int k = 0; k < RUNS; ++k) {
-                    const float4 kk = tile_values(ks[word(8 * g + j, k)]);
-                    s = fmaf(qv[k].x, kk.x, s);
-                    s = fmaf(qv[k].y, kk.y, s);
-                    s = fmaf(qv[k].z, kk.z, s);
-                    s = fmaf(qv[k].w, kk.w, s);
+                for (int j = 0; j < 8; ++j) part[j] = 0.0f;
+                LLMX_UNROLL
+                for (int u = 0; u < 16; ++u) {
+                    if (u + 1 < 16) read_half(kq, ks, u + 1);
+                    float s = part[u >> 1];
+                    LLMX_UNROLL
+                    for (int e = 0; e < HT; ++e) {
+                        const int k = HT * (u & 1) + e;
+                        const float4 kk = tile_values(kq[k]);
+                        s = fmaf(qv[k].x, kk.x, s);
+                        s = fmaf(qv[k].y, kk.y, s);
+                        s = fmaf(qv[k].z, kk.z, s);
+                        s = fmaf(qv[k].w, kk.w, s);
+                    }
+                    part[u >> 1] = s;
                 }
-                part[j] = s;
+                // The first half of the values is read here, under the butterfly and the weights, which the barrier before the dots allows.
+                read_half(vq, vs, 0);
+            } else {
+                LLMX_UNROLL
+                for (int j = 0; j < 8; ++j) {
+                    float s = 0.0f;
+                    LLMX_UNROLL
+                    for (int k = 0; k < RUNS; ++k) {
+                        const float4 kk = tile_values(ks[word(8 * g + j, k)]);
+                        s = fmaf(qv[k].x, kk.x, s);
+                        s = fmaf(qv[k].y, kk.y, s);
+                        s = fmaf(qv[k].z, kk.z, s);
+                        s = fmaf(qv[k].w, kk.w, s);
+                    }
+                    part[j] = s;
+                }
             }
             LLMX_UNROLL
             for (int half = 4; half >= 1; half /= 2) {
@@ -3079,13 +3111,28 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
         // A row's weights are its own eight lanes', which share a wave.
         lanes_sync();
         // The weighted sum of the tile's values.
-        LLMX_UNROLL
-        for (int j = 0; j < TK; ++j) {
-            const float w = ps[r * TK + j];
+        if constexpr (IN_OUT) {
+            float w = 0.0f;
             LLMX_UNROLL
-            for (int k = 0; k < RUNS; ++k) {
-                const float4 vv = tile_values(vs[word(j, k)]);
-                acc[k] = make_float4(fmaf(w, vv.x, acc[k].x), fmaf(w, vv.y, acc[k].y), fmaf(w, vv.z, acc[k].z), fmaf(w, vv.w, acc[k].w));
+            for (int u = 0; u < 2 * TK; ++u) {
+                if (u + 1 < 2 * TK) read_half(vq, vs, u + 1);
+                if ((u & 1) == 0) w = ps[r * TK + (u >> 1)];
+                LLMX_UNROLL
+                for (int e = 0; e < HT; ++e) {
+                    const int k = HT * (u & 1) + e;
+                    const float4 vv = tile_values(vq[k]);
+                    acc[k] = make_float4(fmaf(w, vv.x, acc[k].x), fmaf(w, vv.y, acc[k].y), fmaf(w, vv.z, acc[k].z), fmaf(w, vv.w, acc[k].w));
+                }
+            }
+        } else {
+            LLMX_UNROLL
+            for (int j = 0; j < TK; ++j) {
+                const float w = ps[r * TK + j];
+                LLMX_UNROLL
+                for (int k = 0; k < RUNS; ++k) {
+                    const float4 vv = tile_values(vs[word(j, k)]);
+                    acc[k] = make_float4(fmaf(w, vv.x, acc[k].x), fmaf(w, vv.y, acc[k].y), fmaf(w, vv.z, acc[k].z), fmaf(w, vv.w, acc[k].w));
+                }
             }
         }
         __syncthreads();

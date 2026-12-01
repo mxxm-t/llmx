@@ -1,13 +1,90 @@
 # llmx - Development Status
 
-## Graph runs lost to a slot collision (2026-12-01, branch land/stack-1c-gcfix on land/stack-1c 0cca8b4a0; three commits)
+## Landing stack land-20261201 (2026-12-01, 17 commits on main 634feea19, lands by fast-forward)
 
-- **Goal:** every run of a decode pass builds the second time it is seen, and `gpu-core` passes on every run of it.
-- **Cause (product):** the table of runs seen without an exec held one run in each of 1024 slots, so two runs of a pass on one slot overwrote each other on every pass and neither ever built for the life of the process; the keys hold device addresses, so which runs, if any, changed from process to process. It came with decode sums inside graph runs, and showed as "the runs around a growing sparse attention repeat" reading 7 runs, 3 built in place of 14 and 4 (logged: its 8-add and 20-add runs on one slot) and as the positional check reading 2 and 1.
-- **Cause (test):** "pass values past the first block grow it" read the live allocation count, which the graves thread lowers again as it frees the outgrown block, at any time after the submission.
-- **Done:** runs seen are kept by their hash in two maps of at most 1024, a full first map becoming the second, so a run is found again unless 1024 other runs issued one kernel at a time came between; a new check runs 32 passes of 60 runs each. The growth check counts allocations made and, once the graves have settled, requires the outgrown block freed.
-- **Expected cost before the fix, from the slot count and not measured on a card:** about n(n-1)/2048 of processes lose two or more runs on a device, 7.6% at the 13 runs a device and token of Inkling-2-Mini at width 2 and 4.4% at the 10 of 27B Q8_0 at width 4 (about 16% for any of its four members), both counts being recorded launches divided by the members.
-- **Left:** the card gates of the landing head that a change to `backend_core.hpp` reaches.
+**What lands.** The graph-run slot collision fix (runs seen are kept by hash), gated attention keeping its launch shape in runs, decode sums inside graph runs for Inkling-2-Mini and for four-member groups, wide whole sums held outside runs, the graves thread's event wait, the argument ring's slot boundary on CUDA, the Q8_0 tile's 32-bit block counter on ROCm (the CUDA tile keeps 64-bit counters), the 64-thread prompt RMS norm and the eight-block lane sum at four members, with no code prefetch in the held norms, which are main's code (ROCm held norm code prefetch, below).
+**Gates and where they ran.** The MI50 gates and the timing ran on the head that lands, 68199672a, and pass except the three open int8 faults of main.
+`ctest`: the ROCm CTest passes 107 of 107, with the ROCm backend test and gpu-core repeated; `gcore`: gpu-core passes 40 runs of 40.
+`suite`: the ROCm suite passes on one card; `suite2`: it passes on a pair and at width 2; `suite8`: its 55 components under `--dtype int8` fail only in the three open faults of main (low-bits, nvfp4, q3-k).
+`ids1`, `ids2` and `ids4`: the greedy ids are equal to main's in 34 of 34 rows on one card, 8 of 8 at width 2 and 8 of 8 at width 4.
+`held20` and `coll20`: `held_sums` and the collective check pass 20 of 20 runs each; `visn`, `visi8` and `visw2`: the vision checks pass on one card, int8 and width 2; `hf`: the HF reference passes its 6 rows (HF reference, below).
+The CPU CTest (94 of 94) and `rocm-isa` ran at 52ebe292b, whose tree differs from the head only in the norms: the held builds do not prefetch their code, the 64-thread builds are launched only where a twin is written and within their row bounds, and `group_rms_norm` is main's.
+CUDA-SASS: passes, with the head-against-main text comparison read as build variation. The card-free CUDA CTest with `cuda-sass` passes on the stack's kernels, at a head whose tree differs from the landing head only in tests/backend_rocm.cpp. One build of the stack against one of main, 8596 functions over two fatbins and eight targets, differed outside the stack's own kernels only in five 16-bit tile builds of int16.gpu on sm_80, sm_86, sm_89 and sm_90: llmx_iq1_s_routed_tile16, llmx_iq2_xs_tile16, llmx_iq3_s_routed_mid16, llmx_q4_1_routed_tile16 and llmx_q5_1_routed_tile16, all k_tile, which the stack does not change. Eight builds of main and eight of the stack for sm_80 and sm_86 show the same source giving different code for these kernels: 62 of 280 same-source pairs differ on main and 31 of 280 on the stack. In 9 of the 10 kernel and target cells every form the stack gives is one main gives. llmx_q5_1_routed_tile16 on sm_80 gave in one of the eight stack builds a form of 2912 lines that no main build gave, against 2904 in the other seven and in all eight of main. llmx_iq1_s_routed_tile16 on sm_80 took in all eight stack builds the 2960-line form that three of eight main builds give. sm_89 and sm_90 were not built eight times, and neither form difference was timed on a card.
+The Vulkan checks were carried from an earlier head: CTest 123 of 123 and two device tests at bb0eddddc, and the source differs since only under `backends/gpu/`.
+A hosted run of the head that lands succeeded at 68199672a (run 46815473304).
+
+**Timing at the head** (27B Q8_0 and Inkling-2-Mini Q8_0 on MI50s at widths 2 and 4 and Qwen3-0.6B Q8_0 on one MI50, `--dtype int8`, `bench --r 3`, gfx906-only builds made the same way, main 634feea19 against 68199672a): 30 cells over two interleaved rounds, none blocking; the cells the change reaches gain, and the rest are level or not measurable inside main's own spread.
+On the 27B at width 4, tg128 reads main 73.78 / 74.00 against 78.18 / 78.20 tok/s (+5.7 to +6.0%), tg512 73.78 / 74.65 against 77.83 / 77.79 (+4.2 to +5.5%) and pp512 1225.5 / 1226.2 against 1327.0 / 1325.1 (+8.1 to +8.3%); at width 2 tg512 at depth 16384 reads 38.40 / 38.34 against 39.01 / 38.98 (+1.6 to +1.7%).
+The table below was taken at 97f651c0c, before the norm change above, and the gates of that head are replaced by the ones above.
+
+**Timing, ROCm** (MI50, `--dtype int8`, `bench --r 3`, main 634feea19 against the change 97f651c0c, two rounds in swapped order, both builds made the same way; tok/s as round 1 / round 2; the band is main against main in the same cells):
+
+| cell | main | change | change |
+|---|---|---|---|
+| 27B Q8_0, 2 cards, pp512 | 735.3 / 734.8 | 753.0 / 751.3 | +2.3 to +2.4% |
+| 27B Q8_0, 2 cards, tg128 | 47.63 / 47.64 | 49.02 / 48.99 | +2.8 to +2.9% |
+| 27B Q8_0, 2 cards, pp2048 | 790.8 / 790.6 | 808.6 / 807.2 | +2.1 to +2.3% |
+| 27B Q8_0, 2 cards, tg512 | 47.43 / 47.44 | 48.83 / 48.79 | +2.9% |
+| 27B Q8_0, 2 cards, pp2048 at depth 16384 | 483.6 / 479.2 | 493.1 / 476.3 | not measurable, band 9.3% |
+| 27B Q8_0, 2 cards, tg512 at depth 16384 | 34.02 / 33.89 | 34.98 / 34.66 | not measurable, band 11.7% |
+| 27B Q8_0, 4 cards, pp512 | 1226.5 / 1226.6 | 1327.8 / 1328.4 | +8.3% |
+| 27B Q8_0, 4 cards, tg128 | 73.74 / 74.32 | 79.39 / 79.11 | +6.5 to +7.7% |
+| 27B Q8_0, 4 cards, pp2048 | 1327.2 / 1327.3 | 1433.1 / 1431.2 | +7.8 to +8.0% |
+| 27B Q8_0, 4 cards, tg512 | 73.20 / 73.13 | 78.94 / 78.97 | +7.8 to +8.0% |
+| 27B Q8_0, 4 cards, pp2048 at depth 16384 | 908.5 / 909.1 | 947.0 / 947.1 | +4.2% |
+| 27B Q8_0, 4 cards, tg512 at depth 16384 | 61.39 / 61.25 | 64.89 / 64.85 | +5.7 to +5.9% |
+| Inkling-2-Mini Q8_0, 2 cards, pp512 | 1886.4 / 1888.4 | 1929.2 / 1927.4 | +2.1 to +2.3% |
+| Inkling-2-Mini Q8_0, 2 cards, tg128 | 88.37 / 88.14 | 97.35 / 97.27 | +10.2 to +10.4% |
+| Inkling-2-Mini Q8_0, 2 cards, pp2048 | 2371.5 / 2372.2 | 2451.3 / 2447.9 | +3.2 to +3.4% |
+| Inkling-2-Mini Q8_0, 2 cards, tg512 | 87.24 / 87.67 | 94.89 / 94.85 | +8.2 to +8.8% |
+| Inkling-2-Mini Q8_0, 2 cards, pp2048 at depth 16384 | 1589.4 / 1603.1 | 1713.7 / 1611.3 | level, band 0.8% |
+| Inkling-2-Mini Q8_0, 2 cards, tg512 at depth 16384 | 72.14 / 72.09 | 77.46 / 77.48 | +7.4 to +7.5% |
+| Inkling-2-Mini Q8_0, 4 cards, pp128 | 1213.5 / 1212.4 | 1245.4 / 1245.9 | +2.6 to +2.8% |
+| Inkling-2-Mini Q8_0, 4 cards, tg128 after pp128 | 81.51 / 81.63 | 93.16 / 93.14 | +14.1 to +14.3% |
+| Inkling-2-Mini Q8_0, 4 cards, pp256 | 1791.0 / 1790.6 | 1808.1 / 1809.6 | level, +1.0 to +1.1% with band 1.3% |
+| Inkling-2-Mini Q8_0, 4 cards, tg128 after pp256 | 81.71 / 81.77 | 93.18 / 93.14 | +13.9 to +14.0% |
+| Inkling-2-Mini Q8_0, 4 cards, pp512 | 2388.2 / 2392.1 | 2459.3 / 2453.3 | +2.6 to +3.0% |
+| Inkling-2-Mini Q8_0, 4 cards, tg128 | 78.97 / 78.35 | 92.86 / 93.04 | not measurable, band 3.2%; the rerun reads 82.57 / 82.24 to 93.28 / 93.15 |
+| Inkling-2-Mini Q8_0, 4 cards, pp2048 | 3253.6 / 3254.6 | 3361.9 / 3360.7 | +3.3% |
+| Inkling-2-Mini Q8_0, 4 cards, tg512 | 78.00 / 80.18 | 87.67 / 87.63 | +9.3 to +12.4% |
+| Inkling-2-Mini Q8_0, 4 cards, pp2048 at depth 16384 | 2454.8 / 2454.9 | 2518.5 / 2519.2 | +2.6% |
+| Inkling-2-Mini Q8_0, 4 cards, tg512 at depth 16384 | 68.82 / 68.73 | 76.55 / 76.50 | +11.2 to +11.3% |
+| Qwen3-0.6B Q8_0, 1 card, pp2048 | 10983.5 / 10977.6 | 11241.9 / 11269.9 | +2.4 to +2.7% |
+| Qwen3-0.6B Q8_0, 1 card, tg512 | 415.98 / 417.11 | 461.91 / 458.84 | +10.0 to +11.0% |
+
+No cell loses.
+Two cells are level inside their band and three are not measurable: both depth-16384 cells at two cards of the 27B, whose own main against main differs by 9 to 12%, and the four-card Inkling tg128.
+The two 27B depth-16384 cells at two cards were measured again on one pair of cards with no other work on the host (arms W S1 M1 M2 S2 S3 M3 M4, each a separate process of bench --r 3; a fourth candidate arm was cut by its time limit and is not counted): pp2048 reads main 495.2, 495.8, 494.4 and 494.9 against 505.5, 501.0 and 501.6, +1.1 to +2.1%, and tg512 main 37.65, 37.64, 37.50 and 37.56 against 38.19, 37.87 and 37.86, +0.6 to +1.4%, every candidate run above every main run.
+A rerun of the same cell earlier that day on a host 47 to 62% idle read -3.5% and -3.2% on pp2048, with main itself drifting from 507 to 523 tok/s between arms; it is not counted and is the reason for the quiet rerun.
+A build of the same behaviour with unused code added reads -4.6% on the 0.6B tg512 and about -1% on the 27B tg at two cards, so the band of such a change is smaller than the gains of the tg cells above.
+Three arms ran with the host 33 to 53% idle: the warm-up arms of two of the 2-card 27B cells and the second candidate arm of the 4-card 27B pp512 cell; their rows are in the table.
+
+**Timing, CUDA** (RTX 3090, `--dtype int8`, main against the head 52ebe292b and a second copy of main as the A/A control, five or six rounds with the order rotated):
+
+| cell | main | change | change (median of the per-round ratios) | main against main |
+|---|---|---|---|---|
+| Qwen3-8B Q8_0, 1 card, pp512 | 2833.7 | 2843.9 | +0.25% | within 0.21% |
+| Qwen3-8B Q8_0, 1 card, tg128 | 93.43 | 93.43 | -0.01% | within 0.17% |
+| Qwen3.8-27B Q8_0, 2 cards, pp64 | 618.3 | 631.2 | +1.85% | within 1.20% |
+| Qwen3.8-27B Q8_0, 2 cards, tg128 | 48.00 | 48.53 | +1.23% | within 0.65% |
+
+The 27B pp512 reads +1.88% but one of its control runs collapsed to 112.64 tok/s, so its spread is not a bound and the cell is left out.
+The first head of this stack lost 2.62% of the 8B prompt in 10 of 10 rounds; the 64-bit block counters of the CUDA tile in 21a5cc68a are the fix.
+The CUDA backend test passes with no FAIL line on main and on the head, and the greedy ids of Qwen3-0.6B at f16 and int8, the 8B at int8 and the 27B at width 2 (two cases) are equal to main's.
+
+**HF reference** (head only, 4096 positions a row, exact, tie and miss counts against HF and the largest and mean absolute difference of the logits):
+
+| model | cache, width | exact | tie | miss | max abs diff | mean abs diff |
+|---|---|---|---|---|---|---|
+| Qwen3.5-0.8B Q4_K_M | f16, 1 | 4095 | 1 | 0 | 0.0058 | 0.0005 |
+| Qwen3.5-0.8B Q4_K_M | f32, 1 | 4096 | 0 | 0 | 0.0020 | 0.0002 |
+| Qwen3.5-0.8B Q4_K_M | f16, 2 | 4094 | 2 | 0 | 0.0053 | 0.0005 |
+| Qwen3-0.6B Q8_0 | f16, 1 | 4093 | 3 | 0 | 0.0334 | 0.0030 |
+| Qwen3-0.6B Q8_0 | f32, 1 | 4096 | 0 | 0 | 0.0061 | 0.0005 |
+| Qwen3-0.6B Q8_0 | f16, 2 | 4095 | 1 | 0 | 0.0349 | 0.0028 |
+
+**Not covered.** The Vulkan device checks on the head, the ROCm suite under `--dtype int8` beyond the three open faults of main, gfx942, gfx1151 and gfx1201 cards, a CUDA card test of the 27B at width 4, file-exact 16k HF for the 27B, Inkling, the 14B and the 35B, the HF bound of each row above, and the 27B pp512 on CUDA.
+The landing lands by fast-forward and adds no commit of its own.
 
 ## Landing of the prompt attention tiles (2026-12-01, on main cdbfa7e9e, lands by fast-forward)
 
@@ -137,15 +214,6 @@ Qwen3.6-27B-MTP-Q8_0 on the same Vulkan pair gives main's ids with drafting off 
 - **Left:** nothing for this change; it lands with land-b4, whose record gives the gates (Landing stack land-b4, below).
 - **Gotchas:** mapped experts without `--expert-cache` are counted, as they are mapped and warmed into memory the fit counts; whether experts read from the file under `--expert-cache` should count for DeepSeek-V4.1 is undecided. The test leaves `expert_cache` off, so its rings are 0, and does not cover `--n-cpu-moe` with fewer layers than the model has.
 
-## Gated attention keeps its launch shape in runs (2026-11-29, on stack 2 6c90da304; lands in stack 2 as two commits, the failing test and then the fix)
-- **Goal:** stack 2 decodes no slower than main; Qwen3.6-27B Q8_0 `--dtype int8` at tensor width 4 on four MI50s ran tg512 at 72.0 and 72.7 tok/s on 6c90da304 against 74.5 and 75.3 on main 2c9c29872 (-3.4%).
-- **Cause, measured:** a run's key holds its launches' grids and argument bytes, and the gated attention launch put its split count, `ceil(len/32)` up to 64, in its grid and arguments and the view's end after the blocks, so the end pointer moved with every 64-token block; with more keys a device than the 64 runs kept, the stack binary built 568 to 570 runs in every timed tg512 rep after a 2048-token prompt (19138 to 19202 launched), against 0 in each tg128 rep after a 512-token prompt past the first rep's 4 (4992 launched; bench `--verbose`). Main has no gated runs. The same binary after a 64-token prompt built 572 of 19264 runs in each tg512 rep, and 280 of 19686 at depth 16384.
-- **Done:** `gated_attention_layer` passes the view's end ahead of its blocks, so both table pointers keep their places as the table grows a block; its grid holds the length's splits rounded up to a power of two, capped at the profile's wide maximum, and `llmx_attention_gated256` and its merge count the length's own splits on the device (`gated_splits`), the blocks past them returning at once; the partials are sized for the most splits. A decode's launches now change shape 7 times over a context, so a graph run is built once per power of two of the split count. The sums are those of the old launch, split for split, and `gated_attention_layer_bits` holds them from length 1 to 16384.
-- **Test:** `gated_run_repeats` in `llmx-backend-rocm-test attention` runs 512 decode steps of a gated attention layer from an empty history on a cache backed whole, each in a graph run, and requires at most six runs built, one for the first chunk of adds (kFirstChunk) and one for each power of two of the splits; it builds 17 runs over 1007 launches on the stack (fails) and 6 over 1018 with the fix (passes) on one MI50. Without the whole cache the growth copies at steps 0, 64, 128 and 256 cut a further shape.
-- **Gates (development):** Inkling-2-Mini Q8_0 `--dtype int8` at tensor width 2 generates the same 400 greedy tokens on the stack and the fix (only the `rocm:` sum timing lines differ), and so does Qwen3.6-27B Q8_0 `--dtype int8` at tensor widths 2 and 4. On that model at width 4, tg512 after a 2048-token prompt ran 76.5, 74.3 and 76.5 tok/s with the fix against 72.4, 72.9 and 73.4 on the stack, with no run built in a rep after the first, and the tg128 and depth-16384 cells at both widths matched the stack within their spread. The Qwen3.8-27B timing against main and the landing gates are in stack 2's landing record.
-- **Left:** nothing on this branch; `attend()`'s vector path keys its runs on the split count the same way on main.
-- **Gotchas:** the host split count (`attention_splits` at dimension 256) and the device's `gated_splits` must give the same count, or a launch of width 1 would run fewer splits than the merge reads.
-
 ## README audit (2026-11-28, README2, branch docs/readme-audit on main ad781e61b)
 
 - **Done:** README read line by line against main. MiniMax-M3.1-Flash gains its models row (`minimax-m3`): Supported on the CPU, where the published file meets the file-exact HF reference over three 512-token windows (MiniMax-M3.1, step 6), and in development on Vulkan and ROCm, where only the tiny fixtures are held to HF and the published file's nine-MI50 run compared ids with another build (land-20261133); `serve` untested, no tensor split, no image input. The Windows ROCm zip and the `rocm10` image are marked as coming with the next release and in the nightly now, since v0.2.1's assets and GHCR's tags have neither. How fast it is points to where measurements are recorded. The drafting line names DSpine, DFlash2 and DFlash; the CUDA row says the qwen4exp, minimax-m3 and inkling2_loop kernels have not run on a card; CUDA's `bf16` cell says BF16 prompts take the BF16 tile; MINIMAX.md loses its stale refusal of the published file; PRECISION.md lists int8 on MI50 Vulkan; MINIMAX joins the Documentation list; CHANGELOG's MiniMax line names the CPU.
@@ -178,16 +246,8 @@ Qwen3.6-27B-MTP-Q8_0 on the same Vulkan pair gives main's ids with drafting off 
 
   deepseek4 and qwen4exp take the same path and were not timed; CUDA shares the rule and was not timed. Vulkan's lane sum copies or pushes its rows and adds them in one dispatch sized by the rows, and the CPU's runs on its pool, so neither has a block cap.
 - **Tests:** `gpu-core` holds the blocks of each lane sum at 2, 3, 4, 5 and 8 members (8 into the residual from four, 4 in place and below); `backend-group`, `placement`, `arch-deepseek4` and the suite's `image` (qwen4exp cut passes) pass with the owner add; the full `llmx-backend-rocm-test` on four MI50s runs in the landing hold.
-- **Left:** landing gates in sums stack 2, including `tests/rocm_isa.py` and `tests/cuda_sass.py`, since the shares kernel's code changed; E1 (the finish add fused into the next norm) gains 0.1 to 1% in the harness and is untried in the model (ideas ledger).
+- **Left:** nothing for the landing gates, which are in Landing stack land-20261201 (above); E1 (the finish add fused into the next norm) gains 0.1 to 1% in the harness and is untried in the model.
 - **Gotchas:** before 82fafc09 of the microbench branch, `rates beside` set a copy of the cap in its own translation unit, so every cap sweep before 2026-11-28 measured cap 4; the harness leaves 21 to 28% of the sums unhidden at 1x4 against about 16% in the model, so its small differences need the model.
-
-## Wide whole sums held outside runs (2026-11-28, branch graph/wide-whole-sum-retry on graph/sums-in-runs-678 d416d0ae2; lands as two commits, the failing test and then the fix)
-- **Goal:** a ROCm tensor group's prompt survives a device allocation refused for want of memory during a sum that ring convolutions take whole; it stalled 30 s and gave up.
-- **Cause:** outside graph runs each member's ring convolution flushed its sum alone (`GpuBackend::conv_ring`), so member 0's stream waited in the sum for member 1's part the host still held; the refused allocation's retry settles member 0's graves, whose `hipFree` waited on that stream until the sum's `kSumTimeoutMs`.
-- **Done:** `GpuCollective::summed` holds a `Fold::whole` kernel-form sum when no member times (`timing_`), not only under runs, and `conv_ring` and `hold` flush only when no sum is held (`sum_held_`), so the group's flush issues the members together (docs/src/backends-gpu.md, Held sums). `backend-rocm` `wide_whole_sum_retry` gave up after 30.0 s 4 of 4 on the unfixed code and settled in under 0.0001 s 3 of 3 with the fix (two cards).
-- **Measured:** Qwen3.6-27B Q8_0 `--dtype int8`, gfx906 builds of d416d0ae2 (S, 6450bb367699) and the fix (X, b74822cbdf85): ids SAME S against X at widths 4 and 2 (`logits`, `--per-token`, `generate`); the full `llmx-backend-rocm-test` passed 3 of 3 on X; `bench` pp512/tg128 r3, six rounds alternating which arm runs first: width 4 on four cards tg128 median S 78.44 against X 78.42 tok/s (78.08-78.48 over both), pp512 1202.2 against 1202.7 tok/s; width 2 on two cards tg128 47.86 against 47.91, pp512 719.1 against 719.4 tok/s. The change lands by fast-forward in a landing stack.
-- **Left:** nothing for this fix.
-- **Gotchas:** the refused allocation can find nothing to free where the graves thread freed the dropped buffer first; it then throws `bad_alloc`, as any allocation past free memory does, and the check accepts that.
 
 ## ROCm held norm code prefetch (2026-11-28, branch graph6/norm-code-prefetch on graph/sums-in-runs-678 d416d0ae2, PR 678)
 - **Goal:** the held rms_norm builds stop paying for their code after the layer's weight stream has evicted it from L2, in Qwen3.6-27B Q8_0 int8 decode toward 85 tok/s at tensor width 4.
@@ -776,7 +836,7 @@ The int8 budget 0.0790 of docs/PRECISION.md is the tiny-fixture class budget, no
 
 - **Goal:** Inkling-2-Mini Q8_0 at width 2 decodes with its sums inside graph runs, so a token pays about one launch where it paid one a kernel (owner gate tg 100+ tok/s; int8 84.2 at spd/dense a3ddc738 against the reference's 96-98).
 - **Done:** a kernel form's sum on the members' streams stays held under runs and the group's flush issues every member together (docs/src/backends-gpu.md, Held sums); nothing flushes between the members' launches of one sum; a member a second collective takes unmarks its old group; the conv ring's whole sum and the hold after a sum stay held; the attention, conv ring and sigmoid gate tables go through `pass_arg`; pass copies issue first under runs; `kMinRun` 16 to 8; `wide_` only past 8 rows (`kRunRows`).
-  Microbench (inklaunch3/gsum.cpp, two MI50, 864 launches a card a token, a spin sum every 48): device time 6.86 ms a token split at the sums, 6.81 a graph a stretch, 6.35 at 18 kernels a graph, 6.05 at 64, 5.96 at 216, 5.95 at 864 (docs/DEVICE-TUNING.md).
+  Microbench (a standalone launch and sum harness, two MI50, 864 launches a card a token, a spin sum every 48): device time 6.86 ms a token split at the sums, 6.81 a graph a stretch, 6.35 at 18 kernels a graph, 6.05 at 64, 5.96 at 216, 5.95 at 864 (docs/DEVICE-TUNING.md).
   Witness (debug build): 89% of the decode kernels inside runs, average run about 57 kernels, bench tg128 runs launched/built 3328/0, greedy ids equal under int8.
   Tests: backend-rocm `held_sums` (docs/TESTS.md); its first-chunk part fails on the code before the in-sum hold (0bb4219b with the check) and passes after.
   Measured (2026-11-27): Inkling-2-Mini Q8_0, `--dtype int8`, ROCm width 2 on two MI50s (cards 0 and 1), hard prompt tg128 at `--kv-tokens 4096`, 10 shuffled rounds an arm, host load 16 to 29: median 84.20 to 90.50 tok/s (+7.47%, 95% CI +6.83 to +7.58) against spd/dense a3ddc738, UQ 84.22 to 90.54, greedy ids equal (bc9d407f); a layout control of the base moved -0.35%.
@@ -812,6 +872,7 @@ The int8 budget 0.0790 of docs/PRECISION.md is the tiny-fixture class budget, no
 - **Left:** the routed and dense tile structure (the instructions around the dot), small-kernel fusion. At the landing: MiniMax's five projections now run as one tile call too, so MiniMax's HF check runs there, and rocm-isa reruns.
 - **Gotchas:** an attention tile without `__launch_bounds__` is compiled for 1024 threads, capped at 64 VGPRs and spills (plain 52, REL 72, 256-wide 404 bytes a lane at 942c33f4); the plain tiles keep their in-loop loads, since registers held a tile ahead would cost them occupancy.
   The F32 tile (570e1a5c) ended F32 weights' exact order for every model's prompt rows outside the F32 class (35B logits and the BF16 safetensors twin moved on ROCm); the landing restores main's order and gives the tile only to weights that ask for it (`WeightView::wide`, inkling2's message-gate products), which `delta_form` and `mix_tile` follow (LANDINK12, COORD option R).
+
 ## Two cards for Inkling-2-Mini: the attention split by heads (INKSPD4, branch spd/twocard on wip/inkgpu19 33efeb897)
 
 - **Goal:** two MI50s faster than one for Inkling-2-Mini Q8_0 (`--dtype auto`), toward pp 2000 and tg 100 tok/s on 1x2 (tensor width 2 and a layer split of two), in the shared owners: the layers' heads declared as shards the way qwen35 declares them, the pass loop's split-mixer sum, and nothing new in the collective or the backends.
@@ -4632,13 +4693,13 @@ README unchanged (kernel speed only).
   `gpu-core` (hosted) holds the run cache over the fake Api and `backend-rocm` witnesses runs over 9000 decode steps.
   Runs are for decode submissions only (2026-11-24): a submission holding a product or fused step of more than one row (`wide_`) launches eagerly and skips the first-chunk flush, so no build lands in a prompt's busy time; `gpu-core` holds it with a product over 4 rows (0 runs, 0 built; 2 launched and 1 built without the gate) beside one over 1 row (3 and 1). `bench --verbose` prints each timed repetition's runs launched and built (`Backend::take_runs`, which replaces `rocm_take_runs`).
   A kernel whose arguments or grid follow the decode position (`positional`: DeepSeek's pack of rows into a ring slot, its compressor's pooling over that ring, its index scores over the pooled groups seen so far and their top-k) launches alone between runs, so the runs around it repeat from token to token; `gpu-core` holds it with a decode whose top-k sees 16, 17 and 18 groups (4 runs launched, 2 built), which fails on the branch without it (0 and 0). A sparse attention's pair launches alone where its layer names another count of rows than at its last call, which DeepSeek's does while its visible rows grow toward the top-k (96 builds of its few-row pair in a pp512 bench's second tg repetition), and Flash-Next's index pool, which writes from its first new row, is positional; `gpu-core` holds the pair with counts 4, 5, 6, 6, 6 and 6 (8 runs launched, 3 built; 3 and 1 without it).
-- **Left:** docs/ROCM.md's execution section. The timing round against main on DeepSeek-V4.1-Flash tg16 with `positional` (the go rule: tg16 sd within 2x main's, pooled mean within 1%). Keeping DeepSeek's decode keys equal across tokens, so its positional kernels go back inside runs: the pack and compressor pointers as an offset read from the pass block, the index count padded to a bucket, the pass block's places kept fixed on group tokens (a gain of about 1 to 3% of DeepSeek decode at most, since most of its kernels sit in runs of under 16).
+- **Left:** the timing round against main on DeepSeek-V4.1-Flash tg16 with `positional` (the go rule: tg16 sd within 2x main's, pooled mean within 1%). Keeping DeepSeek's decode keys equal across tokens, so its positional kernels go back inside runs: the pack and compressor pointers as an offset read from the pass block, the index count padded to a bucket, the pass block's places kept fixed on group tokens (a gain of about 1 to 3% of DeepSeek decode at most, since most of its kernels sit in runs of under 16).
 - **Measured (2026-11-21, MI50s under ROCm 7.2.1, the branch build against main c494eea6f, both built the same way in one build slot, arms interleaved on one card each, host not contended except where the progress file says so):** tg256 on Qwen3-0.6B Q8_0 f16, median of 5 and 5 runs, 373.1 tok/s against 322.8 (+15.6%), the rounds' spreads 299.9 to 447.4 and 293.8 to 383.0 under host load; tg128 f16 345.6 against 352.5, int8 459.1 against 389.3; Qwen3.6-27B Q8_0 tg128 f16 29.0 against 27.9 and int8 32.2 against 30.9 (2 runs each); pp512 equal in every cell. Qwen3.8-Flash-Next 2x2 pp512 on four cards 1171 to 1173 against 1174 to 1177 tok/s and tg32 median 55.4 against 56.8 (spreads of 4 either side); on the second four-card gate the branch's first repeat ran 5 slices at 1183 tok/s before settling at 2 (1573 to 1670, main 1642 to 1663) and tg128 63.2 and 64.6 against 61.0 and 66.4. Identity against main: the CPU, f16 and int8 files of Qwen3-0.6B, Qwen3.5-0.8B and Qwen3.6-27B, the 16k raw and last-token sequences, and the four-card Flash-Next, MTP and two-card outputs are byte-identical. `gpu-core` passes (45 checks); CTest's `backend-rocm` ends at its 600 s timeout as on main, and run directly with a 3000 s limit it fails exactly the two NVFP4 witnesses (`llmx_nvfp4_tile16` and `llmx_nvfp4_tile8` not run) on the branch and on main alike.
 
 - **Gotchas:** HIP 7.2.1 takes a new device kernarg slot from an exec's pool at every `hipGraphExecKernelNodeSetParams` and reuses none until the exec goes, so the cache never updates an exec: a run whose argument bytes differ builds its own. HIP writes a graph's kernargs through the BAR with no HDP flush on gfx906; the first launch after a build is held to a stress check. `probe_memory` read after the 1 MiB pass block found the 64 small allocations inside the block HIP had already taken for it, so the small unit fell back to 2 MiB against main's 32 KiB, and every branch arm fitted Qwen3.8-Flash-Next 2x2 groups at 20.39 GiB of weights and 0.07 GiB of cache against main's 19.81 and 0.04 with the same layers; a probe of the same allocations on an MI50 gave 32768 bytes each after four 1 MiB blocks or none and 0 after one.
   The first admission rule (a full cache built over its least recent exec unless every exec was launched within the last `2 * kRuns` runs) rebuilt an exec for every run of a cycle of 129 to 256 runs, as Qwen3.8-Flash-Next 2x2 pp512's slices are: the builds sat inside the slices' `busy_ms`, the slicer's fit failed and it stayed at 5 unpriced slices. A full cache now admits a run only if it came back sooner than its least recently launched exec has waited (reuse distance against age), and the seen table is 1024 direct-mapped slots, so such a cycle builds nothing after its first pass; `gpu-core`'s cycles of 128, 129, 150, 256, 257 and 1000 runs hold it.
   On the first rule that test failed (rc 1, on an MI50 host build of the branch with the test alone): a 150-run cycle launched and built 84 execs every pass, a 256-run cycle 128, and a 257- or 1000-run cycle launched none, its runs never seen twice among the last 256.
-  At land98 the branch slowed DeepSeek-V4.1-Flash tg16 on ten MI50s on about one repetition in eight (32.5+-4.2 against main 33.2+-0.1 tok/s). DeepSeek's decode keys differ every token, so in serving no decode run repeats, while a bench's repetitions replay the same positions: its second tg repetition built about 216 execs and destroyed 215 inside the timed repetition (439 ms of builds and 492 ms of destroys on one card set, a repetition of 888 ms against 490 to 625), the others none.
+  At an earlier landing stack the branch slowed DeepSeek-V4.1-Flash tg16 on ten MI50s on about one repetition in eight (32.5+-4.2 against main 33.2+-0.1 tok/s). DeepSeek's decode keys differ every token, so in serving no decode run repeats, while a bench's repetitions replay the same positions: its second tg repetition built about 216 execs and destroyed 215 inside the timed repetition (439 ms of builds and 492 ms of destroys on one card set, a repetition of 888 ms against 490 to 625), the others none.
   The fix's first Seen table indexed by the key hash modulo 1024 and the same test failed on it (the 64 execs expected, 8 to 15 kept, none built): FNV-1a's low bits collapse for keys that repeat one 56-byte record, so 101 distinct runs filled 40 slots and a run was rarely seen again. The table is indexed by the high half of the hash (101 runs fill 97 slots) and the test passes.
 
 ## GPU architecture build options (2026-11-18, BUILDARCH1 to BUILDARCH3, branch build/gpu-arch-options-land on main c494eea6f)

@@ -6338,11 +6338,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     std::list<Run> runs_;   // the most recently launched first
     std::unordered_multimap<uint64_t, typename std::list<Run>::iterator> run_index_;
     std::vector<uint8_t> run_key_;
-    struct Seen {
-        uint64_t hash = 0;
-        size_t at = 0;   // run_calls_ when last seen without an exec, 0 for none
-    };
-    std::array<Seen, kSeen> run_seen_{};   // runs seen without an exec, by the high half of the key hash modulo kSeen (FNV-1a low bits collapse for keys that repeat one record), a collision overwriting
+    // Runs seen without an exec, by their key's hash: run_calls_ when last seen, the newest kSeen in the first map and the kSeen before them in the second, so runs of one pass never displace each other.
+    std::unordered_map<uint64_t, size_t> run_seen_, run_seen_before_;
     size_t run_calls_ = 0;   // every run issued, as an exec or one kernel at a time
     std::vector<void*> retired_runs_;   // execs evicted since the last ticket
     size_t run_launches_ = 0, run_builds_ = 0;   // since take_runs last read them
@@ -6380,10 +6377,19 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             }
         if (it == runs_.end()) {
             // Runs issued one kernel at a time age the execs too, so those a prompt left behind give way to a decode's, which comes back every pass.
-            Seen& last = run_seen_[(h >> 32) % kSeen];
-            const bool seen = last.at && last.hash == h;
-            const size_t away = run_calls_ - last.at;
-            last = {h, run_calls_};
+            const auto last = run_seen_.find(h);
+            const auto before = last == run_seen_.end() ? run_seen_before_.find(h) : run_seen_before_.end();
+            const bool seen = last != run_seen_.end() || before != run_seen_before_.end();
+            const size_t away = !seen ? 0 : run_calls_ - (last != run_seen_.end() ? last->second : before->second);
+            if (last != run_seen_.end()) {
+                last->second = run_calls_;
+            } else {
+                if (run_seen_.size() >= kSeen) {
+                    run_seen_before_.swap(run_seen_);
+                    run_seen_.clear();
+                }
+                run_seen_.emplace(h, run_calls_);
+            }
             if (!seen || (runs_.size() >= kRuns && away >= run_calls_ - runs_.back().launched)) {
                 for (size_t i = from; i < to; ++i) launch_one(ops[i], bytes);
                 return;

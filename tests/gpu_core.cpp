@@ -27,7 +27,7 @@ struct GroupLaunch {
 
 // What the fake has handed out and not yet taken back, each kind counted, and calls a test makes fail.
 struct FakeState {
-    std::atomic<long> memory{0}, host{0}, streams{0}, events{0}, modules{0}, launches{0}, runs{0};
+    std::atomic<long> memory{0}, mallocs{0}, host{0}, streams{0}, events{0}, modules{0}, launches{0}, runs{0};
     std::atomic<bool> refuse_malloc{false}, refuse_elapsed{false}, refuse_launch{false}, no_binary{false};
     // Pinned blocks of the argument ring's size placed end to end in one arena, as a driver may place them, and a copy refused if it spans two, as CUDA refuses it.
     bool pinned_end_to_end = false;
@@ -108,6 +108,7 @@ struct FakeApi {
         if (fake.refuse_malloc) return kRefused;
         *p = std::calloc(1, bytes ? bytes : 1);
         ++fake.memory;
+        ++fake.mallocs;
         return kSuccess;
     }
     static Error malloc_uncached(void** p, size_t bytes) { return malloc(p, bytes); }
@@ -887,18 +888,22 @@ int main() {
             b.wait(b.submit());
             return issued;
         };
-        const long before = fake.memory;
+        // Growth is counted in allocations made, since the graves thread frees the outgrown block whenever it runs; the live count is read only once it has.
+        const long before = fake.memory, made = fake.mallocs;
         bool exact1 = false, exact2 = false, exact3 = false;
         pass(exact1);
-        const long grown = fake.memory;
+        const long grown = fake.mallocs;
         const std::vector<std::string> second = pass(exact2);
         b.sync();
         (void)b.memory_available();
         const long kept = fake.memory;
         const std::vector<std::string> third = pass(exact3);
+        b.sync();
+        (void)b.memory_available();
         require(exact1 && exact2 && exact3, "every gather reads its own ids, those taken before the block grew and after, across a record within the submission");
-        require(grown > before, "pass values past the first block grow it");
-        require(second == third && fake.memory == kept, "the next passes take the grown block from its start, at the same places, and grow nothing more");
+        require(grown == made + 1, "pass values past the first block grow it");
+        require(second == third && fake.mallocs == grown, "the next passes take the grown block from its start, at the same places, and grow nothing more");
+        require(kept == before && fake.memory == before, "the block a growth replaced is freed once its submission's work is done, so the grown one is the only one left");
     }
     {
         // Pass values over a submission whose argument ring moves to its next slot, the slots placed end to end: a slot is its own pinned block, and one copy never spans two (pass_arg).

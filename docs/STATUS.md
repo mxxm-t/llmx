@@ -1,5 +1,14 @@
 # llmx - Development Status
 
+## Graph runs lost to a slot collision (2026-12-01, branch land/stack-1c-gcfix on land/stack-1c 0cca8b4a0; three commits)
+
+- **Goal:** every run of a decode pass builds the second time it is seen, and `gpu-core` passes on every run of it.
+- **Cause (product):** the table of runs seen without an exec held one run in each of 1024 slots, so two runs of a pass on one slot overwrote each other on every pass and neither ever built for the life of the process; the keys hold device addresses, so which runs, if any, changed from process to process. It came with decode sums inside graph runs, and showed as "the runs around a growing sparse attention repeat" reading 7 runs, 3 built in place of 14 and 4 (logged: its 8-add and 20-add runs on one slot) and as the positional check reading 2 and 1.
+- **Cause (test):** "pass values past the first block grow it" read the live allocation count, which the graves thread lowers again as it frees the outgrown block, at any time after the submission.
+- **Done:** runs seen are kept by their hash in two maps of at most 1024, a full first map becoming the second, so a run is found again unless 1024 other runs issued one kernel at a time came between; a new check runs 32 passes of 60 runs each. The growth check counts allocations made and, once the graves have settled, requires the outgrown block freed.
+- **Expected cost before the fix, from the slot count and not measured on a card:** about n(n-1)/2048 of processes lose two or more runs on a device, 7.6% at the 13 runs a device and token of Inkling-2-Mini at width 2 and 4.4% at the 10 of 27B Q8_0 at width 4 (about 16% for any of its four members), both counts being recorded launches divided by the members.
+- **Left:** the card gates of the landing head that a change to `backend_core.hpp` reaches.
+
 ## Landing of the prompt attention tiles (2026-12-01, on main cdbfa7e9e, lands by fast-forward)
 
 **What lands.** The two changes of the next two blocks, tested at 7ec688df8 on bfb63f1e3; between bfb63f1e3 and cdbfa7e9e only tests, tools, docs and the changelog differ.

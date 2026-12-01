@@ -64,9 +64,15 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `--verbose` placement lines call their weights figure an estimate of device memory, given per member for a tensor group ([usage](docs/USAGE.md)).
 - `logits --verbose` and the `experts:` placement line show `--per-token`, `--cpu-moe` and `--moe-stream-from` at work ([usage](docs/USAGE.md#llmx-logits)).
 - `serve` reports its cache types, threads and load mode at start and in `/v1/health` ([usage](docs/USAGE.md#llmx-serve)).
+- Inkling-2-Mini decodes 8 to 14% faster on two and four MI50s, its tensor-group sums now inside graph runs ([GPU backends](docs/src/backends-gpu.md)).
+- Qwen3.8-27B Q8_0 at `--dtype int8` runs prompts 2 to 8% and decode 3 to 8% faster on two and four MI50s ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
+- Qwen3-0.6B Q8_0 decodes about 10% faster on one MI50 ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 
 ### Fixed
 
+- ROCm decode builds every graph run it sees twice, where runs of one pass could keep each other from ever building ([GPU backends](docs/src/backends-gpu.md)).
+- A ROCm tensor group's prompt no longer stalls 30 seconds and gives up when a device allocation is refused ([GPU backends](docs/src/backends-gpu.md)).
+- CUDA no longer refuses a pass whose values cross the end of a pinned buffer ([GPU backends](docs/src/backends-gpu.md)).
 - `generate` and `chat` with a block drafter run to the end of the context ([speculative decoding](docs/SPECULATIVE.md)).
 - In a memory-limited container, a model read earlier no longer takes room from the next load ([host memory](docs/src/core-host_memory.md)).
 - `serve` with a block drafter keeps a batch's drafts when one request nears its context's end ([speculative decoding](docs/SPECULATIVE.md)).

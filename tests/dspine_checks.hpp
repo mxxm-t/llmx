@@ -23,14 +23,14 @@ using twin_checks::read;
 using WindowBuilds = std::array<std::string, 3>;
 inline const WindowBuilds kGpuWindowBuilds{"llmx_attention_chunk_window", "llmx_attention_vec_window", "llmx_attention_vec256_window"};
 
-// A drafter block's 16 rows after `hist` positions under windows below, at and past the history, a DFlash2 drafter's 2048 past 2100 positions among them, heads 64 (the chunk kernel), 128 and 256 wide (the per-row kernels).
+// A drafter block's 16 rows after `hist` positions under windows below, at and past the history, with a DFlash2 drafter's 2048 past 2100 and a block crossing 2048, heads 64 (chunk kernel), 128 and 256 wide (per-row kernels).
 // Also the block's rows each seeing the whole block, as a DFlash2 drafter's do, and with no window, as a DFlash drafter's full layer does, against the CPU.
 inline void window(Backend& g, Backend& c, const Launches& take, const Require& require, const WindowBuilds& builds = kGpuWindowBuilds) {
     const int n_head = 4, n_head_kv = 2;
     const size_t rows = 16;
     for (const bool causal : {true, false})
     for (const int dim : {64, 128, 256})
-        for (const size_t hist : {size_t(0), size_t(40), size_t(300), size_t(2100)})
+        for (const size_t hist : {size_t(0), size_t(40), size_t(300), size_t(2040), size_t(2100)})
             for (const size_t win : {size_t(0), size_t(7), size_t(64), size_t(1000), size_t(2048)}) {
                 // No window is a causal layer's ordinary path, held elsewhere; a non-causal one is a DFlash drafter's full layer.
                 if (causal && !win) continue;
@@ -75,21 +75,19 @@ inline void window(Backend& g, Backend& c, const Launches& take, const Require& 
                             alone = alone && std::memcmp(read(b, *o1, qw).data(), out[0].data() + r * qw, qw * 4) == 0;
                         }
                         require(alone, what + ": each row alone gives its bits in the block");
-                        // The last row over a sequence of its window's positions alone, unwindowed, gives the same bits: a row's result follows its span.
-                        const size_t begin = end > win ? end - win : 0, n = end - begin;
-                        span.prepare(n);
-                        KVView sv = span.view(st.get());
-                        b.kv_write(0, &sv, 1, {kb.get(), begin * kvw}, {vb.get(), begin * kvw});
-                        sv.length = n - 1;
-                        sv.nq = 1;
-                        sv.extent = rows;
-                        KVView last = v;
-                        last.length = end - 1;
-                        last.nq = 1;
-                        b.attention({qb.get(), (rows - 1) * qw}, 0, &last, 1, {o1.get(), 0}, n_head, n_head_kv, dim);
-                        b.attention({qb.get(), (rows - 1) * qw}, 0, &sv, 1, {o2.get(), 0}, n_head, n_head_kv, dim);
-                        require(std::memcmp(read(b, *o1, qw).data(), read(b, *o2, qw).data(), qw * 4) == 0, what + ": the last row equals its window's positions alone, bit for bit");
-                        span.abort();
+                        // Each row over a sequence of its window's positions alone, unwindowed, gives the same bits: a row's result follows its span, whichever build the span's length selects.
+                        for (size_t r = 0; r < rows; ++r) {
+                            const size_t e = hist + r + 1, begin = e > win ? e - win : 0, n = e - begin;
+                            span.prepare(n);
+                            KVView sv = span.view(st.get());
+                            b.kv_write(0, &sv, 1, {kb.get(), begin * kvw}, {vb.get(), begin * kvw});
+                            sv.length = n - 1;
+                            sv.nq = 1;
+                            sv.extent = rows;
+                            b.attention({qb.get(), r * qw}, 0, &sv, 1, {o2.get(), 0}, n_head, n_head_kv, dim);
+                            require(std::memcmp(read(b, *o2, qw).data(), out[0].data() + r * qw, qw * 4) == 0, what + ": row " + std::to_string(r) + " equals its window's positions alone, bit for bit");
+                            span.abort();
+                        }
                     }
                     s.abort();
                 }

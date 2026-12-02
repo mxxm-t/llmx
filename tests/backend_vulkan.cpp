@@ -5328,7 +5328,7 @@ void report_routed_occupancy() {
         if (line.find("matmul_tile") != std::string::npos) std::cout << "backend-vulkan: " << line << "\n";
 }
 
-// A row with no candidate (backend.hpp route_experts) on the CPU and the device: NaN scores give the invalid id with weight 0 at each pick, and one finite score among -inf takes that expert and then the others by lower id.
+// A row with no candidate (backend.hpp route_experts) on the CPU and the device: a NaN score, all -inf, or +inf among finite and -inf scores give the invalid id with weight 0 at each pick, and one finite score among -inf takes that expert and then the others by lower id.
 // The routed products leave an entry without an expert unwritten and add nothing for it, so a row without candidates keeps its output, as decode rows and as a prompt's on the tile.
 size_t check_route_edges(backend::Backend& vk) {
     const size_t n_expert = 8, k = 4, nin = 256, nout = 64;
@@ -5340,10 +5340,12 @@ size_t check_route_edges(backend::Backend& vk) {
         const std::string on = b == cpu.get() ? "on the CPU" : "on the device";
         // Routing alone.
         {
-            const size_t rows = 3;
+            const size_t rows = 5;
             std::vector<float> scores(rows * n_expert, nan);
             for (size_t e = 0; e < n_expert; ++e) scores[n_expert + e] = e == 5 ? 1.0f : -inf;
             for (size_t e = 0; e < n_expert; ++e) scores[2 * n_expert + e] = e == 3 ? nan : 0.25f * (float)e;
+            for (size_t e = 0; e < n_expert; ++e) scores[3 * n_expert + e] = -inf;
+            for (size_t e = 0; e < n_expert; ++e) scores[4 * n_expert + e] = e == 6 ? inf : e == 1 ? -inf : 0.25f * (float)e;
             const auto sb = b->adopt(scores.data(), scores.size() * sizeof(float));
             const auto ib = b->alloc(rows * k * sizeof(float), backend::Memory::device), wb = b->alloc(rows * k * sizeof(float), backend::Memory::device);
             b->route_experts({sb.get(), 0}, rows, n_expert, k, backend::RouteRule::softmax(true), {ib.get(), 0}, {wb.get(), 0});
@@ -5351,11 +5353,12 @@ size_t check_route_edges(backend::Backend& vk) {
             std::vector<float> w(rows * k);
             b->read(*ib, 0, ids.data(), ids.size() * sizeof(uint32_t));
             b->read(*wb, 0, w.data(), w.size() * sizeof(float));
-            const std::vector<uint32_t> want_ids = {none, none, none, none, 5, 0, 1, 2, none, none, none, none};
-            const std::vector<float> want_w = {0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+            const std::vector<uint32_t> want_ids = {none, none, none, none, 5, 0, 1, 2, none, none, none, none, none, none, none, none, none, none, none, none};
+            const std::vector<float> want_w = {0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
             for (size_t i = 0; i < rows * k; ++i) {
-                require(ids[i] == want_ids[i], ("routing a row with no candidate gave another id than the defined one " + on).c_str());
-                require(std::memcmp(&w[i], &want_w[i], sizeof(float)) == 0, ("routing a row with no candidate gave another weight than the defined one " + on).c_str());
+                const std::string at = " at row " + std::to_string(i / k) + " pick " + std::to_string(i % k) + ": id " + std::to_string(ids[i]) + ", weight " + std::to_string(w[i]);
+                require(ids[i] == want_ids[i], ("routing a row with no candidate gave another id than the defined one " + on + at).c_str());
+                require(std::memcmp(&w[i], &want_w[i], sizeof(float)) == 0, ("routing a row with no candidate gave another weight than the defined one " + on + at).c_str());
             }
             ++checks;
         }
@@ -5819,13 +5822,15 @@ size_t check_input_offsets(backend::Backend& b) {
 }
 
 int main(int argc, char** argv) {
-    // --isa DIR runs every check and writes the kernels' representations; --decode-columns [TYPES] and --decode-rates [TYPES] run only those cells, --routed only the routed tile's report and narrow checks, --deepseek4 only DeepSeek-V4.1's ops.
+    // --isa DIR runs every check and writes the kernels' representations; --decode-columns [TYPES] and --decode-rates [TYPES] run only those cells.
+    // --routed runs only the routed tile's report and narrow checks, --routing only the routing checks, --deepseek4 only DeepSeek-V4.1's ops.
     const std::string mode = argc >= 2 ? argv[1] : "", arg = argc >= 3 ? argv[2] : "";
     const std::string isa_dir = argc == 3 && mode == "--isa" ? arg : "";
     const bool columns_only = mode == "--decode-columns", rates_only = mode == "--decode-rates", routed_only = mode == "--routed" && argc == 2;
     const bool deepseek_only = mode == "--deepseek4" && argc == 2, inkling_only = mode == "--inkling2" && argc == 2, dspine_only = mode == "--dspine" && argc == 2;
-    if (argc > 3 || (argc >= 2 && isa_dir.empty() && !columns_only && !rates_only && !routed_only && !deepseek_only && !inkling_only && !dspine_only)) {
-        std::cerr << "usage: llmx-backend-vulkan-test [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --deepseek4 | --inkling2 | --dspine]\n";
+    const bool routing_only = mode == "--routing" && argc == 2;
+    if (argc > 3 || (argc >= 2 && isa_dir.empty() && !columns_only && !rates_only && !routed_only && !deepseek_only && !inkling_only && !dspine_only && !routing_only)) {
+        std::cerr << "usage: llmx-backend-vulkan-test [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine]\n";
         return 2;
     }
     backend::BackendPtr b;
@@ -5849,6 +5854,11 @@ int main(int argc, char** argv) {
         if (dspine_only) {
             check_dspine();
             std::cout << "backend-vulkan: dspine windowed attention and ops against the CPU\n";
+            return 0;
+        }
+        if (routing_only) {
+            std::cout << "backend-vulkan: " << check_route_edges(*b) << " routing edge cases against their defined picks\n";
+            std::cout << "backend-vulkan: " << check_route_shapes() << " routing picks and weights at every routing build against the CPU\n";
             return 0;
         }
         if (deepseek_only) {

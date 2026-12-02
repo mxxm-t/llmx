@@ -1,0 +1,144 @@
+{
+  "mx": {
+    "settings": "P256/G64, layer split, no MTP, mx F16 KV, demand PLE, six MI50s",
+    "mx_host_cap_GiB": 18,
+    "llmx_host_cap_GiB": 12,
+    "resources": [
+      "renderD128 renderD129 renderD130 renderD131 renderD134 renderD135",
+      "4-7,12-15",
+      "0"
+    ],
+    "raw": {
+      "pp256": [
+        475.366,
+        482.911,
+        486.644
+      ],
+      "tg64": [
+        39.317,
+        39.436,
+        39.438
+      ]
+    },
+    "mean": {
+      "pp256": 481.64,
+      "tg64": 39.397
+    },
+    "log_sha256": "c9dfd758805f445c33c7a55159d2116af4c004492c7ebde549e1ada5a20c9494"
+  },
+  "arms": {
+    "1-repo": {
+      "timing": {
+        "pp256": {
+          "tokens_per_second": 907.98,
+          "stddev": 1.61,
+          "repeats": 3
+        },
+        "tg64": {
+          "tokens_per_second": 38.06,
+          "stddev": 0.08,
+          "repeats": 3
+        }
+      },
+      "witness_ms": {
+        "rocm:0": {
+          "llmx_q8_0_rows16_1_single": 0,
+          "llmx_q8_0_rows16_1_walk1": 0
+        },
+        "rocm:1": {
+          "llmx_q8_0_rows16_1_single": 0,
+          "llmx_q8_0_rows16_1_walk1": 0
+        },
+        "rocm:2": {
+          "llmx_q8_0_rows16_1_single": 0,
+          "llmx_q8_0_rows16_1_walk1": 0
+        },
+        "rocm:3": {
+          "llmx_q8_0_rows16_1_single": 0,
+          "llmx_q8_0_rows16_1_walk1": 0
+        },
+        "rocm:4": {
+          "llmx_q8_0_rows16_1_single": 0,
+          "llmx_q8_0_rows16_1_walk1": 0
+        },
+        "rocm:5": {
+          "llmx_q8_0_rows16_1_single": 0,
+          "llmx_q8_0_rows16_1_walk1": 0
+        }
+      },
+      "sha256": "4c445f575c8fd294fedff13ed3cee6ca41cc3d4b57b118407fd12ae42c3b0b2d",
+      "log_sha256": "6dc1c564289fbfeba2b459eee5097afc5304fe9f03754207a709e24c7f8d78ae",
+      "pp_slices": [
+        "3 (906.12 tok/s), 3 (908.95 tok/s), 3 (908.88 tok/s)"
+      ],
+      "monitor_samples": 379,
+      "all_wall_seconds": 1164.5,
+      "system_cpu_busy_percent_median_including_load": 20.15,
+      "layers_by_device": [
+        "0-3,24-27",
+        "4-7,28-31",
+        "8-11,32-35",
+        "12-15,36-39",
+        "16-19,40-43",
+        "20-23,44-47"
+      ]
+    },
+    "2-candidate": {
+      "timing": {
+        "pp256": {
+          "tokens_per_second": 906.62,
+          "stddev": 1.55,
+          "repeats": 3
+        },
+        "tg64": {
+          "tokens_per_second": 39.39,
+          "stddev": 0.12,
+          "repeats": 3
+        }
+      },
+      "witness_ms": {
+        "rocm:0": {
+          "llmx_q8_0_rows16_1_single": 10.7819,
+          "llmx_q8_0_rows16_1_walk1": 4.9768
+        },
+        "rocm:1": {
+          "llmx_q8_0_rows16_1_single": 10.884,
+          "llmx_q8_0_rows16_1_walk1": 4.98112
+        },
+        "rocm:2": {
+          "llmx_q8_0_rows16_1_single": 10.7401,
+          "llmx_q8_0_rows16_1_walk1": 4.91968
+        },
+        "rocm:3": {
+          "llmx_q8_0_rows16_1_single": 10.4648,
+          "llmx_q8_0_rows16_1_walk1": 4.76912
+        },
+        "rocm:4": {
+          "llmx_q8_0_rows16_1_single": 10.2666,
+          "llmx_q8_0_rows16_1_walk1": 4.71824
+        },
+        "rocm:5": {
+          "llmx_q8_0_rows16_1_single": 10.3333,
+          "llmx_q8_0_rows16_1_walk1": 4.96831
+        }
+      },
+      "sha256": "7a081f8736f46328461abca53483259acb2a387b2328c1b5c484a3d7a5b364ca",
+      "log_sha256": "a385b53e20e9d264ae03784ffd8a83ba92e74285a74d9c9a4e720a4a67d43715",
+      "pp_slices": [
+        "3 (906.74 tok/s), 3 (908.10 tok/s), 3 (905.01 tok/s)"
+      ],
+      "monitor_samples": 399,
+      "all_wall_seconds": 1226.8,
+      "system_cpu_busy_percent_median_including_load": 16.91,
+      "layers_by_device": [
+        "0-3,24-27",
+        "4-7,28-31",
+        "8-11,32-35",
+        "12-15,36-39",
+        "16-19,40-43",
+        "20-23,44-47"
+      ]
+    }
+  },
+  "monitor_scope": "Whole invocation includes model load. Three-second samples cannot isolate short PP/TG intervals. Other users held separate GPUs during the candidate."
+}

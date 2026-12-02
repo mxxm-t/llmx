@@ -302,7 +302,7 @@ template <int H>
 __device__ inline void walk_twin(WalkTwin<H>& t, const short* q, const float* dx, int lane, unsigned parts) {
 #pragma unroll
     for (int i = 0; i < H; ++i) {
-        const unsigned u = lane + 64u * i, k = (u < parts ? u : lane) / 4;
+        const unsigned u = lane + 64u * i, k = (u < parts ? u : (H == 1 ? 0u : (unsigned)lane)) / 4;
         t.x[i] = x_planes(*(const int4*)(q + (unsigned long long)k * 32 + (lane % 4) * 8));
         t.xd[i] = dx[k];
     }
@@ -317,7 +317,7 @@ template <int H>
 __device__ inline void walk_load(WalkRow<H>& r, const unsigned char* w, int lane, unsigned parts) {
 #pragma unroll
     for (int i = 0; i < H; ++i) {
-        const unsigned u = lane + 64u * i, k = (u < parts ? u : lane) / 4;
+        const unsigned u = lane + 64u * i, k = (u < parts ? u : (H == 1 ? 0u : (unsigned)lane)) / 4;
         const unsigned char* block = w + (unsigned long long)k * kQ8;
         r.sw[i] = *(const unsigned short*)block;
         r.wv[i] = *(const WalkWords*)(block + 2 + (lane % 4) * 8);
@@ -3859,6 +3859,35 @@ __device__ inline int group_entries(const RoutedCall& rc, const unsigned* tab, u
         q8_0_rows<C, QT, R, G>(c, q, dx, nin, ncols, add);                                                                                             \
     }
 LLMX_ROWS(llmx_q8_0_rows16_1, 1, short, 2, 1)
+#ifdef LLMX_DOT16
+LLMX_ROWS(llmx_q8_0_rows16_1_single, 1, short, 1, 1)
+// Each wave reads four output rows before the first product. Inactive rows read the first valid row and skip their store.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_rows16_1_walk1(RowCall c, const short* q, const float* dx, unsigned long long nin, int ncols, int add) {
+    constexpr unsigned waves = kThreads / 64;
+    const unsigned long long first = (unsigned long long)blockIdx.x * (4 * waves) + threadIdx.x / 64;
+    if (first >= c.total) return;
+    const unsigned lane = threadIdx.x % 64, parts = (unsigned)(nin / 32) * 4;
+    WalkTwin<1> t;
+    walk_twin<1>(t, q, dx, lane, parts);
+    Row row[4];
+    WalkRow<1> w[4];
+#pragma unroll
+    for (unsigned j = 0; j < 4; ++j) {
+        const unsigned long long o = first + j * waves;
+        row[j] = row_of(c, first_lane((unsigned)(o < c.total ? o : first)), nin / 32 * kQ8);
+        walk_load<1>(w[j], row[j].w, lane, parts);
+    }
+    schedule_barrier();
+#pragma unroll
+    for (unsigned j = 0; j < 4; ++j) {
+        const unsigned long long o = first + j * waves;
+        if (o >= c.total) break;
+        float acc[1][1] = {{walk_dot<1>(w[j], t, lane, parts)}};
+        const Row r[1] = {row[j]};
+        store_sums<1, 1>(acc, r, lane, o, c.total, ncols, add);
+    }
+}
+#endif
 // The walk builds of one column, H passes a lane (backend_core.hpp, block_rows).
 #define LLMX_WALK(name, H)                                                                                                                                                 \
     extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall c, const short* q, const float* dx, unsigned long long nin, int ncols, int add) { \

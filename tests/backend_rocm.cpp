@@ -471,9 +471,11 @@ void types(Backend& g, Backend& c) {
 
 // The shared twin checks (twin_checks.hpp) at this device's wave, over the types and classes ROCm runs.
 bool quarter_form(uint32_t type, size_t nin, bool int8) { return twin_checks::quarter_form(type, nin, rocm_device(used[0]).caps.subgroup_size, int8); }
-// The type witnesses that read the device's caps and profile (twin_checks::Bits), with ROCm's launches.
-twin_checks::Bits& bits() {
-    static twin_checks::Bits b{rocm_device(used[0]).caps, rocm_profile, rocm_take_launches, require};
+// The type witnesses that read the backend's caps and profile (twin_checks::Bits), with ROCm's launches.
+// The caps are the backend's own, not the enumerated device's, since integer_dot is set only when the backend loads its dot module.
+twin_checks::Bits& bits(Backend& g) {
+    static twin_checks::Bits b{rocm_caps(g), rocm_profile, rocm_take_launches, require};
+    b.caps = rocm_caps(g);
     return b;
 }
 // The routed experts' checks (moe_checks.hpp) at this device's wave, with ROCm's launches and routed-build filter.
@@ -2121,13 +2123,36 @@ void pair_rows_bits(Backend& g) {
 // The walk builds of one 16-bit Q8_0 column (kernels/int16.gpu, q8_0_walk) against the two-row build, bit for bit: dense calls and an 8-entry routed call large enough to walk four and eight rows a wave, against a call too small to walk.
 // Every width of build is reached, 768 for two passes, 1536 for three and 2304 for five, plain and adding into the output (backend-rocm, `moe`).
 void walk_rows_bits(Backend& g) {
-    const auto& caps = rocm_device(used[0]).caps;
+    const auto& caps = rocm_caps(g);
     if (caps.subgroup_size != 64) {
         std::cout << "backend-rocm: walk rows skipped, waves of " << caps.subgroup_size << " lanes\n";
         return;
     }
     const size_t fill = size_t(rocm_profile(g).row_walk_waves_per_cu) * caps.compute_units, chunk = 1024;
     require(chunk / 4 < fill, "a call of 1024 rows is too small to walk");
+    if (caps.integer_dot) {
+        for (const size_t nin : {size_t(320), size_t(10240)}) {
+            const bool expand = nin == 320;
+            const size_t limit = expand ? 4 * fill : 8 * size_t(caps.compute_units);
+            const auto x = row_classes::values(nin, 319);
+            const auto w = q8_matrix(nin, limit + 1, 257);
+            auto xb = g.adopt(x.data(), x.size() * sizeof(float)), wb = g.adopt(w.data(), w.size());
+            auto y = g.alloc((limit + 1) * sizeof(float));
+            std::vector<float> prev;
+            for (const size_t rows : {limit - 1, limit, limit + 1}) {
+                rocm_take_launches(g);
+                g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {y.get(), 0}, nin, rows, 1, {}, Dtype::f16);
+                const auto launches = rocm_take_launches(g);
+                const bool specialized = expand ? rows >= limit : rows <= limit;
+                const char* kernel = specialized ? (expand ? "llmx_q8_0_rows16_1_walk1" : "llmx_q8_0_rows16_1_single") : "llmx_q8_0_rows16_1";
+                require(launches.count(kernel) && launches.at(kernel) == 1, std::string("Q8_0 stream row threshold takes ") + kernel);
+                const auto out = read(g, *y, rows);
+                if (!prev.empty()) require(std::memcmp(prev.data(), out.data(), prev.size() * sizeof(float)) == 0, "Q8_0 stream row thresholds keep the same output bits");
+                prev = out;
+            }
+        }
+        std::cout << "backend-rocm: checked Q8_0 stream row dispatch and bits at six threshold edges\n";
+    }
     const auto count = [&](const std::map<std::string, size_t>& m, const std::string& name) { return m.count(name) ? m.at(name) : size_t(0); };
     for (const size_t nin : {size_t(768), size_t(1536), size_t(2304)}) {
         const std::string h = nin == 768 ? "2" : nin == 1536 ? "3" : "5", walk = "llmx_q8_0_rows16_1_walk" + h, routed_walk = "llmx_q8_0_routed16_walk" + h;
@@ -6799,14 +6824,14 @@ int main(int argc, char** argv) {
             types(*g, *c);
             exact_rows(*g);
             f32_group_bits(*g);
-            bits().half_tile(*g, false);
-            bits().wide_tile(*g);
+            bits(*g).half_tile(*g, false);
+            bits(*g).wide_tile(*g);
             twin_types(*g, *c);
             biased_edges(*g);
-            bits().q8_decode_bits(*g);
-            bits().q8_columns_bits(*g);
+            bits(*g).q8_decode_bits(*g);
+            bits(*g).q8_columns_bits(*g);
             prompt_crossover(*g);
-            bits().mxfp4_decode_bits(*g);
+            bits(*g).mxfp4_decode_bits(*g);
             nvfp4_scales(*g, *c);
             twin_checks::fp8_grids(*g, *c, rocm_take_launches, require);
             std::cout << (failures ? "backend-rocm types: FAIL\n" : "backend-rocm types: PASS\n");
@@ -6829,14 +6854,14 @@ int main(int argc, char** argv) {
         query_mix_norm_planes(*g);
         normed_gate_mix_steps(*g);
         conv_ring_paths(*g);
-        bits().half_tile(*g, false);
-        bits().wide_tile(*g);
+        bits(*g).half_tile(*g, false);
+        bits(*g).wide_tile(*g);
         twin_types(*g, *c);
         biased_edges(*g);
-        bits().q8_decode_bits(*g);
-        bits().q8_columns_bits(*g);
+        bits(*g).q8_decode_bits(*g);
+        bits(*g).q8_columns_bits(*g);
         prompt_crossover(*g);
-        bits().mxfp4_decode_bits(*g);
+        bits(*g).mxfp4_decode_bits(*g);
         nvfp4_scales(*g, *c);
         twin_checks::fp8_grids(*g, *c, rocm_take_launches, require);
         attention(*g, *c);

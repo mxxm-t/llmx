@@ -183,6 +183,49 @@ The stack lands by fast-forward of main to this record.
   The Q8 file stores it in Q8_0. Only the projection-pair benchmark starts
   with prepared activations. The full stream-mix measurement includes preparation.
 
+## MI50 Q8_0 one-column products (in progress)
+
+- Goal: reduce decode time for short input or output dimensions in the
+  existing block-int16 row kernels. Flash Q4 and Q8 each store the stream
+  expansion and contraction matrices as Q8_0 at 320 by 10240 and its transpose.
+- Done: on one MI50 the expansion took 17.79 us per launch in a graph of
+  five matrices. Loading four output rows ahead took 15.50 us. For the
+  contraction, one output row per wave took 17.84 us against 20.43 us.
+  At 17 instruction addresses the four-row expansion won at 8176, 10240
+  and 16384 outputs. Thirty shape, projection and add cases covered
+  numerical results, row tails and output guards. The one-row contraction
+  matched 260 independent scalar checks and all outputs of the stock
+  kernel over 30 additional cases. A 20-cell sweep from one output to
+  320 and from 4096 to 65536 inputs reduced median latency by 10.3% to
+  16.1%, including the released Q8 injection shape of 10240 by 4. Two further sweeps
+  covered 72 shape cells. The runtime candidate uses four rows per wave
+  when the short input fits in one pass and there are at least 32 waves
+  per compute unit. At 4096 or more inputs and up to eight output rows
+  per compute unit it gives each output its own wave.
+  The integrated ROCm build passed the MoE test on MI50. At six threshold
+  edges the expected kernel ran and the common output rows matched bit for bit.
+  On the released Q4_K_XL model, four MI50s in layer split, F16, no drafter,
+  interleaved main/candidate/candidate/main at P256/G64 gave 39.84/41.17
+  tok/s mean decode (+4.00% and +2.66% by pair). Prefill was 798.60/801.14
+  tok/s. All four devices ran both new row kernels in each candidate arm.
+  Load time and host activity varied across arms. Each rate covers three
+  warm repetitions and excludes loading ([per-arm results](benchmarks/mi50-q8-stream-rows-20261203.json)).
+  On the same four cards and CPU lane, mx ROCm measured 377.60 tok/s
+  prefill and 39.43 tok/s decode with the same token IDs. Its host cap was
+  38 GiB with PLE prefaulting enabled, versus 12 GiB for llmx with file lookup.
+  The Qwen3-0.6B CPU and MI50 entry checks matched the two main generation
+  lines and all 22 printed logit lines.
+  On the six-card released Flash Q8 at P256/G64, main and candidate
+  measured 907.98/906.62 tok/s prefill and 38.06/39.39 tok/s decode.
+  Both new kernels ran on every card. The matched mx ROCm run measured
+  481.64 tok/s prefill and 39.397 tok/s decode. All arms used on-demand
+  lookup and three measured repetitions, with an 18 GiB host cap for mx
+  and 12 GiB for llmx. The decode difference from mx is within the
+  observed run variation ([six-card results](benchmarks/mi50-q8-rows-six-20261203.json)).
+- Left: run the shared landing checks at the stacked head.
+- Gotchas: at 8176 output rows a two-row load-ahead kernel lost at all 17
+  addresses. The four-device result above applies to the mixed Q4_K_XL file.
+
 
 ## Landing stack land-20261202 (2026-12-02, 4 commits on main 2d6f8790b, lands by fast-forward)
 

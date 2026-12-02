@@ -1364,7 +1364,13 @@ struct Bits {
                         // Other half-block rows run one row a wave for few outputs and two for many, paired up to 16 blocks a row, and under two spans one step a load, two rows a wave from the profile's four-step width four.
                         const bool narrow = blocks < W;
                         const size_t spans = (blocks + W / 2 - 1) / (W / 2);
-                        const std::string want = !half                   ? "llmx_q8_0_rows" + std::string(dt == Dtype::int8 ? "8" : "16") + "_1"
+                        // With the dot module a 16-bit row walks a short input at many outputs and gives a long input of few outputs a wave a row (rows_launch).
+                        const size_t units = caps.compute_units;
+                        const std::string rows16 = !caps.integer_dot                                                         ? "llmx_q8_0_rows16_1"
+                                                   : nin <= 512 && n / 4 >= size_t(profile.row_walk_waves_per_cu) * units ? "llmx_q8_0_rows16_1_walk1"
+                                                   : nin >= 4096 && n <= 8 * units                                         ? "llmx_q8_0_rows16_1_single"
+                                                                                                                           : "llmx_q8_0_rows16_1";
+                        const std::string want = !half                   ? (dt == Dtype::int8 ? std::string("llmx_q8_0_rows8_1") : rows16)
                                                  : W == 64 && blocks <= 16 ? "llmx_q8_0_half8_1p"
                                                  : spans >= 2 && spans <= (W == 64 ? 9u : 5u) ? "llmx_q8_0_half8_1h" + std::to_string(spans)
                                                  : n < from              ? (narrow ? "llmx_q8_0_half8_1s1" : "llmx_q8_0_half8_1")

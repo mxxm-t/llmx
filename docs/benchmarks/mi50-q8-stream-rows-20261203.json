@@ -1,0 +1,134 @@
+{
+  "device": "AMD Instinct MI50, gfx906, ROCm",
+  "model": "Qwen3.8-Flash-Next-UD-Q4_K_XL",
+  "base_build": "fa41d1bcd6128c0c001b802688510ce5c9106e4e",
+  "candidate_build": "5971b6d2bed6889563874129f3699a3359032074",
+  "base_binary_sha256": "4c445f575c8fd294fedff13ed3cee6ca41cc3d4b57b118407fd12ae42c3b0b2d",
+  "candidate_binary_sha256": "7a081f8736f46328461abca53483259acb2a387b2328c1b5c484a3d7a5b364ca",
+  "settings": {
+    "physical_nodes": [
+      "renderD128",
+      "renderD129",
+      "renderD130",
+      "renderD131"
+    ],
+    "host_cpus": "4-7,12-15",
+    "tensor_width": 1,
+    "ubatch": 256,
+    "prompt_tokens": 256,
+    "generated_tokens": 64,
+    "timed_repetitions": 3,
+    "lookup_storage": "file",
+    "dtype": "auto resolved to f16",
+    "drafter": null
+  },
+  "arms": [
+    {
+      "arm": "1-repo",
+      "timing": {
+        "pp256": {
+          "tokens_per_second": 798.72,
+          "stddev": 1.87,
+          "repeats": 3
+        },
+        "tg64": {
+          "tokens_per_second": 39.8,
+          "stddev": 0.23,
+          "repeats": 3
+        }
+      },
+      "new_decode_kernels_on_each_device": [],
+      "raw_log_sha256": "73a80b24f88cc24cae57b13b6ecdb4d11062a49f322b40aa170d790822451d13",
+      "host_cpu_active_median_pct": 68.8,
+      "load_read_seconds": 75.29
+    },
+    {
+      "arm": "2-candidate",
+      "timing": {
+        "pp256": {
+          "tokens_per_second": 800.66,
+          "stddev": 1.57,
+          "repeats": 3
+        },
+        "tg64": {
+          "tokens_per_second": 41.39,
+          "stddev": 0.18,
+          "repeats": 3
+        }
+      },
+      "new_decode_kernels_on_each_device": [
+        "llmx_q8_0_rows16_1_single",
+        "llmx_q8_0_rows16_1_walk1"
+      ],
+      "raw_log_sha256": "69926b8c3fe2dd5335179b76b062386039a3a5ab63830cd7605686b94040b664",
+      "host_cpu_active_median_pct": 67.0,
+      "load_read_seconds": 83.29
+    },
+    {
+      "arm": "3-candidate",
+      "timing": {
+        "pp256": {
+          "tokens_per_second": 801.62,
+          "stddev": 1.08,
+          "repeats": 3
+        },
+        "tg64": {
+          "tokens_per_second": 40.94,
+          "stddev": 0.16,
+          "repeats": 3
+        }
+      },
+      "new_decode_kernels_on_each_device": [
+        "llmx_q8_0_rows16_1_single",
+        "llmx_q8_0_rows16_1_walk1"
+      ],
+      "raw_log_sha256": "8b49b6d9a3008b65899a6acfd39d4129788b382c7e237092d3648552b83db8f9",
+      "host_cpu_active_median_pct": 49.1,
+      "load_read_seconds": 137.59
+    },
+    {
+      "arm": "4-repo",
+      "timing": {
+        "pp256": {
+          "tokens_per_second": 798.47,
+          "stddev": 2.62,
+          "repeats": 3
+        },
+        "tg64": {
+          "tokens_per_second": 39.88,
+          "stddev": 0.06,
+          "repeats": 3
+        }
+      },
+      "new_decode_kernels_on_each_device": [],
+      "raw_log_sha256": "9bc9d2a6df565679ec933495179af03eefc308f4af3b4f38fa4fa62a8ec6929a",
+      "host_cpu_active_median_pct": 68.0,
+      "load_read_seconds": 74.57
+    }
+  ],
+  "monitor_scope": "Whole invocation includes direct disk reads. Three-second samples cannot resolve subsecond PP/TG intervals. Process CPU usage is cumulative CPU time attributed by the last CPU observed, and not a per-core occupancy count.",
+  "monitor_sha256": "d4439d269e462e8d4a1abc0705192f6ed96ea22e3da262b349a78beef2a57acc",
+  "comparison": "Separate profiling pass. Input and output widths 320 and 10240. Each model rate excludes loading. The Q4 file contains Q8_0 stream projections. The released Q8_0 model and mx ROCm comparisons are separate.",
+  "mx_rocm": {
+    "image": "sha256:806814f1cd699eb4ef720dfa63b35ea1cf25ef9931b976ec01e69ed035af48be",
+    "runner_sha256": "e92e11d182f61b88ff66fc47e8e8073669b90381c73adf9563a5606c229133c1",
+    "log_sha256": "98f8c35d7b17cf71e4f00255c3f5d12f65f716f938108e4631ff3e2c27971f71",
+    "timing": {
+      "pp256": [
+        378.286,
+        366.979,
+        387.526
+      ],
+      "tg64": [
+        39.339,
+        39.459,
+        39.479
+      ]
+    },
+    "host_memory_cap_GiB": 38,
+    "llmx_host_memory_cap_GiB": 12,
+    "LLAMA_PLE_PREFAULT": 1,
+    "HSA_FORCE_FINE_GRAIN_PCIE": 1,
+    "median_system_cpu_busy_percent_including_load": 40.08
+  }
+}

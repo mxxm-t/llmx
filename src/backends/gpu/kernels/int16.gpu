@@ -2927,8 +2927,15 @@ __device__ void k_tile(const TileCall& c, const QT* q, const float* dx, const Ti
 #define LLMX_KVEC template <typename KT, typename QT, bool ROUTED, int ROWS> __device__ void k_vec(const TileCall& c, const QT* q, const float* dx, const TileGroups& tg)
 #else
 // Without tensor cores k_tile is the vector body itself, with no call between, so the HIP builds keep their code objects.
-#define LLMX_KVEC template <typename KT, typename QT, bool ROUTED = false, int ROWS = kTileRows> __device__ void k_tile(const TileCall& c, const QT* q, const float* dx, const TileGroups& tg = TileGroups{})
+#define LLMX_KVEC template <typename KT, typename QT, bool ROUTED = false, int ROWS = kTileRows, int COLUMNS = 4> __device__ void k_tile(const TileCall& c, const QT* q, const float* dx, const TileGroups& tg = TileGroups{})
 #endif
+
+// One copy of each field serves all three Q4_K group sizes. Three copies leave room for only one block per MI50 compute unit.
+template <typename Array, int FIELD>
+__device__ __forceinline__ Array& group_field() {
+    __shared__ __attribute__((aligned(16))) Array storage;
+    return storage;
+}
 
 // The vector body: a block of 256 threads 64 outputs by ROWS rows, each thread 4 outputs by ROWS / 16 rows, a step's sub-blocks staged in shared memory part-major (WQ, XW).
 LLMX_KVEC {
@@ -2940,11 +2947,24 @@ LLMX_KVEC {
     // A K-type's routed group runs in the build of the fewest rows that holds it: the stream up to kStreamRows in 8 bits and MXFP4's thin build up to kThinRows in 16, then the narrow, mid and full tiles.
     constexpr unsigned long long LO = ROWS == kNarrowRows ? (sizeof(QT) == 1 ? kStreamRows : __is_same(KT, rq::MXFP4) ? kThinRows : 0) : ROWS == kMidRows ? kNarrowRows : kMidRows;
     if (ROUTED && (nrows <= LO || nrows > (unsigned long long)ROWS)) return;
+#ifdef LLMX_DOT16
+    constexpr bool small_group = ROUTED && ROWS == kNarrowRows && __is_same(KT, rq::Q4_K) && sizeof(QT) == 2;
+    if constexpr (small_group && COLUMNS == 4) {
+        if (nrows == 1) return k_tile<KT, QT, ROUTED, ROWS, 1>(c, q, dx, tg);
+        if (nrows == 2) return k_tile<KT, QT, ROUTED, ROWS, 2>(c, q, dx, tg);
+    }
+#else
+    constexpr bool small_group = false;
+#endif
     const unsigned* ent = ROUTED ? tg.tab + tg.order0 + tg.tab[4 * gi + 1] : nullptr;
     const unsigned long long blocks = nin / 32, row_bytes = nin / KT::values * KT::bytes;
-    __shared__ float wd[STEP][H][OUTS], wm[STEP][H][OUTS], xd[STEP][ROWS];
+    __shared__ float local_wd[STEP][H][OUTS], local_wm[STEP][H][OUTS], local_xd[STEP][ROWS];
+    auto& wd = small_group ? group_field<decltype(local_wd), 0>() : local_wd;
+    auto& wm = small_group ? group_field<decltype(local_wm), 1>() : local_wm;
+    auto& xd = small_group ? group_field<decltype(local_xd), 2>() : local_xd;
     // Each row's twin sum over a sub-block, or over each half where the scale changes every 16 values: a float for a type with no offset, else times -offset, where the integer sums start.
-    __shared__ typename std::conditional<KRaw<KT>::offset == 0, float, int>::type xh[STEP][H][ROWS];
+    __shared__ typename std::conditional<KRaw<KT>::offset == 0, float, int>::type local_xh[STEP][H][ROWS];
+    auto& xh = small_group ? group_field<decltype(local_xh), 3>() : local_xh;
     constexpr int XM = KRaw<KT>::offset ? -KRaw<KT>::offset : 1;
     // The 8-bit sums of a type whose term is its half scale times the sum, an offset type, IQ4_NL or, under HIP, a zero-min type, start at kSumBias, so the term is one fma (scaled_sum); MXFP4's E8M0 scale times 1.5 * 2^23 can overflow.
     // The tensor-core builds keep k_term for the zero-min types this body still runs there (IQ2_XS, IQ2_S, IQ1_M and NVFP4), so their bits stay put.
@@ -2954,13 +2974,18 @@ LLMX_KVEC {
     constexpr bool MIN_READ = !(EB || KNoMin<KT>::value || KRaw<KT>::offset), XH_READ = KRaw<KT>::offset || MIN_READ;
     constexpr int NP = WORDS / 4, STAGED = 4 * (STEP * WORDS * (OUTS + ROWS) + STEP * H * OUTS * (MIN_READ ? 2 : 1) + STEP * ROWS + (XH_READ ? STEP * H * ROWS : 0));
     constexpr int PART_PAD = 8, PAD = (STAGED + 2 * 3 * PART_PAD * 4 + 511) / 512 * 512 * 3 <= 65536 ? PART_PAD : 0;
-    __shared__ __attribute__((aligned(16))) int wq_[STEP * WORDS * OUTS + 3 * PAD], xw_[STEP * WORDS * ROWS + 3 * PAD];
+    __shared__ __attribute__((aligned(16))) int local_wq_[STEP * WORDS * OUTS + 3 * PAD], local_xw_[STEP * WORDS * ROWS + 3 * PAD];
+    auto& wq_ = small_group ? group_field<decltype(local_wq_), 4>() : local_wq_;
+    auto& xw_ = small_group ? group_field<decltype(local_xw_), 5>() : local_xw_;
     const auto WQ = [&](int row, int col) -> int& { return wq_[(row % WORDS / NP * STEP * NP + row / WORDS * NP + row % NP) * OUTS + row % WORDS / NP * PAD + col]; };
     const auto XW = [&](int row, int col) -> int& { return xw_[(row % WORDS / NP * STEP * NP + row / WORDS * NP + row % NP) * ROWS + row % WORDS / NP * PAD + col]; };
     const int t = threadIdx.x, tr = t / 16, tc = t % 16;
     // The narrow routed build gives each wave one quad of the group's entries, rotated by workgroup since wave w runs on SIMD w; a quad holding no entry skips its dots.
     constexpr bool QUADS = ROUTED && ROWS == kNarrowRows;
-    constexpr int TO = QUADS ? 1 : 4, TJ = QUADS ? 4 : J;   // a thread's outputs and rows
+#if GPU_IMMA8
+    constexpr int COLUMNS = 4;
+#endif
+    constexpr int TO = QUADS ? 1 : 4, TJ = QUADS ? COLUMNS : J;   // a thread's outputs and rows
     const int quad = (int)((t / 64 + blockIdx.x + blockIdx.y) % 4), lane = t % 64;
     const auto out_at = [&](int i) { return QUADS ? lane : tr * 4 + i; };
     const auto row_at = [&](int j) { return QUADS ? 4 * quad + j : tc * J + j; };

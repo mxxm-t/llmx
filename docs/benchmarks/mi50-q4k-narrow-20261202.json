@@ -1,0 +1,141 @@
+{
+  "device": "MI50 gfx906",
+  "base_commit": "fa41d1bcd6128c0c001b802688510ce5c9106e4e",
+  "candidate_build_commit": "6d4eca1435abf53a2e3858434771385ed996a9e3",
+  "candidate_binary_sha256": "11d1cf408c5c22eabb95b1d4290923130334872f79d5a9b5c17be3ecd6f4bde4",
+  "symbol": "llmx_q4_k_routed_narrow16",
+  "shape": "Q4_K gate and up, input 2560, each output 640, 512 experts, 10 picks",
+  "routing": "Six released Flash UD-Q4_K_XL prefill routing tables. Distinct generated weights and activations.",
+  "base_instruction_sha256": "d46ad9e286f12b65111446ecdb30e0b4d1823891ccca6dfe5730c0be5da06898",
+  "candidate_instruction_sha256": "5de7b0a2a1701a06fc696703e3211baf3564fedec32a3019a649d46e38a5f3a6",
+  "placement_sweep": "Offsets 0 to 16384 by 1024 bytes. Both arms have the same entry offset and retain their own instruction bytes at every offset. 12 interleaved pairs per offset and table.",
+  "units": "microseconds per kernel launch",
+  "rows": [
+    {
+      "capture": "rank03-18.txt",
+      "tokens": 64,
+      "populated_groups": 48,
+      "scalar_checks": 184,
+      "base_us": 435.2,
+      "candidate_us": 395.2,
+      "base_layout_range_us": [
+        437.28,
+        440.72
+      ],
+      "candidate_layout_range_us": [
+        396.64,
+        399.84
+      ]
+    },
+    {
+      "capture": "rank01-40.txt",
+      "tokens": 64,
+      "populated_groups": 93,
+      "scalar_checks": 152,
+      "base_us": 934.08,
+      "candidate_us": 763.2,
+      "base_layout_range_us": [
+        938.4,
+        940.56
+      ],
+      "candidate_layout_range_us": [
+        767.52,
+        770.08
+      ]
+    },
+    {
+      "capture": "rank02-16.txt",
+      "tokens": 64,
+      "populated_groups": 90,
+      "scalar_checks": 88,
+      "base_us": 855.2,
+      "candidate_us": 657.92,
+      "base_layout_range_us": [
+        859.68,
+        862.48
+      ],
+      "candidate_layout_range_us": [
+        662.56,
+        664.88
+      ]
+    },
+    {
+      "capture": "rank03-26.txt",
+      "tokens": 128,
+      "populated_groups": 68,
+      "scalar_checks": 200,
+      "base_us": 546.4,
+      "candidate_us": 492.64,
+      "base_layout_range_us": [
+        546.72,
+        550.88
+      ],
+      "candidate_layout_range_us": [
+        491.2,
+        495.12
+      ]
+    },
+    {
+      "capture": "rank01-24.txt",
+      "tokens": 128,
+      "populated_groups": 136,
+      "scalar_checks": 184,
+      "base_us": 1305.44,
+      "candidate_us": 1117.92,
+      "base_layout_range_us": [
+        1309.84,
+        1314.08
+      ],
+      "candidate_layout_range_us": [
+        1117.6,
+        1124.16
+      ]
+    },
+    {
+      "capture": "rank02-02.txt",
+      "tokens": 128,
+      "populated_groups": 119,
+      "scalar_checks": 152,
+      "base_us": 1015.52,
+      "candidate_us": 794.72,
+      "base_layout_range_us": [
+        1019.84,
+        1022.32
+      ],
+      "candidate_layout_range_us": [
+        798.16,
+        800.56
+      ]
+    }
+  ],
+  "raw_sha256": {
+    "fields-replay-raw.jsonl": "3d390e0d795a221b94a92a6975c179aebd34acc4c22fe4528adefd5cc9dfce30",
+    "layout-replay-raw.jsonl": "f0e048af9ce02ef3bfd584a81df2c5a86291db037b2e333cb0fa4486b61d57a8"
+  },
+  "model_benchmark": {
+    "model": "Qwen3.8-Flash-Next-UD-Q4_K_XL",
+    "device": "Four MI50s, ROCm, layer split, auto dtype resolved to f16, file lookup storage",
+    "command_options": "--p 256 --n 8 --r 3 --ubatch 256 --tensor-width 1 --lookup-storage file",
+    "units": "tokens per second",
+    "base_binary_sha256": "4c445f575c8fd294fedff13ed3cee6ca41cc3d4b57b118407fd12ae42c3b0b2d",
+    "runs": [
+      {"arm": "base", "pp256": 800.32, "tg8": 44.55, "log_sha256": "04a418a552b134970385f42a6de0fca300256ea2b6a5eeab770b35a3cc0d1a72"},
+      {"arm": "candidate", "pp256": 826.82, "tg8": 44.53, "log_sha256": "c7cd81005aa0c9b21703d3203e6c7c630a1359e6861e570fe798ac89c3e8b23a"},
+      {"arm": "candidate", "pp256": 827.76, "tg8": 45.37, "log_sha256": "03bb9f5c1d09df45c701abfcafdcd32b59d622316f0fea518db0ef38934a4e75"},
+      {"arm": "base", "pp256": 801.30, "tg8": 45.19, "log_sha256": "7ff153dfc7616514db3df715eac44796c60456af8948fe9c11cb9948a7f6afac"}
+    ],
+    "contention": "Identical cards and CPU affinity throughout. Whole-run median host CPU use was 41, 60, 51 and 53 percent in order, including weight loading. Three-second sampling cannot resolve individual timed prompt or decode intervals.",
+    "monitor_sha256": "cd61ecac80e0f546fe4ae7f577a17e128b5aa1681dae629ca8367453d1081f6c",
+    "mx_rocm": {
+      "revision": "557a6068f4c5c8fb0ba9982d2a912eeeb2dcaa08",
+      "image_sha256": "806814f1cd699eb4ef720dfa63b35ea1cf25ef9931b976ec01e69ed035af48be",
+      "harness_sha256": "311946567aa9c38583db35ff6e6f6911f0b2316cebe2ad3f83ceaa883cbd7956",
+      "settings": "Published runtime libraries, same four cards and CPU affinity, same Flash Q4 file and synthetic token sequences. Layer split, direct I/O, flash attention, f16 K and V, batch and context 256, one sequence, no drafter. Warm prompt and decode before three repetitions.",
+      "placement": "Each runtime used its layer planner. llmx placed repeating layers in groups of four that revisit each card. mx placed contiguous spans. mx prefaulted 27465 MiB of lookup data.",
+      "pp256": [309.277, 337.023, 315.038],
+      "tg8": [31.413, 32.317, 32.601],
+      "log_sha256": "b16b20ee4ada9ebd838218a70e9732cd13a52db92d95881697e3dd393ae6bbd8",
+      "monitor_sha256": "93bb779756febed73b547112dbc5622ae0496f8627a84561409145a87bca167a"
+    }
+  }
+}

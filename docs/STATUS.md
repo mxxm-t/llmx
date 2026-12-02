@@ -128,6 +128,34 @@ Qwen3-0.6B launches neither changed kernel, and its control reads -0.12% / -0.17
 CHANGELOG.md's two lines stand: the prompt line's about 2% is below the +3.2% measured here at depth 16384, and the delta step line's up to 1% matches +0.51% to +1.00% in decode.
 The stack lands by fast-forward of main to this record.
 
+## MI50 Q4_K routed prompt tile (in progress)
+
+- Goal: avoid computing empty columns for one- and two-entry expert groups
+  while retaining the released block-int16 sums and one set of shared arrays.
+- Done: the MI50 narrow tile uses the same shared storage for groups of one,
+  two and three to sixteen entries. On six routing tables from Flash Q4, the
+  compiled candidate took 395/763/658 us vs 435/934/855 at 64 tokens and
+  493/1118/795 us vs 546/1305/1016 at 128. All outputs matched the released
+  kernel bit for bit and 960 independent scalar checks passed. The other
+  eight sampled symbols retained their instructions. Across 17 kernel
+  addresses the slowest candidate still beat the fastest baseline by 8.56 to
+  22.66 percent on the six tables. The focused ROCm MoE test passed. Across
+  the two complete MI50 modules, the only other instruction words to differ
+  were 322 relocated addresses in 189 kernels. Each still refers to the same
+  bytes in the same quant table. Their kernel descriptors retain their
+  original resource settings. The narrow Q4_K, mid Q4_K and narrow Q5_K
+  instruction listings also match main on all 18 plain ROCm targets and
+  eight CUDA targets checked. On the full Flash Q4 model over four MI50s,
+  P256 rose from 800.81 to 827.29 tokens/s. The two paired gains were
+  3.31 and 3.30 percent. G8 measured 44.87 and 44.95 tokens/s, with
+  opposite signs in the two pairs. On the same cards and token sequences,
+  mx ROCm measured 320.45 and 32.11 tokens/s with its layer planner and a
+  warmed lookup table. [Measurements](benchmarks/mi50-q4k-narrow-20261202.json).
+- Left: finish entry checks and the applicable landing checks.
+- Gotchas: these are kernel microseconds. A Q4_K file need not use Q4_K in
+  every expert layer. Measure complete prompts and decode separately.
+
+
 ## Landing stack land-20261202 (2026-12-02, 4 commits on main 2d6f8790b, lands by fast-forward)
 
 **What lands.** `rocm-isa` holds `llmx_attention_tile256_h` to no scratch and no spilled register on gfx906 and gfx942 (03d46e3fd); the 256-wide prompt tile keeps its folded totals in the row's output and its table block from tile to tile, with no scratch and no spill on gfx906 and the same bits for finite inputs (b7ee720cf); it reads its staged words half a token ahead of their products with the sums and their order unchanged (48c3997ce); and a long gated decode row on ROCm loads each key tile once for a kv head's q heads in `llmx_attention_gated_shared256` (7f42f8c75).

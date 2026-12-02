@@ -312,7 +312,7 @@ struct Moe {
     }
 
     // experts_tile's ids for half extent H over 2H rows: experts 11 to 15 hold 1, 7, 15, 16 and 17 entries in the half call and one group of 17 to 33 each in the whole call.
-    // Expert 0's five first-half entries make the whole call launch a narrow group too, and two entries have no expert.
+    // Expert 0 has two entries in the second half and seven in the whole call, and two entries have no expert.
     std::vector<uint32_t> tile_ids(size_t H, size_t k) {
         std::vector<uint32_t> v(2 * H * k);
         for (size_t e = 0; e < v.size(); ++e) v[e] = e % 2 ? 1u : uint32_t(2 + (e * 5 + e / k) % 9);
@@ -326,6 +326,7 @@ struct Moe {
             for (size_t j = 0; j < 16; ++j, at += 2) v[at] = uint32_t(11 + s);
         require(at <= H * k, "experts_tile's first half holds the sparse experts' entries");
         for (size_t e : {1, 5, 13, 17, 21}) v[e] = 0;
+        v[H * k + 3] = v[H * k + 7] = 0;
         v[9] = v[(H + 5) * k + 1] = Backend::kNoExpert;
         return v;
     }
@@ -343,7 +344,7 @@ struct Moe {
             for (size_t x = 0; x < n_expert; ++x) found = found || (half_n[x] == want && whole_n[x] > 16 && whole_n[x] <= 64);
             sizes = sizes && found;
         }
-        return both(whole) && both(half) && sizes;
+        return both(whole) && both(half) && half_n[0] == 2 && whole_n[0] == 7 && sizes;
     }
 
     // The routed prompt tile from its build's tile extent T for the call's role, every type, gate and up and the down, held to the same bits at 2T, T and beside generated rows (docs/src/backends-gpu.md).

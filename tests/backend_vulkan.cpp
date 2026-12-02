@@ -5328,7 +5328,7 @@ void report_routed_occupancy() {
         if (line.find("matmul_tile") != std::string::npos) std::cout << "backend-vulkan: " << line << "\n";
 }
 
-// A row with no candidate (backend.hpp route_experts) on the CPU and the device: a NaN score, all -inf, or +inf among finite and -inf scores give the invalid id with weight 0 at each pick, and one finite score among -inf takes that expert and then the others by lower id.
+// A row with no candidate (backend.hpp route_experts): a NaN score, all -inf, or +inf among other scores gives the invalid id with weight 0 at each pick; one finite score among -inf takes that expert, then the rest by lower id.
 // The routed products leave an entry without an expert unwritten and add nothing for it, so a row without candidates keeps its output, as decode rows and as a prompt's on the tile.
 size_t check_route_edges(backend::Backend& vk) {
     const size_t n_expert = 8, k = 4, nin = 256, nout = 64;

@@ -49,27 +49,37 @@ uint group_min(uint v, uint q) {
     return r;
 }
 
+// Bit tests rather than isnan, isinf or NaN and infinity arithmetic, which a driver may fold in these modules, since they declare no SignedZeroInfNanPreserve.
+bool route_nan(float v) { return (floatBitsToUint(v) & 0x7fffffffu) > 0x7f800000u; }
+bool route_infinite(float v) { return (floatBitsToUint(v) & 0x7fffffffu) == 0x7f800000u; }
+
 void route_row(uint r, uint t, uint q, bool live, uint n_expert, uint k, bool normalize) {
     uint base = r * n_expert;
     // Every score is loaded at once, a slot past the experts reading the last one, which it then leaves out.
     float pr[kHeld];
     for (uint s = 0u; s < kHeld; ++s) pr[s] = route_scores[base + min(t + 64u * s, n_expert - 1u)];
-    float top = -1.0 / 0.0;
+    float top = uintBitsToFloat(0xff800000u);
+    uint finite_row = 1u;
     for (uint s = 0u; s < kHeld; ++s)
-        if (t + 64u * s < n_expert) top = max(top, pr[s]);
+        if (t + 64u * s < n_expert) {
+            if (route_nan(pr[s])) finite_row = 0u;
+            else top = max(top, pr[s]);
+        }
     top = group_max(top, q);
+    // The CPU's sum is NaN, and the row has no candidate, where a score is NaN or the largest is infinite; -inf below a finite largest is probability 0.
+    bool none = group_min(finite_row, q) == 0u || route_infinite(top);
     float part = 0.0;
     for (uint s = 0u; s < kHeld; ++s)
         if (t + 64u * s < n_expert) {
-            float v = exp(pr[s] - top);
+            float v = none || route_infinite(pr[s]) ? 0.0 : exp(pr[s] - top);
             pr[s] = v;
             part += v;
         }
     float sum = group_sum(part, q);
-    // A probability below FLT_MIN counts as 0 under any float mode, and a slot past the experts holds -2, which no pick takes.
+    // A probability below FLT_MIN counts as 0 under any float mode, and a slot past the experts, or of a row without candidates, holds -2, which no pick takes.
     for (uint s = 0u; s < kHeld; ++s) {
         float v = pr[s] / sum;
-        pr[s] = t + 64u * s >= n_expert ? -2.0 : v < uintBitsToFloat(0x00800000u) ? 0.0 : v;
+        pr[s] = none || t + 64u * s >= n_expert ? -2.0 : v < uintBitsToFloat(0x00800000u) ? 0.0 : v;
     }
     // Every invocation adds the picks in j order, the sum the weights are divided by.
     float total = 0.0;

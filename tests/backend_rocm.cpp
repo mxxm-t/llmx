@@ -2530,6 +2530,108 @@ void scratch_reserved(const std::string& file, int index) {
 // Whether the device's f16 cache takes the prompt tiles that stage halves, which the module builds for wave64 alone (kernels/f32.gpu, llmx_attention_tile_h).
 bool tile_halves(Backend& g) { return g.identity().find(" gfx9") != std::string::npos; }
 
+// The gfx906 assembly tile's module (kernels/attention_tile256_gfx906.s), null in a build without it, as the backend takes it.
+#if defined(LLMX_ROCM_TILE_MODULE)
+extern "C" const unsigned char llmx_rocm_tile256_module[];
+constexpr const unsigned char* tile_module = llmx_rocm_tile256_module;
+constexpr bool tile_built = true;
+#else
+constexpr const unsigned char* tile_module = nullptr;
+constexpr bool tile_built = false;
+#endif
+// The 256-wide tile an f16 cache takes: the assembly on gfx906 where the build has its module, else its twin.
+std::string tile256_halves(Backend& g) {
+    const bool hand = tile_built && g.identity().find(" gfx906") != std::string::npos;
+    return hand ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile256_h";
+}
+
+decltype(HipFn::hipModuleLoadData) real_load = nullptr;
+hipError_t refuse_tile(hipModule_t* m, const void* image) { return image == tile_module ? hipErrorNoBinaryForGpu : real_load(m, image); }
+
+// llmx_attention_tile256_gfx906 against its twin on one device: a backend whose tile module is refused takes llmx_attention_tile256_h, with the assembly's bits.
+// A NaN meets a NaN of any sign and payload (docs/PRECISION.md), which only the case with an infinite key, a NaN value and an infinite value may give.
+void tile_twin(Backend& g) {
+    if (tile256_halves(g) != "llmx_attention_tile256_gfx906") {
+        std::cout << "backend-rocm: tile twin skipped, " << g.identity() << " has no assembly tile\n";
+        return;
+    }
+    real_load = hip().hipModuleLoadData;
+    hip().hipModuleLoadData = refuse_tile;
+    BackendPtr twin = make_rocm_backend(used[0]);
+    hip().hipModuleLoadData = real_load;
+    struct Case { int n_head, n_head_kv; size_t hist, rows; bool wild; };
+    const Case cases[] = {{4, 2, 0, 40, false}, {4, 2, 37, 40, false}, {4, 2, 300, 40, false}, {2, 2, 61, 33, false}, {8, 1, 1000, 64, false}, {3, 1, 129, 95, false},
+                          {2, 1, 4096 + 37, 40, false}, {2, 1, 16384, 40, false}, {4, 2, 300, 40, true}};
+    for (const Case& cs : cases) {
+        const int dim = 256;
+        const size_t n = cs.hist + cs.rows, kvw = (size_t)cs.n_head_kv * dim;
+        std::vector<float> k = row_classes::values(n * kvw, 81), v = row_classes::values(n * kvw, 82);
+        for (float& x : k) x = f16_to_f32(f32_to_f16(x));
+        for (float& x : v) x = f16_to_f32(f32_to_f16(x));
+        for (size_t i = 0; i < k.size(); i += 97) k[i] = v[i] = (i & 1 ? -1.0f : 1.0f) * f16_to_f32((uint16_t)(1 + i % 1023));
+        for (size_t i = 5; i < k.size(); i += 89) k[i] = v[i] = -0.0f;
+        if (cs.wild) {
+            k[kvw * 17 + 3] = std::numeric_limits<float>::infinity();
+            v[kvw * 200 + 7] = std::numeric_limits<float>::quiet_NaN();
+            v[kvw * 310 + 9] = -std::numeric_limits<float>::infinity();
+        }
+        const std::vector<float> q = row_classes::values(cs.rows * cs.n_head * dim, 83, 4.0f);
+        std::string at = std::to_string(cs.n_head) + " heads over " + std::to_string(cs.n_head_kv) + ", " + std::to_string(cs.rows) + " rows after " + std::to_string(cs.hist) + " tokens";
+        if (cs.wild) at += " with an infinite key, a NaN value and an infinite value";
+        rocm_take_launches(g), rocm_take_launches(*twin);
+        const std::vector<float> hand = attention_tiles::run(g, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
+        const std::vector<float> ref = attention_tiles::run(*twin, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
+        require(rocm_take_launches(g).count("llmx_attention_tile256_gfx906") == 1, "a prompt of " + at + " takes llmx_attention_tile256_gfx906");
+        const auto ran = rocm_take_launches(*twin);
+        require(ran.count("llmx_attention_tile256_h") == 1 && !ran.count("llmx_attention_tile256_gfx906"), "a prompt of " + at + " takes llmx_attention_tile256_h where the tile module is refused");
+        size_t differ = 0, nans = 0;
+        for (size_t i = 0; i < hand.size(); ++i) {
+            const bool both = std::isnan(hand[i]) && std::isnan(ref[i]);
+            nans += both;
+            differ += !both && std::memcmp(&hand[i], &ref[i], 4) != 0;
+        }
+        std::printf("backend-rocm: tile twin, %s: %zu of %zu differ, %zu both NaN\n", at.c_str(), differ, hand.size(), nans);
+        require(differ == 0 && (cs.wild ? nans != 0 : nans == 0), "llmx_attention_tile256_gfx906 has its twin's bits at " + at);
+    }
+    // Several prompts in one call over blocks out of order: the kernel's view loop, tiles and rows that do not start at 0, and keys that end at a fold of 256 and 1 to 8 past it.
+    struct Call { int n_head, n_head_kv; std::vector<attention_tiles::Prompt> prompts; };
+    std::vector<attention_tiles::Prompt> fold1, fold4;
+    for (size_t j = 0; j <= 8; ++j) fold1.push_back({224 + j, 40}), fold4.push_back({992 + j, 40});
+    const Call calls[] = {{4, 2, {{300, 40}, {37, 70}, {0, 33}}}, {3, 1, {{129, 95}, {1000, 64}}}, {2, 1, fold1}, {8, 2, fold4}};
+    for (const Call& c : calls) {
+        const int dim = 256;
+        const size_t kvw = (size_t)c.n_head_kv * dim, qw = (size_t)c.n_head * dim;
+        size_t n = 0, rows = 0;
+        std::string at = std::to_string(c.n_head) + " heads over " + std::to_string(c.n_head_kv) + ", " + std::to_string(c.prompts.size()) + " prompts in one call over shuffled blocks, rows after tokens";
+        for (const auto& p : c.prompts) n += p.hist + p.rows, rows += p.rows, at += " " + std::to_string(p.rows) + "/" + std::to_string(p.hist);
+        std::vector<float> k = row_classes::values(n * kvw, 84), v = row_classes::values(n * kvw, 85);
+        for (float& x : k) x = f16_to_f32(f32_to_f16(x));
+        for (float& x : v) x = f16_to_f32(f32_to_f16(x));
+        const std::vector<float> q = row_classes::values(rows * qw, 86, 4.0f);
+        rocm_take_launches(g), rocm_take_launches(*twin);
+        const std::vector<float> hand = attention_tiles::run_views(g, q, k, v, c.prompts, c.n_head, c.n_head_kv, dim);
+        const std::vector<float> ref = attention_tiles::run_views(*twin, q, k, v, c.prompts, c.n_head, c.n_head_kv, dim);
+        require(rocm_take_launches(g).count("llmx_attention_tile256_gfx906") == 1, "a call of " + at + " takes llmx_attention_tile256_gfx906");
+        const auto ran = rocm_take_launches(*twin);
+        require(ran.count("llmx_attention_tile256_h") == 1 && !ran.count("llmx_attention_tile256_gfx906"), "a call of " + at + " takes llmx_attention_tile256_h where the tile module is refused");
+        size_t differ = 0;
+        for (size_t i = 0; i < hand.size(); ++i) differ += std::memcmp(&hand[i], &ref[i], 4) != 0;
+        std::printf("backend-rocm: tile twin, %s: %zu of %zu differ, 0 both NaN\n", at.c_str(), differ, hand.size());
+        require(hand.size() == rows * qw && differ == 0, "llmx_attention_tile256_gfx906 has its twin's bits at " + at);
+        // Each prompt alone, over blocks in order, has the bits it has in the call, so a view read from another's table or rows fails without the twin.
+        size_t token = 0, row = 0, apart = 0;
+        for (const auto& p : c.prompts) {
+            const size_t t = p.hist + p.rows;
+            const std::vector<float> k1(k.begin() + token * kvw, k.begin() + (token + t) * kvw), v1(v.begin() + token * kvw, v.begin() + (token + t) * kvw);
+            const std::vector<float> q1(q.begin() + row * qw, q.begin() + (row + p.rows) * qw);
+            const std::vector<float> alone = attention_tiles::run(g, q1, k1, v1, p.hist, p.rows, c.n_head, c.n_head_kv, dim, false);
+            apart += std::memcmp(alone.data(), hand.data() + row * qw, alone.size() * 4) != 0;
+            token += t, row += p.rows;
+        }
+        require(apart == 0, "every prompt of " + at + " has in the call the bits it has alone");
+    }
+}
+
 // A prompt's rows whose histories cross a change in the attention's chunks, at heads 128 and 256 wide and at 16K on the tile: each row the bits of that row alone in its class.
 void attention_chunks(Backend& g) {
     const int n_head = 4, n_head_kv = 2;
@@ -6632,6 +6734,14 @@ int main(int argc, char** argv) {
             std::cout << (failures ? "backend-rocm scratch: FAIL\n" : "backend-rocm scratch: PASS\n");
             return failures ? 1 : 0;
         }
+        // `tiles` runs only the prompt attention tile's checks.
+        if (argc > 1 && std::string(argv[1]) == "tiles") {
+            attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
+            attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
+            tile_twin(*g);
+            std::cout << (failures ? "backend-rocm tiles: FAIL\n" : "backend-rocm tiles: PASS\n");
+            return failures ? 1 : 0;
+        }
         // `dspine` runs only a DSpine drafter's ops, windowed attention and the four of its block.
         if (argc > 1 && std::string(argv[1]) == "dspine") {
             dspine_checks::window(*g, *c, rocm_take_launches, require);
@@ -6650,8 +6760,9 @@ int main(int argc, char** argv) {
             gated_attention_layers(*g, *c);
             gated_run_repeats(*g, 0, 6), gated_run_repeats(*g, 2000, 3), gated_run_repeats(*g, 2100, 2);
             attention_chunks(*g);
-            attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g));
-            attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g));
+            attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
+            attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
+            tile_twin(*g);
             dspine_checks::window(*g, *c, rocm_take_launches, require);
             vec_bits(*g);
             ds4::sparse_grouped(*g, rocm_caps, rocm_take_launches, require);
@@ -6749,8 +6860,9 @@ int main(int argc, char** argv) {
         host_output(*g);
         host_copies(*g);
         attention_chunks(*g);
-        attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g));
-        attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g));
+        attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
+        attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
+        tile_twin(*g);
         dspine_checks::window(*g, *c, rocm_take_launches, require);
         dspine_checks::ops(*g, *c, require, {1, 4, 1}); dspine_checks::dflash2_ops(*g, *c, require, 0, 1);
         vec_bits(*g);

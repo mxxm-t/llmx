@@ -8,9 +8,11 @@
 #include "twin_checks.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <map>
+#include <numeric>
 #include <string>
 #include <vector>
 namespace attention_tiles {
@@ -82,9 +84,41 @@ inline std::vector<float> run(Backend& g, const std::vector<float>& q, const std
     return out;
 }
 
+// One prompt of a call over several sequences: its history and its rows.
+struct Prompt {
+    size_t hist, rows;
+};
+
+// Attention of several prompts in one call, each a sequence of one f16 cache whose blocks are taken in a shuffled order.
+// q and the result hold the prompts' rows in order, k and v each prompt's (hist + rows) tokens in order.
+inline std::vector<float> run_views(Backend& g, const std::vector<float>& q, const std::vector<float>& k, const std::vector<float>& v, const std::vector<Prompt>& prompts, int n_head,
+                                    int n_head_kv, int dim) {
+    const size_t qw = (size_t)n_head * dim, bt = g.kv_layout().block_tokens;
+    size_t rows = 0, need = 0;
+    for (const Prompt& p : prompts) rows += p.rows, need += backend::blocks_for(p.hist + p.rows, bt);
+    auto kb = g.adopt(k.data(), k.size() * 4), vb = g.adopt(v.data(), v.size() * 4), qb = g.adopt(q.data(), q.size() * 4);
+    auto ob = g.alloc(rows * qw * 4);
+    auto st = g.kv_alloc(1, n_head_kv, dim, std::max<size_t>(1024, need * bt), KVType::f16, KVType::f16);
+    std::vector<int32_t> ids(st->max_blocks());
+    std::iota(ids.begin(), ids.end(), 0);
+    uint32_t seed = 20261202u;
+    for (size_t i = ids.size(); i > 1; --i) std::swap(ids[i - 1], ids[((seed = seed * 1664525u + 1013904223u) >> 8) % i]);
+    std::vector<KVView> put, ask;
+    size_t first = 0;
+    for (const Prompt& p : prompts) {
+        const size_t n = backend::blocks_for(p.hist + p.rows, bt);
+        put.push_back({st.get(), ids.data() + first, n, 0, p.hist + p.rows});
+        ask.push_back({st.get(), ids.data() + first, n, p.hist, p.rows, p.rows});
+        first += n;
+    }
+    g.kv_write(0, put.data(), put.size(), {kb.get(), 0}, {vb.get(), 0});
+    g.attention({qb.get(), 0}, 0, ask.data(), ask.size(), {ob.get(), 0}, n_head, n_head_kv, dim);
+    return read(g, *ob, rows * qw);
+}
+
 // Heads 128 and 256 wide, 40 rows (a full tile and a part one) after histories across the tile's key steps and the cache's blocks.
 // Four heads over two KV heads, so two query heads read each KV head.
-inline void check(Backend& g, const Launches& launches, const Require& require, bool halves) {
+inline void check(Backend& g, const Launches& launches, const Require& require, bool halves, const std::string& halves256 = "llmx_attention_tile256_h") {
     const int n_head = 4;
     const size_t rows = 40;
     for (const int dim : {128, 256})
@@ -99,7 +133,7 @@ inline void check(Backend& g, const Launches& launches, const Require& require, 
             const std::vector<float> q = row_classes::values(rows * n_head * dim, 63, 4.0f);
             const std::string at = std::to_string(dim) + " wide after " + std::to_string(hist) + " tokens";
             // Where `halves`, the f16 cache takes the tile that stages halves, and an f32 cache of the same values the f32 staging, with the same bits.
-            const std::string plain = dim == 256 ? "llmx_attention_tile256" : "llmx_attention_tile", build = halves ? plain + "_h" : plain;
+            const std::string plain = dim == 256 ? "llmx_attention_tile256" : "llmx_attention_tile", build = !halves ? plain : dim == 256 ? halves256 : plain + "_h";
             launches(g);
             const std::vector<float> got = run(g, q, k, v, hist, rows, n_head, 2, dim, false);
             require(launches(g).count(build) == 1, "a prompt of heads " + at + " takes " + build);
@@ -120,10 +154,10 @@ inline void check(Backend& g, const Launches& launches, const Require& require, 
 
 // 256-wide heads after 4k and 16k tokens: the error against a double softmax stays near an F32 sum's, and a row alone has its bits (docs/STATUS.md, the 1a fold).
 // The drift is the mean over the rows and heads of <error, reference> / <reference, reference>, which a one-sided rounding error moves and a random one does not.
-inline void check_long(Backend& g, const Launches& launches, const Require& require, bool halves) {
+inline void check_long(Backend& g, const Launches& launches, const Require& require, bool halves, const std::string& halves256 = "llmx_attention_tile256_h") {
     const int n_head = 2, n_head_kv = 1, dim = 256;
     const size_t rows = 40;   // check()'s rows, at least the profile's attention_tile_rows, so the prompt takes the tile
-    const std::string build = halves ? "llmx_attention_tile256_h" : "llmx_attention_tile256";
+    const std::string build = halves ? halves256 : "llmx_attention_tile256";
     for (const size_t hist : {size_t(4096 + 37), size_t(16384)}) {
         const size_t n = hist + rows, kvw = (size_t)dim;
         std::vector<float> k = row_classes::values(n * kvw, 71), v = row_classes::values(n * kvw, 72);

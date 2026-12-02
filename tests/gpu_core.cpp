@@ -28,7 +28,7 @@ struct GroupLaunch {
 // What the fake has handed out and not yet taken back, each kind counted, and calls a test makes fail.
 struct FakeState {
     std::atomic<long> memory{0}, mallocs{0}, host{0}, streams{0}, events{0}, modules{0}, launches{0}, runs{0};
-    std::atomic<bool> refuse_malloc{false}, refuse_elapsed{false}, refuse_launch{false}, no_binary{false};
+    std::atomic<bool> refuse_malloc{false}, refuse_elapsed{false}, refuse_launch{false}, no_binary{false}, no_tile{false};
     // Pinned blocks of the argument ring's size placed end to end in one arena, as a driver may place them, and a copy refused if it spans two, as CUDA refuses it.
     bool pinned_end_to_end = false;
     std::vector<uint8_t> arena;
@@ -83,10 +83,11 @@ struct FakeApi {
     static constexpr bool dot4_everywhere = false;
     static inline const std::string prefix = "fake: ";
     static constexpr const char* arch_option = "FAKE_ARCHS";
-    static constexpr const unsigned char f32_image[1] = {1}, int16_image[1] = {2};
+    static constexpr const unsigned char f32_image[1] = {1}, int16_image[1] = {2}, tile_image[1] = {3};
     static constexpr const unsigned char* f32_module = f32_image;
     static constexpr const unsigned char* int16_module = int16_image;
     static constexpr const unsigned char* int16_dot_module = nullptr;
+    static constexpr const unsigned char* tile_module = tile_image;
 
     static Device device(int index) {
         FakeDevice d;
@@ -208,7 +209,7 @@ struct FakeApi {
     }
     static Error module_load(Module* m, const void* image) {
         if (!image) return kRefused;
-        if (fake.no_binary) return kNoBinary;
+        if (fake.no_binary || (fake.no_tile && image == tile_image)) return kNoBinary;
         *m = new int(0);
         ++fake.modules;
         return kSuccess;
@@ -398,7 +399,7 @@ int main() {
         GpuBackend<FakeApi> core(0, false);
         Backend& b = core;
         require(b.identity() == "fake fake; fake 1", "identity names the backend, the device and its driver: " + b.identity());
-        require(fake.modules == 2, "the f32 and int16 modules load and a missing dot module is refused, not fatal");
+        require(fake.modules == 3, "the f32, int16 and tile modules load and a missing dot module is refused, not fatal");
 
         // A buffer written and read back, then a ticket for the work before it.
         std::vector<float> in(4096), out(4096, -1.0f);
@@ -984,6 +985,48 @@ int main() {
     require(duel_keeps(GpuSumForm::pulls, 0.6, 1.0) && duel_keeps(GpuSumForm::copies, 0.7, 1.0), "pulls and copies that win a duel by more than the host margin are kept");
     require(duel_keeps(GpuSumForm::wrap, 0.85, 1.0) && !duel_keeps(GpuSumForm::wrap, 0.95, 1.0), "the wrap keeps its own margin");
     require(dueled(GpuSumForm::pulls) && dueled(GpuSumForm::copies) && dueled(GpuSumForm::wrap) && !dueled(GpuSumForm::shares) && !dueled(GpuSumForm::one_shot) && !dueled(GpuSumForm::chain), "only the wrap, pulls and copies are dueled");
+    // The prompt tile by width, cache types and the module of llmx_attention_tile256_gfx906, which a device of another target or xnack mode refuses; invalid heads launch nothing.
+    for (const bool refused : {false, true}) {
+        fake.no_tile = refused;
+        {
+            GpuBackend<FakeApi> core(0, false);
+            Backend& b = core;
+            auto tile = [&](int dim, KVType kt, KVType vt, int heads_kv) {
+                const size_t rows = 40;
+                const int n_head = 4;
+                const int32_t block[1] = {0};
+                std::unique_ptr<KVStorage> kv = b.kv_alloc(1, 2, dim, kBlockTokens, kt, vt, {}, {}, {});
+                BufferPtr q = b.alloc(rows * n_head * dim * sizeof(float), Memory::device), o = b.alloc(rows * n_head * dim * sizeof(float), Memory::device);
+                const KVView view = {kv.get(), block, 1, 0, rows, rows};
+                b.kv_write(0, &view, 1, {q.get(), 0}, {q.get(), 0}, {});
+                b.wait(b.submit());
+                fake.watched.clear();
+                fake.watching = true;
+                std::string threw;
+                try {
+                    b.attention({q.get(), 0}, 0, &view, 1, {o.get(), 0}, n_head, heads_kv, dim);
+                } catch (const std::exception& e) {
+                    threw = e.what();
+                }
+                b.wait(b.submit());
+                fake.watching = false;
+                std::string names = threw.empty() ? "" : "threw";
+                for (const GroupLaunch& l : fake.watched) names += l.name + " ";
+                return names;
+            };
+            const std::string at = refused ? " where its module does not load" : " where its module loads";
+            auto takes = [&](const std::string& got, const std::string& want) { require(got == want, "a prompt takes " + want + at + ": " + got); };
+            takes(tile(256, KVType::f16, KVType::f16, 2), refused ? "llmx_attention_tile256_h " : "llmx_attention_tile256_gfx906 ");
+            takes(tile(128, KVType::f16, KVType::f16, 2), "llmx_attention_tile_h ");
+            takes(tile(256, KVType::f32, KVType::f32, 2), "llmx_attention_tile256 ");
+            takes(tile(256, KVType::f16, KVType::f32, 2), "llmx_attention_tile256 ");
+            takes(tile(256, KVType::f32, KVType::f16, 2), "llmx_attention_tile256 ");
+            takes(tile(256, KVType::f16, KVType::f16, 0), "threw");
+            takes(tile(256, KVType::f16, KVType::f16, 3), "threw");
+            takes(tile(256, KVType::f16, KVType::f16, 8), "threw");
+        }
+        fake.no_tile = false;
+    }
     // A device whose architecture the build left out is refused with its architecture and the build option that adds it.
     fake.no_binary = true;
     std::string refusal;

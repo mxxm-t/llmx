@@ -20,6 +20,12 @@ HELD = ["llmx_attention_tile256_h"]
 HELD_TARGETS = ["gfx906", "gfx942"]
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"
+# The 256-wide tile in gfx906 assembly, in a bundle of its own for xnack- alone: its metadata and its instructions as written.
+TILE, TILE_TARGET = "llmx_attention_tile256_gfx906", "hipv4-amdgcn-amd-amdhsa--gfx906:xnack-"
+TILE_META = {".vgpr_count": "127", ".sgpr_count": "72", ".group_segment_fixed_size": "17408", ".kernarg_segment_size": "76", ".max_flat_workgroup_size": "256"}
+TILE_CODE = {"v_fma_mix_f32": 512, "ds_read_b128": 66, "ds_bpermute_b32": 13, "s_waitcnt": 84, "s_barrier": 2, "scratch_": 0, "buffer_": 0, "s_endpgm": 1}
+REG = re.compile(r"\b([vs])(?:(\d+)|\[(\d+):(\d+)\])(?!\w)")
+WAIT = re.compile(r"(vmcnt|lgkmcnt)\((\d+)\)")
 
 INS = re.compile(r"^\s+(\S.*?)\s*//\s*([0-9A-Fa-f]+):")
 LIT = re.compile(r"s_mov_b32 s\d+, (-?0x[0-9a-fA-F]+|-?\d+)$")
@@ -157,6 +163,131 @@ def shared_finding(dis):
     if not load or not at("buffer_wbinvl1", bar[0], load[0]):
         return "the parts are read without an acquire after the counter"
     return None
+def regs(text):
+    """The vector and scalar registers a text names, each as its kind and number."""
+    return {(k, i) for k, one, lo, hi in REG.findall(text) for i in (range(int(lo), int(hi) + 1) if lo else [int(one)])}
+
+
+def wait_finding(dis):
+    """None when no path through the kernel touches a register whose load is not waited for, or reaches a barrier with a local or scalar access outstanding, else the first such place."""
+    rows = [(int(m.group(2), 16), m.group(1).strip()) for m in (INS.search(l) for l in dis.splitlines()) if m]
+    at = {a: i for i, (a, _) in enumerate(rows)}
+    # A state is an instruction and the accesses outstanding on each counter, oldest first, each as the registers it fills.
+    seen, todo = set(), [(0, (), ())]
+    while todo:
+        state = todo.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        i, vm, lg = state
+        if i >= len(rows):
+            return "a path leaves the kernel without s_endpgm"
+        if len(seen) > 400000:
+            return "more wait states than the check follows"
+        addr, text = rows[i]
+        op, _, rest = text.partition(" ")
+        if op == "s_waitcnt":
+            for kind, n in WAIT.findall(rest):
+                n = int(n)
+                if kind == "vmcnt":
+                    vm = vm[len(vm) - min(n, len(vm)):]
+                    continue
+                # Scalar and local accesses return in no order between them, so a wait that leaves some of both outstanding says nothing.
+                if 0 < n < len(lg) and len({k for k, _ in lg}) > 1:
+                    return "s_waitcnt at 0x%x leaves %d of scalar and local accesses together" % (addr, n)
+                lg = lg[len(lg) - min(n, len(lg)):]
+        else:
+            hit = sorted(regs(rest) & set().union(*vm, *(r for _, r in lg)))
+            if hit:
+                return "%s at 0x%x touches %s%d while its load is outstanding" % (op, addr, hit[0][0], hit[0][1])
+            if op == "s_barrier" and lg:
+                return "s_barrier at 0x%x with %d local or scalar accesses not waited for" % (addr, len(lg))
+            dest = frozenset(regs(rest.split(",")[0]))
+            if op.startswith(("global_load", "flat_load")):
+                vm += (dest,)
+            elif op.startswith(("global_store", "flat_store")):
+                vm += (frozenset(),)
+            elif op.startswith("s_load"):
+                lg += (("s", dest),)
+            elif op.startswith(("ds_read", "ds_bpermute")):
+                lg += (("d", dest),)
+            elif op.startswith("ds_write"):
+                lg += (("d", frozenset()),)
+        if op == "s_endpgm":
+            continue
+        if op == "s_branch" or op.startswith("s_cbranch"):
+            n = int(rest.split()[0])
+            to = at.get(addr + 4 + 4 * (n - 65536 * (n >= 32768)))
+            if to is None:
+                return "the branch at 0x%x leaves the kernel" % addr
+            todo.append((to, vm, lg))
+            if op == "s_branch":
+                continue
+        todo.append((i + 1, vm, lg))
+    return None
+
+
+def register_finding(dis, meta, kd):
+    """None when the registers the code names are the metadata's counts and the kernel descriptor grants them with the metadata's sizes, else what is wrong."""
+    if len(kd) != 64:
+        return "a kernel descriptor of %d bytes, want 64" % len(kd)
+    word = lambda o: int.from_bytes(kd[o:o + 4], "little")
+    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
+    used = set().union(*(regs(t.partition(" ")[2]) for t in ins))
+    # vcc takes the two scalar registers after the last one named (.amdhsa_reserve_vcc).
+    named = {"v": max([i for k, i in used if k == "v"], default=-1) + 1, "s": max([i for k, i in used if k == "s"], default=-1) + 1 + 2 * any("vcc" in t for t in ins)}
+    wrong = []
+    # gfx9's descriptor grants vector registers in fours and scalar ones in eights (compute_pgm_rsrc1, at byte 48).
+    for kind, key, grain, granted in (("v", ".vgpr_count", 4, (word(48) & 63) + 1), ("s", ".sgpr_count", 8, (word(48) >> 6 & 15) + 1)):
+        held = int(meta.get(key, "0"))
+        if named[kind] != held:
+            wrong.append("the code names %d %s registers, %s is %d" % (named[kind], kind, key, held))
+        if granted != (held + grain - 1) // grain:
+            wrong.append("the descriptor grants %d %s registers, %s is %d" % (granted * grain, kind, key, held))
+    for key, o in ((".group_segment_fixed_size", 0), (".kernarg_segment_size", 8)):
+        if str(word(o)) != meta.get(key):
+            wrong.append("the descriptor's %s is %d, the metadata's %s" % (key, word(o), meta.get(key, "absent")))
+    return ", ".join(wrong) or None
+
+
+def tile_finding(notes, dis, kd):
+    """None when the assembly tile's metadata, descriptor, registers, waits and instruction counts are the ones held, else what is wrong."""
+    meta = dict(re.findall(r"^(?: {4}|  - )?(\.\w+): +(\S+)$", notes, flags=re.M))
+    wrong = ["%s %s, want %s" % (k, meta.get(k, "absent"), v) for k, v in TILE_META.items() if meta.get(k) != v]
+    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
+    for k, v in TILE_CODE.items():
+        n = sum(t.startswith(k) for t in ins)
+        if n != v:
+            wrong.append("%d %s, want %d" % (n, k, v))
+    return ", ".join(wrong) or register_finding(dis, meta, kd) or wait_finding(dis) or spill_finding(notes, TILE)
+
+
+def tile_check(gen, tool, tmp):
+    """The assembly tile's bundle as built: None, or what is wrong."""
+    bundle, co = os.path.join(gen, "tile256.hipfb"), os.path.join(tmp, "tile256.co")
+    if not os.path.exists(bundle):
+        return "no " + bundle
+    listed = subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + bundle], capture_output=True, text=True, check=True).stdout.split()
+    if [t for t in listed if "amdgcn" in t] != [TILE_TARGET]:
+        return "holds %s, want %s alone" % (listed, TILE_TARGET)
+    subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + bundle, "--targets=" + TILE_TARGET, "--output=" + co], check=True)
+    run = lambda *a: subprocess.run(list(a), capture_output=True, text=True, check=True).stdout
+    flags = run(tool("llvm-readelf"), "-h", co)
+    if "EF_AMDGPU_FEATURE_XNACK_OFF_V4" not in flags and "xnack-" not in flags:
+        return "its ELF flags do not say xnack-"
+    sym = [l.split() for l in run(tool("llvm-readelf"), "-s", co).splitlines() if l.split()[-1:] == [TILE + ".kd"]]
+    if not sym:
+        return "no kernel descriptor symbol"
+    # The descriptor is the 64 bytes at the symbol's value (AMDHSA ABI), read through its section, since objdump -s ignores address bounds.
+    at, ndx = int(sym[0][1], 16), sym[0][6]
+    sec = [m.groups()[1:] for m in re.finditer(r"^ *\[ *(\d+)\] +\S+ +\S+ +([0-9a-f]+) ([0-9a-f]+) ([0-9a-f]+)", run(tool("llvm-readelf"), "-S", "-W", co), flags=re.M) if m.group(1) == ndx]
+    if not sec:
+        return "no section %s for the kernel descriptor" % ndx
+    base, off, size = (int(x, 16) for x in sec[0])
+    with open(co, "rb") as f:
+        f.seek(off + at - base)
+        kd = f.read(max(0, min(64, base + size - at)))
+    return tile_finding(run(tool("llvm-readelf"), "--notes", co), run(tool("llvm-objdump"), "-d", "--disassemble-symbols=" + TILE, co), kd)
 
 
 def planted():
@@ -221,6 +352,60 @@ def planted():
         "spill no counts": (note().replace("gpr_spill_count", "gpr_other"), False),
         "spill scratch, no counts": (note(scratch=108).replace("gpr_spill_count", "gpr_other"), True),
     }
+    tile_note = note(name=TILE) + "".join("    %s: %s\n" % kv for kv in TILE_META.items())
+    # The counted instructions after one that names the last registers, every wait a whole one so the counted form is a valid kernel.
+    whole = "s_waitcnt vmcnt(0) lgkmcnt(0)"
+    tile_code = ["v_cmp_gt_i32 vcc, s69, v126"] + [whole if k == "s_waitcnt" else k for k, n in TILE_CODE.items() for _ in range(n)]
+    kd = lambda v=31, s=8, lds=17408: b"".join(x.to_bytes(4, "little") for x in [lds, 0, 76] + [0] * 9 + [v | s << 6, 0, 0, 0])
+    tiles = {
+        "tile good": (tile_note, tile_code, False),
+        "tile LDS": (tile_note.replace("17408", "16384"), tile_code, True),
+        "tile VGPR": (tile_note.replace(" 127", " 128"), tile_code, True),
+        "tile wait": (tile_note, tile_code + ["s_waitcnt vmcnt(0)"], True),
+        "tile lost wait": (tile_note, tile_code[:tile_code.index(whole)] + tile_code[tile_code.index(whole) + 1:], True),
+        "tile scratch": (tile_note, tile_code + ["scratch_load_dword"], True),
+        "tile one barrier": (tile_note, [t for t in tile_code if t != "s_barrier"] + ["s_barrier"], True),
+    }
+    for name, (text, code, fails) in tiles.items():
+        if (tile_finding(text, dis(*((4 * i, t) for i, t in enumerate(code))), kd()) is not None) != fails:
+            bad.append(name)
+    # A fetch, its staging and barrier, and two local reads ahead of their sums, in a loop.
+    core = ["s_load_dword s3, s[4:5], 0x0", "s_waitcnt lgkmcnt(0)", "v_mov_b32 v105, s3", "global_load_dwordx4 v[104:107], v[104:105], off", "s_waitcnt vmcnt(0)",
+            "ds_write2_b64 v113, v[104:105], v[106:107] offset1:2", "s_waitcnt lgkmcnt(0)", "s_barrier", "ds_read_b128 v[72:75], v112", "ds_read_b128 v[76:79], v112 offset:128",
+            "s_waitcnt lgkmcnt(1)", "v_fma_mix_f32 v32, v0, v72, v32", "s_waitcnt lgkmcnt(0)", "v_fma_mix_f32 v33, v0, v76, v33", "s_cbranch_scc1 65524", "s_endpgm"]
+    put = lambda i, t: core[:i] + [t] + core[i + 1:]
+    waits = {
+        "waits good": (core, False),
+        "waits kind swapped before the staging": (put(4, "s_waitcnt lgkmcnt(0)"), True),
+        "waits moved below the staging": (core[:4] + [core[5], core[4]] + core[6:], True),
+        "waits lost before the staging": (put(4, "s_nop 0"), True),
+        "waits kind swapped before the barrier": (put(6, "s_waitcnt vmcnt(0)"), True),
+        "waits lost before the barrier": (put(6, "s_nop 0"), True),
+        "waits lost after the scalar load": (put(1, "s_nop 0"), True),
+        "waits short for a read ahead": (put(10, "s_waitcnt lgkmcnt(2)"), True),
+        "waits with a register zeroed under its load": (core[:4] + ["v_mov_b32 v106, 0"] + core[4:], True),
+        "waits skipped by a branch": (core[:4] + ["s_cbranch_scc0 1"] + core[4:], True),
+        "waits partial over scalar and local": (put(8, "s_load_dword s6, s[4:5], 0x4"), True),
+        "waits with a branch out": (put(14, "s_cbranch_scc1 200"), True),
+    }
+    for name, (code, fails) in waits.items():
+        if (wait_finding(dis(*((4 * i, t) for i, t in enumerate(code)))) is not None) != fails:
+            bad.append(name)
+    last = lambda t: dis((0, t))
+    counts = {
+        "registers good": (last("v_cmp_gt_i32 vcc, s69, v126"), kd(), False),
+        "registers past the vector count": (last("v_cmp_gt_i32 vcc, s69, v[124:127]"), kd(), True),
+        "registers past the descriptor": (last("v_cmp_gt_i32 vcc, s69, v128"), kd(), True),
+        "registers past the scalar count": (last("v_cmp_gt_i32 vcc, s70, v126"), kd(), True),
+        "registers fewer than counted": (last("v_cmp_gt_i32 vcc, s69, v125"), kd(), True),
+        "registers the descriptor lacks": (last("v_cmp_gt_i32 vcc, s69, v126"), kd(v=30), True),
+        "registers the descriptor lacks, scalar": (last("v_cmp_gt_i32 vcc, s69, v126"), kd(s=7), True),
+        "registers with another LDS in the descriptor": (last("v_cmp_gt_i32 vcc, s69, v126"), kd(lds=16384), True),
+        "registers without a descriptor": (last("v_cmp_gt_i32 vcc, s69, v126"), b"", True),
+    }
+    for name, (text, desc, fails) in counts.items():
+        if (register_finding(text, TILE_META, desc) is not None) != fails:
+            bad.append(name)
     for name, (text, fails) in spills.items():
         if (spill_finding(text, "k") is not None) != fails:
             bad.append(name)
@@ -256,6 +441,10 @@ def main():
         return 77
     fails = 0
     tmp = tempfile.TemporaryDirectory()
+    if "gfx906" in built and os.name != "nt":
+        why = tile_check(gen, tool, tmp.name)
+        print("%s gfx906:xnack- %s %s" % ("FAIL" if why else "PASS", TILE, why or "registers, descriptor, LDS, waits and instruction counts as written"))
+        fails += why is not None
     for t in built:
         triple = "hipv4-amdgcn-amd-amdhsa--" + t
         co = os.path.join(tmp.name, t + ".co")

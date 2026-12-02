@@ -1706,17 +1706,18 @@ __device__ void bf16_tile_twin(const TileCall& c) {
 }
 
 // One 8-row tile of decode columns, rounding F32 X as the twin does, with no twin to launch: block bx of a projection takes its outputs 16 bx to 16 bx + 15, warp w the group w of each chunk of WARPS groups.
-// Weights reach shared memory by cp.async a chunk ahead, and chunk c's products are added in k order behind the next chunk's barrier, beside its products, so one barrier a chunk serves both.
-__device__ void bf16_cols1(const unsigned* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long rows, int add, unsigned bx) {
+// Weights arrive by cp.async a chunk ahead; chunk c's products are added group by group in k order behind the next chunk's barrier, so every WARPS has the same bits (docs/CUDA.md, BF16 decode columns).
+template <int WARPS> __device__ void bf16_cols1(const unsigned* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long rows, int add, unsigned bx) {
     // A weight row's chunk is ROW words in 16-byte pieces, piece s of row r stored at piece s ^ (r % 8), so a fragment's 32 lanes read 32 banks.
-    constexpr int WARPS = kBf16ColsWarps, ROW = 8 * WARPS;
+    constexpr int ROW = 8 * WARPS;
+    static_assert(WARPS >= 4 && WARPS <= 16, "a block of 128 threads or more keeps the outputs, and a row's chunk is at most 16 pieces");
     __shared__ __attribute__((aligned(16))) unsigned ws[2][16 * ROW];
     __shared__ float part[2][WARPS * 128];   // a chunk's products group by group, output o of row b at 8 * o + b
     const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, g = lane / 4, q = lane % 4, t = threadIdx.x;
     const unsigned long long o0 = (unsigned long long)bx * 16;
     const int groups = (int)(nin / 16), chunks = (groups + WARPS - 1) / WARPS;
     // Thread t copies words cw.. cw + 3 of weight row cr's chunk, group cw / 8; rows past nout stay zero, so their products are zero.
-    const int cr = t / 32, cw = 4 * (t % 32);
+    const int cr = t / (ROW / 4), cw = 4 * (t % (ROW / 4));
     const bool cv = o0 + cr < nout;
     const unsigned* wc = W + (o0 + (cv ? cr : 0)) * (nin / 2) + cw;
     if (!cv)
@@ -3975,7 +3976,12 @@ extern "C" __global__ void __launch_bounds__(kBf16TileThreads) llmx_bf16_tile_bf
 // A call takes up to kTileProj projections of X, each from its own block c.start[p] on, so q, k and v, or gate and up, are one launch.
 extern "C" __global__ void __launch_bounds__(32 * kBf16ColsWarps, 3) llmx_bf16_cols1(LLMX_GRID_CONST TileCall c, const float* X) {
     const unsigned p = tile_proj(c, blockIdx.x);
-    bf16_cols1((const unsigned*)c.w[p], X, c.y[p], c.nin, c.nout[p], c.nrows, c.add, blockIdx.x - c.start[p]);
+    bf16_cols1<kBf16ColsWarps>((const unsigned*)c.w[p], X, c.y[p], c.nin, c.nout[p], c.nrows, c.add, blockIdx.x - c.start[p]);
+}
+// The half-width build, six blocks an SM under the same 42 registers, holds every block of a call of 3 to 6 blocks a compute unit resident at once, where the full build leaves a second wave.
+extern "C" __global__ void __launch_bounds__(16 * kBf16ColsWarps, 6) llmx_bf16_cols1_half(LLMX_GRID_CONST TileCall c, const float* X) {
+    const unsigned p = tile_proj(c, blockIdx.x);
+    bf16_cols1<kBf16ColsWarps / 2>((const unsigned*)c.w[p], X, c.y[p], c.nin, c.nout[p], c.nrows, c.add, blockIdx.x - c.start[p]);
 }
 #define LLMX_BF16_COLS(name, nt) \
     extern "C" __global__ void __launch_bounds__(32 * kBf16PipeWarps) name(const unsigned* W, const uint2* XF, float* Y, unsigned long long nin, unsigned long long nout, unsigned long long rows, int add) { \

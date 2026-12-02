@@ -1118,6 +1118,8 @@ struct Bits {
         const size_t R = 70, cu = caps.compute_units, half = (5 * cu + 1) / 2;
         // The twin columns take the wide build under one 16-output block a compute unit and, at two tiles, from 3 to 4 for one projection or 3 to 5 for a group (backend_core.hpp, brain_columns).
         const auto wide_at = [cu](size_t blocks, size_t rows, size_t parts) { return blocks < cu || (rows <= 16 && blocks >= 3 * cu && blocks < (parts > 1 ? 5 : 4) * cu); };
+        // The one-tile columns take their half-width build from over 3 up to 6 blocks a compute unit (backend_core.hpp, brain_columns).
+        const auto one_tile = [cu](size_t blocks) { return std::string(blocks > 3 * cu && blocks <= 6 * cu ? "llmx_bf16_cols1_half" : "llmx_bf16_cols1"); };
         for (const bool bf16 : {true, false})
             for (size_t nin : {size_t(32), size_t(96), size_t(2560)})
                 for (size_t nout : {size_t(1), size_t(64), size_t(65), size_t(130), 16 * cu - 16, 16 * cu - 15, 16 * half - 16, 16 * half - 15, 48 * cu - 16, 48 * cu - 15, size_t(4100), 64 * cu - 16, 64 * cu - 15}) {
@@ -1151,7 +1153,7 @@ struct Bits {
                         const auto ran = launches(g);
                         const std::vector<float> all = read(g, *yb, nout * rows);
                         // A call of one row takes the one-tile decode columns on F32 X, alone, which have the tile's bits.
-                        const char* prompt = rows == 1 ? "llmx_bf16_cols1" : "llmx_bf16_tile_bf16";
+                        const std::string prompt = rows == 1 ? one_tile((nout + 15) / 16) : "llmx_bf16_tile_bf16";
                         require(ran.count(prompt) == (tiled ? 1u : 0u) && (rows > 1 || !tiled || ran.size() == 1) && !ran.count("llmx_bf16_tile") && !ran.count("llmx_f16_tile"),
                                 "a " + at + " prompt takes " + (rows == 1 ? "the one-tile decode columns alone" : "the BF16 tile") + " only for BF16 weights where the module has it");
                         require(paths.take() == std::vector<std::string>{tiled ? "bf16-mma" : "f32"}, "a " + at + " prompt records the path it took");
@@ -1172,7 +1174,7 @@ struct Bits {
                         const auto took = launches(g);
                         const size_t blocks = (nout + 15) / 16;
                         const std::string wide = wide_at(blocks, rows, 1) ? "_wide" : "";
-                        const std::string kernel = rows <= 8 ? "llmx_bf16_cols1" : rows <= 16 ? "llmx_bf16_cols2" + wide : rows <= 32 ? "llmx_bf16_cols4" + wide : "llmx_bf16_tile_bf16";
+                        const std::string kernel = rows <= 8 ? one_tile(blocks) : rows <= 16 ? "llmx_bf16_cols2" + wide : rows <= 32 ? "llmx_bf16_cols4" + wide : "llmx_bf16_tile_bf16";
                         require(took.count(kernel) == 1 && took.size() == (rows > 8 && rows <= 32 ? 2u : 1u), "a " + at + " call of decode columns takes " + kernel + (rows <= 8 ? " on F32 X" : rows <= 32 ? " over the BF16 twin" : ""));
                         require(std::memcmp(read(g, *y1, nout * rows).data(), all.data(), nout * rows * 4) == 0, "a " + at + " call of decode columns has the BF16 tile's bits");
                         const RowRun mixed[2] = {{rows, 1}, {rows + 1, 64}};
@@ -1190,7 +1192,7 @@ struct Bits {
                             const auto grouped = launches(g);
                             const std::string base = rows <= 16 ? "llmx_bf16_cols2" : "llmx_bf16_cols4";
                             const bool one = rows <= 8 || (rows <= 32 && wide_at(parts * blocks, rows, parts));
-                            const std::string group_kernel = rows > 8 && one ? base + "_wide" : kernel;
+                            const std::string group_kernel = rows <= 8 ? one_tile(parts * blocks) : one ? base + "_wide" : kernel;
                             const auto counted = grouped.find(group_kernel);
                             const size_t want_launches = one ? 1 : parts;
                             require(rows > 32 || (counted != grouped.end() && counted->second == want_launches && (rows > 8 || grouped.size() == 1)),

@@ -74,7 +74,7 @@ DP4A_KERNELS = ("llmx_q8_0_half8_1", "llmx_q4_k_rows8_1")
 IEEE_SCALE = ("llmx_matmul_normed_f32",)
 # The BF16 class's tensor-core kernels from sm_80, each with the instructions it must hold: weights staged by cp.async (LDGSTS), fragments by ldmatrix (LDSM), BF16 sums (HMMA).
 # The one-tile columns read their fragments by plain shared loads.
-BF16_PIPE_KERNELS = {"llmx_bf16_tile_bf16": ("LDGSTS", "LDSM", "HMMA"), "llmx_bf16_cols2": ("LDGSTS", "LDSM", "HMMA"), "llmx_bf16_cols4": ("LDGSTS", "LDSM", "HMMA"), "llmx_bf16_cols1": ("LDGSTS", "HMMA"), "llmx_bf16_cols2_wide": ("HMMA",), "llmx_bf16_cols4_wide": ("HMMA",)}
+BF16_PIPE_KERNELS = {"llmx_bf16_tile_bf16": ("LDGSTS", "LDSM", "HMMA"), "llmx_bf16_cols2": ("LDGSTS", "LDSM", "HMMA"), "llmx_bf16_cols4": ("LDGSTS", "LDSM", "HMMA"), "llmx_bf16_cols1": ("LDGSTS", "HMMA"), "llmx_bf16_cols1_half": ("LDGSTS", "HMMA"),"llmx_bf16_cols2_wide": ("HMMA",), "llmx_bf16_cols4_wide": ("HMMA",)}
 # The tensor-core K tile's main loop at 128 outputs: most instructions per 4096 multiply-adds (one m16n8k32) from its back branch on every target, the most measured at toolkit 12.9 rounded up plus one (docs/CUDA.md, change 3).
 # Measured 26.7, 29.2 and 38.3 at 64 rows and 22.5, 23.3 and 33.2 in the square build over the fold's floors of about 18.5, 18.5 and 28.5, so a fold or staging regrowth fails; a ceiling drops with each trim.
 TALL_LOOP = {"llmx_q4_k_tile8_tall": 28, "llmx_q5_k_tile8_tall": 31, "llmx_q6_k_tile8_tall": 40, "llmx_q4_k_tile8_square": 24, "llmx_q5_k_tile8_square": 25, "llmx_q6_k_tile8_square": 35}

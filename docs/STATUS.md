@@ -1,83 +1,55 @@
 # llmx - Development Status
 
-## The 256-wide prompt tile holds its state in registers (branch tile5/tile on 68199672a)
-- **Goal:** `llmx_attention_tile256_h` takes no scratch and spills no register on gfx906, with the same bits for finite inputs.
-- **Done:** in the 256-wide HALVES tile alone the folded totals live in the row's output, read and written as floats with no alignment assumed, the tile's block of the table is one uniform index carried from tile to tile (a KV block is a multiple of the tile's 8 tokens, asserted in `backend_core.hpp`), and a lane's two runs of staged halves lie side by side. `llmx_attention_tile_h` keeps the source it had.
-- **Checks:** `rocm-isa` holds `llmx_attention_tile256_h` to no scratch and no spilled register on gfx906 and gfx942; on 87ab258fe it fails on that kernel on gfx906 alone (108 bytes, 43 spilled registers) and passes on this head, on a code object v4 build too.
-- **Compiled code, measured on commit 81edb0151** (ROCm 7.2.1; candidate against 87ab258fe):
+## Landing stack land-20261202 (2026-12-02, 4 commits on main 2d6f8790b, lands by fast-forward)
 
-| `llmx_attention_tile256_h` | instructions | loop | loop v_fma_mix / v_fma | loop waits | loop LDS reads/writes | loop scratch loads/stores | loop global | VGPR | spills | scratch B | LDS B |
-|---|---|---|---|---|---|---|---|---|---|---|---|
-| gfx906, base / candidate | 1983 / 1923 | 1063 / 1020 | 512 / 43 | 96 / 84 | 66 / 3 | 22/17 / 0/0 | 3 / 18 | 128 / 123 | 43 / 0 | 108 / 0 | 9216 |
-| gfx908, base / candidate | 1921 / 1923 | 1037 / 1020 | 512 / 43 | 76 / 84 | 66 / 3 | 0/0 | 3 / 18 | 127 / 123 | 0 | 0 | 9216 |
-| gfx90a, base / candidate | 1948 / 1993 | 1071 / 1087 | 256 / 11 | 74 / 72 | 66 / 3 | 0/0 | 3 / 18 | 212 / 195 | 0 | 0 | 9216 |
-| gfx942, base / candidate | 1942 / 1984 | 1072 / 1084 | 256 / 11 | 74 / 71 | 66 / 3 | 0/0 | 3 / 18 | 212 / 196 | 0 | 0 | 9216 |
-| gfx950, base / candidate | 1942 / 1984 | 1073 / 1084 | 256 / 11 | 73 / 71 | 66 / 3 | 0/0 | 3 / 18 | 212 / 196 | 0 | 0 | 9216 |
+**What lands.** `rocm-isa` holds `llmx_attention_tile256_h` to no scratch and no spilled register on gfx906 and gfx942 (03d46e3fd); the 256-wide prompt tile keeps its folded totals in the row's output and its table block from tile to tile, with no scratch and no spill on gfx906 and the same bits for finite inputs (b7ee720cf); it reads its staged words half a token ahead of their products with the sums and their order unchanged (48c3997ce); and a long gated decode row on ROCm loads each key tile once for a kv head's q heads in `llmx_attention_gated_shared256` (7f42f8c75).
+The tile changes are bit-equal for finite inputs; the shared row is a numerics change, held to 4e-6 (1 + |ref|) of F32 by `backend-rocm`.
+The two branch blocks these commits carried are deleted; their compiled records stay in the commit messages and in docs/src/backends-gpu.md.
 
-  Surplus: gfx90a, gfx942 and gfx950 have 11 to 16 more loop instructions and 42 to 45 more in all, gfx908 has 8 more loop waits than its base, and no device but gfx906 has timed any of it. On gfx906 the loop has the opcode counts of the timed experiment (T1d); the candidate is 60 instructions longer outside it: 39 `s_nop` of padding, 11 `v_mov`, 2 waits and the rest of address arithmetic from unaligned float access, at the kernel's head and tail. The 18 targets' other functions are unchanged up to pc-relative literals (wave32 and CUDA have no changed function at all). `llmx_attention_tile_h` is byte-identical, with no pc-relative instruction in it, on gfx906, gfx942 and v4. The tile is 512 bytes smaller on gfx906 and so moves every later kernel's address: `llmx_delta_step` and 32 others are otherwise unchanged.
-- **Timing, kernel level, ONE MI50** (f16 cache, 48 cells: 6/1 and 12/2 heads, histories 4096, 8192 and 16384, 1 to 2048 rows, 11 rounds, percent of time saved over the base): 14.8 to 24.0% in every cell, the experiment T1d within 0.3 points of it, the base A/A medians within 0.12 points. The candidate with its layout moved is 0.1 to 0.6 points faster than it. Histories below 4096, other head ratios, several views, other cards and other dtypes were not timed. All the compared inputs are finite, and the outputs of 48 of 48 cells are equal bit for bit.
-- **Not bit-equal for non-finite inputs:** with any-bit (NaN and infinity) queries together with non-finite K and V, at the 488-history view, 788 floats of the cell differ between the candidate's form and the base's on one MI50, every one NaN in both, 0 finite differences, deterministic. The base compiles the fold's product as `v_mul_f32(total, fa)` and the candidate as `v_mul_f32(fa, total)`; with both NaN the first operand's payload is the one returned, so the candidate holds fa's default NaN where the base holds the total's payload (read from both listings, gfx906, not yet confirmed by an arm). The source writes `o * fa` in both, so the order is the compiler's choice. Byte identity does not hold a NaN's sign or payload (docs/PRECISION.md, 4. The test side), so those 788 values are both NaN and equal under it.
-- **Model, round 1 only, not a landing figure** (27B Q8_0, int8, f16 cache, MI50s, experiment kernel `_t1` from `LLMX_ARM=T1D` in one binary, its text not equal to the product's (1864 against 1923 instructions), A/A spread in brackets): 2 cards pp2048 at depth 16384 522.93 and 525.21 tok/s (unset twice) to 536.93 (+-9.99); 4 cards 950.94 and 950.89 to 1002.84 (+5.5%); pp512 at depth 0 753.39 and 752.30 to 753.69, 4 cards 1325.00 and 1325.83 to 1329.48, inside the swing; tg128 equal within its spread; no other length was run. Greedy ids equal at three prompt lengths on two cards. The base of that binary is not 87ab258fe.
-- **Left:** the source comment naming the state as registers (`tests/rocm_isa.py`, HELD) does not say the totals live in the output; a shifted Q/O overlap is not excluded by the host and not checked; the product kernel's timing on wave64 cards other than gfx906, the CUDA and Vulkan paths' untouched state by model run, three rounds of 27B and 8B tok/s against main, the CTest, the suite, the byte identity and the hosted run.
+**Gates and where they ran.** The MI50 gates, the HF companions and the timing ran on the head 7f42f8c75, built gfx906-only for the cards and for all targets for the suite.
+`ctest`: the ROCm CTest passes 107 of 107, with the ROCm backend test and gpu-core repeated; `gcore`: gpu-core passes 40 runs of 40.
+`suite`: the ROCm suite passes on one card; `suite2`: it passes on a pair and at width 2; `suite8`: its 55 components under `--dtype int8` fail only in the three open int8 faults of main (low-bits, nvfp4, q3-k).
+`held20` and `coll20`: `held_sums` and the collective check pass 20 of 20 runs each; `visn`, `visi8` and `visw2`: the vision checks pass on one card, int8 and width 2; `hf`: the HF reference passes its 6 rows.
+`ids2`: the greedy ids equal main's in 8 of 8 rows at width 2.
+`ids1` and `ids4` differ from main where the shared row runs, as a numerics change may: at width 4 the 27B Q8_0 int8 continuation of the 17449-token prompt leaves main's at its 20th generated token, and on one card Qwen3.5-4B Q4_K_M int8 leaves main's after the 2154- and 17449-token prompts; every other row of both (27B logits and its 2154-token prompt, Inkling-2-Mini, Qwen3-0.6B, Qwen3-14B, the 4B's short rows) is equal to main's.
+No file-exact HF reference exists for Qwen3.5-4B, so its two rows are not scored against HF.
+The docs and dead-code components pass on the head's tree.
+CUDA: the card-free CUDA CTest passes at the landing head (ctest-cuda through landing_gate, 1 of 1 steps). The head-against-main compiled-code compare (one detached build each, product arch list, 8628 functions over two fatbins and 16 targets) differs in f32.fatbin only in llmx_attention_gated256 and llmx_attention_gated_merge256, whose source this stack changes (the row argument and the output row offset), on 8 targets; in int16.fatbin it differs in 1 to 3 tile16 kernels on 6 of 8 targets, from int16.gpu and headers the stack does not change, so those are same-source build pairs and were not rebuilt eight times. The CUDA forms were not timed.
+Vulkan, the CPU and the Windows device code are unchanged, so no Radeon VII run was made.
+A hosted run of the head succeeded at 7f42f8c75 (run 46849397665); this record is the only change since, in docs/STATUS.md.
 
-## Shared gated attention row (2026-12-01, branch qint10/shared)
+**HF companions at 16k** (file-exact F32 HF reference, raw and chat-template inputs, 512 forced rows each, exact / tie / miss against HF's top-1 with a tie at an HF gap of 0.1 or less; a head cell passes when its misses are none or a subset of main's at the same positions with the same token; rules frozen before capture):
 
-- **Goal:** a long gated decode row loads each key tile once for a kv head's q heads (`llmx_attention_gated_shared256`, docs/src/backends-gpu.md).
-- **Done:** one slot a q head, at most 64 parts, one scratch size for both kernels of a row. The test is held to 4e-6 (1 + |ref|); on gfx906 at 133dd8e2a the largest error to F32 CPU was 1.31e-07 and to `llmx_attention_gated256` 1.07e-07, both at heads 12/3, which e3f5915b8's test does not run (its own largest were 1.01e-07 and 8.43e-08).
-  On the MI50's 60 units the clamp of 64 never binds, so what it changes there is the shorter merge.
-- **Plants** (measured, `backend-rocm attention`, one MI50 an arm, two cards in all, all 16 arms as predicted; FAIL lines include the run's summary line; ISA is `rocm-isa` on the arm's gfx906 code, read from the build log; a green arm marked expected was predicted green):
+| model, path | cells | head result | launches |
+|---|---|---|---|
+| Qwen3.8-27B Q8_0, prompt path, f16 at widths 2 and 4 | 4 | 512 exact in each, PASS | `llmx_attention_tile256_h` in every scored run |
+| Qwen3.8-27B Q8_0, prompt path, int8 at width 4 | 2 | 505/7/0 and 508/4/0, PASS | the same |
+| Qwen3.8-27B Q8_0, per-token decode, f16 at widths 2 and 4 | 4 | 512 exact in each, PASS | shared row 475104 (width 2) and 950208 (width 4) a run |
+| Qwen3.8-27B Q8_0, per-token decode, int8 at width 4 | 2 | 508/4/0 and 510/2/0, PASS | the same |
+| Qwen3.5-0.8B Q4_K_M, per-token decode, f16, one card | 8 | equal to main's top-1 in all 4096 rows, PASS | shared row 89082 a run, 0 in main |
+| Qwen3.5-0.8B Q4_K_M, per-token decode, int8, one card | 8 | 3 PASS, 5 FAIL | the same |
 
-  | arm | what it is | card run | FAIL lines | ISA |
-  |---|---|---|---:|---|
-  | head | 133dd8e2a | green | 0 | pass |
-  | e3f | e3f5915b8 with its own test | green | 0 | pass |
-  | base | 4466937a3, this test on the former kernel | red | 26: 24 parts above 64 at 128 units, 1 scratch moved by a later row in splits, 1 summary | pass |
-  | grow | the shared branch asks for the former scratch size | red | 2: 1 scratch moved, 1 summary | pass |
-  | leftover | a count left in the counter | red | 47 | pass |
-  | nv | no new v in the staged tile | green, expected | 0 | pass |
-  | nvwrong | the new k as the staged v | red | 721 | pass |
-  | nvrow | the new v at the next row of the tile | red | 265 | pass |
-  | vstore | no store of the new v | red | 769 | red |
-  | nvboth | neither the staged nor the stored v | red | 1441 | red |
-  | nvlate | the v stored at the end of the loop | green, expected | 0 | pass |
-  | nvlatedrop | nvlate without the staged v | red | 721 | pass |
-  | wrongkv | the slot of the wave, not of its q head | red | 864 | pass |
-  | wrongq | the slot of half the waves | red | 998 | pass |
-  | dcacheb | no scalar cache invalidate | green, expected | 0 | red |
-  | fenceqb | no fence before it | green, expected | 0 | red |
+The 0.8B int8 cells are recorded, not waived: head misses 8 rows in all against main's 6, every one a near tie (HF gap 0.002 to 0.227), and main's own prompt and per-token int8 paths differ in 5 to 11 top-1 rows of 512, against 4 to 9 between head and main.
+The subset rule is an F32 companion, not the operation-matched depth gate `docs/PRECISION.md` gives an int8 path, and no int8 budget at 16k exists for this model; the int8 path is opt-in and does not decide the default path's merge (AGENTS.md, Traps the gates exist for).
+On the 0.8B the prompt path never launches the shared row; its 32 prompt-path cells are equal between head and main.
 
-- **Staged v:** dropping the new v from the staged tile fails no case, and none is expected to, since the value tile's load is issued after the same compute unit's store (read from the code and the gfx9 memory model, for work-groups on one compute unit). It stays, as the new k's twin.
-- **Counter:** stays zero between launches as `block_counters` states, with no zero at launch; the first row is one tile, since an early merge can set a leftover count back to zero.
-- **Compiled record** (read from the listings; NOPs are the assembler's code padding; e3f is e3f5915b8, base is 4466937a3):
+**Timing at the head** (Qwen3.8-27B Q8_0 and Inkling-2-Mini Q8_0 on MI50s at widths 2 and 4, Qwen3-0.6B Q8_0 on one MI50, `--dtype int8`, `bench --r 3`, gfx906-only builds made the same way; arms on one hold in the order head, main, main control, main, head; a cell blocks when the median of head over main is more than 1% below the main control over main; tok/s as round 1 / round 2):
 
-  | | gfx906 e3f | gfx906 base | gfx906 head | gfx942 e3f | gfx942 base | gfx942 head |
-  |---|---:|---:|---:|---:|---:|---:|
-  | kernel instructions / of them NOPs | 2059 / 73 | 1996 / 13 | 2009 / 69 | 2110 / 103 | 2111 / 105 | 2060 / 97 |
-  | tile loop instructions | 313 | 313 | 313 | 359 | 359 | 359 |
-  | tile loop waits / vmcnt waits / barriers | 19 / 3 / 6 | 19 / 3 / 6 | 19 / 3 / 6 | 26 / 9 / 6 | 26 / 9 / 6 | 26 / 9 / 6 |
-  | vector registers / spills / scratch bytes (metadata) | 63 / 0 / 0 | 63 / 0 / 0 | 63 / 0 / 0 | 76 / 0 / 0 | 76 / 0 / 0 | 76 / 0 / 0 |
+| cell | main | head | head vs main |
+|---|---|---|---|
+| 27B, 2 cards, tg512 at depth 16384 | 39.22 / 38.90 | 46.72 / 46.30 | +19.1% |
+| 27B, 2 cards, pp2048 at depth 16384 | 533.34 / 533.38 | 541.87 / 578.27 | +1.6 to +8.4% |
+| 27B, 4 cards, tg512 at depth 16384 | 64.23 / 64.16 | 74.85 / 74.86 | +16.6% |
+| 27B, 4 cards, pp2048 at depth 16384 | 940.43 / 940.12 | 1009.76 / 1009.73 | +7.4% |
+| 27B, 4 cards, pp2048 / tg512 at depth 0 | 1397.0 / 77.90 | 1405.6 / 78.61 | +0.5% / +0.9% |
+| 27B, 2 cards, pp2048 / tg512 at depth 0 | 811.31 / 804.65, 42.46 / 42.28 | 818.28 / 802.89, 47.46 / 42.41 | -0.2 to +0.9% / +0.3 to +11.8%, spread above 1% |
+| Inkling-2-Mini, every cell at widths 2 and 4 | | | -0.3% to +0.0%, level |
+| Qwen3-0.6B, one card, pp2048 / tg512 | 11130.7 / 452.99 | 11130.1 / 455.94 | level |
 
-  Head's loop is base's text and e3f's but for register names on gfx906, and on gfx942 by the second reading below. Head's gfx906 kernel has 56 more NOPs than base and 43 fewer of the other instructions.
-  The loop starts at byte 48 of its 64-byte line on gfx906 at e3f and at byte 24 at base and head; on gfx942 at 20, then 4 and 4. The NOP counts and the gfx942 loop rows were read after the card runs.
-  The one-slot experiment's own loop was 308 instructions with 62 registers, its base's count too, in a standalone build; the product's 313 is not that loop.
-- **gfx942 record: OPEN.** The record script looks for mixed-precision instructions and found no loop there; the counts above come from a second reading that looks for the f16 conversions gfx942 uses instead. Its 9 vmcnt waits against gfx906's 3 are not explained, `rocm-isa` checks the waits on gfx906 only, and nothing was run or timed on a gfx942.
-- **Model** (measured, round 1 of 3, Qwen3.8-27B Q8_0, `--dtype int8`, MI50, decode tokens a second, arms of one binary, A/A within 0.13%; not a landing figure):
-
-  | layout | depth | off | shared row | delta |
-  |---|---:|---:|---:|---:|
-  | 4 cards, `--tensor-width 4` | 16384 | 64.07 | 73.75 | +15.1% |
-  | 2 cards, `--tensor-width 2` | 16384 | 39.32 | 46.11 | +17.3% |
-  | 4 cards | 0 | 78.16 | 78.24 | 0, kernel not launched |
-  | 2 cards | 0 | 48.78 | 48.74 | 0, kernel not launched |
-
-  The shared row's arm has a slot a block, as e3f5915b8 does, and not this head's clamp and merge; the arm with one slot a q head read 74.45 and 46.37. The kernel deltas are against both off arms, which run the branch's other host changes, not main. Rounds 2 and 3 are running.
-- **Not proven:** gfx942 (above); any card but the MI50; a row shorter than 2049 keys, which takes the base path; the one-slot step's own gain, which lies inside the placement doubt, as its loop is the same and only the code before it moved; the parts and slot checks, which recompute the host's helpers rather than read the launch; the order `rocm-isa` reads, which is text order and holds in nvlate, whose v store comes later; the f32 and mixed caches, which take the base path; `gated_shared_regrow` on any device but the MI50's profile, where it returns without a skip line; the unsynchronised equal stores to one slot, a formal data race whose loads are right by value; and the HF gate, which is running on 4ee8124bd, whose kernel and host code are e3f5915b8's, so without the one slot, the clamp and the shorter merge.
-- **Left:** rebase on main after the stack it stands on lands, then at the head that lands:
-  1. builds of every target, CTest, the CPU suite, the CUDA build (the host code is shared), the MSVC build and CTest, `rocm-isa`, and the compiled record on gfx906 and gfx942 of the kernel and of `llmx_attention_gated256` and its merge, whose arguments and block table changed, against main;
-  2. the device suite on one MI50 and on a 2- and 4-card group; no Vulkan or Windows device code changes, so no Radeon VII run;
-  3. the HF companion at 16k, raw and chat-template, for Qwen3.8-27B on the landing binary, with the launch counter, since the running one predates the one slot, the clamp and the merge;
-  4. timing against main: 27B int8 and f16 at depth 0 and 16384 on 2 and 4 cards, and controls that never launch the kernel (8B, 0.6B, one MiniMax or Inkling cell; only `qwen35.hpp` calls `gated_attention_layer`), each with the launch counter;
-  5. Qwen3-0.6B byte identity on the CPU and a device, and the hosted run.
+The control (a second build of main) is within 0.4% of main in every cell but Inkling at width 2, depth 16384, pp2048, where main's first round read 1655.95 against 1718.05 in its second, the control 1718.79 and the head 1716 to 1718; the rule flagged that cell from main's slow round, and its repeated pair on renderD134 and renderD135 read main 1663.42 / 1663.00 and the control 1663.66 against the head 1703.39 / 1698.98 (+2.2 to +2.4%), with tg512 72.64 / 72.31 against 76.52 / 76.45 (+5.3 to +5.7%), so it does not block.
+That repeat moved head and main apart in a model whose cells were level in the first pass; its cause is not known, and it is not claimed as a gain.
+Spreads above 1% in the 27B width-2 cells are recorded; none of those cells is below main.
+Qwen3-0.6B launches none of the changed kernels; for Inkling-2-Mini no launch was counted in this round, and its greedy ids stay equal to main's after a 16721-token prompt at width 4.
 
 ## Landing stack land-20261201 (2026-12-01, 17 commits on main 634feea19, lands by fast-forward)
 
@@ -360,7 +332,7 @@ Qwen3.6-27B-MTP-Q8_0 on the same Vulkan pair gives main's ids with drafting off 
 ## Microbenchmark translation (2026-11-28, KCAL1 to KCAL7, branch kcal1/calibration on main ad781e61b)
 - **Goal:** measure how well per-op microbenchmarks at real shapes predict real-model timing on the MI50 (ROCm, RADV) and the R9700 (Vulkan), and predict models no card holds (Qwen3-Next 80B, Qwen3.5-122B-A10B) (docs/DEVICE-TUNING.md, Microbenchmark translation).
 - **Done:** `llmx-shape-bench` (tools/shape_bench.cpp) times each fused op at the header's shapes, qwen3, qwen35 (delta step, gated attention) and routed layers with a shared expert; decode cells run behind spacer repeats sized to three cell walls, with blocks of the spacer alone subtracted from wall and, by kernel name, device time. `tools/gguf_layers.py` writes the first K layers of a real GGUF, optionally with more experts. Products b/a 0.99-1.06; prompt c/sum(b) 0.97-1.01; decode c/u 0.97-1.09; first-K fits within 0.6%, the MI50 RADV 8B tg miss (+7.5%) being the full arm's host load (1.001 interleaved). The routed-layer crash (freed shared-expert weights) and the 512-row slot oversizing are fixed. Predictions for the Next-shaped file and 122B on MI50 RADV and ROCm and the R9700, layer split and width 2, with bands, and the cost of a sum per width from synthetic files are in DEVICE-TUNING (KCAL7).
-- **Left:** the RADV per-width sum fit (products scale worse than 1/w and 27B widths 1 and 2 give F below zero; rerun 27B and the synthetic files in one hold at matched load), the R9700 122B K = 4 fit in place of its K = 2 ratio row (`C:/mxh/kcal7/r97j` fetches it), a measured second R9700 for the two-card rows, and a width-2 run of a 122B-shaped file for the grouped rows (DEVICE-TUNING, Predictions for models no card holds, Sums per tensor width). Hand check only: it needs cards and real models, which no hosted runner has.
+- **Left:** the RADV per-width sum fit (products scale worse than 1/w and 27B widths 1 and 2 give F below zero; rerun 27B and the synthetic files in one hold at matched load), the R9700 122B K = 4 fit in place of its K = 2 ratio row, a measured second R9700 for the two-card rows, and a width-2 run of a 122B-shaped file for the grouped rows (DEVICE-TUNING, Predictions for models no card holds, Sums per tensor width). Hand check only: it needs cards and real models, which no hosted runner has.
 - **Gotchas:** pp2048 cells must follow the model's 512-row slices; a shared expert's rows sit right past the routed rows in the same slots; ROCm decode --profile still reads 19-59% above the pass time; a call's op count depends on what ran before it (an 8-bit input twin skips `quantize_x`), so device time is split by kernel name, not by position.
 
 ## Speed coverage matrix (2026-11-29, branch tools/speed-matrix on kcal1/calibration d49a06a12)
@@ -3095,7 +3067,7 @@ Builds R6 (ROCm gfx906), V6 (Vulkan) and the CPU build of the stack and MR6, MV6
 
 The first rebase onto da500e81 follows.
 
-Radeon VII (COORD, Windows, Vulkan) at the first rebased head fbcf55a8: build, CTest and suite pass; the identity run differs only on Qwen3.5-0.8B Q4_K_M f16 and int8 logits rows 939 to 954, and the head's values equal DFly2's own control exactly (main plus one unused inline function, `C:/mxh/landdf3/ctl-f16.txt`), so the difference is the Windows build's code layout in main's own binary and not this stack.
+Radeon VII (COORD, Windows, Vulkan) at the first rebased head fbcf55a8: build, CTest and suite pass; the identity run differs only on Qwen3.5-0.8B Q4_K_M f16 and int8 logits rows 939 to 954, and the head's values equal DFly2's own control exactly (main plus one unused inline function), so the difference is the Windows build's code layout in main's own binary and not this stack.
 Hosted run 45993435328 on fbcf55a8 passed.
 
 The stack was rebased with `git rebase --onto da500e81 1f61bf22` without a conflict; the delta of da500e81 from 1f61bf22 is `docs/STATUS.md` only, so every result at 1f61bf22 or on a build of the stack carries forward, with the revision it ran at.

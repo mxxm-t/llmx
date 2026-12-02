@@ -2718,20 +2718,51 @@ void gated_attention_bits(Backend& g, Dtype dt) {
     }
 }
 
-// The gated attention layer against the base's four calls, output, product and both cache sides bit for bit.
-void gated_attention_layer_bits(Backend& g, Dtype dt) {
-    const size_t Hq = 8, Hkv = 2, D = 256, qw = Hq * D, kvw = Hkv * D, nout = 40, ctx = 16640;
+// The largest |got - want| / (1 + |want|), infinite where a value is NaN or the sizes differ.
+double worst_rel(const std::vector<float>& got, const std::vector<float>& want) {
+    if (got.size() != want.size()) return INFINITY;
+    double worst = 0.0;
+    for (size_t i = 0; i < got.size(); ++i) {
+        const double e = std::fabs((double)got[i] - want[i]) / (1.0 + std::fabs((double)want[i]));
+        if (!(e <= worst)) worst = std::isnan(e) ? INFINITY : e;
+    }
+    return worst;
+}
+
+// The gated attention layer against the base's four calls bit for bit; a row of the shared kernel against F32 CPU and llmx_attention_gated256 at the bound of attention's value sums (docs/PRECISION.md), its cache bit for bit.
+// A shared row alone has the bits it has beside others; Hq over Hkv is the heads that share a tile, and `cells` keeps every case, the cache types beside the cases the shared kernel takes, or those alone.
+enum class GatedCells { all, types, shared };
+void gated_attention_layer_bits(Backend& g, Backend& cpu, Dtype dt, size_t Hq, size_t Hkv, GatedCells cells = GatedCells::all) {
+    const size_t D = 256, qw = Hq * D, kvw = Hkv * D, nout = 40, ctx = 16640;
     const std::vector<uint8_t> m = q8_matrix(qw, nout, 81);
-    auto mb = g.adopt(m.data(), m.size());
-    const WeightView wv{quant::GGML_TYPE_Q8_0, {mb.get(), 0}};
     const std::vector<float> cosv = row_classes::values(ctx * D / 2, 82), sinv = row_classes::values(ctx * D / 2, 83), qwt = row_classes::values(D, 84), kwt = row_classes::values(D, 85);
-    auto cb = g.adopt(cosv.data(), cosv.size() * 4), sb = g.adopt(sinv.data(), sinv.size() * 4), qwb = g.adopt(qwt.data(), qwt.size() * 4), kwb = g.adopt(kwt.data(), kwt.size() * 4);
-    struct Case { size_t hist, rows, views, rope; KVType kt; bool apart = false; };
-    const Case cases[] = {{0, 1, 1, 64, KVType::f16},     {31, 1, 1, 64, KVType::f16}, {32, 1, 1, 64, KVType::f32}, {32, 1, 1, 256, KVType::f16}, {223, 1, 1, 64, KVType::f16},
-                          {4095, 1, 1, 64, KVType::f32}, {16383, 1, 1, 64, KVType::f16}, {40, 3, 1, 64, KVType::f16}, {40, 1, 2, 64, KVType::f16}, {40, 1, 1, 64, KVType::f16, true}};
+    constexpr double kBound = 4e-6;
+    const KVType f16 = KVType::f16, f32 = KVType::f32;
+    size_t& profile_from = rocm_profile(g).gated_shared_from;
+    const size_t keep_from = profile_from;
+    uint32_t& units = rocm_caps(g).compute_units;
+    const uint32_t keep_units = units;
+    double worst_cpu = 0.0, worst_one = 0.0;
+    // `from` lowers gated_shared_from for a case, so a length of one tile reaches the shared kernel.
+    // A one-tile row comes first: its one part never merges over a counter that is not zero, where a longer row's early merge can set it back to zero.
+    struct Case { size_t hist, rows, views, rope; KVType kt, vt; bool apart = false; size_t from = 0, units = 0; };
+    // `units` sets the compute units the rows shared are dealt to; 65 tiles wrap at each of them.
+    const Case cases[] = {{40, 1, 1, 64, f16, f16, false, 1}, {4096, 1, 1, 64, f16, f16, false, 0, 1}, {4096, 1, 1, 64, f16, f16, false, 0, 8}, {4096, 1, 1, 64, f16, f16, false, 0, 64}, {4096, 1, 1, 64, f16, f16, false, 0, 128}, {0, 1, 1, 64, f16, f16}, {31, 1, 1, 64, f16, f16}, {32, 1, 1, 64, f32, f32}, {32, 1, 1, 256, f16, f16}, {223, 1, 1, 64, f16, f16}, {40, 3, 1, 64, f16, f16},
+                          {40, 1, 2, 64, f16, f16}, {40, 1, 1, 64, f16, f16, true}, {2047, 1, 1, 64, f16, f16}, {2048, 1, 1, 64, f32, f16}, {2048, 1, 1, 64, f16, f32}, {4095, 1, 1, 64, f32, f32},
+                          {4095, 1, 1, 64, f32, f16}, {4095, 1, 1, 64, f16, f32}, {16384, 1, 1, 64, f32, f32}, {2048, 1, 1, 64, f16, f16}, {2049, 1, 1, 64, f16, f16}, {2079, 1, 1, 64, f16, f16},
+                          {2110, 1, 1, 64, f16, f16}, {2111, 1, 1, 64, f16, f16}, {2112, 1, 1, 64, f16, f16}, {4094, 1, 1, 64, f16, f16}, {4095, 1, 1, 64, f16, f16}, {16382, 1, 1, 64, f16, f16},
+                          {16383, 1, 1, 64, f16, f16}, {16384, 1, 1, 64, f16, f16}, {2046, 3, 1, 64, f16, f16}, {2045, 4, 1, 64, f16, f16}, {2110, 3, 1, 64, f16, f16}, {2111, 1, 2, 64, f16, f16},
+                          {2110, 4, 2, 64, f16, f16}, {2045, 4, 2, 64, f16, f16}, {0, 1, 1, 64, f16, f16, false, 1}, {1, 1, 1, 64, f16, f16, false, 1}, {48, 1, 1, 64, f16, f16, false, 1},
+                          {62, 1, 1, 64, f16, f16, false, 1}, {63, 1, 1, 64, f16, f16, false, 1}, {64, 1, 1, 64, f16, f16, false, 1}, {100, 1, 1, 64, f16, f16, false, 1}, {127, 1, 1, 64, f16, f16, false, 1}};
     for (const Case& cs : cases) {
         const size_t rows = cs.rows * cs.views;
+        const size_t from = cs.from && keep_from != SIZE_MAX ? cs.from : keep_from;
+        const size_t shared_rows = cs.kt != f16 || cs.vt != f16 || cs.rope != 64 || cs.apart || cs.hist + cs.rows < from ? 0 : cs.views * std::min(cs.rows, cs.hist + cs.rows + 1 - from);
+        if (!shared_rows && (cs.units || cells == GatedCells::shared || (cells == GatedCells::types && cs.kt == f16 && cs.vt == f16))) continue;
         const bool fits = cs.rows == 1 && cs.views == 1 && !cs.apart;
+        // Other inputs for the call that fills the scratch, and keys past the row that its sums must not read.
+        const std::vector<float> dr = row_classes::values(rows * 2 * qw, 92, 5.0f), dk = row_classes::values(rows * kvw, 93, 3.0f), dv = row_classes::values(rows * kvw, 94, 7.0f);
+        const std::vector<float> past = row_classes::values((cs.rows + 1) * kvw, 95, 60.0f), poison(rows * qw, NAN);
         const std::vector<float> hk = row_classes::values(std::max<size_t>(cs.hist, 1) * kvw, 86), hv = row_classes::values(std::max<size_t>(cs.hist, 1) * kvw, 87);
         const std::vector<float> r = row_classes::values(rows * 2 * qw, 88, 4.0f), k = row_classes::values(rows * kvw, 89, 3.0f), v = row_classes::values(rows * kvw, 90);
         const std::vector<float> ga = row_classes::values(rows * qw, 91);
@@ -2739,55 +2770,171 @@ void gated_attention_layer_bits(Backend& g, Dtype dt) {
         for (size_t i = 0; i < rows; ++i) pos[i] = (uint32_t)(cs.hist + i % cs.rows);
         std::vector<RowRun> run;
         for (size_t i = 0; i < cs.views; ++i) run.push_back({(i + 1) * cs.rows, cs.rows});
-        std::vector<float> outs[2], ys[2];
-        std::vector<uint8_t> caches[2][2];
-        std::map<std::string, size_t> ran[2];
-        for (int arm = 0; arm < 2; ++arm) {
-            auto rb = g.adopt(r.data(), r.size() * 4), kb = g.adopt(k.data(), k.size() * 4), vb = g.adopt(v.data(), v.size() * 4);
-            auto gb = g.adopt(ga.data(), ga.size() * 4);
-            auto qb = g.alloc(rows * qw * 4), ob = g.alloc(rows * qw * 4), y = g.alloc(nout * rows * 4);
-            auto st = g.kv_alloc(1, Hkv, D, ctx, cs.kt, cs.kt);
+        // Arms: the base's calls, the layer, F32 CPU, the layer a row at a time, and that without the shared kernel.
+        std::vector<float> outs[5], ys[5];
+        std::vector<uint8_t> caches[5][2];
+        std::map<std::string, size_t> ran[5];
+        for (int arm = 0; arm < (shared_rows ? 5 : 2); ++arm) {
+            Backend& b = arm == 2 ? cpu : g;
+            profile_from = arm == 4 ? SIZE_MAX : from;
+            auto cb = b.adopt(cosv.data(), cosv.size() * 4), sb = b.adopt(sinv.data(), sinv.size() * 4), qwb = b.adopt(qwt.data(), qwt.size() * 4), kwb = b.adopt(kwt.data(), kwt.size() * 4);
+            auto mb = b.adopt(m.data(), m.size());
+            const WeightView wv{quant::GGML_TYPE_Q8_0, {mb.get(), 0}};
+            // The four calls norm and rotate k in place, and the CPU adopts the caller's memory, so each arm has its own k.
+            std::vector<float> own_k = k;
+            auto rb = b.adopt(r.data(), r.size() * 4), kb = b.adopt(own_k.data(), own_k.size() * 4), vb = b.adopt(v.data(), v.size() * 4);
+            auto gb = b.adopt(ga.data(), ga.size() * 4);
+            auto qb = b.alloc(rows * qw * 4), ob = b.alloc(rows * qw * 4), y = b.alloc(nout * rows * 4);
+            auto st = b.kv_alloc(1, Hkv, D, ctx, cs.kt, cs.vt);
             infer::BlockPool pool;
             pool.configure(st->max_blocks());
             std::vector<std::unique_ptr<infer::KVSequence>> seqs;
             std::vector<KVView> views;
             for (size_t i = 0; i < cs.views; ++i) {
-                seqs.push_back(std::make_unique<infer::KVSequence>(&pool, g.kv_layout().block_tokens));
+                seqs.push_back(std::make_unique<infer::KVSequence>(&pool, b.kv_layout().block_tokens));
                 if (cs.hist) {
                     seqs[i]->prepare(cs.hist);
                     const KVView hview = seqs[i]->view(st.get());
-                    auto hkb = g.adopt(hk.data(), cs.hist * kvw * 4), hvb = g.adopt(hv.data(), cs.hist * kvw * 4);
-                    g.kv_write(0, &hview, 1, {hkb.get(), 0}, {hvb.get(), 0});
+                    auto hkb = b.adopt(hk.data(), cs.hist * kvw * 4), hvb = b.adopt(hv.data(), cs.hist * kvw * 4);
+                    b.kv_write(0, &hview, 1, {hkb.get(), 0}, {hvb.get(), 0});
                     seqs[i]->commit();
                 }
-                seqs[i]->prepare(cs.rows);
+                seqs[i]->prepare(cs.rows + 1);
             }
-            for (auto& sq : seqs) views.push_back(sq->view(st.get()));
+            for (auto& sq : seqs) {
+                KVView view = sq->view(st.get());
+                auto pb = b.adopt(past.data(), past.size() * 4);
+                b.kv_write(0, &view, 1, {pb.get(), 0}, {pb.get(), 0});
+                view.nq = cs.rows;
+                views.push_back(view);
+            }
             const Backend::GatedLayer in{{qb.get(), 0}, {rb.get(), 0}, {kb.get(), 0}, {vb.get(), 0}, cs.rope, {qwb.get(), 0}, {kwb.get(), 0}, 1e-6f, {cb.get(), 0}, {sb.get(), 0}, pos.data(), {}};
             const Backend::OutputGate gate = cs.apart ? Backend::OutputGate{{gb.get(), 0}, rows, qw, D, {run.data(), run.size()}} : Backend::OutputGate{{rb.get(), D}, rows, 2 * qw, 2 * D, {run.data(), run.size()}};
+            // Scratch, q slots and the new slots hold another call's values and the output NaN, so nothing left from an equal call can pass for this one's.
+            std::vector<float> own_dk = dk;
+            if (cs.units && shared_rows && (arm == 1 || arm == 3)) units = (uint32_t)cs.units;
+            if (arm != 2 && shared_rows) {
+                auto drb = b.adopt(dr.data(), dr.size() * 4), dkb = b.adopt(own_dk.data(), own_dk.size() * 4), dvb = b.adopt(dv.data(), dv.size() * 4), dob = b.alloc(rows * qw * 4);
+                const Backend::GatedLayer other{{qb.get(), 0}, {drb.get(), 0}, {dkb.get(), 0}, {dvb.get(), 0}, cs.rope, {qwb.get(), 0}, {kwb.get(), 0}, 1e-6f, {cb.get(), 0}, {sb.get(), 0}, pos.data(), {}};
+                b.gated_attention_layer(other, 0, views.data(), views.size(), {dob.get(), 0}, (int)Hq, (int)Hkv, (int)D, Backend::OutputGate{{drb.get(), D}, rows, 2 * qw, 2 * D, {run.data(), run.size()}});
+                read(b, *dob, rows * qw);
+            }
+            b.write(*ob, 0, poison.data(), poison.size() * 4);
             rocm_take_launches(g);
-            if (arm == 0) g.Backend::gated_attention_layer(in, 0, views.data(), views.size(), {ob.get(), 0}, (int)Hq, (int)Hkv, (int)D, gate);
-            else g.gated_attention_layer(in, 0, views.data(), views.size(), {ob.get(), 0}, (int)Hq, (int)Hkv, (int)D, gate);
-            g.matmul(wv, {ob.get(), 0}, {y.get(), 0}, qw, nout, rows, {run.data(), run.size()}, dt);
+            if (arm >= 3) {
+                for (size_t i = 0; i < rows; ++i) {
+                    KVView one = views[i / cs.rows];
+                    one.length += i % cs.rows;
+                    one.nq = 1;
+                    const RowRun single{1, 1};
+                    const Backend::GatedLayer part{{qb.get(), i * qw}, {rb.get(), i * 2 * qw}, {kb.get(), i * kvw}, {vb.get(), i * kvw}, cs.rope, {qwb.get(), 0}, {kwb.get(), 0}, 1e-6f, {cb.get(), 0}, {sb.get(), 0}, pos.data() + i, {}};
+                    b.gated_attention_layer(part, 0, &one, 1, {ob.get(), i * qw}, (int)Hq, (int)Hkv, (int)D, Backend::OutputGate{{rb.get(), i * 2 * qw + D}, 1, 2 * qw, 2 * D, {&single, 1}});
+                }
+            } else if (arm != 1) b.Backend::gated_attention_layer(in, 0, views.data(), views.size(), {ob.get(), 0}, (int)Hq, (int)Hkv, (int)D, gate);
+            else b.gated_attention_layer(in, 0, views.data(), views.size(), {ob.get(), 0}, (int)Hq, (int)Hkv, (int)D, gate);
+            if (shared_rows && (arm == 1 || arm == 3)) {
+                const std::array<size_t, 3> scratch = rocm_gated_shared_scratch(g, Hq);
+                require(scratch[0] && scratch[1] % 64 == 0, "the shared gated row's slots start on 64 bytes, heads " + std::to_string(Hq) + "/" + std::to_string(Hkv));
+                require(scratch[2] <= 64 && scratch[2] == std::min<size_t>(units, 64), "the shared gated row takes a part a compute unit and never more than 64, at " + std::to_string(units) + " units");
+            }
+            units = keep_units;
+            b.matmul(wv, {ob.get(), 0}, {y.get(), 0}, qw, nout, rows, {run.data(), run.size()}, dt);
             ran[arm] = rocm_take_launches(g);
-            outs[arm] = read(g, *ob, rows * qw);
-            ys[arm] = read(g, *y, nout * rows);
+            outs[arm] = read(b, *ob, rows * qw);
+            ys[arm] = read(b, *y, nout * rows);
+            if (arm == 1 && shared_rows) {
+                auto fresh = b.adopt(outs[1].data(), outs[1].size() * 4), y2 = b.alloc(nout * rows * 4);
+                b.matmul(wv, {fresh.get(), 0}, {y2.get(), 0}, qw, nout, rows, {run.data(), run.size()}, dt);
+                require(same(ys[1], read(b, *y2, nout * rows)), "the gated attention layer's twin is its output's own, history " + std::to_string(cs.hist));
+            }
+            for (auto& sq : seqs) sq->abort();
+            if (arm == 2) continue;
             auto* bs = dynamic_cast<BlockKVStorage*>(st.get());
             for (int side = 0; side < 2; ++side) {
                 const Buffer& buf = side ? *bs->v_buffer(0) : *bs->k_buffer(0);
                 caches[arm][side].resize(buf.size());
-                g.read(buf, 0, caches[arm][side].data(), buf.size());
+                b.read(buf, 0, caches[arm][side].data(), buf.size());
             }
-            for (auto& sq : seqs) sq->abort();
         }
-        const std::string at = std::string(dt == Dtype::int8 ? "8-bit" : "16-bit") + (cs.kt == KVType::f32 ? ", f32 cache" : ", f16 cache") + ", history " + std::to_string(cs.hist) +
+        profile_from = keep_from;
+        const std::string at = std::string(dt == Dtype::int8 ? "8-bit" : "16-bit") + (cs.units ? ", units " + std::to_string(cs.units) : "") + (cs.kt == f32 ? ", f32 keys" : ", f16 keys") + (cs.vt == f32 ? ", f32 values" : ", f16 values") + ", heads " + std::to_string(Hq) + "/" + std::to_string(Hkv) + ", history " + std::to_string(cs.hist) +
                                ", rows " + std::to_string(cs.rows) + ", views " + std::to_string(cs.views) + ", rope " + std::to_string(cs.rope) + (cs.apart ? ", gate apart" : "");
-        require(same(outs[0], outs[1]) && same(ys[0], ys[1]), at + ": the gated attention layer gives the output and product of its four calls");
-        require(caches[0][0] == caches[1][0] && caches[0][1] == caches[1][1], at + ": the gated attention layer writes the cache of its four calls");
+        if (shared_rows) {
+            require(same(outs[1], outs[3]) && same(ys[1], ys[3]), at + ": each gated attention row alone has the bits it has beside others");
+            require(caches[1][0] == caches[3][0] && caches[1][1] == caches[3][1], at + ": rows alone write the cache they write together");
+            const size_t alone = ran[3].count("llmx_attention_gated_shared256") ? ran[3].at("llmx_attention_gated_shared256") : 0;
+            require(alone == shared_rows, at + ": the rows alone run in the kernel they run in together");
+        }
+        if (shared_rows) {
+            const double to_cpu = worst_rel(outs[1], outs[2]), to_one = std::max(worst_rel(outs[1], outs[4]), worst_rel(outs[3], outs[4])), one_cpu = worst_rel(outs[4], outs[2]);
+            worst_cpu = std::max(worst_cpu, to_cpu), worst_one = std::max(worst_one, to_one);
+            std::printf("shared row %s: to F32 CPU %.3g, to gated256 %.3g, gated256 to F32 CPU %.3g\n", at.c_str(), to_cpu, to_one, one_cpu);
+            require(to_cpu <= kBound, at + ": the shared gated attention row against F32 CPU");
+            require(to_one <= kBound, at + ": the shared gated attention row, beside others and alone, against llmx_attention_gated256");
+            require(caches[4][0] == caches[1][0] && caches[4][1] == caches[1][1], at + ": llmx_attention_gated256 writes the cache the shared kernel writes");
+            require(!ran[4].count("llmx_attention_gated_shared256") && ran[4].count("llmx_attention_gated256") && ran[4].at("llmx_attention_gated256") == rows, at + ": the reference rows run in llmx_attention_gated256");
+        }
+        else require(same(outs[0], outs[1]) && same(ys[0], ys[1]), at + ": the gated attention layer gives the output and product of its four calls");
+        require(caches[0][0] == caches[1][0] && caches[0][1] == caches[1][1], at + ": every K and V slot is that of the four calls");
         const size_t one = ran[1].count("llmx_attention_gated256") ? ran[1].at("llmx_attention_gated256") : 0;
-        if (fits) require(one == 1, at + ": a decode row runs in llmx_attention_gated256");
+        const size_t shared = ran[1].count("llmx_attention_gated_shared256") ? ran[1].at("llmx_attention_gated_shared256") : 0;
+        require(shared == shared_rows, at + ": each row of gated_shared_from positions runs in llmx_attention_gated_shared256, every other in none");
+        if (shared_rows) require(one == rows - shared_rows, at + ": the shorter rows beside them run in llmx_attention_gated256");
+        else if (fits) require(one == 1, at + ": a decode row runs in llmx_attention_gated256");
         else require(one == 0 && ran[0] == ran[1], at + ": several rows, views or a gate apart take the four calls");
     }
+    std::printf("shared rows, heads %zu/%zu: largest error to F32 CPU %.3g, to gated256 %.3g, bound %.3g\n", Hq, Hkv, worst_cpu, worst_one, kBound);
+}
+
+// A shared gated row and then a shorter row in splits on one backend keep one scratch, at a unit count whose shared bytes are below the 64 splits'.
+void gated_shared_regrow() {
+    BackendPtr own = make_rocm_backend(used[0]);
+    Backend& b = *own;
+    if (rocm_profile(b).gated_shared_from == SIZE_MAX) return;
+    rocm_caps(b).compute_units = 60;
+    const size_t D = 256, Hq = 8, Hkv = 2, qw = Hq * D, kvw = Hkv * D, ctx = 4096;
+    const auto adopt = [&](size_t n, uint32_t seed) {
+        const std::vector<float> v = row_classes::values(n, seed);
+        auto p = b.alloc(n * 4);
+        b.write(*p, 0, v.data(), n * 4);
+        return p;
+    };
+    auto c = adopt(ctx * D / 2, 1), s = adopt(ctx * D / 2, 2), qn = adopt(D, 3), kn = adopt(D, 4), r = adopt(2 * qw, 5), k = adopt(kvw, 6), v = adopt(kvw, 7), q = b.alloc(qw * 4), o = b.alloc(qw * 4);
+    auto st = b.kv_alloc(1, Hkv, D, ctx, KVType::f16, KVType::f16);
+    infer::BlockPool pool;
+    pool.configure(st->max_blocks());
+    infer::KVSequence seq(&pool, b.kv_layout().block_tokens);
+    std::array<size_t, 2> at{};
+    const auto row = [&](size_t hist, const char* kernel) {
+        KVView view = seq.view(st.get());
+        view.length = hist;
+        view.nq = view.extent = 1;
+        const uint32_t pos = (uint32_t)hist;
+        const RowRun run{1, 1};
+        const Backend::GatedLayer in{{q.get(), 0}, {r.get(), 0}, {k.get(), 0}, {v.get(), 0}, 64, {qn.get(), 0}, {kn.get(), 0}, 1e-6f, {c.get(), 0}, {s.get(), 0}, &pos, {}};
+        rocm_take_launches(b);
+        b.gated_attention_layer(in, 0, &view, 1, {o.get(), 0}, (int)Hq, (int)Hkv, (int)D, Backend::OutputGate{{r.get(), D}, 1, 2 * qw, 2 * D, {&run, 1}});
+        require(rocm_take_launches(b).count(kernel), std::string("the scratch check's row runs in ") + kernel);
+        return rocm_gated_shared_scratch(b, Hq)[0];
+    };
+    seq.prepare(2101);
+    const KVView whole = seq.view(st.get());
+    auto hist = adopt(2101 * kvw, 8);
+    b.kv_write(0, &whole, 1, {hist.get(), 0}, {hist.get(), 0});
+    at[0] = row(2100, "llmx_attention_gated_shared256");
+    at[1] = row(1500, "llmx_attention_gated_merge256");
+    read(b, *o, qw);
+    seq.abort();
+    require(at[0] && at[0] == at[1], "a row in splits after a shared gated row keeps the scratch");
+}
+
+// The head ratios the shared row is held at, its int8 twins and an odd count of kv heads among them.
+void gated_attention_layers(Backend& g, Backend& c) {
+    for (const Dtype dt : {Dtype::f16, Dtype::int8}) gated_attention_layer_bits(g, c, dt, 8, 2), gated_attention_layer_bits(g, c, dt, 12, 2);
+    for (const size_t h : {4, 16}) gated_attention_layer_bits(g, c, Dtype::f16, h, 2, GatedCells::types), gated_attention_layer_bits(g, c, Dtype::int8, h, 2, GatedCells::shared);
+    gated_attention_layer_bits(g, c, Dtype::f16, 8, 1, GatedCells::types), gated_attention_layer_bits(g, c, Dtype::int8, 8, 1, GatedCells::shared);
+    gated_attention_layer_bits(g, c, Dtype::f16, 6, 2, GatedCells::shared), gated_attention_layer_bits(g, c, Dtype::f16, 12, 3, GatedCells::shared);
+    gated_shared_regrow();
 }
 
 // Every pair of extents of one class gives the same bits, through a matmul and through attention after a history (row_classes.hpp's shapes).
@@ -3003,26 +3150,28 @@ void run_repeats(Backend& g) {
 
 // 512 decode steps of a gated attention layer from an empty history, each in a run with the adds before it, build a run only for each power of two of the length's splits.
 // The length's own splits change every 32 tokens and its blocks every 64; neither may reach the kernels' grid or argument bytes, or a long decode rebuilds its runs past the cache's kRuns.
-void gated_run_repeats(Backend& g) {
-    const size_t Hq = 8, Hkv = 2, D = 256, qw = Hq * D, kvw = Hkv * D, steps = 512, rope = 64;
-    const std::vector<float> cosv = row_classes::values(steps * rope / 2, 101), sinv = row_classes::values(steps * rope / 2, 102), qwt = row_classes::values(D, 103), kwt = row_classes::values(D, 104);
+void gated_run_repeats(Backend& g, size_t start, size_t keys) {
+    const size_t Hq = 8, Hkv = 2, D = 256, qw = Hq * D, kvw = Hkv * D, steps = 512, rope = 64, ctx = start + steps;
+    const std::vector<float> cosv = row_classes::values(ctx * rope / 2, 101), sinv = row_classes::values(ctx * rope / 2, 102), qwt = row_classes::values(D, 103), kwt = row_classes::values(D, 104);
     const std::vector<float> r = row_classes::values(2 * qw, 105, 4.0f), k = row_classes::values(kvw, 106, 3.0f), v = row_classes::values(kvw, 107);
     auto cb = g.adopt(cosv.data(), cosv.size() * 4), sb = g.adopt(sinv.data(), sinv.size() * 4), qwb = g.adopt(qwt.data(), qwt.size() * 4), kwb = g.adopt(kwt.data(), kwt.size() * 4);
     auto rb = g.adopt(r.data(), r.size() * 4), kb = g.adopt(k.data(), k.size() * 4), vb = g.adopt(v.data(), v.size() * 4);
     auto qb = g.alloc(qw * 4), ob = g.alloc(qw * 4), xb = g.alloc(qw * 4);
-    auto st = g.kv_alloc(1, Hkv, D, steps, KVType::f16, KVType::f16);
+    auto st = g.kv_alloc(1, Hkv, D, ctx, KVType::f16, KVType::f16);
     // Backed whole, as a server's cache is, so no growth copy cuts a step's run.
     st->back_all();
     infer::BlockPool pool;
     pool.configure(st->max_blocks());
     infer::KVSequence s(&pool, g.kv_layout().block_tokens);
+    if (start) s.prepare(start), s.commit();
     const RowRun run{1, 1};
     g.sync();
     (void)g.take_runs();
+    (void)rocm_take_launches(g);
     for (size_t t = 0; t < steps; ++t) {
         s.prepare(1);
         const KVView view = s.view(st.get());
-        const uint32_t pos = (uint32_t)t;
+        const uint32_t pos = (uint32_t)(start + t);
         for (int a = 0; a < 32; ++a) g.add({xb.get(), 0}, {qb.get(), 0}, qw);   // past the first chunk, a run of kMinRun kernels
         const Backend::GatedLayer in{{qb.get(), 0}, {rb.get(), 0}, {kb.get(), 0}, {vb.get(), 0}, rope, {qwb.get(), 0}, {kwb.get(), 0}, 1e-6f, {cb.get(), 0}, {sb.get(), 0}, &pos, {}};
         g.gated_attention_layer(in, 0, &view, 1, {ob.get(), 0}, (int)Hq, (int)Hkv, (int)D, Backend::OutputGate{{rb.get(), D}, 1, 2 * qw, 2 * D, {&run, 1}});
@@ -3031,9 +3180,12 @@ void gated_run_repeats(Backend& g) {
     }
     g.sync();
     const auto runs = g.take_runs();
-    // Two runs a step: the first chunk of adds, one key, then the rest with the layer, one key a power of two of the splits, 5 over 512 steps.
-    std::printf("  gated attention runs over %zu decode steps: %zu launched, %zu built\n", steps, runs.first, runs.second);
-    require(runs.second <= 6 && runs.first + runs.second >= 2 * steps, "decode steps of a gated attention layer build a run only where the power of two of the length's splits changes");
+    // Two runs a step: the first chunk of adds, one key, then the rest with the layer, one key a power of two of the splits, 5 over 512 steps from none, and one key for every length of the shared kernel.
+    std::printf("  gated attention runs over %zu decode steps from %zu: %zu launched, %zu built\n", steps, start, runs.first, runs.second);
+    const size_t from = rocm_profile(g).gated_shared_from, want = start + steps < from ? 0 : start + 1 >= from ? steps : start + steps + 1 - from;
+    const auto ran = rocm_take_launches(g);
+    require((ran.count("llmx_attention_gated_shared256") ? ran.at("llmx_attention_gated_shared256") : 0) == want, "the decode steps past gated_shared_from run in llmx_attention_gated_shared256");
+    require(runs.second <= keys && runs.first + runs.second >= 2 * steps, "decode steps of a gated attention layer build a run only where the power of two of the length's splits changes");
 }
 
 // Launches HIP was asked to make, and a refusal to give, read by the records check through the HIP call table.
@@ -6495,9 +6647,8 @@ int main(int argc, char** argv) {
             attention_twins(*g, Dtype::int8);
             gated_attention_bits(*g, Dtype::f16);
             gated_attention_bits(*g, Dtype::int8);
-            gated_attention_layer_bits(*g, Dtype::f16);
-            gated_attention_layer_bits(*g, Dtype::int8);
-            gated_run_repeats(*g);
+            gated_attention_layers(*g, *c);
+            gated_run_repeats(*g, 0, 6), gated_run_repeats(*g, 2000, 3), gated_run_repeats(*g, 2100, 2);
             attention_chunks(*g);
             attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g));
             attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g));
@@ -6594,8 +6745,7 @@ int main(int argc, char** argv) {
         attention_twins(*g, Dtype::int8);
         gated_attention_bits(*g, Dtype::f16);
         gated_attention_bits(*g, Dtype::int8);
-        gated_attention_layer_bits(*g, Dtype::f16);
-        gated_attention_layer_bits(*g, Dtype::int8);
+        gated_attention_layers(*g, *c);
         host_output(*g);
         host_copies(*g);
         attention_chunks(*g);
@@ -6610,7 +6760,7 @@ int main(int argc, char** argv) {
         twin_checks::host_stall(*rocm_backend(0, true), rocm_profile, rocm_delay_launches, require);
         twin_checks::gated_drop(*rocm_backend(0, true), *g, rocm_delay_launches, require);
         run_repeats(*g);
-        gated_run_repeats(*g);
+        gated_run_repeats(*g, 0, 6), gated_run_repeats(*g, 2000, 3), gated_run_repeats(*g, 2100, 2);
         records();
         failure();
         records_behind_sums();

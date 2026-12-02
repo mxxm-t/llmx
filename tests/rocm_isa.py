@@ -18,6 +18,8 @@ FLUSHES = 2
 # The kernel that holds its whole state in registers, on the read targets that build it.
 HELD = ["llmx_attention_tile256_h"]
 HELD_TARGETS = ["gfx906", "gfx942"]
+# The shared gated attention row, whose scalar q reads and counter rest on its waits.
+SHARED = "llmx_attention_gated_shared256"
 
 INS = re.compile(r"^\s+(\S.*?)\s*//\s*([0-9A-Fa-f]+):")
 LIT = re.compile(r"s_mov_b32 s\d+, (-?0x[0-9a-fA-F]+|-?\d+)$")
@@ -120,6 +122,43 @@ def spill_finding(notes, kernel):
     return "no metadata"
 
 
+def shared_finding(dis):
+    """None when the shared gated row's waits are there: its q stores reach L2 before the scalar cache is dropped and the q loads, and its parts are released before its counter and acquired after it."""
+    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
+    at = lambda pre, lo, hi: [i for i in range(lo, hi) if ins[i].startswith(pre)]
+    def released(point, what):
+        bar = at("s_barrier", 0, point)
+        if not bar:
+            return "no barrier before %s" % what
+        last = max([i for i in range(bar[-1]) if store(ins[i])], default=-1)
+        if not any(waited(ins[i]) for i in range(last + 1, bar[-1])) or not at("buffer_wbinvl1", last + 1, bar[-1]):
+            return "the stores before %s are not released before its barrier" % what
+        return None
+    inv, add = at("s_dcache_inv", 0, len(ins)), at("global_atomic_add", 0, len(ins))
+    if len(inv) != 1 or len(add) != 1:
+        return "%d scalar cache invalidates and %d counters, want one of each" % (len(inv), len(add))
+    q = at("s_load_dwordx16", inv[0], len(ins))
+    if len(q) < 2:
+        return "%d q loads after the scalar cache invalidate, want two" % len(q)
+    if not any(ins[i].startswith("s_waitcnt") and "lgkmcnt(0)" in ins[i] for i in range(inv[0], q[0])):
+        return "the scalar cache invalidate is not waited for before the q loads"
+    bad = released(inv[0], "the scalar cache invalidate") or released(add[0], "the counter")
+    if bad:
+        return bad
+    # The new k and v are the first two stores after the invalidate, by text order; the parts' stores come later, before the counter.
+    new = [i for i in range(inv[0], add[0]) if store(ins[i])][:2]
+    bar = at("s_barrier", new[-1], add[0]) if len(new) == 2 else []
+    if not bar or not all(ins[i].startswith("global_store_dwordx2") for i in new) or not any(waited(ins[i]) for i in range(new[-1] + 1, bar[0])):
+        return "the stores of the new k and v are not waited for before the next barrier"
+    bar = at("s_barrier", add[0], len(ins))
+    if not bar or not any(waited(ins[i]) for i in range(add[0], bar[0])):
+        return "the counter is not waited for before a barrier"
+    load = at("global_load", bar[0], len(ins))
+    if not load or not at("buffer_wbinvl1", bar[0], load[0]):
+        return "the parts are read without an acquire after the counter"
+    return None
+
+
 def planted():
     """Each fault the check exists for must be reported, and the good form must pass."""
     def dis(*lines):
@@ -185,6 +224,14 @@ def planted():
     for name, (text, fails) in spills.items():
         if (spill_finding(text, "k") is not None) != fails:
             bad.append(name)
+    seq = ["global_store_dwordx4 v[7:8], v[1:4], off", "s_waitcnt vmcnt(0)", "buffer_wbinvl1_vol", "s_barrier", "s_dcache_inv", "s_waitcnt vmcnt(0) lgkmcnt(0)",
+           "s_load_dwordx16 s[52:67], s[36:37], 0x0", "s_load_dwordx16 s[36:51], s[36:37], 0x40", "global_store_dwordx2 v[21:22], v[31:32], off", "global_store_dwordx2 v[23:24], v[33:34], off", "s_waitcnt vmcnt(0)", "s_barrier",
+           "global_store_dwordx4 v[5:6], v[11:14], off", "s_waitcnt vmcnt(0)", "buffer_wbinvl1_vol",
+           "s_barrier", "global_atomic_add v1, v1, v2, s[12:13] glc", "s_waitcnt vmcnt(0)", "s_barrier", "buffer_wbinvl1_vol", "global_load_dword v3, v[3:4], off"]
+    for drop in [None, 1, 2, 3, 4, 5, 6, 8, 9, 10, 13, 14, 16, 17, 18, 19]:
+        text = dis(*[(4 * i, t) for i, t in enumerate(seq) if i != drop])
+        if (shared_finding(text) is not None) != (drop is not None):
+            bad.append("shared without %s" % ("nothing" if drop is None else seq[drop]))
     return bad
 
 
@@ -215,7 +262,9 @@ def main():
         subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + bundle, "--targets=" + triple, "--output=" + co], check=True)
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
         prefetching = [(k, prefetch_finding, "code prefetch inside the kernel") for k in KERNELS]
-        for kernel, check, good in prefetching + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)]:
+        # The cache instructions read here are gfx906's.
+        shared = [(SHARED, lambda d, s, n: shared_finding(d), "waits about the q slots and the counter")] if t == "gfx906" else []
+        for kernel, check, good in prefetching + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
             found = [l.split() for l in sym.splitlines() if l.split()[-1:] == [kernel]]
             # The symbol is listed in both .dynsym and .symtab.
             found = sorted({(f[1], f[2]) for f in found if len(f) >= 8 and f[3] == "FUNC"})

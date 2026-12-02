@@ -98,6 +98,8 @@ struct DeviceProfile {
     size_t attention_split_chunk = 32, attention_split_max = 64, attention_split_max_wide = 64;
     // A view's history, in tokens, from which its decode rows take a KV head's query heads a workgroup rather than one; below it one head a workgroup keeps more workgroups (docs/VULKAN.md).
     size_t attention_group_from = 2048;
+    // GPU core only: a row's history, its own token included, from which a gated attention row shares each key tile among a kv head's q heads (docs/src/backends-gpu.md), SIZE_MAX never.
+    size_t gated_shared_from = SIZE_MAX;
     // Selected ids a split of the per-row sparse attention takes, the split doubling until the merge's 256 splits cover the stride; 256 was best on an MI50 at Flash-Next's 2051 ids (docs/STATUS.md).
     size_t sparse_split_ids = 256;
     // Workgroups per compute unit below which the integer-dot tile splits a call's inner dimension, for rows at least tile_narrow_nin wide and narrower, and the fewest quant blocks of 32 a part may sum.
@@ -165,6 +167,7 @@ inline const TunedDevice* tuned_devices(size_t& count) {
          }},
         {"MI60 / MI50", "HIP", [](DeviceProfile& p) {
              p.prompt_rows_below = 9;
+             p.gated_shared_from = 2049;
              p.prompt_rows = 2048;
              p.tile_tall_per_cu = 6;
              p.qtile_tall_from = 4096;

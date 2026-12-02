@@ -409,8 +409,8 @@ public:
             if (k >= kTallQ4K8 && k <= kSquareQ6K8 && !Api::int8_tensor_tiles) continue;
             const typename Api::Error found = Api::module_function(&kernels_[k], m, kKernelNames[k]);
             // BF16's tensor-core tiles are in the modules of targets that have the instructions alone (GPU_FLOAT_MMA in kernels/port.h): CUDA from sm_80, never HIP.
-            // The f16 cache's prompt tiles are in the wave64 code objects alone (kernels/f32.gpu, llmx_attention_tile_h); elsewhere an f16 cache takes the f32 staging's tiles.
-            if (found != Api::kSuccess && (k == kBF16Tile || k == kBF16TileBF16 || k == kAttentionTileHalves || k == kAttentionTile256Halves)) {
+            // The shared gated row and the f16 cache's prompt tiles are in the wave64 code objects alone (kernels/f32.gpu, llmx_attention_tile_h); elsewhere an f16 cache takes the f32 staging's tiles.
+            if (found != Api::kSuccess && (k == kBF16Tile || k == kBF16TileBF16 || k == kAttentionTileHalves || k == kAttentionTile256Halves || k == kAttentionGatedShared256)) {
                 kernels_[k] = {};
                 continue;
             }
@@ -3434,65 +3434,108 @@ public:
         if (attend(Q, layer, views, n_views, out, n_head, n_head_kv, head_dim, false, terms, &g)) return;
         sigmoid_mul(out, out, g.gate, g.rows, (size_t)n_head, (size_t)head_dim, g.stride, g.head_stride, g.runs);
     }
-    // One decode row of one causal view on the chunk kernel, heads 256 wide, one rope stream and each gate beside its q head in raw, runs in llmx_attention_gated256 (and its merge past one split); anything else takes the default calls.
+    // Rows of causal views below the tile rows, heads 256 wide, one rope stream and each gate beside its q head in raw, take a launch a row in row order once the call holds one row or a row reaches gated_shared_from.
+    // The rule reads a row's own history, so a row has the same bits alone and beside others; views that take the tiles and every other call take the base's four calls.
     void gated_attention_layer(const GatedLayer& in, size_t layer, const KVView* views, size_t n_views, Slice out, int n_head, int n_head_kv, int head_dim, const OutputGate& g) override {
-        const bool fits = g.rows == 1 && n_views == 1 && views && views[0].nq == 1 && views[0].causal && head_dim == 256 && in.streams.count == 1 && in.rope_dim &&
-                          in.rope_dim % 2 == 0 && in.rope_dim <= (size_t)head_dim && in.pos && in.q_w.buffer && in.k_w.buffer && n_head > 0 && n_head_kv > 0 && n_head % n_head_kv == 0 &&
-                          g.gate.buffer == in.raw.buffer && g.gate.offset == in.raw.offset + (size_t)head_dim && g.stride == 2 * (size_t)n_head * (size_t)head_dim && g.head_stride == 2 * (size_t)head_dim &&
-                          (views[0].extent ? views[0].extent : 1) < dev_.profile.attention_tile_rows;
-        if (!fits) return Backend::gated_attention_layer(in, layer, views, n_views, out, n_head, n_head_kv, head_dim, g);
+        const auto by_row = [&](const KVView& v) { return v.causal && !v.window && (v.extent ? v.extent : v.nq) < dev_.profile.attention_tile_rows; };
+        const bool shape = n_views && views && head_dim == 256 && in.streams.count == 1 && in.rope_dim && in.rope_dim % 2 == 0 && in.rope_dim <= (size_t)head_dim && in.pos && in.q_w.buffer &&
+                           in.k_w.buffer && n_head > 0 && n_head_kv > 0 && n_head % n_head_kv == 0 && g.gate.buffer == in.raw.buffer && g.gate.offset == in.raw.offset + (size_t)head_dim &&
+                           g.stride == 2 * (size_t)n_head * (size_t)head_dim && g.head_stride == 2 * (size_t)head_dim;
+        const bool sharable = shape && in.rope_dim == 64 && n_head / n_head_kv >= 2 && n_head / n_head_kv <= 8 && (size_t)n_head_kv <= kDeltaCounters && kernels_[kAttentionGatedShared256] &&
+                              dev_.profile.gated_shared_from != SIZE_MAX && dev_.caps.subgroup_size == 64 && storage(views[0]).k_type() == KVType::f16 && storage(views[0]).v_type() == KVType::f16;
+        bool rows_go = false, all_by_row = true;
+        for (size_t i = 0; shape && i < n_views; ++i) {
+            if (!views[i].nq) continue;
+            all_by_row = all_by_row && by_row(views[i]);
+            rows_go = rows_go || (by_row(views[i]) && (g.rows == 1 || (sharable && views[i].length + views[i].nq >= dev_.profile.gated_shared_from)));
+        }
+        if (!rows_go) return Backend::gated_attention_layer(in, layer, views, n_views, out, n_head, n_head_kv, head_dim, g);
         GpuKVStorage<Api>& s = storage(views[0]);
         s.validate_auxiliary(layer, CSlice{}, 1);
         if (!s.holds(layer, (size_t)n_head_kv, (size_t)head_dim)) throw std::runtime_error(Api::prefix + "attention outside the KV view");
         const KvTargets t = kv_targets(layer, views, n_views);
-        const KVView& view = views[0];
-        const size_t used = s.check_view(view, layer, false);
-        const size_t D = (size_t)head_dim, Hq = (size_t)n_head, Hkv = (size_t)n_head_kv, half = in.rope_dim / 2, floats = Hq * D;
-        span(*in.raw.buffer, in.raw.offset * sizeof(float), size_mul(2 * Hq * D, sizeof(float)));
-        span(*in.k.buffer, in.k.offset * sizeof(float), size_mul(Hkv * D, sizeof(float)));
-        span(*in.v.buffer, in.v.offset * sizeof(float), size_mul(Hkv * D, sizeof(float)));
-        span(*out.buffer, out.offset * sizeof(float), size_mul(floats, sizeof(float)));
+        const size_t D = (size_t)head_dim, Hq = (size_t)n_head, Hkv = (size_t)n_head_kv, half = in.rope_dim / 2, floats = Hq * D, rows = g.rows;
+        if (t.rows != rows) throw std::runtime_error(Api::prefix + "gated attention rows differ from its views' rows");
+        span(*in.raw.buffer, in.raw.offset * sizeof(float), size_mul(size_mul(2 * Hq * D, rows), sizeof(float)));
+        span(*in.k.buffer, in.k.offset * sizeof(float), size_mul(size_mul(Hkv * D, rows), sizeof(float)));
+        span(*in.v.buffer, in.v.offset * sizeof(float), size_mul(size_mul(Hkv * D, rows), sizeof(float)));
+        span(*out.buffer, out.offset * sizeof(float), size_mul(size_mul(floats, rows), sizeof(float)));
         for (const CSlice& w : {in.q_w, in.k_w}) span(*w.buffer, w.offset * sizeof(float), size_mul(D, sizeof(float)));
-        const size_t table_bytes = size_mul(size_add(in.pos[0], 1), half * sizeof(float));
+        const size_t most_pos = *std::max_element(in.pos, in.pos + rows), table_bytes = size_mul(size_add(most_pos, 1), half * sizeof(float));
         span(*in.cos.buffer, in.cos.offset * sizeof(float), table_bytes);
         span(*in.sin.buffer, in.sin.offset * sizeof(float), table_bytes);
-        // The view's end, then its blocks, in one pass argument, so both pointers keep their places as the table grows a block (runs).
-        const int32_t len = (int32_t)(view.length + 1);
-        std::vector<int32_t> table{len};
-        table.insert(table.end(), view.blocks, view.blocks + used);
-        const int* ep = (const int*)pass_arg(table.data(), table.size() * sizeof(int32_t));
-        const int* tp = ep + 1;
-        const unsigned* pp = (const unsigned*)pass_arg(in.pos, sizeof(uint32_t));
-        const float* raw = f32(in.raw);
-        const float* qw = f32(in.q_w);
-        const float* kw = f32(in.k_w);
-        const float* kr = f32(in.k);
-        const float* vp = f32(in.v);
-        const float* c = f32(in.cos);
-        const float* sn = f32(in.sin);
+        const unsigned* pp = (const unsigned*)pass_arg(in.pos, rows * sizeof(uint32_t));
+        const float *raw0 = f32(in.raw), *qw = f32(in.q_w), *kw = f32(in.k_w), *kr0 = f32(in.k), *vp0 = f32(in.v), *c = f32(in.cos), *sn = f32(in.sin);
         float* o = f32(out);
         float eps = in.eps, scale = 1.0f / std::sqrt((float)head_dim);
         int hf = (int)half, hq = n_head, hkv = n_head_kv, bt = (int)kBlockTokens, kh = t.k_half, vh = t.v_half;
-        // The grid takes the splits rounded up to a power of two and the kernels count the length's own splits from the end, so a decode's launches change shape 7 times over a context, not every chunk (runs).
-        int chunk = (int)dev_.profile.attention_split_chunk, max_parts = (int)dev_.profile.attention_split_max_wide;
-        const size_t splits = attention_splits(D, (size_t)len);
-        size_t pow2 = 1;
-        while (pow2 < splits) pow2 *= 2;
-        const int width = (int)std::min(pow2, (size_t)max_parts);
-        // Sized for the most splits, so the pointer stays put as the splits grow.
-        const size_t vneed = attention_parts_bytes(1, Hq, (size_t)max_parts, D);
-        if (width > 1 && (!parts_ || parts_->size() < vneed)) parts_ = alloc(vneed, Memory::device);
-        float* parts = width > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
-        StreamTwin tw = stream_twin(out, 1, floats, g.runs);
-        const int tl = width > 1 ? 0 : tw.level;
-        const Args args(raw, qw, kr, vp, kw, eps, c, sn, pp, hf, o, t.kc, t.vc, tp, ep, t.blocks, hq, hkv, bt, kh, vh, scale, width, chunk, max_parts, parts, tw.q, tw.d, tw.s, tl, tw.map, tw.major);
-        launch_writing({{o, floats}}, kAttentionGated256, (unsigned)(Hq * width), 1, args);
-        if (width > 1) {
-            const Args margs(parts, o, ep, chunk, max_parts, raw, tw.q, tw.d, tw.s, tw.level, tw.map, tw.major);
-            launch_writing({{o, floats}}, kAttentionGatedMerge256, (unsigned)Hq, 1, margs);
+        // A view on the base's calls breaks the output into parts, so no twin of the whole is written then.
+        StreamTwin tw = all_by_row ? stream_twin(out, rows, floats, g.runs) : StreamTwin{};
+        // Sized for the most splits and the shared row's parts and slots, so the pointer stays put as a row's splits grow and whichever kernel it takes.
+        const size_t need = std::max(attention_parts_bytes(1, Hq, dev_.profile.attention_split_max_wide, D), sharable ? gated_shared_bytes(Hq) : 0);
+        size_t row = 0;
+        for (size_t vi = 0; vi < n_views; ++vi) {
+            const KVView& view = views[vi];
+            if (!view.nq) continue;
+            if (!by_row(view)) {
+                GatedLayer part = in;
+                part.q.offset += row * floats;
+                part.raw.offset += row * 2 * floats;
+                part.k.offset += row * Hkv * D;
+                part.v.offset += row * Hkv * D;
+                part.pos += row;
+                OutputGate gate = g;
+                gate.gate.offset += row * 2 * floats;
+                gate.rows = view.nq;
+                gate.runs = {};
+                Backend::gated_attention_layer(part, layer, &view, 1, {out.buffer, out.offset + row * floats}, n_head, n_head_kv, head_dim, gate);
+                row += view.nq;
+                continue;
+            }
+            const size_t used = s.check_view(view, layer, false);
+            for (size_t b = 0; b < view.nq; ++b, ++row) {
+                // The row's end, its block and slot, then the view's blocks, in one pass argument, so every pointer keeps its place as the table grows a block (runs).
+                const size_t at = view.length + b, len = at + 1;
+                std::vector<int32_t> table{(int32_t)len, view.blocks[at / kBlockTokens], (int32_t)(at % kBlockTokens)};
+                table.insert(table.end(), view.blocks, view.blocks + used);
+                const int *ep = (const int*)pass_arg(table.data(), table.size() * sizeof(int32_t)), *target = ep + 1, *tp = ep + 3;
+                const float *raw = raw0 + row * 2 * floats, *kr = kr0 + row * Hkv * D, *vp = vp0 + row * Hkv * D;
+                const unsigned* pr = pp + row;
+                int at_row = (int)row;
+                if (sharable && len >= dev_.profile.gated_shared_from) {
+                    // Every compute unit takes a block a kv head at every length, so a decode's launch keeps one shape.
+                    const size_t units = gated_shared_parts(), slots_at = gated_shared_slots(Hq);
+                    if (!parts_ || parts_->size() < need) parts_ = alloc(need, Memory::device);
+                    unsigned* counter = block_counters();
+                    float *parts = (float*)as_gpu<Api>(*parts_).data(), *slots = parts + slots_at;
+                    int np = (int)units;
+                    const Args args(raw, qw, kr, vp, kw, eps, c, sn, pr, o, t.kc, t.vc, tp, ep, target, hq, hkv, scale, np, parts, slots, counter, tw.q, tw.d, tw.s, tw.level, tw.map, tw.major, at_row);
+                    launch_writing({{o + row * floats, floats}}, kAttentionGatedShared256, u32(size_mul(Hkv, units)), 1, args, 1, 512);
+                    continue;
+                }
+                // The grid takes the splits rounded up to a power of two and the kernels count the length's own splits from the end, so a decode's launches change shape 7 times over a context, not every chunk (runs).
+                int chunk = (int)dev_.profile.attention_split_chunk, max_parts = (int)dev_.profile.attention_split_max_wide;
+                const size_t splits = attention_splits(D, len);
+                size_t pow2 = 1;
+                while (pow2 < splits) pow2 *= 2;
+                const int width = (int)std::min(pow2, (size_t)max_parts);
+                if (width > 1 && (!parts_ || parts_->size() < need)) parts_ = alloc(need, Memory::device);
+                float* parts = width > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
+                const int tl = width > 1 ? 0 : tw.level;
+                const Args args(raw, qw, kr, vp, kw, eps, c, sn, pr, hf, o, t.kc, t.vc, tp, ep, target, hq, hkv, bt, kh, vh, scale, width, chunk, max_parts, parts, tw.q, tw.d, tw.s, tl, tw.map, tw.major, at_row);
+                launch_writing({{o + row * floats, floats}}, kAttentionGated256, (unsigned)(Hq * width), 1, args);
+                if (width > 1) {
+                    const Args margs(parts, o, ep, chunk, max_parts, raw, tw.q, tw.d, tw.s, tw.level, tw.map, tw.major, at_row, hq);
+                    launch_writing({{o + row * floats, floats}}, kAttentionGatedMerge256, (unsigned)Hq, 1, margs);
+                }
+            }
         }
-        keep(tw.t, o, floats);
+        if (all_by_row) keep(tw.t, o, size_mul(rows, floats));
     }
+    // The shared gated row's parts a kv head, a part a compute unit, at most the 64 lanes its merge holds one in, and its scratch: the parts, then a slot a q head on a 64-byte boundary.
+    size_t gated_shared_parts() const { return std::clamp<size_t>(dev_.caps.compute_units, 1, 64); }
+    size_t gated_shared_slots(size_t heads) const { return (attention_parts_bytes(1, heads, gated_shared_parts(), 256) / sizeof(float) + 15) / 16 * 16; }
+    size_t gated_shared_bytes(size_t heads) const { return size_mul(size_add(gated_shared_slots(heads), size_mul(heads, 256)), sizeof(float)); }
     // Returns whether it applied `gate`, which only attention with terms takes.
     bool attend(CSlice Q, size_t layer, const KVView* views, size_t n_views, Slice out, int n_head, int n_head_kv, int head_dim, bool twin, const AttentionTerms* terms = nullptr,
                 const OutputGate* gate = nullptr) {
@@ -3825,6 +3868,11 @@ public:
 
     DeviceProfile& profile() { return dev_.profile; }
     DeviceCaps& caps() { return dev_.caps; }
+    // The shared gated row's scratch for `heads` q heads as the last call left it: its address, 0 before any, its slots' address and its parts a kv head.
+    std::array<size_t, 3> gated_shared_scratch(size_t heads) {
+        const size_t base = parts_ ? (size_t)as_gpu<Api>(*parts_).data() : 0;
+        return {base, base + gated_shared_slots(heads) * sizeof(float), gated_shared_parts()};
+    }
 
     // The gate+up build for a grid: the wide shared build, two rows a wave and four steps a load, where the grid is resident at that build's occupancy, else the lean one.
     // A type's lean build is step_build of its twin's step_up and the wide build the next kernel (kernels/int16.gpu, LLMX_STEP_UP_CN).
@@ -4095,7 +4143,7 @@ private:
                   kGatherQ6K, kMatmulQ50, kGatherQ50, kMatmulQ40, kGatherQ40, kMatmulQ41, kGatherQ41, kMatmulQ51, kGatherQ51, kMatmulBF16, kGatherBF16, kMatmulF16, kGatherF16, kMatmulIQ4NL, kGatherIQ4NL, kMatmulMXFP4, kGatherMXFP4, kMatmulNVFP4, kGatherNVFP4, kMatmulQ2K, kGatherQ2K, kMatmulQ3K, kGatherQ3K, kMatmulIQ4XS, kGatherIQ4XS, kMatmulIQ2XXS, kGatherIQ2XXS, kMatmulIQ2XS, kGatherIQ2XS, kMatmulIQ2S, kGatherIQ2S, kMatmulIQ3XXS, kGatherIQ3XXS, kMatmulIQ3S, kGatherIQ3S, kMatmulIQ1S, kGatherIQ1S, kMatmulIQ1M, kGatherIQ1M, kMatmulTQ10, kGatherTQ10, kMatmulTQ20, kGatherTQ20, kMatmulQ10, kGatherQ10, kMatmulQ20, kGatherQ20, kMatmulF8, kGatherF8, kKvWrite, kAttentionChunk, kAttentionTile, kAttentionTile256, kAttentionTileHalves, kAttentionTile256Halves, kAttentionMerge, kAttentionVec,
                   kAttentionVecMerge, kTwin16, kTwin8, kSiluMulTwin16Major, kSiluMulTwin8Major, kRmsNorm16Twin16Major, kRmsNorm16Twin8Major,
                   kRmsNorm32Twin16Major, kRmsNorm32Twin8Major, kRmsNormRow64Twin16, kRmsNormRow64Twin8, kRmsNormRow64Twin16Major, kRmsNormRow64Twin8Major, kAttentionVecMajor, kAttentionVecMergeMajor, kTwin16Major, kTwin8Major, kGroupSum, kGroupChain, kGroupShares, kGroupCopies, kGroupArm, kGroupAddCheck, kGroupPush, kGroupTake, kGroupSumNorm8, kGroupSumNorm16, kSigmoidMul, kGatedRmsNorm, kNormRopeStreams, kCausalConvSilu, kGatedDeltaRule, kGatedDeltaRuleShort, kGroupRmsNorm, kSiluScaled, kMixStreams, kInjectStreams, kSignedSqrtGate, kDilatedConvSiluAdd, kKvIndexPool, kKvIndexScores, kKvIndexSelect, kKvIndexSelectWide, kKvIndexAll, kSparseChunk, kSparseMerge, kSparseVec, kSparseVec256, kSparseVecMerge, kSparseVecMerge256,
-                  kAttentionVec256, kAttentionVec256Major, kAttentionVecMerge256, kAttentionVecMerge256Major, kAttentionGated256, kAttentionGatedMerge256, kArgmaxSlices, kArgmaxMerge, kArgmaxPart, kArgmaxPick,
+                  kAttentionVec256, kAttentionVec256Major, kAttentionVecMerge256, kAttentionVecMerge256Major, kAttentionGated256, kAttentionGatedMerge256, kAttentionGatedShared256, kArgmaxSlices, kArgmaxMerge, kArgmaxPart, kArgmaxPick,
                   kMoeRoute, kMoeCombine, kMoeGroup, kRoutedExactF32, kRoutedExactQ8, kRoutedExactQ4K, kRoutedExactQ5K, kRoutedExactQ6K, kRoutedExactQ50, kRoutedExactQ40, kRoutedExactQ41, kRoutedExactQ51, kRoutedExactBF16, kRoutedExactF16, kRoutedExactIQ4NL, kRoutedExactMXFP4, kRoutedExactNVFP4, kRoutedExactQ2K, kRoutedExactQ3K, kRoutedExactIQ4XS, kRoutedExactIQ2XXS, kRoutedExactIQ2XS, kRoutedExactIQ2S, kRoutedExactIQ3XXS, kRoutedExactIQ3S, kRoutedExactIQ1S, kRoutedExactIQ1M, kRoutedExactTQ10, kRoutedExactTQ20, kRoutedExactQ10, kRoutedExactQ20, kRoutedExactF8,
                   kRowsExactF32, kRowsExactQ8, kRowsExactQ4K, kRowsExactQ5K, kRowsExactQ6K, kRowsExactQ50, kRowsExactQ40, kRowsExactQ41, kRowsExactQ51, kRowsExactBF16, kRowsExactF16, kRowsExactIQ4NL, kRowsExactMXFP4, kRowsExactNVFP4, kRowsExactQ2K, kRowsExactQ3K, kRowsExactIQ4XS, kRowsExactIQ2XXS, kRowsExactIQ2XS, kRowsExactIQ2S, kRowsExactIQ3XXS, kRowsExactIQ3S, kRowsExactIQ1S, kRowsExactIQ1M, kRowsExactTQ10, kRowsExactTQ20, kRowsExactQ10, kRowsExactQ20, kRowsExactF8, kSparseVecG4, kSparseVec256G4, kColsF32, kColsF32Many, kColsBF16, kColsBF16Many, kColsF16, kColsF16Many, kMoeStepRoute, kMoeStepRouteF32F16, kMoeStepRouteF32BF16, kMoeStepRouteF16F32, kMoeStepRouteF16F16, kMoeStepRouteF16BF16, kMoeStepRouteBF16F32, kMoeStepRouteBF16F16, kMoeStepRouteBF16BF16,
                   kHcCoeffsCollapse, kHcExpand, kModelFormatQdq, kTopkRows, kCompressPool, kIndexerScores, kIndexerScoresTile, kIndexerScoresInt, kRawIndexScores, kPoolWrite, kSparseScoresFew16, kSparseValuesFew16, kSparseScoresFew8, kSparseValuesFew8, kSparseScoresFew4, kSparseValuesFew4, kSparseScoresFew2, kSparseValuesFew2, kSparseScoresFew32, kSparseValuesFew16x2, kSparseScoresTile, kSparseValuesTile, kSparseScoresTile32, kSparseValuesTile32, kSparseScoresFew16Terms, kSparseValuesFew16Terms, kSparseScoresFew8Terms, kSparseValuesFew8Terms, kSparseScoresFew4Terms, kSparseValuesFew4Terms, kSparseScoresFew2Terms, kSparseValuesFew2Terms, kSparseScoresFew32Terms, kSparseValuesFew16x2Terms, kSparseScoresTileTerms, kSparseValuesTileTerms, kSparseScoresTile32Terms, kSparseValuesTile32Terms, kRouteBiased, kRouteStepF32, kRouteStepBF16,
@@ -4137,7 +4185,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                                                            "llmx_twin16", "llmx_twin8", "llmx_silu_mul_twin16_major", "llmx_silu_mul_twin8_major",
                                                            "llmx_rms_norm_16_twin16_major", "llmx_rms_norm_16_twin8_major", "llmx_rms_norm_32_twin16_major",
                                                            "llmx_rms_norm_32_twin8_major", "llmx_rms_norm_row64_twin16", "llmx_rms_norm_row64_twin8", "llmx_rms_norm_row64_twin16_major", "llmx_rms_norm_row64_twin8_major", "llmx_attention_vec_major", "llmx_attention_vec_merge_major",
-                                                           "llmx_twin16_major", "llmx_twin8_major", "llmx_group_sum", "llmx_group_chain", "llmx_group_shares", "llmx_group_copies", "llmx_group_arm", "llmx_group_add_check", "llmx_group_push", "llmx_group_take", "llmx_group_sum_norm8", "llmx_group_sum_norm16", "llmx_sigmoid_mul", "llmx_gated_rms_norm", "llmx_norm_rope_streams", "llmx_causal_conv_silu", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_group_rms_norm", "llmx_silu_scaled", "llmx_mix_streams", "llmx_inject_streams", "llmx_signed_sqrt_gate", "llmx_dilated_conv_silu_add", "llmx_kv_index_pool", "llmx_kv_index_scores", "llmx_kv_index_select", "llmx_kv_index_select_wide", "llmx_kv_index_all", "llmx_sparse_attention_chunk", "llmx_sparse_attention_merge", "llmx_sparse_attention_vec", "llmx_sparse_attention_vec256", "llmx_sparse_attention_vec_merge", "llmx_sparse_attention_vec_merge256", "llmx_attention_vec256", "llmx_attention_vec256_major", "llmx_attention_vec_merge256", "llmx_attention_vec_merge256_major", "llmx_attention_gated256", "llmx_attention_gated_merge256", "llmx_argmax_slices", "llmx_argmax_merge", "llmx_argmax_part", "llmx_argmax_pick", "llmx_moe_route", "llmx_moe_combine", "llmx_moe_group", "llmx_routed_f32", "llmx_routed_q8_0", "llmx_routed_q4_k", "llmx_routed_q5_k", "llmx_routed_q6_k", "llmx_routed_q5_0", "llmx_routed_q4_0", "llmx_routed_q4_1", "llmx_routed_q5_1", "llmx_routed_bf16", "llmx_routed_f16", "llmx_routed_iq4_nl", "llmx_routed_mxfp4", "llmx_routed_nvfp4", "llmx_routed_q2_k", "llmx_routed_q3_k", "llmx_routed_iq4_xs", "llmx_routed_iq2_xxs", "llmx_routed_iq2_xs", "llmx_routed_iq2_s", "llmx_routed_iq3_xxs", "llmx_routed_iq3_s", "llmx_routed_iq1_s", "llmx_routed_iq1_m", "llmx_routed_tq1_0", "llmx_routed_tq2_0", "llmx_routed_q1_0", "llmx_routed_q2_0", "llmx_routed_f8_e4m3", "llmx_matmul_rows_f32", "llmx_matmul_rows_q8_0", "llmx_matmul_rows_q4_k", "llmx_matmul_rows_q5_k", "llmx_matmul_rows_q6_k", "llmx_matmul_rows_q5_0", "llmx_matmul_rows_q4_0", "llmx_matmul_rows_q4_1", "llmx_matmul_rows_q5_1", "llmx_matmul_rows_bf16", "llmx_matmul_rows_f16", "llmx_matmul_rows_iq4_nl", "llmx_matmul_rows_mxfp4", "llmx_matmul_rows_nvfp4", "llmx_matmul_rows_q2_k", "llmx_matmul_rows_q3_k", "llmx_matmul_rows_iq4_xs", "llmx_matmul_rows_iq2_xxs", "llmx_matmul_rows_iq2_xs", "llmx_matmul_rows_iq2_s", "llmx_matmul_rows_iq3_xxs", "llmx_matmul_rows_iq3_s", "llmx_matmul_rows_iq1_s", "llmx_matmul_rows_iq1_m", "llmx_matmul_rows_tq1_0", "llmx_matmul_rows_tq2_0", "llmx_matmul_rows_q1_0", "llmx_matmul_rows_q2_0", "llmx_matmul_rows_f8_e4m3", "llmx_sparse_attention_vec_g4", "llmx_sparse_attention_vec256_g4", "llmx_matmul_cols_few_f32", "llmx_matmul_cols_many_f32", "llmx_matmul_cols_few_bf16", "llmx_matmul_cols_many_bf16", "llmx_matmul_cols_few_f16", "llmx_matmul_cols_many_f16", "llmx_moe_step_route", "llmx_moe_step_route_f32_f16", "llmx_moe_step_route_f32_bf16", "llmx_moe_step_route_f16_f32", "llmx_moe_step_route_f16_f16", "llmx_moe_step_route_f16_bf16", "llmx_moe_step_route_bf16_f32", "llmx_moe_step_route_bf16_f16", "llmx_moe_step_route_bf16_bf16", "llmx_hc_coeffs_collapse", "llmx_hc_expand", "llmx_model_format_qdq", "llmx_topk_rows", "llmx_compress_pool", "llmx_indexer_scores", "llmx_indexer_scores_tile", "llmx_indexer_scores_int", "llmx_raw_index_scores", "llmx_pool_write", "llmx_sparse_scores_few16", "llmx_sparse_values_few16", "llmx_sparse_scores_few8", "llmx_sparse_values_few8", "llmx_sparse_scores_few4", "llmx_sparse_values_few4", "llmx_sparse_scores_few2", "llmx_sparse_values_few2", "llmx_sparse_scores_few32", "llmx_sparse_values_few16x2", "llmx_sparse_scores_tile", "llmx_sparse_values_tile", "llmx_sparse_scores_tile32", "llmx_sparse_values_tile32", "llmx_sparse_scores_few16_terms", "llmx_sparse_values_few16_terms", "llmx_sparse_scores_few8_terms", "llmx_sparse_values_few8_terms", "llmx_sparse_scores_few4_terms", "llmx_sparse_values_few4_terms", "llmx_sparse_scores_few2_terms", "llmx_sparse_values_few2_terms", "llmx_sparse_scores_few32_terms", "llmx_sparse_values_few16x2_terms", "llmx_sparse_scores_tile_terms", "llmx_sparse_values_tile_terms", "llmx_sparse_scores_tile32_terms", "llmx_sparse_values_tile32_terms", "llmx_route_biased", "llmx_route_step_f32", "llmx_route_step_bf16", "llmx_norm_rope_form", "llmx_delta_step", "llmx_mix_rows", "llmx_layer_norm_rows", "llmx_gelu", "llmx_add_bias", "llmx_copy_rows", "llmx_softcap", "llmx_l2_clip", "llmx_l2_clip_lanes", "llmx_query_mix", "llmx_query_mix4", "llmx_query_mix_rows1", "llmx_query_mix_rows2", "llmx_query_mix_rows3", "llmx_query_mix_rows4", "llmx_query_mix_rows5", "llmx_query_mix_norm", "llmx_tanh_gate_mix", "llmx_tanh_norm_16", "llmx_tanh_norm_16_twin16", "llmx_tanh_norm_16_twin8", "llmx_normed_gate_mix", "llmx_normed_gate_mix_twin16", "llmx_normed_gate_mix_twin8", "llmx_matmul_group_f32", "llmx_matmul_normed_f32", "llmx_conv_ring", "llmx_conv_ring_parts", "llmx_conv_ring_sum", "llmx_conv_ring_mix4", "llmx_attention_rel_sink", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_rel_sink_store", "llmx_attention_rel_tile", "llmx_attention_rel_tile_g3", "llmx_attention_terms_g1", "llmx_attention_terms_g3", "llmx_attention_terms_g3_512", "llmx_attention_chunk_window", "llmx_attention_vec_window", "llmx_attention_vec256_window", "llmx_unit_rows", "llmx_sigmoid_gate_rows", "llmx_matmul_at_ids", "llmx_chain_pick", "llmx_tap_weighted_rows", "llmx_expert_mark", "llmx_expert_wave", "llmx_expert_pull", "llmx_expert_round", "llmx_q8_0_rows16_1",
+                                                           "llmx_twin16_major", "llmx_twin8_major", "llmx_group_sum", "llmx_group_chain", "llmx_group_shares", "llmx_group_copies", "llmx_group_arm", "llmx_group_add_check", "llmx_group_push", "llmx_group_take", "llmx_group_sum_norm8", "llmx_group_sum_norm16", "llmx_sigmoid_mul", "llmx_gated_rms_norm", "llmx_norm_rope_streams", "llmx_causal_conv_silu", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_group_rms_norm", "llmx_silu_scaled", "llmx_mix_streams", "llmx_inject_streams", "llmx_signed_sqrt_gate", "llmx_dilated_conv_silu_add", "llmx_kv_index_pool", "llmx_kv_index_scores", "llmx_kv_index_select", "llmx_kv_index_select_wide", "llmx_kv_index_all", "llmx_sparse_attention_chunk", "llmx_sparse_attention_merge", "llmx_sparse_attention_vec", "llmx_sparse_attention_vec256", "llmx_sparse_attention_vec_merge", "llmx_sparse_attention_vec_merge256", "llmx_attention_vec256", "llmx_attention_vec256_major", "llmx_attention_vec_merge256", "llmx_attention_vec_merge256_major", "llmx_attention_gated256", "llmx_attention_gated_merge256", "llmx_attention_gated_shared256", "llmx_argmax_slices", "llmx_argmax_merge", "llmx_argmax_part", "llmx_argmax_pick", "llmx_moe_route", "llmx_moe_combine", "llmx_moe_group", "llmx_routed_f32", "llmx_routed_q8_0", "llmx_routed_q4_k", "llmx_routed_q5_k", "llmx_routed_q6_k", "llmx_routed_q5_0", "llmx_routed_q4_0", "llmx_routed_q4_1", "llmx_routed_q5_1", "llmx_routed_bf16", "llmx_routed_f16", "llmx_routed_iq4_nl", "llmx_routed_mxfp4", "llmx_routed_nvfp4", "llmx_routed_q2_k", "llmx_routed_q3_k", "llmx_routed_iq4_xs", "llmx_routed_iq2_xxs", "llmx_routed_iq2_xs", "llmx_routed_iq2_s", "llmx_routed_iq3_xxs", "llmx_routed_iq3_s", "llmx_routed_iq1_s", "llmx_routed_iq1_m", "llmx_routed_tq1_0", "llmx_routed_tq2_0", "llmx_routed_q1_0", "llmx_routed_q2_0", "llmx_routed_f8_e4m3", "llmx_matmul_rows_f32", "llmx_matmul_rows_q8_0", "llmx_matmul_rows_q4_k", "llmx_matmul_rows_q5_k", "llmx_matmul_rows_q6_k", "llmx_matmul_rows_q5_0", "llmx_matmul_rows_q4_0", "llmx_matmul_rows_q4_1", "llmx_matmul_rows_q5_1", "llmx_matmul_rows_bf16", "llmx_matmul_rows_f16", "llmx_matmul_rows_iq4_nl", "llmx_matmul_rows_mxfp4", "llmx_matmul_rows_nvfp4", "llmx_matmul_rows_q2_k", "llmx_matmul_rows_q3_k", "llmx_matmul_rows_iq4_xs", "llmx_matmul_rows_iq2_xxs", "llmx_matmul_rows_iq2_xs", "llmx_matmul_rows_iq2_s", "llmx_matmul_rows_iq3_xxs", "llmx_matmul_rows_iq3_s", "llmx_matmul_rows_iq1_s", "llmx_matmul_rows_iq1_m", "llmx_matmul_rows_tq1_0", "llmx_matmul_rows_tq2_0", "llmx_matmul_rows_q1_0", "llmx_matmul_rows_q2_0", "llmx_matmul_rows_f8_e4m3", "llmx_sparse_attention_vec_g4", "llmx_sparse_attention_vec256_g4", "llmx_matmul_cols_few_f32", "llmx_matmul_cols_many_f32", "llmx_matmul_cols_few_bf16", "llmx_matmul_cols_many_bf16", "llmx_matmul_cols_few_f16", "llmx_matmul_cols_many_f16", "llmx_moe_step_route", "llmx_moe_step_route_f32_f16", "llmx_moe_step_route_f32_bf16", "llmx_moe_step_route_f16_f32", "llmx_moe_step_route_f16_f16", "llmx_moe_step_route_f16_bf16", "llmx_moe_step_route_bf16_f32", "llmx_moe_step_route_bf16_f16", "llmx_moe_step_route_bf16_bf16", "llmx_hc_coeffs_collapse", "llmx_hc_expand", "llmx_model_format_qdq", "llmx_topk_rows", "llmx_compress_pool", "llmx_indexer_scores", "llmx_indexer_scores_tile", "llmx_indexer_scores_int", "llmx_raw_index_scores", "llmx_pool_write", "llmx_sparse_scores_few16", "llmx_sparse_values_few16", "llmx_sparse_scores_few8", "llmx_sparse_values_few8", "llmx_sparse_scores_few4", "llmx_sparse_values_few4", "llmx_sparse_scores_few2", "llmx_sparse_values_few2", "llmx_sparse_scores_few32", "llmx_sparse_values_few16x2", "llmx_sparse_scores_tile", "llmx_sparse_values_tile", "llmx_sparse_scores_tile32", "llmx_sparse_values_tile32", "llmx_sparse_scores_few16_terms", "llmx_sparse_values_few16_terms", "llmx_sparse_scores_few8_terms", "llmx_sparse_values_few8_terms", "llmx_sparse_scores_few4_terms", "llmx_sparse_values_few4_terms", "llmx_sparse_scores_few2_terms", "llmx_sparse_values_few2_terms", "llmx_sparse_scores_few32_terms", "llmx_sparse_values_few16x2_terms", "llmx_sparse_scores_tile_terms", "llmx_sparse_values_tile_terms", "llmx_sparse_scores_tile32_terms", "llmx_sparse_values_tile32_terms", "llmx_route_biased", "llmx_route_step_f32", "llmx_route_step_bf16", "llmx_norm_rope_form", "llmx_delta_step", "llmx_mix_rows", "llmx_layer_norm_rows", "llmx_gelu", "llmx_add_bias", "llmx_copy_rows", "llmx_softcap", "llmx_l2_clip", "llmx_l2_clip_lanes", "llmx_query_mix", "llmx_query_mix4", "llmx_query_mix_rows1", "llmx_query_mix_rows2", "llmx_query_mix_rows3", "llmx_query_mix_rows4", "llmx_query_mix_rows5", "llmx_query_mix_norm", "llmx_tanh_gate_mix", "llmx_tanh_norm_16", "llmx_tanh_norm_16_twin16", "llmx_tanh_norm_16_twin8", "llmx_normed_gate_mix", "llmx_normed_gate_mix_twin16", "llmx_normed_gate_mix_twin8", "llmx_matmul_group_f32", "llmx_matmul_normed_f32", "llmx_conv_ring", "llmx_conv_ring_parts", "llmx_conv_ring_sum", "llmx_conv_ring_mix4", "llmx_attention_rel_sink", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_rel_sink_store", "llmx_attention_rel_tile", "llmx_attention_rel_tile_g3", "llmx_attention_terms_g1", "llmx_attention_terms_g3", "llmx_attention_terms_g3_512", "llmx_attention_chunk_window", "llmx_attention_vec_window", "llmx_attention_vec256_window", "llmx_unit_rows", "llmx_sigmoid_gate_rows", "llmx_matmul_at_ids", "llmx_chain_pick", "llmx_tap_weighted_rows", "llmx_expert_mark", "llmx_expert_wave", "llmx_expert_pull", "llmx_expert_round", "llmx_q8_0_rows16_1",
 
                                                            "llmx_q8_0_rows16_2", "llmx_q8_0_rows16_2_r4", "llmx_q8_0_rows16_4", "llmx_q8_0_rows16_4_r4",
                                                            "llmx_q8_0_rows16_8", "llmx_q8_0_rows16_8_r4", "llmx_q8_0_rows16_16", "llmx_q8_0_tile16", "llmx_q8_0_rows8_1",
@@ -4651,6 +4699,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         if (w.dense_attention && H) {
             parts = attention_parts_bytes(R, H, kChunks, D);
             if (vec) parts = std::max(parts, attention_parts_bytes(R, H, attention_splits(D, w.context), D));
+            if (D == 256 && w.context >= dev_.profile.gated_shared_from) parts = std::max(parts, gated_shared_bytes(H));
         }
         if (w.sparse_ids && H) {
             const size_t ids_per = sparse_split_ids(w.sparse_ids);

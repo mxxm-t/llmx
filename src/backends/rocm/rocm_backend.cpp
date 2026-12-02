@@ -148,6 +148,7 @@ void rocm_sole_twin(Backend& backend, CSlice x, size_t values) { dynamic_cast<Ro
 
 DeviceProfile& rocm_profile(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).profile(); }
 DeviceCaps& rocm_caps(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).caps(); }
+std::array<size_t, 3> rocm_gated_shared_scratch(Backend& backend, size_t heads) { return dynamic_cast<RocmBackend&>(backend).gated_shared_scratch(heads); }
 
 std::unique_ptr<Collective> rocm_collective(const std::vector<Backend*>& members, size_t rows, size_t width, GpuSumForm form, GroupTransport transport) {
     std::vector<RocmBackend*> group;

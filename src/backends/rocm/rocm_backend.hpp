@@ -4,6 +4,7 @@
 #include "backends/gpu/gpu_backend.hpp"
 
 #include <chrono>
+#include <array>
 #include <map>
 #include <memory>
 #include <string>
@@ -37,5 +38,8 @@ DeviceProfile& rocm_profile(Backend& backend);
 
 // The capabilities a ROCm backend's rules read at each call, which sparse_tile_pair changes to take each few-row build at another unit count.
 DeviceCaps& rocm_caps(Backend& backend);
+
+// The address of the shared gated row's scratch, that of its slots and its parts a kv head: the witness that the scratch stays put and its slots start on 64 bytes.
+std::array<size_t, 3> rocm_gated_shared_scratch(Backend& backend, size_t heads);
 
 } // namespace backend

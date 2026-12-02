@@ -25,6 +25,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- Prompts at 16k context on the MI50 (gfx906) run about 2% faster on ROCm ([kernel](docs/src/backends-gpu.md)).
 - On the MI50 and MI60, ROCm reads each cached key once for all query heads in long Qwen 3.5-family decodes ([kernel](docs/src/backends-gpu.md)).
 - Prompts on the Radeon AI PRO R9700 under the AMD Vulkan driver take the tile kernel at its measured crossovers ([Vulkan](docs/VULKAN.md)).
 - `--cpu-moe` decodes faster, as the CPU MoE step reads each expert once ([result](docs/results/2026-11-30-cpu-moe-decode.md)).

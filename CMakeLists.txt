@@ -531,6 +531,24 @@ if(LLMX_HAS_BACKEND_ROCM)
         list(APPEND LLMX_ROCM_OBJECTS ${bundle})
         list(APPEND LLMX_ROCM_MODULES llmx_rocm_int16dot_module ${bundle})
     endif()
+    # The 256-wide prompt tile in gfx906 assembly, bundled for xnack- alone since it is not replay safe (docs/src/backends-gpu.md); the Windows driver's runtime takes no code object of its version.
+    set(LLMX_ROCM_TILE OFF)
+    if("gfx906" IN_LIST LLMX_ROCM_ARCHS AND NOT WIN32)
+        set(LLMX_ROCM_TILE ON)
+        get_filename_component(tools ${LLMX_HIP_CLANG} DIRECTORY)
+        set(source ${LLMX_GPU_KERNEL_DIR}/attention_tile256_gfx906.s)
+        set(bundle ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/tile256.hipfb)
+        add_custom_command(OUTPUT ${bundle}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm
+            COMMAND ${LLMX_HIP_CLANG} -x assembler -target amdgcn-amd-amdhsa -mcpu=gfx906:xnack- -nogpulib ${source} -o ${bundle}.co
+            COMMAND ${tools}/clang-offload-bundler --type=o --bundle-align=4096 --targets=host-x86_64-unknown-linux-gnu,hipv4-amdgcn-amd-amdhsa--gfx906:xnack-
+                    --input=/dev/null --input=${bundle}.co --output=${bundle}
+            DEPENDS ${source}
+            COMMENT "assemble attention_tile256_gfx906"
+            VERBATIM)
+        list(APPEND LLMX_ROCM_OBJECTS ${bundle})
+        list(APPEND LLMX_ROCM_MODULES llmx_rocm_tile256_module ${bundle})
+    endif()
     add_custom_target(llmx-rocm-kernels DEPENDS ${LLMX_ROCM_OBJECTS})
     add_library(llmx-rocm STATIC src/backends/rocm/rocm_backend.cpp)
     add_dependencies(llmx-rocm llmx-rocm-kernels)
@@ -538,6 +556,9 @@ if(LLMX_HAS_BACKEND_ROCM)
     llmx_embed_modules(llmx-rocm rocm ${LLMX_ROCM_MODULES})
     if("gfx906" IN_LIST LLMX_ROCM_ARCHS)
         target_compile_definitions(llmx-rocm PRIVATE LLMX_ROCM_DOT_MODULE)
+    endif()
+    if(LLMX_ROCM_TILE)
+        target_compile_definitions(llmx-rocm PRIVATE LLMX_ROCM_TILE_MODULE)
     endif()
     # The generated directory comes first, so the backend reads the build's config.hpp and its embedded kernels.
     target_include_directories(llmx-rocm

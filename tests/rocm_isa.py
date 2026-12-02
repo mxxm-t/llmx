@@ -15,6 +15,9 @@ END_SLACK = 64
 # The draws flush the member's host data path after each of their two phases (docs/src/backends-gpu.md, the collective).
 SHARES = "llmx_group_shares"
 FLUSHES = 2
+# The kernel that holds its whole state in registers, on the read targets that build it.
+HELD = ["llmx_attention_tile256_h"]
+HELD_TARGETS = ["gfx906", "gfx942"]
 
 INS = re.compile(r"^\s+(\S.*?)\s*//\s*([0-9A-Fa-f]+):")
 LIT = re.compile(r"s_mov_b32 s\d+, (-?0x[0-9a-fA-F]+|-?\d+)$")
@@ -103,6 +106,20 @@ def flush_finding(dis):
     return None
 
 
+def spill_finding(notes, kernel):
+    """None when the kernel's metadata reports no scratch and no spilled register, else what is wrong."""
+    for block in re.split(r"^  - (?=\.)", notes, flags=re.M):
+        # A kernel's own keys sit four columns in, its arguments' deeper; the split takes the first key's columns.
+        keys = dict(re.findall(r"^(?: {4})?(\.\w+): +(\S+)$", block, flags=re.M))
+        if keys.get(".name") != kernel:
+            continue
+        # The scratch size is a required key; the spill counts are optional and code object v4 has no dynamic stack key, so those hold where they are present.
+        want = {".private_segment_fixed_size": "0", ".sgpr_spill_count": "0", ".vgpr_spill_count": "0", ".uses_dynamic_stack": "false"}
+        wrong = ["%s %s" % (k, keys.get(k, "absent")) for k, v in want.items() if keys.get(k, "absent" if k == ".private_segment_fixed_size" else v) != v]
+        return ", ".join(wrong) or None
+    return "no metadata"
+
+
 def planted():
     """Each fault the check exists for must be reported, and the good form must pass."""
     def dis(*lines):
@@ -148,6 +165,26 @@ def planted():
     for name, (text, fails) in flushes.items():
         if (flush_finding(text) is not None) != fails:
             bad.append(name)
+
+    def note(scratch=0, sgpr=0, vgpr=0, name="k", stack="false"):
+        return ("  - .args:\n      - .name:           Q\n        .offset:         0\n    .group_segment_fixed_size: 9216\n    .name:           %s\n"
+                "    .private_segment_fixed_size: %d\n    .sgpr_spill_count: %d\n    .uses_dynamic_stack: %s\n    .vgpr_spill_count: %d\n" % (name, scratch, sgpr, stack, vgpr))
+    spills = {
+        "spill good": (note(), False),
+        "spill of another": (note(108, 0, 43, "other") + note(), False),
+        "spill vgpr": (note(vgpr=43), True),
+        "spill sgpr": (note(sgpr=1), True),
+        "spill scratch": (note(scratch=108), True),
+        "spill dynamic stack": (note(stack="true"), True),
+        "spill no metadata": (note(name="other"), True),
+        "spill missing scratch": (note().replace(".private_segment_fixed_size", ".other"), True),
+        "spill code object v4": (note().replace(".uses_dynamic_stack: false", ".other: 0"), False),
+        "spill no counts": (note().replace("gpr_spill_count", "gpr_other"), False),
+        "spill scratch, no counts": (note(scratch=108).replace("gpr_spill_count", "gpr_other"), True),
+    }
+    for name, (text, fails) in spills.items():
+        if (spill_finding(text, "k") is not None) != fails:
+            bad.append(name)
     return bad
 
 
@@ -190,6 +227,13 @@ def main():
             dis = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout
             why = check(dis, start, size)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or good))
+            fails += why is not None
+        if t not in HELD_TARGETS:
+            continue
+        notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
+        for kernel in HELD:
+            why = spill_finding(notes, kernel)
+            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
             fails += why is not None
     return 1 if fails else 0
 

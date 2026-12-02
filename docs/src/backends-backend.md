@@ -345,7 +345,8 @@ placement contracts in `docs/EXECUTION.md`.
   `mix_streams` averages elementwise sigmoid-gated stream values into one row.
   `group_rms_norm` may name a product of its normed rows (`NormProduct`), which it runs as `matmul` would after the norm, its dst then scratch; the CPU and Vulkan run the norm and then `norm_product`, a device may form the product from the sources in one launch with the same bits.
   `group_rms_norm(items, w, rows, groups, dim, eps, runs)` takes a list of `NormRows` `{dst, src, from, into}` of one shape and weight, run as the single calls in order, so items naming products may share one scratch dst. Both forms are non-virtual and reach the one virtual `group_rms_norm_items`; the CPU and Vulkan run the items in turn, and the GPU backend runs up to three items whose products all form the norm inside them in one launch (`docs/src/backends-gpu.md`).
-  `hyper_mix` is the whole learned mix of a row's streams: its default runs `group_rms_norm`, the down product with the optional inject gates' product beside it under `unordered`, `silu_scaled` by 1 / streams, the up product and `mix_streams`; a backend may run it as one launch with those steps' bits.
+  `hyper_mix` normalizes the streams, computes the down and optional injection projections, applies `silu_scaled` by 1 / streams, then runs the up projection and mixes the streams.
+  For one F16 decode row with two Q8_0 projections, `matmul_group` shares their input. Other pairs run under `unordered`. A backend can fuse the mix when it preserves the individual operations' bits.
   `inject_streams` adds a block's row into every residual stream, weighted by
   twice the sigmoid of that stream's raw gate divided by the stream count.
   `signed_sqrt_gate` takes a normalized key/query dot divided by the square root

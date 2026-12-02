@@ -19,6 +19,7 @@
 #include "model/arch/qwen4exp.hpp"
 #include "quant/quant.hpp"
 #include "device_absent.hpp"
+#include "twin_checks.hpp"
 
 namespace {
 using backend::Backend;
@@ -278,6 +279,31 @@ PleRun run_ple(Backend& b, const infer::qwen4exp::Config& c, const Json& state,
 
 struct MixRun { std::vector<float> mixed, injected; };
 
+void check_q8_decode_projections(Backend& b) {
+    constexpr size_t streams = 4, dim = 2560, width = streams * dim, low = 320;
+    const auto matrix = [&](size_t inputs, size_t outputs, unsigned seed) {
+        const auto bytes = twin_checks::q8_matrix(inputs, outputs, seed);
+        auto weights = b.alloc_weight(bytes.size());
+        b.write(*weights, 0, bytes.data(), bytes.size());
+        return weights;
+    };
+    auto down = matrix(width, low, 71), inject = matrix(width, streams, 73), up = matrix(low, width, 79);
+    auto x = upload(b, row_classes::values(width, 83)), norm = upload(b, row_classes::values(width, 89));
+    auto normed = b.alloc(width * sizeof(float)), hidden = b.alloc(low * sizeof(float)), gates = b.alloc(width * sizeof(float));
+    auto out = b.alloc(dim * sizeof(float)), injected = guarded_output(b, streams, -91.0f);
+    const Backend::HyperMix m{{norm.get(), 0}, {quant::GGML_TYPE_Q8_0, {down.get(), 0}}, {quant::GGML_TYPE_Q8_0, {up.get(), 0}},
+                              {quant::GGML_TYPE_Q8_0, {inject.get(), 0}}, {normed.get(), 0}, {hidden.get(), 0}, {gates.get(), 0}, {injected.get(), 1}};
+    const backend::RowRun decode{1, 1};
+    b.hyper_mix({out.get(), 0}, {x.get(), 0}, m, 1, streams, dim, low, 1e-6f, {&decode, 1}, Dtype::f16);
+    const auto observed_low = download(b, *hidden, low), observed_inject = download(b, *injected, streams, 1);
+    check_guards(b, *injected, streams, -91.0f, "Q8_0 decode injection");
+    b.matmul(m.down, m.normed, m.low, width, low, 1, {&decode, 1}, Dtype::f16);
+    b.silu_scaled(m.low, m.low, 1, low, 1.0f / float(streams), {&decode, 1});
+    b.matmul(m.inject, m.normed, m.inject_gates, width, streams, 1, {&decode, 1}, Dtype::f16);
+    require(same_bits(observed_low, download(b, *hidden, low)), "Q8_0 grouped decode down differs from its single product");
+    require(same_bits(observed_inject, download(b, *injected, streams, 1)), "Q8_0 grouped decode injection differs from its single product");
+}
+
 MixRun run_mix(Backend& b, const infer::qwen4exp::Config& c, const Json& state, const FixtureCase& test) {
     using namespace infer::qwen4exp;
     const size_t rows = 13, H = size_t(c.hc_count), E = size_t(c.n_embd), width = H * E, L = size_t(c.hc_low_rank);
@@ -353,6 +379,7 @@ int main(int argc, char** argv) {
         require(tests.size() == 3, "HF reference must contain all three PLE cases");
         if (device_absent(device)) return 77;
         backend::BackendPtr device_backend = backend::make_backend(device);
+        check_q8_decode_projections(*device_backend);
         auto* cpu = dynamic_cast<backend::CpuBackend*>(device_backend.get());
         float ple_worst = 0.0f, mix_worst = 0.0f, inject_worst = 0.0f;
         for (const FixtureCase& test : tests) {

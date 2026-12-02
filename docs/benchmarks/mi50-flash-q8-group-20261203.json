@@ -1,0 +1,66 @@
+{
+  "model": "Qwen3.8-Flash-Next-Q8_0",
+  "prefill_tokens": 256,
+  "decode_tokens": 64,
+  "repeats": 3,
+  "tensor_width": 1,
+  "dtype": "f16",
+  "drafter": null,
+  "resources": [
+    "renderD128 renderD129 renderD130 renderD131 renderD134 renderD135",
+    "4-7,12-15",
+    "0"
+  ],
+  "arms": {
+    "1-repo": {
+      "binary_sha256": "4c445f575c8fd294fedff13ed3cee6ca41cc3d4b57b118407fd12ae42c3b0b2d",
+      "log_sha256": "6dc1c564289fbfeba2b459eee5097afc5304fe9f03754207a709e24c7f8d78ae",
+      "timing": {
+        "pp256": {
+          "tokens_per_second": 907.98,
+          "stddev": 1.61,
+          "repeats": 3
+        },
+        "tg64": {
+          "tokens_per_second": 38.06,
+          "stddev": 0.08,
+          "repeats": 3
+        }
+      },
+      "decode_operations_by_rank": [
+        17249,
+        16544,
+        16544,
+        16544,
+        16544,
+        16992
+      ],
+      "median_system_cpu_busy_percent_including_load": 20.15
+    },
+    "3-hcgroup": {
+      "binary_sha256": "eced194e400635cd77f534c5e4cdcfd4c7c166b0da4070332ff0e31871c73465",
+      "log_sha256": "99e09f5086deccc3bcdd41598f38a78dd87d67676cdc049ab974e76d37d4a27d",
+      "timing": {
+        "pp256": {
+          "tokens_per_second": 904.08,
+          "stddev": 1.44,
+          "repeats": 3
+        },
+        "tg64": {
+          "tokens_per_second": 40.94,
+          "stddev": 0.06,
+          "repeats": 3
+        }
+      },
+      "decode_operations_by_rank": [
+        16225,
+        15520,
+        15520,
+        15520,
+        15520,
+        15968
+      ],
+      "median_system_cpu_busy_percent_including_load": 11.64
+    }
+  }
+}

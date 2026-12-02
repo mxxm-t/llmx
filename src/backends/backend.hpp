@@ -12,6 +12,7 @@
 #include <string>
 #include <utility>
 #include <vector>
+#include "quant/types.hpp"
 
 // Backends own storage and parallelize primitive ops; models use buffer handles and own multi-device placement.
 // The execution and ownership contracts are in docs/DEVICE-EXECUTION.md.
@@ -1642,12 +1643,17 @@ public:
         const size_t width = streams * dim;
         const bool inject = m.inject.data.buffer != nullptr;
         group_rms_norm(m.normed, x, m.norm, rows, streams, dim, eps, runs);
-        // The two products read the normed streams and write slots of their own.
-        if (inject) unordered(true);
-        matmul(m.down, m.normed, m.low, width, low_rank, rows, runs, dtype);
-        if (inject) {
-            matmul(m.inject, m.normed, m.inject_gates, width, streams, rows, runs, dtype);
-            unordered(false);
+        // The Q8_0 decode products share their activation and write distinct slots.
+        if (inject && rows == 1 && (!runs.n || runs.runs[0].extent == 1) && dtype == Dtype::f16 &&
+            m.down.type == quant::GGML_TYPE_Q8_0 && m.inject.type == m.down.type) {
+            matmul_group({{m.down, m.low, low_rank}, {m.inject, m.inject_gates, streams}}, m.normed, width, rows, runs, dtype);
+        } else {
+            if (inject) unordered(true);
+            matmul(m.down, m.normed, m.low, width, low_rank, rows, runs, dtype);
+            if (inject) {
+                matmul(m.inject, m.normed, m.inject_gates, width, streams, rows, runs, dtype);
+                unordered(false);
+            }
         }
         silu_scaled(m.low, m.low, rows, low_rank, 1.0f / float(streams), runs);
         matmul(m.up, m.low, m.gates, low_rank, width, rows, runs, dtype);

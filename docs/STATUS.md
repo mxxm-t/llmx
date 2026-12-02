@@ -155,6 +155,34 @@ The stack lands by fast-forward of main to this record.
 - Gotchas: these are kernel microseconds. A Q4_K file need not use Q4_K in
   every expert layer. Measure complete prompts and decode separately.
 
+## Flash hyper-connection decode projections
+
+- **Goal:** Share the normalized input of the Q8_0 down and injection
+  projections on a single decode row.
+- **Done:** On MI50, five pairs of 10240-by-320 and 10240-by-4 projections
+  matched bit for bit when grouped. The stock kernel took 32.77 us as two
+  launches and 17.78 us as one over 48 interleaved rounds per arm. The
+  runtime now uses its grouped product on this path. At the released
+  widths, the down and injection outputs matched the separate products
+  bit for bit on the Windows CPU and Radeon VII Vulkan backends.
+  A full stream-mix microbenchmark using main's ROCm backend included
+  normalization, activation preparation, all three projections and the
+  final mix. Separate/grouped took 63.83/48.86 us per mix (48 interleaved
+  pairs on MI50). All 14420 down, injection and mixed output words matched
+  across five weight sets. Dispatch counts showed three/two Q8 products.
+  The integrated MI50 ROCm graph test passed 441 checks and recorded one
+  10240-input Q8 launch writing both the 320 down rows and the 4 inject rows.
+  On the released Q8 with six MI50s, default F16 and no drafter, three
+  repeats of P256/G64 measured 907.98/38.06 tok/s on fa41d1bcd and
+  904.08/40.94 with grouping (-0.43% prefill, +7.57% decode). The decode
+  profile recorded exactly 1024 fewer operations on each of the six devices.
+  The Qwen3-0.6B CPU and MI50 entry checks matched the two main generation
+  lines and all 22 printed logit lines.
+- **Left:** Record the matched mx ROCm timing and complete the landing checks.
+- **Gotchas:** The released Q4 file stores the injection matrix in F32.
+  The Q8 file stores it in Q8_0. Only the projection-pair benchmark starts
+  with prepared activations. The full stream-mix measurement includes preparation.
+
 
 ## Landing stack land-20261202 (2026-12-02, 4 commits on main 2d6f8790b, lands by fast-forward)
 

@@ -2866,6 +2866,8 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
     constexpr int TQ = 32, TK = DIM == 128 ? 16 : 8, OWN = TK / 8, RUNS = DIM / 32;
     constexpr bool FOLDED = DIM == 256 && !REL;
     constexpr int FOLD = 256 / TK;
+    // The 256-wide HALVES tile alone: its folded totals live in the rows' output, its block index is carried and its runs are staged in pairs (docs/src/backends-gpu.md).
+    constexpr bool IN_OUT = FOLDED && HALVES;
     constexpr int RV = REL ? kRelTileValues : 1, SPAN = REL ? TQ + TK : 1;
     // Four staged values an element: floats, or halves on the HALVES path.
     using Word = std::conditional_t<HALVES, uint2, float4>;
@@ -2912,6 +2914,8 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
         qv[k] = make_float4(Q[qbase + d] * qscale, Q[qbase + d + 1] * qscale, Q[qbase + d + 2] * qscale, Q[qbase + d + 3] * qscale);
         acc[k] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
         tot[k] = acc[k];
+        if constexpr (IN_OUT)
+            if (live) O[qbase + d] = 0.0f, O[qbase + d + 1] = 0.0f, O[qbase + d + 2] = 0.0f, O[qbase + d + 3] = 0.0f;
     }
     float m = -INFINITY, l = 0.0f, tm = -INFINITY, tl = 0.0f;
     // At 256 the total's denominator carries its rounding in tll, a two-float sum, since its rounding over the folds is a scale error of the whole row (docs/src/backends-gpu.md).
@@ -2939,8 +2943,22 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
     const int sj = lid / (DIM / 8), sd = (lid % (DIM / 8)) * 8;
     [[maybe_unused]] float kv8[8], vv8[8], tb[TB];
     [[maybe_unused]] uint4 kw, vw;
+    // IN_OUT: the tile's block of the table and its first token there; a KV block is a multiple of TK tokens, so a tile reads one block (backend_core.hpp asserts it).
+    [[maybe_unused]] int bi = 0, bo = 0;
     const auto fetch = [&](int t0) {
-        if constexpr (HALVES) {
+        if constexpr (IN_OUT) {
+            kw = make_uint4(0u, 0u, 0u, 0u), vw = kw;
+            const unsigned long long base = ((unsigned long long)((const GPU_CONSTANT_SPACE int*)blocks)[bi] * heads_kv + kvh) * bt + bo;
+            if (t0 + sj < tile_end) {
+                const unsigned long long at = (base + sj) * DIM + sd;
+                kw = *(const uint4*)((const __half*)kc + at);
+                vw = *(const uint4*)((const __half*)vc + at);
+            }
+            bo += TK;
+            if (bo >= bt) bo = 0, ++bi;
+            return;
+        }
+        if constexpr (HALVES && !IN_OUT) {
             const int t = t0 + lid / (DIM / 8);
             kw = make_uint4(0u, 0u, 0u, 0u), vw = kw;
             if (t < tile_end) {
@@ -2974,13 +2992,20 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
             }
         }
     };
+    // Where token j's four values of run k for this lane are staged.
+    const auto word = [&](int j, int k) { return IN_OUT ? j * (DIM / 4) + 16 * (k >> 1) + 2 * lane + (k & 1) : j * (DIM / 4) + 8 * k + lane; };
     if (HALVES || (REL && t_first < tile_end)) fetch(t_first);
     for (int t0 = t_first; t0 < tile_end; t0 += TK) {
         if constexpr (!AHEAD) fetch(t0);
         if constexpr (REL)
             for (int u = 0; u < TB; ++u)
                 if (lid + u * kThreads < RV * SPAN) tbl[lid + u * kThreads] = tb[u];
-        if constexpr (HALVES) {
+        if constexpr (IN_OUT) {
+            // The chunk's two halves of eight values lie where word() reads them, a lane's two runs side by side.
+            const int c = lid % (DIM / 8), p = sj * (DIM / 4) + 16 * (c >> 3) + 4 * (c & 3) + ((c >> 2) & 1);
+            ks[p] = make_uint2(kw.x, kw.y), ks[p + 2] = make_uint2(kw.z, kw.w);
+            vs[p] = make_uint2(vw.x, vw.y), vs[p + 2] = make_uint2(vw.z, vw.w);
+        } else if constexpr (HALVES) {
             // Thread lid's chunk is the tile's eight halves at lid * 8, since a thread stages one chunk.
             ((uint4*)ks)[lid] = kw;
             ((uint4*)vs)[lid] = vw;
@@ -3004,7 +3029,7 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
                 float s = 0.0f;
                 LLMX_UNROLL
                 for (int k = 0; k < RUNS; ++k) {
-                    const float4 kk = tile_values(ks[(8 * g + j) * (DIM / 4) + 8 * k + lane]);
+                    const float4 kk = tile_values(ks[word(8 * g + j, k)]);
                     s = fmaf(qv[k].x, kk.x, s);
                     s = fmaf(qv[k].y, kk.y, s);
                     s = fmaf(qv[k].z, kk.z, s);
@@ -3059,7 +3084,7 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
             const float w = ps[r * TK + j];
             LLMX_UNROLL
             for (int k = 0; k < RUNS; ++k) {
-                const float4 vv = tile_values(vs[j * (DIM / 4) + 8 * k + lane]);
+                const float4 vv = tile_values(vs[word(j, k)]);
                 acc[k] = make_float4(fmaf(w, vv.x, acc[k].x), fmaf(w, vv.y, acc[k].y), fmaf(w, vv.z, acc[k].z), fmaf(w, vv.w, acc[k].w));
             }
         }
@@ -3074,8 +3099,16 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
                 tll = lo - (tl - s);
                 LLMX_UNROLL
                 for (int k = 0; k < RUNS; ++k) {
-                    tot[k] = make_float4(fmaf(acc[k].x, fb, tot[k].x * fa), fmaf(acc[k].y, fb, tot[k].y * fa), fmaf(acc[k].z, fb, tot[k].z * fa),
-                                         fmaf(acc[k].w, fb, tot[k].w * fa));
+                    if constexpr (IN_OUT) {
+                        if (live) {
+                            float* at = O + qbase + 32 * k + 4 * lane;
+                            const float4 o = make_float4(at[0], at[1], at[2], at[3]);
+                            at[0] = fmaf(acc[k].x, fb, o.x * fa), at[1] = fmaf(acc[k].y, fb, o.y * fa), at[2] = fmaf(acc[k].z, fb, o.z * fa), at[3] = fmaf(acc[k].w, fb, o.w * fa);
+                        }
+                    } else {
+                        tot[k] = make_float4(fmaf(acc[k].x, fb, tot[k].x * fa), fmaf(acc[k].y, fb, tot[k].y * fa), fmaf(acc[k].z, fb, tot[k].z * fa),
+                                             fmaf(acc[k].w, fb, tot[k].w * fa));
+                    }
                     acc[k] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
                 }
                 tm = M;
@@ -3087,7 +3120,7 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
         LLMX_UNROLL
         for (int k = 0; k < RUNS; ++k) {
             const int d = 32 * k + 4 * lane;
-            const float4 o = FOLDED ? tot[k] : acc[k];
+            const float4 o = IN_OUT ? make_float4(O[qbase + d], O[qbase + d + 1], O[qbase + d + 2], O[qbase + d + 3]) : FOLDED ? tot[k] : acc[k];
             const float den = FOLDED ? tl : l;
             O[qbase + d] = o.x / den;
             O[qbase + d + 1] = o.y / den;

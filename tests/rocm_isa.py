@@ -26,6 +26,8 @@ TILE_META = {".vgpr_count": "127", ".sgpr_count": "72", ".group_segment_fixed_si
 TILE_CODE = {"v_fma_mix_f32": 512, "ds_read_b128": 66, "ds_bpermute_b32": 13, "s_waitcnt": 84, "s_barrier": 2, "scratch_": 0, "buffer_": 0, "s_endpgm": 1}
 REG = re.compile(r"\b([vs])(?:(\d+)|\[(\d+):(\d+)\])(?!\w)")
 WAIT = re.compile(r"(vmcnt|lgkmcnt)\((\d+)\)")
+# The kernel whose code read goes out before its first vector load, so the read runs under the state's loads.
+EARLY = "llmx_delta_step"
 
 INS = re.compile(r"^\s+(\S.*?)\s*//\s*([0-9A-Fa-f]+):")
 LIT = re.compile(r"s_mov_b32 s\d+, (-?0x[0-9a-fA-F]+|-?\d+)$")
@@ -61,6 +63,18 @@ def prefetch_finding(dis, start, size):
     last = (pc & ~63) + 64 * (lines - 1) + 4
     if last > end:
         return "last read 0x%x past the symbol end 0x%x" % (last, end)
+    return None
+
+
+def early_finding(dis):
+    """None when the kernel's one code prefetch comes before its first vector-memory load, by text order, else what is wrong."""
+    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
+    at = [i for i, t in enumerate(ins) if t.startswith("s_getpc_b64") and not (i + 1 < len(ins) and ins[i + 1].startswith("s_add_u32"))]
+    if len(at) != 1:
+        return "%d code reads from s_getpc_b64, want the prefetch's one" % len(at)
+    first = next((i for i, t in enumerate(ins) if VMEM.match(t) and VMEM.match(t).group(1) == "load"), None)
+    if first is not None and first < at[0]:
+        return "the load %s comes before the code prefetch" % ins[first]
     return None
 
 
@@ -313,6 +327,20 @@ def planted():
     for name, (text, fails) in cases.items():
         if (prefetch_finding(text, start, size) is not None) != fails:
             bad.append(name)
+    pf = [(0x100, "s_getpc_b64 s[8:9]"), (0x104, "s_mov_b32 s7, 0x508c")]
+    early = {
+        "early good": (dis(*pf, (0x10C, "global_load_dwordx4 v[34:37], v[2:3], off")), False),
+        "early no load": (dis(*pf), False),
+        "early beside an address": (dis(*pf, (0x110, "s_getpc_b64 s[4:5]"), (0x114, "s_add_u32 s4, s4, 0xffdc9eec"), (0x11C, "global_load_dword v1, v[2:3], off")), False),
+        "early late": (dis((0xF0, "global_load_dwordx4 v[34:37], v[2:3], off"), *pf), True),
+        "early late gfx11": (dis((0xF0, "global_load_b128 v[43:46], v[2:3], off"), *pf), True),
+        "early late flat": (dis((0xF0, "flat_load_dword v1, v[2:3]"), *pf), True),
+        "early none": (dis((0xF0, "global_load_dword v1, v[2:3], off")), True),
+        "early two": (dis(*pf, (0x110, "s_getpc_b64 s[4:5]"), (0x114, "s_mov_b32 s6, 0x400")), True),
+    }
+    for name, (text, fails) in early.items():
+        if (early_finding(text) is not None) != fails:
+            bad.append(name)
 
     def flush(load="flat_load_dword v1, v[1:2] glc", wait="s_waitcnt vmcnt(0)", before="s_waitcnt vmcnt(0) lgkmcnt(0)", between="s_nop 0"):
         return dis((0, "global_store_dwordx4 v[6:7], v[8:11], off"), (8, before), (12, "s_barrier"), (16, between), (20, "flat_store_dword v[1:2], v3"),
@@ -453,7 +481,8 @@ def main():
         prefetching = [(k, prefetch_finding, "code prefetch inside the kernel") for k in KERNELS]
         # The cache instructions read here are gfx906's.
         shared = [(SHARED, lambda d, s, n: shared_finding(d), "waits about the q slots and the counter")] if t == "gfx906" else []
-        for kernel, check, good in prefetching + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
+        early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
+        for kernel, check, good in prefetching + early + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
             found = [l.split() for l in sym.splitlines() if l.split()[-1:] == [kernel]]
             # The symbol is listed in both .dynsym and .symtab.
             found = sorted({(f[1], f[2]) for f in found if len(f) >= 8 and f[3] == "FUNC"})

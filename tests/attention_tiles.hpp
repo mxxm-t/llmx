@@ -24,15 +24,15 @@ using twin_checks::Launches;
 using twin_checks::Require;
 using twin_checks::read;
 
-// Causal attention of `rows` query rows after `hist` tokens, n_head heads over n_head_kv KV heads, in doubles over the given (already f16-rounded) keys and values.
+// Attention of `rows` query rows after `hist` tokens, causal or over all hist + rows tokens, n_head heads over n_head_kv KV heads, in doubles over the given (already f16-rounded) keys and values.
 inline std::vector<float> host(const std::vector<float>& q, const std::vector<float>& k, const std::vector<float>& v, size_t hist, size_t rows, int n_head, int n_head_kv,
-                               int dim) {
+                               int dim, bool causal = true) {
     std::vector<float> o(rows * n_head * dim);
     const double scale = 1.0 / std::sqrt((double)dim);
     for (size_t b = 0; b < rows; ++b)
         for (int h = 0; h < n_head; ++h) {
             const int kvh = h / (n_head / n_head_kv);
-            const size_t n = hist + b + 1;
+            const size_t n = causal ? hist + b + 1 : hist + rows;
             std::vector<double> s(n);
             double mx = -1e300;
             for (size_t t = 0; t < n; ++t) {
@@ -52,9 +52,9 @@ inline std::vector<float> host(const std::vector<float>& q, const std::vector<fl
     return o;
 }
 
-// Attention of `rows` prompt rows after `hist` tokens through the backend, the view's extent `rows`, from keys and values of (hist + rows) tokens in a cache of type `kt`.
+// Attention of `rows` prompt rows after `hist` tokens through the backend, the view's extent `rows`, from keys and values of (hist + rows) tokens in a cache of type `kt`, causal or not.
 inline std::vector<float> run(Backend& g, const std::vector<float>& q, const std::vector<float>& k, const std::vector<float>& v, size_t hist, size_t rows, int n_head,
-                              int n_head_kv, int dim, bool alone, KVType kt = KVType::f16) {
+                              int n_head_kv, int dim, bool alone, KVType kt = KVType::f16, bool causal = true) {
     const size_t qw = (size_t)n_head * dim;
     auto kb = g.adopt(k.data(), k.size() * 4), vb = g.adopt(v.data(), v.size() * 4), qb = g.adopt(q.data(), q.size() * 4);
     auto ob = g.alloc(rows * qw * 4);
@@ -70,6 +70,7 @@ inline std::vector<float> run(Backend& g, const std::vector<float>& q, const std
         view.length = hist;
         view.nq = rows;
         view.extent = rows;
+        view.causal = causal;
         g.attention({qb.get(), 0}, 0, &view, 1, {ob.get(), 0}, n_head, n_head_kv, dim);
     } else {
         for (size_t b = 0; b < rows; ++b) {
@@ -150,6 +151,36 @@ inline void check(Backend& g, const Launches& launches, const Require& require, 
             require(worst <= 1.0, what);
             require(std::memcmp(run(g, q, k, v, hist, rows, n_head, 2, dim, true).data(), got.data(), got.size() * 4) == 0,
                     "every row of a tile of heads " + at + " alone is its row in the prompt, bit for bit");
+        }
+}
+
+// Non-causal attention of heads 64 wide, a vision encoder's: 40 rows and 1297 rows, alone and after 37 tokens, take llmx_attention_tile64 over an f16 cache and an f32 cache.
+inline void check_full(Backend& g, const Launches& launches, const Require& require) {
+    const int n_head = 4, dim = 64;
+    const std::string plain = "llmx_attention_tile64";
+    for (const size_t rows : {size_t(40), size_t(1297)})
+        for (const size_t hist : {size_t(0), size_t(37)}) {
+            const size_t n = hist + rows, kvw = 2 * (size_t)dim;
+            std::vector<float> k = row_classes::values(n * kvw, 81), v = row_classes::values(n * kvw, 82);
+            for (float& x : k) x = f16_to_f32(f32_to_f16(x));
+            for (float& x : v) x = f16_to_f32(f32_to_f16(x));
+            for (size_t i = 0; i < k.size(); i += 97) k[i] = v[i] = (i & 1 ? -1.0f : 1.0f) * f16_to_f32((uint16_t)(1 + i % 1023));
+            for (size_t i = 5; i < k.size(); i += 89) k[i] = v[i] = -0.0f;
+            const std::vector<float> q = row_classes::values(rows * n_head * dim, 83, 4.0f);
+            const std::string at = std::to_string(rows) + " rows after " + std::to_string(hist) + " tokens";
+            launches(g);
+            const std::vector<float> got = run(g, q, k, v, hist, rows, n_head, 2, dim, false, KVType::f16, false);
+            require(launches(g).count(plain) == 1, "a non-causal prompt of heads 64 wide, " + at + ", over an f16 cache takes " + plain);
+            const std::vector<float> wide = run(g, q, k, v, hist, rows, n_head, 2, dim, false, KVType::f32, false);
+            require(launches(g).count(plain) == 1, "a non-causal prompt of heads 64 wide, " + at + ", over an f32 cache takes " + plain);
+            require(std::memcmp(wide.data(), got.data(), got.size() * 4) == 0, "the non-causal tile of heads 64 wide, " + at + ", has the same bits over an f16 cache and an f32 cache");
+            const std::vector<float> want = host(q, k, v, hist, rows, n_head, 2, dim, false);
+            double worst = 0.0, top = 0.0;
+            for (float x : v) top = std::max(top, (double)std::fabs(x));
+            for (size_t i = 0; i < got.size(); ++i) worst = std::max(worst, std::fabs((double)got[i] - want[i]) / (top * 1e-5));
+            char what[200];
+            std::snprintf(what, sizeof(what), "the non-causal tile of heads 64 wide, %s, is within 1e-5 of the values' largest magnitude of a double softmax, worst %.3f of it", at.c_str(), worst);
+            require(worst <= 1.0, what);
         }
 }
 

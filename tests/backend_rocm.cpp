@@ -8183,7 +8183,7 @@ int main(int argc, char** argv) {
             sparse_dense_route(*g);
             sparse_dense_mixed(*g);
             attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
-            attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
+            attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
             tile_twin(*g);
             std::cout << (failures ? "backend-rocm tiles: FAIL\n" : "backend-rocm tiles: PASS\n");
             return failures ? 1 : 0;
@@ -8209,7 +8209,7 @@ int main(int argc, char** argv) {
             sparse_dense_route(*g);
             sparse_dense_mixed(*g);
             attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
-            attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
+            attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
             tile_twin(*g);
             dspine_checks::window(*g, *c, rocm_take_launches, require);
             vec_bits(*g);
@@ -8338,7 +8338,7 @@ int main(int argc, char** argv) {
         sparse_dense_route(*g);
         sparse_dense_mixed(*g);
         attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
-        attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
+        attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
         tile_twin(*g);
         dspine_checks::window(*g, *c, rocm_take_launches, require);
         dspine_checks::ops(*g, *c, require, {1, 4, 1}); dspine_checks::dflash2_ops(*g, *c, require, 0, 1);

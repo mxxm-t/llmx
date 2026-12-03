@@ -451,6 +451,15 @@ R9700 timing on that model at f16, six rotated rounds of main, a second main bin
 - **Left:** the 256-wide tile's remaining 132 bytes of scratch, and its occupancy of two.
 - **Gotchas:** the bound alone changes wave32 and CUDA code (gfx1100 tile256 158 VGPRs at occupancy 9 to 250 at 5; CUDA tile128 85-99 registers to 80 with 12-16 bytes of spill), so it applies on wave64 only; the unroll without a bound is no faster on gfx906.
 
+## Prompt chunk of a group of four (2026-12-04, branch feat/q27-wide-ubatch on main 451750ca8; lands as two commits, the failing test first)
+- **Goal:** a command that names no `--ubatch` reads its prompt over a tensor group of four MI50s in 2560-row passes rather than 2048, where the fit holds the whole request at 2560, and falls back to 2048 before 512 where it does not.
+- **Done:** `Backend::prompt_rows(width)`; `DeviceProfile::prompt_rows_wide` (2560 in the MI50 HIP row, taken at a width of four or more); `plan_placement` asks at the request's width and passes the backends' own chunk to `fitted_kv` as `narrower`; `placement`'s `group_chunk_fitted` holds the width, the layer split and the step down to the narrower chunk.
+- **Measured (main 451750ca8 with `--ubatch`, 27B Q8_0 int8, ROCm, four MI50s, pp10240 as 5x2048 or 4x2560, ABBABAAB, 4 runs an arm, medians in tok/s):** depth 0 1298.20 (spread 0.55) at 2048 against 1310.01 at 2560 (+0.91%); depth 16384 955.80 (spread 24.66) against 1002.19 (+4.85%). Two MI50s at depth 16384 tied, 483.18 against 483.66, so a group of two keeps 2048.
+- **Measured at the branch default (872b9be1d against main 451750ca8, one job on four MI50s, pp10240 medians in tok/s, main / branch / main with `--ubatch 2560`):** 27B tw4 depth 0 1313.56 / 1324.74 / 1323.98 (+0.85%, main against main 0.08%); depth 16384 950.81 / 999.06 / 994.97 (+5.1%, main against main 1.1%); 27B tw2 depth 0 752.2 / 751.9, a tie at 2048; Inkling-2-Mini Q8_0 tw4 depth 0 2536.7 / 2609.8 (+2.9%), depth 16384 2028.8 / 2065.8 (+1.8%). The branch matches main at 2560, so the gain is the chunk.
+- **Checked:** `placement` passes (1287 checks), docs and dead-code pass, 0.6B ids equal to main; the 16k raw and chat sequences at tw4 against file-exact HF have no misses at f16 (512/0/0) or int8 (505/7/0, 508/4/0), equal to main, with the branch reading 2560-row passes and its rows byte-equal to main at 2048 and 2560.
+- **Left:** the landing stack's gates; 3072 and 4096 not measured.
+- **Gotchas:** the landing timing set's pp2048 cells fit in one pass at either chunk, so only longer prompts see the change.
+
 ## R9700 tile crossover row (2026-11-29, branch tune/r9700-tile-from on main 2c9c29872)
 
 - **Done:** a `{"R9700", "AMD proprietary"}` row in `tuned_devices` with the measured `tile_from` values 32, 64, 40 and 112, in place of the defaults 32, 64, 64, 64 the card ran; sweep and ratios in DEVICE-TUNING.md (Tile crossover on the R9700).

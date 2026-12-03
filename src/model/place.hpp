@@ -765,7 +765,7 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
                               const PlacementRequest& request, ModelOptions options, size_t* given_up = nullptr,
                               std::vector<DeviceBudget>* read = nullptr, std::string* kept_context = nullptr,
                               size_t host_bytes = 0, const ModelWeights* resident = nullptr, std::optional<size_t> host_room = core::host_memory_available(), int* chunk = nullptr,
-                              bool* deferred = nullptr) {
+                              bool* deferred = nullptr, int narrower = 0) {
     size_t block = 1;
     for (const auto& b : backends) {
         if (!b) throw std::runtime_error("inference: missing backend");
@@ -783,8 +783,9 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
     if (names.empty() && backends.size() == 1) names.push_back("device");
     std::vector<DeviceBudget> budgets = budgets_for(backends, names);
     size_t rows = fitted_rows(request);
-    // A preferred chunk (`chunk`) gives way to the default where the whole request does not fit at it, so the larger chunk never costs KV, checkpoints or marks.
+    // A preferred chunk (`chunk`) gives way to `narrower`, a smaller one the backends prefer, and then to the default where the whole request does not fit at it, so the larger chunk never costs KV, checkpoints or marks.
     const size_t chunk_rows = rows, default_rows = chunk && *chunk > kDefaultUbatch ? rows - size_t(*chunk) + kDefaultUbatch : rows;
+    const size_t narrow_rows = chunk && narrower > kDefaultUbatch && narrower < *chunk ? rows - size_t(*chunk) + size_t(narrower) : default_rows;
     const std::optional<size_t> logits = request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt;
     std::string why;
     size_t kept = options.checkpoint_slots;
@@ -861,14 +862,17 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
         rows = was_rows;
         return ok;
     };
-    const auto whole = [&] { return whole_at(chunk_rows) || (default_rows < chunk_rows && whole_at(default_rows)); };
+    const auto whole = [&] {
+        return whole_at(chunk_rows) || (narrow_rows < chunk_rows && whole_at(narrow_rows)) || (default_rows < narrow_rows && whole_at(default_rows));
+    };
     // With `deferred` the caller checks its split against unbounded memory (place_model), so a reading that holds the whole request at the preferred chunk is taken without the level wait: more memory leaves that budget as it is.
     const bool level = level_first(backends, request), defer = deferred && level && !fills && whole_at(chunk_rows);
     if (deferred) *deferred = defer;
     if (!defer) settle(budgets, backends, names, whole, level);
     if (default_rows < chunk_rows && !whole_at(chunk_rows)) {
-        rows = default_rows;
-        *chunk = 0;
+        const bool narrow = default_rows < narrow_rows && whole_at(narrow_rows);
+        rows = narrow ? narrow_rows : default_rows;
+        *chunk = narrow ? narrower : 0;
     }
     // The automatic budget: searched up to what the settled free memory holds at a token's KV bytes, with the drafter and its first mark in the fit (docs/CACHE-PLAN.md, section 7), so it never leaves the drafter no room.
     if (fills) {
@@ -1067,12 +1071,17 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // A width the model's shards cannot take is refused by its name here, before the fit reads a member's shards, and so is a malformed split.
     shard::check_plan(plan, weights.tensors, request.width);
     check_split(backends.size() / request.width, request.shares);
-    // A caller other than a server that names no chunk takes the smallest the backends prefer (Backend::prompt_rows) above the default, kept by fitted_kv only where the whole request fits at it.
-    int preferred = 0;
+    // A caller other than a server that names no chunk takes the smallest the backends prefer at the request's width (Backend::prompt_rows) above the default, kept by fitted_kv only where the whole request fits at it.
+    // Where that is wider than the smallest they prefer alone (`narrower`), the fit tries that one before the default.
+    int preferred = 0, narrower = 0;
     if (request.ubatch <= 0 && !request.slots) {
-        size_t rows = SIZE_MAX;
-        for (const auto& b : backends) rows = std::min(rows, b ? b->prompt_rows() : 0);
+        size_t rows = SIZE_MAX, alone = SIZE_MAX;
+        for (const auto& b : backends) {
+            rows = std::min(rows, b ? b->prompt_rows(request.width) : 0);
+            alone = std::min(alone, b ? b->prompt_rows(1) : 0);
+        }
         if (rows > kDefaultUbatch && rows <= size_t(std::numeric_limits<int32_t>::max())) preferred = int(rows);
+        if (preferred && alone > kDefaultUbatch && alone < rows) narrower = int(alone);
     }
     const bool prefers = preferred != 0;
     if (prefers) request.ubatch = preferred;
@@ -1149,7 +1158,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     bool deferred = candidates.empty() && !adds_host_for_experts(backends, request);
     options = fitted_kv(bounded ? *bounded : weights, plan, backends, request, options, &placed.checkpoint_kv_tokens, &budgets,
                         &placed.kv_kept_context, host_experts, resident ? &*resident : nullptr, host_room, preferred ? &preferred : nullptr,
-                        deferred ? &deferred : nullptr);
+                        deferred ? &deferred : nullptr, narrower);
     if (prefers) request.ubatch = preferred;
     placed.ubatch = request.ubatch;
     placed.kv_cut = kv_tokens(plan, options) < asked;

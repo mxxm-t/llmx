@@ -492,7 +492,9 @@ public:
 
     // The device and its driver, not the index or PCI address: cards of one device and driver give the same bits, so a history continues on whichever of them holds its member.
     std::string identity() const override { return Api::name + std::string(" ") + dev_.caps.device + "; " + dev_.caps.driver; }
-    size_t prompt_rows() const override { return dev_.profile.prompt_rows; }
+    size_t prompt_rows(size_t width) const override {
+        return width >= 4 && dev_.profile.prompt_rows_wide ? dev_.profile.prompt_rows_wide : dev_.profile.prompt_rows;
+    }
     // The card as the device list names it, for messages.
     std::string ordinal() const { return Api::name + std::string(":") + std::to_string(dev_.index); }
     std::string pci_root() const override { return dev_.pci_root; }

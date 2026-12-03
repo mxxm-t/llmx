@@ -363,7 +363,7 @@ A card's probe must fit one of those models bit for bit before a candidate HF ru
 The f16 m16n8k16 probe on an RTX 3090 (sm_86, session 20261128-0348-S171, docs/DEVICE-TUNING.md) fit `1:rz:rz:field:k8:cfirst` alone over 7.68 million outputs, which differs from `1:rz:rz:inputs:k8` only where an input is subnormal.
 The BF16 m16n8k16 probe on an RTX 3090 (sm_86, session 20261128-0624-S197, rig `cuda160/s/results/20261128-0624-S197/bf16-probe.log`) fits `1:rz:rz:inputs:k8` bit for bit over 3.84 million outputs in 15 sets, and `:field:k8`, which differs from it only where an input is subnormal: two chained sums of 8, one guard bit, truncated toward zero, the sum truncated to F32.
 The probe adds the accumulator as a term of the first sum, which is +0 here, since the tile and the decode columns take each mma from zero and add its result to the F32 sum, so the record stands for sm_86 without recalibration.
-On that card the 16k raw and chat-template sequences at `--dtype bf16` gave no misses against file-exact HF (docs/STATUS.md, CUDA BF16 products on tensor cores at --dtype bf16).
+On that card the 16k raw and chat-template sequences at `--dtype bf16` gave no misses against file-exact HF (docs/STATUS.md, Landing stack land-20261203-cuda).
 
 ## 9. Precision and range (clarified 2026-09-30)
 

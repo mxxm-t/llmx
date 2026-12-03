@@ -1,5 +1,35 @@
 # llmx - Development Status
 
+## Landing stack land-20261203-cuda (2026-12-03, 6 commits on main 427b75c0d, lands by fast-forward)
+
+**What lands.** At `--dtype bf16` a BF16 weight's prompt and decode columns on CUDA run on BF16 tensor cores with the BF16 tile's bits (55bb37b6e, the failing test, then e9b35c587).
+The server's device-to-host copies of a donor the count evicts run on a second stream beside decode on CUDA and ROCm (4254edaaf).
+A group call of decode rows at bf16 takes its BF16 projections in one decode columns launch, 16 outputs a block (e74711c7a).
+`backend-cuda` runs the gated attention layer against the base calls bit for bit (eaba31355), and a one-tile columns call of more than 3 and at most 6 blocks a compute unit takes `llmx_bf16_cols1_half`, eight warps a block and six blocks an SM, with the same bits (710456dbd).
+The three branch blocks these commits carried (Host-cache copies beside decode, Grouped BF16 decode columns, CUDA BF16 products on tensor cores at --dtype bf16) are deleted; their measurements stay in the commit messages, docs/DEVICE-TUNING.md and docs/PRECISION.md.
+
+**Gates on a rented pair of RTX 3090 (sm_86), at d2570785, this stack before its rebase on main.** CUDA CTest passes with no failure, `backend-cuda`'s bf16_class witness included.
+The greedy ids equal main's for Qwen3-0.6B f16 and int8, Qwen3-8B int8 and Qwen3.8-27B int8 at width 2.
+The raw and chat-template 16k sequences at `--dtype bf16` have no miss against file-exact HF, the bf16-mma path witnessed, and the stack's logits equal its earlier head's.
+Timing (`--dtype bf16`, tg128, five rounds, A/A within 0.22%): Qwen3-0.6B +9.9% and +10.8% over main, Qwen3-8B +0.29% and +0.52%, where the head before `llmx_bf16_cols1_half` was 4.6% and 3.8% below main.
+Serving Qwen3-8B BF16 at `--dtype bf16` (out tok/s, main against the stack): c1 45.4 against 46.1, c16 119 against 227, c32 132 against 248.
+
+**Carry-forward to the landing head.** The rebase onto main 427b75c0d changed no patch but the context of two conflicts (a comment in `backend_core.hpp`, two includes in `tests/attention_tiles.hpp`).
+The CUDA code it reaches beyond d2570785 is main's own: `llmx_delta_step`'s store order under `GPU_DELTA_STATE_LATE` and the null tile module.
+Four CUDA builds made in one image (sha256:5d2e93b8, CUDA 12.9.1) were compared function by function over the f32 and int16 fatbins: the rented build of d2570785, a full build and a kernels-only build of the head 6b6205273, and a build of main.
+On sm_86, the rented cards' target, the head's full build, the form the product ships, has the same SASS as the rented d2570785 build in every kernel but `llmx_delta_step`, which is main 427b75c0d's and which this stack does not change.
+On the other targets 11 kernel and target pairs differ between builds, and the head's kernels-only and full builds, of one source, differ in 5 int16 routed tile kernels, so those differences are nvcc and ptxas build nondeterminism, not source changes.
+The rental's evidence therefore carries forward to the landing head with no new rental; it covers sm_86 alone, as sm_75, sm_80, sm_89 and sm_90 were never run on a card.
+
+**Gates at 6b6205273, the head before a comment in `int16.gpu` was cut to two sentences, which changes no code (the head commit is now 710456dbd).** A full ROCm product build of main and of the head give the same per-kernel text in 28 of 28 module and target pairs over the 13 targets of `LLMX_ROCM_ARCHS`.
+The ROCm CTest passes 107 of 107 on one MI50, and the suite's `server` component passes on `rocm:0` (its real-model pass skipped, no fixture there).
+On the CPU the greedy ids equal main's in 9 of 9 rows (Qwen3-0.6B from the HF directory at the default dtype and `--dtype bf16`, and an IQ3_S GGUF, three prompts each).
+The card-free CUDA CTest passes 4 of 4 on a full build of the head (`gpu-port`, `gpu-core`, `cuda-driver`, `cuda-sass`).
+The docs and dead-code components pass on this record's tree.
+Vulkan and the Windows device code are unchanged, so no Radeon VII run was made.
+CHANGELOG.md carries the decode line and the server copies line under Unreleased.
+The hosted run is taken at this record head, and the stack lands by fast-forward of main to it.
+
 ## Landing stack land-20261203 (2026-12-03, 4 commits on main fa41d1bcd, lands by fast-forward)
 
 **What lands.** `rocm-isa`, `gpu-core` and `backend-rocm` hold a gfx906 assembly form of the 256-wide f16 prompt tile, `llmx_attention_tile256_gfx906` (24bcb49fe).
@@ -1249,54 +1279,6 @@ The readback's gap after the last kernel is in the plain run's trace too, so `--
 - **Radeon VII scratch (FIXDROP2, 2026-11-26):** the Windows driver grows the code heap 16, 32, then 64 MiB, and main's builds sit just under 32 MiB, so the new down builds sent `vulkan-scratch` to 64 MiB, past the 48 MiB kept. No build uses scratch; variant 2, which no fused step dispatches, is declared absent for the step kernels (`build_cols`), and the test then grows 16 + 16 MiB and passes. The test does not build the one-row and two-step builds (7, 8) that the Q8_0 step kernels do dispatch; counting them is a change of the test, left to its own branch.
 - **Left:** the Radeon VII check through COORD; it lands with the landing stack land-20261135, whose gates are recorded there (Landing stack land-20261135, below), with its timing round.
 - **Gotchas:** a build decodes one family and branches on the type push only inside it, so a slot matched by type rather than kernel decodes garbage silently. A step fuses only when the routed down has a build; DeepSeek MXFP4 (no MXFP4 down build, sqrt_softplus, ungated shared) and MiniMax NVFP4 still take the base.
-
-## Host-cache copies beside decode (2026-11-27, CUDA186 to CUDA191, branch perf/cuda-serve-copy-d on the Inkling landing head 4381ee72 with the BF16 tensor-core commits)
-
-- **Goal:** the server's device-to-host copies of a donor the count evicts stop sitting in the compute stream: on an RTX 3090, Qwen3-0.6B BF16 at c16, they cost 8.8% of output tok/s (S172, docs/DEVICE-TUNING.md, CUDA serving gap to vLLM).
-- **Done:** `Backend::begin_beside`, `submit_beside`, `wait_device` and `runs_beside` give the GPU core a second stream for those copies after a device event of the work before them; the cache holds the donor's blocks and slot (`Cache::held_`, `reap_held`) until the copy's tickets retire, and a copy back waits on the device. `gpu_core` checks the beside tickets, waits and frees. Session S171 (docs/DEVICE-TUNING.md, Lever 1): c16 1906 to 1950 tok/s (+2.3%), c1 360 to 367, texts identical, no change with the host cache off; card-free CUDA CTest 4/4 and CPU CTest with server-resume and server-resume-cache 3 of 3 on 881f46e4 (pve1 jobs 21602, 19177).
-  Session 20261128-0348-S171 (docs/DEVICE-TUNING.md, Session S171 serving arms and microbenchmarks) timed main D0 against D1, this head with the BF16 tensor-core commits, so lever 1's share is not separated there; its texts follow the tensor-core commits.
-  Session 20261128-0624-S197 (RTX 3090, Qwen3-0.6B BF16, `--dtype bf16`, 64 requests 512 in / 128 out) timed this head against the tensor-core commit 510707b2 below it, interleaved: c16 2023 / 2016 out tok/s against 1903 / 1857 (+6.3% / +8.6%), c1 349.2 / 348.8 against 348.0 / 347.5, texts the same.
-  At the stack head f9f6e2e5 above it the card-free CUDA CTest passes 4/4 and the CPU CTest 92/92 (pve1 job 20261128-043126-CUDA196-9847).
-- **Left:** none of its own; it lands in the CUDA landing stack after Inkling, between the tensor-core commits and the grouped columns. The host cache still costs about 5% at c16 with the copies beside.
-- **Gotchas:** `write` and `read` stage through host memory freed in `submit` order, so they stay outside the beside window (the token tail of `Model::copy_out`); the copies overlap only the tail of their own submission.
-
-## Grouped BF16 decode columns (2026-11-28, CUDA192, branch cuda192/bf16-cols-group on perf/cuda-serve-copy-d 17857c0a)
-
-- **Goal:** a group call of decode rows at --dtype bf16 (q, k and v, gate and up) takes one decode columns launch where the wide build is faster, with every output's bits unchanged; on an RTX 3090 at 16 rows q|k|v 17.0 us against 23.0 and gate|up 21.1 against 26.2 (docs/DEVICE-TUNING.md, Session S171 microbenchmarks and profile).
-- **Done:** `llmx_bf16_cols2_wide` and `_cols4_wide` take a `TileCall` of up to six projections; `brain_columns` takes a projection list and picks the wide build by the call's 16-output blocks; `project_group` sends decode-only BF16 groups there.
-  Session 20261128-0348-S171 (docs/DEVICE-TUNING.md, Session S171 serving arms and microbenchmarks): c16 1918 / 1918 out tok/s against D1's 1893 / 1906, c1 334.7 against 334.9, texts the same as D1's; vLLM 2698 and 368.5.
-  `backend-cuda` failed there only on bf16_class's kernel name at 4100 outputs and 9 rows, which still expected the narrow build inside the new wide band; the test now follows the band and checks its edges and the group call's launches.
-  mb192 set the band at two tiles to 3 to 4 blocks a compute unit for one projection and 3 to 5 for a group (no Qwen3-0.6B call changes kernel).
-  At f9f6e2e5 the card-free CUDA CTest passes 4/4, the CPU CTest 92/92 and `dead-code` and `docs` (pve1 job 20261128-043126-CUDA196-9847), and `backend-cuda` passes on the card in session 20261128-0624-S197 (119938 checks).
-  S197 (docs/DEVICE-TUNING.md, Session S197 serving arms and microbenchmarks): c16 2030 / 2065 out tok/s against D1's 2023 / 2016 and main's 1556 / 1602, c1 349.5 / 348.7 against 349.2 / 348.8 and main's 355.1 / 355.8, texts the same as D1's; vLLM 3235 and 386.3.
-  c1 was 1.7% below main in S197, so (CUDA200) `llmx_bf16_cols1` takes a `TileCall` and `brain_columns` at 1 to 8 rows makes one launch of 16-output blocks for all of a call's projections, both bit-identical in mbc197 (a 28-layer step and the head 1.873 ms at one row against main's 2.020 and S197's 2.058, chained); `bf16_class` checks one `llmx_bf16_cols1` launch and nothing else for a pair and a triple at 1 to 8 rows.
-- **Left:** the rental round of this head against main at c1 and c16 with vLLM, `backend-cuda` on the card; then 12 or 13 outputs a block for o and down, and a grouped narrow launch and a four-stage ring arm at 9 to 32 rows, which may remove the band.
-- **Gotchas:** groups at 17 to 32 rows keep one call a projection; q|k|v there would gain 4.6 us on the wide build, but a grouped narrow launch is the better candidate.
-
-## CUDA BF16 products on tensor cores at --dtype bf16 (2026-11-26, CUDA168, branch cuda/bf16-cols on main 2b77837f)
-
-**Goal.** At `--dtype bf16` a BF16 weight's prompt and decode columns on CUDA run on BF16 tensor cores with the BF16 tile's bits, toward the CUDA serving gate on one RTX 3090 (Qwen3-0.6B BF16, S163: c1 336 and c16 1525 tok/s against the gate's 367 and 2771).
-
-**Done.**
-- Failing test first: `twin_checks` `bf16_class` requires decode columns at bf16, alone and ahead of a prompt row, to have the tile's bits; main takes the exact F32 columns and fails it.
-- `bf16_tile_twin` (`llmx_bf16_tile_bf16`): 64 outputs by 64 rows on four warps, a three-stage `cp.async` ring and `ldmatrix.x4`, over the BF16 twin `llmx_twin_bf16` that `brain_twin` builds once and keeps.
-- Decode columns: up to 8 rows `llmx_bf16_cols1` rounds F32 X in the kernel; 9 to 32 rows read the twin, on `bf16_cols<NT>` (a warp owns 16 outputs, eight-stage ring) where nout / 16 reaches the compute units and on `bf16_cols_wide<NT>` (16 warps a block of 16 outputs, k-order fold) below.
-- Microbench S164 (RTX 3090, 16 rows, us, against the vendor BLAS GEMM): 2048x1024 8.84 vs 9.73, 1024x1024 7.23 vs 8.04, 1024x2048 10.71 vs 10.58, 3072x1024 12.78 vs 12.78, 1024x3072 15.07 vs 13.52; every arm's output hashes equal.
-- `bf16_class` checks the kernel each call takes, wide or warp build, at the two output counts either side of 16 a compute unit; `cuda-sass` holds the wide builds' HMMA.
-- Card-free CUDA CTest on the all-architecture build (0.2.1+g1705bcd82a7d): `gpu-port`, `gpu-core`, `cuda-driver` and `cuda-sass` pass, 4/4.
-- S165 (RTX 3090, bf16 serving, tok/s c1 / c16): this branch 334.5 / 1651, main with device argmax 334 / 1580, texts the same.
-- Session 20261128-0624-S197 (RTX 3090, sm_86) ran the checks this change owed on the stack head f9f6e2e5 (lever 1 and the grouped columns above it), whose 16 replies at c16 and at c1 are the same texts as this commit's (sha 1eacdd62).
-  `backend-cuda` passes on the card (119938 checks, none failed).
-  The raw and chat-template 16k sequences at `--dtype bf16` against file-exact HF, 512 scored rows each, against the BF16 and the F32 references alike (margin 0.10, `tests/common.py`): batched raw 509 exact, 3 accepted ties, 0 misses, chat 510, 2, 0; `--per-token` raw 508, 4, 0, chat 509, 3, 0.
-  The BF16 m16n8k16 probe fits `1:rz:rz:inputs:k8`, one of the calibrated sum models, bit for bit (docs/PRECISION.md, BF16 group sums of the CUDA BF16 tile).
-- Serving in S197 (Qwen3-0.6B BF16, 64 requests 512 in / 128 out, out tok/s, two interleaved rounds): this commit c16 1903 / 1857 and c1 348.0 / 347.5 against main's Inkling head 4381ee72 at 1556 / 1602 and 355.1 / 355.8; vLLM 3235 and 386.3.
-  The c1 loss is the one-row columns: `llmx_bf16_cols1` takes 8 outputs a block where 16-output blocks fall short of the compute units (k, o, down), 1.11 to 1.22 times main's one-row product at 1 row, and 16 outputs are faster in every cell from 1 to 8 rows with the same bits (mbc197, rig `cuda197/mb/mbc197.cu`); the fix goes with the grouped columns (branch cuda192/bf16-cols-group).
-
-**Left.**
-1. 1024x3072 is 1.11x the vendor GEMM at 16 rows: a third register stage in the wide build (Fable a4b4c0cb, ideas.md), and the wide/warp edge measured between 64 and 128 warps.
-2. Decode rounds recorded ahead (ideas.md, CUDA167).
-
-**Gotchas.** Texts at bf16 change from main by design: decode columns were F32 and now have the tile's BF16-input bits. The tile's twin covers whole 64-row blocks; a kept twin matches only at the same tile count.
 
 ## Docs set to the architecture audits (2026-11-24, DOCFIX1, branch docs/arch-audit-fixes on main d8bd8735e)
 

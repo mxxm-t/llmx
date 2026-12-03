@@ -165,12 +165,27 @@ The first three come before the class; the others define members the class decla
   held once a stage, after the stage's own `submit()`. A device whose
   shaders read no device clock (`Device::device_clock`, VK_KHR_shader_clock's
   `shaderDeviceClock`) keeps no hold and says so, and so does one whose
-  first hold, released with no submission after it, ends by its bound
-  rather than the release (`hold_seen`, checked once at setup through the
-  word after the counter, where a hold its bound ends writes its sequence;
-  the queue's earlier work is waited for and the release comes 10 ms after
-  the hold's submission, so it reaches a hold already spinning and no
-  submission's start shows it the write). The 100 ms are counted in
+  holds, released while spinning with no submission after them, do not each
+  end by the release (`hold_seen`, checked once at setup). The queue's
+  earlier work is waited for and the release comes 10 ms after the hold's
+  submission; a hold its bound ends writes its sequence to the word after
+  the counter and refuses at once, and a hold its release ends writes to the
+  next word the ticks it had spun before its last read. A hold that had spun
+  less than a millisecond saw a release made before it started, which proves
+  nothing, and is tried again with twice the lead, up to 50 ms; three that
+  had spun longer must each have seen the release, within six holds, or the
+  device keeps no hold. On the AMD Windows driver a spinning hold often ran
+  to its bound although released, and a single hold passed when it started
+  after its release, so a placement over two R9700 cards kept holds by
+  chance and decoded 8B Q8_0 at 11-14 tokens/s rather than 67 (docs/STATUS.md,
+  Hold probe trials). Three holds still passed there by chance in about one
+  probe of twelve, so `hold_queue` also reads the bound word before each
+  hold: a hold that ran to its bound although its release came within 10 ms
+  of its queueing (`hold_released` remembers the last 16 such holds) missed
+  a release a working device sees within a few milliseconds, and the device
+  keeps no more holds and says so once. A wrong pass then costs one bounded
+  wait; a hold its bound ends while the host is idle was released late and
+  counts for nothing. The 100 ms are counted in
   the clock's ticks at the timestamp period, the drivers feeding both from
   one reference clock. The hold's command buffers, timeline, release counter
   and kernel are made at the first request; a failure part way destroys what
@@ -651,6 +666,7 @@ saw the host's write even in device-uncached memory, every hold running to
 its bound, while the atomic saw it within 0.3 ms; on an MI50 under RADV a
 load saw it only once the next submission's start invalidated the L2, and
 the atomic within 0.1 ms with or without one.
+Where the third push constant is set, as for the backend's own holds but not the expert ring's, a hold its release ends writes the ticks it had spun to the word after `bounded`, which `hold_seen` reads.
 
 ### `src/backends/vulkan/shaders/flag_push.comp`
 

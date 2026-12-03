@@ -1277,6 +1277,7 @@ public:
         if (hold_.on) {
             // On a submitter the release travels with the submission, so the hold spins until the next work reaches the queue.
             if (submitter_ && hold_.pending) {
+                hold_released();
                 s.release = reinterpret_cast<std::atomic<uint32_t>*>(hold_.word->mapped());
                 s.release_seq = hold_.seq;
                 hold_.pending = false;
@@ -1505,7 +1506,7 @@ public:
             si.pNext = &ti;
             check(fn.vkCreateSemaphore(dev_->device, &si, nullptr, &timeline), "vkCreateSemaphore");
             // The release counter, in host memory the device reads past its caches where it offers such a type.
-            word = std::make_unique<VulkanBuffer>(dev_, 2 * sizeof(uint32_t), true, true);
+            word = std::make_unique<VulkanBuffer>(dev_, 3 * sizeof(uint32_t), true, true);
             kernel(K_HOLD, 0);
         } catch (...) {
             word.reset();
@@ -1522,20 +1523,28 @@ public:
         hold_.ticks = (uint32_t)std::min<double>(4.0e9, kHoldMs * 1.0e6 / std::max(dev_->timestamp_ns, 1e-3));
     }
 
-    // Whether one hold, released once it is spinning and with no submission after it, ends by the release rather than its bound, which a device that cannot show a running shader the host's write would not; checked once, at setup.
-    // The queue's earlier work is waited for and the release comes a tenth of the bound after the hold's submission, so no submission's start shows the hold the write.
+    // Whether holds released while spinning, with no submission after them, end by the release rather than their bound, which a device that cannot show a running shader the host's write would not; checked once, at setup.
+    // A hold that saw its release at its first read proves nothing and is tried again with twice the lead, as on a driver that starts it late; any bounded hold refuses (docs/src/backends-vulkan.md).
     bool hold_seen() {
-        if (const Ticket t = tickets_.last()) wait(t);
-        hold_queue();
-        std::this_thread::sleep_for(std::chrono::milliseconds(kHoldMs / 10));
-        hold_release();
-        VkSemaphoreWaitInfo wi{};
-        wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
-        wi.semaphoreCount = 1;
-        wi.pSemaphores = &hold_.timeline;
-        wi.pValues = &hold_.last;
-        check(dev_->fn.vkWaitSemaphores(dev_->device, &wi, UINT64_MAX), "vkWaitSemaphores");
-        return reinterpret_cast<const std::atomic<uint32_t>*>(hold_.word->mapped())[1].load() != hold_.seq;
+        auto* word = reinterpret_cast<std::atomic<uint32_t>*>(hold_.word->mapped());
+        int lead = kHoldMs / 10, seen = 0;
+        for (int trial = 0; trial < kHoldTrials && seen < kHoldSeen; ++trial) {
+            if (const Ticket t = tickets_.last()) wait(t);
+            word[2].store(0);
+            hold_queue();
+            std::this_thread::sleep_for(std::chrono::milliseconds(lead));
+            hold_release();
+            VkSemaphoreWaitInfo wi{};
+            wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
+            wi.semaphoreCount = 1;
+            wi.pSemaphores = &hold_.timeline;
+            wi.pValues = &hold_.last;
+            check(dev_->fn.vkWaitSemaphores(dev_->device, &wi, UINT64_MAX), "vkWaitSemaphores");
+            if (word[1].load() == hold_.seq) return false;
+            if (word[2].load() >= hold_.ticks / kHoldMs) ++seen;
+            else lead = std::min(2 * lead, kHoldMs / 2);
+        }
+        return seen == kHoldSeen;
     }
 
     bool defer_chunk = false;   // while one tagged sum is recorded across the members, its chunk flush waits for the sum's end
@@ -1638,13 +1647,29 @@ public:
     // Every hold queued so far ends: the release counter takes the last hold's sequence, which the spinning hold reads with an atomic.
     void hold_release() {
         if (!hold_.pending) return;
+        hold_released();
         reinterpret_cast<std::atomic<uint32_t>*>(hold_.word->mapped())->store(hold_.seq);
         hold_.pending = false;
     }
 
-    // A submission of the hold's kernel in the next slot; the slot's previous hold has finished once the hold timeline reaches its value.
-    // On a submitter the slot's wait, its recording and its call are the submitter's, after the work handed over before it.
+    // The last hold, about to be released, is remembered when its release comes within a tenth of its bound of its queueing, which a hold that sees it does not outlast.
+    void hold_released() {
+        if (std::chrono::steady_clock::now() - hold_.queued_at < std::chrono::milliseconds(kHoldMs / 10)) hold_.prompt[hold_.seq % kHoldsKept] = hold_.seq;
+    }
+
+    // A submission of the hold's kernel in the next slot, its wait, recording and call the submitter's where there is one, after the work handed over before it.
+    // A hold its bound ended though released promptly shows a device missing releases while spinning, which hold_seen can pass by chance, so the device keeps no more holds.
     void hold_queue() {
+        const uint32_t bounded = reinterpret_cast<const std::atomic<uint32_t>*>(hold_.word->mapped())[1].load(std::memory_order_relaxed);
+        if (bounded != hold_.bounded) {
+            hold_.bounded = bounded;
+            if (hold_.prompt[bounded % kHoldsKept] == bounded) {
+                std::fprintf(stderr, "vulkan: %s keeps no more holds between submissions, a released hold running to its bound\n", dev_->caps.device.c_str());
+                hold_.refused = true;
+                hold_.on = false;
+                return;
+            }
+        }
         const uint32_t i = (hold_.slot + 1) % kHolds;
         const Kernel& k = kernel(K_HOLD, 0);
         const uint64_t value = hold_.last + 1;
@@ -1673,7 +1698,7 @@ public:
             w.descriptorCount = 1;
             w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             w.pBufferInfo = &released;
-            const uint32_t pc[2] = {seq, hold_.ticks};
+            const uint32_t pc[3] = {seq, hold_.ticks, 1};
             dev_->fn.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
             dev_->fn.vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &w);
             dev_->fn.vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
@@ -1706,6 +1731,7 @@ public:
         hold_.slot = i;
         hold_.seq = seq;
         hold_.pending = true;
+        hold_.queued_at = std::chrono::steady_clock::now();
     }
 
     void wait(Ticket t) noexcept override { waited(host_.ticket_ms, t); }
@@ -3173,6 +3199,9 @@ private:
     std::atomic<bool> lent_{false};           // between prepare() and queued(), while another thread may be making the queue's call
     static constexpr uint32_t kHolds = 4;       // hold submissions in flight; one is pending at a time
     static constexpr int kHoldMs = 100;         // the longest a held queue waits for its host, on the device's clock
+    static constexpr int kHoldSeen = 3;         // holds released while spinning, at least a millisecond, that must each see their release (hold_seen)
+    static constexpr int kHoldTrials = 6;       // the most holds hold_seen queues
+    static constexpr uint32_t kHoldsKept = 16;  // the last holds whose prompt release hold_queue remembers
     struct {
         bool on = false;                        // some holder remains
         bool refused = false;                   // the device keeps no hold, without a device clock or a hold seeing its release, and said so
@@ -3186,7 +3215,10 @@ private:
         uint32_t seq = 0;                       // the last hold queued; a hold ends once the release counter reaches its sequence
         uint32_t ticks = 0;                     // kHoldMs in the device clock's ticks
         bool pending = false;                   // the last hold is queued and not yet released
-        std::unique_ptr<VulkanBuffer> word;     // the release counter, which the host writes and the holds read, then the sequence of the last hold its bound ended
+        std::unique_ptr<VulkanBuffer> word;     // the release counter, which the host writes and the holds read, then the sequence of the last hold its bound ended and the ticks the last released hold had spun
+        uint32_t bounded = 0;                   // the bound hold's sequence last read from the word
+        std::chrono::steady_clock::time_point queued_at;   // when the last hold was handed to its call
+        uint32_t prompt[kHoldsKept] = {};       // at seq % kHoldsKept, a hold released within a tenth of its bound of being queued
     } hold_;
     std::unique_ptr<VulkanBuffer> staging_;
     Ticket staged_[2] = {};                   // the last copy out of each half of staging

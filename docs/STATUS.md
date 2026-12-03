@@ -51,6 +51,28 @@ The device rows carry from the branch's recorded runs, kernels unchanged since (
 
 The [archive manifest](benchmarks/qwen38-q8-depth-20261019/manifest.json) identifies the four regenerated HF outputs for the released Q8_0 model. Each file reproduces its original full-file SHA-256 when its recorded October peak RSS is restored. The raw and chat comparisons reproduce every published ranking count and NLL measure in the [Flash depth limits](QWEN38-FLASH.md), using 512 scored positions per input. The original reference calculation reproduces all three qualification limits without reading native outputs. The native model checks are tracked separately.
 
+## Two-card Vulkan hold on AMD Windows drivers (2026-12-03, fix/vulkan-two-card-hold on main 451750ca8)
+
+**Goal.** Two-card Vulkan decode on the R9700 pair dropped to 12-15 tok/s on some loads, where a card's hold probe passed by chance and the hold then ran to its bound at every submission.
+**Done.** The probe needs three passes within six trials, and the backend remembers a hold released within a tenth of its bound of its queueing; the next hold on that card is then refused once, with one line saying the driver keeps no more holds between submissions (`docs/src/backends-vulkan.md`).
+**Left.** Nothing; the fix lands by fast-forward.
+**Test.** A hand check, as no hosted runner has two R9700 cards. Qwen3-8B, tg128 in tok/s, three rounds, greedy ids identical in every arm:
+
+| cell | main | fix |
+|---|---|---|
+| R9700, Q8_0, 1 card | 72.18 / 71.98 / 71.78 | 72.10 / 71.96 / 71.86 |
+| R9700, Q8_0, 2 cards | 11.96 / 14.07 / 14.50 | 67.89 / 67.86 / 67.26 |
+| R9700, Q4_K_M, 1 card | 108.21 / 108.21 / 107.72 | 107.75 / 108.29 / 108.06 |
+| R9700, Q4_K_M, 2 cards | 14.91 / 89.37 / 14.21 | 89.20 / 89.21 / 90.29 |
+| MI50 RADV, Q8_0, 2 cards | 77.67 / 77.76 / 77.78 | 77.75 / 77.65 / 77.75 |
+| MI50 RADV, Q8_0, 1 card | 77.10 / 77.49 / 77.67 | 77.75 / 77.80 / 77.70 |
+| Radeon VII, Q8_0, vulkan:0 | 16.12 / 16.51 / 16.51 | 16.12 / 16.52 / 16.45 |
+| Radeon VII, Q8_0, vulkan:0,cpu | 16.10 / 16.52 / 16.46 | 16.53 / 16.53 / 16.51 |
+
+Across 40 two-card loads on the R9700 pair the probe passed by chance 3 times and no load was slow; the runtime check fired once and the run held full speed.
+On the MI50 the hold is kept and the runtime check never fired; on the Radeon VII the hold is kept, the check never fired, the lifetime test passes in both builds and prompt speed is level (141.5 to 142.5 tok/s).
+The docs and dead-code components pass.
+
 ## Landing stack land-20261203-cuda (2026-12-03, 6 commits on main 427b75c0d, lands by fast-forward)
 
 **What lands.** At `--dtype bf16` a BF16 weight's prompt and decode columns on CUDA run on BF16 tensor cores with the BF16 tile's bits (55bb37b6e, the failing test, then e9b35c587).

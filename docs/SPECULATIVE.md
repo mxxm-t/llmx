@@ -468,7 +468,7 @@ A prefill change must not lower drafting decode: a change to the prompt path is 
 
 A DFlash drafter is a small dense model that drafts a block of tokens in one call from the hidden states of a few target layers; DSpine (Zhang et al., arXiv 2609.36173) adds causal attention inside the block, a code bridge after every layer and a serial refinement of the last bridge write.
 The first file is Qwen3.8-27B-DSpine-b16 (`dflash` architecture, 5 layers, block 16, window 8192), drafting for Qwen3.8-27B (`qwen35`, which also carries an MTP block); the official code is the reference (github.com/Tencent/DSpine, its dspine_mlx model, bridge and propose modules).
-The drafter runs beside a qwen35-family model on one device or the CPU, as the plan reviewed on 2026-11-22 laid it out, except that a tensor group refuses it ("On a tensor group", below, is the plan for that); the state is in docs/STATUS.md, DSpine drafters for qwen35.
+The drafter runs beside a qwen35-family model on one device or the CPU, as the plan reviewed on 2026-11-22 laid it out, and whole on a tensor group's first member ("On a tensor group", below); the state is in docs/STATUS.md, DSpine drafters for qwen35.
 
 **The math, as the reference computes it.**
 - Context rows: the residual entering target layers 2, 17, 32, 47 and 62 (`dflash.target_layers`, the outputs of HF layers 1, 16, 31, 46 and 61) side by side, through `fc` (5 x 5120 to 5120) and `enc.output_norm`; each drafter layer keeps K = k_norm(W_k c) roped at the row's position and V = W_v c.

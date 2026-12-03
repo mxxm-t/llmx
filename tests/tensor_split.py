@@ -169,7 +169,7 @@ def drafts(tool, model, directory, devices, width, sidecar=None, count=2):
 
 
 def check_drafter(directory, single, widths, require):
-    """The qwen35 and qwen35moe fixtures with an MTP block as an embedded drafter over a group (docs/TENSOR-SPLIT.md, step 6), and the qwen35 one with the DSpine sidecar of tests/fixture_dspine.py, which runs whole on the group's first member: from four prompts, the pick and the drafts must be one device's, whose drafts the qwen35 and drafters components hold to their references on their own fixtures, and every draft row's logits within the F32 bound of one device's.
+    """The qwen35 and qwen35moe fixtures with an MTP block as an embedded drafter over a group (docs/TENSOR-SPLIT.md, step 6), and the qwen35 one with each sidecar variant of tests/fixture_dspine.py (DSpine, DFlash2 and DFlash), each of which runs whole on the group's first member: from four prompts, the pick and the drafts must be one device's, whose drafts the qwen35 and drafters components hold to their references on their own fixtures, and every draft row's logits within the F32 bound of one device's.
     Returns the largest difference, or None with a skip line where the tool is not beside the executable."""
     tool = decode_probe.tool_path()
     if not os.path.exists(tool):
@@ -179,11 +179,12 @@ def check_drafter(directory, single, widths, require):
     import fixture_dspine
     worst = 0.0
     plain = qwen35.write_fixture(directory, dict(QWEN35, config=dict(QWEN35["config"], context_length=128)), tokens=TOKENS)
-    sidecar = os.path.join(directory, "split-dspine.gguf")
-    fixture_dspine.write_sidecar(sidecar, plain, 1)
     cases = [(qwen35.write_fixture(directory, dict(spec, config=dict(spec["config"], context_length=128)), tokens=TOKENS), spec["name"], None, 2)
              for spec in (dict(QWEN35, name="split-mtp", mtp=True), dict(QWEN35MOE, name="split-moe-mtp", mtp=True))]
-    cases.append((plain, "split with DSpine", sidecar, fixture_dspine.SIDECAR["block_size"] - 1))
+    for variant in fixture_dspine.VARIANTS:
+        sidecar = os.path.join(directory, "split-%s.gguf" % variant)
+        fixture_dspine.write_sidecar(sidecar, plain, 1, variant)
+        cases.append((plain, "split with %s" % variant, sidecar, fixture_dspine.SIDECAR["block_size"] - 1))
     for model, name, drafter, count in cases:
         one = drafts(tool, model, directory, single, 1, drafter, count)
         for width, devices in widths:
@@ -237,7 +238,7 @@ def run(require=False):
         drafted = check_drafter(directory, single, widths, require)
     print("tensor-split: the qwen3 fixtures, tied and untied, the qwen3moe one in F32 and in Q8_0 with covering blocks, and the qwen35 and qwen35moe fixtures on %s against HF, max logit error %.8f and NLL error %.8f, and against %s by the device-reference criterion, as is a qwen3 head of %d vocabulary rows split unevenly%s  [ok]"
           % (" and ".join("%s as width %d" % (devices, width) for width, devices in widths), worst_logit, worst_nll, single, UNEVEN_VOCAB,
-             "" if drafted is None else "; the embedded drafter's picks and drafts those of %s, draft logits within %.8f" % (single, drafted)))
+             "" if drafted is None else "; the MTP drafters' and the DSpine, DFlash2 and DFlash sidecars' picks and drafts those of %s, draft logits within %.8f" % (single, drafted)))
     return True
 
 

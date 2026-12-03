@@ -927,7 +927,7 @@ private:
         const Weight &embd = w[token_embd], &head = w[output];
         const size_t V = head.nout;
         const float eps = cfg_.rms_eps;
-        if (s.width > 1) throw std::runtime_error("inference: a DFlash drafter does not run on a tensor group yet (docs/STATUS.md, DSpine drafters for qwen35)");
+        if (s.width > 1) throw std::logic_error("inference: a DFlash drafter runs whole on a tensor group's first member (Model::draft_members)");
         if (s.stride != R || s.ids != B || s.phase >= 0) throw std::logic_error("inference: a DFlash draft is one call over its sequences' blocks");
         if (!s.indices || s.indices_size < n * (1 + CK)) throw std::runtime_error("inference: the DFlash draft's index scratch is too small");
         const size_t base = tap_slot();

@@ -368,8 +368,8 @@ Widths 8 and 16 have not run on devices on this machine; the width-8 check by ha
 **Flags.** One flag is added, beside the two a split already has:
 
 - `--device A,B,...` lists the devices, as today;
-- `--tensor-width N` (the plan's decision 4 named it `--group-width`) splits every layer across N devices: the listed devices form groups of N consecutive devices, and the groups are the stages of a layer split, so the width and the list's length give the whole shape; 1, the default, is today's layer split;
-- `--layer-shares A,B,...` gives each stage its share of the layers, one number a group, as today one a device.
+- `--tensor-width N` splits each layer across a group of N devices. At width 1 each device takes whole layers. Vulkan uses the listed order. ROCm and CUDA can choose group members by timing sums (section 4.1).
+- `--layer-shares A,B,...` gives one share per group. Each group can take more than one run of layers.
 
 `--tensor-width` says what the user chooses, how many devices each layer is split across, where `--group-width` names an internal word; no separate mode flag is needed, since the width alone tells a layer split (1), a tensor split (the whole list) and a staged one (anything between).
 

@@ -1,66 +1,51 @@
 # llmx - Development Status
 
-## gfx906 assembly prompt tile (2026-12-02, branch products/attention-tile-gfx906 on main fa41d1bcd)
-- **Goal:** the 256-wide prompt attention tile over an f16 cache runs as gfx906 assembly where the compiler's form leaves time, so 27B prompts at depth 16384 on MI50s run faster, with the C++ tile kept as its twin and fallback.
-- **Done:** `kernels/attention_tile256_gfx906.s` (`llmx_attention_tile256_gfx906`), assembled for `gfx906:xnack-` and bundled as `tile256.hipfb` by CMake where `LLMX_ROCM_ARCHS` lists gfx906, not on Windows; the core loads it as `Api::tile_module` and takes it for 256-wide prompts over f16 K and V, every other device the twin `llmx_attention_tile256_h` (docs/src/backends-gpu.md). Tests: `gpu-core` (module count, kernel choice by width, cache types and module, invalid heads), `rocm-isa` (the bundle's one target, xnack off, metadata and instruction counts, waits followed along every path, registers against the metadata and the kernel descriptor, seven plants, 11 wait plants and 8 register plants) and `backend-rocm` (`tile_twin` in nine single-prompt cases and four calls of several prompts over shuffled blocks, and the `tiles` section) (docs/TESTS.md), in the tests commit bc0402377.
-- **Review fix:** both part fetches zero the lanes past the last token before the masked loads are issued, not after, so no register is written while its load is outstanding; the instructions are the same, reordered, so the held counts stand.
-- **Compiled record** (gfx906 code object of the branch build): 127 VGPRs, 72 SGPRs, 17408 B LDS, 76 B arguments, 256 threads, no scratch, private segment or spill; 512 `v_fma_mix_f32`, 615 `v_fma`, 66 `ds_read_b128`, 84 `s_waitcnt` (80 `lgkmcnt`, 4 `vmcnt(0)`), 2 `s_barrier`, 24 global loads and 24 stores, all as predicted before the build. The other targets' code objects keep main's `.text` (27 of 27 equal).
-- **Measured on the earlier kernel text** (tests 9d1b2c68a, change 4a5b2376f, before the review fix; Qwen3.8-27B Q8_0, `--dtype int8`, f16 cache, ROCm on MI50, main fa41d1bcd (M) against the branch (H) and M again (M2), clean trees built side by side with the same flags, three rounds, tok/s medians; placement is not excluded, as different binaries put every kernel at a different address):
+## Landing stack land-20261203 (2026-12-03, 4 commits on main fa41d1bcd, lands by fast-forward)
 
-| cell | width | M | H | M2 | H/M | M2/M | M range |
-|---|---|---|---|---|---|---|---|
-| pp512 | 2 | 753.87 | 754.82 | 754.77 | +0.13% | +0.12% | 753.42-764.47 |
-| tg128 | 2 | 48.85 | 48.86 | 48.80 | +0.02% | -0.10% | 48.78-48.96 |
-| pp2048@16384 | 2 | 571.17 | 585.32 | 570.54 | +2.48% | -0.11% | 556.10-578.92 |
-| tg128@16384 | 2 | 46.61 | 46.64 | 46.61 | +0.06% | +0.00% | 44.56-46.64 |
-| pp512 | 4 | 1315.62 | 1315.78 | 1316.14 | +0.01% | +0.04% | 1315.18-1329.80 |
-| tg128 | 4 | 78.93 | 78.94 | 78.94 | +0.01% | +0.01% | 78.77-78.96 |
-| pp2048@16384 | 4 | 1007.94 | 1031.92 | 1008.01 | +2.38% | +0.01% | 988.50-1008.64 |
-| tg128@16384 | 4 | 74.72 | 74.69 | 74.66 | -0.04% | -0.08% | 70.46-74.73 |
+**What lands.** `rocm-isa`, `gpu-core` and `backend-rocm` hold a gfx906 assembly form of the 256-wide f16 prompt tile, `llmx_attention_tile256_gfx906` (24bcb49fe).
+On gfx906 without xnack, prompts over a 256-wide f16 cache take that tile in place of its twin `llmx_attention_tile256_h`, with the twin's bits (2c3d7ad97).
+`rocm-isa` requires `llmx_delta_step` to issue its code prefetch before its first vector-memory load on gfx906, gfx942 and gfx1151 (666466b6d).
+`llmx_delta_step` loads its code prefetch and the head's dt_bias, a and norm weight before the state, starts the alpha and beta products on the upper waves and, under HIP, stores the state after the gated norm, with the same bits (ec8f61e57).
+Under CUDA the step stores its state before the norm, as main does, since holding it across the norm spills at 255 registers on sm_70, sm_75, sm_80 and sm_90 (`GPU_DELTA_STATE_LATE` in `kernels/port.h`).
+Both changes keep main's bits on the paths they reach, so no HF companion run is owed.
+The two branch blocks these commits carried are deleted; their measurements stay in the commit messages, docs/DEVICE-TUNING.md and docs/src/backends-gpu.md.
 
-- **Rule:** frozen before the first run, no cell below M by more than the M range and pp2048@16384 above +1.5% at both widths; it holds in all 8 cells. A profiled run at depth 16384 shows the prompt's tile time move from `llmx_attention_tile256_h` 2358.33 ms to `llmx_attention_tile256_gfx906` 2206.70 ms at width 2 and from 2472.25 to 2280.05 ms at width 4 (device ms, summed over devices).
-- **Proofs on the earlier kernel text:** 64 greedy ids after a 2154-token prompt at width 2 are main's, 64 of 64; `tile_twin` gives the twin's bits in all 9 cases; the full `backend-rocm` passes on an MI50; the tests commit fails `gpu-core` and `rocm-isa` on main's code and both pass on the change.
-- **Kernel microbenchmark on the earlier kernel text** (4a5b2376f; one MI50, one process, 21 rounds in rotated order, depth 16384, the 27B's tile cells; TW = `llmx_attention_tile256_h` as the branch's f32 module builds it, its text equal to main's, HD = the assembly under the twin's name, its text equal to the product's; pads of 4 to 16 KiB moved each kernel to five rising addresses with text and registers unchanged; every arm gave the reference's bits in 28 of 28 cases; kernel time, median us over rounds):
+**Gates and where they ran.** The MI50 gates ran at the earlier head 58a62a8a6, whose tree differs from the landing head only in `kernels/f32.gpu` (the step's state stores written once for each order under `GPU_DELTA_STATE_LATE`), `kernels/port.h` (that switch, 1 under HIP and 0 under CUDA) and one line of docs/src/backends-gpu.md.
+A full ROCm product build of each head gives the same per-kernel text on all 13 targets of `LLMX_ROCM_ARCHS` in the f32, int16, int16dot and tile modules (28 of 28 module and target pairs, no kernel on one side only, the same target lists), so the ROCm gates of 58a62a8a6 carry forward to the landing head.
+The landing head differs from the earlier record head fb1f0d2e0 only in the ROCm backend test's build: `tests/backend_rocm.cpp` names the tile module through `LLMX_ROCM_TILE_MODULE`, which `cmake/tests.cmake` defines where the tile is built, in place of a weak symbol the hosted Windows ROCm build could not compile; after it, a full ROCm product build of each again gives the same per-kernel text in 28 of 28 module and target pairs, and `backend-rocm`, `backend-rocm-sixteen`, `backend-rocm-queues`, `backend-rocm-scratch` and `rocm-isa` pass on one MI50, `tile_twin` giving the twin's bits in 13 of 13 cases.
+The two product executables differ in their bytes, as their code objects' symbols and ELF files do, so it is the per-kernel text identity, not a binary hash, that carries the gates and the timing forward.
+`ctest`: the ROCm CTest passes 107 of 107 on the product build, with the ROCm backend test and gpu-core repeated; `gcore`: gpu-core passes 40 runs of 40.
+`rocm-isa` passes on that build: the tile's registers, descriptor, LDS, waits and instruction counts on `gfx906:xnack-`, and the step's code prefetch before its first vector load on gfx906, gfx942 and gfx1151.
+`suite`: the ROCm suite passes on one card; `suite2`: it passes on a pair and at width 2.
+`ids1`: the greedy ids and logits equal main's in 34 of 34 rows on one card (Qwen3-0.6B Q8_0 f16 and int8, Qwen3-14B Q8_0 int8, Qwen3.5-4B Q4_K_M int8, with prompts of 2048 and 16384 tokens); `ids2` and `ids4`: in 8 of 8 rows each at widths 2 and 4 (Qwen3.8-27B Q8_0 and Inkling-2-Mini Q8_0, int8).
+The docs and dead-code components pass on this record's tree.
+CUDA: the card-free CUDA CTest passes at fb1f0d2e0, whose CUDA build the test fix does not reach (ctest-cuda through landing_gate, 1 of 1 steps, `cuda-sass` included); at 58a62a8a6 `cuda-sass` failed on spills of `llmx_delta_step` at sm_70, sm_75, sm_80 and sm_90, which the CUDA store order removes.
+The head-against-main compiled-code compare (two builds of the head and eight of main, product arch list, 2472 functions of f32.fatbin over 8 targets) finds only main's forms in every function but `llmx_delta_step`, whose source this stack changes.
+Vulkan, the CPU and the Windows device code are unchanged, and the tile module is not built on Windows, so no Radeon VII run was made.
+Not proven: xnack-on gfx906 falling back to the twin, which holds by construction and has not run.
+The hosted run is taken at this record head.
 
-| width | rows | TW0 us | HD0 us | HD0/TW0 | A/A band | twin pads | hand pads |
-|---|---|---|---|---|---|---|---|
-| 4 | 1920 | 27807.2 | 25557.8 | -8.09% | 0.25 | +0.00..+0.20% | -8.16..-7.99% |
-| 4 | 1024 | 17957.1 | 16588.0 | -7.62% | 0.16 | +0.00..+0.32% | -7.97..-7.62% |
-| 2 | 1920 | 55563.6 | 51068.1 | -8.09% | 0.04 | -0.00..+0.06% | -8.17..-8.04% |
-| 2 | 1024 | 31575.8 | 29071.3 | -7.93% | 0.47 | +0.00..+0.65% | -8.04..-7.82% |
+**Timing at the head** (`--dtype int8`, ROCm on MI50s, `bench --r 3`, gfx906-only builds made the same way; head = a build of 58a62a8a6, whose ROCm kernel text is the landing head's, main and control = two builds of main fa41d1bcd; arms interleaved in two rounds, three at width 2 in pp512 and tg128; pp scored by the best repetition, tg by mean + sd/sqrt(3); a cell blocks when the median of head over main is more than 1% below the control over main; tok/s per round):
 
-- **Microbenchmark rule:** frozen before the arms were built, the hand counts as faster in a cell when its slowest pad is faster than the twin's fastest and HD0 against TW0 lies outside the A/A band; it holds in all four cells, inside the predicted 7 to 8%, so the model gain is the kernel's and not its placement.
-- **Checks of the reordered text:** the card runs below used binaries built from c2bbbf8b5, whose tree differs from this commit only in `tests/rocm_isa.py` (the kernel descriptor read), so its kernel and product source are this commit's.
-- **Compiled check:** `rocm-isa` passes the tile on the branch build and fails the earlier text at the wait check (a `v_mov_b32_e32` names v104 while its load is outstanding); the kernel descriptor read from a real bundle fails when its LDS size, VGPR granule or SGPR granule is edited.
-- **Proofs:** on clean gfx906-only builds without a device, the tests commit bc0402377 fails `gpu-core` (the prompt takes `llmx_attention_tile256_h`) and `rocm-isa` (no `tile256.hipfb`), and this commit passes both; `backend-rocm`'s `tiles` section and the full `backend-rocm` pass on an MI50, `tile_twin` giving the twin's bits in all 13 cases (nine single prompts and four calls of several prompts) in each; 64 greedy ids after a 2154-token prompt are main's, 64 of 64, at width 2 and at width 4.
-- **Kernel microbenchmark on the reordered text** (the same method, 11 rounds; every arm gave the reference's bits in 28 of 28 cases):
+| cell | main | head | control | head vs main |
+|---|---|---|---|---|
+| 27B Q8_0, 2 cards, pp512 / tg128 | 754.72 / 753.90 / 753.76, 48.90 / 48.87 / 48.90 | 756.41 / 754.62 / 754.23, 49.17 / 49.16 / 49.15 | 753.96, 48.88 | +0.10% / +0.56% |
+| 27B Q8_0, 2 cards, pp2048 / tg512 | 806.70 / 805.50, 48.58 / 48.59 | 808.92 / 807.54, 48.87 / 48.84 | 806.02, 48.56 | +0.26% / +0.56% |
+| 27B Q8_0, 2 cards, pp2048 / tg512 at depth 16384 | 566.99 / 566.90, 46.61 / 46.61 | 585.65 / 583.93, 46.87 / 46.87 | 565.29, 46.62 | +3.15% / +0.56% |
+| 27B Q8_0, 4 cards, pp512 / tg128 | 1330.61 / 1330.67, 78.85 / 78.80 | 1329.56 / 1330.61, 79.63 / 79.60 | 1330.58, 78.90 | -0.04% / +1.00% (tg128 recorded only) |
+| 27B Q8_0, 4 cards, pp2048 / tg512 | 1422.43 / 1420.41, 78.52 / 78.55 | 1425.04 / 1420.04, 79.21 / 79.36 | 1419.46, 78.35 | +0.08% / +0.95% |
+| 27B Q8_0, 4 cards, pp2048 / tg512 at depth 16384 | 1014.43 / 1001.57, 69.08 / 70.46 | 1048.57 / 1031.46, 71.50 / 74.53 | 1002.96, 68.68 | +3.17% / +4.63%, spread above 1% |
+| Inkling-2-Mini Q8_0, every cell at widths 2 and 4 | | | | -0.04% to +0.29%, level |
+| Qwen3.5-4B Q4_K_M, 1 card, pp2048 / tg512 | 2427.51 / 2424.82, 146.93 / 146.86 | 2440.37 / 2434.57, 147.75 / 147.55 | 2426.31, 146.87 | +0.47% / +0.51% |
+| Qwen3-0.6B Q8_0, 1 card, pp2048 / tg512 | 11142.72 / 11136.69, 452.25 / 451.96 | 11130.08 / 11132.32, 451.48 / 451.57 | 11129.02, 451.49 | -0.08% / -0.13% |
 
-| width | rows | TW0 us | HD0 us | HD0/TW0 | A/A band | twin pads | hand pads |
-|---|---|---|---|---|---|---|---|
-| 4 | 1920 | 27780.0 | 25545.3 | -8.04% | 0.05 | +0.00..+0.09% | -8.22..-7.94% |
-| 4 | 1024 | 17923.4 | 16527.1 | -7.79% | 0.20 | +0.00..+0.21% | -7.86..-7.73% |
-| 2 | 1920 | 55426.0 | 51006.3 | -7.97% | 0.07 | -0.06..+0.13% | -8.06..-7.97% |
-| 2 | 1024 | 31582.1 | 29028.9 | -8.08% | 0.21 | +0.00..+0.36% | -8.31..-8.06% |
-
-- The microbenchmark rule holds in all four cells: the hand tile is 7.73% to 8.31% faster than its twin with placement excluded.
-- **Timing round on the reordered text** (the same model, settings and arms as above, one round of two repetitions per arm and cell; placement not excluded):
-
-| cell | width | M | H | M2 | H/M | M2/M | M range |
-|---|---|---|---|---|---|---|---|
-| pp512 | 2 | 755.61 | 755.07 | 754.21 | -0.07% | -0.19% | 754.21-755.61 |
-| tg128 | 2 | 48.84 | 48.78 | 48.83 | -0.12% | -0.02% | 48.83-48.84 |
-| pp2048@16384 | 2 | 564.80 | 577.69 | 563.66 | +2.28% | -0.20% | 563.66-564.80 |
-| tg128@16384 | 2 | 46.59 | 46.58 | 46.37 | -0.02% | -0.47% | 46.37-46.59 |
-| pp512 | 4 | 1315.49 | 1315.23 | 1315.23 | -0.02% | -0.02% | 1315.23-1315.49 |
-| tg128 | 4 | 78.95 | 78.95 | 78.98 | +0.00% | +0.04% | 78.95-78.98 |
-| pp2048@16384 | 4 | 1007.60 | 1033.02 | 1003.26 | +2.52% | -0.43% | 1003.26-1007.60 |
-| tg128@16384 | 4 | 74.65 | 74.70 | 74.54 | +0.07% | -0.15% | 74.54-74.65 |
-
-- **Rule on the reordered text:** the gain holds at both widths (+2.28% and +2.52%, above +1.5%), and one cell fails the frozen rule as written: tg128 at width 2, H/M -0.12% and H/M2 -0.10% against an M range of 0.02% from two samples.
-- No changed kernel runs in that cell: the profiled run at depth 16384 shows the prompt's tile time move from `llmx_attention_tile256_h` 2228.47 ms to `llmx_attention_tile256_gfx906` 2039.08 ms at width 2 and from 2485.36 to 2290.95 ms at width 4, and decode launches neither tile.
-- An independent review ruled it a swing that does not block the branch, since other A/A cells of the same round moved up to -0.47%, the cell at width 4 is +0.00% and only code placement differs; the landing round is its clean rerun, and the cell blocks if it is again below main by more than the M range there.
-- **Left for the landing head:** the timing round against main with more than one M round in tg128 at width 2, byte identity against main on the CPU and a device for the models the tile reaches, the ROCm suite on a device, CTest and the hosted run. Not proven: the model gain apart from code placement, which the microbenchmark gives for the kernel alone, and xnack-on gfx906 falling back to the twin, which holds by construction and has not run.
-- **Gotchas:** an edit of the assembly must update `rocm-isa`'s held counts; the tile is not replay safe, so it stays `xnack-` only; it needs KV blocks of a multiple of 8 tokens; the Windows ROCm build has no tile module.
+No cell blocks and no cell triggers more rounds.
+The 27B tg128 at width 2, the cell the tile branch left for this round, reads +0.56% in all three rounds.
+In the 27B width-4 cells at depth 16384 the first main and control arms ran while the idle check read the cards disturbed, and the rounds spread above 1%; the head is above main in both rounds, the pair was not repeated, and the +4.63% decode figure is not claimed.
+Inkling-2-Mini is a control the stack does not reach; its width-4 pp512 cell spread above 1% in one main arm, level otherwise.
+Qwen3-0.6B launches neither changed kernel, and its control reads -0.12% / -0.17% against main, so its cells are level.
+CHANGELOG.md's two lines stand: the prompt line's about 2% is below the +3.2% measured here at depth 16384, and the delta step line's up to 1% matches +0.51% to +1.00% in decode.
+The stack lands by fast-forward of main to this record.
 
 ## Landing stack land-20261202 (2026-12-02, 4 commits on main 2d6f8790b, lands by fast-forward)
 
@@ -221,33 +206,6 @@ With `--dtype int8` the suite fails in q3-k, low-bits and nvfp4, in the same way
 Main with unused code added, which changes no executed instruction of decode, reads -1.19% at the median of five rounds against the change's -1.35% in the same rounds, and main against main +0.01%; the host was disturbed in two of those five rounds.
 Most of the loss therefore fits code placement; that the rest is placement too is not proven, and no build that avoids the loss has been found.
 **Not run:** the ROCm suite at width 2 and 4 on this head (with a third change stacked on top, width 2 read 38 pass, 15 skip and the deepseek4 failure main shares, and width 4 ran tensor-split and server only), the CUDA kernels on a card (compiled, SASS only), gfx942, gfx1151 and gfx1201 cards, and file-exact 16k HF for the 27B, Inkling, the 14B and the 35B.
-
-## Delta step loads and products on the upper waves (2026-12-02, branch products/delta-wave on main fa41d1bcd)
-- **Goal:** llmx_delta_step spends less of its time waiting on the state loads and on its code, in Qwen3.8-27B Q8_0 int8 decode on MI50s.
-- **Done:** in `llmx_delta_step` (`kernels/f32.gpu`) the code prefetch and the head's dt_bias, a and norm weight load before the state; the alpha and beta products start on the upper half of the waves, p = (lid / kWave) ^ (kThreads / kWave / 2), while the lower waves issue the state loads; the state is stored after the gated norm. Same arithmetic and order, so the same bits. `rocm-isa` requires the code prefetch before the first vector-memory load on gfx906, gfx942 and gfx1151 (the test commit); on a gfx906 CMake build main fails it and the branch passes, and on gfx942 and gfx1151 the same order was read from standalone builds of the kernel, not from a CMake bundle.
-- **Done, model timing PASS** (27B Q8_0 `--dtype int8`, ROCm, rounds main, branch, main again; the rule is no cell below main by more than the largest main-again gap): greedy ids at width 2 equal main's (logits, generate, a 2154-token prompt); harness bitcheck 0 bad in 8 of 8 cells; `--profile` at width 2 puts llmx_delta_step at 8.2 ms, 4.8% of decode.
-
-| cell | main tok/s | branch tok/s | main again tok/s | branch/main |
-|---|---|---|---|---|
-| 4 MI50s tg128, depth 0 | 78.95 | 79.75 | 78.93 | +1.01% (spread 0.09%) |
-| 4 MI50s tg512, depth 0 | 78.54 | 79.35 | 78.54 | +1.04% (spread 0.08%) |
-| 4 MI50s pp512, pp2048 | 1315.43, 1401.32 | 1315.55, 1401.03 | 1314.86, 1400.80 | +0.01%, -0.02% |
-| 2 MI50s tg128, depth 0 | 48.69 | 49.12 | 48.84 | +0.88% (spread 0.99%) |
-| Qwen3.5-4B Q4_K_M, 1 MI50, tg128 | 149.14 | 150.01 | 149.13 | +0.58% (spread 0.17%) |
-
-  The prompt cells are level; the tg512 cells at depth 16384 (+3.13% at width 4, +4.94% at width 2) are within their 9 to 14% round spread and not claimed.
-- **Measured (harness, one MI50, 9 code pads, 8 cells, bitcheck 0 bad):** the branch's kernel text (P) against main's kernel (D0): -2.47 to -2.82 us a step (-11.4 to -14.5%), outside its own control band in 8 of 8 cells, P's slowest pad below D0's fastest in 8 of 8. Ablations: prefetch and loads alone (F2) -1.17 to -1.57 us, upper-wave products alone (PW) -1.07 to -1.81 us.
-- **Compiled (read, -O3 -ffp-contract=off, ROCm 7.2.1 clang), main to branch; gfx906 from the CMake build, gfx942 and gfx1151 from standalone builds of the kernel:**
-
-| target | VGPR | SGPR | spills, scratch | s_waitcnt | insns |
-|---|---|---|---|---|---|
-| gfx906 | 183 to 186 | 92, 92 | 0, 0 | 189 to 182 (vmcnt 42 to 39, lgkmcnt 151 to 146) | 4154 to 4151 |
-| gfx942 | 218 to 221 | 97, 97 | 0, 0 | 185 to 178 | 4068 to 4067 |
-| gfx1151 | 242 to 245 | 70 to 69 | 0, 0 | 200 to 190 | 4860 to 4861 |
-
-  gfx906 loads 97, stores 35 and barriers 7 on both sides; one block a compute unit either way (`__launch_bounds__(kThreads, 1)`), so the 3 VGPRs cost no wave.
-- **Left:** at the landing head, `rocm-isa` on a ROCm build for gfx906, gfx942 and gfx1151, and the landing gates for device code (AGENTS.md, Merge gates).
-- **Gotchas:** the harness's P is the product text renamed; its disassembly differs from the product kernel's only in one pc-relative `s_add_u32` literal, a layout constant, so it times the same code.
 
 ## Prompt attention tiles stage halves on wave64 (2026-11-29, branch perf/attention-tile-halves on perf/prefill-attn-depth)
 - **Goal:** the prompt tiles over an f16 cache stop widening K and V to floats in shared memory, so 27B prompts at depth 16384 lose less to attention.

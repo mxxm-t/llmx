@@ -2118,6 +2118,46 @@ void pair_rows_bits(Backend& g) {
             else require(held_lists(group) == 0, "a group with no list build or no kept twins takes no list launch, " + at);
             for (size_t i = 0; i < 5; ++i) require(same(read(g, *ya[i], rows3[i]), read(g, *yb[i], rows3[i])), "projection " + std::to_string(i) + " of the three-plane group is its own matmul's, " + at);
         }
+    // Inkling-2-Mini's full-attention mixer group, q, a BF16 sink, rel and gate, on plane 1 of the gate mixes' kept twin at one generated row: no pair or list build holds it, so it is one call a projection.
+    // The integer calls after the BF16 one read plane 1's blocks of the kept twin as the first did, and each output has the bits of its own matmul.
+    const size_t mixed_rows[4] = {1024, 32, 384, 1024};
+    for (const Dtype dtype : {Dtype::f16, Dtype::int8}) {
+        const std::string at = std::string("a Q8_0, BF16, Q8_0, Q8_0 group on plane 1 at 2304, ") + (dtype == Dtype::int8 ? "int8" : "f16");
+        BufferPtr in[3][5];
+        for (size_t i = 0; i < 3; ++i)
+            for (size_t j = 0; j < 5; ++j) {
+                const std::vector<float> v = row_classes::values(E, uint32_t(400 + 10 * i + j));
+                in[i][j] = g.adopt(v.data(), v.size() * 4);
+            }
+        const RowRun run[1] = {{1, 1}};
+        const auto item = [&](BufferPtr& out, size_t i) {
+            return backend::GateMixItem{{out.get(), i * E}, {in[i][0].get(), 0}, {in[i][1].get(), 0}, {in[i][2].get(), 0}, {in[i][3].get(), 0}, {in[i][4].get(), 0}};
+        };
+        BufferPtr planes = g.alloc(3 * E * 4);
+        std::vector<BufferPtr> ws, ya, yb;
+        std::vector<WeightView> wv;
+        for (size_t i = 0; i < 4; ++i) {
+            std::vector<uint8_t> w = q8_matrix(E, mixed_rows[i], uint32_t(E + 53 * i));
+            if (i == 1) {
+                const std::vector<float> v = row_classes::values(E * mixed_rows[i], 450, 0.02f);
+                w.resize(v.size() * 2);
+                for (size_t k = 0; k < v.size(); ++k) {
+                    const uint16_t h = f32_to_bf16(v[k]);
+                    w[2 * k] = uint8_t(h), w[2 * k + 1] = uint8_t(h >> 8);
+                }
+            }
+            ws.push_back(g.adopt(w.data(), w.size()));
+            wv.push_back({i == 1 ? quant::GGML_TYPE_BF16 : quant::GGML_TYPE_Q8_0, {ws[i].get(), 0}});
+            ya.push_back(g.alloc(mixed_rows[i] * 4));
+            yb.push_back(g.alloc(mixed_rows[i] * 4));
+        }
+        g.matmul(wv[0], {planes.get(), 0}, {yb[0].get(), 0}, E, mixed_rows[0], 1, {}, dtype);
+        g.tanh_gate_mix({item(planes, 0), item(planes, 1), item(planes, 2)}, 1, E, E, E, E, {run, 1}, 1e-6f);
+        g.matmul_group({{wv[0], {ya[0].get(), 0}, mixed_rows[0]}, {wv[1], {ya[1].get(), 0}, mixed_rows[1]}, {wv[2], {ya[2].get(), 0}, mixed_rows[2]}, {wv[3], {ya[3].get(), 0}, mixed_rows[3]}},
+                       {planes.get(), E}, E, 1, {run, 1}, dtype);
+        for (size_t i = 0; i < 4; ++i) g.matmul(wv[i], {planes.get(), E}, {yb[i].get(), 0}, E, mixed_rows[i], 1, {run, 1}, dtype);
+        for (size_t i = 0; i < 4; ++i) require(same(read(g, *ya[i], mixed_rows[i]), read(g, *yb[i], mixed_rows[i])), "projection " + std::to_string(i) + " of the mixed group is its own matmul's, " + at);
+    }
 }
 
 // The walk builds of one 16-bit Q8_0 column (kernels/int16.gpu, q8_0_walk) against the two-row build, bit for bit: dense calls and an 8-entry routed call large enough to walk four and eight rows a wave, against a call too small to walk.

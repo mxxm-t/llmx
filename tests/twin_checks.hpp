@@ -1828,6 +1828,28 @@ inline void nvfp4_scales(Backend& g, Backend& c, const Launches& launches, const
             require(!std::memcmp(y.data() + e * nout, read(g, *gd, nout).data(), nout * 4), "routed NVFP4 entry " + std::to_string(e) + " under " + at + " is its expert's one-row product in its class, bit for bit");
         }
     }
+    // A stack of gate and up rows a factor an expert, as Inkling 2 stores ffn_gate_up_exps: each run is a window of its expert matrix under that expert's factor (Op::expert_window).
+    {
+        const std::vector<uint8_t> s = typed_matrix(T, nin, ne * 2 * nout, 73);
+        auto sw = g.adopt(s.data(), s.size()), gu = g.alloc(cols * K * nout * 4), uu = g.alloc(cols * K * nout * 4);
+        Projection gate{{T, {sw.get(), 0}, {gs.get(), 0}, ne}, {gu.get(), 0}, nout}, up = gate;
+        gate.pitch = up.pitch = 2 * nout;
+        up.first = nout, up.out = {uu.get(), 0};
+        bool windowed = true;
+        try {
+            g.matmul_experts({gate, up}, {gx.get(), 0}, nin, cols, routing, {}, Dtype::f32);
+        } catch (const std::exception&) {
+            windowed = false;
+        }
+        require(windowed, "a routed window over NVFP4 matrices with a factor an expert is taken, as the CPU takes it");
+        for (size_t e = 0; windowed && e < cols * K; ++e)
+            for (const auto& [out, first] : {std::pair{gu.get(), size_t(0)}, std::pair{uu.get(), nout}}) {
+                const size_t id = ids[e];
+                g.matmul({T, {sw.get(), (id * 2 * eb + quant::row_bytes(T, nin, first)) / 4}, {gs.get(), id}, 1}, {gx.get(), e / K * nin}, {gd.get(), 0}, nin, nout, 1, {}, Dtype::f32);
+                require(!std::memcmp(read(g, *out, cols * K * nout).data() + e * nout, read(g, *gd, nout).data(), nout * 4),
+                        "routed NVFP4 entry " + std::to_string(e) + " over rows " + std::to_string(first) + " of its stack is its window's one-row product under its expert's factor, bit for bit");
+            }
+    }
     bool refused = false;
     try {
         const std::vector<uint8_t> q = typed_matrix(quant::GGML_TYPE_Q8_0, nin, nout, 71);

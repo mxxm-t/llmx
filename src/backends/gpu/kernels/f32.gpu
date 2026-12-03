@@ -8037,7 +8037,11 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step(DeltaS
     const unsigned long long matrix = (unsigned long long)j * kd * vd + c;
     const unsigned long long src = tab[4 + 5 * v] * A.slot + matrix, dst = tab[5 + 5 * v] * A.slot + matrix;
     float* st = A.st;
-    // The state's loads first, four adjacent columns a load, so their latency runs under the products'; a fresh slot's are dropped.
+    // A product before the step leaves its code in neither cache, so each thread loads one 64 B line of the kernel's code after here into L2, never past the kernel's end label (docs/src/backends-gpu.md, delta_step).
+    const unsigned pf = GPU_CODE_PREFETCH(llmx_delta_step_end, blockIdx.x + gridDim.x * threadIdx.x, 448u);
+    // The rule's and the norm's per-head values load here too, under the products.
+    const float dtb = A.dt_bias[j], aj = A.a[j], nw = lid < vd ? A.nw[lid] : 0.0f;
+    // The state's loads next, four adjacent columns a load, so their latency runs under the products'; a fresh slot's are dropped.
     float s[P][kRows];
 #pragma unroll
     for (unsigned ii = 0; ii < kRows; ++ii) {
@@ -8045,11 +8049,9 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step(DeltaS
         const float4 q = on ? *(const float4*)&st[src + (unsigned long long)(part + 8u * ii) * vd] : float4{0.0f, 0.0f, 0.0f, 0.0f};
         s[0][ii] = fresh ? 0.0f : q.x, s[1][ii] = fresh ? 0.0f : q.y, s[2][ii] = fresh ? 0.0f : q.z, s[3][ii] = fresh ? 0.0f : q.w;
     }
-    // A product before the step leaves its code in neither cache, so each thread loads one 64 B line of the kernel's code after here into L2, never past the kernel's end label (docs/src/backends-gpu.md, delta_step).
-    const unsigned pf = GPU_CODE_PREFETCH(llmx_delta_step_end, blockIdx.x + gridDim.x * threadIdx.x, 448u);
-    // Alpha and beta of head j for every row of the view, a wave a product, or as the base's products wrote them (form 3).
+    // Alpha and beta of head j for every row of the view, a wave a product from the block's upper half of waves on (docs/src/backends-gpu.md, delta_step), or as the base's products wrote them (form 3).
     if (A.form == 3u && lid < 2u * nq) ab[lid] = ((lid & 1u) ? A.bo : A.ao)[(row0 + lid / 2u) * (unsigned long long)v_heads + j];
-    for (unsigned p = lid / kWave; A.form != 3u && p < 2u * nq; p += kThreads / kWave) {
+    for (unsigned p = (lid / kWave) ^ (kThreads / kWave / 2); A.form != 3u && p < 2u * nq; p += kThreads / kWave) {
         const unsigned long long r = row0 + p / 2u;
         const unsigned char* w = (p & 1u) ? A.wb : A.wa;
         const unsigned blocks = A.E / 32u;
@@ -8128,9 +8130,9 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step(DeltaS
         }
         if (lid < n) {
             const float beta = 1.0f / (1.0f + expf(-ab[2u * (t0 + lid) + 1u]));
-            const float xg = ab[2u * (t0 + lid)] + A.dt_bias[j];
+            const float xg = ab[2u * (t0 + lid)] + dtb;
             const float sp = xg > 20.0f ? xg : log1p_of(expf(xg));
-            const float decay = expf(A.a[j] * sp);
+            const float decay = expf(aj * sp);
             betas[lid] = beta;
             decays[lid] = decay < 1.17549435e-38f ? 0.0f : decay;
         }
@@ -8176,11 +8178,14 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step(DeltaS
         }
         __syncthreads();
     }
+    // The state's stores, four adjacent columns a store: before the norm under CUDA, where holding the state across the norm spills at 255 registers (port.h, GPU_DELTA_STATE_LATE).
+#if !GPU_DELTA_STATE_LATE
 #pragma unroll
     for (unsigned ii = 0; ii < kRows; ++ii)
 #pragma unroll
         for (unsigned k = 0; k < P; ++k)
             if (col && part + 8u * ii < kd) st[dst + k + (unsigned long long)(part + 8u * ii) * vd] = s[k][ii];
+#endif
     // The gated norm of head j's rows from shared memory, as llmx_gated_rms_norm with its gate, and their twin.
     for (unsigned b = 0; b < nq; ++b) {
         const unsigned long long o = ((unsigned long long)(row0 + b) * v_heads + j) * vd;
@@ -8189,11 +8194,19 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step(DeltaS
         const float rr = 1.0f / sqrtf(block_sum<kThreads>(sq, red) / (float)vd + A.neps);
         if (lid < vd) {
             const float zz = A.z[o + lid], gg = A.sig ? 1.0f / (1.0f + expf(-zz)) : zz / (1.0f + expf(-zz));
-            const float val = xv * (rr * A.nw[lid]) * gg;
+            const float val = xv * (rr * nw) * gg;
             A.o[o + lid] = val;
             twin_at(val, o + lid, A.tq, A.td, A.ts, A.tlevel, A.tm, A.major);
         }
     }
+    // Under HIP the state stores are issued last, after the norm, the instruction order within this dispatch measured on gfx906.
+#if GPU_DELTA_STATE_LATE
+#pragma unroll
+    for (unsigned ii = 0; ii < kRows; ++ii)
+#pragma unroll
+        for (unsigned k = 0; k < P; ++k)
+            if (col && part + 8u * ii < kd) st[dst + k + (unsigned long long)(part + 8u * ii) * vd] = s[k][ii];
+#endif
     GPU_CODE_END(llmx_delta_step_end);
 }
 

@@ -25,6 +25,8 @@
 #define GPU_WORD_ALIGN 0
 // 1 where the module has BF16 weights' TF32 and BF16 tensor-core prompt tiles (int16.gpu, bf16_tile): never under HIP, where BF16 prompts keep the exact F32 rows.
 #define GPU_FLOAT_MMA 0
+// 1 where llmx_delta_step issues its state stores after the gated norm, the order measured on gfx906: HIP; CUDA issues them before it, as holding the state across the norm spills at 255 registers on sm_70, sm_75, sm_80 and sm_90.
+#define GPU_DELTA_STATE_LATE 1
 // The launch bounds of the dense int8 tiles, which HIP leaves at the block size so gfx9 keeps its code.
 #define LLMX_TILE8_BOUNDS(blocks) __launch_bounds__(kThreads)
 // The launch bounds of a block of `threads` held to `blocks` an SM, which HIP leaves at the block size (kernels/f32.gpu, LLMX_COLS).
@@ -270,6 +272,7 @@ template <typename T, typename W> LLMX_PORT_BITS T port_word_as(W w) {
 // Under CUDA a wave is a warp of 32 lanes; an exchange of a width names that width's lanes alone, since a kernel may run a loop whose trip count differs between the segments of one warp.
 #define GPU_WAVE 32
 #define GPU_DOT4 1
+#define GPU_DELTA_STATE_LATE 0
 
 #define LLMX_FULL_WARP 0xffffffffu
 __device__ __forceinline__ unsigned lane_index() {

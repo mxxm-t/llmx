@@ -222,6 +222,33 @@ Main with unused code added, which changes no executed instruction of decode, re
 Most of the loss therefore fits code placement; that the rest is placement too is not proven, and no build that avoids the loss has been found.
 **Not run:** the ROCm suite at width 2 and 4 on this head (with a third change stacked on top, width 2 read 38 pass, 15 skip and the deepseek4 failure main shares, and width 4 ran tensor-split and server only), the CUDA kernels on a card (compiled, SASS only), gfx942, gfx1151 and gfx1201 cards, and file-exact 16k HF for the 27B, Inkling, the 14B and the 35B.
 
+## Delta step loads and products on the upper waves (2026-12-02, branch products/delta-wave on main fa41d1bcd)
+- **Goal:** llmx_delta_step spends less of its time waiting on the state loads and on its code, in Qwen3.8-27B Q8_0 int8 decode on MI50s.
+- **Done:** in `llmx_delta_step` (`kernels/f32.gpu`) the code prefetch and the head's dt_bias, a and norm weight load before the state; the alpha and beta products start on the upper half of the waves, p = (lid / kWave) ^ (kThreads / kWave / 2), while the lower waves issue the state loads; the state is stored after the gated norm. Same arithmetic and order, so the same bits. `rocm-isa` requires the code prefetch before the first vector-memory load on gfx906, gfx942 and gfx1151 (the test commit); on a gfx906 CMake build main fails it and the branch passes, and on gfx942 and gfx1151 the same order was read from standalone builds of the kernel, not from a CMake bundle.
+- **Done, model timing PASS** (27B Q8_0 `--dtype int8`, ROCm, rounds main, branch, main again; the rule is no cell below main by more than the largest main-again gap): greedy ids at width 2 equal main's (logits, generate, a 2154-token prompt); harness bitcheck 0 bad in 8 of 8 cells; `--profile` at width 2 puts llmx_delta_step at 8.2 ms, 4.8% of decode.
+
+| cell | main tok/s | branch tok/s | main again tok/s | branch/main |
+|---|---|---|---|---|
+| 4 MI50s tg128, depth 0 | 78.95 | 79.75 | 78.93 | +1.01% (spread 0.09%) |
+| 4 MI50s tg512, depth 0 | 78.54 | 79.35 | 78.54 | +1.04% (spread 0.08%) |
+| 4 MI50s pp512, pp2048 | 1315.43, 1401.32 | 1315.55, 1401.03 | 1314.86, 1400.80 | +0.01%, -0.02% |
+| 2 MI50s tg128, depth 0 | 48.69 | 49.12 | 48.84 | +0.88% (spread 0.99%) |
+| Qwen3.5-4B Q4_K_M, 1 MI50, tg128 | 149.14 | 150.01 | 149.13 | +0.58% (spread 0.17%) |
+
+  The prompt cells are level; the tg512 cells at depth 16384 (+3.13% at width 4, +4.94% at width 2) are within their 9 to 14% round spread and not claimed.
+- **Measured (harness, one MI50, 9 code pads, 8 cells, bitcheck 0 bad):** the branch's kernel text (P) against main's kernel (D0): -2.47 to -2.82 us a step (-11.4 to -14.5%), outside its own control band in 8 of 8 cells, P's slowest pad below D0's fastest in 8 of 8. Ablations: prefetch and loads alone (F2) -1.17 to -1.57 us, upper-wave products alone (PW) -1.07 to -1.81 us.
+- **Compiled (read, -O3 -ffp-contract=off, ROCm 7.2.1 clang), main to branch; gfx906 from the CMake build, gfx942 and gfx1151 from standalone builds of the kernel:**
+
+| target | VGPR | SGPR | spills, scratch | s_waitcnt | insns |
+|---|---|---|---|---|---|
+| gfx906 | 183 to 186 | 92, 92 | 0, 0 | 189 to 182 (vmcnt 42 to 39, lgkmcnt 151 to 146) | 4154 to 4151 |
+| gfx942 | 218 to 221 | 97, 97 | 0, 0 | 185 to 178 | 4068 to 4067 |
+| gfx1151 | 242 to 245 | 70 to 69 | 0, 0 | 200 to 190 | 4860 to 4861 |
+
+  gfx906 loads 97, stores 35 and barriers 7 on both sides; one block a compute unit either way (`__launch_bounds__(kThreads, 1)`), so the 3 VGPRs cost no wave.
+- **Left:** at the landing head, `rocm-isa` on a ROCm build for gfx906, gfx942 and gfx1151, and the landing gates for device code (AGENTS.md, Merge gates).
+- **Gotchas:** the harness's P is the product text renamed; its disassembly differs from the product kernel's only in one pc-relative `s_add_u32` literal, a layout constant, so it times the same code.
+
 ## Prompt attention tiles stage halves on wave64 (2026-11-29, branch perf/attention-tile-halves on perf/prefill-attn-depth)
 - **Goal:** the prompt tiles over an f16 cache stop widening K and V to floats in shared memory, so 27B prompts at depth 16384 lose less to attention.
 - **Done:** `attention_tile<DIM, REL, HALVES>` (`kernels/f32.gpu`): HALVES stages the halves in LDS, widens them in the products (`tile_values`, `v_fma_mix_f32` on gfx9) and loads the next tile's raw words a tile ahead; entries `llmx_attention_tile_h` and `llmx_attention_tile256_h` exist on wave64 alone, the backend takes them for an f16 cache where the module has them (`backend_core.hpp`). gfx906: 82 VGPRs and 0 B at 128 wide, 128 VGPRs and 108 B at 256 (the f32 staging 132 B). The plain tiles and `llmx_attention_rel_tile` keep 3b11cb028's gfx906 ISA (label numbers aside); gfx942, wave32 targets and CUDA keep its registers for them. `attention_tiles::check` and `check_long` require the `_h` launch on gfx9 and the same bits as an f32 cache of the same values, subnormal halves and negative zeros included.

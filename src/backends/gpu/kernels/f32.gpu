@@ -1535,7 +1535,8 @@ __device__ inline void query_mix_build(const QueryMixArgs& a, unsigned r, unsign
 }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix(QueryMixArgs a) { query_mix_build<12>(a, blockIdx.x, blockIdx.y); }
 // The calls whose mixes take at most four items each (backend_core.hpp, kQueryMixFew): 64 VGPRs where the full build takes 188, 0.54-0.80 of its time at 2304 values and the same bits.
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix4(QueryMixArgs a) { query_mix_build<4>(a, blockIdx.x, blockIdx.y); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix4(QueryMixArgs a) { const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_query_mix4_stop, blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x, 1024u); query_mix_build<4>(a, blockIdx.x, blockIdx.y); code_keep(pf); }
+GPU_CODE_STOP(llmx_query_mix4_stop)
 
 // A block a row of item 0's mix of N held items over all its queries: the row loads and its squares' sums once, then each query as query_mix_held sums it, the same bits.
 // One build a count, since a kernel takes the registers of its widest count; the row form takes a call's rows as its blocks, so the host sends it calls of at least a block a compute unit.
@@ -5029,12 +5030,18 @@ template <class Head> __device__ LLMX_FLAT void conv_ring_take(const ConvArgs& a
     __syncthreads();
 }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring_sum(ConvArgs a, LLMX_GRID_CONST ConvSum s) {
+    const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_conv_ring_sum_stop, blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x, 1024u);
     conv_ring_body(a, &s);
+    code_keep(pf);
 }
+GPU_CODE_STOP(llmx_conv_ring_sum_stop)
 // A one-row ring convolution of blocks of kThreads channels, its sum taken first where s.p is set, then the query mix of the rows it wrote as llmx_query_mix4's blocks of row 0.
 // Every block arrives at `bar` once its stores are done, the mix's blocks wait for the whole resident grid, and the last to pass zeroes `bar` (docs/src/backends-gpu.md).
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring_mix4(ConvArgs a, LLMX_GRID_CONST ConvSum s, QueryMixArgs m, unsigned* bar) {
+    // Each thread reads one line of the whole kernel's code first, since a decode step finds the mix's code cold.
+    const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_conv_ring_mix4_stop, blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x, 1024u);
     conv_ring_body(a, s.p ? &s : nullptr);
+    code_keep(pf);
     const unsigned grid = gridDim.x * gridDim.y, b = blockIdx.x + gridDim.x * blockIdx.y, blocks = m.item[0].nq + (m.count > 1 ? m.item[1].nq : 0);
     stores_sync();
     const bool first = threadIdx.x < GPU_WAVE;
@@ -5047,6 +5054,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring_mix4(ConvA
     query_mix_build<4, true>(m, 0, b);
     if (blocks > 1 && threadIdx.x == 0 && atomicAdd(bar, 1u) == grid + blocks - 1) atomicExch(bar, 0u);
 }
+GPU_CODE_STOP(llmx_conv_ring_mix4_stop)
 
 // A block a (row, query head, key part): softmax(scale q.k + bias, a zero-value sink logit) over the part's keys, bias[d] = sum_r rel[r] table[r][d] for d below extent.
 // A thread scores a key and kThreads / D threads a dimension take the chunk's values, an online maximum starting from the sink in part 0, and a row past gpu_shape::rel_part_keys(n) keys runs in parts the last block to finish merges.

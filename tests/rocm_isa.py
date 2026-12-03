@@ -9,7 +9,9 @@ import tempfile
 
 TARGETS = ["gfx906", "gfx942", "gfx1151"]
 # The kernels that prefetch their own code into L2.
-KERNELS = ["llmx_delta_step", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_route_step_f32", "llmx_route_step_bf16"]
+KERNELS = ["llmx_delta_step", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_route_step_f32", "llmx_route_step_bf16", "llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
+# Those bounded by a stop function after the kernel, whose prefetch ends at the symbol end exactly.
+STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
 # The end label sits at the kernel's last statement, so only its epilogue lies past it.
 END_SLACK = 64
 # The draws flush the member's host data path after each of their two phases (docs/src/backends-gpu.md, the collective).
@@ -129,8 +131,8 @@ LIT = re.compile(r"s_mov_b32 s\d+, (-?0x[0-9a-fA-F]+|-?\d+)$")
 VMEM = re.compile(r"^(?:flat|global)_(load|store)_\w+\s+(.*)$")
 
 
-def prefetch_finding(dis, start, size):
-    """None when the kernel's one code prefetch reads only its own code up to near its end, else what is wrong."""
+def prefetch_finding(dis, start, size, slack=END_SLACK):
+    """None when the kernel's one code prefetch reads only its own code up to within `slack` bytes of its end, else what is wrong."""
     end = start + size
     # gfx11's s_delay_alu only schedules, so it is not the instruction that follows.
     ins = [(int(m.group(2), 16), m.group(1).strip()) for m in (INS.search(l) for l in dis.splitlines()) if m and not m.group(1).startswith("s_delay_alu")]
@@ -152,7 +154,7 @@ def prefetch_finding(dis, start, size):
         return "end label %+d from pc 0x%x, not after it" % (lit, pc)
     if pc + lit > end:
         return "end label 0x%x past the symbol end 0x%x" % (pc + lit, end)
-    if end - (pc + lit) > END_SLACK:
+    if end - (pc + lit) > slack:
         return "end label 0x%x is %d B before the symbol end 0x%x, so the prefetch misses the kernel's tail" % (pc + lit, end - (pc + lit), end)
     lines = (lit + (pc & 63)) // 64
     last = (pc & ~63) + 64 * (lines - 1) + 4
@@ -518,6 +520,10 @@ def planted():
     for name, (text, fails) in cases.items():
         if (prefetch_finding(text, start, size) is not None) != fails:
             bad.append(name)
+    stop = lambda lit: dis((0x1100, "s_getpc_b64 s[4:5]"), (0x1104, "s_mov_b32 s6, 0x%x" % lit))
+    for name, text, fails in (("stop exact", stop(0x1efc), False), ("stop short", stop(0x1ef8), True), ("stop label", good, True), ("stop past", stop(0x1f00), True)):
+        if (prefetch_finding(text, start, size, 0) is not None) != fails:
+            bad.append(name)
     pf = [(0x100, "s_getpc_b64 s[8:9]"), (0x104, "s_mov_b32 s7, 0x508c")]
     early = {
         "early good": (dis(*pf, (0x10C, "global_load_dwordx4 v[34:37], v[2:3], off")), False),
@@ -718,7 +724,7 @@ def main():
         subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + bundle, "--targets=" + triple, "--output=" + co], check=True)
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
         notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
-        prefetching = [(k, prefetch_finding, "code prefetch inside the kernel") for k in KERNELS + [ROW] * (t in ROW_META)]
+        prefetching = [(k, (lambda d, s, n: prefetch_finding(d, s, n, 0)) if k in STOPPED else prefetch_finding, "code prefetch to the kernel's end" if k in STOPPED else "code prefetch inside the kernel") for k in KERNELS + [ROW] * (t in ROW_META)]
         row = [(ROW, lambda d, s, n: row_finding(d, notes, t), "two barriers, the counter behind its fence, state loads and stores, and registers as written")] if t in ROW_META else []
         # A target of 32-lane waves builds no one-row step.
         if t not in ROW_META and any(l.split()[-1:] == [ROW] for l in sym.splitlines()):

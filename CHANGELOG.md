@@ -28,6 +28,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - Long prompts over four MI50s read in larger passes by default, about 1 to 5% faster ([placement](docs/src/model-place.md)).
+- Inkling-2-Mini decodes about 6% faster on two MI50s (96.6 to 102.8 tok/s) and 5% on four ([kernel](docs/src/backends-gpu.md)).
 - Prompts at 16k context on the MI50 (gfx906) run about 2% faster on ROCm ([kernel](docs/src/backends-gpu.md)).
 - ROCm decode of Qwen 3.5-family models on MI50 is up to 1% faster, with earlier products in the delta step ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - On MI50, small Q4_K expert groups do less work during prompt processing ([GPU kernels](docs/src/backends-gpu.md)).

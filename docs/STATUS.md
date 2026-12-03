@@ -72,6 +72,17 @@ The [archive manifest](benchmarks/qwen38-q8-depth-20261019/manifest.json) identi
 - **Timing** (`bench --p 16 --n 128`, width 2, two MI50s, interleaved): tg128 at int8 reads main 83.23 / 82.77 / 83.24 / 78.03 / 81.43 tok/s against the fix 30.87 / 30.85 / 30.86 / 30.82 / 29.87; at f32, which the change does not reach, main 25.35 / 25.60 against the fix 25.44. Main's int8 figure is not a speed of the model: its NaN routes every token to the same experts, and `--profile` gives `llmx_routed_nvfp4` 21.1 ms of decode on main at int8 against 98.7 ms on main at f32 and 102.5 ms on the fix at int8, so the fix restores the routed traffic rather than slowing a kernel.
 - **Left:** the hosted run and the landing gates at the stack's head.
 - **Gotchas:** `llmx_routed_nvfp4` is the F32 routed kernel at every dtype and takes 53 to 61% of Inkling-2-Mini-UD-Q4_K_XL's decode at width 2; an integer NVFP4 routed path is the next speed step there.
+## Inkling conv and mix code prefetch (2026-12-03, branch products/conv-code-prefetch on main 451750ca8)
+- **Goal:** Inkling-2-Mini int8 decode on two and four MI50s stops waiting on the cold code of its ring convolution and query mix kernels.
+- **Done:** `llmx_conv_ring_mix4`, `llmx_conv_ring_sum` and `llmx_query_mix4` read their whole code into L2 at entry, a 64-byte line a thread, bounded by an empty hidden function right after each kernel (`GPU_CODE_PREFETCH_TO`, `GPU_CODE_STOP` in `kernels/port.h`, docs/src/backends-gpu.md, `depthwise_conv_mix`); `rocm-isa` holds each bound to the symbol end on gfx906, gfx942 and gfx1151 with planted faults.
+- **Measured:** Inkling-2-Mini Q8_0 int8, ROCm, MI50, bench --p 512 --n 128, 8 rotated processes an arm, medians, prediction and rule frozen first: tg128 at tensor width 2 96.61 (main, two builds 96.56 and 96.66) to 102.75 tok/s (+6.4%), with mix4 alone 99.82 and mix4 with its prefetch off 96.50; at width 4 92.38 (92.44, 92.31) to 97.49 (+5.5%), mix4 alone 95.25, off 92.20; pp512 within the controls at both widths (1937 to 1944, 2467 to 2467).
+  Text the same as main at both widths.
+  Launches per decode token on each card at width 2, from a rocprofv3 kernel trace of 32 tokens: `llmx_conv_ring_mix4` 42, `llmx_conv_ring_sum` 53, `llmx_query_mix4` 24.
+- **Compiled code:** gfx906 llmx_conv_ring_mix4: 47884 to 49028 bytes, 66 to 67 VGPRs, scalar spills 82 to 104, private segment 104 to 72 bytes, no scratch instructions in either; the loops keep main's lane spills within 2 each, and the added reloads sit in straight code a wave runs once, where a three-deep loop of main is straight in the branch with per-use reloads and the same arithmetic.
+  gfx942: scalar spills 106 to 102, VGPRs 81 both; gfx1151: no spills in either, VGPRs 67 both.
+- **Gates:** rocm-isa on the all-target ROCm build, cuda-sass on the CUDA build, the Vulkan build, dead-code and docs.
+- **Left:** landing.
+- **Gotchas:** the label form (`GPU_CODE_PREFETCH`) covered only 63 percent of mix4 on gfx906, since the compiler does not place the last statement last; Inkling-2-Mini-UD-Q4_K_XL int8 at width 2 prints a run of one token on main as well, which this change does not touch.
 
 ## Two-card Vulkan hold on AMD Windows drivers (2026-12-03, fix/vulkan-two-card-hold on main 451750ca8)
 

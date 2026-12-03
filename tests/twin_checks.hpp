@@ -852,6 +852,88 @@ inline void twin_products(Backend& g, const DeviceCaps& caps, Dtype dt, const La
 }
 
 
+// llmx_delta_step_row against llmx_delta_step, bit for bit: one-row views run alone, which take the row kernel on 64-lane waves, and again beside views of two rows, which send the launch to the twin.
+// It covers the tensor-width 2 and 4 shards, forms 0 to 3, 1 to 64 views of distinct rows, fresh and held histories, in place and to another slot, and which kernel ran; 64 views leave no room for a two-row view and are held to the base's ops.
+inline void delta_step_row_bits(Backend& g, const DeviceCaps& caps, const Launches& launches, const Require& require) {
+    using namespace backend;
+    const auto same = [](const std::vector<float>& a, const std::vector<float>& b) { return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0; };
+    struct Shape {
+        size_t hk, hv, nin;
+    };
+    const size_t kd = 128, vd = 128, hist[5] = {1, 2, 3, 100, 7};
+    const auto times = [](const std::map<std::string, size_t>& m, const char* k) { const auto it = m.find(k); return it == m.end() ? size_t(0) : it->second; };
+    size_t cases = 0, row_launches = 0, twin_launches = 0;
+    for (const Shape& sp : {Shape{4, 12, 640}, Shape{8, 24, 2560}}) {
+        const StateShape sh{sp.hk, sp.hv, kd, vd};
+        const size_t C = sh.channels(), V = sp.hv * vd, E = sp.nin, F = sh.slot_floats();
+        const std::vector<uint8_t> wqkv = q8_matrix(E, C, 401), wgate = q8_matrix(E, V, 402), wa8 = q8_matrix(E, sp.hv, 412), wb8 = q8_matrix(E, sp.hv, 413);
+        const std::vector<float> wa = row_classes::values(sp.hv * E, 404, 0.02f), wb = row_classes::values(sp.hv * E, 405, 0.02f);
+        std::vector<uint16_t> wa16(wa.size());
+        for (size_t i = 0; i < wa.size(); ++i) wa16[i] = f32_to_bf16(wa[i]);
+        std::vector<float> a = row_classes::values(sp.hv, 406, 1.0f), dt = row_classes::values(sp.hv, 407, 0.5f), nw = row_classes::values(vd, 408, 1.0f), cw = row_classes::values(C * kConvTaps, 409, 0.5f);
+        for (float& v : a) v = -std::fabs(v) - 0.05f;
+        auto qb = g.adopt(wqkv.data(), wqkv.size()), gb = g.adopt(wgate.data(), wgate.size()), ab = g.adopt(wa.data(), wa.size() * 4), bb = g.adopt(wb.data(), wb.size() * 4), ab8 = g.adopt(wa8.data(), wa8.size()),
+             bb8 = g.adopt(wb8.data(), wb8.size()), ab16 = g.adopt(wa16.data(), wa16.size() * 2), ap = g.adopt(a.data(), a.size() * 4), db = g.adopt(dt.data(), dt.size() * 4), nb = g.adopt(nw.data(), nw.size() * 4),
+             cb = g.adopt(cw.data(), cw.size() * 4);
+        for (const size_t n : {size_t(1), size_t(2), size_t(4), size_t(8), size_t(64)})
+            for (int form = 0; form < 4; ++form)
+                for (const bool fresh : {true, false})
+                    for (const bool in_place : {true, false}) {
+                        // The fewest two-row views beside the n that fill half the compute units, as delta_holds asks of a launch of several rows a view; none where 64 views leave no room.
+                        size_t extra = 1;
+                        while (2 * (n + extra) * sp.hv < caps.compute_units) ++extra;
+                        if (n + extra > 64) extra = 0;
+                        const size_t total = n + extra, rows = n + 2 * extra, slots = 2 * total;
+                        const bool q8 = form == 1 || form == 2, bf = form == 3;
+                        const Dtype dt_ = form == 1 ? Dtype::f32 : form == 2 ? Dtype::int8 : Dtype::f16;
+                        const NormGate ng = form % 2 ? NormGate::silu : NormGate::sigmoid;
+                        const std::string at = std::to_string(sp.hv) + "/" + std::to_string(sp.hk) + " heads, " + std::to_string(n) + " views, form " + std::to_string(form) + (fresh ? ", fresh" : ", held") +
+                                               (in_place ? ", in place" : ", two slots");
+                        const std::vector<float> mixed = row_classes::values(rows * E, 420 + (uint32_t)n, 1.0f), state = row_classes::values(slots * F, 410, 0.1f);
+                        auto mb = g.adopt(mixed.data(), mixed.size() * 4);
+                        struct Arm {
+                            std::unique_ptr<StateStorage> st;
+                            BufferPtr raw, conv, gate, ab, out;
+                        };
+                        Arm arm[2];
+                        std::map<std::string, size_t> ran[2];
+                        for (int k = 0; k < 2; ++k) {
+                            // Arm 0 is the one-row views alone; arm 1 the same views with the two-row views after them, or the base's ops where there are none.
+                            const size_t nv = k ? total : n, nr = k ? rows : n;
+                            arm[k] = Arm{g.state_alloc(1, slots, sh), g.alloc(rows * C * 4), g.alloc(rows * C * 4), g.alloc(rows * V * 4), g.alloc(2 * rows * sp.hv * 4), g.alloc(rows * V * 4)};
+                            g.write(arm[k].st->layer(0), 0, state.data(), state.size() * 4);
+                            std::vector<StateView> views;
+                            std::vector<RowRun> runs;
+                            for (size_t v = 0; v < nv; ++v) views.push_back(StateView{arm[k].st.get(), v, in_place ? v : total + v, v < n ? fresh ? 0 : hist[v % 5] : 2, v < n ? size_t(1) : size_t(2)});
+                            for (size_t r = 0; r < nr; ++r) runs.push_back(RowRun{r + 1, 1});
+                            const DeltaStep d{Projection{{quant::GGML_TYPE_Q8_0, {qb.get(), 0}}, {arm[k].raw.get(), 0}, C},
+                                              Projection{{quant::GGML_TYPE_Q8_0, {gb.get(), 0}}, {arm[k].gate.get(), 0}, V},
+                                              Projection{{q8 ? quant::GGML_TYPE_Q8_0 : bf ? quant::GGML_TYPE_BF16 : quant::GGML_TYPE_F32, {q8 ? ab8.get() : bf ? ab16.get() : ab.get(), 0}}, {arm[k].ab.get(), 0}, sp.hv},
+                                              Projection{{q8 ? quant::GGML_TYPE_Q8_0 : quant::GGML_TYPE_F32, {q8 ? bb8.get() : bb.get(), 0}}, {arm[k].ab.get(), rows * sp.hv}, sp.hv},
+                                              {cb.get(), 0}, {ap.get(), 0}, {db.get(), 0}, {nb.get(), 0}, {arm[k].conv.get(), 0}, {arm[k].out.get(), 0}, 1e-6f, ng};
+                            launches(g);
+                            if (k && !extra) g.Backend::delta_step(d, {mb.get(), 0}, E, nr, 0, views.data(), nv, RowRuns{runs.data(), nr}, dt_);
+                            else g.delta_step(d, {mb.get(), 0}, E, nr, 0, views.data(), nv, RowRuns{runs.data(), nr}, dt_);
+                            ran[k] = launches(g);
+                        }
+                        const bool row = caps.subgroup_size == 64;
+                        require(times(ran[0], "llmx_delta_step_row") == (row ? 1u : 0u) && times(ran[0], "llmx_delta_step") == (row ? 0u : 1u),
+                                std::string(row ? "views of one row are one llmx_delta_step_row launch, " : "a device without 64-lane waves runs llmx_delta_step, ") + at);
+                        require(!times(ran[1], "llmx_delta_step_row") && times(ran[1], "llmx_delta_step") == (extra ? 1u : 0u), "a launch with a view of two rows is one llmx_delta_step launch, " + at);
+                        require(same(read(g, *arm[0].raw, n * C), read(g, *arm[1].raw, n * C)) && same(read(g, *arm[0].gate, n * V), read(g, *arm[1].gate, n * V)), "the qkv and gate rows are the twin's, " + at);
+                        require(same(read(g, *arm[0].ab, n * sp.hv), read(g, *arm[1].ab, n * sp.hv)) && same(read(g, *arm[0].ab, n * sp.hv, rows * sp.hv), read(g, *arm[1].ab, n * sp.hv, rows * sp.hv)),
+                                "alpha and beta are the twin's, " + at);
+                        require(same(read(g, *arm[0].out, n * V), read(g, *arm[1].out, n * V)), "the output is the twin's, " + at);
+                        bool st = same(read(g, arm[0].st->layer(0), n * F), read(g, arm[1].st->layer(0), n * F));
+                        if (!in_place) st = st && same(read(g, arm[0].st->layer(0), n * F, total * F), read(g, arm[1].st->layer(0), n * F, total * F));
+                        require(st, "the views' state slots are the twin's, " + at);
+                        ++cases, row_launches += times(ran[0], "llmx_delta_step_row"), twin_launches += times(ran[1], "llmx_delta_step");
+                    }
+    }
+    std::printf("delta_step_row_bits: %zu cases compared, %zu llmx_delta_step_row launches, %zu llmx_delta_step launches beside them\n", cases, row_launches, twin_launches);
+    std::fflush(stdout);
+}
+
 // delta_step of a linear-attention layer against the base calls (Backend::delta_step), bit for bit in every slot both write but the conv, both state slots and the output product.
 // It covers the tensor-width shard shapes and other head widths, 1 to 8 rows a view over histories of 0, 1, 2 and 100, one view and three, f32, f16 and int8, F32, Q8_0 and BF16 with F32 alpha and beta, generated rows, and which launches ran.
 inline void delta_step_bits(Backend& g, const DeviceCaps& caps, const Launches& launches, const Require& require) {
@@ -953,11 +1035,14 @@ inline void delta_step_bits(Backend& g, const DeviceCaps& caps, const Launches& 
                 const auto fused = launches(g);
                 bool holds = width && views_at.size() <= 64;
                 for (const auto& [nq, len] : views_at) holds = holds && nq <= 8;
+                // Views of one row each at 128 wide heads take the row kernel on 64-lane waves (backend_core.hpp delta_row), every other step the twin.
+                const bool row = rows == views_at.size() && sp.kd == 128 && sp.vd == 128 && caps.subgroup_size == 64;
                 // Alpha and beta of every type and class take the fused step, read from the base's products where it has no order of its own for them (backend_core.hpp delta_form).
                 // Views of several rows take the fused step only where its blocks, one a (view, V head), fill half the compute units.
                 if (rows > views_at.size() && 2 * views_at.size() * sp.hv < caps.compute_units) holds = false;
                 require(!base.count("llmx_delta_step"), "the base's delta_step launches no fused kernel, " + at);
-                require(fused.count("llmx_delta_step") == (holds ? 1u : 0u), std::string(holds ? "delta_step is one fused launch, " : "a step outside the limits runs the base's ops, ") + at);
+                require(fused.count("llmx_delta_step") + fused.count("llmx_delta_step_row") == (holds ? 1u : 0u), std::string(holds ? "delta_step is one fused launch, " : "a step outside the limits runs the base's ops, ") + at);
+                require(fused.count("llmx_delta_step_row") == (holds && row ? 1u : 0u), std::string(holds && row ? "one-row views at 128 wide heads take llmx_delta_step_row, " : "a step outside the row kernel's shape does not launch it, ") + at);
                 if (holds) require(!fused.count("llmx_gated_delta_rule_short") && !fused.count("llmx_causal_conv_silu") && !fused.count("llmx_gated_rms_norm"), "the fused step runs no chain op, " + at);
                 require(same(read(g, *arm[0].raw, rows * C), read(g, *arm[1].raw, rows * C)), "the qkv rows are the base's, " + at);
                 require(same(read(g, *arm[0].gate, rows * V), read(g, *arm[1].gate, rows * V)), "the gate rows are the base's, " + at);
@@ -981,8 +1066,10 @@ inline void delta_step_bits(Backend& g, const DeviceCaps& caps, const Launches& 
                           {cb.get(), 0}, {ap.get(), 0}, {db.get(), 0}, {nb.get(), 0}, {conv.get(), 0}, {out.get(), 0}, 1e-6f, NormGate::silu};
         launches(g);
         g.delta_step(d, {mb.get(), 0}, E, rows, 0, many.data(), rows, RowRuns{each.data(), rows}, Dtype::int8);
-        require(!launches(g).count("llmx_delta_step"), "a step of 65 views runs the base's ops, " + shape);
+        const auto ran = launches(g);
+        require(!ran.count("llmx_delta_step") && !ran.count("llmx_delta_step_row"), "a step of 65 views runs the base's ops, " + shape);
     }
+    delta_step_row_bits(g, caps, launches, require);
 }
 
 // The witnesses that read the device's caps and profile: the F16 half tile, the Q8_0 and MXFP4 decode rows against the host's order, and a decode call's columns each its column alone.

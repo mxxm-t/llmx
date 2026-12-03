@@ -8213,6 +8213,164 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step(DeltaS
     GPU_CODE_END(llmx_delta_step_end);
 }
 
+// llmx_delta_step for views of one row each at kd = vd = 128 on 64-lane waves, its twin's bits (docs/src/backends-gpu.md, delta_step).
+// Waves 0 and 1 run the q and k conv and norm, waves 2 and 3 alpha and beta, and wave 0 the gated norm, so a block takes two barriers.
+#if GPU_WAVE == 64
+extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step_row(DeltaStepArgs A) {
+    constexpr unsigned kRows = 16, P = 4;
+    typedef float v4f __attribute__((ext_vector_type(4)));
+    static_assert(kThreads == 256 && GPU_WAVE == 64, "four waves of 64 lanes a block");
+    __shared__ float kn[128], qn[128], cq[128], ck[128], vs[128], osh[128], beta_s, decay_s;
+    const unsigned kd = A.kd, vd = A.vd, C = A.C, k_heads = A.k_heads, v_heads = A.v_heads;
+    const unsigned v = blockIdx.x / v_heads, j = blockIdx.x - v * v_heads;
+    const unsigned lid = threadIdx.x, part = lid & 7u, c = (lid >> 3u) * P, wave = lid >> 6u, lane = lid & 63u;
+
+    const unsigned qk = k_heads * kd, kh = j % k_heads;
+    const GPU_CONSTANT_SPACE unsigned* tab = (const GPU_CONSTANT_SPACE unsigned*)A.tab;
+    const unsigned row0 = tab[1 + 5 * v], len = tab[3 + 5 * v];
+    const bool fresh = len == 0u;
+    float* st = A.st;
+    const unsigned pf = GPU_CODE_PREFETCH(llmx_delta_step_row_end, blockIdx.x + gridDim.x * threadIdx.x, 448u);
+    const float* csrc = A.st + tab[4 + 5 * v] * A.slot + A.carried;
+    float* cdst = A.st + tab[5 + 5 * v] * A.slot + A.carried;
+    const unsigned long long orow = ((unsigned long long)row0 * v_heads + j) * vd;
+    const auto raw = [&](unsigned t, unsigned cc) { return len + t >= 3u ? csrc[(unsigned long long)t * C + cc] : 0.0f; };
+    const auto conv1 = [&](unsigned cc, float& k0, float& k1, float& k2) {
+        const float w0 = A.cw[4ull * cc], w1 = A.cw[4ull * cc + 1], w2 = A.cw[4ull * cc + 2], w3 = A.cw[4ull * cc + 3];
+        const float win0 = raw(0, cc), win1 = raw(1, cc), win2 = raw(2, cc), now = A.x[(unsigned long long)row0 * C + cc];
+        float acc = w0 * win0;
+        acc = fmaf(w1, win1, acc);
+        acc = fmaf(w2, win2, acc);
+        acc = fmaf(w3, now, acc);
+        k0 = win1, k1 = win2, k2 = now;
+        return acc / (1.0f + expf(-acc));
+    };
+    const auto qknorm = [&](bool is_k, float* rs, float c0, float c1, unsigned lane) {
+        rs[lane] = c0, rs[lane + 64u] = c1;
+        // The wave's own lanes wrote rs above, so its eight chains read it without a barrier.
+        const unsigned part = lane & 7u;
+        float ss = 0.0f;
+#pragma unroll
+        for (unsigned ii = 0; ii < 16u; ++ii) {
+            const float xx = rs[part + 8u * ii];
+            ss = fmaf(xx, xx, ss);
+        }
+        const float inv = 1.0f / sqrtf(lanes8(ss) + A.eps);
+        if (is_k) kn[lane] = c0 * inv, kn[lane + 64u] = c1 * inv;
+        else qn[lane] = c0 * inv * A.scale, qn[lane + 64u] = c1 * inv * A.scale;
+    };
+    const auto gate = [&](bool is_b, float sum) {
+        if (is_b) beta_s = 1.0f / (1.0f + expf(-sum));
+        else {
+            const float xg = sum + A.dt_bias[j];
+            const float sp = xg > 20.0f ? xg : log1p_of(expf(xg));
+            const float decay = expf(A.a[j] * sp);
+            decay_s = decay < 1.17549435e-38f ? 0.0f : decay;
+        }
+    };
+    const auto onorm = [&](float xv0, float xv1, float nw0, float nw1, float zz0, float zz1, unsigned lane) {
+        float a = fmaf(xv0, xv0, 0.0f) + fmaf(xv1, xv1, 0.0f);
+#pragma unroll
+        for (int h = 32; h > 0; h >>= 1) a += shuffle_down(a, h);
+        const float rr = 1.0f / sqrtf(__shfl(a, 0) / (float)vd + A.neps);
+        const float g0 = A.sig ? 1.0f / (1.0f + expf(-zz0)) : zz0 / (1.0f + expf(-zz0));
+        const float g1 = A.sig ? 1.0f / (1.0f + expf(-zz1)) : zz1 / (1.0f + expf(-zz1));
+        const float val0 = xv0 * (rr * nw0) * g0, val1 = xv1 * (rr * nw1) * g1;
+        A.o[orow + lane] = val0;
+        A.o[orow + lane + 64u] = val1;
+        twin_at(val0, orow + lane, A.tq, A.td, A.ts, A.tlevel, A.tm, A.major);
+        twin_at(val1, orow + lane + 64u, A.tq, A.td, A.ts, A.tlevel, A.tm, A.major);
+    };
+
+    const unsigned long long matrix = (unsigned long long)j * kd * vd + c;
+    const unsigned long long src = tab[4 + 5 * v] * A.slot + matrix, dst = tab[5 + 5 * v] * A.slot + matrix;
+    float s[P][kRows], nw0 = 0.0f, nw1 = 0.0f, zz0 = 0.0f, zz1 = 0.0f;
+#pragma unroll
+    for (unsigned ii = 0; ii < kRows; ++ii) {
+        const v4f* p = (const v4f*)&st[src + (unsigned long long)(part + 8u * ii) * vd];
+        const v4f q = fresh ? v4f{0.0f, 0.0f, 0.0f, 0.0f} : GPU_STATE_LOAD(p);
+        s[0][ii] = q.x, s[1][ii] = q.y, s[2][ii] = q.z, s[3][ii] = q.w;
+    }
+    if (wave < 2u) {
+        const bool is_k = wave == 1u;
+        const unsigned ch = (is_k ? qk : 0u) + kh * kd + lane;
+        float q0, q1, q2, r0, r1, r2;
+        const float c0 = conv1(ch, q0, q1, q2), c1 = conv1(ch + 64u, r0, r1, r2);
+        {
+            const unsigned cc = 2u * qk + j * vd + lid;
+            float k0, k1, k2;
+            vs[lid] = conv1(cc, k0, k1, k2);
+            float* d = cdst + cc;
+            d[0] = k0, d[C] = k1, d[2ull * C] = k2;
+        }
+        if (!is_k) nw0 = A.nw[lane], nw1 = A.nw[lane + 64u], zz0 = A.z[orow + lane], zz1 = A.z[orow + lane + 64u];
+        qknorm(is_k, is_k ? ck : cq, c0, c1, lane);
+        // The q and k channels' carried rows: each wave that read them counts itself, q and k apart, and the last one writes them.
+        // The fence holds the count behind the wave's loads of those rows, since no barrier lies between them.
+        unsigned* cnt = A.counter + (is_k ? gridDim.x / v_heads * k_heads : 0u) + v * k_heads + kh;
+        int lastv = 0;
+        __threadfence();
+        if (lane == 0u) lastv = atomicAdd(cnt, 1u) == v_heads / k_heads - 1u;
+        lastv = __shfl(lastv, 0);
+        if (lastv) __threadfence();
+        if (lastv && lane == 0u) *cnt = 0u;
+        if (lastv) {
+            float* d = cdst + ch;
+            d[0] = q0, d[C] = q1, d[2ull * C] = q2;
+            d[64] = r0, d[C + 64ull] = r1, d[2ull * C + 64ull] = r2;
+        }
+    } else {
+        const bool is_b = wave == 3u;
+        const unsigned blocks = A.E / 32u;
+        const unsigned char* w = is_b ? A.wb : A.wa;
+        float* out = is_b ? A.bo : A.ao;
+        const unsigned long long at = (unsigned long long)row0 * v_heads + j;
+        const float sum = A.form == 3u ? out[at] : A.form == 2u ? q8_half_row(w + (unsigned long long)j * blocks * kQ8, A.xq + (unsigned long long)row0 * A.E, A.xd + (unsigned long long)row0 * blocks, blocks) : A.form == 1u ? exact_sum<ExactQ8>(w, A.mixed + (unsigned long long)row0 * A.E, A.E, j) : exact_sum<ExactF32>(w, A.mixed + (unsigned long long)row0 * A.E, A.E, j);
+        if (lane == 0u) {
+            if (A.form != 3u) out[at] = sum;
+            gate(is_b, sum);
+        }
+    }
+    code_keep(pf);
+    __syncthreads();
+    {
+        const float decay = decay_s, beta = beta_s;
+        float m[P];
+#pragma unroll
+        for (unsigned k = 0; k < P; ++k) {
+            float mp = 0.0f;
+#pragma unroll
+            for (unsigned ii = 0; ii < kRows; ++ii) {
+                s[k][ii] = s[k][ii] * decay;
+                mp = fmaf(s[k][ii], kn[part + 8u * ii], mp);
+            }
+            m[k] = lanes8(mp);
+        }
+#pragma unroll
+        for (unsigned k = 0; k < P; ++k) {
+            const float d = beta * (vs[c + k] + -m[k]);
+            float op = 0.0f;
+#pragma unroll
+            for (unsigned ii = 0; ii < kRows; ++ii) {
+                s[k][ii] = fmaf(kn[part + 8u * ii], d, s[k][ii]);
+                op = fmaf(s[k][ii], qn[part + 8u * ii], op);
+            }
+            const float res = lanes8(op);
+            if (part == 0u) osh[c + k] = res;
+        }
+    }
+    __syncthreads();
+    if (wave == 0u) onorm(osh[lane], osh[lane + 64u], nw0, nw1, zz0, zz1, lane);
+#pragma unroll
+    for (unsigned ii = 0; ii < kRows; ++ii) {
+        v4f* p = (v4f*)&st[dst + (unsigned long long)(part + 8u * ii) * vd];
+        const v4f q = v4f{s[0][ii], s[1][ii], s[2][ii], s[3][ii]};
+        GPU_STATE_STORE(q, p);
+    }
+    GPU_CODE_END(llmx_delta_step_row_end);
+}
+#endif
+
 // The device expert cache (backend.hpp ExpertSlots, ExpertRing), the Vulkan backend's expert_mark, expert_wave, expert_pull and expert_round in the same layout and order.
 // A step marks its picked experts, then each wave gives up to `ring` missing experts slots and the reader fills the ring, the pull copies them in, and a round runs the entries whose experts are in.
 constexpr unsigned kExpertPicked = 1u, kExpertDone = 2u, kExpertPulled = 4u;

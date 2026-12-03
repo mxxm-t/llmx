@@ -29,6 +29,101 @@ WAIT = re.compile(r"(vmcnt|lgkmcnt)\((\d+)\)")
 # The kernel whose code read goes out before its first vector load, so the read runs under the state's loads.
 EARLY = "llmx_delta_step"
 
+# The one-row delta step on the 64-lane targets: its registers as built, and its state's sixteen vectors a direction, which pass the caches on gfx906 alone.
+ROW = "llmx_delta_step_row"
+ROW_META = {"gfx906": {".vgpr_count": "149", ".sgpr_count": "65"}, "gfx942": {".vgpr_count": "162", ".sgpr_count": "65"}}
+ROW_VECTORS = 16
+# The state pointer's offset in the kernel's arguments (DeltaStepArgs::st).
+ROW_STATE = 0x50
+# The cache drop of a fence as each held target writes it: gfx906 drops its L1, gfx942 invalidates after the write-back it waited for.
+DROP = ("buffer_wbinvl1", "buffer_inv")
+ROW_DROP = {"gfx906": "buffer_wbinvl1_vol", "gfx942": "buffer_inv sc1"}
+ROW_WRITEBACK = {"gfx942": "buffer_wbl2"}
+# The flag that makes the counter's atomic return its old value.
+ROW_RETURN = {"gfx906": "glc", "gfx942": "sc0"}
+# The stores the last wave of a K head makes after the counter: the q or k channels' six carried values and the counter's reset.
+ROW_LAST = 7
+LANE = re.compile(r"^v_and_b32\w* v\d+, 63, v\d+$")
+# Instructions that write vcc without naming it.
+VCC_WRITE = re.compile(r"^v_\w*_co_u32_e32|^v_(?:addc|subb|subbrev)_co_u32_e32|^v_cmpx?_\w+_e32|^v_div_scale")
+
+
+def row_count_walk(rows, add, target):
+    """None when every path from the counter to the first barrier waits for the counter before it reads its value or reaches memory, loads nothing, and stores only the last wave's values behind its acquire, else what is wrong.
+
+    The last wave is the exec mask of a compare of the counter's broadcast value; a branch on that mask decides it on the path it takes.
+    """
+    at = {a: i for i, (a, _) in enumerate(rows)}
+    got = regs(rows[add][1].split(None, 1)[1].split(",")[0])
+    stores, seen = set(), set()
+    # waited, acquired, masked, last-wave value on this path, the broadcast's registers, the compare's, masks derived from it, the last saveexec's kind.
+    todo = [(add + 1, False, False, False, None, frozenset(), frozenset(), frozenset(), None)]
+    while todo:
+        state = todo.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        i, waited_, acq, masked, lastv, bperm, last, derived, sv = state
+        if i >= len(rows):
+            return "a path from the counter leaves the kernel"
+        addr, text = rows[i]
+        op, _, rest = text.partition(" ")
+        ops = [o.strip() for o in rest.split(",")]
+        if op == "s_barrier":
+            if not waited_:
+                return "a path reaches the barrier at 0x%x without the counter's wait" % addr
+            continue
+        if op == "s_endpgm":
+            return "a path from the counter ends without a barrier"
+        m = VMEM.match(text)
+        if not waited_ and (regs(rest) & got or m or op.startswith(DROP) or op.startswith(("global_atomic", "buffer_"))):
+            return "%s at 0x%x runs before the counter's own wait on a path" % (op, addr)
+        if waited(text):
+            waited_ = True
+        if (m and m.group(1) == "load") or op.startswith(("buffer_load", "global_atomic")):
+            return "%s at 0x%x reads memory after the counter, before the barrier" % (op, addr)
+        if m and lastv is not False:
+            if not (masked and acq):
+                return "the store at 0x%x after the counter is not under the last wave's mask behind its acquire" % addr
+            stores.add(i)
+        if op.startswith(DROP):
+            if not text.startswith(ROW_DROP[target]):
+                return "%s at 0x%x is not the cache drop of %s" % (text, addr, target)
+            acq = acq or masked
+        if op.startswith("ds_bpermute"):
+            bperm = frozenset(regs(ops[0]))
+        if op.startswith("v_cmp_ne_u32") and len(ops) == 3 and ops[1] == "0" and regs(ops[2]) and regs(ops[2]) <= bperm:
+            last, derived = frozenset(regs(ops[0])), frozenset()
+        if op == "s_and_b64" and last and (regs(ops[1]) | regs(ops[2])) & last:
+            derived = derived | frozenset(regs(ops[0]))
+        branch = op == "s_branch" or op.startswith("s_cbranch")
+        if op == "s_and_saveexec_b64":
+            src = frozenset(regs(ops[1]))
+            sv = "direct" if last and src == last else "derived" if derived and src <= derived else None
+            masked = masked or sv is not None
+        elif op == "s_or_b64" and ops[:2] == ["exec", "exec"]:
+            masked, sv = False, None
+        elif not branch:
+            sv = None
+        if branch:
+            n = int(rest.split()[0])
+            to = at.get(addr + 4 + 4 * (n - 65536 * (n >= 32768)))
+            if to is None:
+                return "the branch at 0x%x leaves the kernel" % addr
+            # A taken execz on the last wave's own mask means no lane is the last; a taken execnz on a mask derived from it means one is.
+            taken = False if op == "s_cbranch_execz" and sv == "direct" else True if op == "s_cbranch_execnz" and sv else lastv
+            fall = True if op == "s_cbranch_execz" and sv == "direct" else False if op == "s_cbranch_execnz" and sv == "direct" else lastv
+            if lastv is None or taken == lastv:
+                todo.append((to, waited_, acq, masked, taken, bperm, last, derived, sv))
+            if op != "s_branch" and (lastv is None or fall == lastv):
+                todo.append((i + 1, waited_, acq, masked, fall, bperm, last, derived, sv))
+            continue
+        todo.append((i + 1, waited_, acq, masked, lastv, bperm, last, derived, sv))
+    if len(stores) != ROW_LAST:
+        return "%d stores after the counter, want the last wave's %d" % (len(stores), ROW_LAST)
+    return None
+
+
 INS = re.compile(r"^\s+(\S.*?)\s*//\s*([0-9A-Fa-f]+):")
 LIT = re.compile(r"s_mov_b32 s\d+, (-?0x[0-9a-fA-F]+|-?\d+)$")
 VMEM = re.compile(r"^(?:flat|global)_(load|store)_\w+\s+(.*)$")
@@ -128,18 +223,114 @@ def flush_finding(dis):
     return None
 
 
-def spill_finding(notes, kernel):
-    """None when the kernel's metadata reports no scratch and no spilled register, else what is wrong."""
+def metadata(notes, kernel):
+    """The kernel's own metadata keys, or None without the kernel."""
     for block in re.split(r"^  - (?=\.)", notes, flags=re.M):
         # A kernel's own keys sit four columns in, its arguments' deeper; the split takes the first key's columns.
         keys = dict(re.findall(r"^(?: {4})?(\.\w+): +(\S+)$", block, flags=re.M))
-        if keys.get(".name") != kernel:
+        if keys.get(".name") == kernel:
+            return keys
+    return None
+
+
+def spill_finding(notes, kernel):
+    """None when the kernel's metadata reports no scratch and no spilled register, else what is wrong."""
+    for keys in [metadata(notes, kernel)]:
+        if keys is None:
             continue
         # The scratch size is a required key; the spill counts are optional and code object v4 has no dynamic stack key, so those hold where they are present.
         want = {".private_segment_fixed_size": "0", ".sgpr_spill_count": "0", ".vgpr_spill_count": "0", ".uses_dynamic_stack": "false"}
         wrong = ["%s %s" % (k, keys.get(k, "absent")) for k, v in want.items() if keys.get(k, "absent" if k == ".private_segment_fixed_size" else v) != v]
         return ", ".join(wrong) or None
     return "no metadata"
+
+
+def row_finding(dis, notes, target):
+    """None when the one-row delta step holds its two barriers, its one counter under a lane mask behind a waited fence, its state past the caches on gfx906 alone, no scalar read of the state and its registers without a spill, else what is wrong.
+
+    Places are found by text order, and the lane mask by the compare that last names its register.
+    """
+    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
+    at = lambda pre, lo, hi: [i for i in range(lo, hi) if ins[i].startswith(pre)]
+    bars, add = at("s_barrier", 0, len(ins)), at("global_atomic_add", 0, len(ins))
+    if len(bars) != 2 or len(add) != 1:
+        return "%d barriers and %d counters, want two and one" % (len(bars), len(add))
+    # The fence is a wait for the wave's loads and stores and then the cache drop, with no memory access from the wait to the counter.
+    wb = [i for i in range(add[0]) if ins[i].startswith(DROP)]
+    if not wb:
+        return "no cache drop before the counter"
+    if not ins[wb[-1]].startswith(ROW_DROP[target]):
+        return "%s is not the cache drop of %s" % (ins[wb[-1]], target)
+    wait = next((i for i in range(wb[-1] - 1, -1, -1) if waited(ins[i]) or VMEM.match(ins[i])), None)
+    if wait is None or not waited(ins[wait]):
+        return "the fence before the counter does not wait for the wave's memory accesses"
+    if target in ROW_WRITEBACK:
+        lo = max([i for i in range(wait) if VMEM.match(ins[i])], default=-1)
+        if not any(ins[i].startswith(ROW_WRITEBACK[target]) for i in range(lo + 1, wait)):
+            return "no %s between the wave's last access and the fence's wait" % ROW_WRITEBACK[target]
+    if ROW_RETURN[target] not in ins[add[0]].replace(",", " ").split():
+        return "the counter %s does not return its old value" % ins[add[0]]
+    if any(VMEM.match(ins[i]) for i in range(wb[-1], add[0])):
+        return "a memory access lies between the fence and the counter"
+    mask = at("s_and_saveexec_b64", wb[-1], add[0])
+    if not mask:
+        return "the counter is not under a lane mask"
+    reg = ins[mask[-1]].split(",")[-1].strip()
+    ci = next((i for i in range(mask[-1] - 1, -1, -1) if ins[i].startswith("v_cmp") and ins[i].split(None, 1)[1].split(",")[0].strip() == reg), None)
+    cmp_ = ins[ci] if ci is not None else ""
+    if not cmp_.startswith("v_cmp_eq_u32") or cmp_.split(",")[1].strip() != "0":
+        return "the counter's mask is not a compare of the lane with 0"
+    lane = regs(cmp_.split(",")[2])
+    src = next((ins[i] for i in range(ci - 1, -1, -1) if regs(ins[i].partition(" ")[2].split(",")[0]) & lane), "")
+    if not LANE.match(src):
+        return "the counter's compare reads %s, not the lane" % (src or "an unset register")
+    for i in range(ci + 1, mask[-1]):
+        dest = ins[i].partition(" ")[2].split(",")[0].strip()
+        if (reg == "vcc" and (VCC_WRITE.match(ins[i]) or dest.startswith("vcc"))) or (reg != "vcc" and regs(dest) & regs(reg)):
+            return "%s overwrites the counter's mask before it is applied" % ins[i]
+    # The counter returns its old value: its own wait comes before anything names that register or reaches memory, whatever waits lie later.
+    got = regs(ins[add[0]].split(None, 1)[1].split(",")[0])
+    own = next((i for i in range(add[0] + 1, bars[0]) if waited(ins[i])), None)
+    if own is None:
+        return "the counter is not waited for before the first barrier"
+    early = next((ins[i] for i in range(add[0] + 1, own) if regs(ins[i]) & got or VMEM.match(ins[i]) or ins[i].startswith(DROP)), None)
+    if early:
+        return "%s runs before the counter's own wait" % early
+    walk = row_count_walk([(int(m.group(2), 16), m.group(1).strip()) for m in (INS.search(l) for l in dis.splitlines()) if m], add[0], target)
+    if walk:
+        return walk
+    past = [t for t in ins if "slc" in t.replace(",", " ").split() or " nt" in t]
+    loads = [t for t in past if t.startswith("global_load_dwordx4") and "glc" in t.split()]
+    stores = [t for t in past if t.startswith("global_store_dwordx4") and "glc" in t.split()]
+    want = ROW_VECTORS if target == "gfx906" else 0
+    if len(loads) != want or len(stores) != want or len(past) != 2 * want:
+        return "%d loads and %d stores of the state pass the caches among %d such accesses, want %d of each" % (len(loads), len(stores), len(past), want)
+    if target == "gfx906" and len(at("global_store_dwordx4", 0, len(ins))) != want:
+        return "%d vector stores, want the state's %d" % (len(at("global_store_dwordx4", 0, len(ins))), want)
+    # A scalar load reads the scalar cache, which the state's writers do not drop: no scalar load may go through a register computed from the state pointer.
+    sl = at("s_load_", 0, len(ins))
+    if not sl:
+        return "no scalar loads, so no arguments"
+    args, state = ins[sl[0]].split(None, 1)[1].split(",")[1].strip(), set()
+    for t in ins:
+        op, _, rest = t.partition(" ")
+        ops = [o.strip() for o in rest.split(",")]
+        dest, used = {r for r in regs(ops[0]) if r[0] == "s"}, set().union(*(regs(o) for o in ops[1:]))
+        if op.startswith("s_load_") and ops[1] == args:
+            off = int(ops[2], 0)
+            hit = {(k, i) for k, i in dest if off + 4 * (i - min(j for _, j in dest)) in (ROW_STATE, ROW_STATE + 4)}
+            state = (state - dest) | hit
+            continue
+        if op.startswith("s_load_") and regs(ops[1]) & state:
+            return "the scalar load %s reads the state" % t
+        if op.startswith("s_") and dest:
+            state = state | dest if used & state else state - dest
+    keys = metadata(notes, ROW)
+    if keys is None:
+        return "no metadata"
+    wrong = ["%s %s, want %s" % (k, keys.get(k, "absent"), v) for k, v in ROW_META[target].items() if keys.get(k) != v]
+    spill = spill_finding(notes, ROW)
+    return ", ".join(wrong + ([spill] if spill else [])) or None
 
 
 def shared_finding(dis):
@@ -445,6 +636,54 @@ def planted():
         text = dis(*[(4 * i, t) for i, t in enumerate(seq) if i != drop])
         if (shared_finding(text) is not None) != (drop is not None):
             bad.append("shared without %s" % ("nothing" if drop is None else seq[drop]))
+    head = ["s_load_dwordx4 s[8:11], s[4:5], 0x50", "s_load_dwordx2 s[6:7], s[4:5], 0xd4", "s_waitcnt lgkmcnt(0)", "s_load_dword s12, s[6:7], 0x0", "s_waitcnt lgkmcnt(0)", "global_load_dwordx4 v[4:7], v[2:3], off glc slc",
+            "global_store_dword v[8:9], v10, off", "v_and_b32_e32 v138, 63, v31", "v_cmp_eq_u32_e32 vcc, 0, v138", "s_waitcnt vmcnt(0)", "buffer_wbinvl1_vol", "s_and_saveexec_b64 s[8:9], vcc", "global_atomic_add v2, v[0:1], v2, off glc", "s_waitcnt vmcnt(0)",
+            "s_or_b64 exec, exec, s[8:9]", "ds_bpermute_b32 v2, v3, v2", "s_waitcnt lgkmcnt(0)", "v_cmp_ne_u32_e64 s[14:15], 0, v2"]
+    drop, val, reset = "buffer_wbinvl1_vol", "global_store_dword v[20:21], v22, off", "global_store_dword v[0:1], v23, off"
+    # The last wave's branch: its mask, a skip over the body when no lane is the last, the body, the mask restored.
+    last = lambda body: ["s_and_saveexec_b64 s[16:17], s[14:15]", "s_cbranch_execz %d" % len(body)] + body + ["s_or_b64 exec, exec, s[16:17]"]
+    end = ["s_barrier", "s_barrier", "global_store_dwordx4 v[2:3], v[4:7], off glc slc", "s_endpgm"]
+    row = head + last([drop, val, reset]) + end
+    note = lambda v="9", sp="0": "  - .name: %s\n    .private_segment_fixed_size: 0\n    .sgpr_count: 13\n    .vgpr_count: %s\n    .vgpr_spill_count: %s\n" % (ROW, v, sp)
+    kept = dict(ROW_META), ROW_VECTORS, ROW_LAST
+    ROW_META.update({"gfx906": {".vgpr_count": "9", ".sgpr_count": "13"}, "gfx942": {".vgpr_count": "9", ".sgpr_count": "13"}})
+    globals()["ROW_VECTORS"], globals()["ROW_LAST"] = 1, 2
+    text = lambda seq: dis(*[(4 * i, t) for i, t in enumerate(seq)])
+    swap = lambda i, t: row[:i] + ([t] if t else []) + row[i + 1:]
+    # gfx942's form: no state past the caches unless kept, its own drop, a write-back before the fence's wait, and the counter returning through sc0.
+    g942 = lambda seq, keep=False: [t if keep else t.replace(" glc slc", "") for t in seq[:9]] + ["buffer_wbl2 sc1"] + [(t if keep else t.replace(" glc slc", "")).replace("buffer_wbinvl1_vol", "buffer_inv sc1").replace("off glc", "off sc0") for t in seq[9:]]
+    rows = {
+        "row good": (text(row), note(), "gfx906", False), "row good elsewhere": (text(g942(row)), note(), "gfx942", False),
+        "row gfx906 drop elsewhere": (text([t.replace("buffer_inv sc1", "buffer_wbinvl1_vol") for t in g942(row)]), note(), "gfx942", True),
+        "row gfx942 drop on gfx906": (text([t.replace("buffer_wbinvl1_vol", "buffer_inv sc1") for t in row]), note(), "gfx906", True),
+        "row no write-back elsewhere": (text([t for t in g942(row) if t != "buffer_wbl2 sc1"]), note(), "gfx942", True),
+        "row counter not returning elsewhere": (text([t.replace("off sc0", "off") for t in g942(row)]), note(), "gfx942", True),
+        "row counter not returning": (text(swap(12, "global_atomic_add v[0:1], v2, off")), note(), "gfx906", True),
+        "row cached load": (text(swap(5, "global_load_dwordx4 v[4:7], v[2:3], off")), note(), "gfx906", True), "row cached store": (text(swap(len(row) - 2, "global_store_dwordx4 v[2:3], v[4:7], off")), note(), "gfx906", True),
+        "row past the caches elsewhere": (text(g942(row, True)), note(), "gfx942", True), "row no wait": (text(swap(9, None)), note(), "gfx906", True), "row no cache drop": (text(swap(10, None)), note(), "gfx906", True),
+        "row store after the fence": (text(row[:11] + [row[6]] + row[11:]), note(), "gfx906", True), "row no mask": (text(swap(11, None)), note(), "gfx906", True),
+        "row another lane": (text(swap(8, "v_cmp_eq_u32_e32 vcc, 1, v138")), note(), "gfx906", True), "row compare of another register": (text(swap(8, "v_cmp_eq_u32_e32 vcc, 0, v139")), note(), "gfx906", True),
+        "row lane register overwritten": (text(row[:8] + ["v_mov_b32_e32 v138, v40"] + row[8:]), note(), "gfx906", True),
+        "row mask clobbered": (text(row[:9] + ["v_add_co_u32_e32 v0, vcc, s8, v0"] + row[9:]), note(), "gfx906", True), "row mask clobbered by name": (text(row[:9] + ["s_mov_b64 vcc, 0"] + row[9:]), note(), "gfx906", True),
+        "row mask read": (text(row[:9] + ["v_cndmask_b32_e32 v40, v41, v42, vcc"] + row[9:]), note(), "gfx906", False),
+        "row counter not waited": (text(swap(13, None)), note(), "gfx906", True), "row branch over the counter's wait": (text(row[:13] + ["s_cbranch_scc0 1"] + row[13:]), note(), "gfx906", True),
+        "row counter read before its wait": (text(row[:13] + ["v_cmp_eq_u32_e64 s[6:7], s6, v2"] + row[13:]), note(), "gfx906", True), "row store before the counter's wait": (text(row[:13] + [row[6]] + row[13:]), note(), "gfx906", True),
+        "row scalar work before the counter's wait": (text(row[:13] + ["s_add_i32 s6, s6, -1"] + row[13:]), note(), "gfx906", False),
+        "row load after the counter's wait": (text(head + ["global_load_dwordx4 v[30:33], v[34:35], off"] + last([drop, val, reset]) + end), note(), "gfx906", True),
+        "row load in the last wave": (text(head + last([drop, "global_load_dword v40, v[34:35], off", val, reset]) + end), note(), "gfx906", True),
+        "row last stores unmasked": (text(head + [val, reset] + last([drop]) + end), note(), "gfx906", True), "row last stores after the mask": (text(head + last([drop]) + [val, reset] + end), note(), "gfx906", True),
+        "row last store before the acquire": (text(head + last([val, drop, reset]) + end), note(), "gfx906", True), "row branch over the acquire": (text(head + last(["s_cbranch_scc0 1", drop, val, reset]) + end), note(), "gfx906", True),
+        "row last values missing": (text(head + last([drop, reset]) + end), note(), "gfx906", True), "row counter reset missing": (text(head + last([drop, val]) + end), note(), "gfx906", True),
+        "row a barrier more": (text(row[:-3] + ["s_barrier"] + row[-3:]), note(), "gfx906", True), "row a barrier less": (text(swap(len(row) - 3, None)), note(), "gfx906", True), "row no counter": (text(swap(12, None)), note(), "gfx906", True),
+        "row scalar state": (text(swap(1, "s_load_dwordx2 s[6:7], s[4:5], 0x50")), note(), "gfx906", True), "row scalar state in a wider load": (text(swap(1, "s_load_dwordx4 s[4:7], s[4:5], 0x48")), note(), "gfx906", True), "row scalar state moved": (text(row[:1] + ["s_add_u32 s6, s8, s20", "s_addc_u32 s7, s9, 0"] + row[2:]), note(), "gfx906", True), "row scalar of another argument": (text(row[:1] + ["s_add_u32 s6, s10, s20", "s_addc_u32 s7, s11, 0"] + row[2:]), note(), "gfx906", False),
+        "row registers": (text(row), note(v="10"), "gfx906", True), "row spill": (text(row), note(sp="2"), "gfx906", True), "row no metadata": (text(row), "", "gfx906", True),
+    }
+    for name, (code, notes, target, fails) in rows.items():
+        if (row_finding(code, notes, target) is not None) != fails:
+            bad.append(name)
+    ROW_META.clear()
+    ROW_META.update(kept[0])
+    globals()["ROW_VECTORS"], globals()["ROW_LAST"] = kept[1], kept[2]
     return bad
 
 
@@ -478,11 +717,17 @@ def main():
         co = os.path.join(tmp.name, t + ".co")
         subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + bundle, "--targets=" + triple, "--output=" + co], check=True)
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-        prefetching = [(k, prefetch_finding, "code prefetch inside the kernel") for k in KERNELS]
+        notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
+        prefetching = [(k, prefetch_finding, "code prefetch inside the kernel") for k in KERNELS + [ROW] * (t in ROW_META)]
+        row = [(ROW, lambda d, s, n: row_finding(d, notes, t), "two barriers, the counter behind its fence, state loads and stores, and registers as written")] if t in ROW_META else []
+        # A target of 32-lane waves builds no one-row step.
+        if t not in ROW_META and any(l.split()[-1:] == [ROW] for l in sym.splitlines()):
+            print("FAIL %s: %s is built for a target it is not written for" % (t, ROW))
+            fails += 1
         # The cache instructions read here are gfx906's.
         shared = [(SHARED, lambda d, s, n: shared_finding(d), "waits about the q slots and the counter")] if t == "gfx906" else []
         early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
-        for kernel, check, good in prefetching + early + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
+        for kernel, check, good in prefetching + early + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
             found = [l.split() for l in sym.splitlines() if l.split()[-1:] == [kernel]]
             # The symbol is listed in both .dynsym and .symtab.
             found = sorted({(f[1], f[2]) for f in found if len(f) >= 8 and f[3] == "FUNC"})
@@ -497,7 +742,6 @@ def main():
             fails += why is not None
         if t not in HELD_TARGETS:
             continue
-        notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
         for kernel in HELD:
             why = spill_finding(notes, kernel)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))

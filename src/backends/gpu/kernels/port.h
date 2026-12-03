@@ -27,6 +27,14 @@
 #define GPU_FLOAT_MMA 0
 // 1 where llmx_delta_step issues its state stores after the gated norm, the order measured on gfx906: HIP; CUDA issues them before it, as holding the state across the norm spills at 255 registers on sm_70, sm_75, sm_80 and sm_90.
 #define GPU_DELTA_STATE_LATE 1
+// llmx_delta_step_row's state loads and stores: nontemporal on gfx906, where they were measured, plain on every other target until it is measured there (docs/DEVICE-TUNING.md).
+#if defined(__gfx906__)
+#define GPU_STATE_LOAD(p) __builtin_nontemporal_load(p)
+#define GPU_STATE_STORE(v, p) __builtin_nontemporal_store(v, p)
+#else
+#define GPU_STATE_LOAD(p) (*(p))
+#define GPU_STATE_STORE(v, p) (*(p) = (v))
+#endif
 // The launch bounds of the dense int8 tiles, which HIP leaves at the block size so gfx9 keeps its code.
 #define LLMX_TILE8_BOUNDS(blocks) __launch_bounds__(kThreads)
 // The launch bounds of a block of `threads` held to `blocks` an SM, which HIP leaves at the block size (kernels/f32.gpu, LLMX_COLS).

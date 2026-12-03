@@ -50,6 +50,20 @@ The device rows carry from the branch's recorded runs, kernels unchanged since (
 ## Recovered Flash Q8 depth references (2026-12-03)
 
 The [archive manifest](benchmarks/qwen38-q8-depth-20261019/manifest.json) identifies the four regenerated HF outputs for the released Q8_0 model. Each file reproduces its original full-file SHA-256 when its recorded October peak RSS is restored. The raw and chat comparisons reproduce every published ranking count and NLL measure in the [Flash depth limits](QWEN38-FLASH.md), using 512 scored positions per input. The original reference calculation reproduces all three qualification limits without reading native outputs. The native model checks are tracked separately.
+## ROCm one-row delta step (2026-12-03, branch products/delta-step-row on main 451750ca8)
+- **Goal:** the Qwen3.8-27B decode step of the linear-attention layers, one row a view at 128-wide heads, runs faster on MI50 with `llmx_delta_step`'s bits.
+- **Done:** `llmx_delta_step_row` (kernels/f32.gpu, wave64 targets only) splits the step over the block's four waves: the q and k conv and norm on waves 0 and 1, the alpha and beta products on waves 2 and 3, the gated norm on wave 0, two barriers; the carried q and k rows are counted per wave on two counters a (view, K head), and on gfx906 the state loads and stores are nontemporal (docs/src/backends-gpu.md, delta_step).
+  `delta_row` in the backend chooses it for one-row views at kd = vd = 128 on 64-lane waves within `kDeltaCounters`; every other step and every target without it run `llmx_delta_step`, its twin.
+  `twin_checks::delta_step_row_bits` (backend-rocm) holds it to the twin's bits and launches; `rocm-isa` holds its counter, fences, barriers, state accesses and registers on gfx906 and gfx942 with 18 planted faults (docs/TESTS.md).
+- **In model:** Qwen3.8-27B Q8_0, `--dtype int8`, MI50 ROCm, main 451750ca8 against the branch in one job on the same cards, tg128 (four rounds each, medians): tensor width 4 79.68 to 80.80 tok/s (+1.4%), width 2 49.11 to 49.34 tok/s (+0.5%); greedy ids of two prompts the same at widths 2 and 4.
+- **Per-shape bench:** the kernel's own text in a harness at the 27B shards, main's `llmx_delta_step` against the branch in one job on one MI50, 48 layer launches a cell in graphs, cold (flushed) and warm, forms 2 and 3, 1 to 8 views, pad medians of three seeds; every cell gains and none overlaps.
+  Tensor width 4 (K 4, V 12 heads): -20.2 to -29.0% over 16 cells, cold form 2 one view 16.56 to 12.76 us, 8 views 41.33 to 29.80 us.
+  Tensor width 2 (K 8, V 24 heads): -23.3 to -27.7% over 16 cells, cold form 2 one view 18.00 to 13.71 us, 8 views 79.43 to 58.40 us; bits equal in every seed.
+- **Compiled code (gfx906, ROCm 7.2.1):** `llmx_delta_step_row` holds the designed form: 16 state `global_load_dwordx4` and 16 `global_store_dwordx4` all `glc slc` (nontemporal), 2 `s_barrier`, one `global_atomic_add ... glc` between two `buffer_wbinvl1_vol` fences, 149 VGPRs and 65 SGPRs with no spills or scratch.
+  `llmx_delta_step`, unchanged in source from main, has 7 barriers, no nontemporal state access, 186 VGPRs and 92 SGPRs; the row kernel has 128 branches to its 184, 107 LDS operations to 176 and 163 waits to 182.
+- **Gates:** 090c85185 built for gfx906 and gfx942 in the ROCm 7.2.1 image: rocm-isa 1 of 1; backend-rocm PASS on one MI50, delta_step_row_bits 160 cases with 160 llmx_delta_step_row launches; the suite's dead-code and docs on the amended head, whose delta over 090c85185 is docs only (this block and docs/DEVICE-TUNING.md).
+- **Left:** measure nontemporal state accesses on gfx942 before giving it that form; a one-row step for other head widths.
+- **Gotchas:** the second fence, on the last wave alone, is the acquire half of the count and stays: the source and destination slots may be one, so the last wave must not overwrite carried rows before the other waves' reads are released; on gfx942 the compiler writes it as `buffer_wbl2` then `buffer_inv sc1` with no wait between, and no load follows.
 
 ## Two-card Vulkan hold on AMD Windows drivers (2026-12-03, fix/vulkan-two-card-hold on main 451750ca8)
 

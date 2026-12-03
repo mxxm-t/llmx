@@ -92,6 +92,7 @@ That leaves the shared machine's packages untouched.
   stack; reaching for a library erodes that.
 - **Lean, not clever.** Add a seam only when a second implementation is on the
   roadmap. No speculative abstraction, no empty stubs.
+  A specialized fast path for a named use case is not such a seam: it is admitted by the fast-path principle below, with its generic twin and a measured gain.
 - **One owner per concern, kept tight.** A feature is implemented once, in the
   lowest layer that holds what it needs, and callers reach it through one call
   (`docs/ARCHITECTURE.md`, Each concern has one owner). Before adding code,
@@ -101,6 +102,25 @@ That leaves the shared machine's packages untouched.
   Remove what nothing reaches (functions, flags, kernels, diagnostic switches,
   experiment code) in the change that leaves it unreached.
   Every job checks this (Dead code and stale docs, below).
+  A specialized fast path is the one second implementation this allows, and only under the next principle.
+- **Generic first, fast paths for named use cases.** The generic ops are the default and the reference, and they are made as fast as they can be: every speedup that can live in the shared owner goes there.
+  A named popular use case, a model on a layout and a card family, may add a specialized fast path beside them.
+  A fast path is a different way a backend runs the same recorded work: a faster kernel for one op where the device and the shape match, or a fused kernel for a launch the backend issues itself and the launch that reads it.
+  An op is one Backend call, a composite one included.
+  A fusion a caller can ask for is a parameter of an existing op in the generic owner, with the base's composition as its default, and is not a fast path.
+  It lives in the backend; the model layer, the CLI and the server do not change for it, and no flag selects it.
+  It takes its decode, its rounding and its reductions from the same owners as the kernels it replaces.
+  Whether it serves a piece of work is decided from what is constant for the loaded model on the device, never from a model's name, a row count, a batch or what ran before, so a row's result does not depend on what else was recorded; nothing is kept per model.
+  The named use cases say which paths are measured and gated, not what the code matches.
+  The project owner names the use cases.
+  A fast path lands and stays only while all of these hold:
+  - The generic path stays as its twin; the tests compare the two and prove which one ran, and tests and tools reach the twin through the backend's test hook, since no flag selects a path.
+  - A fast path that keeps the twin's order of operations gives the twin's bits on the same device.
+  - A fused kernel that changes the order of sums is a change of numerics and takes those gates: exact weights and F32 sums, the frozen budget of the dtype that ran with no bound widened, its HF error and headroom recorded, and the long-context checks.
+    Its twin test requires equal bits on inputs whose sums are exact in any order, and elsewhere a bound derived from the inputs.
+  - It is correct against the HF reference under the unchanged precision rules (`docs/PRECISION.md`); a lower precision stays an opt-in.
+  - It lands with a measured gain in model tok/s over the generic path on its use case; a kernel timing alone does not admit it, and the steps before that gain stay on the branch.
+  - Work a fast path cannot serve runs on the generic path, with the same bits where the fast path gives the twin's bits, and the record of the paths that ran (`matrix-paths`, `docs/USAGE.md`) counts it with its reason, never silently.
 - **Not overengineer, not underdo, no bloat.** This is a ground-up runtime with a
   deliberately small surface, so the default is to build *only* what the current
   feature needs and no more. But "lean" is not an excuse to ship a half-built

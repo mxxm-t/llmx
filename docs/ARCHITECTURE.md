@@ -83,6 +83,12 @@ model asks the loader for each weight's storage, and the commands and tools
 turn flags into a request. Code that nothing reaches any more is removed in
 the change that leaves it unreached.
 
+A specialized fast path for a named use case is the one second implementation the rule allows (`AGENTS.md`, Principles): a faster, fused or handwritten kernel, kept in its family and held against its generic twin.
+The generic ops stay the default and the reference, and a speedup that can live in the shared owner goes there first.
+A fast path is a different way a backend runs the same recorded work, chosen from that work and the device, and it takes its arithmetic from the same owners as the generic path.
+It lives in the backend alone: nothing above the backends knows of it, and no flag selects it.
+The generic path stays as its twin, the tests compare the two, and work the fast path cannot serve runs on the generic path and says so.
+
 The quant layer names storage layouts and sizes their rows in one owner,
 `quant/types.hpp` (`storage_type`, `row_bytes`). The format layer uses that
 metadata to validate GGUF tensor spans without requiring a decoder. The

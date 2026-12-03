@@ -1,0 +1,42 @@
+{
+  "protocol": "F2DEV-20261019-1142",
+  "model": "Qwen3.8-Flash-Next-Q8_0",
+  "cells": {
+    "fresh-raw-chunk64": {
+      "file": "fresh-raw-chunk64.json.gz",
+      "archive_uncompressed_sha256": "fac51e596260dec78ea9d9e46274c143ed20fe24887c542efeb05657eb90bec3",
+      "regenerated_uncompressed_sha256": "4e385b794eeaad7297ac67667f31ec8d8e6a77ee1a235ed4846f15a5291cb245",
+      "excluding_peak_rss_sha256": "de0f90360495d5ca86e9c07cd0867adfd8d7f372783abbb434d1d7d176a1e19e",
+      "archived_peak_rss_gib": 7.751930236816406,
+      "regenerated_peak_rss_gib": 7.7574005126953125,
+      "reference_job": "20261203-180302-XDEV-FLASH-Q8-RAW64-28304"
+    },
+    "fresh-raw-sequential": {
+      "file": "fresh-raw-sequential.json.gz",
+      "archive_uncompressed_sha256": "93746fe9db2a7bce2aa2c0574a7252fb42ce5a02f98ed772f9f2bf56c54b05db",
+      "regenerated_uncompressed_sha256": "0ed769b2a5cbcb2db7c6d4ae84d1b1f0ac2ec5dca5a8123962948ce1bf45ecfa",
+      "excluding_peak_rss_sha256": "89e6f818fa546d6e614a7b34c20f9778868d2a83e79b554c4d5b8d810d11399d",
+      "archived_peak_rss_gib": 6.5218353271484375,
+      "regenerated_peak_rss_gib": 6.5239410400390625,
+      "reference_job": "20261203-192650-XDEV-FLASH-Q8-fresh-raw-sequential-30153"
+    },
+    "fresh-chat-chunk64": {
+      "file": "fresh-chat-chunk64.json.gz",
+      "archive_uncompressed_sha256": "ed48b56764f6041f17773a8bcee954c15c8fe55961545edd07813f4266347cd3",
+      "regenerated_uncompressed_sha256": "3b15f72fbf3db5e742a7db2bdcfa0487c3de551669e6392e9d61edd93eac9467",
+      "excluding_peak_rss_sha256": "e46e7672a34eb8e9e407f3b0959ca206bb66f39d364720ad9d343e84bfbd8982",
+      "archived_peak_rss_gib": 7.756195068359375,
+      "regenerated_peak_rss_gib": 7.756313323974609,
+      "reference_job": "20261203-205255-XDEV-FLASH-Q8-fresh-chat-chunk64-508"
+    },
+    "fresh-chat-sequential": {
+      "file": "fresh-chat-sequential.json.gz",
+      "archive_uncompressed_sha256": "f669e08102a388136ddd3581e101cfd6707a0b8828a475eb62c199f551eb40d6",
+      "regenerated_uncompressed_sha256": "cedd061b9db13fc38deb71411025aefd53789009545bcfbd6b6c411afb787606",
+      "excluding_peak_rss_sha256": "4420a791a89d32c6b8f63fc41d789df1d46ac463c33bc681d73792ee06d26857",
+      "archived_peak_rss_gib": 6.523029327392578,
+      "regenerated_peak_rss_gib": 6.5247802734375,
+      "reference_job": "20261203-220714-XDEV-FLASH-Q8-fresh-chat-sequential-24430"
+    }
+  }
+}

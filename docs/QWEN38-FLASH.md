@@ -358,6 +358,8 @@ The 4096 window reference ran HF eager attention, which the contract leaves out 
 | raw | 510 / 1 / 1 | 0.034035 | +0.002263 |
 | chat | 499 / 4 / 9 | 0.715498 | +0.049302 |
 
+The [Q8 depth reference archive](benchmarks/qwen38-q8-depth-20261019/manifest.json) contains the recovered HF outputs. Decompress each listed file to read the regenerated JSON and verify it against `regenerated_uncompressed_sha256`. To verify the corresponding October hash, substitute the archived value for the regenerated `peak_rss_gib` value in the final JSON field, preserving the other bytes. The separately recorded numerical digest hashes the remaining fields as sorted, compact, ASCII JSON.
+
 The frozen limits, twice the larger input's figure and held per input, are 18 top-1 misses, RMS(d) 1.430996 and abs(mean(d)) 0.098604 (limits record SHA-256 `28d4ec481ee89a37f6a49120da8dd083785c579a72a5a90dca474e10bdd4e3af`).
 The chat input's HF arms part by up to 14.94 nats at single positions, which makes the RMS limit about 42 times the raw input's spread; the limits stand as item 4 froze them.
 

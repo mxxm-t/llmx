@@ -29,6 +29,9 @@ The gate default touches no kernel, so device rows carry from the qwen4 landing;
 Suite components `dead-code`, `docs`, `tokenizer`, `reference-generator` and `reference-consumer` (which runs `tests/qwen4exp_fixture.py`): PASS.
 Qwen3-0.6B Q8_0 against main 451750ca8 on the CPU at f32 and f16, logits, per-token logits, greedy generate, lookup drafting and two short prompts: 12 of 12 byte identical.
 The device rows carry from the branch's recorded runs, kernels unchanged since (Qwen4 and Qwen4-MoE (`qwen4exp`), below); a model of the first release lands without the hosted run waited for, and the hosted run is taken at this head.
+## Recovered Flash Q8 depth references (2026-12-03)
+
+The [archive manifest](benchmarks/qwen38-q8-depth-20261019/manifest.json) identifies the four regenerated HF outputs for the released Q8_0 model. Each file reproduces its original full-file SHA-256 when its recorded October peak RSS is restored. The raw and chat comparisons reproduce every published ranking count and NLL measure in the [Flash depth limits](QWEN38-FLASH.md), using 512 scored positions per input. The original reference calculation reproduces all three qualification limits without reading native outputs. The native model checks are tracked separately.
 
 ## Landing stack land-20261203-cuda (2026-12-03, 6 commits on main 427b75c0d, lands by fast-forward)
 

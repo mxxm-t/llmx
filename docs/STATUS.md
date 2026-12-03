@@ -226,7 +226,6 @@ The stack lands by fast-forward of main to this record.
 - Gotchas: at 8176 output rows a two-row load-ahead kernel lost at all 17
   addresses. The four-device result above applies to the mixed Q4_K_XL file.
 
-
 ## Landing stack land-20261202 (2026-12-02, 4 commits on main 2d6f8790b, lands by fast-forward)
 
 **What lands.** `rocm-isa` holds `llmx_attention_tile256_h` to no scratch and no spilled register on gfx906 and gfx942 (03d46e3fd); the 256-wide prompt tile keeps its folded totals in the row's output and its table block from tile to tile, with no scratch and no spill on gfx906 and the same bits for finite inputs (b7ee720cf); it reads its staged words half a token ahead of their products with the sums and their order unchanged (48c3997ce); and a long gated decode row on ROCm loads each key tile once for a kv head's q heads in `llmx_attention_gated_shared256` (7f42f8c75).

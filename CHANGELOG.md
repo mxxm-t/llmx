@@ -83,6 +83,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Qwen4-MoE files without a gate key take the released model's sigmoid gate ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - Qwen4-MoE PLE hashes that wrap int64 now match HF instead of refusing ([math](docs/QWEN38-FLASH.md#13-reference-math-that-must-remain-exact)).
 - Expert routing on the Radeon AI PRO R9700 gives a row with a NaN or infinite score no experts, not expert 0 ([Vulkan backend](docs/src/backends-vulkan.md)).
+- Vulkan decode attention gives a row the same result before and after its history reaches 2048 tokens, on any driver ([Vulkan](docs/VULKAN.md)).
 - ROCm decode builds every graph run it sees twice, where runs of one pass could keep each other from ever building ([GPU backends](docs/src/backends-gpu.md)).
 - A ROCm tensor group's prompt no longer stalls 30 seconds and gives up when a device allocation is refused ([GPU backends](docs/src/backends-gpu.md)).
 - CUDA no longer refuses a pass whose values cross the end of a pinned buffer ([GPU backends](docs/src/backends-gpu.md)).

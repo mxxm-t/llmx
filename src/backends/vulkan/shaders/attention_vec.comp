@@ -97,6 +97,13 @@ shared float qs[HG][256];
 shared float ms[HG][64];
 shared float ls[HG][64];
 shared float accs[2048];
+// The lanes' sum is its own function so a precise score does not reach its adds, which no product feeds; they then compile to fused cross-lane adds.
+// A token's lanes are an aligned run of `lanes`, a power of two, so exchanging across bit o stays inside it.
+float lane_sum(float x, uint lanes) {
+    [[unroll]] for (uint o = lanes / 2u; o > 0u; o /= 2u) x += subgroupShuffleXor(x, o);
+    return x;
+}
+
 void main() {
     #ifdef LLMX_SPARSE
     uint split = 0u;
@@ -144,15 +151,30 @@ void main() {
     uint end = min(len, start + chunk);
 #endif
     uint bf = p.n_head_kv * p.bt * p.dim;
-    // A group's queries stay in shared memory, read per token, so the registers go to the accumulations and more subgroups fit a SIMD; one head's stay in registers, where they cost little.
-    // The sparse builds switch between one head and a group of heads by the rows a call holds, so their sums are precise: a driver may contract them differently in each build.
+    // A history's length or a call's rows switch between one head and a group of heads, so every build must give a token the same bits.
+    // Sparse sums are precise; dense ones write each product and its sum as fma(), which a driver lowers alike in every build as tests/dspine_checks.hpp (window) checks, and only their score is precise.
 #ifdef LLMX_SPARSE
 #define EXACT precise
+#define ADD_PRODUCT(sum, a, b) sum += (a) * (b)
+#define SCALE_ADD(x, c, y) x = x * (c) + (y)
+#define WV(w, x) ((w) * (x))
 #else
 #define EXACT
+#define ADD_PRODUCT(sum, a, b) sum = fma(a, b, sum)
+#define SCALE_ADD(x, c, y) x = fma(x, c, y)
+#define WV(w, x) fma(w, x, -0.0)
+#endif
+// A pair of heads starts its dot at its first product, which keeps its query reads 16 bytes wide on gfx906; the result is the same, as 0.0 + a product is that product but for the sign of a zero sum.
+#if GROUP == 2
+#define PART0(j, kx) (QDOT(j, 0u) * kx[0])
+#define E0 1u
+#else
+#define PART0(j, kx) 0.0
+#define E0 0u
 #endif
     EXACT float acc[HG][8], l[HG];
     float m[HG];
+    // A group's queries stay in shared memory, read per token, so the registers go to the accumulations and more subgroups fit a SIMD; one head's stay in registers, where they cost little.
 #if GROUP == 1
     float qv[HG][8];
 #endif
@@ -172,20 +194,23 @@ void main() {
 #else
 #define QDOT(j, e) qv[j][e]
 #endif
-#define ABSORB(kx, vx)                                                                                  \
+// I orders a token's accumulation updates: the second token of a pair takes them in reverse, which saves register moves at the end of the pair loop on gfx906 and leaves every sum the same.
+#define IN_ORDER(e) (e)
+#define REVERSED(e) (7u - (e))
+#define ABSORB_AT(kx, vx, I)                                                                           \
     [[unroll]] for (uint j = 0u; j < HG; ++j) {                                                         \
-        EXACT float part = 0.0;                                                                         \
-        [[unroll]] for (uint e = 0u; e < 8u; ++e) part += QDOT(j, e) * kx[e];                           \
-        [[unroll]] for (uint o = lanes / 2u; o > 0u; o /= 2u) part += subgroupShuffleXor(part, o);      \
-        EXACT float s = part * p.scale;                                                                 \
+        EXACT float part = PART0(j, kx);                                                                \
+        [[unroll]] for (uint e = E0; e < 8u; ++e) ADD_PRODUCT(part, QDOT(j, e), kx[e]);                 \
+        part = lane_sum(part, lanes);                                                                   \
+        precise float s = part * p.scale;                                                               \
         float mn = max(m[j], s);                                                                        \
         float corr = exp(m[j] - mn), w = exp(s - mn);                                                   \
-        l[j] = l[j] * corr + w;                                                                         \
-        [[unroll]] for (uint e = 0u; e < 8u; ++e) acc[j][e] = acc[j][e] * corr + w * vx[e];              \
+        SCALE_ADD(l[j], corr, w);                                                                       \
+        [[unroll]] for (uint e = 0u; e < 8u; ++e) SCALE_ADD(acc[j][I(e)], corr, WV(w, vx[I(e)]));       \
         m[j] = mn;                                                                                      \
     }
+#define ABSORB(kx, vx) ABSORB_AT(kx, vx, IN_ORDER)
     // In a grouped build a stream takes its tokens two at a time, both loads issued before either is used, so twice the bytes are in flight; the order a group sees its tokens is unchanged.
-    // The token's lanes are an aligned run of `lanes`, a power of two, so exchanging across bit o stays inside it.
     uint t = start + stream;
 #ifdef LLMX_SPARSE
     // A selection's tokens sit anywhere in the history, so each stream takes four at a time, their ids and rows all loaded before the first is absorbed; the order is unchanged.
@@ -227,7 +252,7 @@ void main() {
         if (u1) { ABSORB(k1, v1) }
 #else
         ABSORB(k0, v0)
-        ABSORB(k1, v1)
+        ABSORB_AT(k1, v1, REVERSED)
 #endif
     }
 #endif
@@ -261,8 +286,8 @@ void main() {
             for (uint i = 0u; i < streams; ++i) {
                 if (isinf(ms[j][i])) continue;
                 float c = exp(ms[j][i] - M);
-                L += ls[j][i] * c;
-                A += accs[i * p.dim + lid] * c;
+                ADD_PRODUCT(L, ls[j][i], c);
+                ADD_PRODUCT(A, accs[i * p.dim + lid], c);
             }
             if (p.nsplit == 1u) {
                 #ifdef LLMX_SPARSE

@@ -120,10 +120,22 @@ void main() {
     uint end = min(len, start + chunk);
 #endif
     uint bf = p.n_head_kv * p.bt * p.dim;
+    // A history's length switches a causal row between the one-head and the four-head build, so they write each product and its sum as fma(), which a driver lowers alike in every build, and keep their sums precise.
+    // The sparse and non-causal builds have one build each and keep plain sums.
+#if defined(LLMX_SPARSE) || defined(LLMX_FULL)
+#define EXACT
+#define ADD_PRODUCT(sum, a, b) sum += (a) * (b)
+#define SCALE_ADD(x, c, y) x = x * (c) + (y)
+#else
+#define EXACT precise
+#define ADD_PRODUCT(sum, a, b) sum = fma(a, b, sum)
+#define SCALE_ADD(x, c, y) x = fma(x, c, y)
+#endif
     // This lane's elements: lane, lane + size, ... below dim; at most four, per head of the block.
-    float acc[HG][4];
+    EXACT float acc[HG][4];
     float q4[HG][4];
-    float m[HG], l[HG];
+    float m[HG];
+    EXACT float l[HG];
     uint d[4] = uint[4](lane, lane + gl_SubgroupSize, lane + 2u * gl_SubgroupSize, lane + 3u * gl_SubgroupSize);
     [[unroll]] for (uint j = 0u; j < HG; ++j) {
         m[j] = -1.0 / 0.0;
@@ -150,15 +162,15 @@ void main() {
         }
         [[unroll]] for (uint j = 0u; j < HG; ++j) {
             if (j >= p.hg) continue;
-            float part = 0.0;
+            EXACT float part = 0.0;
             [[unroll]] for (uint e = 0u; e < 4u; ++e)
-                if (d[e] < p.dim) part += q4[j][e] * kx[e];
-            float s = subgroupAdd(part) * p.scale;
+                if (d[e] < p.dim) ADD_PRODUCT(part, q4[j][e], kx[e]);
+            EXACT float s = subgroupAdd(part) * p.scale;
             float mn = max(m[j], s);
             float corr = exp(m[j] - mn), w = exp(s - mn);
-            l[j] = l[j] * corr + w;
+            SCALE_ADD(l[j], corr, w);
             [[unroll]] for (uint e = 0u; e < 4u; ++e)
-                if (d[e] < p.dim) acc[j][e] = acc[j][e] * corr + w * vx[e];
+                if (d[e] < p.dim) SCALE_ADD(acc[j][e], corr, w * vx[e]);
             m[j] = mn;
         }
     }
@@ -174,13 +186,13 @@ void main() {
             uint h = h0 + j, rh = g * p.n_head + h, qbase = qrow + h * p.dim;
             float M = ms[j][0];
             for (uint i = 1u; i < nsg; ++i) M = max(M, ms[j][i]);
-            float L = 0.0, A = 0.0;
+            EXACT float L = 0.0, A = 0.0;
             // A subgroup that saw no token holds -inf and zeros and adds nothing; exp(-inf - -inf) must never be formed.
             for (uint i = 0u; i < nsg; ++i) {
                 if (isinf(ms[j][i])) continue;
                 float c = exp(ms[j][i] - M);
-                L += ls[j][i] * c;
-                A += accs[i][lid] * c;
+                ADD_PRODUCT(L, ls[j][i], c);
+                ADD_PRODUCT(A, accs[i][lid], c);
             }
             if (p.nsplit == 1u) {
                 #ifdef LLMX_SPARSE

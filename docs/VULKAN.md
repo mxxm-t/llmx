@@ -732,7 +732,12 @@ Their reference inputs use the same rounding; independent HF gates measure the r
   them, in the `_g4`, `_g3` and `_g2` builds of the per-row kernels;
   each head's arithmetic is unchanged, so the output is bit-identical to
   one head a workgroup, and the choice follows the view alone, so a row
-  takes the same grouping beside any batch. On a long history the cache outweighs the
+  takes the same grouping beside any batch.
+  Since a history's length switches a row between the one-head and grouped builds, the dense
+  builds of both per-row kernels write each product and its sum as `fma()`, which a driver
+  lowers alike in every build, and keep the score precise, so no driver contracts one build
+  apart from another; the windowed check of `tests/dspine_checks.hpp` holds the rows across
+  the switch at 2048. On a long history the cache outweighs the
   weights a decode step reads, and one head a workgroup read it
   `n_head / n_head_kv` times: Qwen3-8B Q8_0 at a 16384-token history
   decoded at 20.8 tok/s on an MI50 against the reference's 44.5, and 27.1

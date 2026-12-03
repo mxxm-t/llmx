@@ -856,13 +856,13 @@ public:
     }
 
     void matmul(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nbatch, RowRuns runs, Dtype dtype) override {
-        product(weight, X, Y, nin, nout, nbatch, false, runs, dtype, true);
+        product(weight, X, Y, nin, nout, nbatch, false, runs, dtype);
     }
     // The output head's products, which kernel_times names with " head" after their kernel's.
     void matmul_logits(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nbatch, RowRuns runs, Dtype dtype, float cap) override {
         head_ = timing_;
         try {
-            product(weight, X, Y, nin, nout, nbatch, false, runs, dtype, true, cap);
+            product(weight, X, Y, nin, nout, nbatch, false, runs, dtype, cap);
         } catch (...) {
             head_ = false;
             throw;
@@ -870,7 +870,7 @@ public:
         head_ = false;
     }
     void matmul_add(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nbatch, RowRuns runs, Dtype dtype) override {
-        product(weight, X, Y, nin, nout, nbatch, true, runs, dtype, true);
+        product(weight, X, Y, nin, nout, nbatch, true, runs, dtype);
     }
     // A group's projections as a range, so a run of them is a group too.
     struct Items {
@@ -945,7 +945,7 @@ public:
                 proj[n++] = {bytes(p.weight.data), f32(p.out), p.rows, scales(p.weight)};
                 --left;
                 if (n < 6 && left) continue;
-                product_twin(*type_kernels(projections.begin()->weight.type)->twin, proj, n, X, nin, nbatch, false, runs, true, dtype == Dtype::int8, projections.size() > 3);
+                product_twin(*type_kernels(projections.begin()->weight.type)->twin, proj, n, X, nin, nbatch, false, runs, dtype == Dtype::int8, projections.size() > 3);
                 n = 0;
             }
             return;
@@ -978,11 +978,10 @@ public:
             record_matrix_path(columns ? MatrixPath::f32 : MatrixPath::bf16_mma);
             return;
         }
-        bool twinned = false;
+        // Each integer call finds its input's kept twin itself, which may be blocks of a larger kept twin rather than the slot's start.
         for (const Projection& p : projections) {
             if (!p.weight.data.buffer) throw std::runtime_error(Api::prefix + "projection without storage");
-            product(p.weight, X, p.out, nin, p.rows, nbatch, false, runs, dtype, !twinned);
-            twinned = twinned || integer(p.weight, dtype);
+            product(p.weight, X, p.out, nin, p.rows, nbatch, false, runs, dtype);
         }
     }
     // A group of two or three inputs at one generated column, each run of one input's projections cut into calls of at most three: two calls as one pair launch, three or four as one list launch, each call on its input's twin.
@@ -1043,7 +1042,7 @@ public:
         TwinPlanes twin[kListCalls];
         for (size_t d = 0; d < inputs; ++d) {
             span(*distinct[d].buffer, distinct[d].offset * sizeof(float), size_mul(nin, sizeof(float)));
-            twin[d] = twin_of(distinct[d], 1, nin, int8, map, true, false);
+            twin[d] = twin_of(distinct[d], 1, nin, int8, map, false);
         }
         const auto twin_at = [&](size_t c) {
             size_t d = 0;
@@ -1844,7 +1843,7 @@ public:
         const float* xd = nullptr;
         if (form == 2) {
             const RowRun whole[1] = {{rows, 1}};
-            const TwinPlanes twin = twin_of(mixed, rows, nin, true, twin_map(runs.n ? runs : RowRuns{whole, 1}, rows, nin), true, false);
+            const TwinPlanes twin = twin_of(mixed, rows, nin, true, twin_map(runs.n ? runs : RowRuns{whole, 1}, rows, nin), false);
             xq = twin.q, xd = twin.d;
         }
         StreamTwin t = stream_twin(d.out, rows, V, runs, sh.v_dim % 32 == 0);
@@ -3338,7 +3337,7 @@ public:
         span(*weight.data.buffer, weight.data.offset * sizeof(float), quant::row_bytes(weight.type, nin, size_mul(routing.n_expert, nout)));
         span(*routing.ids.buffer, routing.ids.offset * sizeof(float), size_mul(entries, sizeof(float)));
         half_span(int8 ? 2 : 0, entries, nin);
-        auto [q, d, xs] = twin_of(X, entries, nin, int8, twin_map({}, entries, nin), true, false);
+        auto [q, d, xs] = twin_of(X, entries, nin, int8, twin_map({}, entries, nin), false);
         (void)xs;
         float* y = f32(Y);
         const float* w = f32(routing.weights);
@@ -3405,7 +3404,7 @@ public:
             span(*p.weight.data.buffer, p.weight.data.offset * sizeof(float), quant::row_bytes(p.weight.type, nin, size_mul(n_expert, p.pitch ? p.pitch : p.rows)));
         }
         half_span(int8 ? 2 : 0, nrows, nin);
-        auto [q, d, xs] = twin_of(h, nrows, nin, int8, twin_map({}, nrows, nin), true, false);
+        auto [q, d, xs] = twin_of(h, nrows, nin, int8, twin_map({}, nrows, nin), false);
         (void)xs;
         // The act's twin goes to the slot h's twin does not hold, as silu_mul's would.
         float* act = f32(act_s);
@@ -4983,7 +4982,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     }
     // A cap above 0 softcaps the outputs after the product, a host output in device memory before it is copied over (matmul_logits).
     void product(const WeightView& weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nbatch, bool accumulate, RowRuns runs, Dtype dtype,
-                 bool twin, float cap = 0.0f) {
+                 float cap = 0.0f) {
         const TypeKernels& kinds = check_weight(weight, nin, "matrix", 1);
         check_grid(weight, nin, nout, 1);
         if (!nin || !nout || !nbatch) return;
@@ -4996,17 +4995,17 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             const size_t bytes_out = size_mul(size_mul(nout, nbatch), sizeof(float));
             if (!staged_ || staged_->size() < bytes_out) staged_ = alloc(bytes_out, Memory::device);
             if (accumulate) copy(*staged_, 0, *Y.buffer, Y.offset * sizeof(float), bytes_out);
-            product(weight, X, {staged_.get(), 0}, nin, nout, nbatch, accumulate, runs, dtype, twin, cap);
+            product(weight, X, {staged_.get(), 0}, nin, nout, nbatch, accumulate, runs, dtype, cap);
             copy(*Y.buffer, Y.offset * sizeof(float), *staged_, 0, bytes_out);
             return;
         }
         if (cap != 0.0f) {
-            product(weight, X, Y, nin, nout, nbatch, accumulate, runs, dtype, twin);
+            product(weight, X, Y, nin, nout, nbatch, accumulate, runs, dtype);
             return softcap(Y, size_mul(nout, nbatch), cap);
         }
         if (integer(weight, dtype)) {
             const Proj one[1] = {{bytes(weight.data), f32(Y), nout, scales(weight)}};
-            return product_twin(*kinds.twin, one, 1, X, nin, nbatch, accumulate, runs, twin, dtype == Dtype::int8, false);
+            return product_twin(*kinds.twin, one, 1, X, nin, nbatch, accumulate, runs, dtype == Dtype::int8, false);
         }
         const uint8_t* w = bytes(weight.data);
         const float* x = f32(X);
@@ -5560,10 +5559,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         for_each_run(nrows, runs, [from](const RowRun& r) { return r.extent >= from; }, stretch);
     }
     // A routed projection's first row's byte offset in its expert's matrix and the matrices' stride, a window of `rows` rows from `first` in matrices of `pitch` rows when given.
+    // A factor a projection or an expert scales whole matrices, so a window keeps it; an F8_E4M3 grid's scales follow rows and do not.
     std::pair<size_t, size_t> window(const Projection& p, size_t nin) const {
         const uint32_t t = p.weight.type;
         if (!p.first && !p.pitch) return {0, quant::row_bytes(t, nin, p.rows)};
-        if (t == quant::GGML_TYPE_F8_E4M3 || p.weight.scales.buffer || p.first > p.pitch || p.rows > p.pitch - p.first)
+        if (t == quant::GGML_TYPE_F8_E4M3 || p.first > p.pitch || p.rows > p.pitch - p.first)
             throw std::runtime_error(Api::prefix + "an expert row window outside its matrix, or over an F8_E4M3 grid");
         return {quant::row_bytes(t, nin, p.first), quant::row_bytes(t, nin, p.pitch)};
     }
@@ -5607,7 +5607,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             const int form = !int8 ? 0 : nin / 32 % 2 ? 1 : 2;
             const TwinKernels& rk = row_form(*kinds.twin, nin, int8);
             half_span(form, xrows, nin);
-            auto [q, d, xs] = twin_of(X, xrows, nin, int8, twin_map({}, xrows, nin), true, tile && rk.tile_sums);
+            auto [q, d, xs] = twin_of(X, xrows, nin, int8, twin_map({}, xrows, nin), tile && rk.tile_sums);
             RoutedCall c = routed_call(proj, nproj, nin, rk, ids, per, routing.n_expert);
             const size_t clusters = dev_.caps.subgroup_size / c.c.cluster;
             // A half-block call of at most one entry an expert takes the one-column build an entry, which needs no grouping, where that build fills its steps: one under two spans of blocks, kSteps from four (kernels/int16.gpu).
@@ -5720,12 +5720,12 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         twin_slot_ = take_twin_slot(need);
         return false;
     }
-    // The twin of X's `rows` rows laid out by `map` (block-int8 for the int8 class), with its half sums where a tile reads it (`sums`), built unless the kept twin holds it or `build` is false.
-    TwinPlanes twin_of(CSlice X, size_t rows, size_t nin, bool int8, TwinMap map, bool build, bool sums) {
+    // The twin of X's `rows` rows laid out by `map` (block-int8 for the int8 class), with its half sums where a tile reads it (`sums`), built unless a kept twin holds it.
+    TwinPlanes twin_of(CSlice X, size_t rows, size_t nin, bool int8, TwinMap map, bool sums) {
         const size_t blocks = size_mul(rows, nin / 32), need = twin_bytes(map.total, int8);
         const float* x = f32(X);
         // A kept twin of rows lying row after row serves any whole blocks of them, as held_mix keeps one twin of several items' rows.
-        for (int i = 0; build && i < 2; ++i) {
+        for (int i = 0; i < 2; ++i) {
             const Kept& k = kept_[i];
             if (!serves_part(k, x, blocks, int8, map, sums)) continue;
             const size_t at = size_t(x - k.x) / 32;
@@ -5734,7 +5734,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             const TwinPlanes t = twin_planes((uint8_t*)as_gpu<Api>(*twin_[twin_slot_]).data(), kept_[0].map.total, int8);
             return {t.q + at * (int8 ? 32 : 64), t.d + at, (float*)((uint8_t*)t.s + at * (int8 ? 4 : 8))};
         }
-        if (build && !find_twin(x, blocks, int8, map, sums, need)) {
+        if (!find_twin(x, blocks, int8, map, sums, need)) {
             const TwinPlanes t = twin_planes((uint8_t*)as_gpu<Api>(*twin_[twin_slot_]).data(), map.total, int8);
             unsigned long long nb = blocks;
             const Kernel k = int8 ? kTwin8 : kTwin16, build = twin_build(k, map);
@@ -5768,7 +5768,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     }
     // The twin of X, then each run on its kernel: generated rows and prompts below the crossover on the row kernel, kColumns at a time, longer prompts' rows on the tile.
     // Without runs a call is one run, on the row kernel below the crossover and from it on the tile at a split of one column tile, an extent of the crossover itself.
-    void product_twin(const TwinKernels& tk, const Proj* proj, size_t nproj, CSlice X, size_t nin, size_t nbatch, bool accumulate, RowRuns runs, bool twin, bool int8, bool own) {
+    void product_twin(const TwinKernels& tk, const Proj* proj, size_t nproj, CSlice X, size_t nin, size_t nbatch, bool accumulate, RowRuns runs, bool int8, bool own) {
         widen(nbatch);
         const size_t qsize = int8 ? 1 : 2;
         const RowRun whole[1] = {{nbatch, on_rows(nbatch) ? size_t(1) : std::max<size_t>(2, dev_.profile.prompt_rows_below)}};
@@ -5778,7 +5778,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         for (size_t r = 0; r < all.n; ++r) tiles = tiles || !on_rows(all.runs[r].extent);
         if (tiles) want_sums_ = tk.tile_sums;
         half_span(!int8 ? 0 : nin / 32 % 2 ? 1 : 2, std::min(nbatch, kColumns), nin);
-        const auto [q0, d0, s0] = twin_of(X, nbatch, nin, int8, map, twin, tiles && tk.tile_sums);
+        const auto [q0, d0, s0] = twin_of(X, nbatch, nin, int8, map, tiles && tk.tile_sums);
         unsigned long long ni = nin;
         int add = accumulate;
         size_t begin = 0;

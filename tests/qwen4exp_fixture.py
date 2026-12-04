@@ -1261,6 +1261,57 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
     def test_qwen4moe_split_shared_expert_gate_column_matches_hf(self):
         self._check_qwen4_family("qwen4moe", False, shexp_column=True)
 
+    def test_qwen4_16_bit_tables_and_norms_widen_exactly(self):
+        """A file storing its convolution tables and norms in BF16 or F16, as converted releases do, loads them widened to F32 and gives the logits of the same values stored as F32, byte for byte."""
+        if not Path(common.EXE).is_file():
+            if self.require_native:
+                self.fail("llmx executable is required for the qwen4exp fixture")
+            self.skipTest("llmx executable is unavailable for the qwen4exp fixture")
+        if common.f32_cache_skip("qwen4exp"):
+            self.skipTest("the qwen4exp comparison needs f32 caches")
+        reference = Path(__file__).resolve().parent / "data" / "qwen4moe_reference.json"
+        document = json.loads(reference.read_text(encoding="utf-8"))
+        self.skip_unsplit(document["config"])
+        metadata, tensors = qwen4exp.map_qwen4exp(document["config"], qwen4exp.state_from_document(document))
+        half = {"blk.0.ple_conv1d.weight": spec_decode.BF16, "blk.0.ssm_conv1d.weight": spec_decode.BF16,
+                "blk.0.ple_norm_conv.weight": spec_decode.BF16, "blk.0.ssm_norm.weight": spec_decode.F16,
+                "blk.1.attn_q_norm.weight": spec_decode.BF16, "output_hc_norm.weight": spec_decode.F16}
+        self.assertTrue(set(half) <= {tensor[0] for tensor in tensors})
+        wide, narrow = [], []
+        for name, shape, kind, data in tensors:
+            if name not in half:
+                wide.append((name, shape, kind, data))
+                narrow.append((name, shape, kind, data))
+                continue
+            values = struct.unpack("<%df" % (len(data) // 4), data)
+            if half[name] == spec_decode.BF16:
+                # Round to nearest even on the top 16 bits, so the F32 file holds exactly the BF16 file's values.
+                bits = [(b + 0x7FFF + ((b >> 16) & 1)) >> 16 for b in struct.unpack("<%dI" % len(values), data)]
+                stored = struct.pack("<%dH" % len(bits), *bits)
+                exact = struct.pack("<%dI" % len(bits), *[b << 16 for b in bits])
+            else:
+                stored = struct.pack("<%de" % len(values), *values)
+                exact = struct.pack("<%df" % len(values), *struct.unpack("<%de" % len(values), stored))
+            wide.append((name, shape, kind, exact))
+            narrow.append((name, shape, half[name], stored))
+        vocab = document["config"]["vocab_size"]
+        sequence = document["cases"][0]["sequence_ids"]
+        with tempfile.TemporaryDirectory(prefix="qwen4exp_widen_") as directory:
+            empty = Path(directory) / "empty.txt"
+            empty.write_text("", encoding="utf-8")
+            ids = Path(directory) / "ids.txt"
+            ids.write_text(" ".join(str(token) for token in sequence), encoding="utf-8")
+            outputs = []
+            for label, stored in (("f32", wide), ("16-bit", narrow)):
+                model = Path(directory) / (label + ".gguf")
+                qwen4exp.write_gguf(model, metadata, stored)
+                result = common.run_process(["logits", str(model), "--file", str(empty), "--then-ids", str(ids), "--last", str(len(sequence)),
+                                             "--top", str(vocab), "--dtype", "f32", "--cache-type-k", "f32", "--cache-type-v", "f32"],
+                                            text=True, timeout=120)
+                self.assertEqual(result.returncode, 0, label + ": " + result.stdout + result.stderr)
+                outputs.append(result.stdout)
+            self.assertEqual(outputs[0], outputs[1], "16-bit tables and norms widened on load differ from their F32 file")
+
     def test_qwen4_merged_tensor_refusals(self):
         """A merged tensor beside its split halves, with rows other than the halves', or on a layer without the pair is refused by name."""
         if not Path(common.EXE).is_file():

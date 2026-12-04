@@ -521,6 +521,22 @@ void f32_group_bits(Backend& g, size_t nin) {
             require(std::memcmp(got.data(), want.data(), nouts[p] * 4) == 0, "grouped F32 projection " + std::to_string(p) + " of " + std::to_string(n) + " is its matmul's bits");
         }
     }
+    // A prompt's one-row tail of wide F32 weights takes each weight's wide tile, as its own matmul does, not the one-row group.
+    if (nin % 32 == 0) {
+        WeightView w0{quant::GGML_TYPE_F32, {wb[0].get(), 0}}, w1{quant::GGML_TYPE_F32, {wb[1].get(), 0}};
+        w0.wide = w1.wide = true;
+        const RowRun tail[1] = {{1, 64}};
+        // The tail's own references, so the one-row references in sb stay for the six-projection check below.
+        const std::shared_ptr<Buffer> tb[2] = {g.alloc(nouts[0] * 4), g.alloc(nouts[1] * 4)};
+        g.matmul(w0, {xb.get(), 0}, {tb[0].get(), 0}, nin, nouts[0], 1, {tail, 1}, Dtype::f16);
+        g.matmul(w1, {xb.get(), 0}, {tb[1].get(), 0}, nin, nouts[1], 1, {tail, 1}, Dtype::f16);
+        rocm_take_launches(g);
+        g.matmul_group({{w0, {yb[0].get(), 0}, nouts[0]}, {w1, {yb[1].get(), 0}, nouts[1]}}, {xb.get(), 0}, nin, 1, {tail, 1}, Dtype::f16);
+        const std::map<std::string, size_t> l = rocm_take_launches(g);
+        require(!l.count("llmx_matmul_group_f32") && l.count("llmx_f32_tile"), "a prompt's one-row tail of wide F32 projections takes the wide tile, not the one-row group");
+        for (size_t p = 0; p < 2; ++p)
+            require(std::memcmp(read(g, *yb[p], nouts[p]).data(), read(g, *tb[p], nouts[p]).data(), nouts[p] * 4) == 0, "a prompt's one-row tail of wide F32 projection " + std::to_string(p) + " is its matmul's bits");
+    }
     // Six projections, the last three reading their own second row (Projection::in), take one launch too.
     const std::vector<float> x2 = row_classes::values(nin, 83);
     auto xb2 = g.adopt(x2.data(), x2.size() * 4);
@@ -923,6 +939,34 @@ void normed_gate_mix_steps(Backend& g) {
                 }
                 require(same, "one launch of a gate mix with its down steps keeps each low row's, out's and product's bits" + at);
             }
+        // A prompt's one-row tail is a prompt row: with wide F32 forget and gain it takes the launches its run takes in a wider call, with that row's bits, never the one-row launch.
+        // Extents 2, 8 and 9 sit on both sides of the row builds' edge (DeviceProfile::prompt_rows_below), where mix_tile and the twins' layout switch.
+        for (const Dtype dt : {Dtype::f16, Dtype::int8})
+          for (const size_t ext : {size_t(2), size_t(8), size_t(9), size_t(64)}) {
+            const RowRun pair[1] = {{2, ext}}, tail[1] = {{1, ext}};
+            auto fw = adopt(E * R, 403, 0.1f), gw = adopt(E * R, 404, 0.1f), down = adopt(2 * E * R, 402, 0.01f), m = adopt(2 * E, 401, 1.0f), dst = g.alloc(4 * E * 4);
+            BufferPtr h[2] = {adopt(2 * E, 400, 1.0f), adopt(2 * E, 400, 1.0f)}, low[2] = {g.alloc(2 * R * 4), g.alloc(2 * R * 4)}, fg[2] = {g.alloc(4 * E * 4), g.alloc(4 * E * 4)};
+            const auto item = [&](size_t k, size_t row) {
+                const Slice o{h[k].get(), row * E};
+                backend::GateMixItem it{o, CSlice(o), {m.get(), row * E}, {fg[k].get(), 0}, {fg[k].get(), 2 * E}};
+                it.forget = Projection{{quant::GGML_TYPE_F32, {fw.get(), 0}}, {fg[k].get(), 0}, E}, it.forget.in = {low[k].get(), 0};
+                it.gain = Projection{{quant::GGML_TYPE_F32, {gw.get(), 0}}, {fg[k].get(), 2 * E}, E}, it.gain.in = {low[k].get(), 0};
+                it.forget.weight.wide = it.gain.weight.wide = true;
+                it.rank = R, it.dtype = dt;
+                it.down = backend::NormRows{{dst.get(), 0}, CSlice(o), {{m.get(), row * E}, 1, E, E}, {{quant::GGML_TYPE_F32, {down.get(), 0}}, {low[k].get(), 0}, R, dt}};
+                it.down_w = {ones.get(), 0};
+                return it;
+            };
+            rocm_take_launches(g);
+            g.tanh_gate_mix({item(0, 0)}, 2, E, E, E, E, {pair, 1}, 1e-6f);
+            const std::map<std::string, size_t> wide = rocm_take_launches(g);
+            g.tanh_gate_mix({item(1, 1)}, 1, E, E, E, E, {tail, 1}, 1e-6f);
+            const std::map<std::string, size_t> l = rocm_take_launches(g);
+            const std::string at = std::string(" (") + (dt == Dtype::int8 ? "8-bit" : "16-bit") + ", width " + std::to_string(E) + ", extent " + std::to_string(ext) + ")";
+            require(!count(l, "llmx_normed_gate_mix") && count(l, "llmx_f32_tile_mix") == count(wide, "llmx_f32_tile_mix"),
+                    "a prompt's one-row tail of a gate mix with down steps takes its run's launches, not the one-row launch" + at);
+            require(std::memcmp(read(g, *h[1], 2 * E).data() + E, read(g, *h[0], 2 * E).data() + E, E * 4) == 0, "a prompt's one-row tail of a gate mix has its row's bits in a wider call" + at);
+        }
     }
 }
 // moe_step's routed act on a 64-lane wave where gate and up take the walk build: one llmx_q8_0_routed16_walk5_glu or walk3_glu launch (llmx_q8_0_routed_half8_walk3_glu in the int8 class) in place of the products and silu_mul.
@@ -1619,6 +1663,11 @@ void moe_step_bits(Backend& g) {
                                         {o[a].weights.get(), 0}, Projection{{gt, {wg.get(), 0}}, {o[a].gate.get(), 0}, ff}, Projection{{gt, {wu.get(), 0}}, {o[a].up.get(), 0}, ff},
                                         {dt, {wd.get(), 0}}, {o[a].act.get(), 0}, &sh[a], zb.get(), &o[a].scratch};
                     }
+                    // A prompt's one-row tail is a prompt row, which the fused step does not give, so it runs the base's ops; the host arm below writes o[3] again.
+                    const RowRun tail[1] = {{1, 64}};
+                    rocm_take_launches(g);
+                    g.moe_step(st[3], {hb.get(), 0}, {o[3].y.get(), 0}, nin, 1, {tail, 1}, Dtype::int8);
+                    require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a prompt's one-row tail runs the base's ops, " + at);
                     const RowRun decode[1] = {{1, 1}};
                     rocm_take_launches(g);
                     g.Backend::moe_step(st[0], {hb.get(), 0}, {o[0].y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);

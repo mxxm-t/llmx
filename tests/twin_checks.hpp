@@ -1183,6 +1183,22 @@ struct Bits {
                         g.matmul(wt, {xb.get(), 0}, {y1.get(), 0}, nin, nout, rows + 1, {}, Dtype::f16);
                         require(std::memcmp(read(g, *y1, nout * rows).data(), all.data(), nout * rows * 4) == 0, "a " + at + " wide tile row keeps its bits in a call of one row more");
                     }
+                    // A prompt's one-row tail takes the wide tile on its run's split, with the bits of its row in the prompt's call.
+                    const RowRun run[1] = {{rows, rows}}, tail[1] = {{1, rows}};
+                    g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, rows, {run, 1}, Dtype::f16);
+                    launches(g);
+                    g.matmul(wt, {xb.get(), (rows - 1) * nin}, {y1.get(), 0}, nin, nout, 1, {tail, 1}, Dtype::f16);
+                    require(launches(g).count("llmx_f32_tile") == 1, "a " + at + " prompt's one-row tail takes the wide tile");
+                    require(std::memcmp(read(g, *y1, nout).data(), read(g, *yb, nout * rows).data() + (rows - 1) * nout, nout * 4) == 0, "a " + at + " prompt's one-row tail has its row's bits");
+                    // The same at extents on both sides of the row builds' edge (DeviceProfile::prompt_rows_below), the tail being the last row of a two-row run.
+                    for (size_t e : {size_t(2), size_t(8), size_t(9)}) {
+                        if (rows != 2) break;
+                        const RowRun two[1] = {{2, e}}, last[1] = {{1, e}};
+                        g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, 2, {two, 1}, Dtype::f16);
+                        g.matmul(wt, {xb.get(), nin}, {y1.get(), 0}, nin, nout, 1, {last, 1}, Dtype::f16);
+                        require(std::memcmp(read(g, *y1, nout).data(), read(g, *yb, 2 * nout).data() + nout, nout * 4) == 0,
+                                "a " + at + " prompt's one-row tail at extent " + std::to_string(e) + " has its row's bits");
+                    }
                     const std::vector<float> y0 = row_classes::values(nout * rows, uint32_t(rows + nout));
                     DoubleSums added = part;
                     for (size_t i = 0; i < y0.size(); ++i) added.sum[i] += y0[i], added.mag[i] += std::fabs(y0[i]);
@@ -1289,6 +1305,11 @@ struct Bits {
                             if (parts == 3) same = same && std::memcmp(read(g, *y4, nout * rows).data(), all.data(), nout * rows * 4) == 0;
                             require(same, "a " + at + " group call of " + std::to_string(parts) + " decode column projections has the BF16 tile's bits in each projection");
                         }
+                        const RowRun tail[1] = {{1, rows}};
+                        launches(g);
+                        g.matmul(wt, {xb.get(), (rows - 1) * nin}, {y1.get(), 0}, nin, nout, 1, {tail, 1}, Dtype::bf16);
+                        require(launches(g).count("llmx_bf16_tile_bf16") == 1, "a " + at + " prompt's one-row tail takes the BF16 tile");
+                        require(std::memcmp(read(g, *y1, nout).data(), all.data() + (rows - 1) * nout, nout * 4) == 0, "a " + at + " prompt's one-row tail has its row's bits");
                     }
                 }
     }
@@ -1365,6 +1386,14 @@ struct Bits {
             const std::string at = std::string(bf16 ? "a BF16" : "an F16") + " call of three decode columns and a one-row prompt";
             require(count(tile) == (has ? 1u : 0u) && count(exact_kernel(3)) == 1, at + " takes the exact product of its columns once and the half tile once where the module has it");
             require(paths.take() == (has ? std::vector<std::string>{"f32", half_path} : std::vector<std::string>{"f32"}), at + " records both paths");
+            // The prompt row alone, as a chunk's one-row tail: its path follows its run's extent, never the call's rows, so it has the bits it has beside the columns.
+            const std::vector<float> beside = read(g, *yb, 4 * nout);
+            const RowRun tail[1] = {{1, 64}};
+            launches(g);
+            g.matmul({bf16 ? quant::GGML_TYPE_BF16 : quant::GGML_TYPE_F16, {wb.get(), 0}}, {xb.get(), 3 * 32}, {yf.get(), 0}, 32, nout, 1, {tail, 1}, Dtype::f16);
+            const std::string alone = std::string(bf16 ? "a BF16" : "an F16") + " one-row tail of a prompt";
+            require(launches(g).count(tile) == (has ? 1u : 0u), alone + " takes the half tile where the module has it");
+            require(std::memcmp(read(g, *yf, nout).data(), beside.data() + 3 * nout, nout * 4) == 0, alone + " has the bits of its row in a wider call");
         }
     }
 

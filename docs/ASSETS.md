@@ -585,11 +585,14 @@ Torch 2.5.1, which older reference modes use, cannot run this model's int32 scat
 Its three outputs are `qwen4exp_config.json`, `qwen4exp_weights.safetensors` and `qwen4exp_reference.json`.
 The reference holds the weights' canonical and file hashes, the pins and settings, every logit of whole-prompt, sliced and token-by-token cached execution, two follow-up steps, end-of-text cases, the sparse-selection masks and top-k margins, the whole tiny state dictionary, and the exact n-gram lookup ids observed at HF's embedding input, which must agree over all three executions.
 All three files are staged before any is published, so a failed reference publishes nothing.
+The reference keeps the earlier block where HF's indexer scores at the top-k cut are exactly equal, as `Backend::select_kv` does, since many blocks score exactly 0.0 and torch.topk would keep others, and it refuses a cut within 2e-5 of a tie; the long-prompt fixture was regenerated with a prompt that clears that margin.
+The tool reads both indexer layouts HF has had: one top-k row of complete-block scores with a selected-token mask, and, from Transformers b725e7712460 on, batched top-k rows where -inf marks a block HF never selects and per-query selected indices padded with -1; a row with no more complete blocks than the budget keeps them all and adds no cut.
 `tests/data/qwen4exp_reference.json` is the committed fixture; the config and weights are regeneration artifacts identified by their recorded hashes.
 The reference config sets `output_gate_type` to `sigmoid`, the architecture's output gate, although GGUF does not carry that HF field.
 
 `tests/reference_qwen4exp.py`, in `reference-generator`, checks the dependency and source refusals, the refusal of nonfinite logits, incomplete staging and the fixture's coverage of sparse selection, a partial block, the longest convolution tap and end-of-text boundaries, without importing Torch.
 `tests/qwen4exp.py` maps the state to a tiny F32 GGUF without Torch or safetensors, and `tests/qwen4exp_fixture.py`, in `reference-consumer`, checks that mapper's inverse transforms and decodes every tensor independently.
+The Qwen4 variants' pinned HF references are `tests/data/qwen4_reference.json`, `qwen4moe_reference.json`, `qwen4tied_reference.json`, `qwen4sigmoid_reference.json`, `qwen4long_reference.json` and the split-shaped `qwen4split_reference.json` and `qwen4moesplit_reference.json`.
 The native checks that read the fixture are listed in [AGENTS](../AGENTS.md), Tests.
 
 A persistence case uses the same weights with `max_position_embeddings` raised to 512 for that case only: independent HF eager forwards of a 257-token prefix and the full 269-token input give the rows a restarted server is held to.
@@ -610,6 +613,10 @@ It reads every tensor type the numpy form of `tests/spec_decode.py` decodes, so 
 `--max-decoded-mib` (default 3072) bounds one decoded span, not the process, and `--max-tokens` (default 128) bounds the sequence.
 The output records each shard's size and SHA-256, the decoded types and coverage, the largest span, the peak RSS, the logits and the mapping round-trip diagnostics.
 
+The same tool reads Qwen4 and Qwen4-MoE files, whose architecture is also `qwen4exp`, the family taken from the config's `model_type` (`qwen4` or `qwen4_text`, `qwen4_moe` or `qwen4_moe_text`, none or a `qwen4_exp` type for Qwen4Exp) and run in that family's reference environment, Transformers at the commit `tools/qwen4exp_reference.py` pins for it.
+For these families it runs eager text attention only, refusing `--attention sdpa` and `--mmproj`, and refuses a GGUF of another architecture, a routed file under a dense config or the reverse, and a file naming no gate whose loader default differs from the config's gate.
+Its indexer cuts follow the tiny references' tie rule, an exact tie at the top-k cut keeping the earlier block as `Backend::select_kv` does; it refuses a cut within 2e-5 of a tie, and the output records the rule and the cuts it saw, equal-score and other cuts with their least margins.
+
 `--input-ids JSON` or `--input-ids-file FILE` (a JSON array) gives the ids.
 `--attention eager|sdpa` selects HF attention, eager by default; SDPA first checks the pinned `transformers.integrations.sdpa_attention` source by SHA-256.
 `--last N` passes `N` to HF's `logits_to_keep`, zero keeping every row, and the NLL is computed in float64 as log-sum-exp minus the next token's logit over the transitions the returned rows cover.
@@ -617,6 +624,8 @@ The output records each shard's size and SHA-256, the decoded types and coverage
 `--mmproj FILE --image FILE` (and `--image-max-pixels N`, by default the processor's 16777216) runs HF's `Qwen4ExpForConditionalGeneration` instead: HF's own vision tower and merger on the mmproj's own weights, each tensor decoded by `tests/spec_decode.py` and laid out as `tools/vision_reference.py` maps it, the image read by the processor `tools/vision_reference.py` pins, and HF's own forward placing the rows at the ids' image tokens with its own positions; the ids must hold as many image tokens as the image has merged rows.
 
 `python -X utf8 tests/reference_qwen4exp_file.py` checks the shard spans, the HF adaptation and the recovery after a failure: the adapted and the ordinary eager HF logits must be identical on the tiny model, the router ids must match the grouped control, and the non-self-inverse value-head permutation must hold with nonzero hyper-connection norms.
+Its `PinnedHFQwen4` cases run in the Qwen4 reference environment, named alone (`python -X utf8 tests/reference_qwen4exp_file.py PinnedHFQwen4`) since the other pinned cases need the Qwen4Exp one.
+They hold the `qwen4` and `qwen4moe` fixtures' files to full eager HF under the same tie rule within 2e-7, with the same indexer cuts, also with zeroed indexer projections so every cut is an exact tie; they check the floor's refusal and the refusals above, and that the dense file reads its feed-forward tensors and no expert tensor.
 Its image case runs the tiny image model's GGUF and mmproj (`tests/data/vision`) through the image path and holds every logit row of `tests/data/baseline_image_qwen4exp.json`, HF's full forward, within 2e-5; it needs the image references' Pillow and torchvision beside the pinned environment.
 
 #### The deepseek41 tiny reference

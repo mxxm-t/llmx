@@ -1,7 +1,7 @@
 # `src/model/arch/qwen4exp.hpp` - Qwen3.8-Flash-Next config and graph pieces
 
 The module in namespace `infer::qwen4exp` reads and validates Qwen4Exp GGUF configuration, builds a complete `Architecture` plan and runs the graph through the model runtime.
-`src/model/arch/registry.hpp` registers it as `qwen4exp`, so ordinary GGUF loading and model commands select it from `general.architecture`.
+`src/model/arch/registry.hpp` registers it as `qwen4exp`, the one architecture of Qwen3.8-Flash-Next and of the Qwen4 dense and routed files ([QWEN38-FLASH](../QWEN38-FLASH.md#14-qwen4-files)), so ordinary GGUF loading and model commands select it from `general.architecture`.
 The pinned text schema, its source provenance and the released file's qualification are in [QWEN38-FLASH](../QWEN38-FLASH.md).
 
 A layer split runs it as any model.
@@ -16,11 +16,15 @@ Legal widths depend on the plan's head, vocabulary and quant-block spans.
   A missing recurrent array uses `full_attention_interval` (default 4), and its full-attention entries normalize to `qwen_sparse_attention`.
   A present array must cover all blocks, including a non-recurrent MTP block.
   Compression ratios are zero for linear attention and one common value above one for QSA, and the budget must divide by that value.
+- `read_gate_and_norm` gives the defaults of a file without `ssm.output_gate_activation` or `expert_weights_norm`: SiLU for a dense file or a routed one with `tokenizer.ggml.pre` `qwen4`, the sigmoid otherwise, and normalised expert weights; for a SiLU default `Config::gate_default` says why, and `open` prints it on stderr.
+  `feed_forward_length` present selects the dense SwiGLU block (`ffn_gate`, `ffn_up`, `ffn_down`, with expert metadata refused), absent selects the experts, so the metadata and not the registry name picks the kind.
+  `ssm.output_gate_activation` is `silu` or `sigmoid` and sets `NormGate` for the file.
+- `merged_runs` reads a merged pair (`attn_qkv_gate`, `ssm_beta_alpha`, `hc_attn_down_inject`, `hc_ffn_down_inject`) as two `Role` runs of one tensor, the first role's rows then the second's, for every layer and the MTP block, and refuses a merged tensor beside either half or on a block without the pair.
 - PLE is absent when `ple.layers` is absent.
   A present PLE description has one zero-based decoder-layer index, targets a linear-attention layer, uses an n-gram size of at least two and a positive number of heads per order, and carries exact-width multiplier, offset and vocabulary-size arrays.
   Counts and products are checked against the integer widths the config and row indices use.
   The table row width times its head count gives the PLE embedding input width.
-- `check_config(config)`: the geometry constraints, apart from metadata parsing: positive dimensions, divisible query/KV and V/K heads, an even rotary width no wider than an attention head, four MRoPE sections covering the rotary width, valid HC dimensions, and products and cache sizes within supported integer and allocation bounds.
+- `check_config(config)`: the geometry constraints, apart from metadata parsing: positive dimensions, divisible query/KV and V/K heads, an even rotary width no wider than an attention head, four MRoPE sections (as in HF only the second and third place pairs, so they need not sum to the width), valid HC dimensions, and products and cache sizes within supported integer and allocation bounds.
   PLE may only be attached to a linear layer.
 - `fill_tables`: builds the F32 rotary frequency and position tables through `rope::fill` ([rope](model-rope.md)) from the policy its reader resolved (`rope::resolve`), at base frequency `1 / rope_theta^(2i/rope_dim)`, the module's own spelling, and zero-fills its third table; the `arch-qwen4exp` CTest checks cells of them against values from the pinned HF rotary module.
 - `Config::ple_hash`, a `blocks::NgramHash` ([blocks](model-arch-blocks.md)), holds the PLE hash's n-gram size, heads per order, multipliers, head offsets and vocabulary sizes, and its fill id, the PLE EOS id; `blocks::ngram_rows(config.ple_hash, vocab_size, previous, current, output)` computes the token-major PLE gather rows.
@@ -36,7 +40,7 @@ Legal widths depend on the plan's head, vocabulary and quant-block spans.
   The routed and shared experts are one `blocks::moe_step` call ([blocks](model-arch-blocks.md)) into the block's output rows, cleared first from the model's zero row (`tables[2]`); the expert slots hold k routed rows and the shared expert's rows after them.
   On a tensor group a part writes its block as the member's partial rows (`ModelPlan::partial`, the hidden width, a quarter of the residual's) and makes the gates; the runtime sums the blocks in member order in place, and `join` injects the summed block with those gates (`hc_inject`) into the member's streams, as one device injects its whole block, so a sum moves a quarter of the bytes of the four injected streams.
   PLE replay inputs are saved whole on each member, while GDN inputs follow its sharded head tiles.
-- The recurrent output uses sigmoid gating through `NormGate::sigmoid`, where Qwen35's gated normalization keeps SiLU; the released GGUF carries no key for it, so the module fixes sigmoid.
+- The recurrent output gating is `NormGate::sigmoid` for the released qwen4exp GGUF, which carries no key for it, and follows `ssm.output_gate_activation` for Qwen4 files; Qwen35's gated normalization keeps SiLU.
 - `plan_drafter`, `draft_rows` and `draft`: the optional MTP block uses the target's raw HC-wide residual and the residual-sized carried rows, marks and KV layer.
   Its input normalizes each hidden stream with `hnorm` and the token embedding with `enorm`, then runs a fused `[embedding; hidden]` projection or the older pair of square projections.
   Context rows write only K and V and, for QSA, raw indexer keys.
@@ -60,4 +64,5 @@ Tests:
   A host-history snapshot restores the combined recurrent state, PLE token tail and QSA auxiliary KV after a distinct history overwrites the released slots, and the continuation is compared bit for bit with a fresh run.
   It also exercises `infer::load_model` across load modes and lookup-storage policies, checking progress and that tables read from the file do not count as whole-table payload.
   Its `--tensor-width 2` mode runs a group of two CPU backends, or of the two devices `--device vulkan:0,vulkan:1` names, against a one-member CPU control.
+- `tests/qwen4exp_fixture.py` also holds five Qwen4 variants (`qwen4`, `qwen4moe`, `qwen4tied`, `qwen4sigmoid`, `qwen4long`) to HF logits and greedy tokens through the CLI, the dense and routed ones also with their pairs merged, and requires merged-form logits byte-equal to the split form's; `arch-qwen4exp` checks the metadata refusals and defaults above, and `tests/qwen4exp_fixture.py` the merged-tensor refusals.
 - `tests/qwen4exp_fixture.py` writes the GGUF fixture and, on POSIX, runs the public server with a kept disk cache: it writes a whole history, restarts after a clean shutdown and after a SIGKILL, and checks adoption, reuse and the next token's log-probabilities against independent tiny HF logits.

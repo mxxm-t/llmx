@@ -46,7 +46,7 @@ Without curl 8.4, download a GGUF file yourself and pass its path.
 | `qwen3moe` | Qwen3-30B-A3B | Supported | Supported | Supported | Supported |
 | `qwen35` | Qwen3.5 0.8B to 9B, Qwen3.6-27B, Qwen3.8-27B | Supported | Supported | Supported | Supported |
 | `qwen35moe` | Qwen3.6-35B-A3B | Supported | Supported | Supported | Supported |
-| `qwen4exp` ([details](docs/QWEN38-FLASH.md)) | Qwen3.8-Flash-Next | In development | Supported | Supported | Supported |
+| `qwen4exp` ([details](docs/QWEN38-FLASH.md)) | Qwen3.8-Flash-Next, Qwen4 and Qwen4-MoE such as Qwen4-35B-A3B ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)) | In development | Supported | Supported | Supported |
 | `deepseek41` ([details](docs/DEEPSEEK4.md)) | DeepSeek-V4.1-Flash-1017 | In development | Supported | Supported | Supported |
 | `inkling2_loop` ([details](docs/INKLING2.md)) | Inkling-2-Mini | Supported | Supported | Supported | Supported |
 | `minimax-m3` ([details](docs/MINIMAX.md)) | MiniMax-M3.1-Flash | Supported | In development | In development | Supported |

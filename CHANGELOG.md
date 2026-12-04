@@ -10,6 +10,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- Qwen4 and Qwen4-MoE models run as `qwen4exp`, from files with their projection pairs split or merged ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - An experimental Windows ROCm zip runs llmx on the AMD driver's HIP runtime ([build](docs/BUILD.md#the-rocm-backend-on-windows)).
 - Inkling-2-Mini runs on the CPU, Vulkan and ROCm ([Inkling-2](docs/INKLING2.md)).
 - SenseNova-Loop-9B runs on the CPU, with Vulkan and ROCm in development ([SenseNova-Loop](docs/SENSENOVA.md)).
@@ -75,6 +76,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 
+- Qwen4-MoE PLE hashes that wrap int64 now match HF instead of refusing ([math](docs/QWEN38-FLASH.md#13-reference-math-that-must-remain-exact)).
 - ROCm decode builds every graph run it sees twice, where runs of one pass could keep each other from ever building ([GPU backends](docs/src/backends-gpu.md)).
 - A ROCm tensor group's prompt no longer stalls 30 seconds and gives up when a device allocation is refused ([GPU backends](docs/src/backends-gpu.md)).
 - CUDA no longer refuses a pass whose values cross the end of a pinned buffer ([GPU backends](docs/src/backends-gpu.md)).

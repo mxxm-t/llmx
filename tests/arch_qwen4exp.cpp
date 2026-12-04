@@ -202,6 +202,70 @@ void rotary_tables() {
     }
 }
 
+// The tiny model as a Qwen4 file without PLE: dense with its SwiGLU width, or routed.
+gguf::GGUFModel qwen4(bool dense) {
+    gguf::GGUFModel m = tiny();
+    for (const char* key : {"ple.ngram_size", "ple.heads_per_ngram", "ple.conv_kernel", "embedding_length_per_layer_input", "ple.eos_token_id",
+                            "ple.layers", "ple.layer_multipliers", "ple.head_offsets", "ple.head_vocab_sizes"})
+        drop(m, key);
+    if (dense) {
+        for (const char* key : {"expert_count", "expert_used_count", "expert_feed_forward_length", "expert_shared_feed_forward_length"}) drop(m, key);
+        set(m, "feed_forward_length", 24);
+    }
+    return m;
+}
+
+void text(gguf::GGUFModel& m, const std::string& key, const std::string& s) {
+    gguf::MetaValue v;
+    v.vtype = gguf::V_STRING;
+    v.s = s;
+    m.kv.push_back({key, v});
+}
+
+// Every Qwen4 variant is a qwen4exp file; without the gate key, dense and Qwen4-tokenizer files take silu and the rest sigmoid.
+void qwen4_variants() {
+    require(read(tiny()).gate == backend::NormGate::sigmoid && read(tiny()).n_ff == 0 && read(tiny()).expert_norm && !read(tiny()).gate_default,
+            "a routed file without the keys keeps the sigmoid gate and normed experts, silently");
+    gguf::GGUFModel exp_silu = tiny();
+    text(exp_silu, "qwen4exp.ssm.output_gate_activation", "silu");
+    require(read(exp_silu).gate == backend::NormGate::silu, "a silu gate key is honoured");
+    gguf::GGUFModel routed_qwen4 = qwen4(false);
+    text(routed_qwen4, "tokenizer.ggml.pre", "qwen4");
+    require(read(routed_qwen4).gate == backend::NormGate::silu, "a routed file with the qwen4 tokenizer defaults to silu");
+    gguf::GGUFModel routed_qwen35 = qwen4(false);
+    text(routed_qwen35, "tokenizer.ggml.pre", "qwen35");
+    require(read(routed_qwen35).gate == backend::NormGate::sigmoid, "a routed file with another tokenizer defaults to sigmoid");
+    gguf::GGUFModel unnormed = qwen4(false);
+    unnormed.kv.push_back({"qwen4exp.expert_weights_norm", gguf::MetaValue{}});
+    unnormed.kv.back().second.vtype = gguf::V_BOOL;
+    unnormed.kv.back().second.b = false;
+    require(!read(unnormed).expert_norm, "an expert_weights_norm key is honoured");
+    for (const bool dense : {true, false}) {
+        const std::string kind = dense ? "dense" : "routed";
+        gguf::GGUFModel m = qwen4(dense);
+        require(read(m).gate == (dense ? backend::NormGate::silu : backend::NormGate::sigmoid), kind + " default gate");
+        gguf::GGUFModel bad = m;
+        text(bad, "qwen4exp.ssm.output_gate_activation", "gelu");
+        refuses(kind + " with an unknown gate", "unsupported metadata qwen4exp.ssm.output_gate_activation", [&] { (void)read(bad); });
+        text(m, "qwen4exp.ssm.output_gate_activation", dense ? "sigmoid" : "silu");
+        const auto c = read(m);
+        require(c.gate == (dense ? backend::NormGate::sigmoid : backend::NormGate::silu) && c.indexer_head_dim == 4 && c.indexer_n_heads == 2,
+                kind + " reads its gate and indexer");
+        require(dense ? c.n_ff == 24 && c.n_expert == 0 : c.n_ff == 0 && c.n_expert == 4, kind + " feed-forward kind");
+        gguf::GGUFModel both = m;
+        both.kv.push_back({std::string("qwen4exp.") + (dense ? "expert_count" : "feed_forward_length"), integer_value(8)});
+        refuses(kind + " with both feed-forward kinds", "unsupported metadata qwen4exp.", [&] { (void)read(both); });
+        // Full rotary with HF's default sections: only the row and column sections place pairs, so they need not sum to the width.
+        gguf::GGUFModel full = m;
+        for (auto& kv : full.kv)
+            if (kv.first == "qwen4exp.rope.dimension_count" || kv.first == "qwen4exp.attention.indexer.key_length") kv.second = integer_value(8);
+        for (auto& kv : full.kv)
+            if (kv.first == "qwen4exp.rope.dimension_sections") for (size_t i = 0; i < 4; ++i) kv.second.arr[i] = integer_value(i < 3 ? 11 - (i == 2) : 0);
+        const auto fc = read(full);
+        require(fc.rope_dim == 8 && fc.rope_sections[0] == 11 && fc.rope_sections[2] == 10, kind + " takes full rotary with sections beyond the width");
+    }
+}
+
 void configuration() {
     const auto c = read(tiny());
     require(c.n_layer == 4 && c.n_embd == 16 && c.n_expert == 4 && c.n_expert_used == 2,
@@ -278,8 +342,9 @@ void configuration() {
     refuses("indexer key smaller than rotary width", "indexer head width is smaller than the rotary width", [&] {
         auto m = tiny(); set(m, "attention.indexer.key_length", 2); (void)read(m);
     });
-    refuses("invalid section sum", "dimension_sections does not cover the rotary width", [&] {
-        auto m = tiny(); counts(m, "rope.dimension_sections", {1, 0, 0, 0}); (void)read(m);
+    require(([] { auto m = tiny(); counts(m, "rope.dimension_sections", {1, 0, 0, 0}); return read(m).rope_sections[0] == 1; })(), "sections need not sum to the width");
+    refuses("negative section", "integer outside supported range qwen4exp.rope.dimension_sections", [&] {
+        auto m = tiny(); counts(m, "rope.dimension_sections", {1, -1, 0, 0}); (void)read(m);
     });
     refuses("missing MRoPE sections", "missing metadata qwen4exp.rope.dimension_sections", [&] {
         auto m = tiny(); drop(m, "rope.dimension_sections"); (void)read(m);
@@ -354,13 +419,55 @@ void ple_selection() {
     });
     require(std::all_of(std::begin(untouched), std::end(untouched), [](int32_t x) { return x == 71; }),
             "invalid history token is rejected before writing");
-    refuses("PLE hash product overflow", "hash product exceeds int64 range", [&] {
-        auto bad = c;
-        bad.ple_hash.multipliers[0] = uint64_t(std::numeric_limits<int64_t>::max());
-        (void)ngram_rows(bad.ple_hash, 10, nullptr, 0, ids, 4, untouched, 16);
-    });
-    require(std::all_of(std::begin(untouched), std::end(untouched), [](int32_t x) { return x == 71; }),
-            "overflowing hash product is rejected before writing");
+    // A checkpoint's multipliers sized for a 32-token vocabulary, on 248,320 tokens: HF wraps the int64 products and its torch.remainder is a floor modulo.
+    // The rows are HF's own at transformers e5f7ee3 and b725e77, with an EOS in the text and the last id twice.
+    auto wrapping = c;
+    wrapping.ple_hash.ngram_size = 3;
+    wrapping.ple_hash.heads_per_ngram = 2;
+    wrapping.ple_hash.fill_id = 248044;
+    wrapping.ple_hash.multipliers = {57442287457681827u, 29154299761009867u, 208413376719075541u};
+    wrapping.ple_hash.head_vocab_sizes = {17, 19, 23, 29};
+    wrapping.ple_hash.head_offsets = {0, 17, 36, 59};
+    const uint32_t wrapping_ids[] = {760, 6511, 314, 248044, 9338, 369, 248319, 248319};
+    const int32_t wrapping_expected[] = {6, 27, 46, 68, 3, 34, 58, 75, 0, 24, 44, 81, 12, 32, 52, 86,
+                                         8, 24, 45, 80, 11, 29, 37, 72, 12, 24, 47, 83, 11, 32, 36, 80};
+    int32_t wrapping_rows[32] = {};
+    require(ngram_rows(wrapping.ple_hash, 248320, nullptr, 0, wrapping_ids, 8, wrapping_rows, 32) == 32 &&
+                std::equal(std::begin(wrapping_expected), std::end(wrapping_expected), wrapping_rows),
+            "PLE hashes wrap int64 products and take HF's floor modulo");
+
+    // The fold at INT64_MIN and at -1, from the token's one predecessor, against torch.remainder by 17, 64 and 2^31-1.
+    infer::blocks::NgramHash edge;
+    edge.ngram_size = 2;
+    edge.heads_per_ngram = 1;
+    edge.head_offsets = {0};
+    const struct { uint64_t m0, m1; uint32_t before, token; uint64_t size; int32_t row; } folds[] = {
+        {uint64_t(1) << 62, uint64_t(1) << 62, 4, 2, 17, 8},
+        {uint64_t(1) << 62, uint64_t(1) << 62, 4, 2, 2147483647, 2147483645},
+        {uint64_t(std::numeric_limits<int64_t>::max()), uint64_t(1) << 62, 2, 1, 17, 16},
+        {uint64_t(std::numeric_limits<int64_t>::max()), uint64_t(1) << 62, 2, 1, 64, 63},
+        {uint64_t(std::numeric_limits<int64_t>::max()), uint64_t(1) << 62, 2, 1, 2147483647, 2147483646},
+    };
+    for (const auto& f : folds) {
+        edge.multipliers = {f.m0, f.m1};
+        edge.head_vocab_sizes = {f.size};
+        int32_t row = -1;
+        require(ngram_rows(edge, 8, &f.before, 1, &f.token, 1, &row, 1) == 1 && row == f.row,
+                "PLE fold " + std::to_string(f.size) + " takes the floor modulo of a negative int64");
+    }
+    // A multiplier or head size no int64 holds, or a head size of 0, is not a reference value.
+    const uint64_t past_int64 = uint64_t(1) << 63;
+    const uint32_t edge_before = 4, edge_token = 2;
+    const auto edge_refuses = [&](const char* name, const char* why, uint64_t m0, uint64_t size) {
+        refuses(name, why, [&] {
+            auto bad = edge; bad.multipliers = {m0, 3}; bad.head_vocab_sizes = {size};
+            int32_t row = -1;
+            (void)ngram_rows(bad, 8, &edge_before, 1, &edge_token, 1, &row, 1);
+        });
+    };
+    edge_refuses("PLE multiplier past int64", "invalid n-gram metadata", past_int64, 17);
+    edge_refuses("PLE head size 0", "invalid n-gram head metadata", 3, 0);
+    edge_refuses("PLE head size past int64", "invalid n-gram head metadata", 3, past_int64);
     refuses("PLE EOS outside vocabulary", "token id is outside the vocabulary", [&] {
         auto bad = c; bad.ple_hash.fill_id = 10;
         (void)ngram_rows(bad.ple_hash, 10, nullptr, 0, ids, 4, untouched, 16);
@@ -522,6 +629,7 @@ int main(int argc, char** argv) {
             configuration();
             rotary_tables();
             ple_selection();
+            qwen4_variants();
         } else {
             std::cerr << "usage: llmx-arch-qwen4exp-test [--gguf FILE [--reference FILE] | --reference FILE]" << std::endl;
             return 2;

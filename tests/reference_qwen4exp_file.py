@@ -1,6 +1,7 @@
 """Independent sharded storage checks and optional pinned-HF proof of bounded Qwen4Exp adapters."""
 
 import contextlib
+import importlib
 import io
 import json
 import math
@@ -486,6 +487,122 @@ class PinnedHFAdapters(unittest.TestCase):
             print("Qwen4Exp file-exact adapters: three full prompts, cached slices, two decode steps, selected rows/experts and failure recovery; max logit error %.9g" % maximum)
             print("HF eager vs canonical grouped_mm max logit difference %.9g; all full-prompt router IDs identical; inverse A_log error %.9g, norm offset error %.9g"
                   % (grouped_difference, a_error, norm_error))
+
+
+class PinnedHFQwen4(unittest.TestCase):
+    """The qwen4 and qwen4moe file references against full HF under the reference's indexer tie rule, run by hand in the Qwen4 reference environment."""
+
+    INTEGER = ("layer_multipliers", "ngram_heads_offsets", "ngram_heads_vocab_sizes")
+    INDEXER = "indexer.index_qk_proj.weight"
+
+    def family(self, variant, zero_indexer=False):
+        """The variant's reference document, its state and full eager HF on that state, the indexer projections zeroed on request."""
+        torch, _ = file_reference.environment(variant)
+        torch.set_num_threads(1)
+        family = qwen4exp_reference.FAMILIES[variant]
+        document = json.loads((Path(__file__).resolve().parent / "data" / family["files"][0]).read_text(encoding="utf-8"))
+        state = qwen4exp.state_from_document(document)
+        if zero_indexer:
+            state = {name: (shape, [0.0] * len(values) if name.endswith(self.INDEXER) else values) for name, (shape, values) in state.items()}
+        module = family["module"]
+        configuration = importlib.import_module("transformers.models.%s.configuration_%s" % (module, module))
+        modeling = importlib.import_module("transformers.models.%s.modeling_%s" % (module, module))
+        hf_config = getattr(configuration, family["config_class"])(**document["constructor_config"])
+        hf_config._attn_implementation = "eager"
+        hf_config._experts_implementation = "eager"
+        full = getattr(modeling, family["model_class"])(hf_config).eval().requires_grad_(False)
+        full.load_state_dict({name: torch.tensor(values, dtype=torch.int64 if name.endswith(self.INTEGER) else torch.float32).reshape(shape)
+                              for name, (shape, values) in state.items()}, strict=True)
+        return torch, document, state, full
+
+    def check_case(self, torch, full, adapted, ids):
+        """One case's adapted logits and indexer cuts against full HF's under the same tie rule; returns the cuts and the error."""
+        ties = qwen4exp_reference._IndexerTies(full, torch)
+        try:
+            with torch.inference_mode(), ties.mode:
+                expected = full(ids, use_cache=False).logits
+            recorded = ties.record()
+        finally:
+            ties.close()
+        got = adapted.forward(ids).logits
+        self.assertEqual(adapted.indexer_cuts, recorded)
+        error = (expected - got).abs().max().item()
+        self.assertLessEqual(error, 2e-7)
+        return recorded, error
+
+    def compare(self, variant, directory, zero_indexer=False):
+        """Every case of the variant checked by check_case; returns the cuts and the largest error."""
+        torch, document, state, full = self.family(variant, zero_indexer)
+        path = Path(directory) / (variant + ".gguf")
+        qwen4exp.write_qwen4exp(path, document["config"], state)
+        adapted = file_reference.FileReference([path], document["config"], max_tokens=32, max_decoded_bytes=1 << 20)
+        self.assertEqual(adapted.variant, variant)
+        self.assertTrue(document["cases"])
+        cuts, maximum = [], 0.0
+        for case in document["cases"]:
+            recorded, error = self.check_case(torch, full, adapted, torch.tensor([case["input_ids"]], dtype=torch.long))
+            cuts.append(recorded)
+            maximum = max(maximum, error)
+        return cuts, maximum
+
+    def test_families_match_full_hf_under_the_tie_rule(self):
+        for variant in ("qwen4", "qwen4moe"):
+            reads = []
+            decode_span = spec_decode.GGUF.decode_span
+
+            def observed(file, tensor, start, count, numpy=True, tensor_sources=None):
+                reads.append(tensor.name)
+                return decode_span(file, tensor, start, count, numpy, tensor_sources)
+
+            with tempfile.TemporaryDirectory(prefix=variant + "_hf_file_") as directory, \
+                 patch.object(spec_decode.GGUF, "decode_span", observed):
+                cuts, maximum = self.compare(variant, directory)
+            self.assertTrue(all(cut["other_cuts"] > 0 for cut in cuts))
+            self.assertEqual(any("_exps" in name for name in reads), variant == "qwen4moe")
+            self.assertTrue(variant != "qwen4" or any(name.endswith("ffn_up.weight") for name in reads))
+            print("%s file-exact reference: %d cases, indexer cuts %s, max logit error %.9g" % (variant, len(cuts), cuts, maximum))
+
+    def test_exact_ties_follow_the_rule_with_zeroed_indexer_projections(self):
+        for variant in ("qwen4", "qwen4moe"):
+            with tempfile.TemporaryDirectory(prefix=variant + "_ties_") as directory:
+                cuts, maximum = self.compare(variant, directory, zero_indexer=True)
+            self.assertTrue(all(cut["equal_score_cuts"] > 0 and cut["other_cuts"] == 0 for cut in cuts))
+            print("%s exact-tie witness: indexer cuts %s, max logit error %.9g" % (variant, cuts, maximum))
+
+    def test_cut_within_the_margin_floor_is_refused_and_recovers(self):
+        torch, document, state, full = self.family("qwen4")
+        with tempfile.TemporaryDirectory(prefix="qwen4_floor_") as directory:
+            path = Path(directory) / "qwen4.gguf"
+            qwen4exp.write_qwen4exp(path, document["config"], state)
+            adapted = file_reference.FileReference([path], document["config"], max_tokens=32, max_decoded_bytes=1 << 20)
+            ids = torch.tensor([document["cases"][0]["input_ids"]], dtype=torch.long)
+            with patch.object(qwen4exp_reference, "INDEXER_MARGIN_FLOOR", 1e9), \
+                 self.assertRaisesRegex(RuntimeError, "within"):
+                adapted.forward(ids)
+            self.assertIsNone(adapted.indexer_cuts)
+            self.check_case(torch, full, adapted, ids)
+
+    def test_refusals(self):
+        qwen4 = json.loads((Path(__file__).resolve().parent / "data" / "qwen4_reference.json").read_text(encoding="utf-8"))
+        for options in ({"attention": "sdpa"}, {"mmproj": "image.gguf"}):
+            with self.assertRaisesRegex(ValueError, "eager text attention only"):
+                file_reference.FileReference([], qwen4["config"], **options)
+        with self.assertRaisesRegex(ValueError, "expected a Qwen4Exp, Qwen4 or Qwen4-MoE config"):
+            file_reference.FileReference([], dict(qwen4["config"], model_type="qwen3_5_text"))
+        _, document, state, _ = self.family("qwen4moe")
+        with tempfile.TemporaryDirectory(prefix="qwen4_refusal_") as directory:
+            path = Path(directory) / "qwen4moe.gguf"
+            qwen4exp.write_qwen4exp(path, document["config"], state)
+            with self.assertRaisesRegex(ValueError, "needs a qwen4 GGUF"):
+                file_reference.FileReference([path], qwen4["config"])
+            metadata, tensors = qwen4exp.map_qwen4exp(document["config"], state)
+            self.assertEqual(metadata.pop("qwen4exp.ssm.output_gate_activation")[1], "silu")
+            qwen4exp.write_gguf(path, metadata, tensors)
+            with self.assertRaisesRegex(ValueError, "HF gate silu disagrees with the GGUF default gate"):
+                file_reference.FileReference([path], document["config"])
+            metadata["tokenizer.ggml.pre"] = (qwen4exp.STRING, "qwen4")
+            qwen4exp.write_gguf(path, metadata, tensors)
+            self.assertEqual(file_reference.FileReference([path], document["config"], max_tokens=32, max_decoded_bytes=1 << 20).variant, "qwen4moe")
 
 
 if __name__ == "__main__":

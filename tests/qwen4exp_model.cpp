@@ -1037,14 +1037,18 @@ void row_source_checks(const infer::ModelWeights& base, gguf::GGUFModel& gguf, c
         std::shared_ptr<const format::FileReader> reader_lifetime;
         size_t table_tensor = 0;
         infer::ModelWeights source = with_ple_row_source(base, gguf, reader_lifetime, table_tensor);
+        std::vector<std::vector<uint8_t>> packed;
         const infer::AdoptWeight adopt = [&](size_t tensor, backend::Backend& b,
                                               const infer::shard::Held* held) {
             if (tensor == table_tensor)
                 throw std::runtime_error(name + ": external PLE table was adopted as a whole tensor");
-            if (held) throw std::runtime_error(name + ": unexpected grouped tensor in row-source test");
             const auto& view = source.tensors[tensor];
             if (!view.data) throw std::runtime_error(name + ": unrelated test tensor has no mapped bytes");
-            return b.adopt(view.data, view.bytes);
+            if (!held) return b.adopt(view.data, view.bytes);
+            // A merged pair's run of rows is held as a copy of its own, packed as the model packs it.
+            packed.emplace_back(held->bytes);
+            infer::shard::pack(*held, view.data, packed.back().data());
+            return b.adopt(packed.back().data(), packed.back().size());
         };
         infer::Model model(source, std::vector<backend::BackendPtr>{test_backend(device)},
                            infer::Placement{}, model_options(), adopt);

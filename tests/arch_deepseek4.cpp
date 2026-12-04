@@ -461,12 +461,6 @@ void rules() {
          "invalid compression ratio or SwiGLU clamp of layer 4"},
     };
     for (const auto& [what, edit, why] : cases) refuses(what, "inference: " + why, [&, edit = edit] { config_of(fork(edit)); });
-    refuses("a multiplier whose products leave int64", "inference: n-gram token hash product exceeds int64 range", [] {
-        std::vector<uint64_t> m;
-        for (const auto& row : golden.multipliers) m.insert(m.end(), row.begin(), row.end());
-        m[5] = uint64_t(1) << 62;
-        reads(fork([&](gguf::GGUFModel& f) { put(f, P + "engram.multipliers", array(gguf::V_UINT64, m)); }));
-    });
     // Rules a GGUF reader cannot reach, since its integer keys are positive, but another format's reader may.
     const Config good = config_of(fork());
     for (const auto& [what, edit, why] : std::vector<std::tuple<std::string, std::function<void(Config&)>, std::string>>{

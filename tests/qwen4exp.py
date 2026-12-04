@@ -24,6 +24,35 @@ GGUF_BOOL = 7
 GGUF_UINT64 = 10
 GGUF_ARRAY = ARRAY
 
+# HF text model_type -> GGUF architecture and the name of its indexed attention layers; every Qwen4 variant is one GGUF architecture.
+ARCHITECTURES = {
+    "qwen4_exp_text": ("qwen4exp", "qwen_sparse_attention"),
+    "qwen4_text": ("qwen4exp", "indexed_attention"),
+    "qwen4_moe_text": ("qwen4exp", "indexed_attention"),
+}
+
+# Pairs a file may hold as one tensor, the first's rows then the second's, and the merged name.
+MERGED_PAIRS = (("attn_qkv", "attn_gate", "attn_qkv_gate"), ("ssm_beta", "ssm_alpha", "ssm_beta_alpha"),
+                ("hc_attn_down", "hc_attn_inject", "hc_attn_down_inject"), ("hc_ffn_down", "hc_ffn_inject", "hc_ffn_down_inject"))
+
+
+def architecture(config):
+    """The GGUF architecture and indexed layer kind of a config; reference documents omit model_type for qwen4exp."""
+    model_type = config.get("model_type", "qwen4_exp_text")
+    if model_type not in ARCHITECTURES:
+        raise ValueError("expected a pinned Qwen4Exp, Qwen4 or Qwen4-MoE text config")
+    return ARCHITECTURES[model_type]
+
+
+def dense(config):
+    """Whether a config is the dense Qwen4 text model."""
+    return config.get("model_type") == "qwen4_text"
+
+
+def is_exp(config):
+    """Whether a config is Qwen4Exp, whose reference documents omit model_type."""
+    return config.get("model_type", "qwen4_exp_text") == "qwen4_exp_text"
+
 
 def _f32(value):
     value = float(value)
@@ -89,8 +118,10 @@ def _head_columns(values, rows, head_width, order):
 def _metadata(config, state, expected):
     hidden = config["hidden_size"]
     layers = config["num_hidden_layers"]
+    arch, indexed = architecture(config)
+    P = arch + "."
     layer_types = list(config["layer_types"])
-    if len(layer_types) != layers or any(kind not in ("linear_attention", "qwen_sparse_attention") for kind in layer_types):
+    if len(layer_types) != layers or any(kind not in ("linear_attention", indexed) for kind in layer_types):
         raise ValueError("unsupported Qwen4Exp layer_types")
     eos_id = config.get("eos_token_id")
     if isinstance(eos_id, (tuple, list)):
@@ -100,39 +131,47 @@ def _metadata(config, state, expected):
 
     # Scalar values use GGUF's standard unsigned, float and string types.
     meta = {
-        "general.architecture": (STRING, "qwen4exp"),
-        "qwen4exp.block_count": (GGUF_UINT32, layers),
-        "qwen4exp.context_length": (GGUF_UINT32, config["max_position_embeddings"]),
-        "qwen4exp.embedding_length": (GGUF_UINT32, hidden),
-        "qwen4exp.attention.head_count": (GGUF_UINT32, config["num_attention_heads"]),
-        "qwen4exp.attention.head_count_kv": (GGUF_UINT32, config["num_key_value_heads"]),
-        "qwen4exp.attention.key_length": (GGUF_UINT32, config["head_dim"]),
-        "qwen4exp.attention.value_length": (GGUF_UINT32, config["head_dim"]),
-        "qwen4exp.attention.layer_norm_rms_epsilon": (GGUF_FLOAT32, config["rms_norm_eps"]),
-        "qwen4exp.rope.freq_base": (GGUF_FLOAT32, config["rope_parameters"]["rope_theta"]),
-        "qwen4exp.rope.dimension_count": (GGUF_UINT32, int(config["head_dim"] * config["rope_parameters"]["partial_rotary_factor"])),
-        "qwen4exp.rope.dimension_sections": (GGUF_ARRAY, (GGUF_INT32, (list(config["rope_parameters"]["mrope_section"])[:4] + [0] * 4)[:4]),),
-        "qwen4exp.expert_count": (GGUF_UINT32, config["num_experts"]),
-        "qwen4exp.expert_used_count": (GGUF_UINT32, config["num_experts_per_tok"]),
-        "qwen4exp.expert_feed_forward_length": (GGUF_UINT32, config["moe_intermediate_size"]),
-        "qwen4exp.expert_shared_feed_forward_length": (GGUF_UINT32, config["shared_expert_intermediate_size"]),
-        "qwen4exp.hyper_connection.count": (GGUF_UINT32, config["hc_count"]),
-        "qwen4exp.hyper_connection.low_rank": (GGUF_UINT32, config["hc_lowrank"]),
-        "qwen4exp.attention.recurrent_layers": (GGUF_ARRAY, (GGUF_BOOL, [kind == "linear_attention" for kind in layer_types])),
-        "qwen4exp.attention.compress_ratios": (GGUF_ARRAY, (GGUF_INT32, [0 if kind == "linear_attention" else config["indexer_compress_ratio"] for kind in layer_types])),
-        "qwen4exp.attention.indexer.head_count": (GGUF_UINT32, config["indexer_n_heads"]),
-        "qwen4exp.attention.indexer.key_length": (GGUF_UINT32, config["indexer_head_dim"]),
-        "qwen4exp.attention.indexer.top_k": (GGUF_UINT32, config["indexer_budget"]),
-        "qwen4exp.ssm.conv_kernel": (GGUF_UINT32, config["linear_conv_kernel_dim"]),
-        "qwen4exp.ssm.inner_size": (GGUF_UINT32, config["linear_num_value_heads"] * config["linear_value_head_dim"]),
-        "qwen4exp.ssm.state_size": (GGUF_UINT32, config["linear_key_head_dim"]),
-        "qwen4exp.ssm.time_step_rank": (GGUF_UINT32, config["linear_num_value_heads"]),
-        "qwen4exp.ssm.group_count": (GGUF_UINT32, config["linear_num_key_heads"]),
+        "general.architecture": (STRING, arch),
+        P + "block_count": (GGUF_UINT32, layers),
+        P + "context_length": (GGUF_UINT32, config["max_position_embeddings"]),
+        P + "embedding_length": (GGUF_UINT32, hidden),
+        P + "attention.head_count": (GGUF_UINT32, config["num_attention_heads"]),
+        P + "attention.head_count_kv": (GGUF_UINT32, config["num_key_value_heads"]),
+        P + "attention.key_length": (GGUF_UINT32, config["head_dim"]),
+        P + "attention.value_length": (GGUF_UINT32, config["head_dim"]),
+        P + "attention.layer_norm_rms_epsilon": (GGUF_FLOAT32, config["rms_norm_eps"]),
+        P + "rope.freq_base": (GGUF_FLOAT32, config["rope_parameters"]["rope_theta"]),
+        P + "rope.dimension_count": (GGUF_UINT32, int(config["head_dim"] * config["rope_parameters"]["partial_rotary_factor"])),
+        P + "rope.dimension_sections": (GGUF_ARRAY, (GGUF_INT32, (list(config["rope_parameters"]["mrope_section"])[:4] + [0] * 4)[:4]),),
+        P + "hyper_connection.count": (GGUF_UINT32, config["hc_count"]),
+        P + "hyper_connection.low_rank": (GGUF_UINT32, config["hc_lowrank"]),
+        P + "attention.recurrent_layers": (GGUF_ARRAY, (GGUF_BOOL, [kind == "linear_attention" for kind in layer_types])),
+        P + "attention.compress_ratios": (GGUF_ARRAY, (GGUF_INT32, [0 if kind == "linear_attention" else config["indexer_compress_ratio"] for kind in layer_types])),
+        P + "attention.indexer.head_count": (GGUF_UINT32, config["indexer_n_heads"]),
+        P + "attention.indexer.key_length": (GGUF_UINT32, config["indexer_head_dim"]),
+        P + "attention.indexer.top_k": (GGUF_UINT32, config["indexer_budget"]),
+        P + "ssm.conv_kernel": (GGUF_UINT32, config["linear_conv_kernel_dim"]),
+        P + "ssm.inner_size": (GGUF_UINT32, config["linear_num_value_heads"] * config["linear_value_head_dim"]),
+        P + "ssm.state_size": (GGUF_UINT32, config["linear_key_head_dim"]),
+        P + "ssm.time_step_rank": (GGUF_UINT32, config["linear_num_value_heads"]),
+        P + "ssm.group_count": (GGUF_UINT32, config["linear_num_key_heads"]),
+        P + "ssm.output_gate_activation": (STRING, config.get("output_gate_type") or config.get("hidden_act", "silu")),
         "tokenizer.ggml.eos_token_id": (GGUF_UINT32, eos_id),
         "tokenizer.ggml.tokens": (GGUF_ARRAY, (STRING, _fixture_tokens(config["vocab_size"], eos_id))),
     }
+    if dense(config):
+        meta[P + "feed_forward_length"] = (GGUF_UINT32, config["intermediate_size"])
+    else:
+        meta.update({
+            P + "expert_count": (GGUF_UINT32, config["num_experts"]),
+            P + "expert_used_count": (GGUF_UINT32, config["num_experts_per_tok"]),
+            P + "expert_feed_forward_length": (GGUF_UINT32, config["moe_intermediate_size"]),
+            P + "expert_shared_feed_forward_length": (GGUF_UINT32, config["shared_expert_intermediate_size"]),
+        })
+        if "norm_topk_prob" in config:
+            meta[P + "expert_weights_norm"] = (GGUF_BOOL, bool(config["norm_topk_prob"]))
     if config.get("full_attention_interval") is not None:
-        metadata["qwen4exp.full_attention_interval"] = (GGUF_UINT32, config["full_attention_interval"])
+        meta[P + "full_attention_interval"] = (GGUF_UINT32, config["full_attention_interval"])
 
     ple_layers = [one_based - 1 for one_based in config.get("ple_layer_ids", ())]
     if ple_layers:
@@ -163,15 +202,15 @@ def _metadata(config, state, expected):
         if len(table_shape) != 2 or tuple(table_shape) != (padded_rows, row_dim):
             raise ValueError("PLE embedding table does not match padded head vocabulary rows")
         meta.update({
-            "qwen4exp.ple.layers": (GGUF_ARRAY, (GGUF_UINT32, ple_layers)),
-            "qwen4exp.ple.ngram_size": (GGUF_UINT32, ngram_size),
-            "qwen4exp.ple.heads_per_ngram": (GGUF_UINT32, ple["heads_per_ngram"]),
-            "qwen4exp.ple.conv_kernel": (GGUF_UINT32, ple["ple_conv_kernel_size"]),
-            "qwen4exp.ple.eos_token_id": (GGUF_UINT32, eos_id),
-            "qwen4exp.embedding_length_per_layer_input": (GGUF_UINT32, row_dim),
-            "qwen4exp.ple.layer_multipliers": (GGUF_ARRAY, (GGUF_UINT64, multipliers)),
-            "qwen4exp.ple.head_offsets": (GGUF_ARRAY, (GGUF_UINT64, offsets)),
-            "qwen4exp.ple.head_vocab_sizes": (GGUF_ARRAY, (GGUF_UINT64, sizes)),
+            P + "ple.layers": (GGUF_ARRAY, (GGUF_UINT32, ple_layers)),
+            P + "ple.ngram_size": (GGUF_UINT32, ngram_size),
+            P + "ple.heads_per_ngram": (GGUF_UINT32, ple["heads_per_ngram"]),
+            P + "ple.conv_kernel": (GGUF_UINT32, ple["ple_conv_kernel_size"]),
+            P + "ple.eos_token_id": (GGUF_UINT32, eos_id),
+            P + "embedding_length_per_layer_input": (GGUF_UINT32, row_dim),
+            P + "ple.layer_multipliers": (GGUF_ARRAY, (GGUF_UINT64, multipliers)),
+            P + "ple.head_offsets": (GGUF_ARRAY, (GGUF_UINT64, offsets)),
+            P + "ple.head_vocab_sizes": (GGUF_ARRAY, (GGUF_UINT64, sizes)),
         })
     elif any(".ple." in name for name in state):
         raise ValueError("HF PLE tensors are present but ple_layer_ids is empty")
@@ -272,7 +311,7 @@ def _expected_state(config):
                 _expect(expected, _ple_name(index, "ngram_heads_offsets"), (total_ple_heads,))
                 _expect(expected, _ple_name(index, "ngram_heads_vocab_sizes"), (total_ple_heads,))
                 _expect(expected, _ple_name(index, "ngram_embedding.weight"), (-1, config["ple_embed_dim"] // total_ple_heads))
-        elif kind == "qwen_sparse_attention":
+        elif kind == architecture(config)[1]:
             heads = config["num_attention_heads"]
             kv_heads = config["num_key_value_heads"]
             dim = config["head_dim"]
@@ -291,6 +330,12 @@ def _expected_state(config):
         else:
             raise ValueError("unsupported Qwen4Exp layer kind " + str(kind))
 
+        if dense(config):
+            ff = config["intermediate_size"]
+            _expect(expected, prefix + "mlp.gate_proj.weight", (ff, hidden))
+            _expect(expected, prefix + "mlp.up_proj.weight", (ff, hidden))
+            _expect(expected, prefix + "mlp.down_proj.weight", (hidden, ff))
+            continue
         experts = config["num_experts"]
         ff = config["moe_intermediate_size"]
         shared = config["shared_expert_intermediate_size"]
@@ -314,21 +359,27 @@ def map_qwen4exp(config, state):
     """
     if not isinstance(config, dict) or not isinstance(state, dict):
         raise TypeError("config and state must be dictionaries")
-    # Reference documents store the exact constructor kwargs, which omit this
-    # class-level discriminator; accept it only when supplied by a full HF config.
-    if config.get("model_type", "qwen4_exp_text") != "qwen4_exp_text":
-        raise ValueError("expected the pinned Qwen4Exp text config")
+    arch, _ = architecture(config)
     if config.get("vision_config") is not None or config.get("mtp_num_hidden_layers", 0):
         raise ValueError("the independent Qwen4Exp fixture writer supports text-only CausalLM without MTP")
     ple_ids = tuple(config.get("ple_layer_ids", ()))
     if len(ple_ids) > 1:
         raise ValueError("the tiny Qwen4Exp fixture supports exactly one PLE table layer")
     if config.get("tie_word_embeddings", False):
-        raise ValueError("the tiny Qwen4Exp fixture requires an independent output head")
+        if is_exp(config):
+            raise ValueError("the tiny Qwen4Exp fixture requires an independent output head")
+        # HF's state lists the tied head beside the embedding; the GGUF has no output tensor and the runtime reads token_embd.
+        if "lm_head.weight" in state:
+            if state["lm_head.weight"] != state.get("model.embed_tokens.weight"):
+                raise ValueError("a tied lm_head.weight must equal model.embed_tokens.weight")
+            state = {name: value for name, value in state.items() if name != "lm_head.weight"}
     if config.get("hidden_act", "silu") != "silu":
         raise ValueError("the tiny Qwen4Exp fixture supports SiLU expert activation")
-    if (config.get("output_gate_type") or config.get("hidden_act", "silu")) != "sigmoid":
+    gate = config.get("output_gate_type") or config.get("hidden_act", "silu")
+    if is_exp(config) and gate != "sigmoid":
         raise ValueError("the qwen4exp GGUF fixture requires sigmoid GDN output gating")
+    if gate not in ("silu", "sigmoid"):
+        raise ValueError("the Qwen4 GDN output gate must be silu or sigmoid")
     if config.get("attention_bias", False):
         raise ValueError("the tiny Qwen4Exp fixture does not accept attention bias")
     linear_key_heads = config.get("linear_num_key_heads", 0)
@@ -479,6 +530,10 @@ def map_qwen4exp(config, state):
                 add_norm(indexer + source + ".weight", block + "indexer." + target + ".weight")
 
         mlp = prefix + "mlp."
+        if dense(config):
+            for source, target in (("gate_proj", "ffn_gate"), ("up_proj", "ffn_up"), ("down_proj", "ffn_down")):
+                add_direct(mlp + source + ".weight", block + target + ".weight")
+            continue
         add_direct(mlp + "gate.weight", block + "ffn_gate_inp.weight")
         experts, rows, width = state[mlp + "experts.gate_up_proj"][0]
         fused_name = mlp + "experts.gate_up_proj"
@@ -505,9 +560,35 @@ def map_qwen4exp(config, state):
     return metadata, tensors
 
 
-def write_qwen4exp(path, config, state):
-    """Write an independent F32 text-only Qwen4Exp GGUF fixture."""
+def merge_tensors(tensors):
+    """The merged form of a tensor list: each pair of MERGED_PAIRS as one tensor and the shared expert gate as [E, 1]."""
+    by_name = {tensor[0]: tensor for tensor in tensors}
+    merged, dropped = {}, set()
+    for name, shape, kind, data in tensors:
+        for first, second, joined in MERGED_PAIRS:
+            if not name.endswith("." + first + ".weight"):
+                continue
+            other = by_name[name[:-len(first + ".weight")] + second + ".weight"]
+            if len(shape) != 2 or len(other[1]) != 2 or shape[0] != other[1][0] or kind != F32 or other[2] != F32:
+                raise ValueError("merged tensors need two F32 matrices of one input width: " + name)
+            merged[name] = (name[:-len(first + ".weight")] + joined + ".weight", [shape[0], shape[1] + other[1][1]], F32, data + other[3])
+            dropped.add(other[0])
+    out = []
+    for tensor in tensors:
+        name, shape = tensor[0], tensor[1]
+        if name in dropped:
+            continue
+        if name.endswith(".ffn_gate_inp_shexp.weight") and len(shape) == 1:
+            tensor = (name, [shape[0], 1], tensor[2], tensor[3])
+        out.append(merged.get(name, tensor))
+    return out
+
+
+def write_qwen4exp(path, config, state, merged=False):
+    """Write an independent F32 text-only Qwen4Exp GGUF fixture, with the paired projections split or merged."""
     metadata, tensors = map_qwen4exp(config, state)
+    if merged:
+        tensors = merge_tensors(tensors)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, staged_name = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))

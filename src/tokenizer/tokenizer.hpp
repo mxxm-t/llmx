@@ -53,10 +53,11 @@ enum class Split : uint8_t { qwen2, joyai, o200k };
 // What a tokenizer.ggml.pre name selects: its split, whether HF's NFC normalizer runs first, and whether a piece the vocabulary holds whole is that token before BPE (HF's ignore_merges).
 struct Pre { const char* name; Split split; bool nfc; bool whole_pieces; };
 
-// qwen35 differs from qwen2 only in combining marks (see pretokenize); minimax-m2 and inkling2 files carry the o200k_base pattern, inkling2 with ignore_merges and without NFC.
+// qwen35 differs from qwen2 only in combining marks (see pretokenize) and qwen4 from qwen35 only in ignore_merges; minimax-m2 and inkling2 files carry the o200k_base pattern, inkling2 with ignore_merges and without NFC.
 inline constexpr Pre kPres[] = {
     {"qwen2", Split::qwen2, true, false},
     {"qwen35", Split::qwen2, true, false},
+    {"qwen4", Split::qwen2, true, true},
     {"joyai-llm", Split::joyai, false, false},
     {"minimax-m2", Split::o200k, true, false},
     {"inkling2", Split::o200k, false, true},

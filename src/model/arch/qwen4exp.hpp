@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <limits>
 #include <memory>
 #include <stdexcept>
@@ -23,7 +24,10 @@ enum LayerKind : uint8_t { linear_attention, qwen_sparse_attention };
 struct Config {
     int n_layer = 0, n_nextn = 0, n_embd = 0;
     int n_expert = 0, n_expert_used = 0, n_ff_exp = 0, n_ff_shexp = 0;
+    int n_ff = 0;  // the dense SwiGLU width, 0 on a routed model
     bool expert_norm = true;
+    backend::NormGate gate = backend::NormGate::sigmoid;  // the GDN output norm's gate (ssm.output_gate_activation)
+    const char* gate_default = nullptr;  // why a file naming no gate takes silu, which the load says on stderr; the sigmoid default of Qwen3.8-Flash-Next files is silent
     int n_head = 0, n_head_kv = 0, head_dim = 0, rope_dim = 0, context_length = 0;
     float rope_theta = 10000000.0f, rms_eps = 1e-6f;
     rope::Policy rope_policy;  // the rope the model runs (model/rope.hpp), from the file and the command line
@@ -101,7 +105,10 @@ inline void check_config(const Config& c) {
         throw std::runtime_error("inference: unsupported number of Qwen4Exp MTP blocks");
     if (c.nextn_compress_ratio < 0 || c.nextn_compress_ratio == 1)
         throw std::runtime_error("inference: MTP compression ratio must be zero or greater than one");
-    if (c.n_embd <= 0 || c.n_expert <= 0 || c.n_expert_used <= 0 || c.n_ff_exp <= 0 || c.n_ff_shexp <= 0 ||
+    const bool routed = c.n_expert > 0 || c.n_expert_used > 0 || c.n_ff_exp > 0 || c.n_ff_shexp > 0;
+    if (routed == (c.n_ff > 0)) throw std::runtime_error("inference: a Qwen4 model needs exactly one of a dense or a routed feed-forward block");
+    if (c.n_ff > 0 && c.has_ple) throw std::runtime_error("inference: PLE is supported on routed Qwen4 models only");
+    if (c.n_embd <= 0 || c.n_ff < 0 || (routed && (c.n_expert <= 0 || c.n_expert_used <= 0 || c.n_ff_exp <= 0 || c.n_ff_shexp <= 0)) ||
         c.n_head <= 0 || c.n_head_kv <= 0 || c.head_dim <= 0 || c.context_length <= 0 ||
         c.k_heads <= 0 || c.v_heads <= 0 || c.k_dim <= 0 || c.v_dim <= 0)
         throw std::runtime_error("inference: invalid Qwen4Exp dimensions");
@@ -117,18 +124,9 @@ inline void check_config(const Config& c) {
         throw std::runtime_error("inference: linear-attention V heads must be a multiple of its K heads");
     if (c.rope_dim <= 0 || c.rope_dim % 2 || c.rope_dim > c.head_dim)
         throw std::runtime_error("inference: invalid rotary width, which must be even and at most the head width");
+    // As in HF, only the row and column sections place pairs and the start takes every other pair, so the sections need not sum to the width.
     if (c.rope_sections.size() != 4)
         throw std::runtime_error("inference: qwen4exp.rope.dimension_sections must have four entries");
-    {
-        uint64_t sum = 0;
-        for (int section : c.rope_sections) {
-            if (section < 0 || uint64_t(section) > uint64_t(c.rope_dim / 2) - sum)
-                throw std::runtime_error("inference: qwen4exp.rope.dimension_sections does not cover the rotary width");
-            sum += uint64_t(section);
-        }
-        if (sum * 2 != uint64_t(c.rope_dim))
-            throw std::runtime_error("inference: qwen4exp.rope.dimension_sections does not cover the rotary width");
-    }
     if (c.hc_count <= 1) throw std::runtime_error("inference: qwen4exp.hyper_connection.count must be greater than one");
     if (c.hc_low_rank <= 0) throw std::runtime_error("inference: invalid hyper-connection low rank");
     if (uint64_t(c.hc_count) * uint64_t(c.n_embd) > uint64_t(std::numeric_limits<int>::max()) ||
@@ -220,6 +218,26 @@ inline void check_config(const Config& c) {
         throw std::runtime_error("inference: QSA indexer cache exceeds allocation limit");
 }
 
+// Without ssm.output_gate_activation the gate is silu for a dense file or a routed one with the qwen4 tokenizer (HF's Qwen4 and Qwen4-MoE default), else sigmoid (Qwen4-Exp), and expert_weights_norm defaults to true (HF's norm_topk_prob).
+// These defaults are provisional and are re-checked against the released config.json.
+inline void read_gate_and_norm(const gguf::GGUFModel& m, const std::string& p, Config& c) {
+    if (c.n_ff == 0) c.expert_norm = metadata::boolean(m, p + "expert_weights_norm", true);
+    const gguf::MetaValue* pre = m.find("tokenizer.ggml.pre");
+    const bool qwen4_tokenizer = pre && pre->vtype == gguf::V_STRING && pre->s == "qwen4";
+    const gguf::MetaValue* act = m.find(p + "ssm.output_gate_activation");
+    if (!act) {
+        c.gate = c.n_ff > 0 || qwen4_tokenizer ? backend::NormGate::silu : backend::NormGate::sigmoid;
+        if (c.gate == backend::NormGate::silu)
+            c.gate_default = c.n_ff > 0 ? "silu, as for a dense model" : "silu, as for a routed model with the qwen4 tokenizer";
+    } else if (act->vtype == gguf::V_STRING && act->s == "silu") {
+        c.gate = backend::NormGate::silu;
+    } else if (act->vtype == gguf::V_STRING && act->s == "sigmoid") {
+        c.gate = backend::NormGate::sigmoid;
+    } else {
+        throw std::runtime_error("inference: unsupported metadata " + p + "ssm.output_gate_activation");
+    }
+}
+
 inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const rope::Request& request = {}) {
     using metadata::integer;
     using metadata::real;
@@ -234,14 +252,22 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const 
     if (size_t(blocks) > std::vector<LayerKind>().max_size())
         throw std::runtime_error("inference: Qwen4Exp layer metadata exceeds allocation limit");
     c.n_embd = integer(m, p + "embedding_length");
-    c.n_expert = integer(m, p + "expert_count");
-    c.n_expert_used = integer(m, p + "expert_used_count");
-    c.n_ff_exp = integer(m, p + "expert_feed_forward_length");
-    c.n_ff_shexp = integer(m, p + "expert_shared_feed_forward_length");
-    c.expert_norm = metadata::boolean(m, p + "expert_weights_norm", true);
-    metadata::choice(m, p + "expert_gating_func", 1, "inference: unsupported expert gating function");
-    if (real(m, p + "expert_weights_scale", 1) != 1)
-        throw std::runtime_error("inference: scaled expert weights are unsupported");
+    // The file decides dense or routed: a dense SwiGLU width, or experts (check_config holds exactly one).
+    if (m.find(p + "feed_forward_length")) {
+        c.n_ff = integer(m, p + "feed_forward_length");
+        for (const char* key : {"expert_count", "expert_used_count", "expert_feed_forward_length", "expert_shared_feed_forward_length",
+                                "expert_weights_norm", "expert_gating_func", "expert_weights_scale"})
+            if (m.find(p + key)) throw std::runtime_error("inference: unsupported metadata " + p + key + " on a dense model");
+    } else {
+        c.n_expert = integer(m, p + "expert_count");
+        c.n_expert_used = integer(m, p + "expert_used_count");
+        c.n_ff_exp = integer(m, p + "expert_feed_forward_length");
+        c.n_ff_shexp = integer(m, p + "expert_shared_feed_forward_length");
+        metadata::choice(m, p + "expert_gating_func", 1, "inference: unsupported expert gating function");
+        if (real(m, p + "expert_weights_scale", 1) != 1)
+            throw std::runtime_error("inference: scaled expert weights are unsupported");
+    }
+    read_gate_and_norm(m, p, c);
     c.n_head = integer(m, p + "attention.head_count");
     c.n_head_kv = integer(m, p + "attention.head_count_kv", c.n_head);
     c.head_dim = integer(m, p + "attention.key_length");
@@ -368,7 +394,9 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const 
 // Released MTP-only exports keep private globals or explicitly borrow the target's, and omit PLE which their graph never reads.
 // Normalize headers only after compatibility is proven; tensor order, offsets, file spans and payload owners are untouched.
 inline void normalize_drafter(const gguf::GGUFModel& target, gguf::GGUFModel& side) {
-    const std::string p = "qwen4exp.";
+    const gguf::MetaValue* arch = target.find("general.architecture");
+    if (!arch || arch->vtype != gguf::V_STRING) throw std::runtime_error("inference: missing metadata general.architecture");
+    const std::string p = arch->s + ".";
     const int blocks = metadata::integer(target, p + "block_count");
     const int target_nextn = metadata::count(target, p + "nextn_predict_layers", 0), layers = blocks - target_nextn;
     const auto* count = side.find(p + "nextn_predict_layers");
@@ -403,9 +431,9 @@ inline void normalize_drafter(const gguf::GGUFModel& target, gguf::GGUFModel& si
         "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_output.weight", "attn_q_norm.weight", "attn_k_norm.weight",
         "hc_attn_norm.weight", "hc_attn_down.weight", "hc_attn_up.weight", "hc_attn_inject.weight",
         "hc_ffn_norm.weight", "hc_ffn_down.weight", "hc_ffn_up.weight", "hc_ffn_inject.weight",
-        "ffn_gate_inp.weight", "ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight",
+        "hc_attn_down_inject.weight", "hc_ffn_down_inject.weight", "ffn_gate_inp.weight", "ffn_gate_exps.weight", "ffn_up_exps.weight", "ffn_down_exps.weight",
         "ffn_gate_inp_shexp.weight", "ffn_gate_shexp.weight", "ffn_up_shexp.weight", "ffn_down_shexp.weight",
-        "indexer.q_proj.weight", "indexer.k_proj.weight", "indexer.q_norm.weight", "indexer.k_norm.weight",
+        "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight", "indexer.q_proj.weight", "indexer.k_proj.weight", "indexer.q_norm.weight", "indexer.k_norm.weight",
         "nextn.eh_proj.weight", "nextn.fc_hidden.weight", "nextn.enorm.weight", "nextn.hnorm.weight",
         "nextn.hc_head_norm.weight", "nextn.hc_head_down.weight", "nextn.hc_head_up.weight",
         "nextn.token_embd.weight", "nextn.output.weight"};
@@ -482,6 +510,7 @@ enum Role : uint16_t {
     ffn_gate_inp, ffn_gate_exps, ffn_up_exps, ffn_down_exps,
     ffn_gate_inp_shexp, ffn_gate_shexp, ffn_up_shexp, ffn_down_shexp,
     nextn_enorm, nextn_hnorm, nextn_eh_proj, nextn_fc_hidden,
+    ffn_gate, ffn_up, ffn_down,
     role_count
 };
 
@@ -497,9 +526,10 @@ inline std::vector<size_t> slot_widths(const Config& c) {
     const size_t E = size_t(c.n_embd), R = size_t(c.hc_count) * E;
     const size_t Q = size_t(c.n_head) * size_t(c.head_dim), KV = size_t(c.n_head_kv) * size_t(c.head_dim);
     const size_t V = size_t(c.v_heads) * size_t(c.v_dim), C = 2 * size_t(c.k_heads) * size_t(c.k_dim) + V;
-    const size_t F = size_t(c.n_expert_used) * size_t(c.n_ff_exp) + size_t(c.n_ff_shexp);
+    const size_t F = std::max(size_t(c.n_expert_used) * size_t(c.n_ff_exp) + size_t(c.n_ff_shexp), size_t(c.n_ff));
+    const size_t X = std::max(size_t(1), size_t(c.n_expert)), K = std::max(size_t(1), size_t(c.n_expert_used));
     return {R, E, std::max(C, 2 * Q), std::max(C, KV), std::max(V, KV), 2 * size_t(c.v_heads), std::max(V, Q),
-            F, F, F, size_t(c.n_expert), size_t(c.n_expert_used), size_t(c.n_expert_used), 1,
+            F, F, F, X, K, K, 1,
             R, size_t(c.hc_low_rank), R, E, Q,
             std::max(size_t(1), size_t(c.indexer_n_heads) * size_t(c.indexer_head_dim)),
             std::max(size_t(1), size_t(c.indexer_head_dim)),
@@ -553,7 +583,8 @@ public:
             if (!has_ple && tensors.find(pre + "ple_key.weight"))
                 throw std::runtime_error("inference: PLE tensors on an undeclared layer " + pre);
             hyper_roles(layer, pre, Part::ffn, hc_ffn_norm, hc_ffn_down, hc_ffn_up, hc_ffn_inject, "hc_ffn", Stream::copy);
-            expert_roles(layer, tensors, pre);
+            ffn_roles(layer, tensors, pre);
+            merged_runs(layer, tensors, pre);
         }
         p.context_length = size_t(c.context_length);
         p.residual = size_t(R);
@@ -574,14 +605,16 @@ public:
             w.sparse_ids = size_t(c.indexer_budget) + size_t(std::max(c.indexer_compress_ratio, c.nextn_compress_ratio)) - 1;
             const int least = c.nextn_compress_ratio > 1 ? std::min(c.indexer_compress_ratio, c.nextn_compress_ratio) : c.indexer_compress_ratio;
             w.index_compression = size_t(std::max(least, 1));
-            w.routed = size_t(c.n_expert_used);
-            w.expert_in = size_t(c.n_ff_exp);
-            w.expert_out = e;
-            w.shared_ff = size_t(c.n_ff_shexp);
+            if (c.n_expert) {
+                w.routed = size_t(c.n_expert_used);
+                w.expert_in = size_t(c.n_ff_exp);
+                w.expert_out = e;
+                w.shared_ff = size_t(c.n_ff_shexp);
+            }
             w.streams = size_t(c.hc_count);
             w.mix_width = e;
-            w.product_in = std::max({e * size_t(c.hc_count), q, inner, size_t(c.n_ff_shexp)});
-            w.product_out = std::max({2 * q + 2 * kv, channels + inner + 2 * size_t(c.v_heads), e, 2 * size_t(c.n_ff_shexp)});
+            w.product_in = std::max({e * size_t(c.hc_count), q, inner, size_t(c.n_ff_shexp), size_t(c.n_ff)});
+            w.product_out = std::max({2 * q + 2 * kv, channels + inner + 2 * size_t(c.v_heads), e, 2 * size_t(c.n_ff_shexp), 2 * size_t(c.n_ff)});
         }
         p.tables = {0, 0, size_t(R)};
         p.table_steps = {size_t(c.rope_dim / 2), size_t(c.rope_dim / 2)};
@@ -638,6 +671,15 @@ public:
         // The expert products accumulate from zero into the block, a member's partial rows on a group.
         block.width = 1;
         const Weight* w = s.w;
+        if (cfg_.n_ff) {
+            // The dense SwiGLU writes its down product into the block, a member's partial rows on a group.
+            const Weight& down = w[ffn_down];
+            s.b.glu_products(blocks::projection(w[ffn_gate], s.slot(expert_gate)), blocks::projection(w[ffn_up], s.slot(expert_up)), s.slot(expert_act), {},
+                             s.slot(mixed), w[ffn_gate].nin, s.rows, s.runs, s.dtype);
+            s.b.matmul(down.operand(), s.slot(expert_act), block.x, down.nin, down.nout, s.rows, s.runs, s.dtype);
+            inject(cfg_, s, block.x, s.slot(hc_inject));
+            return;
+        }
         const blocks::SharedExpert shared{w[ffn_gate_shexp], w[ffn_up_shexp], w[ffn_down_shexp], &w[ffn_gate_inp_shexp]};
         blocks::moe_step(block, w[ffn_gate_inp], w[ffn_gate_exps], w[ffn_up_exps], w[ffn_down_exps], size_t(cfg_.n_expert_used), backend::RouteRule::softmax(cfg_.expert_norm),
                          s.slot(mixed), s.slot(expert_gate), s.slot(expert_up), s.slot(expert_act), s.slot(scores), s.slot(expert_ids), s.slot(expert_weights),
@@ -690,7 +732,8 @@ public:
         hyper_roles(d, pre, Part::draft, hc_attn_norm, hc_attn_down, hc_attn_up, hc_attn_inject, "hc_attn", Stream::none);
         qsa_roles(d, pre, size_t(c.nextn_compress_ratio));
         hyper_roles(d, pre, Part::draft, hc_ffn_norm, hc_ffn_down, hc_ffn_up, hc_ffn_inject, "hc_ffn", Stream::none);
-        expert_roles(d, tensors, pre);
+        ffn_roles(d, tensors, pre);
+        merged_runs(d, tensors, pre);
         for (infer::Role& r : d.roles) { r.part = Part::draft; r.stream = Stream::none; }
         for (OpUse& op : d.ops) op.part = Part::draft;
         blocks::shard_vocab(d.roles, output, p.vocab);
@@ -817,6 +860,28 @@ private:
             layer.ops.push_back({part, op});
     }
 
+    // A file may hold each pair below as one tensor, the first role's rows then the second's, which the two roles read as runs of it in place.
+    static void merged_runs(LayerPlan& layer, const TensorIndex& tensors, const std::string& pre) {
+        const struct { uint16_t first, second; const char* name; } pairs[] = {
+            {attn_qkv, attn_gate, "attn_qkv_gate"}, {ssm_beta, ssm_alpha, "ssm_beta_alpha"},
+            {hc_attn_down, hc_attn_inject, "hc_attn_down_inject"}, {hc_ffn_down, hc_ffn_inject, "hc_ffn_down_inject"}};
+        for (const auto& pair : pairs) {
+            const std::string name = pre + pair.name + ".weight";
+            if (!tensors.find(name)) continue;
+            infer::Role *first = nullptr, *second = nullptr;
+            for (infer::Role& r : layer.roles) {
+                if (r.id == pair.first) first = &r;
+                if (r.id == pair.second) second = &r;
+            }
+            if (!first || !second) throw std::runtime_error("inference: unexpected merged tensor " + name);
+            for (const infer::Role* r : {first, second})
+                if (tensors.find(r->name)) throw std::runtime_error("inference: the file holds both " + name + " and " + r->name);
+            first->name = second->name = name;
+            second->first_row = first->out;
+            first->tensor_rows = second->tensor_rows = first->out + second->out;
+        }
+    }
+
     void linear_roles(LayerPlan& layer, const std::string& pre) const {
         const uint64_t E = uint64_t(cfg_.n_embd), Hv = uint64_t(cfg_.v_heads), V = Hv * uint64_t(cfg_.v_dim);
         const uint64_t C = 2 * uint64_t(cfg_.k_heads) * uint64_t(cfg_.k_dim) + V;
@@ -911,6 +976,17 @@ private:
         blocks::shard(layer.roles, attn_output, Axis::columns, {{uint64_t(cfg_.n_head), D, 1, "heads"}});
     }
 
+    // A layer's feed-forward roles: the dense SwiGLU on qwen4, else the router, expert stacks and shared expert.
+    void ffn_roles(LayerPlan& layer, const TensorIndex& tensors, const std::string& pre) const {
+        if (!cfg_.n_ff) return expert_roles(layer, tensors, pre);
+        const uint64_t E = uint64_t(cfg_.n_embd), F = uint64_t(cfg_.n_ff);
+        layer.roles.insert(layer.roles.end(), {
+            {ffn_gate, Part::ffn, RoleKind::matrix, pre + "ffn_gate.weight", "", E, F},
+            {ffn_up, Part::ffn, RoleKind::matrix, pre + "ffn_up.weight", "", E, F},
+            {ffn_down, Part::ffn, RoleKind::matrix, pre + "ffn_down.weight", "", F, E}});
+        blocks::shard_swiglu(layer.roles, ffn_gate, ffn_up, ffn_down, F);
+    }
+
     void expert_roles(LayerPlan& layer, const TensorIndex& tensors, const std::string& pre) const {
         const uint64_t E = uint64_t(cfg_.n_embd), X = uint64_t(cfg_.n_expert), F = uint64_t(cfg_.n_ff_exp), S = uint64_t(cfg_.n_ff_shexp);
         layer.routed = true;
@@ -955,7 +1031,7 @@ private:
         // PLE has already updated its separate tail, so the step runs only the GDN's conv and not that one twice in a forward.
         const backend::DeltaStep d{blocks::projection(w[attn_qkv], s.slot(raw)), blocks::projection(w[attn_gate], s.slot(value_gate)), blocks::projection(w[ssm_alpha], alpha),
                                    blocks::projection(w[ssm_beta], beta), w[ssm_conv1d].slice(), w[ssm_a].slice(), w[ssm_dt].slice(), w[ssm_norm].slice(), s.slot(conv),
-                                   s.slot(recurrent), cfg_.rms_eps, backend::NormGate::sigmoid};
+                                   s.slot(recurrent), cfg_.rms_eps, cfg_.gate};
         s.b.delta_step(d, s.slot(mixed), E, s.rows, s.state_layer, s.states, s.n_views, s.runs, s.dtype);
         s.b.matmul(w[ssm_out].operand(), s.slot(recurrent), s.x, w[ssm_out].nin, E, s.rows, s.runs, s.dtype);
     }
@@ -1025,7 +1101,10 @@ inline std::shared_ptr<const Architecture> open(const gguf::GGUFModel& m, const 
         if (tensor.name == "token_embd.weight") {
             if (tensor.ne.size() < 2 || !tensor.ne[1] || tensor.ne[1] > uint64_t(std::numeric_limits<int>::max()))
                 throw std::runtime_error("inference: invalid vocabulary dimension");
-            return std::make_shared<const Qwen4Exp>(read_config(m, prefix, request), uint32_t(tensor.ne[1]));
+            Config c = read_config(m, prefix, request);
+            if (c.gate_default)
+                std::fprintf(stderr, "inference: the file names no %sssm.output_gate_activation; the GDN output gate is %s\n", prefix.c_str(), c.gate_default);
+            return std::make_shared<const Qwen4Exp>(c, uint32_t(tensor.ne[1]));
         }
     throw TensorIndex::missing("token_embd.weight");
 }

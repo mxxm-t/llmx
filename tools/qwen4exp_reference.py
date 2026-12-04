@@ -93,6 +93,73 @@ CASES = (
     {"name": "terminal_eos", "input_ids": [4, 9, 15, 21, 27, 6, 20, 25, 2, 7, 11, 17, EOS], "decode_token": None},
 )
 SLICE_LENGTHS = (3, 2, 4, 4)
+GREEDY_TOKENS = 6
+# A greedy step whose top two logits are closer than this could flip under the F32 HF bound, so the fixture refuses it.
+GREEDY_MARGIN_FLOOR = 1e-4
+
+# A cut between unequal indexer scores closer than this, or an equal run this close to another score, could fall elsewhere under F32 rounding, so the fixture refuses it.
+INDEXER_MARGIN_FLOOR = 2e-5
+INDEXER_TIE_RULE = "where HF's scores at an indexer cut are exactly equal the earlier block is kept, as Backend::select_kv keeps it; every other pick is torch.topk's"
+
+_QWEN4_PINS = {"transformers_version": "5.26.0.dev0", "transformers_commit": "e5f7ee364564d7ab48ae13507bbbb7bd4326fbda"}
+_QWEN4_CACHE = {"cache_utils.py": "cae982848d8d9d8b63822895ce23965c91e5a52306ba71c4a54f1e1abc7d033d"}
+_INDEXED = dict(TINY_CONFIG, layer_types=["linear_attention", "indexed_attention"])
+# Qwen4 files leave output_gate_type unset, so the GDN gate falls back to hidden_act, SiLU.
+del _INDEXED["output_gate_type"]
+_MOE_AND_PLE = ("moe_", "shared_expert", "num_experts", "norm_topk", "ple_", "ngram", "heads_per_ngram", "make_ngram", "seed", "split_ngram")
+
+# Each variant: its HF module and classes, pinned sources, constructor kwargs and output file names.
+FAMILIES = {
+    "qwen4exp": {
+        "module": "qwen4_exp", "config_class": "Qwen4ExpTextConfig", "model_class": "Qwen4ExpForCausalLM",
+        "transformers_version": TRANSFORMERS_VERSION, "transformers_commit": TRANSFORMERS_COMMIT,
+        "sources": SOURCE_SHA256, "model_type": None, "config": TINY_CONFIG,
+        "files": (OUTPUT_NAME, CONFIG_NAME, WEIGHTS_NAME),
+    },
+    "qwen4": dict(_QWEN4_PINS,
+        module="qwen4", config_class="Qwen4TextConfig", model_class="Qwen4ForCausalLM",
+        sources=dict(_QWEN4_CACHE, **{
+            "modeling_qwen4.py": "55908c8e1ad055bf0546e8ec4cf00c0e5f85c2ccf38ed61af45afa5becbc645e",
+            "configuration_qwen4.py": "62fd5f95fdc2d9f070b65fa5fc8ddd6804bf3bba353e76cf3310ea741e0ac65c"}),
+        model_type="qwen4_text",
+        config=dict({k: v for k, v in _INDEXED.items() if not k.startswith(_MOE_AND_PLE)}, intermediate_size=12),
+        files=("qwen4_reference.json", "qwen4_config.json", "qwen4_weights.safetensors")),
+    "qwen4moe": dict(_QWEN4_PINS,
+        module="qwen4_moe", config_class="Qwen4MoeTextConfig", model_class="Qwen4MoeForCausalLM",
+        sources=dict(_QWEN4_CACHE, **{
+            "modeling_qwen4_moe.py": "58a0fbc68429fdf7e6e91062b885dbc44dd1b2970e46566a70abc39425d70c89",
+            "configuration_qwen4_moe.py": "f069588e38e16cb737efafa4182e3495a21e34f137cfeb8fb591b9aae07aae45"}),
+        model_type="qwen4_moe_text", config=_INDEXED,
+        files=("qwen4moe_reference.json", "qwen4moe_config.json", "qwen4moe_weights.safetensors")),
+}
+# The long prompt passes HF's default indexer budget of 2048 tokens and leaves a tail of its default ratio of 4.
+# Its token pattern is one whose indexer cuts and greedy steps clear the margin floors.
+LONG_CASES = ({"name": "long_prompt", "input_ids": [(i * 5 + i // 11) % EOS for i in range(2306)], "slices": (2048, 258)},)
+LONG_ROWS = 64
+
+
+def _dense_variant(name, cases=CASES, drop=(), **overrides):
+    """A dense family with config changes; dropped keys take the HF class defaults."""
+    config = {k: v for k, v in dict(FAMILIES["qwen4"]["config"], **overrides).items() if k not in drop}
+    return dict(FAMILIES["qwen4"], config=config, cases=cases,
+                files=tuple(f.replace("qwen4_", name + "_", 1) for f in FAMILIES["qwen4"]["files"]))
+
+
+FAMILIES.update({
+    # The tied file also uses the checkpoints' "full_attention" name, which the HF config renames.
+    "qwen4tied": _dense_variant("qwen4tied", tie_word_embeddings=True, layer_types=["linear_attention", "full_attention"]),
+    "qwen4sigmoid": _dense_variant("qwen4sigmoid", output_gate_type="sigmoid"),
+    "qwen4long": _dense_variant("qwen4long", cases=LONG_CASES, drop=("indexer_budget", "indexer_compress_ratio"),
+                                max_position_embeddings=4096),
+})
+# Split-shaped fixtures: four layers for layer splits over four devices, and heads and feed-forward rows a tensor width of 2 or 4 divides.
+_SPLIT = dict(num_hidden_layers=4, layer_types=["linear_attention", "indexed_attention"] * 2, num_attention_heads=4,
+              linear_num_key_heads=4, linear_num_value_heads=8)
+FAMILIES.update({
+    "qwen4split": _dense_variant("qwen4split", intermediate_size=16, **_SPLIT),
+    "qwen4moesplit": dict(FAMILIES["qwen4moe"], config=dict(_INDEXED, shared_expert_intermediate_size=8, **_SPLIT),
+                          files=("qwen4moesplit_reference.json", "qwen4moesplit_config.json", "qwen4moesplit_weights.safetensors")),
+})
 
 
 def selection_counts(config=TINY_CONFIG, sequence_length=13):
@@ -118,10 +185,11 @@ def _sha256_file(path):
 
 
 def _check_environment(torch_version, transformers_version, numpy_version,
-                       safetensors_version, source_hashes, optional_modules=()):
+                       safetensors_version, source_hashes, optional_modules=(), variant="qwen4exp"):
     """Refuse unpinned reference dependencies before creating output files."""
+    family = FAMILIES[variant]
     expected = (
-        ("Transformers", transformers_version, TRANSFORMERS_VERSION),
+        ("Transformers", transformers_version, family["transformers_version"]),
         ("Torch", torch_version, TORCH_VERSION),
         ("NumPy", numpy_version, NUMPY_VERSION),
         ("safetensors", safetensors_version, SAFETENSORS_VERSION),
@@ -129,7 +197,7 @@ def _check_environment(torch_version, transformers_version, numpy_version,
     for name, found, wanted in expected:
         if found != wanted:
             raise RuntimeError("Qwen4-Exp reference requires %s %s, found %s" % (name, wanted, found))
-    if source_hashes != SOURCE_SHA256:
+    if source_hashes != family["sources"]:
         raise RuntimeError("installed Qwen4-Exp source SHA-256 does not match the pinned Transformers source")
     accelerated = sorted(set(optional_modules) & {"fla", "flash_linear_attention", "causal_conv1d", "kernels"})
     if accelerated:
@@ -145,9 +213,8 @@ def _require_finite(value, name):
         raise RuntimeError("HF Qwen4-Exp produced a non-finite %s value" % name)
 
 
-def _publish_staged(stage, output_dir):
+def _publish_staged(stage, output_dir, names=(CONFIG_NAME, WEIGHTS_NAME, OUTPUT_NAME)):
     """Replace reference outputs only after all three staged files exist."""
-    names = (CONFIG_NAME, WEIGHTS_NAME, OUTPUT_NAME)
     staged = [Path(stage) / name for name in names]
     missing = [path.name for path in staged if not path.is_file()]
     if missing:
@@ -172,11 +239,11 @@ def _max_abs(left, right):
 
 
 def _topk_margins(scores, k, dim):
-    """Compute margins from the exact score tensors HF passes to topk."""
+    """Compute margins from the exact score tensors HF passes to topk; -inf marks a candidate HF never selects."""
     values = scores.detach().float().cpu().movedim(dim, -1).reshape(-1, scores.shape[dim]).tolist()
     margins = []
     for row in values:
-        ranked = sorted(row, reverse=True)
+        ranked = sorted((value for value in row if value != -math.inf), reverse=True)
         if len(ranked) > k:
             margins.append(float(ranked[k - 1] - ranked[k]))
     return margins
@@ -247,6 +314,71 @@ class _TopKTrace:
             handle.remove()
 
 
+class _IndexerTies:
+    """Order an indexer cut that falls in exactly equal HF scores as llmx does, the earlier block first, and leave every other top-k to torch.
+
+    torch.topk leaves the order of equal scores unspecified, and the relu in the score makes runs of exact zeros, so HF alone does not say which of them a cut keeps.
+    """
+
+    def __init__(self, model, torch):
+        from torch.utils._python_dispatch import TorchDispatchMode
+
+        self.tied = self.untied = 0
+        self.margin = self.separation = math.inf
+        self.depth = 0
+        ties = self
+
+        class Mode(TorchDispatchMode):
+            def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+                output = func(*args, **(kwargs or {}))
+                if str(func) != "aten.topk.default" or not ties.depth:
+                    return output
+                scores, k = args[0], int(args[1])
+                dim = int(args[2]) if len(args) > 2 else int((kwargs or {}).get("dim", -1))
+                if dim not in (-1, scores.dim() - 1):
+                    raise RuntimeError("HF indexer top-k no longer runs over the last dimension")
+                values, indices = output[0].clone(), output[1].clone()
+                rows, flat_values, flat_indices = scores.reshape(-1, scores.shape[-1]), values.reshape(-1, k), indices.reshape(-1, k)
+                for r in range(rows.shape[0]):
+                    row = rows[r]
+                    finite = torch.isfinite(row)
+                    # Rows with at most k complete groups keep every one; -inf candidates become -1 in HF.
+                    if k >= int(finite.sum()):
+                        continue
+                    order = torch.argsort(row, descending=True, stable=True)
+                    cut, after = row[order[k - 1]], row[order[k]]
+                    if cut != after:
+                        ties.untied += 1
+                        ties.margin = min(ties.margin, float(cut - after))
+                        continue
+                    ties.tied += 1
+                    others = (row[(row != cut) & finite] - cut).abs()
+                    if others.numel():
+                        ties.separation = min(ties.separation, float(others.min()))
+                    flat_values[r], flat_indices[r] = row[order[:k]], order[:k]
+                return flat_values.reshape(values.shape), flat_indices.reshape(indices.shape)
+
+        self.mode = Mode()
+        self.handles = []
+        for name, module in model.named_modules():
+            if name.endswith(".indexer"):
+                self.handles.append(module.register_forward_pre_hook(lambda *_: setattr(ties, "depth", ties.depth + 1)))
+                self.handles.append(module.register_forward_hook(lambda *_: setattr(ties, "depth", ties.depth - 1), always_call=True))
+
+    def close(self):
+        for handle in self.handles:
+            handle.remove()
+
+    def record(self):
+        """The cuts seen so far, refusing one that F32 rounding could move."""
+        if min(self.margin, self.separation) <= INDEXER_MARGIN_FLOOR:
+            raise RuntimeError("HF indexer cut is within %.3g of a tie (least margin %.9g, least distance from an equal run %.9g)" % (
+                INDEXER_MARGIN_FLOOR, self.margin, self.separation))
+        finite = lambda value: None if math.isinf(value) else value
+        return {"equal_score_cuts": self.tied, "other_cuts": self.untied, "minimum_cut_margin": finite(self.margin),
+                "minimum_distance_from_equal_scores": finite(self.separation)}
+
+
 def _capture_indexer_trace(model, torch):
     """Capture HF's indexer projections and its final selected-token mask."""
     records = {
@@ -281,12 +413,16 @@ def _capture_indexer_trace(model, torch):
         records["raw_index_keys_pre_pool_norm_rope"].extend(raw_keys[0].cpu().tolist())
 
     def capture_mask(_module, _inputs, output):
-        if not hasattr(output, "detach") or output.ndim != 4 or output.shape[0:2] != (1, 1):
+        if not hasattr(output, "detach") or output.ndim not in (3, 4) or output.shape[0] != 1 or (output.ndim == 4 and output.shape[1] != 1):
             raise RuntimeError("pinned HF indexer selected-mask layout changed")
-        mask = output.detach().cpu()
-        selected = mask == 0 if mask.is_floating_point() else mask.bool()
-        rows = [torch.nonzero(selected[0, 0, query], as_tuple=False).flatten().tolist()
-                for query in range(selected.shape[-2])]
+        if output.ndim == 3:
+            # Newer HF returns each query's selected KV indices, padded with -1, in place of a mask.
+            rows = [sorted(index for index in set(row) if index >= 0) for row in output[0].detach().cpu().tolist()]
+        else:
+            mask = output.detach().cpu()
+            selected = mask == 0 if mask.is_floating_point() else mask.bool()
+            rows = [torch.nonzero(selected[0, 0, query], as_tuple=False).flatten().tolist()
+                    for query in range(selected.shape[-2])]
         records["selected_token_ids"].extend(rows)
         records["mask_calls"].append({"module": name, "selected_ids": rows})
         return output
@@ -323,6 +459,44 @@ def _forward(model, input_ids, torch, cache=None, use_cache=True, ngram_ids=None
             raise RuntimeError("HF did not call its n-gram embedding exactly once")
         ngram_ids.extend(captured[0])
     return result.logits[0].detach().cpu(), result.past_key_values
+
+
+def _greedy_case(model, spec, torch):
+    """Full and sliced prompt logits, then greedy tokens and the uncached logits of the prompt and its continuation."""
+    input_ids = spec["input_ids"]
+    full, _ = _forward(model, input_ids, torch, use_cache=False)
+    parts, cache, offset = [], None, 0
+    for length in spec.get("slices", SLICE_LENGTHS):
+        part, cache = _forward(model, input_ids[offset:offset + length], torch, cache)
+        parts.append(part)
+        offset += length
+    sliced = torch.cat(parts, dim=0)
+    greedy, margins, row = [], [], sliced[-1]
+    for _ in range(GREEDY_TOKENS):
+        top = torch.topk(row, 2).values
+        margins.append(float(top[0] - top[1]))
+        greedy.append(int(torch.argmax(row)))
+        logits, cache = _forward(model, [greedy[-1]], torch, cache)
+        row = logits[-1]
+    sequence = input_ids + greedy
+    continued, _ = _forward(model, sequence, torch, use_cache=False)
+    if [int(t) for t in torch.argmax(continued[len(input_ids) - 1:-1], dim=-1)] != greedy:
+        raise RuntimeError("HF uncached argmax differs from its cached greedy tokens")
+    if min(margins) <= GREEDY_MARGIN_FLOOR:
+        raise RuntimeError("HF greedy step has a top-2 margin of %.9g" % min(margins))
+    for name, value in (("full", full), ("sliced", sliced), ("continued", continued)):
+        _require_finite(value.tolist(), name + " logit")
+    first = max(0, len(sequence) - LONG_ROWS) if len(input_ids) > 2 * LONG_ROWS else 0
+    return {
+        "name": spec["name"],
+        "input_ids": input_ids,
+        "max_abs_full_vs_sliced": _max_abs(full, sliced),
+        "greedy_tokens": greedy,
+        "minimum_greedy_margin": min(margins),
+        "sequence_ids": sequence,
+        "logit_rows_from": first,
+        "sequence_logits": continued[first:].tolist(),
+    }
 
 
 def _persistence_reference(model, torch):
@@ -546,20 +720,21 @@ def _case_reference(model, spec, torch, trace):
     }
 
 
-def pinned_environment():
+def pinned_environment(variant="qwen4exp"):
     """torch, transformers, numpy, safetensors and the pinned sources' hashes, refused unless they are the pinned ones and no accelerated module is installed."""
     import numpy
     import torch
     import transformers
     import safetensors
 
-    modeling = importlib.import_module("transformers.models.qwen4_exp.modeling_qwen4_exp")
-    configuration = importlib.import_module("transformers.models.qwen4_exp.configuration_qwen4_exp")
+    module = FAMILIES[variant]["module"]
+    modeling = importlib.import_module("transformers.models.%s.modeling_%s" % (module, module))
+    configuration = importlib.import_module("transformers.models.%s.configuration_%s" % (module, module))
     cache = importlib.import_module("transformers.cache_utils")
     source_hashes = {
         "cache_utils.py": _sha256_file(Path(cache.__file__)),
-        "modeling_qwen4_exp.py": _sha256_file(Path(modeling.__file__)),
-        "configuration_qwen4_exp.py": _sha256_file(Path(configuration.__file__)),
+        "modeling_%s.py" % module: _sha256_file(Path(modeling.__file__)),
+        "configuration_%s.py" % module: _sha256_file(Path(configuration.__file__)),
     }
     optional_modules = tuple(
         name for name in ("fla", "flash_linear_attention", "causal_conv1d", "kernels")
@@ -567,43 +742,44 @@ def pinned_environment():
     )
     _check_environment(
         torch.__version__, transformers.__version__, numpy.__version__,
-        safetensors.__version__, source_hashes, optional_modules,
+        safetensors.__version__, source_hashes, optional_modules, variant,
     )
-    return torch, transformers, numpy, safetensors, source_hashes
+    return torch, transformers, numpy, safetensors, source_hashes, modeling, configuration
 
 
-def generate(output_dir):
-    """Write the pinned HF model, its deterministic weights, and its logits."""
+def generate(output_dir, variant="qwen4exp"):
+    """Write the pinned HF model of a variant, its deterministic weights, and its logits."""
     from safetensors.torch import load_file, save_file
-    from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
-    from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
 
-    torch, transformers, numpy, safetensors, source_hashes = pinned_environment()
+    family = FAMILIES[variant]
+    output_name, config_name, weights_name = family["files"]
+    torch, transformers, numpy, safetensors, source_hashes, modeling, configuration = pinned_environment(variant)
     torch.set_num_threads(1)
     torch.manual_seed(SEED)
-    config = Qwen4ExpTextConfig(**TINY_CONFIG)
+    config = getattr(configuration, family["config_class"])(**family["config"])
     config._attn_implementation = "eager"
-    model = Qwen4ExpForCausalLM(config).cpu().float().eval()
+    model = getattr(modeling, family["model_class"])(config).cpu().float().eval()
 
     generator = torch.Generator(device="cpu").manual_seed(SEED + 1)
     parameters = dict(model.named_parameters())
-    if PLE_NONZERO_PARAMETER not in parameters:
+    if family["config"].get("ple_layer_ids") and PLE_NONZERO_PARAMETER not in parameters:
         raise RuntimeError("pinned HF model lacks %s" % PLE_NONZERO_PARAMETER)
-    ple_conv = parameters[PLE_NONZERO_PARAMETER]
+    ple_conv = parameters.get(PLE_NONZERO_PARAMETER)
     with torch.no_grad():
-        if torch.count_nonzero(ple_conv).item() != 0:
+        if ple_conv is not None and torch.count_nonzero(ple_conv).item() != 0:
             raise RuntimeError("HF PLE convolution initialization changed; review its fixture weight rule")
-        ple_conv.copy_(torch.randn(ple_conv.shape, generator=generator) * 0.01)
+        if ple_conv is not None:
+            ple_conv.copy_(torch.randn(ple_conv.shape, generator=generator) * 0.01)
 
     out = Path(output_dir)
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="qwen4exp_reference_", dir=out) as temporary:
         stage = Path(temporary)
-        config_path = stage / CONFIG_NAME
-        weights_path = stage / WEIGHTS_NAME
+        config_path = stage / config_name
+        weights_path = stage / weights_name
         config_path.write_text(json.dumps(config.to_dict(), indent=2, sort_keys=True) + "\n", encoding="utf-8")
         save_file(
-            {name: value.detach().cpu().contiguous() for name, value in model.state_dict().items()},
+            {name: value.detach().cpu().clone().contiguous() for name, value in model.state_dict().items()},
             str(weights_path), metadata={"format": "pt"},
         )
         state_hash = _canonical_weight_hash(model.state_dict(), torch)
@@ -612,6 +788,49 @@ def generate(output_dir):
         if _canonical_weight_hash(model.state_dict(), torch) != state_hash:
             raise RuntimeError("reloaded safetensors checkpoint changed its weights")
         del state
+
+        if variant != "qwen4exp":
+            ties = _IndexerTies(model, torch)
+            try:
+                with ties.mode:
+                    cases = [_greedy_case(model, spec, torch) for spec in family.get("cases", CASES)]
+            finally:
+                ties.close()
+            resolved = config.to_dict()
+            doc = {
+                "_comment": "Generated by tools/qwen4exp_reference.py using pinned Transformers %s. Logits and greedy tokens are captured from HF." % family["model_class"],
+                "fixture_kind": "synthetic",
+                "variant": variant,
+                "transformers_version": transformers.__version__,
+                "transformers_commit": family["transformers_commit"],
+                "transformers_source_sha256": source_hashes,
+                "torch_version": torch.__version__,
+                "numpy_version": numpy.__version__,
+                "safetensors_version": safetensors.__version__,
+                "dtype": "float32",
+                "device": "cpu",
+                "attention": "eager",
+                "seed": SEED,
+                "config_file": config_name,
+                "config_sha256": _sha256_file(config_path),
+                "weights_file": weights_name,
+                "weights_file_sha256": _sha256_file(weights_path),
+                "weights_canonical_sha256": state_hash,
+                "state_dict": {
+                    name: {"shape": list(value.shape), "values": value.detach().cpu().reshape(-1).tolist()}
+                    for name, value in sorted(model.state_dict().items())
+                },
+                "constructor_config": family["config"],
+                "config": dict({key: resolved[key] for key in family["config"]}, model_type=family["model_type"],
+                               indexer_budget=resolved["indexer_budget"], indexer_compress_ratio=resolved["indexer_compress_ratio"]),
+                "indexer_tie_rule": INDEXER_TIE_RULE,
+                "indexer_cuts": ties.record(),
+                "cases": cases,
+            }
+            (stage / output_name).write_text(json.dumps(doc, separators=(",", ":")) + "\n", encoding="utf-8")
+            _publish_staged(stage, out, (config_name, weights_name, output_name))
+            print("wrote %s (%d cases)" % (out / output_name, len(cases)))
+            return out / output_name
 
         all_cases = []
         for spec in CASES:

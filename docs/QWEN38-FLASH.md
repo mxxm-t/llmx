@@ -78,6 +78,20 @@ For this checkpoint the PLE metadata is `qwen4exp.ple.layers=[1]` (zero-based), 
 The QSA keys are `qwen4exp.attention.indexer.head_count=4`, `qwen4exp.attention.indexer.key_length=128` and `qwen4exp.attention.indexer.top_k=2048`.
 Hyper-connection metadata is `qwen4exp.hyper_connection.count=4` and `qwen4exp.hyper_connection.low_rank=320`.
 The GDN geometry is described by `qwen4exp.ssm.conv_kernel=4`, `qwen4exp.ssm.inner_size=6144`, `qwen4exp.ssm.state_size=128`, `qwen4exp.ssm.time_step_rank=48` and `qwen4exp.ssm.group_count=16`.
+`qwen4exp.ssm.output_gate_activation` names the GDN output norm's gate, `silu` or `sigmoid`; a file without it takes the default 1.4 gives (1.4 Qwen4 files, below).
+
+### 1.4 Qwen4 files
+
+The Qwen4 dense and routed models run on the same module under the same GGUF architecture, `qwen4exp`, every key above under its prefix.
+The metadata, not the name, picks the feed-forward block: `feed_forward_length` gives a SwiGLU block of that width in place of the experts, the tensors `blk.N.ffn_gate.weight`, `blk.N.ffn_up.weight` and `blk.N.ffn_down.weight`, and such a file refuses expert and PLE metadata; without it the file is routed.
+One architecture name cannot say which variant's defaults a file assumes; both known writers name every such key except the gate and `expert_weights_norm`, which one of them leaves out.
+Without `ssm.output_gate_activation` the gate is SiLU for a dense file or a routed one whose `tokenizer.ggml.pre` is `qwen4` (HF's Qwen4 and Qwen4-MoE), and the sigmoid otherwise (Qwen3.8-Flash-Next), and the load says on stderr when it took SiLU; `expert_weights_norm` defaults to true.
+The released Qwen4-35B-A3B `config.json` names `output_gate_type` `sigmoid`, so a routed file of it that leaves the gate key out takes the wrong gate under this default; a file that names the key is unaffected, and the default is corrected in a later change.
+A file may hold each of four projection pairs as two tensors or as one tensor whose rows are the first's then the second's: `attn_qkv` and `attn_gate` as `attn_qkv_gate`, `ssm_beta` and `ssm_alpha` as `ssm_beta_alpha`, `hc_attn_down` and `hc_attn_inject` as `hc_attn_down_inject`, and `hc_ffn_down` and `hc_ffn_inject` as `hc_ffn_down_inject`.
+The two roles of a merged pair read their rows of the one tensor in place; a file holding a merged tensor beside one of its halves, or on a layer without the pair, is refused, and `ffn_gate_inp_shexp` may be stored as `[E]` or `[E, 1]`.
+`tokenizer.ggml.pre` `qwen4` is the `qwen35` split with ignore_merges: a piece the vocabulary holds whole is that token before BPE.
+As in HF, only the second and third entries of `rope.dimension_sections` place rotary pairs and the first stream takes the rest, so the sections need not sum to half the rotary width; a full-rotary file with HF's default sections `[11, 11, 10]` loads.
+The indexer's head count and width come from the metadata, 16 heads of 256 on the dense default.
 
 Names and stored shapes below use GGUF order (input dimensions first).
 The standard embedding, output, attention, GDN and MoE weights use the existing Qwen mappings.
@@ -111,6 +125,7 @@ This is why the table is a bounded lookup whose storage placement chooses before
 
 PLE hashes valid token IDs with signed 64-bit integer arithmetic.
 The pinned multiplier generator bounds each positive odd multiplier below `floor((2^63-1)/vocab_size)`, so the product for `0 <= token_id < vocab_size` fits signed int64.
+HF reads the multipliers from the checkpoint, though, and a checkpoint whose multipliers were sized for a smaller vocabulary runs there with wrapping int64 products, so llmx computes the same way: the products and their XOR wrap, and a negative fold takes the floor modulo of `torch.remainder`, which the unsigned modulo would not match.
 For each order `n=2..ngram_size`, the current and preceding `n-1` token IDs are multiplied by the corresponding stored odd multipliers, the products XORed, the result taken modulo each head's stored prime vocabulary, and its stored row offset added.
 Shifts that cross an EOS boundary or sequence start supply EOS; the per-sequence token tail has length `ngram_size-1`, starts as EOS and is checkpointed with the sequence.
 There are eight independent heads for each n-gram order, each gathering a 160-wide row; order and duplicate gathers are preserved.

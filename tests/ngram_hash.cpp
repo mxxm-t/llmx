@@ -163,10 +163,6 @@ void check(const Reference& r) {
     const uint32_t moved[] = {r.mapped_raw};
     refuses("a mapped id past the map's range", "token id is outside the vocabulary",
             [&] { infer::blocks::ngram_rows(narrow, r.vocab, nullptr, 0, moved, 1, out, 64); });
-    auto wide = h;
-    wide.mapped_vocab = 0xffffffffu;
-    refuses("products past int64 over the map's range", "hash product exceeds int64 range",
-            [&] { infer::blocks::ngram_rows(wide, r.vocab, nullptr, 0, one, 1, out, 64); });
 }
 
 } // namespace

@@ -1,5 +1,14 @@
 # llmx - Development Status
 
+## Landing qwen4 (2026-12-04, 1 commit on main 451750ca8, lands by fast-forward)
+
+**What lands.** Qwen4 and Qwen4-MoE files run as `qwen4exp` (Qwen4 and Qwen4-MoE (`qwen4exp`), below), held to HF on tiny fixtures on the CPU, Vulkan, ROCm and CUDA; the change adds a model and touches no existing model's path.
+
+**Gates at this head, CPU build.** CTest `qwen4exp|tokenizer|ngram|deepseek4`: 8 of 8 pass.
+Suite components `dead-code`, `docs`, `tokenizer`, `reference-generator` and `reference-consumer` (which runs `tests/qwen4exp_fixture.py`): PASS.
+Qwen3-0.6B Q8_0 against main 451750ca8 on the CPU at f32 and f16, logits, per-token logits, greedy generate, lookup drafting and two short prompts: 12 of 12 byte identical.
+The device rows carry from the branch's recorded runs, kernels unchanged since (Qwen4 and Qwen4-MoE (`qwen4exp`), below); a model of the first release lands without the hosted run waited for, and the hosted run is taken at this head.
+
 ## Landing stack land-20261203-cuda (2026-12-03, 6 commits on main 427b75c0d, lands by fast-forward)
 
 **What lands.** At `--dtype bf16` a BF16 weight's prompt and decode columns on CUDA run on BF16 tensor cores with the BF16 tile's bits (55bb37b6e, the failing test, then e9b35c587).
@@ -874,6 +883,29 @@ The 35B ROCm decode loss of 1.70% is inside the rule but systematic. A read of t
 The width 4 decode gain of 4.9% recorded before came with be43107a, dropped above.
 
 The int8 budget 0.0790 of docs/PRECISION.md is the tiny-fixture class budget, not a real-file bound; the stack and spd/dense meet HF with the same error.
+
+## Qwen4 and Qwen4-MoE (`qwen4exp`)
+
+- **Goal:** run the Qwen4 dense and routed models on the CPU, Vulkan and ROCm, held to HF, on the qwen4exp module.
+- **Done:** Qwen4 and Qwen4-MoE files carry the architecture `qwen4exp`, as Qwen3.8-Flash-Next's do; no other architecture name registers (`docs/QWEN38-FLASH.md`, 1.4). New keys: `feed_forward_length`, `ffn_gate`, `ffn_up`, `ffn_down` tensors and `ssm.output_gate_activation`. The kind follows the metadata, and rope sections follow HF (only the second and third place pairs).
+  The PLE n-gram hash computes in int64 as HF does, its products and their XOR wrapping and a negative fold taking torch.remainder's floor modulo, so a file whose checkpoint multipliers wrap generates as in HF instead of being refused; `arch-qwen4exp` holds 32 HF rows of such a file and five floor-modulo folds, and refuses a multiplier or head size no int64 holds and a head size of 0 (`docs/QWEN38-FLASH.md`, 1.3).
+  A file may hold `attn_qkv_gate`, `ssm_beta_alpha`, `hc_attn_down_inject` and `hc_ffn_down_inject` as one tensor for each pair, which the two roles read as runs of rows; a file holding a merged tensor beside one of its halves, or one on a layer without the pair, is refused.
+  Without `ssm.output_gate_activation` the gate is silu for a dense file or a routed one naming the `qwen4` tokenizer and sigmoid otherwise, as for Qwen3.8-Flash-Next files, and the load says on stderr when it took silu; `expert_weights_norm` defaults to true. These defaults are provisional until the first released file's config.json is read.
+  Qwen4 files no longer have to name `attention.head_count_kv`, `rope.dimension_count`, `rope.freq_base`, `attention.layer_norm_rms_epsilon`, `attention.recurrent_layers` and `attention.compress_ratios`: under one architecture name the requirement cannot tell a Qwen4 file from a Qwen3.8-Flash-Next one, and the other converter's files, read key by key for this change, write all six with the values llmx's own writer gives.
+  `tests/qwen4exp_fixture.py` holds five variants (dense, MoE, tied head, sigmoid gate, long prompt) to HF, merged and split, with and without the defaulted keys, and the merged Qwen3.8-Flash-Next fixture at tensor width 2 on two CPU backends; the `tokenizer` component holds `qwen4`'s whole pieces against `qwen35`'s merges. Two split-shaped variants (`qwen4split`, `qwen4moesplit`: four layers, four query heads, widths 2 and 4 dividing every head and feed-forward count) hold layer splits over two and four devices, tensor widths 2 and 4 and two stages of width 2 to HF.
+  The file-exact companion `tools/qwen4exp_file_reference.py` reads Qwen4 and Qwen4-MoE files under the indexer tie rule; `PinnedHFQwen4` in `tests/reference_qwen4exp_file.py` held both fixtures' files to full HF within 2e-7 with equal indexer cuts, the zeroed-indexer exact-tie case and the floor refusal included, in the Qwen4 reference image (Transformers 5.26.0.dev0). `PinnedHFAdapters` (qwen4exp) was not rerun: it pins Transformers 5.16.1, which that image does not hold.
+  The 16k synthetic device check passed on ROCm, Vulkan, tensor width 2 and the CPU: f32 sides within 5.57e-7, the default within 5.89e-6, 0 top-1 misses.
+- **Device evidence (recorded on the branch's heads before the squash, kernels unchanged since):** max error against HF, f32 sides / default dtype, greedy equal in every cell shown, bounds 2e-5 / 3.3e-3 never widened.
+  CPU, all seven fixtures (`qwen4`, `qwen4moe`, `qwen4tied`, `qwen4sigmoid`, `qwen4long`, `qwen4split`, `qwen4moesplit`): 5.28e-7 / 2.21e-5.
+  MI50 ROCm and Vulkan, the split fixtures at layer splits over 2 and 4 devices, tensor widths 2 and 4 and two stages of width 2: 5.38e-7 / 1.55e-5 (ROCm), 5.24e-7 / 1.55e-5 (Vulkan); the five other fixtures on ROCm at the same modes: 5.36e-7 / 2.21e-5, with the expected width refusals of `qwen4moe` (7 rows per shared expert) and of width 4 over 2 K heads.
+  Radeon AI PRO R9700 on Windows, Vulkan layer split over two cards, all seven: 5.36e-7 / 2.21e-5; a Vulkan or ROCm tensor group is refused there as documented.
+  Two RTX 3090s on CUDA, layer split of all seven and width 2 of six (`qwen4moe` refused as above): 5.38e-7 / 2.21e-5.
+  The 16k synthetic device check on ROCm, Vulkan, tensor width 2 and the CPU: f32 sides within 5.57e-7, the default within 5.89e-6, 0 top-1 misses.
+- **Left:** a ROCm layer split over two R9700s on Windows gives wrong logits (error about 0.2 on all seven fixtures) while each card alone and Vulkan over the same two cards are exact; it is not specific to Qwen4 and its fix is pending.
+  The released Qwen4-35B-A3B names `output_gate_type` `sigmoid`, so the routed default gate below is corrected next (`docs/QWEN38-FLASH.md`, 1.4).
+  The released file's MTP layer is not yet converted into the published GGUF files; llmx already plans an embedded `nextn` block as a drafter, and the converted file with it and its HF draft check follow.
+  A file-exact HF check of the released Qwen4-35B-A3B at 16k follows its conversion. `tools/qwen4exp_file_reference.py` reads the split pairs only, so a file with merged pairs needs that tool to read their runs of rows first.
+- **Gotchas:** HF's Qwen4 defaults (SiLU gate, rope sections `[11, 11, 10]` on a full rotary width) differ from Qwen3.8-Flash-Next's and from the released Qwen4-35B-A3B config, which names the sigmoid gate; a file that names `ssm.output_gate_activation` is read as it says. A bad `feed_forward_length` on a routed file is refused rather than ignored.
 
 ## Inkling-2-Mini (`inkling2_loop`)
 

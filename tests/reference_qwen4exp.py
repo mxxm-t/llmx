@@ -1,4 +1,4 @@
-"""Dependency-free checks for the tiny Qwen4-Exp HF fixture specification."""
+"""Checks for the tiny Qwen4-Exp HF fixture specification, dependency-free except the HF hook checks, which need torch."""
 
 import importlib.util
 import json
@@ -180,6 +180,87 @@ class Qwen4ExpReferenceSpec(unittest.TestCase):
                 assert_finite_shape(self, hc["mixed_input"], (1, seq_len, config["hidden_size"]), "HC mixed input")
                 assert_finite_shape(self, hc["original_streams"], (1, seq_len, hidden_stream_width), "HC streams")
                 assert_finite_shape(self, hc["injection_gates"], (1, seq_len, config["hc_count"]), "HC gates")
+
+
+@unittest.skipUnless(importlib.util.find_spec("torch"), "torch, which the tool's HF hooks run in")
+class Qwen4ExpReferenceHooks(unittest.TestCase):
+    """The tool's HF hooks on both indexer layouts: one row of complete-block scores, and batched rows where -inf marks a block HF never selects."""
+
+    def indexer_model(self, forward, **attributes):
+        import torch
+
+        class Indexer(torch.nn.Module):
+            def forward(self, *args):
+                return forward(self, *args)
+
+        model = torch.nn.Module()
+        model.layer = torch.nn.Module()
+        model.layer.indexer = Indexer()
+        for key, value in attributes.items():
+            setattr(model.layer.indexer, key, value)
+        return model
+
+    def run_ties(self, scores, k):
+        import torch
+
+        model = self.indexer_model(lambda _self, x: torch.topk(x, k, dim=-1))
+        ties = reference._IndexerTies(model, torch)
+        try:
+            with ties.mode:
+                values, indices = model.layer.indexer(scores)
+        finally:
+            ties.close()
+        return ties, values, indices
+
+    def test_tie_rule_takes_one_row_of_block_scores(self):
+        import torch
+
+        ties, values, indices = self.run_ties(torch.tensor([1.0, 2.0, 2.0, 0.0]), 1)
+        self.assertEqual((values.tolist(), indices.tolist()), ([2.0], [1]))
+        self.assertEqual(ties.record(), {"equal_score_cuts": 1, "other_cuts": 0, "minimum_cut_margin": None,
+                                         "minimum_distance_from_equal_scores": 1.0})
+
+    def test_tie_rule_takes_batched_rows_with_unselectable_blocks(self):
+        import torch
+
+        inf = math.inf
+        scores = torch.tensor([[[3.0, 1.0, 1.0, 0.0, -inf], [2.0, 2.0, 2.0, -inf, -inf],
+                                [5.0, -inf, -inf, -inf, -inf], [4.0, 1.0, 3.0, -inf, -inf]]])
+        ties, values, indices = self.run_ties(scores, 2)
+        self.assertEqual(tuple(indices.shape), (1, 4, 2))
+        self.assertEqual(indices[0, 0].tolist(), [0, 1])
+        self.assertEqual(indices[0, 1].tolist(), [0, 1])
+        self.assertEqual(indices[0, 2, 0].item(), 0)
+        self.assertEqual(indices[0, 3].tolist(), [0, 2])
+        self.assertEqual(values[0, 3].tolist(), [4.0, 3.0])
+        self.assertEqual(ties.record(), {"equal_score_cuts": 2, "other_cuts": 1, "minimum_cut_margin": 2.0,
+                                         "minimum_distance_from_equal_scores": 1.0})
+
+    def test_margins_leave_out_unselectable_blocks(self):
+        import torch
+
+        scores = torch.tensor([[3.0, 1.0, -math.inf], [5.0, -math.inf, -math.inf]])
+        self.assertEqual(reference._topk_margins(scores, 1, -1), [2.0])
+
+    def test_selection_capture_takes_mask_or_selected_indices(self):
+        import torch
+
+        selected = torch.tensor([[[0, -1, -1], [1, 0, -1], [2, 0, -1]]], dtype=torch.int32)
+        mask = torch.full((1, 1, 3, 3), -math.inf)
+        for query, row in enumerate(([0], [0, 1], [0, 2])):
+            mask[0, 0, query, row] = 0.0
+        for output in (selected, mask):
+            projection = torch.nn.Linear(4, 4, bias=False)
+            model = self.indexer_model(lambda module, x, output=output: (module.index_qk_proj(x), output)[1],
+                                       index_qk_proj=projection, index_n_heads=1, index_kv_heads=1, index_head_dim=2)
+            records, handles = reference._capture_indexer_trace(model, torch)
+            try:
+                with torch.no_grad():
+                    model.layer.indexer(torch.zeros(1, 3, 4))
+            finally:
+                for handle in handles:
+                    handle.remove()
+            self.assertEqual(records["selected_token_ids"], [[0], [0, 1], [0, 2]])
 
 
 if __name__ == "__main__":

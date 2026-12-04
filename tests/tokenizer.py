@@ -263,7 +263,7 @@ def run():
         rc, out7 = cli(["tokenize", named, "hello"])
         assert rc == 0 and out7 == out, "named gpt2/qwen2 tokenizer: %r, unnamed %r" % (out7, out)
         # The refusal names the key and every implemented value.
-        pres = ("qwen2", "qwen35", "joyai-llm", "minimax-m2", "inkling2")
+        pres = ("qwen2", "qwen35", "qwen4", "joyai-llm", "minimax-m2", "inkling2")
         for key, value, implemented in [("tokenizer.ggml.pre", "gpt-2", pres), ("tokenizer.ggml.pre", "qwen3", pres), ("tokenizer.ggml.pre", "gpt-4o", pres),
                                         ("tokenizer.ggml.model", "llama", ("gpt2",))]:
             other = os.path.join(d, "other.gguf")
@@ -271,6 +271,16 @@ def run():
             rc, out8 = cli(["tokenize", other, "hello"])
             assert rc != 0 and key in out8 and all("'%s'" % name in out8 for name in implemented), \
                 "%s = %s was not refused naming %s: %r" % (key, value, implemented, out8)
+
+        # qwen4 differs from qwen35 only in ignore_merges: "llo" is a vocabulary piece no merge builds, one token under qwen4 and three bytes under qwen35.
+        whole = {}
+        for pre in ("qwen35", "qwen4"):
+            path = os.path.join(d, pre + ".gguf")
+            build_tokenizer_gguf(path, tokens, merges, specials, [("tokenizer.ggml.pre", pre)])
+            rc, ids = cli(["tokenize", path, "llo"])
+            assert rc == 0, "%s tokenize failed: %r" % (pre, ids)
+            whole[pre] = [int(x) for x in ids.split(",") if x.strip()]
+        assert whole["qwen4"] == [tokens.index("llo")] and len(whole["qwen35"]) == 3, "qwen4 whole piece: %r" % whole
 
         n, controls = check_qwen35(d)
         nfc = check_nfc(d, tokens)

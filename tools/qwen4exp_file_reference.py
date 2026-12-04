@@ -1,7 +1,7 @@
-"""Bounded file-exact Qwen4Exp weights around the pinned HF model's own forward, with an image through HF's own vision tower on an mmproj's own weights when one is given."""
+"""Bounded file-exact Qwen4Exp, Qwen4 and Qwen4-MoE weights around the pinned HF model's own forward, with an image through HF's own vision tower on an mmproj's own weights when one is given."""
 
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import importlib
 import importlib.util
 import json
@@ -21,21 +21,23 @@ from gen_layered_reference import loaded_modules, peak_gib
 SDPA_SOURCE_SHA256 = "53c7229daca9ade4c5df874194448938c1edc925abbc71809f9750dd66381e6f"
 
 
-def environment():
-    import torch
-    import transformers
-    import numpy
-    import safetensors
-    modules = {name: importlib.import_module(path) for name, path in (
-        ("cache_utils.py", "transformers.cache_utils"),
-        ("modeling_qwen4_exp.py", "transformers.models.qwen4_exp.modeling_qwen4_exp"),
-        ("configuration_qwen4_exp.py", "transformers.models.qwen4_exp.configuration_qwen4_exp"))}
-    hashes = {name: reference._sha256_file(Path(module.__file__)) for name, module in modules.items()}
-    optional = tuple(name for name in ("fla", "flash_linear_attention", "causal_conv1d", "kernels")
-                     if importlib.util.find_spec(name) is not None)
-    reference._check_environment(torch.__version__, transformers.__version__, numpy.__version__,
-                                 safetensors.__version__, hashes, optional)
-    return torch, transformers
+def environment(variant="qwen4exp"):
+    return reference.pinned_environment(variant)[:2]
+
+
+# HF text model types of the Qwen4 families, whose GGUF architecture is qwen4exp as well; a config without one is a qwen4exp config.
+VARIANTS = {"qwen4": "qwen4", "qwen4_text": "qwen4", "qwen4_moe": "qwen4moe", "qwen4_moe_text": "qwen4moe"}
+
+
+def variant_of(config):
+    """The reference family of an HF config: qwen4exp, or the qwen4 or qwen4moe family its model type names."""
+    text = config.get("text_config", config)
+    model_type = text.get("model_type") or config.get("model_type") or "qwen4_exp_text"
+    if model_type in VARIANTS:
+        return VARIANTS[model_type]
+    if not model_type.startswith("qwen4_exp"):
+        raise ValueError("expected a Qwen4Exp, Qwen4 or Qwen4-MoE config, found model type " + str(model_type))
+    return "qwen4exp"
 
 
 class Shards:
@@ -148,7 +150,10 @@ class FileReference:
     def __init__(self, paths, config, max_tokens=128, max_decoded_bytes=3 << 30, attention="eager", mmproj=None):
         if attention not in ("eager", "sdpa"):
             raise ValueError("reference attention must be eager or sdpa")
-        self.torch, _ = environment()
+        self.variant = variant = variant_of(config)
+        if variant != "qwen4exp" and (attention != "eager" or mmproj is not None):
+            raise ValueError("the %s reference runs eager text attention only; SDPA and image pins are qwen4exp's" % variant)
+        self.torch, _ = environment(variant)
         self.attention_source_sha256 = {}
         if attention == "sdpa":
             module = importlib.import_module("transformers.integrations.sdpa_attention")
@@ -156,24 +161,41 @@ class FileReference:
             if actual != SDPA_SOURCE_SHA256:
                 raise ValueError("pinned SDPA integration source hash differs")
             self.attention_source_sha256["integrations/sdpa_attention.py"] = actual
-        from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig
-        from transformers.models.qwen4_exp.modeling_qwen4_exp import Qwen4ExpForCausalLM
-        self.config = Qwen4ExpTextConfig(**config.get("text_config", config))
+        family = reference.FAMILIES[variant]
+        self.modeling = importlib.import_module("transformers.models.%s.modeling_%s" % (family["module"], family["module"]))
+        configuration = importlib.import_module("transformers.models.%s.configuration_%s" % (family["module"], family["module"]))
+        text_config = {key: value for key, value in config.get("text_config", config).items() if key != "model_type"}
+        self.config = getattr(configuration, family["config_class"])(**text_config)
         self.config._attn_implementation = attention
         self.config._experts_implementation = "eager"
-        if (self.config.output_gate_type or self.config.hidden_act) != "sigmoid":
+        gate = getattr(self.config, "output_gate_type", None) or self.config.hidden_act
+        if variant == "qwen4exp" and gate != "sigmoid":
             raise ValueError("qwen4exp GGUF requires sigmoid GDN output gating")
         if max_tokens <= 0 or max_decoded_bytes <= 0:
             raise ValueError("reference limits must be positive")
         self.max_tokens = max_tokens
         self.source = Shards(paths, max_decoded_bytes)
+        self.indexer_cuts = None
         c = self.config
+        dense = variant == "qwen4"
+        P = "qwen4exp."
+        if variant != "qwen4exp" and dense != (self.source.value(P + "feed_forward_length") is not None):
+            raise ValueError("file-exact reference needs a %s GGUF" % variant)
+        if dense:
+            ffn = {"feed_forward_length": c.intermediate_size}
+        else:
+            ffn = {"expert_count": c.num_experts, "expert_used_count": c.num_experts_per_tok,
+                   "expert_feed_forward_length": c.moe_intermediate_size, "expert_shared_feed_forward_length": c.shared_expert_intermediate_size}
+        # A file naming no gate takes the loader's default: silu when dense or naming the qwen4 tokenizer.
+        if self.source.value(P + "ssm.output_gate_activation") is None:
+            if gate != ("silu" if dense or self.source.value("tokenizer.ggml.pre") == "qwen4" else "sigmoid"):
+                raise ValueError("HF gate %s disagrees with the GGUF default gate" % gate)
+        elif variant != "qwen4exp":
+            ffn["ssm.output_gate_activation"] = gate
         expected = {"embedding_length": c.hidden_size, "attention.head_count": c.num_attention_heads,
                     "attention.head_count_kv": c.num_key_value_heads, "attention.key_length": c.head_dim,
                     "attention.layer_norm_rms_epsilon": c.rms_norm_eps, "rope.freq_base": c.rope_parameters["rope_theta"],
-                    "rope.dimension_count": int(c.head_dim * c.rope_parameters.get("partial_rotary_factor", 1)),
-                    "expert_count": c.num_experts, "expert_used_count": c.num_experts_per_tok,
-                    "expert_feed_forward_length": c.moe_intermediate_size, "expert_shared_feed_forward_length": c.shared_expert_intermediate_size,
+                    "rope.dimension_count": int(c.head_dim * c.rope_parameters.get("partial_rotary_factor", 1)), **ffn,
                     "hyper_connection.count": c.hc_count, "hyper_connection.low_rank": c.hc_lowrank,
                     "ssm.conv_kernel": c.linear_conv_kernel_dim, "ssm.state_size": c.linear_key_head_dim,
                     "ssm.group_count": c.linear_num_key_heads, "ssm.time_step_rank": c.linear_num_value_heads,
@@ -181,12 +203,12 @@ class FileReference:
                     "attention.indexer.head_count": c.indexer_n_heads, "attention.indexer.key_length": c.indexer_head_dim,
                     "attention.indexer.top_k": c.indexer_budget}
         for key, value in expected.items():
-            if self.source.value("qwen4exp." + key) != (spec_decode.to_f32(value) if isinstance(value, float) else value):
+            if self.source.value(P + key) != (spec_decode.to_f32(value) if isinstance(value, float) else value):
                 raise ValueError("HF configuration disagrees with GGUF metadata: " + key)
-        if self.source.value("qwen4exp.block_count") - self.source.value("qwen4exp.nextn_predict_layers", 0) != c.num_hidden_layers:
+        if self.source.value(P + "block_count") - self.source.value(P + "nextn_predict_layers", 0) != c.num_hidden_layers:
             raise ValueError("HF layer count disagrees with GGUF metadata")
-        recurrent = self.source.value("qwen4exp.attention.recurrent_layers")
-        interval = self.source.value("qwen4exp.full_attention_interval")
+        recurrent = self.source.value(P + "attention.recurrent_layers")
+        interval = self.source.value(P + "full_attention_interval")
         kinds = recurrent[1][:c.num_hidden_layers] if recurrent is not None else None
         if interval is not None:
             if not isinstance(interval, int) or interval <= 0:
@@ -197,22 +219,23 @@ class FileReference:
             kinds = periodic
         if kinds != [kind == "linear_attention" for kind in c.layer_types]:
             raise ValueError("HF layer kinds disagree with GGUF metadata")
-        ratios = self.source.value("qwen4exp.attention.compress_ratios")[1][:c.num_hidden_layers]
+        ratios = self.source.value(P + "attention.compress_ratios")[1][:c.num_hidden_layers]
         if ratios != [0 if kind == "linear_attention" else c.indexer_compress_ratio for kind in c.layer_types]:
             raise ValueError("HF compression ratios disagree with GGUF metadata")
         sections = list(c.rope_parameters.get("mrope_section", [11, 11, 10]))
-        if self.source.value("qwen4exp.rope.dimension_sections")[1] != (sections + [0] * 4)[:4]:
+        if self.source.value(P + "rope.dimension_sections")[1] != (sections + [0] * 4)[:4]:
             raise ValueError("HF rotary sections disagree with GGUF metadata")
-        ple_layers = self.source.value("qwen4exp.ple.layers", (4, []))[1]
-        if len(c.ple_layer_ids) > 1 or ple_layers != [layer - 1 for layer in c.ple_layer_ids]:
+        ple_layers = self.source.value(P + "ple.layers", (4, []))[1]
+        ple_ids = list(getattr(c, "ple_layer_ids", None) or ())
+        if len(ple_ids) > 1 or ple_layers != [layer - 1 for layer in ple_ids]:
             raise ValueError("HF PLE layer IDs disagree with GGUF metadata")
         if ple_layers:
             eos = c.eos_token_id[0] if isinstance(c.eos_token_id, list) else c.eos_token_id
             for key, value in (("ngram_size", c.ngram_size), ("heads_per_ngram", c.heads_per_ngram),
                                ("conv_kernel", c.ple_conv_kernel_size), ("eos_token_id", eos)):
-                if self.source.value("qwen4exp.ple." + key) != value:
+                if self.source.value(P + "ple." + key) != value:
                     raise ValueError("HF PLE configuration disagrees with GGUF metadata: " + key)
-            image = self.source.value("qwen4exp.ple.image_token_id")
+            image = self.source.value(P + "ple.image_token_id")
             if image is not None and image != config.get("image_token_id"):
                 raise ValueError("HF image token disagrees with GGUF PLE metadata")
         self.head_order = sorted(range(c.linear_num_value_heads),
@@ -220,7 +243,7 @@ class FileReference:
         self.vision = None
         if mmproj is None:
             with self.torch.device("meta"):
-                self.model = Qwen4ExpForCausalLM(c)
+                self.model = getattr(self.modeling, family["model_class"])(c)
             text = self.model.model
         else:
             # The image path: HF's ForConditionalGeneration, whose own forward places the tower's rows and the image positions, its text model the one above.
@@ -246,18 +269,18 @@ class FileReference:
         self.ple_buffers = {}
         self.mapping_roundtrip = {"norm_max_abs": 0.0, "a_max_relative": 0.0, "limit_f32_units": 8}
         for i, layer in enumerate(text.layers):
-            experts = layer.mlp.experts
-            for name, gate_up in (("gate_up_proj", True), ("down_proj", False)):
-                delattr(experts, name)
-                setattr(experts, name, ExpertWeight(self, i, gate_up))
-            if layer.ple is not None:
-                from transformers.models.qwen4_exp.modeling_qwen4_exp import _build_layer_multipliers
+            if not dense:
+                experts = layer.mlp.experts
+                for name, gate_up in (("gate_up_proj", True), ("down_proj", False)):
+                    delattr(experts, name)
+                    setattr(experts, name, ExpertWeight(self, i, gate_up))
+            if getattr(layer, "ple", None) is not None:
                 ngram = layer.ple.ple_embedding
-                multipliers = _build_layer_multipliers(ngram.unigram_vocab_size, ngram.ngram_size, ngram.ple_layer_index, ngram.seed).tolist()
+                multipliers = self.modeling._build_layer_multipliers(ngram.unigram_vocab_size, ngram.ngram_size, ngram.ple_layer_index, ngram.seed).tolist()
                 for field, key, values in (("layer_multipliers", "layer_multipliers", multipliers),
                                            ("ngram_heads_offsets", "head_offsets", ngram.head_offsets),
                                            ("ngram_heads_vocab_sizes", "head_vocab_sizes", ngram.head_vocab_sizes)):
-                    if self.source.value("qwen4exp.ple." + key) != (10, values):
+                    if self.source.value(P + "ple." + key) != (10, values):
                         raise ValueError("GGUF PLE constants disagree with independent HF construction: " + key)
                     self.ple_buffers["model.layers.%d.ple.ple_embedding.%s" % (i, field)] = values
                 embedding = ngram.ngram_embedding
@@ -274,19 +297,20 @@ class FileReference:
         if self.vision is not None:
             self.vision_state(decode=False)
             self.modules.insert(0, ("visual", self.model.model.visual))
-        for i in range(c.num_hidden_layers):
-            for name, shape in (("ffn_gate_exps.weight", (c.hidden_size, c.moe_intermediate_size, c.num_experts)),
-                                ("ffn_up_exps.weight", (c.hidden_size, c.moe_intermediate_size, c.num_experts)),
-                                ("ffn_down_exps.weight", (c.moe_intermediate_size, c.hidden_size, c.num_experts))):
-                self._shape("blk.%d.%s" % (i, name), shape)
+        if not dense:
+            for i in range(c.num_hidden_layers):
+                for name, shape in (("ffn_gate_exps.weight", (c.hidden_size, c.moe_intermediate_size, c.num_experts)),
+                                    ("ffn_up_exps.weight", (c.hidden_size, c.moe_intermediate_size, c.num_experts)),
+                                    ("ffn_down_exps.weight", (c.moe_intermediate_size, c.hidden_size, c.num_experts))):
+                    self._shape("blk.%d.%s" % (i, name), shape)
         if self.ple_embeddings:
             columns = c.ple_embed_dim // ((c.ngram_size - 1) * c.heads_per_ngram)
             _, table = self.source.tensors["per_layer_token_embd.weight"]
             self._shape("per_layer_token_embd.weight", (columns, table.shape[1]))
-            if table.shape[1] != self.ple_embeddings[0].num_embeddings or self.source.value("qwen4exp.embedding_length_per_layer_input") != columns:
+            if table.shape[1] != self.ple_embeddings[0].num_embeddings or self.source.value(P + "embedding_length_per_layer_input") != columns:
                 raise ValueError("HF PLE table geometry disagrees with GGUF metadata")
-            offsets = self.source.value("qwen4exp.ple.head_offsets")[1]
-            sizes = self.source.value("qwen4exp.ple.head_vocab_sizes")[1]
+            offsets = self.source.value(P + "ple.head_offsets")[1]
+            sizes = self.source.value(P + "ple.head_vocab_sizes")[1]
             if any(offset + size > table.shape[1] for offset, size in zip(offsets, sizes)):
                 raise ValueError("PLE metadata exceeds the source table")
 
@@ -338,6 +362,8 @@ class FileReference:
                     "mlp.shared_expert.gate_proj.weight": ("ffn_gate_shexp.weight", "plain"),
                     "mlp.shared_expert.up_proj.weight": ("ffn_up_shexp.weight", "plain"),
                     "mlp.shared_expert.down_proj.weight": ("ffn_down_shexp.weight", "plain"),
+                    "mlp.gate_proj.weight": ("ffn_gate.weight", "plain"), "mlp.up_proj.weight": ("ffn_up.weight", "plain"),
+                    "mlp.down_proj.weight": ("ffn_down.weight", "plain"),
                     "ple.key_proj.weight": ("ple_key.weight", "plain"), "ple.value_proj.weight": ("ple_value.weight", "plain"),
                     "ple.norm_key.weight": ("ple_norm_key.weight", "norm"), "ple.norm_query.weight": ("ple_norm_query.weight", "norm"),
                     "ple.norm_conv.weight": ("ple_norm_conv.weight", "norm"), "ple.conv1d.weight": ("ple_conv1d.weight", "ple_conv"),
@@ -356,7 +382,7 @@ class FileReference:
                 source, kind = fields[suffix]
                 source = prefix + source
         else:
-            raise ValueError("unmapped HF Qwen4Exp parameter " + name)
+            raise ValueError("unmapped HF %s parameter %s" % (self.variant, name))
         stored_shape = tuple(reversed(shape))
         if kind in ("conv", "ple_conv"):
             stored_shape = (shape[2], shape[0])
@@ -450,6 +476,9 @@ class FileReference:
     def _forward_scope(self, on_load=None, include_head=True):
         torch = self.torch
         hooks = []
+        # The Qwen4 families' indexer cuts follow the reference's tie rule, refused within its margin floor (docs/ASSETS.md).
+        ties = reference._IndexerTies(self.model, torch) if self.variant != "qwen4exp" else None
+        self.indexer_cuts = None
         try:
             for embedding in self.ple_embeddings:
                 def before(module, args):
@@ -461,9 +490,14 @@ class FileReference:
                 hooks.append(embedding.register_forward_pre_hook(before))
                 hooks.append(embedding.register_forward_hook(after))
             modules = self.modules if include_head else self.modules[:-1]
-            with loaded_modules(modules, self.load, self.release, on_load), torch.inference_mode():
+            with loaded_modules(modules, self.load, self.release, on_load), torch.inference_mode(), \
+                 ties.mode if ties else nullcontext():
                 yield
+            if ties:
+                self.indexer_cuts = ties.record()
         finally:
+            if ties:
+                ties.close()
             for hook in hooks:
                 hook.remove()
             for embedding in self.ple_embeddings:
@@ -610,11 +644,14 @@ def main(argv=None):
         print("HF loaded " + name, file=sys.stderr, flush=True)
     result = runner.forward(ids, on_load=progress, logits_to_keep=args.last, **image).logits[0]
     values = output_values(torch, result, ids[0], args.top)
-    document = {"weights": runner.source.labels(), "config_sha256": reference._sha256_file(args.config),
-                "model_revision": reference.MODEL_REVISION, "transformers_release_commit": reference.TRANSFORMERS_COMMIT,
-                "transformers_source_sha256": reference.SOURCE_SHA256, "torch_version": torch.__version__,
+    family = reference.FAMILIES[runner.variant]
+    pinned = runner.variant == "qwen4exp"
+    document = {"weights": runner.source.labels(), "config_sha256": reference._sha256_file(args.config), "variant": runner.variant,
+                "model_revision": reference.MODEL_REVISION if pinned else None, "transformers_release_commit": family["transformers_commit"],
+                "transformers_source_sha256": family["sources"], "torch_version": torch.__version__,
                 "attention_source_sha256": runner.attention_source_sha256,
-                "transformers_version": reference.TRANSFORMERS_VERSION, "dtype": "float32", "device": "cpu", "attention": args.attention,
+                "indexer_tie_rule": None if pinned else reference.INDEXER_TIE_RULE, "indexer_cuts": runner.indexer_cuts,
+                "transformers_version": family["transformers_version"], "dtype": "float32", "device": "cpu", "attention": args.attention,
                 "experts_implementation": "eager",
                 "operation_mode": "original HF full forward with native logits_to_keep",
                 "nll_scoring": "float64 logsumexp minus next-token logit",

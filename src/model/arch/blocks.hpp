@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -196,8 +197,10 @@ inline size_t ngram_rows(const NgramHash& h, uint32_t vocab_size,
                          int32_t* output, size_t output_capacity) {
     if (!vocab_size || h.fill_id < 0 || uint32_t(h.fill_id) >= vocab_size)
         throw std::runtime_error("inference: n-gram token id is outside the vocabulary");
+    // Multipliers and head sizes are the references' int64 values.
+    const auto beyond_int64 = [](uint64_t v) { return v > uint64_t(std::numeric_limits<int64_t>::max()); };
     if (h.ngram_size < 2 || h.heads_per_ngram <= 0 ||
-        size_t(h.ngram_size) != h.multipliers.size())
+        size_t(h.ngram_size) != h.multipliers.size() || std::any_of(h.multipliers.begin(), h.multipliers.end(), beyond_int64))
         throw std::runtime_error("inference: invalid n-gram metadata");
     const bool mapped = !h.token_map.empty();
     if (mapped != (h.mapped_vocab != 0))
@@ -208,7 +211,8 @@ inline size_t ngram_rows(const NgramHash& h, uint32_t vocab_size,
     if (previous_count > max_previous || (previous_count && !previous) || (current_count && !current))
         throw std::runtime_error("inference: invalid n-gram token history");
     const size_t heads = size_t(h.ngram_size - 1) * size_t(h.heads_per_ngram);
-    if (h.head_offsets.size() != heads || h.head_vocab_sizes.size() != heads)
+    if (h.head_offsets.size() != heads || h.head_vocab_sizes.size() != heads ||
+        std::any_of(h.head_vocab_sizes.begin(), h.head_vocab_sizes.end(), [&](uint64_t size) { return !size || beyond_int64(size); }))
         throw std::runtime_error("inference: invalid n-gram head metadata");
     if (current_count && heads > std::numeric_limits<size_t>::max() / current_count)
         throw std::runtime_error("inference: n-gram output size overflow");
@@ -216,12 +220,6 @@ inline size_t ngram_rows(const NgramHash& h, uint32_t vocab_size,
     if (required > output_capacity || (required && !output))
         throw std::runtime_error("inference: n-gram output buffer is too small");
 
-    const uint64_t largest_token = uint64_t((mapped ? h.mapped_vocab : vocab_size) - 1);
-    for (uint64_t multiplier : h.multipliers) {
-        if (multiplier > uint64_t(std::numeric_limits<int64_t>::max()) ||
-            (largest_token && multiplier > uint64_t(std::numeric_limits<int64_t>::max()) / largest_token))
-            throw std::runtime_error("inference: n-gram token hash product exceeds int64 range");
-    }
     const auto valid = [&](uint32_t id) { return id < vocab_size && (!mapped || h.token_map[id] < h.mapped_vocab); };
     if (!valid(uint32_t(h.fill_id)))
         throw std::runtime_error("inference: n-gram token id is outside the vocabulary");
@@ -253,11 +251,15 @@ inline size_t ngram_rows(const NgramHash& h, uint32_t vocab_size,
             }
             cut = cut || (h.fill_cuts && token == uint32_t(h.fill_id));
             mixed ^= map(token) * h.multipliers[s];
+            // The fold is the references' int64: the products wrap, and a negative fold takes the floor modulo (docs/QWEN38-FLASH.md, the n-gram hash).
+            const int64_t folded = int64_t(mixed);
             const size_t first_head = (s - 1) * per_ngram;
             for (size_t g = 0; g < per_ngram; ++g) {
                 const size_t head = first_head + g;
-                output[i * heads + head] = int32_t(
-                    mixed % h.head_vocab_sizes[head] + h.head_offsets[head]);
+                const int64_t size = int64_t(h.head_vocab_sizes[head]);
+                int64_t row = folded % size;
+                if (row < 0) row += size;
+                output[i * heads + head] = int32_t(uint64_t(row) + h.head_offsets[head]);
             }
         }
     }

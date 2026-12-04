@@ -63,6 +63,9 @@ CONFIG = {
     "pad_token_id": 0,
 }
 GGUF_BOOL = 7
+# The sizes a tensor width must divide in these fixtures: heads and feed-forward rows.
+SPLIT_KEYS = ("num_attention_heads", "linear_num_key_heads", "linear_num_value_heads", "intermediate_size",
+              "moe_intermediate_size", "shared_expert_intermediate_size")
 GGUF_UINT32 = 4
 GGUF_INT32 = 5
 GGUF_UINT64 = 10
@@ -273,10 +276,14 @@ def _canonical_reference_hash(state):
 class Qwen4ExpFixtureTests(unittest.TestCase):
     require_native = False
 
-    def skip_unsplit(self):
-        # The fixture's shared expert of 7 rows does not split under LLMX_TENSOR_WIDTH; the group test pads it to 8.
-        if common.tensor_width() > 1:
-            self.skipTest("the fixture's shared expert of 7 rows does not split at tensor width %d" % common.tensor_width())
+    def skip_unsplit(self, config=None):
+        # A tensor group refuses a width that does not divide a fixture's heads or feed-forward rows.
+        # Without a config the fixture is the qwen4exp reference, whose shared expert has 7 rows; the group test pads it to 8.
+        width = common.tensor_width()
+        config = config or {"shared_expert_intermediate_size": 7}
+        uneven = [key for key in SPLIT_KEYS if key in config and config[key] % width]
+        if uneven:
+            self.skipTest("tensor width %d does not divide the fixture's %s" % (width, ", ".join(uneven)))
 
     def _check_server_hf_reply(self, reply, logits, label, prompt_tokens):
         top = sorted(range(len(logits)), key=lambda i: (-logits[i], i))
@@ -423,6 +430,8 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
         self.assertEqual(len(self.metadata["tokenizer.ggml.tokens"][1][1]), CONFIG["vocab_size"])
         metadata, _ = qwen4exp.map_qwen4exp(dict(CONFIG, full_attention_interval=None), self.state)
         self.assertNotIn("qwen4exp.full_attention_interval", metadata)
+        metadata, _ = qwen4exp.map_qwen4exp(dict(CONFIG, full_attention_interval=2), self.state)
+        self.assertEqual(metadata["qwen4exp.full_attention_interval"], (GGUF_UINT32, 2))
 
     def test_ple_metadata_converts_one_based_layer_id_to_zero_based(self):
         config = dict(CONFIG, num_hidden_layers=3,
@@ -1118,6 +1127,187 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 qwen4exp.write_qwen4exp(path, CONFIG, bad)
             self.assertEqual(path.read_bytes(), b"preserve this file")
+
+    def _check_qwen4_family(self, variant, dense, merged=False, defaults=False, shexp_column=False):
+        """Write a Qwen4 reference's GGUF and hold llmx's logits of every prompt and greedy continuation to HF's.
+
+        merged merges the paired projections, shexp_column writes the shared expert gate as [E, 1], and defaults drops the gate and expert-norm keys and names the qwen4 tokenizer."""
+        reference = Path(__file__).resolve().parent / "data" / ("%s_reference.json" % variant)
+        document = json.loads(reference.read_text(encoding="utf-8"))
+        config = document["config"]
+        metadata, tensors = qwen4exp.map_qwen4exp(config, qwen4exp.state_from_document(document))
+        arch = "qwen4exp"
+        self.assertEqual(metadata["general.architecture"][1], arch)
+        self.assertEqual(metadata[arch + ".ssm.output_gate_activation"][1], config.get("output_gate_type") or "silu")
+        self.assertEqual(config.get("tie_word_embeddings", False), "output.weight" not in {tensor[0] for tensor in tensors})
+        self.assertTrue(all(kind in ("linear_attention", "indexed_attention") for kind in config["layer_types"]))
+        names = {tensor[0] for tensor in tensors}
+        self.assertEqual(dense, "blk.1.ffn_gate.weight" in names)
+        self.assertEqual(dense, arch + ".feed_forward_length" in metadata)
+        self.assertEqual(not dense, arch + ".expert_count" in metadata)
+        if not Path(common.EXE).is_file():
+            if self.require_native:
+                self.fail("llmx executable is required for the %s fixture" % arch)
+            self.skipTest("llmx executable is unavailable for the %s fixture" % arch)
+        if common.f32_cache_skip(arch):
+            self.skipTest("the %s comparison needs f32 caches" % arch)
+        self.skip_unsplit(config)
+        vocab = config["vocab_size"]
+        with tempfile.TemporaryDirectory(prefix="%s_fixture_" % arch) as directory:
+            model = Path(directory) / "reference.gguf"
+            if merged:
+                tensors = qwen4exp.merge_tensors(tensors)
+            if shexp_column:
+                tensors = [(n, [s[0], 1], k, d) if n.endswith(".ffn_gate_inp_shexp.weight") else (n, s, k, d) for n, s, k, d in tensors]
+                self.assertTrue(any(n.endswith(".ffn_gate_inp_shexp.weight") for n, _, _, _ in tensors))
+            if defaults:
+                for key in ("ssm.output_gate_activation", "expert_weights_norm"):
+                    metadata.pop(arch + "." + key, None)
+                metadata["tokenizer.ggml.pre"] = (qwen4exp.STRING, "qwen4")
+            qwen4exp.write_gguf(model, metadata, tensors)
+            empty = Path(directory) / "empty.txt"
+            empty.write_text("", encoding="utf-8")
+            for case in document["cases"]:
+                with self.subTest(case=case["name"]):
+                    sequence = case["sequence_ids"]
+                    ids = Path(directory) / "ids.txt"
+                    ids.write_text(" ".join(str(token) for token in sequence), encoding="utf-8")
+                    result = common.run_process(["logits", str(model), "--file", str(empty), "--then-ids", str(ids),
+                                                 "--last", str(len(sequence)), "--top", str(vocab), "--dtype", "f32",
+                                                 "--cache-type-k", "f32", "--cache-type-v", "f32"], text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    self.assertEqual(defaults, "names no qwen4exp.ssm.output_gate_activation" in result.stderr, result.stderr)
+                    if defaults:
+                        self.assertIn("the GDN output gate is silu", result.stderr)
+                    rows = {}
+                    for line in result.stdout.splitlines():
+                        fields = line.split()
+                        if len(fields) == 1 + 2 * vocab and fields[0].isdigit():
+                            rows[int(fields[0])] = {int(fields[i]): float(fields[i + 1]) for i in range(1, len(fields), 2)}
+                    self.assertEqual(sorted(rows), list(range(len(sequence))))
+                    first = case["logit_rows_from"]
+                    worst = max(abs(rows[first + position][token] - expected)
+                                for position, row in enumerate(case["sequence_logits"])
+                                for token, expected in enumerate(row))
+                    self.assertLess(worst, common.F32_HF_LOGIT_BOUND, "%s %s logits" % (arch, case["name"]))
+                    prompt = len(case["input_ids"])
+                    greedy = [max(rows[position], key=rows[position].get) for position in range(prompt - 1, len(sequence) - 1)]
+                    self.assertEqual(greedy, case["greedy_tokens"], "%s %s greedy tokens" % (arch, case["name"]))
+
+    def test_qwen4_dense_matches_hf_logits_and_greedy_tokens(self):
+        self._check_qwen4_family("qwen4", True)
+
+    def test_qwen4moe_matches_hf_logits_and_greedy_tokens(self):
+        self._check_qwen4_family("qwen4moe", False)
+
+    def test_qwen4_tied_head_full_attention_name_matches_hf(self):
+        self._check_qwen4_family("qwen4tied", True)
+
+    def test_qwen4_sigmoid_gate_matches_hf(self):
+        self._check_qwen4_family("qwen4sigmoid", True)
+
+    def test_qwen4_prompt_past_indexer_budget_matches_hf(self):
+        self._check_qwen4_family("qwen4long", True)
+
+    def test_qwen4_default_gate_and_norm_match_hf(self):
+        """Without the gate and expert-norm keys a dense file and a routed one naming the qwen4 tokenizer take silu and normalized expert weights."""
+        self._check_qwen4_family("qwen4", True, defaults=True)
+        self._check_qwen4_family("qwen4moe", False, merged=True, defaults=True)
+
+    def test_qwen4moe_split_shared_expert_gate_column_matches_hf(self):
+        self._check_qwen4_family("qwen4moe", False, shexp_column=True)
+
+    def test_qwen4_merged_tensor_refusals(self):
+        """A merged tensor beside its split halves, with rows other than the halves', or on a layer without the pair is refused by name."""
+        if not Path(common.EXE).is_file():
+            if self.require_native:
+                self.fail("llmx executable is required for the merged-tensor refusals")
+            self.skipTest("llmx executable is unavailable for the merged-tensor refusals")
+        document = json.loads((Path(__file__).resolve().parent / "data" / "qwen4_reference.json").read_text(encoding="utf-8"))
+        config = document["config"]
+        metadata, split = qwen4exp.map_qwen4exp(config, qwen4exp.state_from_document(document))
+        merged = qwen4exp.merge_tensors(split)
+        by_name = {tensor[0]: tensor for tensor in split + merged}
+        qsa = config["layer_types"].index("indexed_attention")
+        joined = by_name["blk.0.ssm_beta_alpha.weight"]
+        short = (joined[0], [joined[1][0], joined[1][1] - 1], joined[2], joined[3][:-4 * joined[1][0]])
+        qkv = by_name["blk.0.attn_qkv_gate.weight"]
+        cases = [
+            ("both", merged + [by_name["blk.0.attn_gate.weight"]], "holds both blk.0.attn_qkv_gate.weight and blk.0.attn_gate.weight"),
+            ("first", merged + [by_name["blk.0.ssm_beta.weight"]], "holds both blk.0.ssm_beta_alpha.weight and blk.0.ssm_beta.weight"),
+            ("rows", [short if t[0] == joined[0] else t for t in merged], "blk.0.ssm_beta_alpha.weight"),
+            ("qsa", merged + [("blk.%d.attn_qkv_gate.weight" % qsa,) + tuple(qkv[1:])], "unexpected merged tensor blk.%d.attn_qkv_gate.weight" % qsa),
+        ]
+        with tempfile.TemporaryDirectory(prefix="qwen4_refusal_") as directory:
+            ids = Path(directory) / "ids.txt"
+            ids.write_text(" ".join(str(token) for token in document["cases"][0]["sequence_ids"][:2]), encoding="utf-8")
+            empty = Path(directory) / "empty.txt"
+            empty.write_text("", encoding="utf-8")
+            for name, tensors, message in cases:
+                with self.subTest(case=name):
+                    model = Path(directory) / (name + ".gguf")
+                    qwen4exp.write_gguf(model, metadata, tensors)
+                    result = common.run_process(["logits", str(model), "--file", str(empty), "--then-ids", str(ids), "--last", "1", "--top", "1"],
+                                                text=True, timeout=60)
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                    self.assertIn(message, result.stderr)
+
+    def test_qwen4exp_merged_tensor_group_matches_hf(self):
+        """The merged pairs' runs of rows are also row shards: the merged Qwen3.8-Flash-Next fixture passes the native harness alone and at tensor width 2."""
+        tool = Path(common.EXE).parent / ("llmx-qwen4exp-model-test.exe" if os.name == "nt" else "llmx-qwen4exp-model-test")
+        if not tool.is_file():
+            if self.require_native:
+                self.fail("llmx-qwen4exp-model-test is required beside --exe")
+            self.skipTest("llmx-qwen4exp-model-test is not beside --exe")
+        reference = Path(__file__).resolve().parent / "data" / "qwen4exp_reference.json"
+        document = json.loads(reference.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="qwen4exp_merged_group_") as directory:
+            model = Path(directory) / "merged.gguf"
+            qwen4exp.write_qwen4exp(model, document["config"], qwen4exp.state_from_document(document), merged=True)
+            for width in ("1", "2"):
+                with self.subTest(width=width):
+                    result = subprocess.run([str(tool), "--gguf", str(model), "--reference", str(reference), "--tensor-width", width],
+                                            capture_output=True, text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_qwen4_merged_tensors_match_hf(self):
+        self._check_qwen4_family("qwen4", True, merged=True)
+        self._check_qwen4_family("qwen4moe", False, merged=True)
+
+    def test_qwen4_merged_logits_equal_split_logits(self):
+        """A file with each projection pair merged into one tensor gives the split file's logits byte for byte."""
+        if not Path(common.EXE).is_file():
+            if self.require_native:
+                self.fail("llmx executable is required for the merged-tensor fixture")
+            self.skipTest("llmx executable is unavailable for the merged-tensor fixture")
+        self.skip_unsplit()
+        for variant in ("qwen4", "qwen4moe"):
+            document = json.loads((Path(__file__).resolve().parent / "data" / ("%s_reference.json" % variant)).read_text(encoding="utf-8"))
+            config, case = document["config"], document["cases"][0]
+            names = {tensor[0] for tensor in qwen4exp.merge_tensors(qwen4exp.map_qwen4exp(config, qwen4exp.state_from_document(document))[1])}
+            self.assertTrue({"blk.0.hc_attn_down_inject.weight", "blk.0.attn_qkv_gate.weight", "blk.0.ssm_beta_alpha.weight"} <= names)
+            self.assertFalse({"blk.0.hc_attn_down.weight", "blk.0.attn_gate.weight", "blk.0.ssm_alpha.weight"} & names)
+            with tempfile.TemporaryDirectory(prefix="qwen4_merged_") as directory, self.subTest(variant=variant):
+                ids = Path(directory) / "ids.txt"
+                ids.write_text(" ".join(str(token) for token in case["sequence_ids"]), encoding="utf-8")
+                empty = Path(directory) / "empty.txt"
+                empty.write_text("", encoding="utf-8")
+                outputs = []
+                for merged in (False, True):
+                    model = Path(directory) / ("merged.gguf" if merged else "split.gguf")
+                    qwen4exp.write_qwen4exp(model, config, qwen4exp.state_from_document(document), merged=merged)
+                    result = common.run_process(["logits", str(model), "--file", str(empty), "--then-ids", str(ids),
+                                                 "--last", str(len(case["sequence_ids"])), "--top", str(config["vocab_size"])],
+                                                text=True, timeout=120)
+                    self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                    outputs.append(result.stdout)
+                self.assertEqual(outputs[0], outputs[1])
+
+    def test_qwen4_split_shape_matches_hf(self):
+        self._check_qwen4_family("qwen4split", True)
+
+    def test_qwen4moe_split_shape_matches_hf(self):
+        self._check_qwen4_family("qwen4moesplit", False)
 
     def test_only_sigmoid_gdn_gate_is_representable_in_gguf(self):
         omitted = dict(CONFIG)

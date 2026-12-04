@@ -735,8 +735,9 @@ def check_server(model, prompts, n, long_n, chat, texts, prefix=None, flags=()):
         check_tokenize(srv, model, texts, replies, models["data"][0]["vocab"], chat)
 
         # A client that leaves mid-stream once its reply has begun, and the server ends with nothing active.
+        # The reply's head goes out once the request is queued and `live` is the previous round's view, so the wait needs nothing queued or paused as well.
         common.leave_mid_stream(srv.port, {"prompt": prompts[0], "max_tokens": long_n, "temperature": 0}, 64)
-        cleared = srv.wait(lambda h: h["requests"]["now"]["active"] == 0 and h["requests"]["live"]["total"] == 0,
+        cleared = srv.wait(lambda h: all(h["requests"]["now"][k] == 0 for k in ("active", "queued", "paused")) and h["requests"]["live"]["total"] == 0,
                            "a cancelled request stayed active or cached", 60)["requests"]["live"]
         check_idle(cleared)
 

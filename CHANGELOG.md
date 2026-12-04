@@ -11,6 +11,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Added
 
 - Qwen4 and Qwen4-MoE models run as `qwen4exp`, from files with their projection pairs split or merged ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
+- `serve` and `chat` run on Qwen4 files: the chat renderer takes Jinja's `sort` filter ([chat renderer](docs/src/inference-chat.md)).
 - An experimental Windows ROCm zip runs llmx on the AMD driver's HIP runtime ([build](docs/BUILD.md#the-rocm-backend-on-windows)).
 - Inkling-2-Mini runs on the CPU, Vulkan and ROCm ([Inkling-2](docs/INKLING2.md)).
 - SenseNova-Loop-9B runs on the CPU, with Vulkan and ROCm in development ([SenseNova-Loop](docs/SENSENOVA.md)).

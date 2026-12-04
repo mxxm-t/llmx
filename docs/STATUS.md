@@ -1,5 +1,16 @@
 # llmx - Development Status
 
+## Landing chat-template-sort (2026-12-04, 2 commits on main bcebb8724, lands by fast-forward)
+
+**What lands.** The chat renderer takes Jinja's `sort` filter, which the Qwen4 chat template uses to put tool results in the order of their calls, so `serve`, `chat` and `--chat` run on Qwen4 files (Qwen4 and Qwen4-MoE (`qwen4exp`), below).
+
+**Failing test first, CPU build of the test commit.** `llmx-chat-template-test` fails exactly 4 cases, the Qwen4 template and the `sort`, `sort-mixed` and `sort-undefined` features, each refused with "the filter sort is not supported"; the new template-variable cases of the 17 other templates pass unfixed.
+**Gates at this head, CPU build.** `llmx-chat-template-test` passes all 123453 cases; CTest `chat|inference|server|http|stream`: 12 run, 0 failed (`server-resume-device` skips without a device).
+Suite components `dead-code`, `docs`, `chat` and `server`: PASS.
+Qwen3-0.6B Q8_0 against main bcebb8724 on the CPU, both arms built by `build.bat` from detached worktrees at their commits: greedy generate at f16 and f32, `generate --chat` and logits byte identical but the timing lines.
+Qwen4-35B-A3B Q4_K_M over two MI50s with ROCm, on a build of this head: `serve` answered a chat request with thinking on, its reasoning in `reasoning_content` and the right answer, and one with `reasoning_effort` off, and `generate --chat` replied.
+The change touches no kernel or model path, so device rows carry from the qwen4 landing; a fix for a model of the first release lands without the hosted run waited for.
+
 ## Landing qwen4-gate (2026-12-04, 2 commits on main 85958f18c, lands by fast-forward)
 
 **What lands.** A routed Qwen4 file without `ssm.output_gate_activation` takes the released model's sigmoid gate (Qwen4 and Qwen4-MoE (`qwen4exp`), below); the test commit fails on main's code and passes with the fix.
@@ -906,6 +917,7 @@ The int8 budget 0.0790 of docs/PRECISION.md is the tiny-fixture class budget, no
   `tests/qwen4exp_fixture.py` holds six variants (dense, MoE, tied head, dense and routed sigmoid gate, long prompt) to HF, merged and split, with and without the defaulted keys, and the merged Qwen3.8-Flash-Next fixture at tensor width 2 on two CPU backends; the `tokenizer` component holds `qwen4`'s whole pieces against `qwen35`'s merges. Two split-shaped variants (`qwen4split`, `qwen4moesplit`: four layers, four query heads, widths 2 and 4 dividing every head and feed-forward count) hold layer splits over two and four devices, tensor widths 2 and 4 and two stages of width 2 to HF.
   The file-exact companion `tools/qwen4exp_file_reference.py` reads Qwen4 and Qwen4-MoE files under the indexer tie rule; `PinnedHFQwen4` in `tests/reference_qwen4exp_file.py` held both fixtures' files to full HF within 2e-7 with equal indexer cuts, the zeroed-indexer exact-tie case and the floor refusal included, in the Qwen4 reference image (Transformers 5.26.0.dev0). `PinnedHFAdapters` (qwen4exp) was not rerun: it pins Transformers 5.16.1, which that image does not hold.
   The 16k synthetic device check passed on ROCm, Vulkan, tensor width 2 and the CPU: f32 sides within 5.57e-7, the default within 5.89e-6, 0 top-1 misses.
+  The Qwen4 chat template renders as transformers renders it, so `serve`, `chat` and `--chat` work on Qwen4 files; the renderer gained Jinja's `sort` (Landing chat-template-sort, above).
 - **Device evidence (recorded on the branch's heads before the squash, kernels unchanged since):** max error against HF, f32 sides / default dtype, greedy equal in every cell shown, bounds 2e-5 / 3.3e-3 never widened.
   CPU, all seven fixtures (`qwen4`, `qwen4moe`, `qwen4tied`, `qwen4sigmoid`, `qwen4long`, `qwen4split`, `qwen4moesplit`): 5.28e-7 / 2.21e-5.
   MI50 ROCm and Vulkan, the split fixtures at layer splits over 2 and 4 devices, tensor widths 2 and 4 and two stages of width 2: 5.38e-7 / 1.55e-5 (ROCm), 5.24e-7 / 1.55e-5 (Vulkan); the five other fixtures on ROCm at the same modes: 5.36e-7 / 2.21e-5, with the expected width refusals of `qwen4moe` (7 rows per shared expert) and of width 4 over 2 K heads.

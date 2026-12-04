@@ -2174,8 +2174,8 @@ inline bool builtin_filter(const std::string& n) {
 }
 inline bool supported_filter(const std::string& n) {
     return one_of(n, { "count", "d", "default", "dictsort", "first", "float", "items", "join", "last", "length", "list", "lower",
-                       "map", "reject", "rejectattr", "replace", "reverse", "safe", "select", "selectattr", "string", "title",
-                       "tojson", "trim", "upper" });
+                       "map", "reject", "rejectattr", "replace", "reverse", "safe", "select", "selectattr", "sort", "string",
+                       "title", "tojson", "trim", "upper" });
 }
 // The filters that keep the items a test passes or fails, and the argument that names the test: the second after an attribute's name.
 inline bool select_filter(const std::string& n) { return one_of(n, { "select", "reject", "selectattr", "rejectattr" }); }
@@ -2188,6 +2188,7 @@ inline bool filter_keyword(const std::string& filter, const std::string& kw) {
     if (filter == "join") return kw == "d";
     if (filter == "map") return one_of(kw, { "attribute", "default" });
     if (filter == "replace") return one_of(kw, { "old", "new", "count" });
+    if (filter == "sort") return one_of(kw, { "reverse", "case_sensitive", "attribute" });
     if (filter == "tojson") return one_of(kw, { "ensure_ascii", "indent", "separators", "sort_keys" });
     if (filter == "trim") return kw == "chars";
     return false;
@@ -2216,6 +2217,16 @@ inline std::vector<Value> attribute_path(const Value& attribute) {
         path.push_back(digits ? Value::integer(std::stoll(part)) : Value::str(part));
     }
     return path;
+}
+
+// The attribute paths of sort's attribute, as Jinja's multi attribute getter reads them: a string split on commas, each part a path; none reads the item itself.
+inline std::vector<std::vector<Value>> attribute_paths(const Value* attribute) {
+    if (!attribute || attribute->k == Value::NONE) return { {} };
+    if (attribute->k != Value::STR) return { { *attribute } };
+    std::vector<std::vector<Value>> paths;
+    const std::string comma = ",";
+    for (const auto& part : py_split(attribute->s, &comma, -1)) paths.push_back(attribute_path(Value::str(part)));
+    return paths;
 }
 
 inline std::vector<Value> dict_items(const Value& v) {
@@ -2260,7 +2271,7 @@ inline Value map_filter(const Value& v, const std::vector<Value>& args, size_t a
 inline size_t filter_positionals(const std::string& filter) {
     if (filter == "d" || filter == "default") return 2;
     if (filter == "trim" || filter == "join" || filter == "float") return 1;
-    if (filter == "replace" || filter == "dictsort") return 3;
+    if (filter == "replace" || filter == "dictsort" || filter == "sort") return 3;
     if (filter == "tojson") return 4;
     return 0;
 }
@@ -2378,6 +2389,31 @@ inline Value apply_filter(const std::string& name, const Value& v, const std::ve
         std::vector<size_t> order(items.size());
         for (size_t n = 0; n < order.size(); ++n) order[n] = n;
         // Python's sort with reverse keeps equal items in their order, as a stable sort on the swapped comparison does.
+        const bool backwards = reverse && truthy(*reverse);
+        std::stable_sort(order.begin(), order.end(), [&](size_t p, size_t q) { return backwards ? less(keys[q], keys[p]) : less(keys[p], keys[q]); });
+        std::vector<Value> out;
+        for (size_t n : order) out.push_back(items[n]);
+        return Value::list(std::move(out));
+    }
+    if (name == "sort") {
+        // Python's sorted() on a list key per item, one entry per attribute path, strings lowered unless case_sensitive, as dictsort folds them.
+        const Value* reverse = a.get(0, "reverse");
+        const Value* sensitive = a.get(1, "case_sensitive");
+        const std::vector<std::vector<Value>> paths = attribute_paths(a.get(2, "attribute"));
+        const bool fold = !(sensitive && truthy(*sensitive));
+        const std::vector<Value> items = iterate(v);
+        std::vector<Value> keys;
+        for (const auto& item : items) {
+            std::vector<Value> key;
+            for (const auto& path : paths) {
+                Value x = item;
+                for (const auto& part : path) x = get_item(x, part);
+                key.push_back(x.k == Value::STR && fold ? Value::str(ascii_case(x.s, false, "sort")) : x);
+            }
+            keys.push_back(Value::list(std::move(key)));
+        }
+        std::vector<size_t> order(items.size());
+        for (size_t n = 0; n < order.size(); ++n) order[n] = n;
         const bool backwards = reverse && truthy(*reverse);
         std::stable_sort(order.begin(), order.end(), [&](size_t p, size_t q) { return backwards ? less(keys[q], keys[p]) : less(keys[p], keys[q]); });
         std::vector<Value> out;
@@ -3223,10 +3259,12 @@ private:
         // An attribute a filter reads by name is a field the template reads.
         const ExprP* attribute = nullptr;
         if (filter && (name == "selectattr" || name == "rejectattr") && !args.empty()) attribute = &args[0];
-        if (filter && name == "map") for (const auto& kv : kwargs) if (kv.first == "attribute") attribute = &kv.second;
+        if (filter && (name == "map" || name == "sort")) for (const auto& kv : kwargs) if (kv.first == "attribute") attribute = &kv.second;
+        if (filter && name == "sort" && args.size() > 2) attribute = &args[2];
         if (attribute)
             if (const auto* c = dynamic_cast<const Const*>(attribute->get()); c && c->v.k == Value::STR)
-                for (const auto& part : attribute_path(c->v)) if (part.k == Value::STR) fields.insert(part.s);
+                for (const auto& path : name == "sort" ? attribute_paths(&c->v) : std::vector<std::vector<Value>>{ attribute_path(c->v) })
+                    for (const auto& part : path) if (part.k == Value::STR) fields.insert(part.s);
         return true;
     }
 

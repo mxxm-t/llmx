@@ -68,7 +68,12 @@ struct FakeState {
     std::vector<std::string> issued;   // each kernel as the stream would run it, eager or in a run: its name and argument bytes
     bool held = false;       // deferred events are not reached until some thread synchronises on one
     size_t held_at = 0;      // issued's size at that synchronise
+    // Group sum parts launched, and runs built while a sum of sum_width parts had some but not all of them on their streams, as a CUDA build that waits for its stream would deadlock there.
+    size_t sum_width = 0;
+    long sum_parts = 0, built_open = 0;
     std::atomic<long> pinned_calls{0};   // every host_malloc, host_free, host_register and host_unregister call
+    std::mutex functions_m;
+    std::map<int, std::set<std::string>> functions;   // each device's functions, whose names' storage is their handles
     std::atomic<long> foreign{0};   // copies and copy kernels handed memory the Api neither allocated nor registered (plain host memory)
     std::mutex ranges_m;
     std::map<uintptr_t, size_t> ranges;   // the Api's allocations and registrations, by start
@@ -205,6 +210,7 @@ struct FakeApi {
     static constexpr bool dot4_everywhere = false;
     static inline bool early_stamps = false;   // set by the check that plays HIP on Windows
     static inline bool crossing_words = true;   // cleared by the check that plays HIP's Windows handoff
+    static inline bool build_runs_first = false;   // set by the check that plays CUDA's group flush
     static constexpr bool seen_args = false;
     static inline const std::string prefix = "fake: ";
     static constexpr const char* arch_option = "FAKE_ARCHS";
@@ -440,7 +446,7 @@ struct FakeApi {
     static Error module_load(Module* m, const void* image) {
         if (!image) return kRefused;
         if (fake.no_binary || (fake.no_tile && image == tile_image)) return kNoBinary;
-        *m = new int(0);
+        *m = new int(current_device);
         ++fake.modules;
         return kSuccess;
     }
@@ -450,10 +456,18 @@ struct FakeApi {
         return kSuccess;
     }
     // Its modules lack the K-quants' tall tensor-core tiles, as HIP's do (GPU_IMMA8 in kernels/port.h).
-    static Error module_function(Function* f, Module, const char* name) {
+    // A function is its name's copy for its module's device, and as under HIP only a thread whose current device is that one may launch it or build a run of it.
+    static Error module_function(Function* f, Module m, const char* name) {
         if (std::strstr(name, "_k_tile8_tall") || std::strstr(name, "_k_tile8_square")) return kRefused;
-        *f = name;
+        std::lock_guard<std::mutex> lock(fake.functions_m);
+        *f = fake.functions[*m].insert(name).first->c_str();
         return kSuccess;
+    }
+    static bool elsewhere(Function f) {
+        std::lock_guard<std::mutex> lock(fake.functions_m);
+        const std::set<std::string>& own = fake.functions[current_device];
+        const auto it = own.find(f);
+        return it == own.end() || it->c_str() != f;
     }
     // The fake modules hold no device globals, so the grid guard is never written.
     static Error module_global(void**, size_t*, Module, const char*) { return kNoBinary; }
@@ -466,7 +480,7 @@ struct FakeApi {
         return kSuccess;
     }
     static Error launch(Function f, unsigned gx, unsigned, unsigned, unsigned, unsigned, Stream s, void* args, size_t size) {
-        if (fake.refuse_launch) return kRefused;
+        if (fake.refuse_launch || elsewhere(f)) return kRefused;
         ++fake.launches;
         // The copy kernel moves its bytes in the stream's order, from device-reachable memory only (Args: destination, source, bytes).
         if (std::string(f) == "llmx_copy" && size == 24) {
@@ -488,6 +502,7 @@ struct FakeApi {
         if (fake.recording && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain"))
             fake.groups.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size)});
         if (fake.watching) fake.watched.push_back({name, gx, s, std::vector<uint8_t>((uint8_t*)args, (uint8_t*)args + size)});
+        if (fake.sum_width && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain" || name == "llmx_group_take")) ++fake.sum_parts;
         return kSuccess;
     }
     // Runs as the core builds them: each exec keeps its kernels' names and argument bytes, as a graph keeps its nodes.
@@ -500,10 +515,13 @@ struct FakeApi {
         size_t size;
     };
     static Error run_build(void** exec, const RunNode* nodes, size_t n) {
+        for (size_t i = 0; i < n; ++i)
+            if (elsewhere(nodes[i].f)) return kRefused;
         auto* run = new std::vector<std::string>;
         for (size_t i = 0; i < n; ++i) run->push_back(issued(nodes[i].f, nodes[i].args, nodes[i].size));
         *exec = run;
         ++fake.runs;
+        if (fake.sum_width && fake.sum_parts % (long)fake.sum_width) ++fake.built_open;
         return kSuccess;
     }
     static Error run_launch(void* exec, Stream) {
@@ -1459,6 +1477,46 @@ int main(int argc, char** argv) {
             require(!saw_ov_copy && std::memcmp(ov.data(), want.data(), ov.size() * sizeof(float)) == 0,
                     "an overlapping D2D self-copy stays on copy_async and moves the exact bytes");
         }
+    }
+    // A group's flush of a held sum issues each member's work in turn, building a member's runs between its launches, as HIP does.
+    // Where runs build first (Api::build_runs_first, CUDA, whose build waits for its stream), it builds every member's runs before any member launches.
+    for (const bool first : {false, true}) {
+        FakeApi::build_runs_first = first;
+        FakeGroup g(2);
+        GpuCollective<FakeApi> c(g.members, 1, 1027, {GroupTransport::peer_writes});
+        std::vector<BufferPtr> xs, ys;
+        for (GpuBackend<FakeApi>* m : g.members) {
+            Backend& b = *m;
+            xs.push_back(b.alloc(4096 * sizeof(float), Memory::device));
+            ys.push_back(b.alloc(4096 * sizeof(float), Memory::device));
+            b.wait(b.submit());
+            (void)m->take_runs();
+        }
+        // The held sum, then on each member an overlapping self-copy, which ends a run, and a run of 10 adds after it in the same flush.
+        auto pass = [&] {
+            c.sum_in_place(1, 1027);
+            for (size_t m = 0; m < 2; ++m) {
+                Backend& b = *g.members[m];
+                b.copy(*xs[m], 16, *xs[m], 0, 64);
+                for (int k = 0; k < 10; ++k) b.add(Slice{ys[m].get(), 0}, CSlice{xs[m].get(), 0}, 64);
+            }
+            for (GpuBackend<FakeApi>* m : g.members) {
+                Backend& b = *m;
+                b.wait(b.submit());
+            }
+        };
+        fake.sum_width = 2;
+        fake.sum_parts = fake.built_open = 0;
+        for (int p = 0; p < 3; ++p) pass();
+        const long parts = fake.sum_parts, open = fake.built_open;
+        fake.sum_width = 0;
+        FakeApi::build_runs_first = false;
+        const auto r0 = g.members[0]->take_runs(), r1 = g.members[1]->take_runs();
+        // In turn, member 0 builds its run with its own part of the sum launched and member 1's not yet.
+        require(parts == 6 && r0.second == 1 && r1.second == 1 && r0.first == 2 && r1.first == 2 && open == (first ? 0 : 1),
+                std::string("a group's flush of a held sum ") + (first ? "builds each member's run after the sum before any member's part of it launches: " : "issues each member's work in turn: ") +
+                    std::to_string(parts) + " parts launched, " + std::to_string(r0.second) + "/" + std::to_string(r1.second) + " runs built, " + std::to_string(r0.first) + "/" +
+                    std::to_string(r1.first) + " launched, " + std::to_string(open) + " built with the sum part-launched");
     }
     // A pass of fewer runs than the cache keeps builds every one of them the second time, whatever their hashes: 60 runs a pass, no two passes of the 32 the same.
     {

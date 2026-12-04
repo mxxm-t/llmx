@@ -1,5 +1,5 @@
 // backend-cuda: CUDA device 0, buffers, a refused allocation, the F32 matmul against the CPU, every weight type's products and row classes, the qwen35, routed and DeepSeek-V4.1 ops, attention tiles, and two-device groups and handoffs.
-// Its modes `types`, `qwen35`, `moe`, `deepseek4`, `groups`, `bench` and `sums` run one part each (docs/TESTS.md); it exits 77 where there is no driver or device.
+// Its modes `types`, `qwen35`, `moe`, `deepseek4`, `runs`, `groups`, `bench` and `sums` run one part each (docs/TESTS.md); it exits 77 where there is no driver or device.
 #include "attention_tiles.hpp"
 #include "dspine_checks.hpp"
 #include "backends/cuda/cuda_backend.hpp"
@@ -249,6 +249,44 @@ void imma_tile(Backend& g, const backend::DeviceCaps& caps) {
 }
 
 // Product timings at Qwen3-0.6B's and Qwen3.6-27B's widths, f16 against int8, decode and prompt row counts: `backend-cuda bench` prints one line a cell with the median of its runs and the kernels it ran.
+// Runs: 256 decode steps of two layers, which differ only in their pass values, launch their kernels as graph runs built once, and give a diagnostics backend's bits, whose kernels launch one at a time.
+void runs(Backend& g) {
+    const int n_head = 4, n_head_kv = 2, head_dim = 128;
+    const size_t steps = 256, qw = (size_t)n_head * head_dim, kvw = (size_t)n_head_kv * head_dim;
+    const std::vector<float> keys = row_classes::values(kvw, 97), vals = row_classes::values(kvw, 98), q = row_classes::values(qw, 99, 4.0f);
+    std::vector<std::vector<float>> out;
+    for (int timed = 0; timed < 2; ++timed) {
+        BackendPtr own = timed ? make_backend("cuda:0", true) : nullptr;
+        Backend& b = timed ? *own : g;
+        auto kb = b.adopt(keys.data(), keys.size() * 4), vb = b.adopt(vals.data(), vals.size() * 4), qb = b.adopt(q.data(), q.size() * 4);
+        auto ob = b.alloc(2 * qw * 4), xb = b.alloc(qw * 4);
+        auto st = b.kv_alloc(2, n_head_kv, head_dim, steps, KVType::f16, KVType::f16);
+        infer::BlockPool pool;
+        pool.configure(st->max_blocks());
+        infer::KVSequence s(&pool, b.kv_layout().block_tokens);
+        b.sync();
+        (void)b.take_runs();
+        for (size_t t = 0; t < steps; ++t) {
+            s.prepare(1);
+            const KVView v = s.view(st.get());
+            for (size_t l = 0; l < 2; ++l) {
+                for (int k = 0; k < 32; ++k) b.add({xb.get(), 0}, {qb.get(), 0}, qw);   // past the first chunk, a run of kMinRun kernels
+                b.kv_write(l, &v, 1, {kb.get(), 0}, {vb.get(), 0});   // the same rows each step, so only the pass values differ
+                b.attention({qb.get(), 0}, l, &v, 1, {ob.get(), l * qw}, n_head, n_head_kv, head_dim);
+            }
+            s.commit();
+            (void)b.submit();
+        }
+        b.sync();
+        const auto r = b.take_runs();
+        std::printf("  runs over %zu decode steps%s: %zu launched, %zu built\n", steps, timed ? " (diagnostics)" : "", r.first, r.second);
+        if (timed) require(r.first == 0 && r.second == 0, "a diagnostics backend launches no runs");
+        else require(r.first >= steps && r.second * 8 < r.first, "decode steps that differ only in their pass values launch their runs again rather than build them");
+        out.push_back(twin_checks::read(b, *ob, 2 * qw));
+    }
+    require(twin_checks::same(out[0], out[1]), "decode steps whose kernels launch in graph runs give the bits of kernels launched one at a time");
+}
+
 void bench(Backend& g) {
     struct Shape { const char* model; size_t nin, nout; };
     const Shape shapes[] = {{"0.6B qkv", 1024, 4096}, {"0.6B gate_up", 1024, 6144}, {"0.6B down", 3072, 1024}, {"0.6B lm_head", 1024, 151936},
@@ -1048,6 +1086,10 @@ int main(int argc, char** argv) {
         sums();
         return 0;
     }
+    if (mode == "runs") {
+        guarded("runs", [&] { runs(*g); });
+        return failures ? 1 : 0;
+    }
     if (mode == "groups") {
         groups();
         return failures ? 1 : 0;
@@ -1064,6 +1106,7 @@ int main(int argc, char** argv) {
         guarded("kernel_times", [&] { twin_checks::kernel_times(*make_backend("cuda:0", true), *g, cuda_take_launches, require); });
         guarded("host_stall", [&] { twin_checks::host_stall(*make_backend("cuda:0", true), cuda_profile, cuda_delay_launches, require); });
         guarded("gated_drop", [&] { twin_checks::gated_drop(*make_backend("cuda:0", true), *g, cuda_delay_launches, require); });
+        guarded("runs", [&] { runs(*g); });
     }
     types(d, *g, *cpu);
     if (!only_types) qwen35(d, *g);

@@ -1739,16 +1739,15 @@ extern "C" __global__ void llmx_chain_pick(unsigned* next, const float* score, c
     }
 }
 
-// A block a (row, head) of K and V rows into their KV blocks: row r lands in block blocks[r] at token slot slots[r], [kv_head][token][head_dim] in the side's type (1 for f16).
-extern "C" __global__ void llmx_kv_write(void* kc, void* vc, const float* k, const float* v, const int* blocks, const int* slots,
-                                         int heads, int dim, int bt, int k_half, int v_half) {
-    const int r = blockIdx.x, h = blockIdx.y;
-    const unsigned long long in = ((unsigned long long)r * heads + h) * dim;
-    const unsigned long long out = (((unsigned long long)blocks[r] * heads + h) * bt + slots[r]) * dim;
-    for (int d = threadIdx.x; d < dim; d += kThreads) {
-        kv_store(kc, out + d, k[in + d], k_half);
-        kv_store(vc, out + d, v[in + d], v_half);
-    }
+// K and V rows into their KV blocks, a thread an element of the n = rows * heads * dim: row r lands in block blocks[r] at token slot slots[r], [kv_head][token][head_dim] in the side's type (1 for f16).
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_kv_write(void* kc, void* vc, const float* k, const float* v, const int* blocks, const int* slots,
+                                                                     unsigned heads, unsigned dim, int bt, int k_half, int v_half, unsigned n) {
+    const unsigned i = blockIdx.x * kThreads + threadIdx.x;
+    if (i >= n) return;
+    const unsigned rh = i / dim, r = rh / heads, h = rh % heads;
+    const unsigned long long out = (((unsigned long long)blocks[r] * heads + h) * bt + slots[r]) * dim + i % dim;
+    kv_store(kc, out, k[i], k_half);
+    kv_store(vc, out, v[i], v_half);
 }
 
 // Q8_0 rows decoded exactly, a block of 32 int8 values after its f16 scale: the dot of one block's values with x, then times the scale, summed over blocks.

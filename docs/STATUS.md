@@ -116,6 +116,15 @@ The docs and dead-code components pass.
 - **Left:** the stack gates (CPU CTest and suite, the timing round on Inkling-2-Mini d0 at tw2 and tw4, the hosted run).
   It merges with `inkport13/tile64` without a conflict; if both land in one stack it goes on top of it.
   Stack 3's PR 684 (`inkport1/bf16-wide-tile`) changes the same `prompt_tile` line to take `RowRuns`; whichever lands second keeps the other's signature and puts its gate beside it.
+## llmx_kv_write a thread an element (2026-12-04, branch inkport12/kv-write on main 451750ca8)
+
+- **Goal:** the GPU KV write keeps every lane busy: a block of 256 threads a (row, head) left three quarters of a 64-wide head's block idle.
+- **Done:** `llmx_kv_write` (`kernels/f32.gpu`) takes a thread an element of the call's rows by heads by width in blocks of 256, launched from `backend_core.hpp`; the cache holds the same bits. Qwen3 decode does not reach it (its write is fused in `llmx_norm_rope_kv`); Inkling-2-Mini and the 27B do.
+- **Compiled (gfx906, main to branch):** VGPR 13 to 11, SGPR 27 to 28, workgroup bound 1024 to 256, 167 to 155 instructions, global loads 2 to 4, waits 8 to 7, no spills or scratch; every other kernel row is unchanged.
+- **Gates on 451750ca8 (2026-12-04):** byte identity against main SAME on MI50 for Qwen3-0.6B Q8_0 at f16 and int8, Qwen3-8B Q8_0 int8, and Qwen3.8-27B Q8_0 and Inkling-2-Mini Q8_0 int8 at `--tensor-width 2`, logits, generation and 2048- and 16384-token prompts. ROCm CTest on four MI50s passes 107 of 107 (server-resume-device skips; the gfx906-only build's rocm-isa skips gfx942 and gfx1151, owed at the stack head's full-target build); CUDA CTest (cuda-sass) passes. Timing on one MI50, three rotated rounds, int8: Qwen3-0.6B Q8_0 pp2048 11468-11539 against main 11456-11508 tok/s and tg512 449.9-453.6 against 451.9-453.2 (main against main within 0.3%); Qwen3-8B Q8_0 pp2048 1281-1300 against 1280-1289, tg512 swings 78-88 in every arm (not measurable). Neither model reaches the kernel, so these only show nothing else moved.
+- **Timing (2026-12-04, MI50 int8, one rotated hold a cell, 3 rounds, branch / main / main again):** no measurable gain; Inkling-2-Mini tg512 at tw2 93.9-94.2 / 92.9-94.1 / 91.6-94.2 and at tw4 86.6-88.2 / 84.1-88.1 / 88.0-88.3 tok/s, Qwen3.8-27B at tw2 48.7-48.9 / 48.5-48.8 / 48.7-48.9 and at tw4 77.9-78.9 / 78.1-79.2 / 78.9-79.2, pp2048 within the main band in every cell. It lands as a bit-equal cleanup (`docs/DEVICE-TUNING.md`, Patterns that failed).
+- **Left:** the stack gates (CPU CTest and suite, the hosted run).
+
 ## Landing stack land-20261203-cuda (2026-12-03, 6 commits on main 427b75c0d, lands by fast-forward)
 
 **What lands.** At `--dtype bf16` a BF16 weight's prompt and decode columns on CUDA run on BF16 tensor cores with the BF16 tile's bits (55bb37b6e, the failing test, then e9b35c587).

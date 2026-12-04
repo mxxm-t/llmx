@@ -3464,10 +3464,13 @@ public:
         const float* vp = f32(v);
         const int* bp = t.blocks;
         const int* sp = t.slots;
-        int heads = (int)s.heads(layer), dim = (int)s.dim(layer), bt = (int)kBlockTokens;
-        int kh = t.k_half, vh = t.v_half;
-        const Args args(kc, vc, kp, vp, bp, sp, heads, dim, bt, kh, vh);
-        launch(kKvWrite, (unsigned)t.rows, (unsigned)heads, args);
+        unsigned heads = (unsigned)s.heads(layer), dim = (unsigned)s.dim(layer);
+        int bt = (int)kBlockTokens, kh = t.k_half, vh = t.v_half;
+        // A thread an element, so a narrow head leaves no lane of a block idle.
+        if (floats > UINT32_MAX) throw std::runtime_error("kv_write: more than 2^32 elements in one write");
+        unsigned n = (unsigned)floats;
+        const Args args(kc, vc, kp, vp, bp, sp, heads, dim, bt, kh, vh, n);
+        launch(kKvWrite, (unsigned)((floats + kThreads - 1) / kThreads), 1, args);
     }
     // q and k normed and rotated and the KV write in one launch, where every head fits a block and k's and v's rows are dense; otherwise the ops one at a time.
     void norm_rope_kv(Slice q, size_t q_stride, size_t n_head, CSlice q_w, Slice k, CSlice v, size_t kv_stride, size_t n_head_kv, CSlice k_w,

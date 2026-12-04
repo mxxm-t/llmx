@@ -1594,6 +1594,34 @@ void lookup_storage_planned() {
                 "a tensor group whose members each hold a whole lookup table did not keep a copy on each");
         device->room = size_t(8) << 20;
     }
+    // A server's automatic KV budget is sized after the tables are placed, so it never fills the memory a table on the devices would take, and a request keeps at least the KV floor.
+    {
+        infer::PlacementRequest served = request;
+        served.slots = 1;
+        served.kv_auto = true;
+        device->room = size_t(64) << 20;
+        const auto alone = infer::plan_placement(weights, {device}, served, options, candidates);
+        require(alone.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && alone.options.kv_tokens >= alone.architecture.context_length,
+                ("a server's automatic KV budget took the room of a lookup table the device holds, " + std::to_string(alone.options.kv_tokens) + " tokens").c_str());
+        require(alone.options.dtype == alone.dtype.effective && alone.options.device_dtypes.size() == alone.dtype.devices.size(),
+                "a server's automatic KV budget sized after the lookup tables dropped the resolved dtypes");
+        std::vector<backend::BackendPtr> members;
+        for (int i = 0; i < 2; ++i) {
+            auto member = std::make_shared<PlanningDevice>();
+            member->room = size_t(14) << 20;
+            member->copying = true;
+            member->set_threads(1);
+            members.push_back(member);
+        }
+        served.names = {"a", "b"};
+        served.width = 2;
+        const auto split = infer::plan_placement(weights, members, served, options, candidates);
+        bool rows = false;
+        for (const infer::Role& role : split.architecture.layers[0].roles) rows = rows || (role.tensor == tensor && role.shard.axis == infer::Axis::rows);
+        require(split.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && rows && split.options.kv_tokens >= split.architecture.context_length,
+                ("a server's automatic KV budget took the room of a lookup table a tensor group holds split by rows, " + std::to_string(split.options.kv_tokens) + " tokens").c_str());
+        device->room = size_t(8) << 20;
+    }
     request.lookup_storage = infer::LookupStorage::file;
     auto from_file = infer::plan_placement(weights, {device}, request, options, candidates);
     require(from_file.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::file} &&

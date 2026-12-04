@@ -378,34 +378,41 @@ void attention_rel_sink_case(bool ring, int nt, backend::Backend* device = nullp
 }
 
 // A 16384-position context whose terms a sum in position order drops: head 0's sink holds each softmax term near 4e-8 of a denominator of 1, and head 1's first value holds each later product below half an ulp of its sum.
-// Each output lies within 256 ulps of its sum of |w v|, the bound of f32 sums in blocks of 128 positions at 16k positions (docs/INKLING2.md, Row classes).
-void attention_rel_sink_long() {
-    const size_t n = 16384, heads = 2, D = 4, KD = heads * D, row_w = 2 * KD;
-    CpuBackend cpu;
+// Each output lies within 256 ulps of its sum of |w v| (docs/INKLING2.md, Row classes); on a device `decode` runs a last row and `group` query heads share each kv head.
+void attention_rel_sink_long(backend::Backend* device = nullptr, size_t D = 4, bool decode = false, size_t group = 1) {
+    const size_t n = 16384, kv = 2, heads = kv * group, QD = heads * D, KD = kv * D, row_w = 2 * KD;
+    CpuBackend own;
+    backend::Backend& cpu = device ? *device : own;
     std::unique_ptr<backend::StateStorage> store = cpu.state_alloc(1, 1, backend::StateShape{}, {n * row_w});
     std::vector<float> k(n * KD, 0.0f), v(n * KD), sink(n * heads);
     for (size_t p = 0; p < n; ++p) {
-        sink[p * heads] = 17.0f;
-        sink[p * heads + 1] = -100.0f;
+        for (size_t h = 0; h < heads; ++h) sink[p * heads + h] = h / group ? -100.0f : 17.0f;
         for (size_t e = 0; e < D; ++e) {
             v[p * KD + e] = 0.7f;
             v[p * KD + D + e] = p ? 5e-8f : 1.0f;
         }
     }
-    BufferPtr qb = upload(cpu, std::vector<float>(n * KD)), kb = upload(cpu, k), vb = upload(cpu, v), rb = upload(cpu, std::vector<float>(n * heads));
-    BufferPtr tb = upload(cpu, std::vector<float>(1)), sb = upload(cpu, sink), ob = upload(cpu, std::vector<float>(n * KD));
-    const backend::StateView view{store.get(), 0, 0, 0, n};
-    cpu.attention_rel_sink({ob.get(), 0}, {qb.get(), 0}, {kb.get(), 0}, {vb.get(), 0}, {rb.get(), 0}, {tb.get(), 0}, {sb.get(), 0}, heads, heads, D, 1, 1, n, 0.5f, 0, &view,
+    BufferPtr qb = upload(cpu, std::vector<float>(n * QD)), kb = upload(cpu, k), vb = upload(cpu, v), rb = upload(cpu, std::vector<float>(n * heads));
+    BufferPtr tb = upload(cpu, std::vector<float>(1)), sb = upload(cpu, sink), ob = upload(cpu, std::vector<float>(n * QD));
+    const size_t first = decode ? n - 1 : n;
+    const backend::StateView view{store.get(), 0, 0, 0, first};
+    cpu.attention_rel_sink({ob.get(), 0}, {qb.get(), 0}, {kb.get(), 0}, {vb.get(), 0}, {rb.get(), 0}, {tb.get(), 0}, {sb.get(), 0}, heads, kv, D, 1, 1, n, 0.5f, 0, &view,
                            nullptr, 1, 0, n);
-    const std::vector<float> got = download(cpu, *ob, n * KD);
+    if (decode) {
+        const backend::StateView last{store.get(), 0, 0, n - 1, 1};
+        cpu.attention_rel_sink({ob.get(), (n - 1) * QD}, {qb.get(), (n - 1) * QD}, {kb.get(), (n - 1) * KD}, {vb.get(), (n - 1) * KD}, {rb.get(), (n - 1) * heads}, {tb.get(), 0},
+                               {sb.get(), (n - 1) * heads}, heads, kv, D, 1, 1, n, 0.5f, 0, &last, nullptr, 1, 0, n);
+    }
+    const std::vector<float> got = download(cpu, *ob, n * QD);
     const double u = std::ldexp(1.0, -24), tiny = std::exp(double(-17.0f));
+    const std::string at = device ? decode ? " on a device's last row" : " on a device's prompt" : "";
     for (size_t h = 0; h < heads; ++h) {
-        // Head 0: n terms of e^-17 beside the sink's 1, each with the value 0.7; head 1: n equal weights, the first value 1 and the others 5e-8.
-        const double want = h ? (1.0 + double(n - 1) * double(5e-8f)) / double(n) : double(0.7f) * double(n) * tiny / (1.0 + double(n) * tiny);
+        // Kv head 0: n terms of e^-17 beside the sink's 1, each with the value 0.7; kv head 1: n equal weights, the first value 1 and the others 5e-8.
+        const double want = h / group ? (1.0 + double(n - 1) * double(5e-8f)) / double(n) : double(0.7f) * double(n) * tiny / (1.0 + double(n) * tiny);
         for (size_t e = 0; e < D; ++e) {
-            const double error = std::fabs(double(got[(n - 1) * KD + h * D + e]) - want);
-            require(error <= 256.0 * u * want, "attention_rel_sink at 16384 positions, head " + std::to_string(h) + ": error " + std::to_string(error / (u * want)) +
-                                                   " ulps of the sum of |w v|, above 256");
+            const double error = std::fabs(double(got[(n - 1) * QD + h * D + e]) - want);
+            require(error <= 256.0 * u * want, "attention_rel_sink at 16384 positions" + at + ", " + std::to_string(group) + " heads a kv head, head " + std::to_string(h) +
+                                                   ": error " + std::to_string(error / (u * want)) + " ulps of the sum of |w v|, above 256");
         }
     }
 }

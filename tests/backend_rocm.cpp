@@ -8799,6 +8799,13 @@ void inkling2(Backend& g) {
         rocm_take_launches(g);
         ink2::device_attention_terms(g);
         const auto ran = rocm_take_launches(g);
+        // A 16384-position prompt takes the relative tile, and a last row after it the row kernel, each also in its head-group build at three query heads a kv head, as Inkling-2-Mini has.
+        for (size_t group : {1, 3})
+            for (bool decode : {false, true}) {
+                ink2::attention_rel_sink_long(&g, 128, decode, group);
+                const char* k = group == 3 ? decode ? "llmx_attention_rel_lanes_g3" : "llmx_attention_rel_tile_g3" : decode ? "llmx_attention_rel_sink" : "llmx_attention_rel_tile";
+                require(rocm_take_launches(g).count(k) == 1, std::string("attention_rel_sink at 16384 positions takes ") + k);
+            }
         for (const char* k : {"llmx_attention_terms_g1", "llmx_attention_terms_g3", "llmx_attention_terms256_g1"})
             require(ran.count(k) == 1, std::string("inkling2's attention terms checks take ") + k);
         std::cout << "backend-rocm: inkling2 ops: " << ink2::checked << " checks passed\n";

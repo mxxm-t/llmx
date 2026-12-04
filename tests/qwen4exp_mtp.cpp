@@ -560,6 +560,36 @@ void image_rows_rope(int compression, const ImageCase& c) {
                                           std::to_string(with) + " at the image's position streams" + at_ratio);
 }
 
+// HF's MTP holds no row for a sequence's first token: its row i pairs h_i with token i + 1 at position i + 1, and its groups count from that row.
+void hf_rows(int compression, size_t length, const std::string& device) {
+    Fixture fixture(false, compression);
+    auto reference = model(fixture, true);
+    auto reference_sequence = reference->make_sequence();
+    std::vector<uint32_t> prompt(length);
+    for (size_t i = 0; i < length; ++i) prompt[i] = uint32_t(1 + (i * 3 + i / 4) % (V - 1));
+    fixture.observed->capture = true;
+    feed(*reference, reference_sequence, prompt, length);
+    const auto hidden = fixture.observed->hidden;
+    fixture.observed->capture = false;
+    auto loaded = model(fixture, true, device);
+    auto sequence = loaded->make_sequence();
+    feed(*loaded, sequence, prompt, length);
+    Oracle oracle(fixture);
+    for (size_t i = 1; i < length; ++i) oracle.cache(oracle.mix("blk.2.hc_attn", oracle.input(prompt[i], hidden[i - 1])), i);
+    std::vector<uint32_t> ids; loaded->draft(sequence, 2, 2, ids);
+    require(ids.size() == 2, "two-step chain after " + std::to_string(length) + " rows");
+    Vec previous = hidden[length - 1];
+    uint32_t token = 2;
+    double worst = 0;
+    for (size_t step = 0; step < 2; ++step) {
+        const Vec expected = oracle.draft(token, previous, length + step);
+        for (size_t i = 0; i < V; ++i) worst = std::max(worst, std::fabs(expected[i] - loaded->draft_logits(step)[i]));
+        token = uint32_t(std::max_element(expected.begin(), expected.end()) - expected.begin());
+    }
+    require(worst < 2e-5, "MTP logits against HF's rows after " + std::to_string(length) + " rows at ratio " + std::to_string(compression) +
+                              " max_abs=" + std::to_string(worst));
+}
+
 void run(bool split, int compression, const std::string& device) {
     Fixture fixture(split, compression);
     auto reference = model(fixture, true);
@@ -691,6 +721,7 @@ int main(int argc, char** argv) {
         }
         if (group_devices.empty() && group_width != 2) throw std::runtime_error(usage);
         if (device_absent(device)) return 77;
+        for (int compression : {0, 2, 4}) for (size_t length : {12, 13}) hf_rows(compression, length, device);
         qwen35_pairing();
         routed_steps();
         image_rows_rope(0, {2, 2, 2, 7, 11, 5});

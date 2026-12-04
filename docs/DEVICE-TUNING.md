@@ -1367,3 +1367,31 @@ mbg194 against cuBLAS 13 (vLLM's), the BF16 prompt tile per layer, us, x28 in ms
 
 - The tile holds about 45 to 50 TF from 512 to 2048 rows, cuBLAS 55 to 90; warm L2 changes nothing and the copy and swapped grid 3 to 9%, so it is not the grid or the cache. A 512-row prompt is 8.74 ms of tile against 6.52 of cuBLAS over 28 layers.
 - The review's reading: operand reuse per warp, 16 mma for 8 fragment loads and a barrier every 32 of k on four warps a 64x64 tile; the next arm is 64x128 or 128x128 on eight warps, the same bits since each output's k order stays.
+
+## Flash-Next Q4 prefill on MI50
+
+On 2026-12-03 a diagnostic build of `fa41d1bcd` ran Qwen3.8-Flash-Next-UD-Q4_K_XL with ROCm block-int8 activations, f16 K and V caches, and four MI50s in two tensor-parallel pairs. A placement control kept the same device pairs (0+3 and 1+2) and 24 layers per pair. It varied how often execution crossed from one pair to the other.
+
+| Placement, in measurement order | Prompt slices | PP2048 (tok/s) | TG128 (tok/s) |
+|---|---:|---:|---:|
+| 12 four-layer bands | 7 | 1602.86 | 76.48 |
+| 2 contiguous bands | 8 | 1637.96 | 76.39 |
+| 2 contiguous bands, reverse run | 8 | 1638.11 | 75.04 |
+| 12 four-layer bands, reverse run | 7 | 1583.18 | 75.79 |
+
+Each cell is the mean of four timed repeats after warmup, with a prompt batch cap of 320. Contiguous placement measured 2.19% and 3.47% higher prefill and 0.12% and 0.99% lower decode. The adaptive slicer chose a different number of chunks for each placement. The rig also moved the containers off the requested timing CPUs because the launch omitted the scheduler labels. The forward run changed CPU masks during the second arm. Both reverse arms ran on the shared cores after loading. These observations leave the effect of placement alone unresolved.
+
+A follow-up diagnostic fixed the prompt at eight 256-token slices on the same pair layout. Each placement ran four warmed repeats with the same effective CPU mask. With twelve alternating bands, mean prefill was 1539.06 +/- 18.29 tok/s. With two contiguous bands it was 1498.43 +/- 2.26 tok/s (-2.64%). Decode was 76.88 +/- 0.55 and 70.31 +/- 12.31 tok/s respectively. The fixed-slice run also used a different prompt cap and CPU allocation from the adaptive runs. The prefill result changed direction, and decode varied widely in the contiguous run. These measurements do not support changing the default placement.
+
+A separate 448-token prompt with the 12 bands ran two slices of 224 tokens through all 12 stages. Across four devices, 1,684 dense Q8 tile calls took 224.21 of 978.24 summed device-ms (22.9%). The two costliest shapes used the same 224-row activation layout. An operator replay used released Q8 weights and generated block-int8 activations. Median kernel times below are from 24 unprofiled pairs on one MI50. Counter collection ran separately.
+
+| Input x output | Regular 64 outputs (us) | Wide 128 outputs (us) | Wide / regular bytes fetched | L2 hit rate, regular / wide |
+|---|---:|---:|---:|---:|
+| 2560 x 5120, first member's QKV shard | 296.48 | 348.32 | 2.53x | 86.4% / 71.3% |
+| 320 x 10240, hyper-connection up projection | 125.68 | 163.60 | 3.03x | 82.0% / 81.2% |
+
+Both kernels gave identical output bits and passed sampled scalar checks. The wide QKV kernel executed 22% fewer LDS instructions and 33% more vector memory reads. The shipped kernels also differ in workgroup order and register use (81 and 108 VGPRs). Fetch traffic alone does not isolate the effect of output width.
+
+For the 10240 x 320 hyper-connection down projection, a second replay varied how many pieces computed the dot product across its input dimension. It timed the shipped regular tile and its reduction together. On the same 224 rows, 14 pieces (the runtime choice) took 103.20 us, eight took 100.56 us, four took 125.44 us and one took 263.20 us. Eight pieces won 24 of 24 pairs against 14. Regrouping the F32 sums changed 59,129 of 71,680 outputs, with a maximum absolute difference of 0.00000164 on these inputs. Each partition passed its own ordered scalar checks. These operator results do not establish model accuracy or throughput for a changed partition.
+
+A separate replay varied workgroup order at fixed tile width on the real Q8 weights. At 224 rows the regular tile took 295.60 us for the 2560 x 5120 projection and 117.44 us for the 320 x 10240 projection. Linear workgroup order took 301.68 and 121.60 us. The tall tile took 349.36 and 152.88 us with its shipped order, and 351.68 and 161.60 us with four-group ordering. These are medians of 24 measured calls per case after warmup. The output-byte comparisons and scalar checks passed. Both projections kept their shipped workgroup order.

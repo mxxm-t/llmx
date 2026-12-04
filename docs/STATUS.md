@@ -78,6 +78,13 @@ CUDA build and its CTest 4/4 (`gpu-core`, `gpu-port`, `cuda-sass`, `cuda-driver`
 Timing, Qwen4-35B-A3B Q4_K_M over two MI50s with ROCm, tg128: 69.98 tok/s against main's 70.16 at depth 0 (-0.26%, inside the spread) and 63.24 against 63.33 at depth 16384; the `kv_index_scores` profile is equal.
 **At this head.** The rebase onto fe0fa19cc had no conflict; main's delta is the chat renderer's `sort` filter, docs and the docs check, none an input of the checks above, so they carry forward. ROCm and Vulkan builds of the rebased code commit, full CTest on one MI50: ROCm 107/107 (one skip, `server-resume-device`), Vulkan 123/123; suite `docs` and `dead-code`: PASS.
 An earlier ROCm run of the code commit on another MI50 failed 16 Q8_0 decode bit-identity checks in `backend-rocm`; this head passes them on this card, as does main's, so the failure is taken as specific to that card.
+## Flash-Next prefill on four MI50s (2026-12-03)
+
+**Goal.** Identify which parts of paired prefill on the released Q4 file warrant a runtime change.
+**Done.** Measured layer placement in both run orders, traced the dense Q8 calls on all four ranks and replayed the two highest-cost shapes with hardware counters. The [Flash prefill measurements](DEVICE-TUNING.md#flash-next-q4-prefill-on-mi50) give the model rates and operator controls.
+**Decision.** The fixed-slice placement comparison and fixed-width workgroup-order replays are complete. Neither established a prefill gain for a change to the default.
+**Gotchas.** The Q4 file contains Q8 projections. Summed device time includes overlapping work across the four cards.
+
 ## Qwen Flash README comparison (2026-12-04)
 
 The README compares main `4def0ba8f` on four MI50s against Castagna Veloce's published Qwen3.8-Flash-Next UD-Q4_K_XL rates. Both use a 2,048-token prompt, 128-token plain decode and a 320-token microbatch. The [benchmark record](benchmarks/qwen-flash-castagna-20261203.md) includes all eight measured llmx repeats per layout and documents the earlier same-host run separately.

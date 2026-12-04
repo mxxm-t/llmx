@@ -777,7 +777,18 @@ Measured with `llmx-encode-image` `--repeat 4` on the same MI50 under the timing
 
 On ROCm, rocprofv3 (kernel trace, 827 dispatches, 12.28 s of kernels) puts 10.80 s in `llmx_attention_chunk` (23 calls, 470 ms each, about 0.23 TFLOPS against about 110 GFLOP a layer) and 1.38 s in `llmx_matmul_rows_bf16`; everything else is under 35 ms.
 The non-causal call has 64-wide heads, so it misses the tile route (causal, head_dim 128 or 256) and the vector route and takes the one-row-per-block chunk kernel, which reads K and V from global memory once per query row with a quarter of its threads live in the value sum (src/backends/gpu/backend_core.hpp attend, kernels/f32.gpu attention_chunk; read through, not built).
-The candidate is `attention_tile` for head_dim 64 with a non-causal flag and a 256-key fold, which changes ROCm and CUDA vision sums within the 4e-6 rule of docs/PRECISION.md and needs its own failing test (`vision::dominant_key` at 1296 and 4096 keys) and the CUDA vision check; it is not done.
+The fix (2026-12-04, on main 451750ca8) is `attention_tile` under FULL for head_dim 64, `llmx_attention_tile64`, with the 256-key fold; 1080p stays at 3.32e-6 against HF (bound 9.37e-6), and rocprofv3 shows its 23 calls at 26.4 ms each in place of the chunk kernel's 470 ms.
+Measured with `llmx-encode-image` at `--dtype auto` on one MI50, two rotated rounds of main, main again, the head and the head with a HALVES build (`_h`), each cell the mean of the two rounds' medians of four repeats; the host was loaded (load 36).
+
+| Image (tokens) | main | main again | tile64 | tile64 with `_h` | tile64 / main |
+|---|---|---|---|---|---|
+| 300x200 (40) | 62.4 ms | 62.4 ms | 50.6 ms | 50.8 ms | 1.23x |
+| 800x600 (300) | 973.3 ms | 998.4 ms | 379.7 ms | 379.6 ms | 2.56x |
+| 1920x1080 (1296) | 12247.9 ms | 12247.0 ms | 2105.3 ms | 2115.4 ms | 5.82x |
+
+The `_h` build showed no gain and the encoder's 1080p dispatches took the f32 staging's tile at `--dtype auto` anyway, so it was dropped; on gfx942 it spilled 14 VGPRs.
+Compiled, the tile is 79 VGPRs and 20 KiB of shared memory a block on gfx906 (three waves a SIMD), 168 on gfx942 and 107 on gfx1151, with no spills, and every other kernel of the three targets has main's code.
+The gap to Vulkan's 978 ms at 1080p (the table above, an older measurement) stays open; the hardware limit of this cell is not measured.
 Vulkan 1080p is within its bound at 8.53e-6 of 9.37e-6, ROCm 4.38e-6, CPU 4.03e-6.
 ## Walking held build with dedicated takers (2026-11-27, branch sums83-take on main 6adeee63)
 

@@ -57,6 +57,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A tensor group keeps a lookup table on its cards, whole or split by rows, in place of reading it from the file ([TENSOR-SPLIT](docs/TENSOR-SPLIT.md)).
 - `--lookup-storage auto` tries the devices again at the default prompt chunk before it reads a table from its file ([usage](docs/USAGE.md)).
 - ROCm decodes Qwen4 and DeepSeek-V4.1 in graph runs again, which an embedding of several ids a row had turned off ([Runs](docs/src/backends-gpu.md)).
+- Inkling-2-Mini encodes images up to about 5.8x faster on ROCm ([tuning](docs/DEVICE-TUNING.md)).
 - Prompts at 16k context on the MI50 (gfx906) run about 2% faster on ROCm ([kernel](docs/src/backends-gpu.md)).
 - ROCm decode of Qwen 3.5-family models on MI50 is up to 1% faster, with earlier products in the delta step ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - On MI50, small Q4_K expert groups do less work during prompt processing ([GPU kernels](docs/src/backends-gpu.md)).

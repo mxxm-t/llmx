@@ -2954,18 +2954,19 @@ __device__ __forceinline__ float4 tile_values(const uint2& w) {
                        __half2float(__ushort_as_half((unsigned short)(w.y & 0xffffu))), __half2float(__ushort_as_half((unsigned short)(w.y >> 16))));
 }
 
-// Causal attention of a prompt's rows in Vulkan's tile design: a block a tile of 32 query rows of one view and one head, heads DIM wide, 128 or 256; REL is attention_rel_sink's form (docs/src/backends-gpu.md).
+// Attention of a prompt's rows in Vulkan's tile design, causal or under FULL over the whole prompt: a block a tile of 32 rows of a view and a head, DIM 64, 128 or 256; REL is attention_rel_sink's form (docs/src/backends-gpu.md).
 // A row's softmax runs online over the tiles from token 0 in order, so its result depends on its own history alone.
-template <int DIM, bool REL = false, bool HALVES = false>
+template <int DIM, bool REL = false, bool HALVES = false, bool FULL = false>
 __device__ inline void attention_tile(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head,
                                       int heads_kv, int bt, int k_half, int v_half, float scale, const RelTile& rt = RelTile{}) {
     // HALVES, for an f16 cache, stages the keys and values as halves, widened inside the products, and loads a tile ahead; the widening is exact, so its bits are the f32 staging's.
     static_assert(!(REL && HALVES), "the relative form reads f32 keys");
-    constexpr int TQ = 32, TK = DIM == 128 ? 16 : 8, OWN = TK / 8, RUNS = DIM / 32;
-    constexpr bool FOLDED = DIM == 256 && !REL;
+    static_assert(!(REL && FULL), "the relative form is causal");
+    constexpr int TQ = 32, TK = 2048 / DIM, OWN = TK / 8, RUNS = DIM / 32;
+    constexpr bool FOLDED = (DIM == 256 || FULL) && !REL;
     constexpr int FOLD = 256 / TK;
     // The 256-wide HALVES tile alone: its folded totals live in the rows' output, its block index is carried and its runs are staged in pairs (docs/src/backends-gpu.md).
-    constexpr bool IN_OUT = FOLDED && HALVES;
+    constexpr bool IN_OUT = DIM == 256 && FOLDED && HALVES;
     constexpr int RV = REL ? kRelTileValues : 1, SPAN = REL ? TQ + TK : 1;
     // Four staged values an element: floats, or halves on the HALVES path.
     using Word = std::conditional_t<HALVES, uint2, float4>;
@@ -3016,9 +3017,9 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
             if (live) O[qbase + d] = 0.0f, O[qbase + d + 1] = 0.0f, O[qbase + d + 2] = 0.0f, O[qbase + d + 3] = 0.0f;
     }
     float m = -INFINITY, l = 0.0f, tm = -INFINITY, tl = 0.0f;
-    // At 256 the total's denominator carries its rounding in tll, a two-float sum, since its rounding over the folds is a scale error of the whole row (docs/src/backends-gpu.md).
+    // Folded (256 wide, or FULL) the total's denominator carries its rounding in tll, a two-float sum, since its rounding over the folds is a scale error of the whole row (docs/src/backends-gpu.md).
     float tll = 0.0f;
-    const int tile_end = min(hist + tile * TQ + TQ, hist + nq), my_end = hist + b + 1;
+    const int tile_end = FULL ? hist + nq : min(hist + tile * TQ + TQ, hist + nq), my_end = FULL ? hist + nq : hist + b + 1;
     [[maybe_unused]] int my_lo = 0;
     int t_first = 0;
     if constexpr (REL) {
@@ -3280,17 +3281,26 @@ __device__ inline void attention_tile(const float* Q, float* O, const void* kc, 
 #else
 #define LLMX_TILE_BOUNDS(waves)
 #endif
-#define LLMX_ATTENTION_TILE(name, DIM, B, HALVES)                                                                                                          \
+#define LLMX_ATTENTION_TILE(name, DIM, B, HALVES, FULL)                                                                                                    \
     extern "C" __global__ void B name(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* views, int nviews, int n_head, \
                                     int heads_kv, int bt, int k_half, int v_half, float scale) {                                                         \
-        attention_tile<DIM, false, HALVES>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, k_half, v_half, scale);                              \
+        attention_tile<DIM, false, HALVES, FULL>(Q, O, kc, vc, table, views, nviews, n_head, heads_kv, bt, k_half, v_half, scale);                        \
     }
-LLMX_ATTENTION_TILE(llmx_attention_tile, 128, LLMX_TILE_BOUNDS(3), false)
-LLMX_ATTENTION_TILE(llmx_attention_tile256, 256, LLMX_TILE_BOUNDS(2), false)
+LLMX_ATTENTION_TILE(llmx_attention_tile, 128, LLMX_TILE_BOUNDS(3), false, false)
+LLMX_ATTENTION_TILE(llmx_attention_tile256, 256, LLMX_TILE_BOUNDS(2), false, false)
+// Non-causal attention of 64-wide heads, a vision encoder's, over the view's whole prompt, bounded to its block under HIP.
+// CUDA keeps it unbounded like the other tiles: a bound of 256 put it at 80 registers with 20 bytes of spills on sm_90 (docs/src/backends-gpu.md).
+#if GPU_WAVE == 64
+LLMX_ATTENTION_TILE(llmx_attention_tile64, 64, LLMX_TILE_BOUNDS(3), false, true)
+#elif defined(__CUDACC__)
+LLMX_ATTENTION_TILE(llmx_attention_tile64, 64, , false, true)
+#else
+LLMX_ATTENTION_TILE(llmx_attention_tile64, 64, __launch_bounds__(kThreads), false, true)
+#endif
 // The f16 cache's tiles, built for wave64 alone, where the products widen the halves in v_fma_mix_f32; elsewhere the module lacks them and the launch takes the tiles above.
 #if GPU_WAVE == 64
-LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, LLMX_TILE_BOUNDS(3), true)
-LLMX_ATTENTION_TILE(llmx_attention_tile256_h, 256, LLMX_TILE_BOUNDS(2), true)
+LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, LLMX_TILE_BOUNDS(3), true, false)
+LLMX_ATTENTION_TILE(llmx_attention_tile256_h, 256, LLMX_TILE_BOUNDS(2), true, false)
 #endif
 // attention_rel_sink's prompt rows, 128-wide heads: the tile's REL form over the views whose prompt's extent reaches rt.tile_rows, a block a tile of a view and a head in view order.
 // Launched at kThreads, which lets a thread hold its rows and the tile ahead in registers: unbounded, the compiler assumed 1024 threads, capped it at 64 VGPRs and spilled.

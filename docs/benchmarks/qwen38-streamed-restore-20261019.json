@@ -228,7 +228,7 @@
     }
   },
   "retained_artifacts": "build-live-dashboard-final-rig-20261017/flash-current-main-restore-20261019",
-  "rig_artifacts": "/zpool1/llmx-xdev-flash-restore-20261019",
+  "rig_artifacts": "<pool>/llmx-xdev-flash-restore-20261019",
   "verified_artifact_sha256": {
     "logs/build-console.log": "513ac61bdf0ab8cb3ab9c62fd023dcc12fd8fd20556a24a34fb32e82618b9043",
     "logs/build.log": "7ff2838aa40e1e42ac062b01520d296a35f1d41eadb78e22f4ebbfae49ae4605",

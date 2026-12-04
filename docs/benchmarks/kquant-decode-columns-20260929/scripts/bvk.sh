@@ -1,6 +1,6 @@
 #!/bin/bash
 # bvk.sh TAG RENDER TREE ENVS [ARGS]: backend-vulkan test of TREE on one card with VAR=VALUE,... in the environment, output in jobs/TAG.txt.
-W=/opt/claude-work/llmx-p2-kqcols
+W=<work>/llmx-p2-kqcols
 tag=$1; RENDER=$2; tree=$3; envs=$4; shift 4
 mkdir -p $W/jobs
 GROUPS_="--group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3)"

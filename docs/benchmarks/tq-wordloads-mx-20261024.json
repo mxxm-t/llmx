@@ -4,20 +4,20 @@
  "candidate_scope": "Developmental archive-built E4 word-load candidate versus frozen mx; not clean-head qualification or main regression timing.",
  "source_receipts": {
   "analysis": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-wordloads-mx-prep-20261024\\analysis.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-wordloads-mx-prep-20261024\\analysis.json",
    "sha256": "e817c9c72c7be969f7f93061f4afe6d1aa8642565edfeff414caafe22776f2c5"
   },
   "execution": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-wordloads-mx-prep-20261024\\results\\execution.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-wordloads-mx-prep-20261024\\results\\execution.json",
    "sha256": "f03c7b7e06125add4733b7492f77058732cbb039f368ce3e09887accc294bc66"
   },
   "reference_newline_audit": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-module-20261024\\reference-newline-audit.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-module-20261024\\reference-newline-audit.json",
    "sha256": "3552dba4c113d83ca40d76c37e9a4f156456b0e7be7c67d53c7249a42a51b35e"
   }
  },
  "candidate": {
-  "root": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/word-loads-v1/candidate",
+  "root": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/word-loads-v1/candidate",
   "build": "build",
   "source": "source",
   "source_revision": "026eecfb1451c923f2a0ccfb1b6d845ec5e0b7aa",
@@ -25,7 +25,7 @@
   "execution_image_id": "sha256:ac4b0b5da16647efbccba9e5799e24554a1e3813d205bc68e855523d65526725"
  },
  "mx": {
-  "root": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-build-40088982736/arms/mx-build",
+  "root": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-build-40088982736/arms/mx-build",
   "build": ".",
   "execution": "build-result.json",
   "execution_sha256": "c1bee190087baa220361d1bca12975d87b59be239240e7fd1193398c88bc42b7",
@@ -35,13 +35,13 @@
  "models": [
   {
    "label": "TQ1_0",
-   "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/models/Qwen3-0.6B-TQ1_0.gguf",
+   "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/models/Qwen3-0.6B-TQ1_0.gguf",
    "sha256": "e505d615403d960c79f3a970912c61e41bf32f33e0ec29060fe265fbabdc9812",
    "bytes": 314252544
   },
   {
    "label": "TQ2_0",
-   "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/models/Qwen3-0.6B-TQ2_0.gguf",
+   "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/models/Qwen3-0.6B-TQ2_0.gguf",
    "sha256": "047d7f218e106cbd421c21e6f2a81b188cf6f47bcc1044e5cc0be5d194ac3f0a",
    "bytes": 334896384
   }
@@ -52,7 +52,7 @@
   "uuid": "00000000-c900-0000-0000-000000000000",
   "driver": "Mesa 25.0.7-2+deb13u1",
   "name": "RADV VEGA20",
-  "note": "Freshly verified physical GPU8 = PCI c9 = renderD130, default clocks and no clients. Exact-image enumeration confirms the UUID and driver. Production owns GPUs0-3, LDEV owns4-7."
+  "note": "Freshly verified physical GPU8 = PCI c9 = renderD130, default clocks and no clients. Exact-image enumeration confirms the UUID and driver. Production owns GPUs0-3, a developer owns4-7."
  },
  "image": "sha256:ac4b0b5da16647efbccba9e5799e24554a1e3813d205bc68e855523d65526725",
  "manifest_sha256": "996e61df49f2213bedecb09db0f8246920781a3bb30cd96dec164a6bc1f0fc16",

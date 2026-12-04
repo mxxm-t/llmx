@@ -128,7 +128,7 @@
         "--label",
         "llmx.owner=codex-llmx-hf-reference-20260919",
         "--mount",
-        "type=bind,src=/zpool1/llmx-hf-reference,dst=/work",
+        "type=bind,src=<pool>/llmx-hf-reference,dst=/work",
         "--env",
         "HF_HOME=/work/cache",
         "--env",
@@ -150,7 +150,7 @@
       "mounts": [
         {
           "Type": "bind",
-          "Source": "/zpool1/llmx-hf-reference",
+          "Source": "<pool>/llmx-hf-reference",
           "Destination": "/work",
           "Mode": "",
           "RW": true,
@@ -697,7 +697,7 @@
         }
       },
       "host_pressure_termination": false,
-      "disk": "Filesystem         1B-blocks          Used    Available Use% Mounted on\nzpool1         4003075194880 3773322756096 229752438784  95% /zpool1\n"
+      "disk": "Filesystem         1B-blocks          Used    Available Use% Mounted on\n<pool>         4003075194880 3773322756096 229752438784  95% <pool>\n"
     }
   },
   "memory_interpretation": {
@@ -728,8 +728,8 @@
   "goldens": {
     "baseline_tokenizer.json": {
       "original_file": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\qwen3-8b-b968-20260920\\baseline_tokenizer.json",
-        "rig_path": "/zpool1/llmx-hf-reference/goldens/qwen3-8b-b968-20260920/baseline_tokenizer.json",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\qwen3-8b-b968-20260920\\baseline_tokenizer.json",
+        "rig_path": "<pool>/llmx-hf-reference/goldens/qwen3-8b-b968-20260920/baseline_tokenizer.json",
         "bytes": 2500,
         "sha256": "9f8cdedcd91e89e388ac6081c6e496ea7e2f95d2565664cc5117144e29b1fe2a"
       },
@@ -960,8 +960,8 @@
     },
     "baseline_logits.json": {
       "original_file": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\qwen3-8b-b968-20260920\\baseline_logits.json",
-        "rig_path": "/zpool1/llmx-hf-reference/goldens/qwen3-8b-b968-20260920/baseline_logits.json",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\qwen3-8b-b968-20260920\\baseline_logits.json",
+        "rig_path": "<pool>/llmx-hf-reference/goldens/qwen3-8b-b968-20260920/baseline_logits.json",
         "bytes": 3241,
         "sha256": "e3eb726e06ff3bd9d5ecd69712c324a9842ccd58ec33fda4bb19dc4476f9680e"
       },
@@ -1214,8 +1214,8 @@
     },
     "baseline_perplexity.json": {
       "original_file": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\qwen3-8b-b968-20260920\\baseline_perplexity.json",
-        "rig_path": "/zpool1/llmx-hf-reference/goldens/qwen3-8b-b968-20260920/baseline_perplexity.json",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\qwen3-8b-b968-20260920\\baseline_perplexity.json",
+        "rig_path": "<pool>/llmx-hf-reference/goldens/qwen3-8b-b968-20260920/baseline_perplexity.json",
         "bytes": 4484,
         "sha256": "c6e84d0d0661e07b285c7882ac0dd9d128dd45ad7215c2d83a345f3e84f71178"
       },
@@ -1522,106 +1522,106 @@
   "raw_evidence": {
     "logs": {
       "run-summary.json": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\run-summary.json",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/reference-20260920/run-summary.json",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\run-summary.json",
+        "rig_path": "<pool>/llmx-hf-reference/logs/reference-20260920/run-summary.json",
         "bytes": 8012,
         "sha256": "a548ceab4793f3c6b9426f020a757b6b7209508fb5f0d8a681fdb2e841bb97cf"
       },
       "final-audit.json": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\final-audit.json",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/reference-20260920/final-audit.json",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\final-audit.json",
+        "rig_path": "<pool>/llmx-hf-reference/logs/reference-20260920/final-audit.json",
         "bytes": 2734,
         "sha256": "841aaa76460f54705e1eb689adbd0cd206671348990770aa4f1bf0794d246bcb"
       },
       "memory.jsonl": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\memory.jsonl",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/reference-20260920/memory.jsonl",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\memory.jsonl",
+        "rig_path": "<pool>/llmx-hf-reference/logs/reference-20260920/memory.jsonl",
         "bytes": 25222,
         "sha256": "721e2ce16f54bfce6b7454e378ae9777bcca7f84d44d4faac515cecf5509dd39"
       },
       "memory-detail.jsonl": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\memory-detail.jsonl",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/reference-20260920/memory-detail.jsonl",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\memory-detail.jsonl",
+        "rig_path": "<pool>/llmx-hf-reference/logs/reference-20260920/memory-detail.jsonl",
         "bytes": 9676,
         "sha256": "61ab3ab5b43b6acf7417855a228e600805ecdf2dae3f1fc58bc68fab7905666e"
       },
       "tokenizer.log": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\tokenizer.log",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/reference-20260920/tokenizer.log",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\tokenizer.log",
+        "rig_path": "<pool>/llmx-hf-reference/logs/reference-20260920/tokenizer.log",
         "bytes": 140,
         "sha256": "66a147c19e45a652f2dc4e92d6a478c192a4ef89269e389e6dae47c541a509e7"
       },
       "logits.log": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\logits.log",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/reference-20260920/logits.log",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\logits.log",
+        "rig_path": "<pool>/llmx-hf-reference/logs/reference-20260920/logits.log",
         "bytes": 771,
         "sha256": "c4263912971256e19a626b28e1cd70ca437d74ba3f7bf709be8d33869d8460b0"
       },
       "perplexity.log": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\perplexity.log",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/reference-20260920/perplexity.log",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\perplexity.log",
+        "rig_path": "<pool>/llmx-hf-reference/logs/reference-20260920/perplexity.log",
         "bytes": 406,
         "sha256": "d72b4d1098a9f3d4c60516a0e91a7be9697030e6bd3dec50bc607dcf8f0cfa29"
       },
       "tokenizer.exit": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\tokenizer.exit",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/reference-20260920/tokenizer.exit",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\tokenizer.exit",
+        "rig_path": "<pool>/llmx-hf-reference/logs/reference-20260920/tokenizer.exit",
         "bytes": 2,
         "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
       },
       "logits.exit": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\logits.exit",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/reference-20260920/logits.exit",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\logits.exit",
+        "rig_path": "<pool>/llmx-hf-reference/logs/reference-20260920/logits.exit",
         "bytes": 2,
         "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
       },
       "perplexity.exit": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\perplexity.exit",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/reference-20260920/perplexity.exit",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\perplexity.exit",
+        "rig_path": "<pool>/llmx-hf-reference/logs/reference-20260920/perplexity.exit",
         "bytes": 2,
         "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
       },
       "run.exit": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\run.exit",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/reference-20260920/run.exit",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-run\\reference-20260920\\run.exit",
+        "rig_path": "<pool>/llmx-hf-reference/logs/reference-20260920/run.exit",
         "bytes": 2,
         "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
       }
     },
     "preparation_logs": {
       "preparation-summary.json": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-metadata\\preparation-summary.json",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/preparation-summary.json",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-metadata\\preparation-summary.json",
+        "rig_path": "<pool>/llmx-hf-reference/logs/preparation-summary.json",
         "bytes": 9165,
         "sha256": "f1e7d23c0254bccd80ac82a7be3bf7afd20641551ca0944345a84ef8d9c7ab6a"
       },
       "preparation.log": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-metadata\\preparation.log",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/preparation.log",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-metadata\\preparation.log",
+        "rig_path": "<pool>/llmx-hf-reference/logs/preparation.log",
         "bytes": 9508,
         "sha256": "0c47f64a681874a685ce6565d18f1e8ab69299acf5123e21ae3bd4c5a3407005"
       },
       "preparation.exit": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-metadata\\preparation.exit",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/preparation.exit",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-metadata\\preparation.exit",
+        "rig_path": "<pool>/llmx-hf-reference/logs/preparation.exit",
         "bytes": 2,
         "sha256": "9a271f2a916b0b6ee6cecb2426f0b3206ef074578be55d9bc94f6f3fe3ab86aa"
       },
       "environment.json": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-metadata\\environment.json",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/environment.json",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-metadata\\environment.json",
+        "rig_path": "<pool>/llmx-hf-reference/logs/environment.json",
         "bytes": 324,
         "sha256": "26f7d592a920a1473108de389550dec09895b4fa7f85394d3568f34bc94bc42e"
       },
       "pip-freeze.txt": {
-        "local_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-metadata\\pip-freeze.txt",
-        "rig_path": "/zpool1/llmx-hf-reference/logs/pip-freeze.txt",
+        "local_path": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-metadata\\pip-freeze.txt",
+        "rig_path": "<pool>/llmx-hf-reference/logs/pip-freeze.txt",
         "bytes": 442,
         "sha256": "232f46cc66772bddf1dd16e826f5fcd1001eb7f5aaf71ae4ef25c15f21782d5b"
       }
     },
-    "metadata_local_root": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-8b-hf-metadata",
-    "metadata_rig_root": "/zpool1/llmx-hf-reference/metadata",
+    "metadata_local_root": "<home>\\AppData\\Local\\Temp\\llmx-8b-hf-metadata",
+    "metadata_rig_root": "<pool>/llmx-hf-reference/metadata",
     "hash_note": "Golden SHA256 values identify original UTF-8 JSON file bytes. Embedded contents are JSON-equivalent, escaped to ASCII for this repository artifact; reserializing the embedded values need not reproduce original byte hashes."
   }
 }

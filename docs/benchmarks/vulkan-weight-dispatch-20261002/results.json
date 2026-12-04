@@ -70,7 +70,7 @@
     "complete": true,
     "head": "4ad79007fd2dfd4d73f83f7b787f8824b8853b89",
     "binary": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-vulkan-dispatch-windows-20261002\\build\\Release\\llmx.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-vulkan-dispatch-windows-20261002\\build\\Release\\llmx.exe",
       "sha256": "fff71543ef89f77756f2176173baf4aeb8c7f1a6bf7ea4495830beb33e160fd2",
       "version": "llmx 0.1.0+g4ad79007fd2d",
       "config_sha256": "b5de92ffb78768a726a4030c7e5961c582ab1d7876a647f82dff9aa5691583fb"
@@ -2453,7 +2453,7 @@
     ]
   },
   "failed_setup": {
-    "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/layout-control-attempt-1",
+    "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/layout-control-attempt-1",
     "stage": "worktree setup",
     "returncode": 128,
     "cause": "Missing worktree metadata path in initial setup context",
@@ -2594,7 +2594,7 @@
     "pid": 3437212,
     "started_local": "2026-10-02 18:38:11",
     "calls": 24,
-    "owner": "XDEV"
+    "owner": "a developer"
   },
   "followup": {
     "plan": {
@@ -2662,7 +2662,7 @@
       },
       "policy": "Retain every planned call and all activity/unknown observations; no global idle requirement. Reference comparison belongs to phase gate.",
       "reason": "Resolve CPU activity/paging imbalance and candidate decode deficits in the retained first block.",
-      "original_block": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/timing-layout",
+      "original_block": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/timing-layout",
       "additional_diagnostics": "Identical per-child resource usage and cgroup before/after snapshots for every arm."
     },
     "calls": [
@@ -5458,7 +5458,7 @@
       },
       "policy": "Retain every planned call and all activity/unknown observations; no global idle requirement. Reference comparison belongs to phase gate.",
       "reason": "Measure the remaining dense MI50 decode difference over ten in-process repetitions per call; all previous48 calls retained.",
-      "original_block": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/timing-layout",
+      "original_block": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/timing-layout",
       "additional_diagnostics": "Identical per-child resource usage and cgroup before/after snapshots for every arm."
     },
     "calls": [
@@ -6230,7 +6230,7 @@
     },
     "windows": {
       "binary": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-vulkan-dispatch-integration-20261002\\windows-d4db25155861\\build\\Release\\llmx.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-vulkan-dispatch-integration-20261002\\windows-d4db25155861\\build\\Release\\llmx.exe",
         "sha256": "525e46f625be232513d30842d48a11814b975414fc5f07a2f8feeb05dbd7fa2f",
         "version": "llmx 0.1.0+gd4db25155861",
         "config_sha256": "b5de92ffb78768a726a4030c7e5961c582ab1d7876a647f82dff9aa5691583fb"
@@ -6254,7 +6254,7 @@
     },
     "linux": {
       "binary": {
-        "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/integration-d4db25155861/build/llmx",
+        "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/integration-d4db25155861/build/llmx",
         "sha256": "5b6e52e742072badce180a6623ef4bfe7b72ef77e15e2a531c1c2b2717c68592",
         "version": "llmx 0.1.0+gd4db25155861"
       },

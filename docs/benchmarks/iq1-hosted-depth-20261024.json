@@ -3,87 +3,87 @@
   "scope": "Ordinary current-main CI completion and temporary hosted capture checkpoint; no quant merge or completed depth claim.",
   "source_receipts": {
     "ordinary_ci_jobs": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-5ab-ci-observations\\20261024T091037008868Z-jobs.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-5ab-ci-observations\\20261024T091037008868Z-jobs.json",
       "sha256": "793edd851edbfea745e6a1968969ccf6c99656881862a46beb074d04d707bdbf"
     },
     "capture_jobs": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\observations\\20261024T091427Z-jobs.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\observations\\20261024T091427Z-jobs.json",
       "sha256": "f4caacdfae50309c7955e2e5f4f3dc2e90c3dfa50fd3655776a12db122ca7925"
     },
     "staging_audit": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\staging-audit.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\staging-audit.json",
       "sha256": "6a623687aefd25267ba0ea88756da649ace6f64dc656ffeb76975d59efb7f8ee"
     },
     "reference_metadata": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\metadata-validation.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\metadata-validation.json",
       "sha256": "1bee6fc8f48323ab40328e58b3b163f3584adaf18862319eba8fb36941728d24"
     },
     "reference-validation-proof": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\reference-validation-proof.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\reference-validation-proof.json",
       "sha256": "6d2f858ea8865e016ef9cd450729fa2bdadeabecc45d28ef00737b17c55eda05"
     },
     "frozen-depth-references": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\frozen-depth-references.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\frozen-depth-references.json",
       "sha256": "8aa35bc40660e116c03a13bf6c18d3054b065e12ea9b31d4d0568a525b92c4ca"
     },
     "reference-validation-reuse-review": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\reference-validation-reuse-review.md",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\reference-validation-reuse-review.md",
       "sha256": "bd1b6811052636e0d6e6c2abc73e72ba87fc1545c1d9fa16797a550933220e0c"
     },
     "reference_validation_reuse_review_json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\reference-validation-reuse-review.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\reference-validation-reuse-review.json",
       "sha256": "7b040c5269c5c05976f4acd8bc56a717a0f5ef9597d7167104b8148f0a66ed41"
     },
     "s_chat_comparison_json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\s-chat\\comparison.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\s-chat\\comparison.json",
       "sha256": "9d46c694cadd29a7b1e8bc016b86057a08d3378d6f8d292111cc5b72623cf808"
     },
     "s_chat_execution_json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\s-chat\\execution.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\s-chat\\execution.json",
       "sha256": "ea0a2a3c3c1502c30bf9f0cf113954f81abb8807a9f06d875c5688e87afffb7e"
     },
     "s_chat_stdout_txt": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\s-chat\\stdout.txt",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\s-chat\\stdout.txt",
       "sha256": "918c4cec767bd30f32782acf21f55c18898becd85c50513233ff5fb88dbb70b4"
     },
     "s_chat_artifact-metadata_json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\s-chat\\artifact-metadata.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\s-chat\\artifact-metadata.json",
       "sha256": "a9630ced55c4da39ef6f74f64b6e7581ff23164cd96fdce8937014e2e77b2912"
     },
     "m_chat_comparison-3f2270460de0_json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-chat\\comparison-3f2270460de0.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-chat\\comparison-3f2270460de0.json",
       "sha256": "5c72c6c0e79522539e39806dbada44e25acd8846f4e70a038ce3562b36635ab1"
     },
     "m_chat_execution_json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-chat\\execution.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-chat\\execution.json",
       "sha256": "27dec3935a7ce15dbb05f6e620f251cc2f619492f687746a5488c70d1362fa37"
     },
     "m_chat_stdout_txt": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-chat\\stdout.txt",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-chat\\stdout.txt",
       "sha256": "a842dd74b1b8f869387ddf65787905ba4bfff92691c497828b4ce169b8bb0277"
     },
     "m_chat_artifact-metadata_json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-chat\\artifact-metadata.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-chat\\artifact-metadata.json",
       "sha256": "d98657ffdcff955b855db39ebbbcc9e5259046fd55ec1d8765ff8ed0c70ffbac"
     },
     "s_chat_comparison-3f2270460de0_json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\s-chat\\comparison-3f2270460de0.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\s-chat\\comparison-3f2270460de0.json",
       "sha256": "ceb99bd7f654dc91f7a4ea9fce283884c23628264e0a7e01a72fcc6543dfe2c3"
     },
     "m_raw_comparison-3f2270460de0_json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-raw\\comparison-3f2270460de0.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-raw\\comparison-3f2270460de0.json",
       "sha256": "1c08668c2fc9b1550ac1ae8939e6085ac947f0d4a297b263bb5dcfd2fef852b8"
     },
     "m_raw_execution_json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-raw\\execution.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-raw\\execution.json",
       "sha256": "b8387f68b73bda87388bc6245ac60fffac37bf2d0ed297743ad5946189a775cb"
     },
     "m_raw_stdout_txt": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-raw\\stdout.txt",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-raw\\stdout.txt",
       "sha256": "1c043dc63bc19d30c7db475e762beb9a5fc0cebe6305d18bc865e1b3435db6fd"
     },
     "m_raw_artifact-metadata_json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-raw\\artifact-metadata.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\ci-iq1-cpu-depth-feasibility-20261024\\hosted-results\\m-raw\\artifact-metadata.json",
       "sha256": "8d4d5641d0664c8645078f4c8c35c78a95461abe2addbe13ae84f0252a51d1dd"
     }
   },

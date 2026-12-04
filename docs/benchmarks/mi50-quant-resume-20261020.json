@@ -36,21 +36,21 @@
     "disposition": "Preserved in the copied raw report as the earlier partial row. The same key also has a later complete 3-logit/2-NLL row, which is counted once among the 78 complete cells."
   },
   "attempt_provenance": {
-    "first_attempt": {"rig_dir": "/zpool1/llmx-xdev-quant-20261020/combined-quant-checks-20261020", "started_utc": "2026-10-20 11:12:37", "ended_utc": "2026-10-20 11:32:37", "exit_code": 124},
-    "resumed_attempt": {"rig_dir": "/zpool1/llmx-xdev-quant-20261020/combined-quant-checks-resume-20261020", "started_utc": "2026-10-20 11:34:04", "ended_utc": "2026-10-20 11:35:35", "exit_code": 0},
-    "copied_raw_report": {"local_file": "build-quant-resume-20261020/mi50-quant-completed-report.json", "rig_file": "/zpool1/llmx-xdev-quant-20261020/combined-quant-checks-resume-20261020/report.json", "sha256": "f8a7cde33f32909afe0d1bd2de5ee5909d1b7ac17e064bdf9bcf9d1e8fa941d3", "rows_including_retained_partial": 79, "cells_after_excluding_partial_and_deduplicating": 78},
+    "first_attempt": {"rig_dir": "<pool>/llmx-xdev-quant-20261020/combined-quant-checks-20261020", "started_utc": "2026-10-20 11:12:37", "ended_utc": "2026-10-20 11:32:37", "exit_code": 124},
+    "resumed_attempt": {"rig_dir": "<pool>/llmx-xdev-quant-20261020/combined-quant-checks-resume-20261020", "started_utc": "2026-10-20 11:34:04", "ended_utc": "2026-10-20 11:35:35", "exit_code": 0},
+    "copied_raw_report": {"local_file": "build-quant-resume-20261020/mi50-quant-completed-report.json", "rig_file": "<pool>/llmx-xdev-quant-20261020/combined-quant-checks-resume-20261020/report.json", "sha256": "f8a7cde33f32909afe0d1bd2de5ee5909d1b7ac17e064bdf9bcf9d1e8fa941d3", "rows_including_retained_partial": 79, "cells_after_excluding_partial_and_deduplicating": 78},
     "prior_report_sha256": "6bfa0a00929dcb3bf8281ce1fa69c9aceaf93573adc8e43c7c39f32160b8357b"
   },
   "separate_native_iq4_evidence": {
     "test": "iq4-nl-vulkan",
     "result": "passed 13,847,800 independent decoded/product values and wider-path witnesses before the matrix HF run",
-    "rig_log": "/zpool1/llmx-xdev-quant-20261020/combined-quant-checks-20261020/test.log",
+    "rig_log": "<pool>/llmx-xdev-quant-20261020/combined-quant-checks-20261020/test.log",
     "rig_log_sha256": "15316f5afef3f6512ad660566f2aceb35f2a354dc0f492b0c12f02c2679f97a0",
     "limits": "This native check is separate from the 78 original-HF matrix cells; neither result establishes released-file or long-context qualification."
   },
   "artifacts": {
-    "model_capture_directory": "/zpool1/llmx-xdev-quant-20261020/combined-quant-checks-resume-20261020",
-    "native_capture_directory": "/zpool1/llmx-xdev-quant-20261020/combined-quant-checks-20261020",
+    "model_capture_directory": "<pool>/llmx-xdev-quant-20261020/combined-quant-checks-resume-20261020",
+    "native_capture_directory": "<pool>/llmx-xdev-quant-20261020/combined-quant-checks-20261020",
     "resume_test_log_sha256": "37b845a48745b06185a4a42f5e46c5b7b665e384f2c823568a8ea93b5b656dd9"
   }
 }

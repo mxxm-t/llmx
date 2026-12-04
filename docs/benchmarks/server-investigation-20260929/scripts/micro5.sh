@@ -1,7 +1,7 @@
 #!/bin/bash
 # micro5.sh TAG SMI RENDER: probe5's matmul probe on one card with the decode class's own inner-dimension split: for parts of 16 and of 32 quant blocks ($LLMX_PROBE_DTILE_KPER),
 # the decode tile against the tile at that split, bit for bit, per file (check), then an 8B pass's matmuls per column count (time), twice in alternating split order, then timestamped once at 16.
-W=/opt/claude-work/llmx-p2-perf2
+W=<work>/llmx-p2-perf2
 tag=$1; SMI=$2; RENDERS=$3; LANE=q
 O=$W/jobs/$tag
 source $W/lib.sh

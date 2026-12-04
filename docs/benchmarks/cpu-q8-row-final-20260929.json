@@ -640,31 +640,31 @@
   },
   "pins": [
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-20260929\\build-state.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-20260929\\build-state.json",
       "sha256": "961efe72ea9cf9b598b2d7d24f212449faafd36b97a4351c339555be822539a4"
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-20260929\\validation\\state.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-20260929\\validation\\state.json",
       "sha256": "a00a571e2d75c17fed21e0b38d88bec3698a02a093d8cb8a73e56318b0c2496f"
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-20260929\\concurrent\\state.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-20260929\\concurrent\\state.json",
       "sha256": "9420280b3d8d35f512732781594e0159429d52dfac4bbfd9ff3f8ace63c4c31e"
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-20260929\\validation\\summary.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-20260929\\validation\\summary.json",
       "sha256": "380b0027deed2bc48be458981c93ada1244eb01be65ca1f39cc9a1dc10ce2ef1"
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-20260929\\concurrent\\summary.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-20260929\\concurrent\\summary.json",
       "sha256": "055f77cda1315bb38730f4d0cf7af965aff3f294f8f37a5e39ce2943c9feafae"
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-final-20260929\\final-hf-identity.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-final-20260929\\final-hf-identity.json",
       "sha256": "1714ea3a731c91daebf70ba6eac80581f799f7c5d2e7a46ff365892106667edb"
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-rig-validation-state-20260929.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-rig-validation-state-20260929.json",
       "sha256": "546a2544de41d0087200997232f107cf72c1c08cfbe50d29fbb70ed7a51a491b"
     }
   ],
@@ -724,7 +724,7 @@
     },
     "pushes": [
       {
-        "remote": "http://11.10.10.12:3000/admin/llmx.git",
+        "remote": "http://<host>:3000/admin/llmx.git",
         "verified_head": "36350ca30b515a81de3bf48a1f9d371ce1a42a4e"
       },
       {
@@ -736,14 +736,14 @@
   },
   "archives": [
     {
-      "archive": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-20260929-evidence.tar.gz",
+      "archive": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-final-20260929-evidence.tar.gz",
       "sha256": "9239c3355f1ff58a06ae50c11bc2df2345dec7b03e4e57aaf62aa3c3f0053652",
       "bytes": 3726411419,
       "scope": "Final36350ca Windows native gates, both-cache dense full captures and complete single/eight-sequence timing with layout controls. Hosted CI kept separately while live.",
       "files": 316
     },
     {
-      "archive": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/cpu-q8-row-final-20260929-evidence.tar.gz",
+      "archive": "<work>/llmx-p2-x-mxfp4-cpu/cpu-q8-row-final-20260929-evidence.tar.gz",
       "sha256": "6dedfa87bd4a0114e8d60d186188a8c619d8d02a07bf8014d9bdce6960b0c207",
       "bytes": 6408658195,
       "scope": "Final 36350ca Linux native, device identity, required device suite and both-cache CPU HF gates. Raw outputs retained; Windows timing and hosted CI recorded separately.",

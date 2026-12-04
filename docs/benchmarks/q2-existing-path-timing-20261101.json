@@ -614,5 +614,5 @@
     "unknown_gpu": 0
   },
   "status": "Completed existing-model timing, not a zero-regression proof. CPU medians differ by -1.03%/-0.17% within overlapping samples, MI50 -0.46%/+0.02%. No layout-perturbed control was run. All samples retained.",
-  "raw_outputs": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/timing-existing-model-control"
+  "raw_outputs": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/timing-existing-model-control"
 }

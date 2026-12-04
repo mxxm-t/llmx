@@ -1,13 +1,13 @@
 {
   "checked_utc": "2026-09-25T02:31:51.052308+00:00",
   "tested_runtime_commit": "356b7457398af98dcff211d611af808f0608e44e",
-  "working_tree": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925",
+  "working_tree": "<home>\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925",
   "command": [
     "git",
     "-c",
-    "safe.directory=C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925",
+    "safe.directory=<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925",
     "-C",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925",
+    "<home>\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925",
     "diff",
     "--exit-code",
     "356b7457398af98dcff211d611af808f0608e44e",
@@ -26,9 +26,9 @@
     [
       "cmake",
       "-S",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925",
+      "<home>\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925",
       "-B",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925\\build-checkpoint",
+      "<home>\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925\\build-checkpoint",
       "-G",
       "Visual Studio 18 2026",
       "-A",
@@ -39,7 +39,7 @@
     [
       "cmake",
       "--build",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925\\build-checkpoint",
+      "<home>\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925\\build-checkpoint",
       "--config",
       "Release",
       "--parallel",

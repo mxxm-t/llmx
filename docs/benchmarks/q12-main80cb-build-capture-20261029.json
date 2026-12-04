@@ -124,8 +124,8 @@
       "receipt_sha256": "fb94cf7f0fc86c72d07329cc548ac1e12789bce889ae8b727d580e1ac5ff98bf"
     }
   },
-  "remote_build_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/integration-main80cb-20261029",
-  "capture_remote": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-raw-mi50-capture-v1/out",
+  "remote_build_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/integration-main80cb-20261029",
+  "capture_remote": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-raw-mi50-capture-v1/out",
   "capture_plan_sha256": "15cbc3379a3b6dc322b858dd4238e502fb46c9cb6fa6f1bf5b0ea223813bb7b0",
   "capture_payload_sha256": "06d227651e8893bf859111aeb7c847c26da40d776bdf3dfc758424e3f242595c",
   "capture_audit_sha256": "436fbf58388361140a8baf1d7e98facc7ac449e9723e2e7894141317bb19f880",

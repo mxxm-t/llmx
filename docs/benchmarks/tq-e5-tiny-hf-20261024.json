@@ -2,7 +2,7 @@
   "date": "2026-10-24",
   "scope": "E5 MI50 ordinary tiny dense tied/untied and MoE HF fixtures, F32 KV. Not default released F16-KV, split, short released-file or depth qualification.",
   "receipt": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-module-20261024\\tiny-hf\\receipt.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-module-20261024\\tiny-hf\\receipt.json",
     "sha256": "449b072b5f0ec19340a970dfc15b30dd5c2ab6d4a79e46ca43ed4a94bf8486de"
   },
   "binary_sha256": "f30572ae4bd3baf95a925cb428c59e4c4373793df8c61746018cf62725bea824",

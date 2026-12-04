@@ -14,12 +14,12 @@
   "monitor_returncode": 0,
   "executables": {
     "base": {
-      "path": "/zpool1/llmx-xdev-quant-20261020/iq2-xxs-xs-20261023/main-eaa-v1/build/llmx",
+      "path": "<pool>/llmx-xdev-quant-20261020/iq2-xxs-xs-20261023/main-eaa-v1/build/llmx",
       "sha256": "c3db2daa917a4361fb6da4833ee84286f7e40df122ada535508773d6af5107f6",
       "version": "llmx 0.1.0+unknown numerics 1c2f3e76a1a96f1f"
     },
     "candidate": {
-      "path": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/main-58-v1/build/llmx",
+      "path": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/main-58-v1/build/llmx",
       "sha256": "340a5c2f629d11ed975a1f8de1973fa6a4066c17ea1e74c039e20743059632ca",
       "version": "llmx 0.1.0+unknown numerics e3011170275b2364"
     }
@@ -1384,7 +1384,7 @@
   "artifacts": {
     "analysis": "build-quant-resume-20261020\\iq1-main-timing-analysis-20261024.json",
     "analysis_sha256": "86ccff22d698879b3510c31d0dd2dbc41f5bff6e92422a33e321320dffe61352",
-    "rig_bundle": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/main-final-timing-v1",
+    "rig_bundle": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/main-final-timing-v1",
     "local_collection": "build-quant-resume-20261020/iq1-main-final-timing-collected-20261024"
   }
 }

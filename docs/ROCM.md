@@ -88,8 +88,8 @@ A model whose per-layer ops a ROCm device lacks is refused at load, as `Backend:
 ## Known open items
 
 - A tensor-group member's stream reaches its sum over a second after its peer's in about one drafts-on 2x2 serve cell in thirty, on Qwen3.8-Flash-Next UD-Q4_K_XL `--dtype int8`; the sums wait for it without a deadline, so no request fails, but its device-side cause is not named.
-  Owner: MEGA22's megakernel and group-sum stream.
-  Witness: branch `wit/group-sum` and its per-member issue and device-event dumps in `res-*` of the rig directory `/opt/claude-work/grp1-20261108`.
+  Owner: A developer's megakernel and group-sum stream.
+  Witness: branch `wit/group-sum` and its per-member issue and device-event dumps in `res-*` of the rig directory `<work>/grp1-20261108`.
 
 ## What the research changes
 
@@ -571,7 +571,7 @@ not replace the complete correctness or final performance matrix.
 
 ### Flash-Next on ROCm, plan of 2026-11-04
 
-RDEV's plan, approved by F2DEV on 2026-11-04 with seven changes, brings Qwen3.8-Flash-Next UD-Q4_K_XL to the ROCm backend through step 5's operations for that model, then step 6 for it.
+A developer's plan, approved by the reviewer on 2026-11-04 with seven changes, brings Qwen3.8-Flash-Next UD-Q4_K_XL to the ROCm backend through step 5's operations for that model, then step 6 for it.
 All of it lives in `src/backends/rocm/`: kernels in `kernels/`, capability and dispatch in `rocm_backend.cpp`, with no model, loader or scheduler change.
 `kernels/quant.h` is the one place a block layout is read on ROCm, its block sizes and bytes taken from `src/quant/types.hpp`, and each type has one row in the backend's descriptor table naming its kernels for every caller.
 Each step runs only its build, one focused test and short microbenchmarks at Flash-Next's shapes beside the Vulkan figures; the landing gates run once a landing is final.
@@ -647,7 +647,7 @@ The checkpoint table is not reordered until the owner chooses.
 
 Step 1 resolves the fine-grain memory prerequisite and actual custom-collective
 gain, including RCCL path eligibility. The user approved the optional dependency
-and the early probe on 2026-10-09. XDEV owns the probe; the full backend's
+and the early probe on 2026-10-09. A developer owns the probe; the full backend's
 implementation order remains unchanged. Freeze workloads and thresholds in the
 collaboration log before running. Use the existing community ROCm image and
 cards whose PCI root complex is separate from production's cards, after checking

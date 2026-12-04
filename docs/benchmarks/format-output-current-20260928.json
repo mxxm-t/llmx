@@ -11,9 +11,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-format-output-current-20260928",
+          "<home>\\AppData\\Local\\Temp\\llmx-format-output-current-20260928",
           "-B",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-writer-final-20260928\\build-windows",
+          "<home>\\AppData\\Local\\Temp\\llmx-writer-final-20260928\\build-windows",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -31,7 +31,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-writer-final-20260928\\build-windows",
+          "<home>\\AppData\\Local\\Temp\\llmx-writer-final-20260928\\build-windows",
           "--config",
           "Release",
           "--parallel",
@@ -47,7 +47,7 @@
         "command": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-writer-final-20260928\\build-windows",
+          "<home>\\AppData\\Local\\Temp\\llmx-writer-final-20260928\\build-windows",
           "-C",
           "Release",
           "--output-on-failure"
@@ -65,7 +65,7 @@
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-writer-final-20260928\\build-windows\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-writer-final-20260928\\build-windows\\Release\\llmx.exe",
           "--no-perf-floor",
           "--require-tools",
           "--require-baseline"
@@ -77,7 +77,7 @@
       }
     ],
     "exe": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-writer-final-20260928\\build-windows\\Release\\llmx.exe",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-writer-final-20260928\\build-windows\\Release\\llmx.exe",
       "sha256": "8d9e320c22899576b90fac514becedb739df02786a6fe6dafc7a6cf998316a35",
       "version": "llmx 0.1.0+g4d1b26eaf493.dirty",
       "newer_than_sources": true
@@ -616,7 +616,7 @@
     "tests/vulkan_buffer.cpp": "f37696d515c1a47f0156dd60eb5efd7a7bace8a7aa33ef7cc248f3d3f9e25216"
   },
   "archive": {
-    "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/format-output-current-20260928.tar.gz",
+    "path": "<work>/llmx-p2-x-mxfp4-cpu/format-output-current-20260928.tar.gz",
     "bytes": 12305196,
     "sha256": "7e467ebeb848bd7f84c7b5b65b9c7d925194a5e7b871b4095eea29970116d276"
   },

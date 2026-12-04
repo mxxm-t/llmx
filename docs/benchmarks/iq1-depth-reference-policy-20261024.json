@@ -4,24 +4,24 @@
   "status": "Archived agreement and source-derived uniform correction reviewed by root and an agent; actual acceptance pending completed evidence.",
   "base_commit": "f5bc503e1401035bb4073dc42eaa615809240c4d",
   "archive": {
-    "path": "root@11.10.10.13:/opt/claude-work/collab/llmx/finished_devlog.md",
+    "path": "root@<host>:<work>/collab/llmx/finished_devlog.md",
     "sha256": "7a405bf49f5f07b5da6a2124d5edc5b7a77d049e157e57169783f4ab541bf259",
     "entry_hash_method": "Split decoded UTF-8 archive at multiline ^**[ entry headers; SHA-256 of each complete selected entry encoded as UTF-8.",
     "entries": [
       {
-        "author": "LDEV",
+        "author": "a developer",
         "timestamp": "2026-10-01 08:31",
         "sha256": "e9ed542fb596a857d3c2abdd38d39863c9f037925ac82366db19cf443722d231",
         "finding": "Selected-dtype HF is the depth gate; F32 HF is recorded as information, not a gate. F32 execution retains the F32 HF gate."
       },
       {
-        "author": "XDEV",
+        "author": "a developer",
         "timestamp": "2026-10-01 08:40",
         "sha256": "4fba880e5c364add430f16adbceb0c5b14bad5a0e67987ae0baea9cfebb7f556",
         "finding": "Reference follows actual arithmetic, including wider F32 operations; predeclare per workload, never per position or by outcome; retain original F32 quality information."
       },
       {
-        "author": "LDEV",
+        "author": "a developer",
         "timestamp": "2026-10-01 13:56",
         "sha256": "a97adf57d8d54a8a717e0a83a374b7ab22adb5e73fd5160015d1b3707324df2b",
         "finding": "Accepts 08:40 guards exactly and confirms direct user delegation to the two developers."

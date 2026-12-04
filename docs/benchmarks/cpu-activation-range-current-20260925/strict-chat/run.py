@@ -75,7 +75,7 @@ def long_run(exe, model, tag, prompt, count):
 
 
 def main():
-    assert hashlib.sha256((art/'plan.json').read_bytes()).hexdigest()=='7b269b13a140398e97efbab605db555dc9f74177ac1e50aee8cded143c78c170'
+    assert hashlib.sha256((art/'plan.json').read_bytes()).hexdigest()=='f1db11af9dc8745fa9ecfbdd47186c729addf23c5e72695ebda52caaec0a6c8c'
     try:
         for arm, info in plan['arms'].items():
             assert hashlib.sha256(Path(info['cli']).read_bytes()).hexdigest()==info['cli_sha256'],arm

@@ -34,13 +34,13 @@
     "source_before": "585E317AD2E53C1B084FCFB73FCA0B1A85B9AFFE9FBCBCB043467D657D8435BF",
     "source_after": "585E317AD2E53C1B084FCFB73FCA0B1A85B9AFFE9FBCBCB043467D657D8435BF",
     "source_unchanged": true,
-    "target": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\build-q2-tree32\\Release\\llmx-low-bits-test.exe",
+    "target": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\build-q2-tree32\\Release\\llmx-low-bits-test.exe",
     "target_sha256": "0415B0D56B56ACE979577153BB47E9E23ECE14F5EBD245940190AE728DA247B8",
-    "log": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\scratch\\q2-current-radeon-20261103\\build.log",
+    "log": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\scratch\\q2-current-radeon-20261103\\build.log",
     "log_sha256": {
       "Algorithm": "SHA256",
       "Hash": "09816856ABFF28FF1590EEBD2E8F649CAA5F7F55D0D46FBB54972A8CC3AAB87D",
-      "Path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\scratch\\q2-current-radeon-20261103\\build.log"
+      "Path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\scratch\\q2-current-radeon-20261103\\build.log"
     }
   },
   "scope": "Focused current Radeon VII Q1/Q2 device checks; other model, dtype and split gates retain their separate evidence.",

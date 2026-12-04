@@ -32,7 +32,7 @@
     "candidate_library_sha256": "863b7642584be3842b42f06d9f86758826eb01595344dd8b07fdb36b26d7ebfa",
     "candidate_helper_sha256": "490c95f15cc647a576bf9d25b4aeac8ccc80d85d9ec74c4bd3023b47d29af754",
     "receipt_sha256": "e53b02fb2d41053ede119db6fdace2f44231374efc6f90ac8c1e8244bf33806c",
-    "receipt_path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-64x32-micro-v1/build-out/receipt.json",
+    "receipt_path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-64x32-micro-v1/build-out/receipt.json",
     "generated_module_count_per_arm": 334,
     "changed_modules": [
       "generated/vulkan/matmul_tile_q2_0_dot.inc"
@@ -175,7 +175,7 @@
     "activity_sha256": "873466debf7c9b59eff780338fe8567ec3686ac31d8e2a9d4c2ea476b7cc914b",
     "plan_sha256": "1be8d6f379d91921d8902be5d5508f7b55275dc0f73601cb0453d51b2a0640b7",
     "runner_sha256": "2b5f94fd269810305cf4eeb8999abfe5ffe18333681c57245f019889840e7c66",
-    "remote_output": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-64x32-micro-v1/run-out-v1/",
+    "remote_output": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-64x32-micro-v1/run-out-v1/",
     "local_raw_output": "scratch/q2-64x32-micro-v1/raw-out/"
   },
   "driver_pipeline_statistics": {
@@ -223,7 +223,7 @@
   "interpretation": "The 64x32 tile reduces reported static VGPR/LDS estimates versus 128x32, but both candidate widths are slower than 128x64 on both measured shapes. 64x32 is 1.54% faster than 128x32 at K4096 and 1.11% slower at K12288. No broad speed benefit was demonstrated, so no model/HF gate or runtime advancement followed. The high unrelated CPU, other-GPU and disk activity limits the precision of this short screen; no attribution is made.",
   "qualification": "This is not model throughput, mx comparison, HF correctness, or a support qualification.",
   "documentation_checks": {
-    "command": "python -X utf8 tests/run_tests.py --exe C:/Users/Marko/Desktop/Projects/llmx/worktrees/q2-main-b7eef-20261101/build-q2-integration/Release/llmx.exe --only docs,dead-code",
+    "command": "python -X utf8 tests/run_tests.py --exe <home>/Desktop/Projects/llmx/worktrees/q2-main-b7eef-20261101/build-q2-integration/Release/llmx.exe --only docs,dead-code",
     "cli_sha256": "e70b3035ac07c6c85d7ef98359a3aad807a0889c36ff519a6531c1a988baa15e",
     "dead_code": "PASS; 8 listed findings (1 unused, 7 test-only), 19 planted faults",
     "docs": "PASS; 0 findings, 21 planted faults",

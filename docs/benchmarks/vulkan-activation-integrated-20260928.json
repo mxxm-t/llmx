@@ -5,11 +5,11 @@
   "build": [
     {
       "command": [
-        "C:/Users/Marko/AppData/Local/Programs/Python/Python312/Scripts/cmake.exe",
+        "<home>/AppData/Local/Programs/Python/Python312/Scripts/cmake.exe",
         "-S",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927",
+        "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927",
         "-B",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\build-consumer-20260928-r2",
+        "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\build-consumer-20260928-r2",
         "-DLLMX_HAS_BACKEND_VULKAN=ON",
         "-DBUILD_TESTING=ON",
         "-DLLMX_VULKAN_INCLUDE_DIR=C:/VulkanSDK/1.4.357.0/Include",
@@ -20,9 +20,9 @@
     },
     {
       "command": [
-        "C:/Users/Marko/AppData/Local/Programs/Python/Python312/Scripts/cmake.exe",
+        "<home>/AppData/Local/Programs/Python/Python312/Scripts/cmake.exe",
         "--build",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\build-consumer-20260928-r2",
+        "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\build-consumer-20260928-r2",
         "--config",
         "Release",
         "--parallel",
@@ -40,9 +40,9 @@
     {
       "name": "ctest",
       "command": [
-        "C:/Users/Marko/AppData/Local/Programs/Python/Python312/Scripts/ctest.exe",
+        "<home>/AppData/Local/Programs/Python/Python312/Scripts/ctest.exe",
         "--test-dir",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\build-consumer-20260928-r2",
+        "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\build-consumer-20260928-r2",
         "-C",
         "Release",
         "--output-on-failure"
@@ -53,12 +53,12 @@
     {
       "name": "python",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
         "-X",
         "utf8",
         "tests/run_tests.py",
         "--exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\build-consumer-20260928-r2\\Release\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\build-consumer-20260928-r2\\Release\\llmx.exe",
         "--device",
         "vulkan:0",
         "--no-perf-floor",
@@ -70,12 +70,12 @@
     {
       "name": "hf-f32",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
         "-X",
         "utf8",
         "tests/run_tests.py",
         "--exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\build-consumer-20260928-r2\\Release\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\build-consumer-20260928-r2\\Release\\llmx.exe",
         "--only",
         "baseline",
         "--device",
@@ -490,7 +490,7 @@
     "hf-f32.log": "ec11fd71d23842f8af7208759366d6e2ef61d98de7a0aedd1e7e7919ca51dc15",
     "python.log": "6f90f66af486c949d6554567de24226b56e7654dd63a4599088da42d62132c1c"
   },
-  "artifact_directory": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\consumer-final-20260928",
+  "artifact_directory": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\consumer-final-20260928",
   "limitations": [
     "Performance floors disabled; no timing verdict",
     "Does not include pending peer-review precise qualifier or native ordinary-module comparison",

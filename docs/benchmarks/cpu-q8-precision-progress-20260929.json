@@ -30,12 +30,12 @@
       "seconds": 40.7
     },
     "source_manifest": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-source-20260929.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-source-20260929.json",
       "sha256": "967f22b4279932f0a1cce127564263d08ce4e7b41c53ea793e465c5c2b5ab572",
       "bytes": 207162
     },
     "source_snapshot": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-source-20260929.tar",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-source-20260929.tar",
       "sha256": "324d23dbdc3c381633d1211d0982e2025308b9dc19cedaff32fbcaad29a26d1f",
       "bytes": 36352000
     },
@@ -49,7 +49,7 @@
             "df",
             "-h",
             "/opt",
-            "/zpool1"
+            "<pool>"
           ],
           "exit": 0
         },
@@ -130,10 +130,10 @@
         "model": "0.6B",
         "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-main-build-20260928\\Release\\llmx-model-logits.exe",
-          "C:/Users/Marko/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-first-divergence-20260928\\tokens.txt",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-captures-20260929\\0.6B",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-main-build-20260928\\Release\\llmx-model-logits.exe",
+          "<home>/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-first-divergence-20260928\\tokens.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-captures-20260929\\0.6B",
           "cpu",
           "f32",
           "512",
@@ -158,10 +158,10 @@
         "model": "8B",
         "model_sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-main-build-20260928\\Release\\llmx-model-logits.exe",
-          "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-first-divergence-20260928\\tokens.txt",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-captures-20260929\\8B",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-main-build-20260928\\Release\\llmx-model-logits.exe",
+          "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-first-divergence-20260928\\tokens.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-captures-20260929\\8B",
           "cpu",
           "f32",
           "512",
@@ -1522,13 +1522,13 @@
   },
   "archives": [
     {
-      "archive": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-dense-20260928-evidence.tar.gz",
+      "archive": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-dense-20260928-evidence.tar.gz",
       "sha256": "5898025cef358117a467e67ad9e3c3a0bc5fc4c7930541981d20a34407a9b8ab",
       "bytes": 2134591745,
       "scope": "Preserved dense diagnostic timing and HF captures, not a product merge gate. Source prerequisite archives are recorded in q8-precision-parallel-20260928.json."
     },
     {
-      "archive": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/dense-hf-and-q8-unroll-20260929-evidence.tar.gz",
+      "archive": "<work>/llmx-p2-x-mxfp4-cpu/dense-hf-and-q8-unroll-20260929-evidence.tar.gz",
       "sha256": "7f5ed096f143d337ffacff869d8e1ebac71c2fdfb36eec0fc787bade21788dc7",
       "bytes": 868659652,
       "scope": "Independent dense HF references with failed first harness attempt retained; GPU unroll and driver ISA experiments. No production merge gate. Unroll bundle requires c30bfcc in the preceding pair-dot archive."
@@ -1536,42 +1536,42 @@
   ],
   "logs": [
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-main-fixed-build-20260928.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-main-fixed-build-20260928.log",
       "sha256": "30f2887412d9c255007c837045eadee85c6b64e97e5868792f43abb526374a4c",
       "bytes": 70686
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-main-fixed-ctest-20260928.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-main-fixed-ctest-20260928.log",
       "sha256": "4277c583767d0dd2ab586e8cea71ee071f70868f8c67bcaa91994f2676e028fc",
       "bytes": 7306
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-focused-20260929.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-focused-20260929.log",
       "sha256": "3f37f1eb1b53e340b4ef2c90a4f3500345e31e86344536a1f2135dd57711ec8d",
       "bytes": 7150
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-contract-build-20260929.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-contract-build-20260929.log",
       "sha256": "976e14b711e9cf7eb101c03a5705685680a00490126054198271206752e03597",
       "bytes": 5370
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-contract-test-20260929.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-contract-test-20260929.log",
       "sha256": "d7cc182d3806c0a80d89319d7de2a77843e1a3af22721df45e7e2aeae2bab6e3",
       "bytes": 764
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-restored-build-20260929.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-restored-build-20260929.log",
       "sha256": "fcdf06e655cfd8a64461229d1feb8f438a0b864a688ce6e60edf847d47c1ab23",
       "bytes": 70480
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-docs-r2-20260929.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-docs-r2-20260929.log",
       "sha256": "edabfbe3fc500c3d459a24f7261f11d9bfa3d6b6b6e1848b4b7bd324c11aa2d1",
       "bytes": 504
     },
     {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-linux-ctest-20260929.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-precision-linux-ctest-20260929.log",
       "sha256": "d379c955ada6fb523fde71a4a0014eb0711d9dced59ce7e973d39c675c5ff51a",
       "bytes": 3523
     }

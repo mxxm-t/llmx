@@ -27,10 +27,10 @@
     ],
     "execution_sha256": "cfdd2c2c275b91c7acc4eab8bc6d6bc0a3e0c0ab119306e8bf9f2087cd96dc1d",
     "log_sha256": "277a503c724ae955ba021d7b4c9cea366c9009c9cd4e672a8a57355850897ea1",
-    "rig_artifacts": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-main2c0-20261101/remaining"
+    "rig_artifacts": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-main2c0-20261101/remaining"
   },
   "timing": {
-    "rig_artifacts": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-main2c0-20261101/timing",
+    "rig_artifacts": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-main2c0-20261101/timing",
     "execution_sha256": "722d92483b4f6b5efef17183f59e50ee512a2b1cc13088286c02c7114beb8383",
     "activity_sha256": "48a253313632a461af1103eda5487b8f0660acde388991d67944e21f4cc513cd",
     "plan_sha256": "5c1cf02f7d67a7aaa493ef6ff6c1500c8902a874a09c29c945cd8b1f7f3bce54",
@@ -1163,12 +1163,12 @@
   },
   "radeon_isa": {
     "started": 1793486836.9548392,
-    "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-main961-20261031\\build-q1-resume\\Release\\llmx-backend-vulkan-test.exe",
+    "source": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-main961-20261031\\build-q1-resume\\Release\\llmx-backend-vulkan-test.exe",
     "sha256": "cea070e04eba48aa138fec35f872fc8419fe1fed718a0df3073951753c50e5de",
     "argv": [
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\q1-main2c0-20261101\\radeon-isa-v1\\llmx-backend-vulkan-test.exe",
+      "<home>\\Desktop\\Projects\\llmx\\scratch\\q1-main2c0-20261101\\radeon-isa-v1\\llmx-backend-vulkan-test.exe",
       "--isa",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\q1-main2c0-20261101\\radeon-isa-v1\\isa"
+      "<home>\\Desktop\\Projects\\llmx\\scratch\\q1-main2c0-20261101\\radeon-isa-v1\\isa"
     ],
     "completed": true,
     "scope": "Required fresh-path Radeon ISA and native diagnostics; not a performance comparison",
@@ -1260,12 +1260,12 @@
     "execution_sha256": "7b0d6c43550a11cc31482423bca615f11b5f8e3dd67d4f136dc00fc84dc3e1a0",
     "raw_comparison_sha256": "fd3127722f642dde7c3b4271622454eaaaabf6aae8ecf0bfeb6a5df5363b23cb",
     "chat_comparison_sha256": "65ae5330f2065b9f6871e196d4a95a1bae3dbf2c8e4aa55315643c96fa3c0354",
-    "rig_artifacts": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-main2c0-20261101/depth-mi50-v2"
+    "rig_artifacts": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-main2c0-20261101/depth-mi50-v2"
   },
   "mi50_isa": {
     "passed": true,
     "log_sha256": "11b70e031f22ef22c8ac656a736d73b64fe2c71ee801a1af6dfe3b6f65a1ca9a",
-    "rig_artifacts": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-main2c0-20261101/depth-mi50-v2/isa"
+    "rig_artifacts": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-main2c0-20261101/depth-mi50-v2/isa"
   },
   "splits": {
     "layer2": {

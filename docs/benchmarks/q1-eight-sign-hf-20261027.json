@@ -120,7 +120,7 @@
   "sources_unchanged": true,
   "models_unchanged": true,
   "container_removed": true,
-  "raw_directory": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-eight-sign-hf-v1",
+  "raw_directory": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-eight-sign-hf-v1",
   "artifacts": {
     "results\\execution.json": "e239cdf77782b76c05798bfaad8e38197c5f890d34d6ae29c4d2552aabcb97e1",
     "supervisor.json": "cd3dc8b943ec81cf51ec75894149b248ee1f968fc9603e12b1d693adc742871e",

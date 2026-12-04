@@ -1,6 +1,6 @@
 {
   "archive": {
-    "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/q4-range-current-20260928.tar.gz",
+    "path": "<work>/llmx-p2-x-mxfp4-cpu/q4-range-current-20260928.tar.gz",
     "sha256": "17fe8e0c57bfe1830b017b89127deb760c2253004044d61ea37518e39eb24bd1",
     "bytes": 20989969,
     "members": 10
@@ -102,9 +102,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q4-current-20260928",
+          "<home>\\AppData\\Local\\Temp\\llmx-q4-current-20260928",
           "-B",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q4-final-20260928\\build-windows",
+          "<home>\\AppData\\Local\\Temp\\llmx-q4-final-20260928\\build-windows",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -122,7 +122,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q4-final-20260928\\build-windows",
+          "<home>\\AppData\\Local\\Temp\\llmx-q4-final-20260928\\build-windows",
           "--config",
           "Release",
           "--parallel",
@@ -138,7 +138,7 @@
         "command": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q4-final-20260928\\build-windows",
+          "<home>\\AppData\\Local\\Temp\\llmx-q4-final-20260928\\build-windows",
           "-C",
           "Release",
           "--output-on-failure"
@@ -156,7 +156,7 @@
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q4-final-20260928\\build-windows\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-q4-final-20260928\\build-windows\\Release\\llmx.exe",
           "--no-perf-floor",
           "--require-tools",
           "--require-baseline"
@@ -168,7 +168,7 @@
       }
     ],
     "exe": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q4-final-20260928\\build-windows\\Release\\llmx.exe",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-q4-final-20260928\\build-windows\\Release\\llmx.exe",
       "sha256": "5636779647a571e8831766620644fc85732fdc0429db11e295722f4b0044b8e9",
       "version": "llmx 0.1.0+ga7d82d2d9635.dirty",
       "newer_than_sources": true

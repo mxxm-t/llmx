@@ -1,6 +1,6 @@
 {
   "scope": "Actual RADV MI50 final shader instruction capture of frozen four-value Q1/Q2 rows. Diagnostic test only, original runtime/libraries/shaders unchanged.",
-  "receipt": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/row-four-isa-v1/out/execution.json",
+  "receipt": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/row-four-isa-v1/out/execution.json",
   "receipt_sha256": "e16bfcb7778fd03f1b3649df92bf4b63d88c2c91517eaa3d4b19a096b6f3db79",
   "runtime_sha256": "dedef34a6714b2a1e60289a4335195aa47736c79da6c16e4438b5743562b77bf",
   "isa_files": {

@@ -1,6 +1,6 @@
 {
   "status": "APPROVED_FOR_BOUNDED_MODEL_SCREEN",
-  "reviewer": "XDEV root",
+  "reviewer": "a developer root",
   "scope": "Exact native E/F pair, MI50 c3 with pinned Mesa, P4096/G256 exploratory model cohort. Not merge qualification.",
   "finding": "Raw Q2 row SPIR-V differs, but the captured WG64 four-row driver machine code, full ISA text and resources are identical. Q2 tile code changes as intended. All other generated shader modules match.",
   "original_build_status": "FAIL",

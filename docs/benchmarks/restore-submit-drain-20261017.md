@@ -41,7 +41,7 @@ The small differences are one timing round, without a layout perturbation contro
 
 ## Retained evidence
 
-Rig evidence remains under `/zpool1/llmx-xdev-restore-submit-20261017`; local small records remain under `.tmp-restore-submit-gate-20261017`. Large identity binaries stay on the rig. The compact gate index SHA256 is `cf53ada7c14ca76be5e148e82981016d06caf8d8e9fb3a5e0a3e6203a9204407`.
+Rig evidence remains under `<pool>/llmx-xdev-restore-submit-20261017`; local small records remain under `.tmp-restore-submit-gate-20261017`. Large identity binaries stay on the rig. The compact gate index SHA256 is `cf53ada7c14ca76be5e148e82981016d06caf8d8e9fb3a5e0a3e6203a9204407`.
 
 | Record | SHA256 |
 | --- | --- | --- |

@@ -19,9 +19,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\source",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\source",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-build",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-build",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -36,7 +36,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-build",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-build",
           "--config",
           "Release",
           "--target",
@@ -51,16 +51,16 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-rig-main4\\main4-qualification\\operator-profile-v1\\input",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-rig-main4\\main4-qualification\\operator-profile-v1\\input",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build",
           "-G",
           "Visual Studio 18 2026",
           "-A",
           "x64",
-          "-DLLMX_SOURCE_ROOT=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\source",
-          "-DLLMX_GENERATED_DIR=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-build\\generated",
-          "-DLLMX_FROZEN_VULKAN_LIBRARY=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-build\\Release\\llmx-vulkan.lib"
+          "-DLLMX_SOURCE_ROOT=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\source",
+          "-DLLMX_GENERATED_DIR=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-build\\generated",
+          "-DLLMX_FROZEN_VULKAN_LIBRARY=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-build\\Release\\llmx-vulkan.lib"
         ],
         "exit": 0,
         "seconds": 4.048898458480835
@@ -69,7 +69,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build",
           "--config",
           "Release",
           "--target",
@@ -151,7 +151,7 @@
   },
   "native": {
     "command": [
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-build\\Release\\llmx-nvfp4-test.exe",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-build\\Release\\llmx-nvfp4-test.exe",
       "--vulkan"
     ],
     "binary_sha256": "1cde96de9c57dd2ad18fec86ecb09d6a090257768e3298f4b95c38797d0b93d8",
@@ -187,7 +187,7 @@
             "arm": "baseline",
             "warmup": true,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -195,7 +195,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\warmup-baseline"
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\warmup-baseline"
             ],
             "start": 1792961876.4641917,
             "monotonic_start": 2457624.0688868,
@@ -213,7 +213,7 @@
             "arm": "experimental",
             "warmup": true,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -221,7 +221,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\warmup-experimental"
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\warmup-experimental"
             ],
             "start": 1792961876.902244,
             "monotonic_start": 2457624.5073317,
@@ -239,7 +239,7 @@
             "arm": "baseline",
             "warmup": false,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -247,7 +247,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\measured-0-baseline"
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\measured-0-baseline"
             ],
             "start": 1792961877.2610595,
             "monotonic_start": 2457624.8664066,
@@ -265,7 +265,7 @@
             "arm": "experimental",
             "warmup": false,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -273,7 +273,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\measured-1-experimental"
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\measured-1-experimental"
             ],
             "start": 1792961877.5593305,
             "monotonic_start": 2457625.1639675,
@@ -291,7 +291,7 @@
             "arm": "experimental",
             "warmup": false,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -299,7 +299,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\measured-2-experimental"
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\measured-2-experimental"
             ],
             "start": 1792961877.8271587,
             "monotonic_start": 2457625.4321946,
@@ -317,7 +317,7 @@
             "arm": "baseline",
             "warmup": false,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -325,7 +325,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\measured-3-baseline"
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\measured-3-baseline"
             ],
             "start": 1792961878.0884445,
             "monotonic_start": 2457625.6935118,
@@ -345,7 +345,7 @@
             "arm": "baseline",
             "warmup": false,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -353,7 +353,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\diagnostic-baseline",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\diagnostic-baseline",
               "--diagnostic"
             ],
             "start": 1792961878.3626451,
@@ -374,7 +374,7 @@
             "arm": "experimental",
             "warmup": false,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -382,7 +382,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\diagnostic-experimental",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\diagnostic-experimental",
               "--diagnostic"
             ],
             "start": 1792961878.5964425,
@@ -412,12 +412,12 @@
         "monitor": {
           "pid": 85772,
           "command": [
-            "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\tools\\monitor_windows.py",
+            "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\tools\\monitor_windows.py",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\activity.jsonl",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\activity.jsonl",
             "--stop-file",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\monitor.stop",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-1\\monitor.stop",
             "--seconds",
             "120",
             "--interval",
@@ -620,7 +620,7 @@
             "arm": "baseline",
             "warmup": true,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -628,7 +628,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\warmup-baseline"
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\warmup-baseline"
             ],
             "start": 1792961890.496256,
             "monotonic_start": 2457638.1008938,
@@ -646,7 +646,7 @@
             "arm": "experimental",
             "warmup": true,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -654,7 +654,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\warmup-experimental"
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\warmup-experimental"
             ],
             "start": 1792961891.1707327,
             "monotonic_start": 2457638.7754364,
@@ -672,7 +672,7 @@
             "arm": "baseline",
             "warmup": false,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -680,7 +680,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\measured-0-baseline"
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\measured-0-baseline"
             ],
             "start": 1792961891.9379473,
             "monotonic_start": 2457639.542934,
@@ -698,7 +698,7 @@
             "arm": "experimental",
             "warmup": false,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -706,7 +706,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\measured-1-experimental"
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\measured-1-experimental"
             ],
             "start": 1792961892.620373,
             "monotonic_start": 2457640.2250151,
@@ -724,7 +724,7 @@
             "arm": "experimental",
             "warmup": false,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -732,7 +732,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\measured-2-experimental"
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\measured-2-experimental"
             ],
             "start": 1792961893.3142178,
             "monotonic_start": 2457640.9192079,
@@ -750,7 +750,7 @@
             "arm": "baseline",
             "warmup": false,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -758,7 +758,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\measured-3-baseline"
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\measured-3-baseline"
             ],
             "start": 1792961893.9692702,
             "monotonic_start": 2457641.5740535,
@@ -778,7 +778,7 @@
             "arm": "baseline",
             "warmup": false,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\baseline\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -786,7 +786,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\diagnostic-baseline",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\diagnostic-baseline",
               "--diagnostic"
             ],
             "start": 1792961894.6454248,
@@ -807,7 +807,7 @@
             "arm": "experimental",
             "warmup": false,
             "command": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\windows-probe-build\\Release\\nvfp4-tile-probe.exe",
               "--case",
               "1024x896",
               "--columns",
@@ -815,7 +815,7 @@
               "--iterations",
               "1000",
               "--output",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\diagnostic-experimental",
+              "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\diagnostic-experimental",
               "--diagnostic"
             ],
             "start": 1792961894.8697631,
@@ -845,12 +845,12 @@
         "monitor": {
           "pid": 30392,
           "command": [
-            "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\tools\\monitor_windows.py",
+            "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\tools\\monitor_windows.py",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\activity.jsonl",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\activity.jsonl",
             "--stop-file",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\monitor.stop",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv-decode-constant\\radeon-columns-512\\monitor.stop",
             "--seconds",
             "120",
             "--interval",

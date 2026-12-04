@@ -106,7 +106,7 @@
       },
       "arm": {
         "base": {
-          "tree": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq4-row-screen-base-20261020",
+          "tree": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq4-row-screen-base-20261020",
           "head": "db1fefd2d23fd39eed84b18a728d6bde46e39ef6",
           "status": "",
           "version": "llmx 0.1.0+gdb1fefd2d23f numerics 78d813abd846ba87",
@@ -116,7 +116,7 @@
           "weight_source_sha256": "dfb2857558cfe88a1d3f4a204741e36d9c012b806050c213a21aba07c47124ce"
         },
         "candidate": {
-          "tree": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq4-row-screen-candidate-20261020",
+          "tree": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq4-row-screen-candidate-20261020",
           "head": "2e2aaf3faa6ea0a7e8cc58306b081b880915c38a",
           "status": "",
           "version": "llmx 0.1.0+g2e2aaf3faa6e numerics 641d88120ae398b6",

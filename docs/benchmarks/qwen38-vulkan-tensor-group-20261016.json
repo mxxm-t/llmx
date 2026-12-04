@@ -3,7 +3,7 @@
   "base": "86f9222485ef5a8806af4bed24d8872ce8c96303",
   "runtime_changed": false,
   "test_source_sha256": "dbfced9c5c168297eabfde5c93b973e179078afa0a407d72c2cce12f1c2f23ac",
-  "rig_source": "/zpool1/llmx-xdev-flash-20261015/build-qwen4exp/tensor-group-20261016/source",
+  "rig_source": "<pool>/llmx-xdev-flash-20261015/build-qwen4exp/tensor-group-20261016/source",
   "rig_container": "llmx-xdev-flash-release-20261015",
   "rig_build": [
     {
@@ -448,7 +448,7 @@
   ],
   "windows_consumer": {
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-X",
       "utf8",
       "tests/run_tests.py",

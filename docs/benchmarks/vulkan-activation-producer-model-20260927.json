@@ -146,9 +146,9 @@
       "core=0",
       "--device=/dev/dri/renderD132",
       "-v",
-      "/opt/claude-work/llmx-p2-x-mxfp4-vulkan:/work",
+      "<work>/llmx-p2-x-mxfp4-vulkan:/work",
       "-v",
-      "/opt/claude-work/llmx-vulkan-mi50/models:/models:ro",
+      "<work>/llmx-vulkan-mi50/models:/models:ro",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "timeout",
       "--kill-after=10s",
@@ -5393,7 +5393,7 @@
     "Consumer float controls, complete HF/performance and hosted gates remain",
     "First harness used unsupported CLI spelling --device 0; failure retained, corrected to vulkan:0 without changing runtime builds or bounds"
   ],
-  "raw_archive": "/opt/claude-work/llmx-p2-x-mxfp4-vulkan/vulkan-activation-producer-model-20260927.tar.gz",
+  "raw_archive": "<work>/llmx-p2-x-mxfp4-vulkan/vulkan-activation-producer-model-20260927.tar.gz",
   "raw_archive_sha256": "91e51582f967444a1ea6c17636977531cab55627e83a381195f5ae7fbab79415",
   "raw_archive_bytes": 1030393932,
   "logit_values_per_arm_per_repeat": 60774400

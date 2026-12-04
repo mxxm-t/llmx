@@ -1,7 +1,7 @@
 {
   "scope": "Live progress only. Not a completed reference or correctness pass.",
   "captured_unix": 1793537656.5699868,
-  "remote_output": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-resume-v1/out-resume-002",
+  "remote_output": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-resume-v1/out-resume-002",
   "container_id": "e2b39b218d098a151fcdb9da265b25a168853e496843b450ae6ea61076fcc009",
   "container_state": {
     "Status": "running",

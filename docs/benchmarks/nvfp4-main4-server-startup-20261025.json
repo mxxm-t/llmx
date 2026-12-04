@@ -4,7 +4,7 @@
   "binary_sha256": "ff502118da025836295ad7bac3f788ebc475e76f847f70c302e5dceb5d6285e4",
   "version": {
     "argv": [
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-vulkan\\Release\\llmx.exe",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-vulkan\\Release\\llmx.exe",
       "--version"
     ],
     "exit_code": 0,
@@ -44,9 +44,9 @@
     "minimum_available_commit_bytes": 64308613120,
     "peak_child_private_bytes": 11036553216
   },
-  "coordination": "LDEV 17:51 granted exclusive two-minute slot; XDEV claimed 17:52 and released 17:53",
+  "coordination": "a developer 17:51 granted exclusive two-minute slot; a developer claimed 17:52 and released 17:53",
   "availability": "Launcher refused any pre-existing llmx.exe; no GPU counter series was recorded",
-  "original_failure_disposition": "F2DEV 17:53 classified as contention. No failure-time memory/GPU/process sample exists for the original failure, so its specific cause remains unproven by this reproduction.",
+  "original_failure_disposition": "the reviewer 17:53 classified as contention. No failure-time memory/GPU/process sample exists for the original failure, so its specific cause remains unproven by this reproduction.",
   "artifact_directory": "build-nvfp4-research\\server-startup-repro",
   "artifacts": {
     "server-model-startup-20261025T175217Z-54620.json": "053f0bde32d5d152c8f1ec6f4abdef169e2f8443c6b20eabc68b73bf53bddd2e",

@@ -6,11 +6,11 @@
   "version": "llmx 0.1.0+ge8e1dacc817c.dirty numerics 98bf6b691a333807",
   "binaries": {
     "llmx.exe": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-d0c-20261024\\build-integration\\Release\\llmx.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-d0c-20261024\\build-integration\\Release\\llmx.exe",
       "sha256": "0d64e13e1e86d5f771641363de1fd2d3fc4c50d03a11601f4973533a8da37706"
     },
     "llmx-model-logits.exe": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-d0c-20261024\\build-integration\\Release\\llmx-model-logits.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-d0c-20261024\\build-integration\\Release\\llmx-model-logits.exe",
       "sha256": "e3734e2f9aad5cfe50cb377eef0d17ada30a2b959a4c78a18cda474a209f9e16"
     }
   },

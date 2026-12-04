@@ -35,7 +35,7 @@
     "repo_digest": [
       "python@sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de"
     ],
-    "python_environment": "/opt/claude-work/llmx-p2-qp-hf",
+    "python_environment": "<work>/llmx-p2-qp-hf",
     "packages": {
       "torch": "2.5.1+cpu",
       "transformers": "4.55.2",
@@ -100,13 +100,13 @@
       "-e",
       "MKL_NUM_THREADS=1",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/iq2-xxs-xs-20261023/hf-reference-v1/source:/w:ro",
+      "<pool>/llmx-xdev-quant-20261020/iq2-xxs-xs-20261023/hf-reference-v1/source:/w:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/iq2-xxs-xs-20261023/hf-reference-v1:/bundle:ro",
+      "<pool>/llmx-xdev-quant-20261020/iq2-xxs-xs-20261023/hf-reference-v1:/bundle:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/iq2-xxs-xs-20261023/hf-reference-v1/out:/out",
+      "<pool>/llmx-xdev-quant-20261020/iq2-xxs-xs-20261023/hf-reference-v1/out:/out",
       "-v",
-      "/opt/claude-work/llmx-p2-qp-hf:/hf:ro",
+      "<work>/llmx-p2-qp-hf:/hf:ro",
       "-w",
       "/w",
       "sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de",

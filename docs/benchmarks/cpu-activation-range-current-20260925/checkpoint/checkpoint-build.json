@@ -5,9 +5,9 @@
       "argv": [
         "cmake",
         "-S",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925",
+        "<home>\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925",
         "-B",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925\\build-checkpoint",
+        "<home>\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925\\build-checkpoint",
         "-G",
         "Visual Studio 18 2026",
         "-A",
@@ -16,14 +16,14 @@
         "-DLLMX_HAS_BACKEND_VULKAN=OFF"
       ],
       "exit": 0,
-      "log": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-current-evidence-20260925\\checkpoint-configure.log",
-      "sha256": "9adfd8bc999c41db772d932f033aac32fbd624885c3d3b10ff8ede0db6ba4ed9"
+      "log": "<home>\\AppData\\Local\\Temp\\llmx-activation-current-evidence-20260925\\checkpoint-configure.log",
+      "sha256": "8e7f4ff3d74ef34a2707b375dd622a883e1cfd5a699ac6dad680fc3b55a552cd"
     },
     {
       "argv": [
         "cmake",
         "--build",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925\\build-checkpoint",
+        "<home>\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925\\build-checkpoint",
         "--config",
         "Release",
         "--parallel",
@@ -32,8 +32,8 @@
         "llmx"
       ],
       "exit": 0,
-      "log": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-current-evidence-20260925\\checkpoint-build.log",
-      "sha256": "a4320721f12943601e0f271eada8fe99fbdebe319a83258da35459ad0d724420"
+      "log": "<home>\\AppData\\Local\\Temp\\llmx-activation-current-evidence-20260925\\checkpoint-build.log",
+      "sha256": "e8b590e94f7558f968db518fab8020a72c6408077dcde0e324e3ca975eddbf03"
     }
   ]
 }

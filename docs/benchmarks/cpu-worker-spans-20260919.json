@@ -41,18 +41,18 @@
   },
   "models": {
    "q8": {
-    "path_at_run": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+    "path_at_run": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
     "previously_recorded_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
     "hash_provenance": "Existing pinned asset digest; no model rehash during probe"
    },
    "f32": {
-    "path_at_run": "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+    "path_at_run": "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
     "previously_recorded_sha256": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265",
     "hash_provenance": "Existing pinned asset digest; no model rehash during probe"
    }
   },
   "tokens": {
-   "path_at_run": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+   "path_at_run": "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
    "sha256": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59",
    "file_text": "284 8397 425 10965 465 284 715 8397 425 10965 465 374 458 6364 4531 1154 12425 323 33496 12089 659 1260 1030 264 8640 569 12 31 39400 3476 389 279 12425 4013 576 8596 304 220 17 15 15 15 659 1096 572 8110 553 264 39400 3476 304 279 1486 6252 2382 5326 553 21315 75923 1154 892 572 10660 304 220 17 15 15 16 518 279 16194 7154 26221 659 1260 1030 264 8640 3476 304 279 12425 4013 20207 3757 1581 291 3... [1138 chars]",
    "ids": [
@@ -934,10 +934,10 @@
      "arm": "control",
      "mode": "plain",
      "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-spans\\control-plain.exe",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-spans\\q8-pair0-control-plain.f32"
+      "<home>\\AppData\\Local\\Temp\\llmx-worker-spans\\control-plain.exe",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+      "<home>\\AppData\\Local\\Temp\\llmx-worker-spans\\q8-pair0-control-plain.f32"
      ],
      "pp_ms": 629.0211,
      "tg_ms": 796.4194,
@@ -951,10 +951,10 @@
      "arm": "current",
      "mode": "spans",
      "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-spans\\current-spans.exe",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-spans\\f32-pair2-current-spans.f32"
+      "<home>\\AppData\\Local\\Temp\\llmx-worker-spans\\current-spans.exe",
+      "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+      "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+      "<home>\\AppData\\Local\\Temp\\llmx-worker-spans\\f32-pair2-current-spans.f32"
      ],
      "pp_ms": 625.8103,
      "tg_ms": 2632.2441,
@@ -1915,7 +1915,7 @@
    "worker_spans.hpp": "c91406dae7bd701e6b8711a1a49614db11d77c7f07642cf1a04a70e3c6cdea65"
   },
   "reproduction": {
-   "scratch_at_run": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-spans",
+   "scratch_at_run": "<home>\\AppData\\Local\\Temp\\llmx-worker-spans",
    "steps": [
     "Export src/ from each pinned llmx source revision into control/current snapshots",
     "Apply the archived arm patch only to an instrumented copy; retain original snapshots for plain mode",
@@ -1963,7 +1963,7 @@
     "build.bat": {
      "file_sha256": "8411ed06f1ce4ee57842e947a93c99aa562bc28cc84204c568d42ece0af629ea",
      "text_lf_sha256": "44904641d1481e1c04337f2cdb829fb2a7494758680f8272acd4047921510882",
-     "text": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /W4 /DLLMX_SPANS=0 /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control\\src\" /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-spans\" \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-spans\\spans.cpp\" /Fe:\"C:\\Users\\... [2257 chars]"
+     "text": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /W4 /DLLMX_SPANS=0 /I\"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control\\src\" /I\"<home>\\AppData\\Local\\Temp\\llmx-worker-spans\" \"<home>\\AppData\\Local\\Temp\\llmx-worker-spans\\spans.cpp\" /Fe:\"<home>\\... [2257 chars]"
     },
     "run.py": {
      "file_sha256": "355899bb16e153c9c6a324b220b56d8dd9ee19e0353b360df4619522b079b20f",
@@ -1983,10 +1983,10 @@
     "archive.py": {
      "file_sha256": "3bb03455fe0c083abddd77b773967b94b5721a5926824f820deb029ac7399566",
      "text_lf_sha256": "3bb03455fe0c083abddd77b773967b94b5721a5926824f820deb029ac7399566",
-     "text": "from pathlib import Path\nimport hashlib, json, subprocess\n\nr = Path(__file__).resolve().parent\nrepo = Path('C:/Users/Marko/Desktop/Projects/llmx')\ndef sha(p):\n    return hashlib.sha256(p.read_bytes()).hexdigest()\ndef load(name):\n    return json.loads((r / name).read_text())\nmanifest = load('manifest.json')\nsources = ['spans.cpp', 'worker_spans.hpp', 'fault.cpp', 'control.patch',\n           'curren... [8647 chars]"
+     "text": "from pathlib import Path\nimport hashlib, json, subprocess\n\nr = Path(__file__).resolve().parent\nrepo = Path('<home>/Desktop/Projects/llmx')\ndef sha(p):\n    return hashlib.sha256(p.read_bytes()).hexdigest()\ndef load(name):\n    return json.loads((r / name).read_text())\nmanifest = load('manifest.json')\nsources = ['spans.cpp', 'worker_spans.hpp', 'fault.cpp', 'control.patch',\n           'curren... [8647 chars]"
     }
    },
-   "build_log": "spans.cpp\nspans.cpp\nC:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-spans\\worker_spans.hpp(11): warning C4324: 'worker_probe::Participant': structure was padded due to alignment specifier\nC:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-spans\\worker_spans.hpp(12): warning C4324: 'worker_probe::Record': structure was padded due to alignment specifier\nspans.cpp\nspans.cpp\nC:\\Users\\Marko\\AppData\\Local\\Temp... [1131 chars]",
+   "build_log": "spans.cpp\nspans.cpp\n<home>\\AppData\\Local\\Temp\\llmx-worker-spans\\worker_spans.hpp(11): warning C4324: 'worker_probe::Participant': structure was padded due to alignment specifier\n<home>\\AppData\\Local\\Temp\\llmx-worker-spans\\worker_spans.hpp(12): warning C4324: 'worker_probe::Record': structure was padded due to alignment specifier\nspans.cpp\nspans.cpp\n<home>\\AppData\\Local\\Temp... [1131 chars]",
    "initial_build_failure_log": "\u02d9\u017ec\u0000m\u0000d\u0000 \u0000:\u0000 \u0000'\u0000v\u0000s\u0000w\u0000h\u0000e\u0000r\u0000e\u0000.\u0000e\u0000x\u0000e\u0000'\u0000 \u0000i\u0000s\u0000 \u0000n\u0000o\u0000t\u0000 \u0000r\u0000e\u0000c\u0000o\u0000g\u0000n\u0000i\u0000z\u0000e\u0000d\u0000 \u0000a\u0000s\u0000 \u0000a\u0000n\u0000 \u0000i\u0000n\u0000t\u0000e\u0000r\u0000n\u0000a\u0000l\u0000 \u0000o\u0000r\u0000 \u0000e\u0000x\u0000t\u0000e\u0000r\u0000n\u0000a\u0000l\u0000 \u0000c\u0000o\u0000m\u0000m\u0000a\u0000n\u0000d\u0000,\u0000\n\u0000\n\u0000A\u0000t\u0000 \u0000l\u0000i\u0000n\u0000e\u0000:\u00001\u00002\u00003\u0000 \u0000c\u0000h\u0000a\u0000r\u0000:\u00001\u0000\n\u0000\n\u0000+\u0000 \u0000c\u0000m\u0000d\u0000 \u0000/\u0000c\u0000 \u0000\"\u0000$\u0000e\u0000n\u0000v\u0000:\u0000T\u0000E\u0000M\u0000P\u0000/\u0000l\u0000l\u0000m\u0000x\u0000-\u0000w\u0000o\u0000r\u0000k\u0000e\u0000r\u0000-\u0000s\u0000p\u0000a\u0000n\u0000s\u0000/\u0000b\u0000u\u0000i\u0000l\u0000d\u0000.\u0000b\u0000a\u0000t\u0000\"\u0000 \u0000>\u0000 \u0000\"\u0000$\u0000e\u0000n\u0000v\u0000:\u0000T\u0000E\u0000M\u0000P\u0000/\u0000l\u0000l\u0000m\u0000x\u0000-\u0000w\u0000o\u0000r\u0000k\u0000 \u0000.\u0000.\u0000.\u0000\n\u0000\n\u0000+\u0000 \u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000~\u0000... [1438 chars]",
    "initial_build_failure_resolution": "Use cpu->threads_available() in shared harness because control Model lacks the getter"
   },

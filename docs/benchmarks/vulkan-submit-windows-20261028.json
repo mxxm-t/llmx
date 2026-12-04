@@ -106,7 +106,7 @@
       "llmx-qwen4exp-model-test": "70de37b66bf926a4ffbf6608b5a86cf4c31235b7f4f1f3904c93891ec453a7d2"
     }
   },
-  "artifact_root": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-shared-timeline-20261028\\build-landing-review-20261028",
+  "artifact_root": "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-shared-timeline-20261028\\build-landing-review-20261028",
   "files": {
     "backend-vulkan-ctest.log": "fba1745c5cc451d6e361524c3436d6fad826f5650e28c6a96cd4891a8f2c5ad6",
     "backend-vulkan.json": "1f22acdcab67ef07d082e3a41854a1bb4be98e23111a6318d35ed83fb3cbbb9b",

@@ -12,13 +12,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
         "--case",
         "1024x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\00-1024x896-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\00-1024x896-before"
       ],
       "start": 1792892673.7881145,
       "log": "00-1024x896-before.log",
@@ -45,13 +45,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
         "--case",
         "1024x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\01-1024x896-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\01-1024x896-after"
       ],
       "start": 1792892674.4441004,
       "log": "01-1024x896-after.log",
@@ -78,13 +78,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
         "--case",
         "1024x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\02-1024x896-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\02-1024x896-after"
       ],
       "start": 1792892675.6920624,
       "log": "02-1024x896-after.log",
@@ -111,13 +111,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
         "--case",
         "1024x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\03-1024x896-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\03-1024x896-before"
       ],
       "start": 1792892676.3490698,
       "log": "03-1024x896-before.log",
@@ -144,13 +144,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
         "--case",
         "1024x4096",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\04-1024x4096-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\04-1024x4096-before"
       ],
       "start": 1792892677.0106368,
       "log": "04-1024x4096-before.log",
@@ -177,13 +177,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
         "--case",
         "1024x4096",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\05-1024x4096-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\05-1024x4096-after"
       ],
       "start": 1792892678.5364146,
       "log": "05-1024x4096-after.log",
@@ -210,13 +210,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
         "--case",
         "1024x4096",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\06-1024x4096-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\06-1024x4096-after"
       ],
       "start": 1792892680.3176565,
       "log": "06-1024x4096-after.log",
@@ -243,13 +243,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
         "--case",
         "1024x4096",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\07-1024x4096-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\07-1024x4096-before"
       ],
       "start": 1792892681.7314315,
       "log": "07-1024x4096-before.log",
@@ -276,13 +276,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
         "--case",
         "3072x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\08-3072x896-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\08-3072x896-before"
       ],
       "start": 1792892683.8484943,
       "log": "08-3072x896-before.log",
@@ -309,13 +309,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
         "--case",
         "3072x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\09-3072x896-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\09-3072x896-after"
       ],
       "start": 1792892685.1180122,
       "log": "09-3072x896-after.log",
@@ -342,13 +342,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
         "--case",
         "3072x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\10-3072x896-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\10-3072x896-after"
       ],
       "start": 1792892686.2760673,
       "log": "10-3072x896-after.log",
@@ -375,13 +375,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
         "--case",
         "3072x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\11-3072x896-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\11-3072x896-before"
       ],
       "start": 1792892687.4644368,
       "log": "11-3072x896-before.log",
@@ -408,13 +408,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
         "--case",
         "1024x896-scaled",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\12-1024x896-scaled-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\12-1024x896-scaled-before"
       ],
       "start": 1792892688.722926,
       "log": "12-1024x896-scaled-before.log",
@@ -441,13 +441,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
         "--case",
         "1024x896-scaled",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\13-1024x896-scaled-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\13-1024x896-scaled-after"
       ],
       "start": 1792892689.408126,
       "log": "13-1024x896-scaled-after.log",
@@ -474,13 +474,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
         "--case",
         "1024x896-scaled",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\14-1024x896-scaled-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\14-1024x896-scaled-after"
       ],
       "start": 1792892690.0783858,
       "log": "14-1024x896-scaled-after.log",
@@ -507,13 +507,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
         "--case",
         "1024x896-scaled",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\15-1024x896-scaled-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\15-1024x896-scaled-before"
       ],
       "start": 1792892690.749979,
       "log": "15-1024x896-scaled-before.log",
@@ -540,13 +540,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
         "--case",
         "1024x4096-scaled",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\16-1024x4096-scaled-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\16-1024x4096-scaled-before"
       ],
       "start": 1792892691.6860497,
       "log": "16-1024x4096-scaled-before.log",
@@ -573,13 +573,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
         "--case",
         "1024x4096-scaled",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\17-1024x4096-scaled-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\17-1024x4096-scaled-after"
       ],
       "start": 1792892693.2045226,
       "log": "17-1024x4096-scaled-after.log",
@@ -606,13 +606,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
         "--case",
         "1024x4096-scaled",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\18-1024x4096-scaled-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\18-1024x4096-scaled-after"
       ],
       "start": 1792892694.57494,
       "log": "18-1024x4096-scaled-after.log",
@@ -639,13 +639,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
         "--case",
         "1024x4096-scaled",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\19-1024x4096-scaled-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\19-1024x4096-scaled-before"
       ],
       "start": 1792892696.0560386,
       "log": "19-1024x4096-scaled-before.log",
@@ -672,13 +672,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
         "--case",
         "3072x896-scaled",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\20-3072x896-scaled-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\20-3072x896-scaled-before"
       ],
       "start": 1792892697.5949109,
       "log": "20-3072x896-scaled-before.log",
@@ -705,13 +705,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
         "--case",
         "3072x896-scaled",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\21-3072x896-scaled-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\21-3072x896-scaled-after"
       ],
       "start": 1792892698.8753157,
       "log": "21-3072x896-scaled-after.log",
@@ -738,13 +738,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
         "--case",
         "3072x896-scaled",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\22-3072x896-scaled-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\22-3072x896-scaled-after"
       ],
       "start": 1792892700.0222445,
       "log": "22-3072x896-scaled-after.log",
@@ -771,13 +771,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
         "--case",
         "3072x896-scaled",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\23-3072x896-scaled-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\23-3072x896-scaled-before"
       ],
       "start": 1792892701.1375918,
       "log": "23-3072x896-scaled-before.log",
@@ -884,12 +884,12 @@
   "monitor": {
     "pid": 61776,
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\tools\\monitor_windows.py",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\tools\\monitor_windows.py",
       "--output",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\activity.jsonl",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\activity.jsonl",
       "--stop-file",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\monitor.stop",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-interleaved-columns-v1\\monitor.stop",
       "--seconds",
       "1200",
       "--interval",
@@ -1101,7 +1101,7 @@
       },
       "build": {
         "passed": true,
-        "isolated_source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\source",
+        "isolated_source": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\source",
         "shader_sha256": "f611e43ca52315a6d7f6929db8a4e119551a1a470e547a7332f802cba45737b6",
         "probe_object_sha256": "3bd9299768dc1fd9e7c1430492dd3abfd6b969135b8b937e8e1329558dc8fec9",
         "config_sha256": "475f1af77251431a7388c28cf42ab29e7a0b6537a982d6117b1838d0fa810e07",
@@ -1136,13 +1136,13 @@
           "case": "1024x896",
           "arm": "paired-k",
           "command": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
             "--case",
             "1024x896",
             "--iterations",
             "1",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-paired-k-1024x896"
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-paired-k-1024x896"
           ],
           "exit_code": 0,
           "seconds": 0.2190263271331787
@@ -1151,13 +1151,13 @@
           "case": "1024x896",
           "arm": "interleaved",
           "command": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
             "--case",
             "1024x896",
             "--iterations",
             "1",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-interleaved-1024x896"
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-interleaved-1024x896"
           ],
           "exit_code": 0,
           "seconds": 0.3617520332336426,
@@ -1168,13 +1168,13 @@
           "case": "1024x4096",
           "arm": "paired-k",
           "command": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
             "--case",
             "1024x4096",
             "--iterations",
             "1",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-paired-k-1024x4096"
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-paired-k-1024x4096"
           ],
           "exit_code": 0,
           "seconds": 0.20603442192077637
@@ -1183,13 +1183,13 @@
           "case": "1024x4096",
           "arm": "interleaved",
           "command": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
             "--case",
             "1024x4096",
             "--iterations",
             "1",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-interleaved-1024x4096"
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-interleaved-1024x4096"
           ],
           "exit_code": 0,
           "seconds": 0.36661267280578613,
@@ -1200,13 +1200,13 @@
           "case": "3072x896",
           "arm": "paired-k",
           "command": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
             "--case",
             "3072x896",
             "--iterations",
             "1",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-paired-k-3072x896"
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-paired-k-3072x896"
           ],
           "exit_code": 0,
           "seconds": 0.19326448440551758
@@ -1215,13 +1215,13 @@
           "case": "3072x896",
           "arm": "interleaved",
           "command": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
             "--case",
             "3072x896",
             "--iterations",
             "1",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-interleaved-3072x896"
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-interleaved-3072x896"
           ],
           "exit_code": 0,
           "seconds": 0.327970027923584,
@@ -1232,13 +1232,13 @@
           "case": "1024x896-scaled",
           "arm": "paired-k",
           "command": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
             "--case",
             "1024x896-scaled",
             "--iterations",
             "1",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-paired-k-1024x896-scaled"
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-paired-k-1024x896-scaled"
           ],
           "exit_code": 0,
           "seconds": 0.22406411170959473
@@ -1247,13 +1247,13 @@
           "case": "1024x896-scaled",
           "arm": "interleaved",
           "command": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
             "--case",
             "1024x896-scaled",
             "--iterations",
             "1",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-interleaved-1024x896-scaled"
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-interleaved-1024x896-scaled"
           ],
           "exit_code": 0,
           "seconds": 0.24355435371398926,
@@ -1264,13 +1264,13 @@
           "case": "1024x4096-scaled",
           "arm": "paired-k",
           "command": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
             "--case",
             "1024x4096-scaled",
             "--iterations",
             "1",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-paired-k-1024x4096-scaled"
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-paired-k-1024x4096-scaled"
           ],
           "exit_code": 0,
           "seconds": 0.2001791000366211
@@ -1279,13 +1279,13 @@
           "case": "1024x4096-scaled",
           "arm": "interleaved",
           "command": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
             "--case",
             "1024x4096-scaled",
             "--iterations",
             "1",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-interleaved-1024x4096-scaled"
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-interleaved-1024x4096-scaled"
           ],
           "exit_code": 0,
           "seconds": 0.40117335319519043,
@@ -1296,13 +1296,13 @@
           "case": "3072x896-scaled",
           "arm": "paired-k",
           "command": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\native-half-weight-candidate\\pins\\paired-k-probe.exe",
             "--case",
             "3072x896-scaled",
             "--iterations",
             "1",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-paired-k-3072x896-scaled"
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-paired-k-3072x896-scaled"
           ],
           "exit_code": 0,
           "seconds": 0.21856164932250977
@@ -1311,13 +1311,13 @@
           "case": "3072x896-scaled",
           "arm": "interleaved",
           "command": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\interleaved-probe.exe",
             "--case",
             "3072x896-scaled",
             "--iterations",
             "1",
             "--output",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-interleaved-3072x896-scaled"
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\interleaved-column-candidate\\smoke-interleaved-3072x896-scaled"
           ],
           "exit_code": 0,
           "seconds": 0.27902841567993164,

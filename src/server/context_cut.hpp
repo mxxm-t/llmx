@@ -132,7 +132,7 @@ struct TurnCut {
     enum class Refused { none, head, exchange } refused = Refused::none;
 };
 
-// The cut inside the newest turn, the one after the last of `starts`, where first_kept finds none (F2DEV and XDEV, 2026-10-20): the earlier turns go, the leading messages and the user message stay, and whole exchanges go oldest first.
+// The cut inside the newest turn, the one after the last of `starts`, where first_kept finds none (design review, 2026-10-20): the earlier turns go, the leading messages and the user message stay, and whole exchanges go oldest first.
 // An exchange starts at each of `exchanges` (an assistant message), so its calls and every result after it stay together; first_kept picks it over the turn alone, in the same steps, so a turn that grows within a step keeps its cut.
 inline TurnCut cut_inside(MessageEnds& end, const std::vector<char>& starts, const std::vector<char>& exchanges, size_t lead, size_t n, size_t fit, size_t step) {
     const size_t count = starts.size();

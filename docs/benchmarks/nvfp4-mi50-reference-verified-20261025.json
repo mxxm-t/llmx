@@ -43,7 +43,7 @@
     "after": {},
     "bundle_sha256": "7bc770d6153d9254cf228c2def947bdfecd875c0d2f27c68777958ba86bcfd19",
     "bundle_prerequisite": "0c7d0c42f9767102fb67bd17d9c2a0bd0262b592",
-    "local_bundle": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-research\\mi50-depth-ci\\branch-cleanup\\reference-workflow.bundle",
+    "local_bundle": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-research\\mi50-depth-ci\\branch-cleanup\\reference-workflow.bundle",
     "scope": "Completed independent HF reference workflow only. Main and other branches untouched; runtime qualification remains open."
   },
   "verification_script_sha256": "74e3278010bb9beffd96b0ca748c4051bd75cc610087fba76e5b5f942ea8a6c6"

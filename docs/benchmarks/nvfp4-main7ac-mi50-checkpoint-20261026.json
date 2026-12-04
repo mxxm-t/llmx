@@ -271,7 +271,7 @@
         "native_wide_f16": true
       },
       "scope": "Admission to the reviewed HF reference method, not a released-model correctness pass.",
-      "method": "The frozen source map enumerates 108 dense NVFP4 projections. Current source binding was reviewed in F2DEV 90b7ddaf1818 and corrected scope f4b9d8908517. The actual 16K workload witnesses its profile, native-F16 prompt class, F32 NVFP4 decode class, one-row block-int16 head and F16 KV writes. Timestamps aggregate kernel classes; they are not a separate per-module trace.",
+      "method": "The frozen source map enumerates 108 dense NVFP4 projections. Current source binding was reviewed in the reviewer 90b7ddaf1818 and corrected scope f4b9d8908517. The actual 16K workload witnesses its profile, native-F16 prompt class, F32 NVFP4 decode class, one-row block-int16 head and F16 KV writes. Timestamps aggregate kernel classes; they are not a separate per-module trace.",
       "approvals": [
         "a07421678575",
         "90b7ddaf1818",
@@ -1373,10 +1373,10 @@
       "status": "assigned",
       "scope": "nvfp4-main7ac-mx-20261026",
       "plan_sha256": "cc371926cdd21997f978ba9b2bb06fc9f0f6c9002ca1f615c6c92531ff459cf6",
-      "coordination_reference": "LDEV TUI 50fae684da3a plus standing owner free-device authority; rfd2 finished, CPUs4,5,12,13 verified free; xdev-g8b-GO  UTC",
+      "coordination_reference": "a developer TUI 50fae684da3a plus standing owner free-device authority; rfd2 finished, CPUs4,5,12,13 verified free; xdev-g8b-GO  UTC",
       "prior_reservations_released": true,
       "release_sentinels": [
-        "/zpool1/llmx-ldev-scratch/slots/xdev-g8b-GO"
+        "<pool>/llmx-ldev-scratch/slots/xdev-g8b-GO"
       ],
       "not_before_utc": "2026-10-26T12:05:19.881871+00:00",
       "not_after_utc": "2026-10-26T12:35:19.881871+00:00",

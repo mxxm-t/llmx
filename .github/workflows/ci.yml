@@ -17,7 +17,7 @@ concurrency:
 jobs:
   scope:
     name: Check main push scope
-    # On Gitea only pull requests and manual runs run, and a push there starts no job.
+    # On the mirror only pull requests and manual runs run, and a push there starts no job.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.server_url == 'https://github.com'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -55,7 +55,7 @@ jobs:
     timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 120 || matrix.os == 'windows-2022' && 120 || 75 }}
     strategy:
       fail-fast: false
-      # Gitea has Linux runners only, so there the matrix is its Ubuntu entry alone.
+      # The mirror has Linux runners only, so there the matrix is its Ubuntu entry alone.
       matrix:
         include: ${{ fromJSON(github.server_url == 'https://github.com' && '[{"os":"ubuntu-24.04","executable":"build/llmx"},{"os":"windows-2022","executable":"build/Release/llmx.exe"},{"os":"macos-15-intel","executable":"build/llmx"}]' || '[{"os":"ubuntu-24.04","executable":"build/llmx"}]') }}
     steps:

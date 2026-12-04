@@ -9,7 +9,7 @@
     "source_receipt_sha256": "d2e138833eb0dac26954948079b240bc0e92e724422e56ad6628d097faedb2cb"
   },
   "source": {
-    "frozen_prior_root": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2",
+    "frozen_prior_root": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2",
     "prior_build_result_sha256": "774a5e748b24141bf75b556c5f58069a4c287ac29f2788795b7615d149e6d1d3",
     "before_source_manifest_sha256": "d6f70e91fc3dd01f56e05ce018ee344a8e199b6fa3ec477b1af86ff48981dfea",
     "after_source_manifest_sha256": "4e0396314b1867cb18dc2b5e0d49db39979923a4af93b95d66bbc19997b31cd8",

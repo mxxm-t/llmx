@@ -2,7 +2,7 @@
   "scope": "IQ3_S packed int16 development screen, not complete merge qualification",
   "base": "30b9be7ed01c77f3ee1b3b4f27d57c29b9aa7fac",
   "source_archive_sha256": "acf4627936c122322db5534eb8fc0320bd00b4d1ae978aa0d4661d9c038ed6d6",
-  "rig_path": "/zpool1/llmx-xdev-quant-20261020/iq3-s-20261021/packed2-screen-20261022",
+  "rig_path": "<pool>/llmx-xdev-quant-20261020/iq3-s-20261021/packed2-screen-20261022",
   "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
   "environment": {
     "guard": {

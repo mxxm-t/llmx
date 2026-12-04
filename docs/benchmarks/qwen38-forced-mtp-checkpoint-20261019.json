@@ -141,7 +141,7 @@
     "Released HF correctness remains 492/512 accepted against required 512/512; no threshold or reference change."
   ],
   "artifacts": {
-    "rig": "/zpool1/llmx-xdev-flash-restore-20261019/forced-draft-20261019",
+    "rig": "<pool>/llmx-xdev-flash-restore-20261019/forced-draft-20261019",
     "archive_sha256": "8144bc9fb5fc80535278bc9703977b96a645206f87e4b50c1fe35622c34113eb",
     "harness_manifest_sha256": "31c46026ffb57f02ba537c7f1591a8efd7c091656d1d4791319b90ae8e50708a",
     "files_sha256": {

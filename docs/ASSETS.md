@@ -26,7 +26,7 @@ were already summaries when archived and explicitly have no raw copy; their
 summary cannot reconstruct the omitted payloads.
 
 Raw payloads live outside the repository, under
-`C:/Users/Marko/Desktop/Projects/llmx-evidence/`. A source tree should not
+`<home>/Desktop/Projects/llmx-evidence/`. A source tree should not
 carry 119 MB of measurement traces that every clone pays for; it should carry
 what the documents cite.
 
@@ -316,7 +316,7 @@ identity. All 25 Markdown files are reviewed at this checkpoint.
 Models are kept in the LM Studio model directory:
 
 ```
-C:\Users\Marko\.lmstudio\models\
+<home>\.lmstudio\models\
 ```
 
 The [quant registry](src/quant-quant.md) lists the implemented tensor decoders.
@@ -350,7 +350,7 @@ can't cover - e.g. the lossless correctness gate (path-controlled perplexity)
 and real throughput:
 
 ```
-llmx.exe generate C:\Users\Marko\.lmstudio\models\Qwen\Qwen3-8B-GGUF\Qwen3-8B-Q8_0.gguf "The capital of France is" -n 32
+llmx.exe generate <home>\.lmstudio\models\Qwen\Qwen3-8B-GGUF\Qwen3-8B-Q8_0.gguf "The capital of France is" -n 32
 ```
 
 ## Gate fixture models (HF cache)
@@ -416,7 +416,7 @@ file `Qwen3-30B-A3B-UD-Q8_K_XL.gguf`, 35,989,944,896 bytes, SHA-256
 `25693e28926e2277d9edd0f55d33ddb6fea8f10e344105b02e4bf328f37f1c3a`.
 Native `llmx pull` at clean `36fb1548` fetched it directly on the rig with four
 streams. The transfer and an independent full-file size/SHA-256 check both
-passed. It is under `/zpool1/models/llmx-xdev-half-weights-20261002/cache`;
+passed. It is under `<pool>/models/llmx-xdev-half-weights-20261002/cache`;
 its numerical and speed checks remain separate work.
 
 ### Type fixtures, spec decoders and file-exact references (2026-09-26)
@@ -632,10 +632,10 @@ Its image case runs the tiny image model's GGUF and mmproj (`tests/data/vision`)
 
 `python tools/gen_baseline.py deepseek41-tiny --checkpoint DIR --output-dir DIR` runs a tiny DeepSeek-V4.1 model through DeepSeek's own inference/model.py and inference/engram.py, with `tools/deepseek4_reference.py`, as the reference of the [deepseek41 plan](DEEPSEEK4.md)'s tiny gate (its section 5.1).
 `--checkpoint` names a directory holding DeepSeek's files of `deepseek-ai/DeepSeek-V4.1-Flash-1017` at revision `1bae0e1088993b9b82de08f59de5be5a34e42170`; the tool copies the 13 files it reads (the inference code, inference/config.json, inference/requirements.txt, encoding/encoding.py, config.json, tokenizer.json and tokenizer_config.json) into its staging directory and refuses any whose git blob oid or SHA-256 is not the one `SOURCE` in the tool pins.
-On the test machine that directory is `/zpool1/llmx-dsdev3-20261104/hub-1bae0e10`, fetched at that revision on 2026-11-04 (code, configuration and tokenizer only, no weights, with the coordinator's leave); every file it shares with the local checkpoint `/zpool1/models/DeepSeek-V4.1-Flash-1017` is byte-identical, and the checkpoint lacks inference/config.json.
+On the test machine that directory is `<pool>/llmx-dsdev3-20261104/hub-1bae0e10`, fetched at that revision on 2026-11-04 (code, configuration and tokenizer only, no weights, with the coordinator's leave); every file it shares with the local checkpoint `<pool>/models/DeepSeek-V4.1-Flash-1017` is byte-identical, and the checkpoint lacks inference/config.json.
 The mode is not part of `all` and downloads nothing.
 
-The environment is a Python 3.12.13 venv made in the `python:3.12.13-slim` image at `/opt/claude-work/llmx-dsdev2-env` on the NVMe root pool, installed offline from kept wheels by `pip install --no-index --find-links WHEELS --require-hashes -r tools/deepseek4_requirements.txt`: torch 2.11.0+cpu, numpy 2.2.6, safetensors 0.8.0, tokenizers 0.23.2, sympy 1.14.0 (engram.py's prime search), Pillow 13.0.0 (image_processor.py, which model.py imports) and their dependencies, 26 lines.
+The environment is a Python 3.12.13 venv made in the `python:3.12.13-slim` image at `<work>/llmx-dsdev2-env` on the NVMe root pool, installed offline from kept wheels by `pip install --no-index --find-links WHEELS --require-hashes -r tools/deepseek4_requirements.txt`: torch 2.11.0+cpu, numpy 2.2.6, safetensors 0.8.0, tokenizers 0.23.2, sympy 1.14.0 (engram.py's prime search), Pillow 13.0.0 (image_processor.py, which model.py imports) and their dependencies, 26 lines.
 It runs in that image with the venv mounted at the same path and no network (`--network none`).
 The tool refuses another Python, any distribution at another version than that file pins, and any distribution it does not pin, so neither TileLang, DeepGEMM, FlashMLA nor transformers can be present; after model.py's import it also refuses those modules in `sys.modules` and an initialized process group.
 
@@ -742,9 +742,9 @@ Its ids therefore differ from `tokenizer.json` on text with combining marks (Tha
 #### The deepseek41 tokenizer reference
 
 `tokenizer-deepseek41` writes `tests/data/baseline_tokenizer_deepseek41.json` from the `tokenizer.json` of `deepseek-ai/DeepSeek-V4.1-Flash-1017` at commit `1bae0e1088993b9b82de08f59de5be5a34e42170` (SHA-256 `c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b`), read with `tokenizers` 0.23.2, and the token types of the first shard's header of the 1017 GGUF file.
-`--checkpoint DIR` names the directory holding that `tokenizer.json`, on the test machine `/zpool1/llmx-dsdev3-20261104/hub-1bae0e10`, fetched for the deepseek41 tiny reference, and `--weights-gguf` the shard, `/zpool1/models/DeepSeek-V4.1-Flash-1017-GGUF/DeepSeek-V4.1-Flash-MXFP4-00001-of-00012.gguf`, of which it reads the metadata alone.
+`--checkpoint DIR` names the directory holding that `tokenizer.json`, on the test machine `<pool>/llmx-dsdev3-20261104/hub-1bae0e10`, fetched for the deepseek41 tiny reference, and `--weights-gguf` the shard, `<pool>/models/DeepSeek-V4.1-Flash-1017-GGUF/DeepSeek-V4.1-Flash-MXFP4-00001-of-00012.gguf`, of which it reads the metadata alone.
 It refuses a `tokenizer.json` of another SHA-256, a header naming another pretokenizer than `joyai-llm`, and a header whose tokens or merges are not the `tokenizer.json`'s; `tests/reference_generator.py` requires the committed golden to record the generator's texts, commit and digest.
-It is not part of `all` and downloads nothing; it ran offline in the Python 3.12.13 venv at `/opt/claude-work/llmx-dsdev2-env` in the `python:3.12.13-slim` image.
+It is not part of `all` and downloads nothing; it ran offline in the Python 3.12.13 venv at `<work>/llmx-dsdev2-env` in the `python:3.12.13-slim` image.
 As for qwen35, it keeps the merges that form a substring of a text with the tokens they form, the 256 byte tokens and the 1283 added tokens, and each fixed text's pretokenized pieces, which `tests/tokenizer.py` prints beside a failing text.
 
 The `tokenizer.json` holds an empty normalizer, three `Split` pretokenizers with `Isolated` behaviour and a `ByteLevel` one without its regex, and BPE without byte fallback over 128000 tokens and 127741 merges, with 1283 added tokens (1229 special, none stripped or single-word).
@@ -755,7 +755,7 @@ Every added token has type 3 (1278 of them) or 4 (5) there and every other token
 #### The inkling2 tokenizer reference
 
 `tokenizer-inkling2` writes `tests/data/baseline_tokenizer_inkling2.json` from the `tokenizer.json` of Inkling-2-Mini (SHA-256 `7f332727f9a3f093dd452a39cc978e6757627e5dad1b0673aa4e75174f236dd6`), read with `tokenizers` 0.23.3, and the token types of the header of `unsloth/Inkling-2-Mini-GGUF`'s `Inkling-2-Mini-UD-Q8_K_XL.gguf`.
-On the test machine `--checkpoint` is `/zpool1/models/hf/Inkling-2-Mini-config` and `--weights-gguf` `/zpool1/models/Inkling-2-Mini-unsloth/Inkling-2-Mini-UD-Q8_K_XL.gguf`; it ran offline in the venv at `/opt/claude-work/ink5/job/venv` in the `python:3.12.13-slim` image.
+On the test machine `--checkpoint` is `<pool>/models/hf/Inkling-2-Mini-config` and `--weights-gguf` `<pool>/models/Inkling-2-Mini-unsloth/Inkling-2-Mini-UD-Q8_K_XL.gguf`; it ran offline in the venv at `<work>/ink5/job/venv` in the `python:3.12.13-slim` image.
 It refuses what the deepseek41 one refuses, with `inkling2` as the pretokenizer, and keeps the same parts of the vocabulary, with every piece of a text that the vocabulary holds whole, which `ignore_merges` reads.
 It also takes the first 8 vocabulary entries, by id, that are whole UTF-8, one piece of the split, and split by the merges alone, each with the ids BPE alone gives, so the test shows the whole-piece lookup ran.
 
@@ -764,7 +764,7 @@ The header names `tokenizer.ggml.pre` `inkling2` and holds those 200058 tokens a
 #### The minimax tokenizer reference
 
 `tokenizer-minimax` writes `tests/data/baseline_tokenizer_minimax.json` through the same generator as `tokenizer-deepseek41`, from the `tokenizer.json` of `MiniMaxAI/MiniMax-M3.1-Flash` (SHA-256 `bb1f1626cf01448f1e3b6036d0a061ffc66c91d9046aada14ea23a5441b5ad6e`), and the token types of the first shard's header of `unsloth/MiniMax-M3.1-Flash-GGUF` UD-Q8_K_XL at revision `b17b7f5459c0b8f127ea12ee774409b282521d6a`.
-The copy read, on the test machine `/zpool1/models/MiniMax-M3.1-Flash/hf`, records no revision, so the golden pins it by digest alone (`tokenizer_revision` null); `--checkpoint` names that directory and `--weights-gguf` `/zpool1/models/MiniMax-M3.1-Flash-UD-Q8_K_XL-00001-of-00007.gguf`.
+The copy read, on the test machine `<pool>/models/MiniMax-M3.1-Flash/hf`, records no revision, so the golden pins it by digest alone (`tokenizer_revision` null); `--checkpoint` names that directory and `--weights-gguf` `<pool>/models/MiniMax-M3.1-Flash-UD-Q8_K_XL-00001-of-00007.gguf`.
 It ran offline in the minimax tiny reference's venv (The minimax-m3 tiny reference, above) with `tokenizers` 0.23.3, in the `python:3.12.13-slim` image.
 The `tokenizer.json` holds an NFC normalizer, one `Split` with `Removed` behaviour and `invert` and a `ByteLevel` pretokenizer without its regex, and BPE without byte fallback over 200000 tokens, with 61 added tokens, none stripped, normalized or single-word.
 The header names `tokenizer.ggml.pre` `minimax-m2` and holds those 200061 tokens and the merges content for content, then 3 padding tokens of type 5 (200061 to 200063) that `tokenizer.json` lacks, which the generator allows past its tokens only as type 5; the added tokens have types 3 (54) and 4 (7).
@@ -781,7 +781,7 @@ As for deepseek41 it keeps the merges that form a substring of a text, here of t
 | `UnicodeData.txt` | `https://www.unicode.org/Public/16.0.0/ucd/UnicodeData.txt` | `ff58e5823bd095166564a006e47d111130813dcf8bf234ef79fa51a870edb48f` | 2175362 |
 | `DerivedNormalizationProps.txt` | `https://www.unicode.org/Public/16.0.0/ucd/DerivedNormalizationProps.txt` | `4d4c03892dea9146d674b686e495df2d55a28d071ac474041d73518f887abddc` | 1372269 |
 
-The files are not committed; on the test machine the first two are kept in `/opt/claude-work/llmx-dsdev5-20261104/ucd16` and all four in `/opt/claude-work/vllm1/ucd16`.
+The files are not committed; on the test machine the first two are kept in `<work>/llmx-dsdev5-20261104/ucd16` and all four in `<work>/vllm1/ucd16`.
 The header they give has SHA-256 `1beb875f4b8216f6959d8a81a0c8ba75eee313d9ff67d2b89ac5627be408c1bc` and 2797 runs, and the NFC tables `7e7be3e2626523394f3b694066f342eac22cf387e5ff9e3f1e2d18b568bdb851`, with 393 combining-class runs, 2081 decompositions, 961 compositions and 119 quick-check runs.
 Canonical normalization of an assigned code point never changes between versions (the Unicode normalization stability policy), so `tests/tokenizer.py` holds NFC to `unicodedata` over the code points the running Python assigns.
 Unicode 16.0 is the version the reference's regex engine reads (The deepseek41 tokenizer reference, above), while Python 3.12's `unicodedata` is at 15.0.0 and 3.13's at 15.1.0; between those and 16.0 no assigned code point changes its category group, and none changes its case, so `tests/tokenizer.py` holds the table to `unicodedata` with no exception listed.
@@ -789,7 +789,7 @@ Unicode 16.0 is the version the reference's regex engine reads (The deepseek41 t
 #### The image decoding references
 
 `tools/gen_baseline.py image-decode` (`tools/image_reference.py`) writes `tests/data/image_decode.json` and the image files under `tests/data/images` that `image-decode` reads ([VISION](VISION.md), section 2); it takes only `--output-dir` and is not part of `all`.
-It runs in the qwen35 venv above, with its pinned torchvision and Pillow, and refuses another Pillow wheel or codec: the wheel tagged `cp312-cp312-manylinux_2_27_x86_64` and `manylinux_2_28_x86_64`, reporting libjpeg-turbo 3.2.0 and zlib 1.3.1, each recorded in the fixture (the coordinator's and F2DEV's decision of 2026-10-25).
+It runs in the qwen35 venv above, with its pinned torchvision and Pillow, and refuses another Pillow wheel or codec: the wheel tagged `cp312-cp312-manylinux_2_27_x86_64` and `manylinux_2_28_x86_64`, reporting libjpeg-turbo 3.2.0 and zlib 1.3.1, each recorded in the fixture (the coordinator's and the reviewer's decision of 2026-10-25).
 It was generated on 2026-10-25 in a `python:3.12.13-slim` container on the Linux machine (an AMD EPYC 7262, which takes torch's AVX2 resize kernel).
 It makes its own images: PNGs by a writer of the module over zlib, so every color type, bit depth, filter and interlace is reached, and JPEGs, GIF and WebP by Pillow.
 The reference for each is transformers' `load_image` (Pillow's decoding, `exif_transpose` and conversion to RGB), then `Qwen2VLImageProcessor`'s smart_resize and torchvision resize at the Qwen 3.5 and 3.8 processor's settings; the fixture keeps the digests of those bytes, and the bytes themselves for images of 4096 pixels or fewer, so the suite needs neither Pillow nor torchvision.
@@ -803,7 +803,7 @@ It was generated on 2026-11-23 in the same container and environment as the fit 
 #### The vision encoder references
 
 `tools/gen_baseline.py vision-tiny` (`tools/vision_reference.py`) builds a random-weight `Qwen3_5VisionModel` with HF's own code in the qwen35 venv above, two blocks 32 wide of two heads, an MLP of 64, a 4 by 4 learned grid and 48-wide rows at seed 20261025, writes it as `tests/data/vision/tiny-mmproj.gguf` the way the converter names and lays out its tensors, and keeps HF float32's rows with eager attention for three fixture images in `tests/data/baseline_vision_tiny.json`; it takes only `--output-dir` and is not part of `all`.
-`tools/gen_baseline.py vision-file-exact --weights-gguf MMPROJ --checkpoint DIR` first holds every tensor of the mmproj to the checkpoint's `model.visual.*` bit for bit, which proves the name map, then keeps the rows of HF's float64 tower holding the mmproj's own weights, with eager attention, and HF float32's worst per-row error against them for each image; the bound is twice the worst of those over every image, frozen before any candidate's rows are compared (F2DEV's decision of 2026-10-25 11:50).
+`tools/gen_baseline.py vision-file-exact --weights-gguf MMPROJ --checkpoint DIR` first holds every tensor of the mmproj to the checkpoint's `model.visual.*` bit for bit, which proves the name map, then keeps the rows of HF's float64 tower holding the mmproj's own weights, with eager attention, and HF float32's worst per-row error against them for each image; the bound is twice the worst of those over every image, frozen before any candidate's rows are compared (the reviewer's decision of 2026-10-25 11:50).
 For the 0.8B mmproj (unsloth `Qwen3.5-0.8B-GGUF` revision `6ab46149`, SHA-256 `d312c4d0...`) against Qwen/Qwen3.5-0.8B at `2fc06364`, generated on 2026-10-25 on the Linux machine, the errors are 5.91e-5, 6.16e-6 and 1.69e-5 and the bound 1.18e-4; the rows are committed in `tests/data/vision/` as F32.
 `tools/gen_baseline.py image-tiny` (`tools/vision_reference.py`) builds HF's `Qwen3_5ForConditionalGeneration` in the same venv from tests/image.py's fixture, tests/qwen35.py's Hv = Hk text weights over a vocabulary of the bytes, the end of text and the three vision tokens with a context of 1024, beside a tiny tower seeded at 20261026 whose rows are the text width, writes the tower as `tests/data/vision/tiny-mmproj-image.gguf` and keeps, for one image and for two, the ids, every prompt row and 8 greedy ids of HF's token-by-token cached forward with its own image rows, positions and rope delta in `tests/data/baseline_image_tiny.json`; its full forward over each prompt must agree within 1e-4, and it takes only `--output-dir` and is not part of `all`.
 `tools/gen_baseline.py image-qwen4exp` builds HF's `Qwen4ExpForConditionalGeneration` in the Qwen4-Exp reference's pinned environment (Torch 2.11.0+cpu, Transformers 5.16.1, NumPy 2.2.6, safetensors 0.8.0, its sources' hashes held) with torchvision 0.26.0+cpu and the image references' Pillow 13.0.0, from `tools/qwen4exp_reference.py`'s tiny config over tests/image.py's vocabulary with heads 16 wide, rope sections [2, 1, 1] and a context of 1024, initialized at its seed with every text matrix multiplied by 10 so the router and indexer scores are not tied, beside a tiny tower seeded at 20261026 whose rows are the text width.
@@ -970,7 +970,7 @@ Twenty tokenizer cases and six top-10 logit cases were also generated. This
 is one generation, not a repeatability result. All three complete goldens,
 commands, settings, provenance limits, hashes and memory evidence are in
 [`benchmarks/hf-8b-reference-20260920.json`](benchmarks/hf-8b-reference-20260920.json).
-Original weights and raw logs remain under `/zpool1/llmx-hf-reference`; outputs
+Original weights and raw logs remain under `<pool>/llmx-hf-reference`; outputs
 are in its `goldens/qwen3-8b-b968-20260920` directory. Existing small-model
 fixtures and default CI downloads are unchanged.
 
@@ -1026,7 +1026,7 @@ destination's identity before use.
 From the repository root, select the built executable and a new output path:
 
 ```
-python -X utf8 tests/baseline_8b.py --exe build/Release/llmx.exe --model C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf --output-dir hf-8b-review
+python -X utf8 tests/baseline_8b.py --exe build/Release/llmx.exe --model <home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf --output-dir hf-8b-review
 ```
 
 For Linux use `--exe build/llmx` and the local model path. Existing output
@@ -1171,7 +1171,7 @@ Random float32 attention at head dimension 256 equals eager bit for bit at 24 he
 
 **Long-context reference.**
 `tools/gen_layered_reference.py taps` gives, on a GGUF's own weights and with the config of the checkpoint named, the stream entering each llmx block listed in `--layers` (HF's output of `model.layers.(N-1)`) at every position of each row of `--inputs` as `NAME.npy` of [tokens, layers, hidden] float32, with the last position's top logits in `report.json`.
-It is the reference for a DFlash drafter's taps (docs/SPECULATIVE.md, section 11), which llmx-route-probe's streams are compared with; for Qwen3.8-27B its config and tokenizer come from `Qwen/Qwen3.8-27B` at `37561816e66b5b9153b1b64c10968c18c1e6f4a0`, held without weights in the HF cache `/zpool1/models/hf/Qwen3.8-27B-config` on the test machine, and it runs in the qwen35 venv (`/opt/claude-work/rocq52/venv` there).
+It is the reference for a DFlash drafter's taps (docs/SPECULATIVE.md, section 11), which llmx-route-probe's streams are compared with; for Qwen3.8-27B its config and tokenizer come from `Qwen/Qwen3.8-27B` at `37561816e66b5b9153b1b64c10968c18c1e6f4a0`, held without weights in the HF cache `<pool>/models/hf/Qwen3.8-27B-config` on the test machine, and it runs in the qwen35 venv (`<work>/rocq52/venv` there).
 
 `tools/gen_layered_reference.py depth` gives the float32 logits of long sequences from the checkpoint's weights, layered, with attention in chunks of 512 queries, since a 16k row's whole score matrix (24 x 16895^2 floats for the 27B, 25.8 GB) does not fit host memory.
 Its inputs are one directory per sequence, `prompt.ids` and `continuation.ids`, and it writes each sequence's logits at the continuation's positions (`.npy`), their top 8, the continuation's NLL in float64 and the inputs' SHA-256 (`.json`), and `report.json`, which counts the chunked attention calls and refuses a run whose count is not one per full-attention layer and sequence.
@@ -1205,9 +1205,9 @@ The other 12 are `ssm_a`, which differ from -exp(`A_log`) as torch computes it i
 The 27B goldens are for the Qwen3.6-27B Q4_K_M; the Linux host's Qwen3.6-27B Q8_0 and Qwen3.8-27B Q8_0 have none.
 The 35B-A3B goldens are for the Qwen3.6-35B-A3B Q4_K_M; the host's Q8_0 of that model is `unsloth/Qwen3.6-35B-A3B-GGUF`'s at `cc399b8001019928aceb718c37c24ab0c5afaa70` (SHA-256 `d1a395809f65a43a13ad119eb4e7acdef1ac6d68120f39902c8ab96e72794a59`), and it, the Q5_K_M and the Q6_K have none.
 
-`tests/data/sensenova-loop-9b` holds the same three goldens for `SenseNova-Loop-9B-BF16.gguf` of `sensenova/SenseNova-Loop-9B-GGUF` (SHA-256 `489f1a439f9794a4cb3cf2eb27d82ebdce8ba3f5627f00c60dd2cca9cb6d81cd`, 18,419,909,536 bytes), from `sensenova/SenseNova-Loop-9B` at `3cc220e9c14bd7a74813c1299765e22147b1a3d5` run layered with its loop and routers, in the sensenova_loop tiny reference's environment (transformers 5.18.0, torch 2.11.0+cpu) on 12 threads of pve1.
+`tests/data/sensenova-loop-9b` holds the same three goldens for `SenseNova-Loop-9B-BF16.gguf` of `sensenova/SenseNova-Loop-9B-GGUF` (SHA-256 `489f1a439f9794a4cb3cf2eb27d82ebdce8ba3f5627f00c60dd2cca9cb6d81cd`, 18,419,909,536 bytes), from `sensenova/SenseNova-Loop-9B` at `3cc220e9c14bd7a74813c1299765e22147b1a3d5` run layered with its loop and routers, in the sensenova_loop tiny reference's environment (transformers 5.18.0, torch 2.11.0+cpu) on 12 threads of the build host.
 All 250 of the file's BF16 tensors equal the checkpoint's, so the goldens are file-exact for it and `tests/baseline_layered.py` holds it to `FILE_EXACT_BOUNDS`; 259 of its 273 compared F32 tensors equal the checkpoint's, the other 14 `ssm_a` differ in 19 values by one float32 step each, and the 7 F32 norms of the MTP block at `blk.56` are named as not compared.
-The layered forward took 638 s for 13 distinct rows, at a peak RSS of 10.17 GiB (pve1 job 20261129-144738-21200).
+The layered forward took 638 s for 13 distinct rows, at a peak RSS of 10.17 GiB (build-host job 20261129-144738-21200).
 
 ```
 python -X utf8 tools/gen_layered_reference.py goldens --repo sensenova/SenseNova-Loop-9B --revision 3cc220e9c14bd7a74813c1299765e22147b1a3d5 --gguf SenseNova-Loop-9B-BF16.gguf --threads 12 --output-dir tests/data/sensenova-loop-9b

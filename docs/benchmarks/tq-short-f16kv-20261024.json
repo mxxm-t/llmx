@@ -7,15 +7,15 @@
   "version": "llmx 0.1.0+g1edef79254d9.dirty numerics 7ce465b81f23850c",
   "source_receipts": {
     "reference_audit": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-reference-prep-v1\\run-40089929861\\reference-audit.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-reference-prep-v1\\run-40089929861\\reference-audit.json",
       "sha256": "c8aee40213fd361391d5b6662d8774f7bc3f9e532d42c18d2e9dfea87dde296b"
     },
     "reference_source_review": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-reference-prep-v1\\root-review.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-reference-prep-v1\\root-review.json",
       "sha256": "29b5591fc1d9980d6d4625dc8875617bff6ad30a175df16b3843e7f35132f4c8"
     },
     "consumer_results": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-consumer-20261024\\results.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-consumer-20261024\\results.json",
       "sha256": "4d851db58635385cdb0e239d9b40a66ef624ace0471baaf767407d029728cd75"
     }
   },
@@ -88,7 +88,7 @@
       "exit_code": 0,
       "elapsed_seconds": 101.68800000008196,
       "log_sha256": "635ce8b03764dc02fb5f6912ab06acbabab186e26e8db5e1157d5d54c1a1eab8",
-      "log_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-consumer-20261024\\tq1-0-cpu.log",
+      "log_path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-consumer-20261024\\tq1-0-cpu.log",
       "ranking": {
         "top1": 6,
         "top5_set": 6,
@@ -166,7 +166,7 @@
       "exit_code": 0,
       "elapsed_seconds": 78.875,
       "log_sha256": "3828aa494829050334f605ea68426b666fd34932ba4bec385dcf303c3dc2ece7",
-      "log_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-consumer-20261024\\tq2-0-cpu.log",
+      "log_path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-consumer-20261024\\tq2-0-cpu.log",
       "ranking": {
         "top1": 6,
         "top5_set": 6,
@@ -244,7 +244,7 @@
       "exit_code": 0,
       "elapsed_seconds": 22.29700000025332,
       "log_sha256": "09a6833c3217f80057a2d24600643a56d54f997c0b68d29ae7c2451110ae3d02",
-      "log_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-consumer-20261024\\tq1-0-vulkan-0.log",
+      "log_path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-consumer-20261024\\tq1-0-vulkan-0.log",
       "ranking": {
         "top1": 6,
         "top5_set": 6,
@@ -322,7 +322,7 @@
       "exit_code": 0,
       "elapsed_seconds": 19.108999999705702,
       "log_sha256": "be178bf7faf1de3c77b920c8d27bcfbdcc22652ab18fb9ecdcb18112e35cf2c9",
-      "log_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-consumer-20261024\\tq2-0-vulkan-0.log",
+      "log_path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-f16kv-consumer-20261024\\tq2-0-vulkan-0.log",
       "ranking": {
         "top1": 6,
         "top5_set": 6,

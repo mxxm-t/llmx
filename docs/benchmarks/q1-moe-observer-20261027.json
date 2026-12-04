@@ -375,8 +375,8 @@
     "build-low-bits-dev/gpu-split-v1/replay-q1-row.py": "41b30bef142d92cab9a4f75ec2276d90f5a3f0282e127e96b61af69a91cba7c8"
   },
   "rig_paths": [
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/gpu-split-v1/observer-v1",
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-nll-reference-control-v1",
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-nll-reference-control-v2"
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/gpu-split-v1/observer-v1",
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-nll-reference-control-v1",
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-nll-reference-control-v2"
   ]
 }

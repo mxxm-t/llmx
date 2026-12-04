@@ -11,9 +11,9 @@
       "argv": [
         "cmake",
         "-S",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026",
         "-B",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\image-live-integration-v1\\build",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\image-live-integration-v1\\build",
         "-G",
         "Visual Studio 18 2026",
         "-A",
@@ -30,7 +30,7 @@
       "argv": [
         "cmake",
         "--build",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\image-live-integration-v1\\build",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\image-live-integration-v1\\build",
         "--config",
         "Release",
         "--parallel",
@@ -48,7 +48,7 @@
       "argv": [
         "ctest",
         "--test-dir",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\image-live-integration-v1\\build",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\image-live-integration-v1\\build",
         "-C",
         "Release",
         "--output-on-failure",
@@ -67,7 +67,7 @@
         "utf8",
         "tests/run_tests.py",
         "--exe",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\image-live-integration-v1\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\image-live-integration-v1\\build\\Release\\llmx.exe",
         "--only",
         "docs,dead-code"
       ],

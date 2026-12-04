@@ -1,7 +1,7 @@
 {
-  "scope": "BOSS-approved reference-method correction, two pinned TQ files only; no changed numerical limit.",
+  "scope": "Owner-approved reference-method correction, two pinned TQ files only; no changed numerical limit.",
   "approval": {
-    "authority": "BOSS",
+    "authority": "the owner",
     "date": "2026-10-24",
     "text": "Approve scoped reference correction"
   },

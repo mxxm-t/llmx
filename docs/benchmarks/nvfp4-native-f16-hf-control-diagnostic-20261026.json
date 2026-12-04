@@ -560,6 +560,6 @@
     "build-integration/main730-depth-policy/diagnostic-bundle-v2/plan.json": "4b96db0bbdc892874721a633ff805349aa04f9d9fa54e72757533e072b12e062",
     "build-integration/main730-depth-policy/run-rig-diagnostic-v2.py": "1f5dba7737fc1d8d10c718936cb5791202e9be4df3a3700a1d95cd95347f28a4"
   },
-  "remote_root": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/depth-policy/diagnostic-attempt-01",
+  "remote_root": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/depth-policy/diagnostic-attempt-01",
   "setup_failures_retained": "Earlier manifest-order, new vision-dependency and CRLF-pin refusals stopped before inference and remain under build-integration/main730-depth-policy/retained-attempts and the original rig launcher logs."
 }

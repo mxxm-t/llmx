@@ -33,7 +33,7 @@
   "bound_selection": "Prospectively reuse strict existing Q8 quality budget (continuous NLL 0.01/window0.02); top1 exact and top5 set5. Declared in STATUS and TUI before the first8B comparison, not calibrated to results.",
   "start_provenance": {
    "runtime_source_checkpoint": "bf122fd00440366a704b81c36d4d7c8884384e2b",
-   "binary_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+   "binary_path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
    "binary_sha256": "32e58580ff18f40f5f4dea8e225d9035a19124c281480dfc1cdc3e30da166154",
    "consumer_sha256": "edaba0267ca7166e0c094972bfda8dfcdfd05539ae4cfb1020fc41340eff9f30",
    "bounds_declared_before_run": {
@@ -55,8 +55,8 @@
     },
     "threads": 6,
     "ubatch": 128,
-    "model": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-    "executable": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+    "model": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+    "executable": "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
     "fixture_sha256_lf": {
      "baseline_tokenizer.json": "9f8cdedcd91e89e388ac6081c6e496ea7e2f95d2565664cc5117144e29b1fe2a",
      "baseline_logits.json": "e3eb726e06ff3bd9d5ecd69712c324a9842ccd58ec33fda4bb19dc4476f9680e",
@@ -68,7 +68,7 @@
      {
       "label": "version",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "--version"
       ],
       "status": "exited",
@@ -77,9 +77,9 @@
      {
       "label": "tokenizer-00",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "hello world"
       ],
       "status": "exited",
@@ -88,9 +88,9 @@
      {
       "label": "tokenizer-01",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "The capital of France is Paris."
       ],
       "status": "exited",
@@ -99,9 +99,9 @@
      {
       "label": "tokenizer-02",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "  hello"
       ],
       "status": "exited",
@@ -110,9 +110,9 @@
      {
       "label": "tokenizer-03",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "   spaced   out   "
       ],
       "status": "exited",
@@ -121,9 +121,9 @@
      {
       "label": "tokenizer-04",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "\ttabbed"
       ],
       "status": "exited",
@@ -132,9 +132,9 @@
      {
       "label": "tokenizer-05",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "trailing   "
       ],
       "status": "exited",
@@ -143,9 +143,9 @@
      {
       "label": "tokenizer-06",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "a\n\nb"
       ],
       "status": "exited",
@@ -154,9 +154,9 @@
      {
       "label": "tokenizer-07",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "don't can't won't"
       ],
       "status": "exited",
@@ -165,9 +165,9 @@
      {
       "label": "tokenizer-08",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "Hello, World! 123 456"
       ],
       "status": "exited",
@@ -176,9 +176,9 @@
      {
       "label": "tokenizer-09",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "3.14159 and 1e-9"
       ],
       "status": "exited",
@@ -187,9 +187,9 @@
      {
       "label": "tokenizer-10",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "cafe naive jalapeno"
       ],
       "status": "exited",
@@ -198,9 +198,9 @@
      {
       "label": "tokenizer-11",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "\u00e9\u00e8\u00ea \u65e5\u672c\u8a9e \u0440\u0443\u0441\u0441\u043a\u0438\u0439"
       ],
       "status": "exited",
@@ -209,9 +209,9 @@
      {
       "label": "tokenizer-12",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "\ud83d\ude00 emoji \ud83d\ude80"
       ],
       "status": "exited",
@@ -220,9 +220,9 @@
      {
       "label": "tokenizer-13",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "def f(x):\n    if x > 0:\n        return x\n    return -x"
       ],
       "status": "exited",
@@ -231,9 +231,9 @@
      {
       "label": "tokenizer-14",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "<|im_start|>user\nhi<|im_end|>"
       ],
       "status": "exited",
@@ -242,9 +242,9 @@
      {
       "label": "tokenizer-15",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "MixedCASE_snake_case-kebab.dot"
       ],
       "status": "exited",
@@ -253,9 +253,9 @@
      {
       "label": "tokenizer-16",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "\u00ad"
       ],
       "status": "exited",
@@ -264,9 +264,9 @@
      {
       "label": "tokenizer-17",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "co\u00adoperate"
       ],
       "status": "exited",
@@ -275,9 +275,9 @@
      {
       "label": "tokenizer-18",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "\u4e2d\u6587"
       ],
       "status": "exited",
@@ -286,9 +286,9 @@
      {
       "label": "tokenizer-19",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "\u036d"
       ],
       "status": "exited",
@@ -297,9 +297,9 @@
      {
       "label": "logits-00-ids",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "The capital of France is"
       ],
       "status": "exited",
@@ -308,9 +308,9 @@
      {
       "label": "logits-00",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "logits",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "The capital of France is",
        "--top",
        "10",
@@ -325,9 +325,9 @@
      {
       "label": "logits-01-ids",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "Machine learning is"
       ],
       "status": "exited",
@@ -336,9 +336,9 @@
      {
       "label": "logits-01",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "logits",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "Machine learning is",
        "--top",
        "10",
@@ -353,9 +353,9 @@
      {
       "label": "logits-02-ids",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "def add(a, b):"
       ],
       "status": "exited",
@@ -364,9 +364,9 @@
      {
       "label": "logits-02",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "logits",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "def add(a, b):",
        "--top",
        "10",
@@ -381,9 +381,9 @@
      {
       "label": "logits-03-ids",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "The three primary colors are red,"
       ],
       "status": "exited",
@@ -392,9 +392,9 @@
      {
       "label": "logits-03",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "logits",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "The three primary colors are red,",
        "--top",
        "10",
@@ -409,9 +409,9 @@
      {
       "label": "logits-04-ids",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "In 1969, humans first walked on the"
       ],
       "status": "exited",
@@ -420,9 +420,9 @@
      {
       "label": "logits-04",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "logits",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "In 1969, humans first walked on the",
        "--top",
        "10",
@@ -437,9 +437,9 @@
      {
       "label": "logits-05-ids",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "The capital of France is Paris. The capital of Italy is Rome. The capital of"
       ],
       "status": "exited",
@@ -448,9 +448,9 @@
      {
       "label": "logits-05",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "logits",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "The capital of France is Paris. The capital of Italy is Rome. The capital of",
        "--top",
        "10",
@@ -465,9 +465,9 @@
      {
       "label": "ppl-ids",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "tokenize",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        " = Robert Boulter = \n Robert Boulter is an English film , television and theatre actor . He had a guest @-@ starring role on the television series The Bill in 2000 . This was followed by a starring role in the play Herons written by Simon Stephens , which was performed in 2001 at the Royal Court Theatre . He had a guest role in the television series Judge John Deed in 2002 . In 2004 Boulter landed... [1024 chars]"
       ],
       "status": "exited",
@@ -476,11 +476,11 @@
      {
       "label": "ppl-00",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "perplexity",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "--file",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-hf-8b-validation\\windows\\excerpt.txt",
+       "<home>\\AppData\\Local\\Temp\\llmx-hf-8b-validation\\windows\\excerpt.txt",
        "--threads",
        "6",
        "--ubatch",
@@ -492,11 +492,11 @@
      {
       "label": "ppl-01",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "perplexity",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "--file",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-hf-8b-validation\\windows\\excerpt.txt",
+       "<home>\\AppData\\Local\\Temp\\llmx-hf-8b-validation\\windows\\excerpt.txt",
        "--threads",
        "6",
        "--ubatch",
@@ -510,11 +510,11 @@
      {
       "label": "ppl-02",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "perplexity",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "--file",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-hf-8b-validation\\windows\\excerpt.txt",
+       "<home>\\AppData\\Local\\Temp\\llmx-hf-8b-validation\\windows\\excerpt.txt",
        "--threads",
        "6",
        "--ubatch",
@@ -530,11 +530,11 @@
      {
       "label": "ppl-03",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
        "perplexity",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "--file",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-hf-8b-validation\\windows\\excerpt.txt",
+       "<home>\\AppData\\Local\\Temp\\llmx-hf-8b-validation\\windows\\excerpt.txt",
        "--threads",
        "6",
        "--ubatch",
@@ -928,7 +928,7 @@
     "0.6B Q8_0",
     "0.6B mixed Q4_0"
    ],
-   "ordinary_suite_command": "python -u -X utf8 tests/run_tests.py --exe C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe --require-baseline"
+   "ordinary_suite_command": "python -u -X utf8 tests/run_tests.py --exe <home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe --require-baseline"
   },
   "linux": {
    "status": "pass",
@@ -1216,7 +1216,7 @@
       "lf_sha256": "5544c20d96372919a3dd2a0da043c8cf8aea5f3bebbda7294dd9ec073c8c1ecf"
      }
     },
-    "model": "/mnt/c/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+    "model": "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
     "golden_policy": "Exact copied file and LF-normalized hashes recorded; consumer independently verifies its pinned LF digests.",
     "command_script_sha256": "7ca6d6af6bb696829b1cfd3b77b2995cba2f5f8ce49a74f7537f6dd3695f1614"
    },
@@ -1241,14 +1241,14 @@
       "--exe",
       "/root/.cache/llmx-prefill-reduction/candidate-build/llmx",
       "--model",
-      "/mnt/c/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--output-dir",
       "/root/.cache/llmx-hf-8b-validation/optional-8b"
      ],
      "459": [
       "/root/.cache/llmx-prefill-reduction/candidate-build/llmx",
       "tokenize",
-      "/mnt/c/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "Hello, World! 123 456"
      ]
     },
@@ -1301,7 +1301,7 @@
     "raw_reports_preserved_unmodified": true
    },
    "staging": {
-    "source": "/mnt/c/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+    "source": "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
     "target": "/root/.cache/llmx-hf-8b-validation/model/Qwen3-8B-Q8_0.gguf",
     "bytes": 8709518112,
     "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
@@ -2263,7 +2263,7 @@
      ],
      "first_value": {
       "linux_path": "/root/.cache/llmx-hf-8b-validation/run.py",
-      "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-hf-8b-validation/linux-evidence/run.py",
+      "windows_path": "<home>/AppData/Local/Temp/llmx-hf-8b-validation/linux-evidence/run.py",
       "bytes": 1444,
       "sha256": "7ca6d6af6bb696829b1cfd3b77b2995cba2f5f8ce49a74f7537f6dd3695f1614"
      }

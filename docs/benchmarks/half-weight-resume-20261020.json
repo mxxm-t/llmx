@@ -5,7 +5,7 @@
   "adaptation_commit": "d40146451",
   "scope": "Focused local CPU development checkpoint; not release qualification. No GPU, performance, model transfer, public push or full gate performed.",
   "binary": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\half-weights-20261020\\build-half\\Release\\llmx.exe",
+    "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\half-weights-20261020\\build-half\\Release\\llmx.exe",
     "sha256": "63357c44c15edcea7e4a86eebf828d96e64f7968006db9027fc17b0c489ba832",
     "version": "llmx 0.1.0+gcd499ea190a9.dirty numerics c6f3c46263517983"
   },

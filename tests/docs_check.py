@@ -29,7 +29,7 @@ sys.path.insert(0, os.path.join(common.ROOT, "tools"))
 import release_notes
 import speed_matrix
 
-CHECKS = ("link", "path", "line-pin", "name", "command", "usage", "test-name", "src-page", "section", "comment", "readme", "changelog", "matrix")
+CHECKS = ("link", "path", "line-pin", "name", "command", "usage", "test-name", "src-page", "section", "comment", "readme", "changelog", "matrix", "private")
 CHANGELOG = "CHANGELOG.md"
 
 
@@ -1010,9 +1010,73 @@ def matrix_note():
     return speed_matrix.table_note(common.ROOT)
 
 
+# ----------------------------------------------------------------------------------------------------------------------
+# Private data: no file of the tree names a machine, a path or a person of the development setup.
+# Each pattern is a label, a pattern and lowercase hints, one of which every match contains, so a file holding none skips the pattern.
+
+PRIVATE = (
+    ("user home", r"(?i:(?:\b[a-z]:[/\\]+|/mnt/[a-z]/|(?<![\w.])/[a-z]/)users[/\\]+[^/\<\s\"']|\b[a-z]--users-)", ("users",)),
+    ("host address", r"(?<![0-9.])(?:10\.[0-9]{1,3}\.[0-9]{1,3}|192\.168\.[0-9]{1,3}|172\.(?:1[6-9]|2[0-9]|3[01])\.[0-9]{1,3})\.[0-9]{1,3}(?![0-9]|\.[0-9])", ("10.", "192.", "172.")),
+    ("agent id", r"\b[A-Z][A-Z0-9]*D[E]V[0-9]*\b", ("dev",)),
+)
+PRIVATE_RE = [(label, re.compile(pattern), hints) for label, pattern, hints in PRIVATE]
+# Names of the development setup, by digest.
+PRIVATE_NAMES = frozenset((
+    "d48f3e8ffa529ca70b61876199f34d5d5a035138e4741bb5443e509621211eff", "6ccce4863b70f258d691f59609d31b4502e1ba5199942d3bc5d35d17a4ce771d",
+    "0869aab8aa2097d6d90fcbe5872bb10f9fa7f3c8fc6a79bab9c82ef198286727", "873179556093e38c3563aa4889bb3cce117ce73a5c53dc451a17ce5517059c81",
+    "a5cc81570549f0a675ff4a5c8f58a18cc400a8b8338792f424068faeecc8fc02", "a1791066e9dab5f1b58bbbfa97e9b08c116bf168e23408ab59e9de54ea41bd33"))
+PRIVATE_CASED = frozenset((
+    "6489664b94f0ae56869e719ec024e1b5a2e49d28d7a157a5a190785f5b5a9c67", "55300e4566d1edae978580d197a9136f6abca2f35585b9ded1ef714b496dd76e",
+    "012017138717015528f7cd7e6b73ebcf87dcb79a904754e9c415573d05ce6f6b"))
+PRIVATE_TOKEN = re.compile(r"[A-Za-z0-9_-]+")
+PRIVATE_ESCAPE = re.compile(r"\\[nrt]")
+PRIVATE_IP = re.compile(r"(?<![0-9.])([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\.[0-9]{1,3}(?![0-9]|\.[0-9])")
+
+
+@functools.lru_cache(maxsize=None)
+def private_digest(word):
+    return hashlib.sha256(word.encode()).hexdigest()
+
+
+def private_name(token, names):
+    """Whether a token, a lowercase component of it or a dash-separated part of one is a name whose digest `names` or PRIVATE_CASED holds."""
+    if private_digest(token) in PRIVATE_CASED:
+        return True
+    lower = token.lower()
+    return any(private_digest(w) in names for w in [lower] + lower.split("-"))
+
+
+def tree_records(texts):
+    """Every file of the tree that `texts` leaves out and that is text, the evidence and test data among them, by its path."""
+    out = {}
+    for path in common.tree_files():
+        if path in texts:
+            continue
+        with open(os.path.join(common.ROOT, path), "rb") as f:
+            data = f.read()
+        if b"\0" not in data:
+            out[path] = data.decode("utf-8", errors="replace")
+    return out
+
+
+def private_findings(tree, names=PRIVATE_NAMES):
+    """`private`: no text file of the tree, records included, holds a match of PRIVATE or a name whose digest `names` holds."""
+    found = Findings()
+    for path, text in list(tree.texts.items()) + list(getattr(tree, "records", {}).items()):
+        lower = text.lower()
+        matches = [(label, m) for label, pattern, hints in PRIVATE_RE if any(h in lower for h in hints) for m in pattern.finditer(text)]
+        scan = PRIVATE_ESCAPE.sub("  ", text)
+        if any(private_name(t, names) for t in set(PRIVATE_TOKEN.findall(scan))):
+            matches += [("private name", m) for m in PRIVATE_TOKEN.finditer(scan) if private_name(m.group(), names)]
+        matches += [("host address", m) for m in PRIVATE_IP.finditer(text) if private_digest(m.group(1)) in names]
+        for label, m in matches:
+            found.add("private", path, label, text.count("\n", 0, m.start()) + 1, "replace it with a neutral placeholder such as <home>, <host> or <work>, or a role")
+    return found
+
+
 def all_findings(tree, digests):
     found = {}
-    for check in (reference_findings, usage_findings, test_name_findings, src_page_findings, readme_findings, changelog_findings, matrix_findings):
+    for check in (reference_findings, usage_findings, test_name_findings, src_page_findings, readme_findings, changelog_findings, matrix_findings, private_findings):
         found.update(check(tree))
     found.update(comment_findings(tree, digests))
     return found
@@ -1150,6 +1214,23 @@ def planted_text(tree, path, text):
     return copy
 
 
+# One line for each kind of private data, written in pieces so that this file holds no match; the name is planted with its digest.
+PRIVATE_PLANTS = (
+    ("user home", "Built in C:/" + "Users/someone/llmx."),
+    ("host address", "Served from 192." + "168.1.20 and 10.0." + "0.5."),
+    ("private name", "Run on planted" + "name."),
+    ("agent id", "Reviewed by F2" + "DEV."),
+)
+PLANTED_NAMES = PRIVATE_NAMES | {private_digest("planted" + "name")}
+
+
+def planted_records(tree, path, text):
+    """`tree` with the record `path` holding `text`."""
+    copy = object.__new__(Tree)
+    copy.__dict__.update(tree.__dict__, records=dict(getattr(tree, "records", {}), **{path: text}))
+    return copy
+
+
 def release_notes_cli_ok():
     """The notes the release workflows print: a missing section and an empty version section fail, and an empty Unreleased section names the last release, and a relative link prints as a GitHub blob URL at the version's tag."""
     cases = [("1.0.0", 1, ""), ("0.9.0", 1, ""), ("0.8.5", 1, ""), ("Unreleased", 0, "No changes are listed since 0.9.0.\n"), ("0.8.0", 0, "### Fixed\n\n- planted ([a](https://github.com/mxxm-t/llmx/blob/v0.8.0/docs/X.md#y), [b](#z), [c](https://example.invalid/w))\n")]
@@ -1173,7 +1254,7 @@ def release_notes_cli_ok():
 
 
 def self_test(tree, found, listed):
-    """The planted faults: a dangling path, a broken link, an unpinned line number, a command line with a flag it does not take, a script given a flag of a module it imports without handing it its arguments, a heading reference without backticks in a record, a missing heading of the same doc, a comment naming a doc that does not exist, a qualified name whose member only a string holds, a wrong flag and a wrong default in USAGE.md, a page for a file that does not exist, two CTests removed while docs/TESTS.md describes them, README rows, a flag and a doc the README check must report, changelog faults, a missing and an old speed matrix, and a stale list entry.
+    """The planted faults: a dangling path, a broken link, an unpinned line number, a command line with a flag it does not take, a script given a flag of a module it imports without handing it its arguments, a heading reference without backticks in a record, a missing heading of the same doc, a comment naming a doc that does not exist, a qualified name whose member only a string holds, a wrong flag and a wrong default in USAGE.md, a page for a file that does not exist, two CTests removed while docs/TESTS.md describes them, README rows, a flag and a doc the README check must report, changelog faults, a missing and an old speed matrix, private data in a doc and in a record, and a stale list entry.
     A correct pinned line reference must give no finding.
     The faults one check reports share a copy of the tree, so each check runs once."""
     page = "docs/src/core-utf8.md"
@@ -1251,6 +1332,10 @@ def self_test(tree, found, listed):
         (matrix_findings, planted_text(tree, MATRIX_DOC, "# Device tuning\n"), [("a tuning page without its speed matrix", ("matrix", MATRIX_DOC, "missing"))]),
         (matrix_findings, planted_text(tree, MATRIX_DOC, "## Speed coverage matrix\n\n### Generated 2000-01-01 at main 0123abc\n"), [
             ("a speed matrix older than MATRIX_DAYS", ("matrix", MATRIX_DOC, "older than %d days" % MATRIX_DAYS))]),
+        (lambda t: private_findings(t, PLANTED_NAMES), planted(tree, [("docs/BUILD.md", None, "\n" + line + "\n") for _, line in PRIVATE_PLANTS]), [
+            ("private data in a doc: " + label, ("private", "docs/BUILD.md", label)) for label, _ in PRIVATE_PLANTS]),
+        (private_findings, planted_records(tree, "docs/benchmarks/planted.json", '{"cwd": "C:\\\\' + 'Users\\\\x\\\\run"}\n'), [
+            ("private data in a record", ("private", "docs/benchmarks/planted.json", "user home"))]),
     ]
     ok, count = True, 2
     for check, planted_tree, faults in cases:
@@ -1266,6 +1351,9 @@ def self_test(tree, found, listed):
                 print("  self-test: a correct pinned line reference was reported: %s" % "; ".join(" | ".join(k) for k in wrong))
                 ok = False
     count += 1
+    if private_findings(planted(tree, [("docs/BUILD.md", None, "\nThe Windows SDK 10.0.26100.0 and a script's $DEV are no private data.\n")])).keys() != private_findings(tree).keys():
+        print("  self-test: a Windows SDK version or a bare DEV was reported as private data")
+        ok = False
     count += 2
     for what, text in (("a literal version", "mxxm/llmx:0.2.0-rocm7"), ("no placeholder", "")):
         edited = tree.texts[HUB_OVERVIEW].replace("X.Y.Z", "") + text if what == "no placeholder" else None
@@ -1305,6 +1393,7 @@ def run():
     t0 = time.time()
     texts, paths = common.read_tree()
     tree = Tree(texts, paths)
+    tree.records = tree_records(texts)
     listed = common.load_known_findings()
     with open(COMMENT_ALLOWANCE, encoding="utf-8") as f:
         allowance, digests = comment_allowance(f.read())

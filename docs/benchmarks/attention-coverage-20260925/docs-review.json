@@ -4,7 +4,7 @@
   "scope": "Full46-file Markdown affected-claim audit using the exact prior content-review manifest for unchanged files, reading changed feature/attention/main documentation against source and retained native evidence. Source-only inspection and small evidence hashes; no builds, tests, models, benchmarks, remote queries, or binary/model hashing.",
   "base": "c602ace35a06597d832b9d559458d39fd4a872ad",
   "prior_review": {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-row-runs-current-perf-20260925\\review\\docs-common-checkpoint.json",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-row-runs-current-perf-20260925\\review\\docs-common-checkpoint.json",
     "sha256": "14eaf0c1107ba2826d9f13b5f030d7f948787050d37dc29677f9841fdad01518"
   },
   "markdown_count": 46,
@@ -104,7 +104,7 @@
     },
     {
       "path": "docs/benchmarks/backend-audit-20260925/README.md",
-      "sha256": "161f6a46c87e552bcbc2f7589bcde50d053986215740a6610fc29d5b91273c84",
+      "sha256": "146def9e51d70f58fcb1b469fa2235ecc9a3e09c48e64605e17eb7ee20d92ed9",
       "bytes": 6080,
       "unchanged_from_prior_review": true
     },
@@ -128,7 +128,7 @@
     },
     {
       "path": "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md",
-      "sha256": "9b8dc6df58ec701f2afbd79232c469abe2c7ac829b5de580f36d4481bbc8612e",
+      "sha256": "903327e0b12cf667917cf7325541e87810ba316a220ab7cac418ab9c1c4c79f2",
       "bytes": 3266,
       "unchanged_from_prior_review": true
     },
@@ -322,13 +322,13 @@
     "limitations": "NativeWindowsRadeonVII coverage only; nofreshHF,MI50,cross-vendororperformanceclaim. Nativebandwidth diagnostic overlapscompression."
   },
   "evidence_hashes": {
-    "report.json": "3bbee6b27b0b0730ff9b356151a94f71e24ddd4ba83edbf9bf929c647cac1f70",
-    "final/commands.json": "42fff25b9adc70dcdab78960d0f36a968f8d7a2a693cc9dcd4fa24c5cce5b044",
-    "final/complete.json": "31a0db80a14cfdabb0b857bc050c856cd58f846c50cd50f32f1d2e0894ec6954",
-    "final/LastTest.log": "7e43081bf4b26edac9f0816829b23e70abcb1bec4476d7cc008fc4da4d55243c",
-    "final/configure.log": "ba1dbc9b1b9ee376fc7b8172e5f9d7db2e7def029942e3a0aaf3294f561fff9b",
-    "final/build.log": "be3718ad04674e2a3018dafa25491e15b415b570a23bfeabc57de4d580d60cc8",
-    "final/native.log": "7f1f22df70e684121656bf93c949be8399a7b0f289481617464b22dcd9992896"
+    "report.json": "292d1203c45a973f91905f9a29110bce7950eb157c4c2731898d0be180236b49",
+    "final/commands.json": "5a4e7b532dfbfcd8407443062fcf6fd2b0f0549bb0ecb9799a0e1d52d4d7e4f6",
+    "final/complete.json": "41d87f165ce354fba8fe2d09f7610e4188648a2ff4f478cbf4b7c4fd4b7d1ef3",
+    "final/LastTest.log": "1952cd43b2c685b763807f1ba12d868f4a2dc63142e75c29d3a1e06add0d2392",
+    "final/configure.log": "689e73193cfff71a678517ccdc41cf5addf184478a7bf08b52ee99ec29f3c08e",
+    "final/build.log": "7a336a46cb654a0f3c0de072c625baad885b49e3a6c5201896f3245528c18210",
+    "final/native.log": "1aef82a5286b8d61c451f38a6d1279301760ad3f4b4082fb41779744d69c0018"
   },
   "findings": [],
   "pending_administrative_update": [],

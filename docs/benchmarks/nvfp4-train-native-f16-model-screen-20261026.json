@@ -86,10 +86,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -163,10 +163,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -239,10 +239,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -317,10 +317,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -396,10 +396,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -473,10 +473,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -550,10 +550,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -628,10 +628,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -704,10 +704,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -782,10 +782,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -860,10 +860,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -937,10 +937,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -1014,10 +1014,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -1111,10 +1111,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -1230,14 +1230,14 @@
   },
   "model": {
     "bytes": 578052704,
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
     "sha256": "71a0a29da9481f51d8e301f8ffb67feec1627cd18e92183a1f3918b0a7c35728"
   },
   "native_device_check": {
     "argv": [
       "ctest",
       "--test-dir",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cmake",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cmake",
       "-C",
       "Release",
       "-R",
@@ -1283,10 +1283,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -1350,10 +1350,10 @@
         }
       },
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -1414,11 +1414,11 @@
       "archive_sha256": "b23f2cf5aeadee8c3db565a99b46aa86aeb64db487c22b19e14d11d0f6d007f6",
       "binaries": {
         "llmx-model-logits.exe": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
+          "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
           "sha256": "78f5631c241aa1b3d64d24fc41c6d3573f1affa3dfefb39cbc164f4a755ac091"
         },
         "llmx.exe": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
+          "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx.exe",
           "sha256": "134d2396d5440ab9b2cb48e09155bae0dba0409ba186e0fd687c748fa9892e19"
         }
       },
@@ -1433,11 +1433,11 @@
       "archive_sha256": "b23f2cf5aeadee8c3db565a99b46aa86aeb64db487c22b19e14d11d0f6d007f6",
       "binaries": {
         "llmx-model-logits.exe": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx-model-logits.exe",
+          "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx-model-logits.exe",
           "sha256": "ede6cdf39a67b08bb5d0826be20ff79c35eeda1fee1e5ad61010e363f14432a0"
         },
         "llmx.exe": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
+          "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\control\\build\\Release\\llmx.exe",
           "sha256": "14506b5f5a60649eca3657044b213633fa6214fb6333256e48e4ad8b6c73741e"
         }
       },
@@ -1449,13 +1449,13 @@
       "version_stdout": "llmx 0.1.0+unknown numerics 9f7ef9f3875ffa90"
     },
     "receipts": {
-      "archive_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\source.tar",
+      "archive_path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\source.tar",
       "archive_sha256": "b23f2cf5aeadee8c3db565a99b46aa86aeb64db487c22b19e14d11d0f6d007f6",
-      "build_state_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\build-state.json",
+      "build_state_path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\build-state.json",
       "build_state_sha256": "118863c301ca589963736b274fc5e0d437303270b8fa91904274d0eceb5120e9",
-      "helper_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-train-20261026\\build-float-controls\\run-timing.py",
+      "helper_path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-train-20261026\\build-float-controls\\run-timing.py",
       "helper_sha256": "42bcb4b7f9d095d7a643e241b44a631c98c770d325f40de02cad3397021139cb",
-      "monitor_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-train-20261026\\tools\\monitor_windows.py",
+      "monitor_path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-train-20261026\\tools\\monitor_windows.py",
       "monitor_sha256": "7747fce1381c1aba1688322023b8729fe0bbb549869b6b1bd1326490b0dc04e6"
     },
     "revision": "008192ef66633852a77b9a13a5e3ba53cb0a98d7",

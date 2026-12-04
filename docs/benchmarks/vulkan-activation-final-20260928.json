@@ -562,18 +562,18 @@
     "arms": {
       "main": {
         "commit": "c6a91bfba3f1ef37f923012688308f3bc276c62e",
-        "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-timing-20260928\\main",
-        "build": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-timing-20260928\\build-main"
+        "source": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-timing-20260928\\main",
+        "build": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-timing-20260928\\build-main"
       },
       "candidate": {
         "commit": "ad4a9a8d7a2c93173aeda36b1e0308c19a374cb0",
-        "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-final-timing-20260928\\candidate",
-        "build": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-final-timing-20260928\\build-candidate"
+        "source": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-final-timing-20260928\\candidate",
+        "build": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-final-timing-20260928\\build-candidate"
       },
       "control": {
         "commit": "aee72ff64f755284a8fee17afce84507070e0793",
-        "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-final-timing-20260928\\layout",
-        "build": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-final-timing-20260928\\build-layout"
+        "source": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-final-timing-20260928\\layout",
+        "build": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-final-timing-20260928\\build-layout"
       }
     },
     "rounds": 2,
@@ -587,18 +587,18 @@
     ],
     "models": [
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
         "expected_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
         "file": "Qwen3-0.6B-Q8_0.gguf"
       },
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
         "expected_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
         "file": "Qwen3-0.6B-Q4_0.gguf"
       },
       {
         "file": "Qwen3-8B-Q8_0.gguf",
-        "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "expected_sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6"
       }
     ],
@@ -1921,7 +1921,7 @@
       ]
     },
     "linux-archive.json": {
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/activation-final-timing-20260928/linux-evidence.tar.gz",
+      "path": "<work>/llmx-p2-x-mxfp4-cpu/activation-final-timing-20260928/linux-evidence.tar.gz",
       "sha256": "d2d8ca64c51c35e89efdb7e0ead58e42e078e786f89cea677239c7620fbdb255",
       "files": [
         {
@@ -3804,7 +3804,7 @@
     }
   },
   "windows_archive": {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-final-timing-20260928\\windows-evidence.tar.gz",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-final-timing-20260928\\windows-evidence.tar.gz",
     "sha256": "206a0a18c35291772414b6e0685f0c1bcad6eca1c99c49918d45e7d3d7d57703",
     "bytes": 114407682,
     "files": [
@@ -4984,11 +4984,11 @@
         "cell": "Qwen3-30B-A3B-Q4_K_M.gguf-f16",
         "arm": "main",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-main.exe",
-          "C:/Users/Marko/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-main.exe",
+          "<home>/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
           "f16",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f16-0-main.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f16-0-main.bin",
           "cpu",
           "0"
         ],
@@ -5024,11 +5024,11 @@
         "cell": "Qwen3-30B-A3B-Q4_K_M.gguf-f16",
         "arm": "candidate",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-candidate.exe",
-          "C:/Users/Marko/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-candidate.exe",
+          "<home>/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
           "f16",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f16-1-candidate.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f16-1-candidate.bin",
           "cpu",
           "0"
         ],
@@ -5064,11 +5064,11 @@
         "cell": "Qwen3-30B-A3B-Q4_K_M.gguf-f16",
         "arm": "candidate",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-candidate.exe",
-          "C:/Users/Marko/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-candidate.exe",
+          "<home>/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
           "f16",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f16-2-candidate.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f16-2-candidate.bin",
           "cpu",
           "0"
         ],
@@ -5104,11 +5104,11 @@
         "cell": "Qwen3-30B-A3B-Q4_K_M.gguf-f16",
         "arm": "main",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-main.exe",
-          "C:/Users/Marko/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-main.exe",
+          "<home>/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
           "f16",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f16-3-main.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f16-3-main.bin",
           "cpu",
           "0"
         ],
@@ -5144,11 +5144,11 @@
         "cell": "Qwen3-30B-A3B-Q4_K_M.gguf-f32",
         "arm": "main",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-main.exe",
-          "C:/Users/Marko/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-main.exe",
+          "<home>/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
           "f32",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f32-0-main.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f32-0-main.bin",
           "cpu",
           "0"
         ],
@@ -5184,11 +5184,11 @@
         "cell": "Qwen3-30B-A3B-Q4_K_M.gguf-f32",
         "arm": "candidate",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-candidate.exe",
-          "C:/Users/Marko/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-candidate.exe",
+          "<home>/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
           "f32",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f32-1-candidate.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f32-1-candidate.bin",
           "cpu",
           "0"
         ],
@@ -5224,11 +5224,11 @@
         "cell": "Qwen3-30B-A3B-Q4_K_M.gguf-f32",
         "arm": "candidate",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-candidate.exe",
-          "C:/Users/Marko/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-candidate.exe",
+          "<home>/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
           "f32",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f32-2-candidate.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f32-2-candidate.bin",
           "cpu",
           "0"
         ],
@@ -5264,11 +5264,11 @@
         "cell": "Qwen3-30B-A3B-Q4_K_M.gguf-f32",
         "arm": "main",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-main.exe",
-          "C:/Users/Marko/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-build\\Release\\identity-main.exe",
+          "<home>/AppData/Local/Temp/llmx-mxfp4-device-check-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-main-check-20260928\\identity-project\\ids.txt",
           "f32",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f32-3-main.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-f32-check-20260928\\identity-moe-cpu\\Qwen3-30B-A3B-Q4_K_M.gguf-f32-3-main.bin",
           "cpu",
           "0"
         ],

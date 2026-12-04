@@ -3,7 +3,7 @@
   "scope": "Independently converted Qwen3-0.6B Q5_0, file-exact HF only; not original-weight quality, 16K depth, MTP sidecar or performance.",
   "runtime_commit": "6355414ec541a33c2ffed2402306bac45d86eb24",
   "test_source_commit": "a1fc9925806c1b60b47554d685155eb369eccc3c",
-  "binary": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+  "binary": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
   "binary_sha256": "cc0910e2fc16d8a8ecd9faadb162bb3e2c507ebf03083c171b39c9be32d77da1",
   "reference_manifest": {
     "model_sha256": "f4c47da009634e667ab016c9053b519500cf93290f1da989095fd32d711acf89",
@@ -34,7 +34,7 @@
       "--label",
       "llmx.task=llmx-xdev-q50-real-reference-a1fc99258",
       "--cidfile",
-      "/zpool1/llmx-xdev-quant-20261020/q50-real-reference-a1fc99258/reference.cid",
+      "<pool>/llmx-xdev-quant-20261020/q50-real-reference-a1fc99258/reference.cid",
       "--network",
       "none",
       "--cpuset-cpus",
@@ -69,15 +69,15 @@
       "-e",
       "MKL_NUM_THREADS=2",
       "-v",
-      "/opt/claude-work/llmx-p2-qp-hf:/hf:ro",
+      "<work>/llmx-p2-qp-hf:/hf:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q5-file-reference/hf-cache:/cache:ro",
+      "<pool>/llmx-xdev-quant-20261020/q5-file-reference/hf-cache:/cache:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q5-0-a1fc99258/src:/source:ro",
+      "<pool>/llmx-xdev-quant-20261020/q5-0-a1fc99258/src:/source:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q50-real-reference-a1fc99258:/work:ro",
+      "<pool>/llmx-xdev-quant-20261020/q50-real-reference-a1fc99258:/work:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q50-real-reference-a1fc99258/reference-evidence:/evidence",
+      "<pool>/llmx-xdev-quant-20261020/q50-real-reference-a1fc99258/reference-evidence:/evidence",
       "-w",
       "/source",
       "sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de",
@@ -125,9 +125,9 @@
       "calls": [
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "logits",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "The capital of France is",
             "--top",
             "10",
@@ -142,9 +142,9 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "logits",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "Machine learning is",
             "--top",
             "10",
@@ -159,9 +159,9 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "logits",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "def add(a, b):",
             "--top",
             "10",
@@ -176,9 +176,9 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "logits",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "The three primary colors are red,",
             "--top",
             "10",
@@ -193,9 +193,9 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "logits",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "In 1969, humans first walked on the",
             "--top",
             "10",
@@ -210,9 +210,9 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "logits",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "The capital of France is Paris. The capital of Italy is Rome. The capital of",
             "--top",
             "10",
@@ -227,9 +227,9 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "tokenize",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             " = Robert Boulter = \n Robert Boulter is an English film , television and theatre actor . He had a guest @-@ starring role on the television series The Bill in 2000 . This was followed by a starring role in the play Herons written by Simon Stephens , which was performed in 2001 at the Royal Court Theatre . He had a guest role in the television series Judge John Deed in 2002 . In 2004 Boulter landed a role as \" Craig \" in the episode \" Teddy 's Story \" of the television series The Long Firm ; he starred alongside actors Mark Strong and Derek Jacobi . He was cast in the 2005 theatre productions of the Philip Ridley play Mercury Fur , which was performed at the Drum Theatre in Plymouth and the Menier Chocolate Factory in London . He was directed by John Tiffany and starred alongside Ben Whishaw , Shane Zaza , Harry Kent , Fraser Ayres , Sophie Stanton and Dominic Hall . \n In 2006 , Boulter starred alongside Whishaw in the play Citizenship written by Mark Ravenhill . He appeared on a 2006 episode of the television"
           ],
           "exit": 0,
@@ -238,11 +238,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
             "--threads",
             "6",
             "--device",
@@ -256,11 +256,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
             "--threads",
             "6",
             "--per-token",
@@ -275,11 +275,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
             "--threads",
             "6",
             "--ctx-size",
@@ -295,11 +295,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
             "--threads",
             "6",
             "--per-token",
@@ -316,11 +316,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
             "--threads",
             "6",
             "--ctx-size",
@@ -338,11 +338,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
             "--threads",
             "6",
             "--per-token",
@@ -361,11 +361,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
             "--threads",
             "6",
             "--ctx-size",
@@ -381,11 +381,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_8zn0_wkf\\excerpt.txt",
             "--threads",
             "6",
             "--per-token",
@@ -445,9 +445,9 @@
       "calls": [
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "logits",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "The capital of France is",
             "--top",
             "10",
@@ -462,9 +462,9 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "logits",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "Machine learning is",
             "--top",
             "10",
@@ -479,9 +479,9 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "logits",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "def add(a, b):",
             "--top",
             "10",
@@ -496,9 +496,9 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "logits",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "The three primary colors are red,",
             "--top",
             "10",
@@ -513,9 +513,9 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "logits",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "In 1969, humans first walked on the",
             "--top",
             "10",
@@ -530,9 +530,9 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "logits",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "The capital of France is Paris. The capital of Italy is Rome. The capital of",
             "--top",
             "10",
@@ -547,9 +547,9 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "tokenize",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             " = Robert Boulter = \n Robert Boulter is an English film , television and theatre actor . He had a guest @-@ starring role on the television series The Bill in 2000 . This was followed by a starring role in the play Herons written by Simon Stephens , which was performed in 2001 at the Royal Court Theatre . He had a guest role in the television series Judge John Deed in 2002 . In 2004 Boulter landed a role as \" Craig \" in the episode \" Teddy 's Story \" of the television series The Long Firm ; he starred alongside actors Mark Strong and Derek Jacobi . He was cast in the 2005 theatre productions of the Philip Ridley play Mercury Fur , which was performed at the Drum Theatre in Plymouth and the Menier Chocolate Factory in London . He was directed by John Tiffany and starred alongside Ben Whishaw , Shane Zaza , Harry Kent , Fraser Ayres , Sophie Stanton and Dominic Hall . \n In 2006 , Boulter starred alongside Whishaw in the play Citizenship written by Mark Ravenhill . He appeared on a 2006 episode of the television"
           ],
           "exit": 0,
@@ -558,11 +558,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
             "--threads",
             "6",
             "--device",
@@ -576,11 +576,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
             "--threads",
             "6",
             "--per-token",
@@ -595,11 +595,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
             "--threads",
             "6",
             "--ctx-size",
@@ -615,11 +615,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
             "--threads",
             "6",
             "--per-token",
@@ -636,11 +636,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
             "--threads",
             "6",
             "--ctx-size",
@@ -658,11 +658,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
             "--threads",
             "6",
             "--per-token",
@@ -681,11 +681,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
             "--threads",
             "6",
             "--ctx-size",
@@ -701,11 +701,11 @@
         },
         {
           "args": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-vulkan\\Release\\llmx.exe",
             "perplexity",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0\\real-file\\Qwen3-0.6B-Q5_0-converted.gguf",
             "--file",
-            "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
+            "<home>\\AppData\\Local\\Temp\\llmx_ppl_dhcz9ti2\\excerpt.txt",
             "--threads",
             "6",
             "--per-token",

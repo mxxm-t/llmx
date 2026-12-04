@@ -16,11 +16,11 @@
         "version": "llmx 0.1.0+g9fbb6029e1a5.dirty numerics c8a2801c42f120dc",
         "started": 1793120470.384829,
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-X",
           "utf8",
           "-u",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\approved-q1-hf.py",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\approved-q1-hf.py",
           "--device",
           "cpu",
           "--worker"
@@ -67,11 +67,11 @@
         "version": "llmx 0.1.0+g9fbb6029e1a5.dirty numerics c8a2801c42f120dc",
         "started": 1793120541.6773834,
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-X",
           "utf8",
           "-u",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\approved-q1-hf.py",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\approved-q1-hf.py",
           "--device",
           "vulkan:0",
           "--worker"
@@ -325,7 +325,7 @@
           "--ulimit",
           "core=0",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/build-v1/build-pair-v1/candidate-build:/out:ro",
+          "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/build-v1/build-pair-v1/candidate-build:/out:ro",
           "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
           "/out/llmx-low-bits-test"
         ],
@@ -372,7 +372,7 @@
           "--ulimit",
           "core=0",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/build-v1/build-pair-v1/candidate-build:/out:ro",
+          "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/build-v1/build-pair-v1/candidate-build:/out:ro",
           "--device",
           "/dev/dri/renderD130",
           "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",

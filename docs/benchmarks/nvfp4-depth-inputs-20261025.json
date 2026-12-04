@@ -4,7 +4,7 @@
   "reference_revision": "dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68",
   "template_sha256": "273d8e0e683b885071fb17e08d71e5f2a5ddfb5309756181681de4f5a1822d80",
   "baseline_executable": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-stage16-baseline\\llmx.exe",
+    "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-stage16-baseline\\llmx.exe",
     "bytes": 10093056,
     "sha256": "2934c91212edf09ac08a6145c1392ed66968e390c0d73956ee423b458cc68eab"
   },
@@ -47,12 +47,12 @@
   },
   "amendment_reason": "transformers5.17 incidentally imported torch despite USE_TORCH=0; final no-torch-import audit assertion invalid. Original failed assertion/log retained; no tokenizer/model checks rerun.",
   "original_failure": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\inputs-f32-v2\\failure.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\inputs-f32-v2\\failure.json",
     "bytes": 440,
     "sha256": "7d7d9ff105040e218e725a81df6706e4dcb496b2ea5ed9b6c5208cb969dc26db"
   },
   "original_log": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\prepare-inputs-attempt02.log",
+    "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\prepare-inputs-attempt02.log",
     "bytes": 1458,
     "sha256": "22e07f0ce18978aa2b49b7d4b145f312d5ac0760d99451da55525222e37738dd"
   },

@@ -4,13 +4,13 @@
     "source_archive_sha256": "0365d904881e0f8e66326291352293f6ff9e2fd90232b7f48345a333317a6320",
     "build_mode": "Release, Vulkan ON, ROCm OFF",
     "source_manifest_sha256": "07fd24bd538c1fc19eff8bc100c4511f97c72e02d0b6ed94621e9d915d42b74b",
-    "build_receipt": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/logs/candidate-build-receipt.txt",
+    "build_receipt": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/logs/candidate-build-receipt.txt",
     "build_receipt_sha256": "e36081903da23f5e8f1bf66197e92c6097a9c711194c257838a8a0c77fa383ef",
-    "binary": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/build/llmx",
+    "binary": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/build/llmx",
     "binary_sha256": "8e50c737a7a611157913635404e16fab1c6cfb0aaade3d9ab27aaa3a888909a1",
     "version": "llmx 0.1.0+unknown numerics 57f83d79972ae050",
     "backend_library": {
-      "path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/build/libllmx-vulkan.a",
+      "path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/build/libllmx-vulkan.a",
       "sha256": "1ae161d366a8e183f67f7cdb23cdeb7eab22397d171146f09760f1d1506fa194",
       "linkage": "static"
     }

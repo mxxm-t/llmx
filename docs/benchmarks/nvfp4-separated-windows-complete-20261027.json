@@ -8,13 +8,13 @@
     {
       "name": "nvfp4",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
         "-u",
         "-X",
         "utf8",
         "tests/run_tests.py",
         "--exe",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\separated-policy-cmake\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\separated-policy-cmake\\Release\\llmx.exe",
         "--device",
         "vulkan:0",
         "--require-tools",
@@ -36,7 +36,7 @@
       "command": [
         "ctest",
         "--test-dir",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\separated-policy-cmake",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\separated-policy-cmake",
         "-C",
         "Release",
         "--output-on-failure"
@@ -50,13 +50,13 @@
     {
       "name": "remaining-suite",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
         "-u",
         "-X",
         "utf8",
         "tests/run_tests.py",
         "--exe",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\separated-policy-cmake\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\separated-policy-cmake\\Release\\llmx.exe",
         "--device",
         "vulkan:0",
         "--require-tools",
@@ -138,7 +138,7 @@
     "command": [
       "ctest",
       "--test-dir",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\main5e9-cmake",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\main5e9-cmake",
       "-C",
       "Release",
       "-R",
@@ -151,7 +151,7 @@
   },
   "integrated_cpu_failure_analysis": {
     "observed": "Both 512-boundary cases passed; the 128/P2 case refused host-copy admission and reported zero boundaries instead of one.",
-    "owner": "LDEV is correcting the existing-main test to pin ModelOptions::host_memory, after an independent low-memory reproducer.",
+    "owner": "a developer is correcting the existing-main test to pin ModelOptions::host_memory, after an independent low-memory reproducer.",
     "pending": true,
     "numerical_limits_changed": false
   },
@@ -159,6 +159,6 @@
     "status": "controller_absent_before_test_start",
     "evidence": "No original controller process, tool handle, test child or ctest.log at inspection. Original waiting receipt retained.",
     "cause": "Not established. No result claimed.",
-    "next": "A new controller records all failures and waits on verified DDEV Radeon suite PID60548 before fresh availability checks."
+    "next": "A new controller records all failures and waits on verified a developer Radeon suite PID60548 before fresh availability checks."
   }
 }

@@ -41,14 +41,14 @@
   "attempts": [
     {
       "attempt": 1,
-      "rig_output": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-raw-depth-compare-v1/runner-out",
+      "rig_output": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-raw-depth-compare-v1/runner-out",
       "container_id": "4e9c76232cbabb345606adc0032153760cfba22996163c8ed6f4dea9812d5a6b",
       "exit_code": 1,
       "failure": "Legacy adapter looked for inputs/original-complete.json; current capture stores the pinned file at inputs/raw/complete.json. Failed before score comparison. Preserved unchanged."
     },
     {
       "attempt": 2,
-      "rig_output": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-raw-depth-compare-v1/runner-out-attempt-2",
+      "rig_output": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-raw-depth-compare-v1/runner-out-attempt-2",
       "container_id": "2ddd68718e2291ce4f89d1527d77625bd33d4c8f6e6c11abd1cfae5d106e27d9",
       "exit_code": 0,
       "removed": true,

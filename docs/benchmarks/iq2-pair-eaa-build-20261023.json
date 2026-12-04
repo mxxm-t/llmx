@@ -75,7 +75,7 @@
     "flags_and_config": "Both target flags.make files and generated/config.hpp match byte for byte.",
     "cmake_cache": "Only SITE:STRING differs: base 5a35a781e92b, candidate 001cf6ac71af. These are CTest container hostnames. All other lines match; both raw cache hashes are retained.",
     "candidate_library_matches_prior": "8fdfe267461948d9556827b6f3e7ee295888b599dc7f93027d913ef9590f9bf6",
-    "prior_library": "/zpool1/llmx-xdev-quant-20261020/iq2-xxs-xs-20261023/combined-dashboard-v1/build/libllmx-vulkan.a"
+    "prior_library": "<pool>/llmx-xdev-quant-20261020/iq2-xxs-xs-20261023/combined-dashboard-v1/build/libllmx-vulkan.a"
   },
   "prior_head_ci": {
     "head": "ca4fd2e1a5ef232ba5283eb33832f0b39a483898",

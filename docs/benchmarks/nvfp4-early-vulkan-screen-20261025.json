@@ -317,13 +317,13 @@
     "-e",
     "XDG_CACHE_HOME=/tmp/cache",
     "-v",
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/source-57b14db94:/llmx:ro",
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/source-57b14db94:/llmx:ro",
     "-v",
-    "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/clean-build-40101812090/arms/mx-build:/ref:ro",
+    "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/clean-build-40101812090/arms/mx-build:/ref:ro",
     "-v",
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/mx-screen-wrapper:/wrapper:ro",
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/mx-screen-wrapper:/wrapper:ro",
     "-v",
-    "/zpool1/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf:/model.gguf:ro",
+    "<pool>/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf:/model.gguf:ro",
     "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
     "sleep",
     "infinity"
@@ -368,7 +368,7 @@
     "Physical disk counters may include storage-stack overlap. Counters are diagnostic flags, not exclusion rules.",
     "Reused mx libraries have different build inputs from llmx. Final matched-build qualification remains open."
   ],
-  "artifact_root": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/perf-screen-v1",
+  "artifact_root": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/perf-screen-v1",
   "artifact_hashes": {
     "00-llmx.log": "9b25bfb0a0938779613cfd9bfe66554f5ba62b1f915949268ebeabba48efae73",
     "01-mx.log": "78bc87a83b3efdf0e96a9b4ab82e12e16ca4c95e385abf825dd5f82887e6945e",

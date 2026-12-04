@@ -15273,7 +15273,7 @@
       "base_head": "f22367c6fc8f3307abd76af756ba563bc80bfaaf",
       "executables": {
         "candidate": {
-          "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+          "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
           "bytes": 4957064,
           "sha256": "ea7b848aead33c509308d7989e011ee9859646b2c39f79a3f5aedb5fd6891386",
           "version": "llmx 0.1.0+ge98453f9e562"
@@ -15284,11 +15284,11 @@
           "revision": "eefc4e7321c869496146697d63362f073941aed6",
           "required_recheck": "actual F32-KV Vulkan adapter source/hash, linked libraries and --list-devices; do not substitute CPU or default-f16-KV wrapper",
           "linked_library_manifest": ".tmp-half-weight-perf-20261002/cpu-initial/mx-reference.json reference_artifacts; reuse only matching GPU build-r2 libraries, not that manifest CPU executable",
-          "manifest": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
-          "reference_root": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
+          "manifest": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
+          "reference_root": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
         },
         "base": {
-          "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+          "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
           "sha256": "d5d5832a920ae2e36caa50c2a3cf8d1daa52df7d838ac49d65b9cd702d353a6e",
           "version": "llmx 0.1.0+gf22367c6fc8f"
         }
@@ -15298,13 +15298,13 @@
           "path": "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
           "bytes": 382156480,
           "sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
-          "host_path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-Q4_0.gguf"
+          "host_path": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-Q4_0.gguf"
         },
         "0.6b-q4_k_m": {
           "path": "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
           "bytes": 396705472,
           "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
-          "host_path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-Q4_K_M.gguf"
+          "host_path": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-Q4_K_M.gguf"
         }
       },
       "sample_count": 90,
@@ -15548,7 +15548,7 @@
         "Windows six-thread measurements are a separate environment; do not subtract them from this Linux four-thread screen."
       ],
       "prior_attempt": {
-        "directory": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\linux-quant-controls-e98453f9\\attempt-1",
+        "directory": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\linux-quant-controls-e98453f9\\attempt-1",
         "runner_passed": false,
         "runtime_calls": 1,
         "not_run": 47,
@@ -15565,7 +15565,7 @@
           "token_reach": 128,
           "candidate_logical_context": 40960,
           "argv": [
-            "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+            "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
             "bench",
             "--model",
             "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -15601,7 +15601,7 @@
             "python3",
             "-c",
             "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-            "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/timing-quant-controls/00-base-0.6b-q4_0.usage.json",
+            "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/timing-quant-controls/00-base-0.6b-q4_0.usage.json",
             "prlimit",
             "--core=0",
             "taskset",
@@ -15610,7 +15610,7 @@
             "timeout",
             "--kill-after=10s",
             "300s",
-            "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+            "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
             "bench",
             "--model",
             "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -15660,7 +15660,7 @@
             "pp64": 4800.88,
             "tg128": 337.27
           },
-          "error": "Traceback (most recent call last):\n  File \"/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/rig-timing-quant-controls.py\", line 210, in main\n    assert records[0]['devices'][0] == plan['expected_candidate_paths'][call['model']], records\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: [{'dtype': 'f16', 'devices': [['block-int16']]}]\n",
+          "error": "Traceback (most recent call last):\n  File \"<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/rig-timing-quant-controls.py\", line 210, in main\n    assert records[0]['devices'][0] == plan['expected_candidate_paths'][call['model']], records\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: [{'dtype': 'f16', 'devices': [['block-int16']]}]\n",
           "end": 1790986000.6249406,
           "cgroup_after": {
             "at": 1790986000.6249418,
@@ -15952,7 +15952,7 @@
             "token_reach": 128,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -16014,7 +16014,7 @@
             "token_reach": 247,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -16054,7 +16054,7 @@
             "token_reach": 247,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -16116,7 +16116,7 @@
             "token_reach": 512,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -16156,7 +16156,7 @@
             "token_reach": 512,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -16218,7 +16218,7 @@
             "token_reach": 4096,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -16258,7 +16258,7 @@
             "token_reach": 4096,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -16320,7 +16320,7 @@
             "token_reach": 128,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16360,7 +16360,7 @@
             "token_reach": 128,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16422,7 +16422,7 @@
             "token_reach": 247,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16462,7 +16462,7 @@
             "token_reach": 247,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16524,7 +16524,7 @@
             "token_reach": 512,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16564,7 +16564,7 @@
             "token_reach": 512,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16626,7 +16626,7 @@
             "token_reach": 4096,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16666,7 +16666,7 @@
             "token_reach": 4096,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16750,7 +16750,7 @@
             "token_reach": 4096,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16790,7 +16790,7 @@
             "token_reach": 4096,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16852,7 +16852,7 @@
             "token_reach": 512,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16892,7 +16892,7 @@
             "token_reach": 512,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16954,7 +16954,7 @@
             "token_reach": 247,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -16994,7 +16994,7 @@
             "token_reach": 247,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -17056,7 +17056,7 @@
             "token_reach": 128,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -17096,7 +17096,7 @@
             "token_reach": 128,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_K_M.gguf",
@@ -17158,7 +17158,7 @@
             "token_reach": 4096,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -17198,7 +17198,7 @@
             "token_reach": 4096,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -17260,7 +17260,7 @@
             "token_reach": 512,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -17300,7 +17300,7 @@
             "token_reach": 512,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -17362,7 +17362,7 @@
             "token_reach": 247,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -17402,7 +17402,7 @@
             "token_reach": 247,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -17464,7 +17464,7 @@
             "token_reach": 128,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -17504,7 +17504,7 @@
             "token_reach": 128,
             "candidate_logical_context": 40960,
             "argv": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/build/llmx",
               "bench",
               "--model",
               "/fixtures/fixtures/Qwen3-0.6B-Q4_0.gguf",
@@ -20168,7 +20168,7 @@
       "source_head": "e98453f9e5627f055e79ab7f702e5096ff6bd712",
       "executables": {
         "candidate": {
-          "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+          "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
           "bytes": 4957064,
           "sha256": "ea7b848aead33c509308d7989e011ee9859646b2c39f79a3f5aedb5fd6891386",
           "version": "llmx 0.1.0+ge98453f9e562"
@@ -20179,8 +20179,8 @@
           "revision": "eefc4e7321c869496146697d63362f073941aed6",
           "required_recheck": "actual F32-KV Vulkan adapter source/hash, linked libraries and --list-devices; do not substitute CPU or default-f16-KV wrapper",
           "linked_library_manifest": ".tmp-half-weight-perf-20261002/cpu-initial/mx-reference.json reference_artifacts; reuse only matching GPU build-r2 libraries, not that manifest CPU executable",
-          "manifest": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
-          "reference_root": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
+          "manifest": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
+          "reference_root": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
         }
       },
       "models": {
@@ -20188,7 +20188,7 @@
           "path": "/models/llmx-xdev-half-weights-20261002/Qwen3-0.6B-BF16.gguf",
           "bytes": 1198182848,
           "sha256": "f9c9f1d3c1e21755b82d4e165f88dbbbd4355646d632fb5d6cef7c66ed4ee04e",
-          "host_path": "/zpool1/models/llmx-xdev-half-weights-20261002/Qwen3-0.6B-BF16.gguf"
+          "host_path": "<pool>/models/llmx-xdev-half-weights-20261002/Qwen3-0.6B-BF16.gguf"
         }
       },
       "sample_count": 16,
@@ -20425,10 +20425,10 @@
             "call": {
               "name": "call-01-0.6b-bf16-candidate-pp64-tg128",
               "argv": [
-                "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+                "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
                 "bench",
                 "--model",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "--device",
                 "vulkan:0",
                 "--threads",
@@ -20511,8 +20511,8 @@
             "call": {
               "name": "call-02-0.6b-bf16-mx-pp64-tg128",
               "argv": [
-                "C:/Users/Marko/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "6",
                 "64",
                 "128",
@@ -20636,10 +20636,10 @@
             "call": {
               "name": "call-03-0.6b-bf16-candidate-pp247-tg32",
               "argv": [
-                "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+                "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
                 "bench",
                 "--model",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "--device",
                 "vulkan:0",
                 "--threads",
@@ -20722,8 +20722,8 @@
             "call": {
               "name": "call-04-0.6b-bf16-mx-pp247-tg32",
               "argv": [
-                "C:/Users/Marko/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "6",
                 "247",
                 "32",
@@ -20847,8 +20847,8 @@
             "call": {
               "name": "call-05-0.6b-bf16-mx-pp247-tg32",
               "argv": [
-                "C:/Users/Marko/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "6",
                 "247",
                 "32",
@@ -20972,10 +20972,10 @@
             "call": {
               "name": "call-06-0.6b-bf16-candidate-pp247-tg32",
               "argv": [
-                "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+                "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
                 "bench",
                 "--model",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "--device",
                 "vulkan:0",
                 "--threads",
@@ -21058,8 +21058,8 @@
             "call": {
               "name": "call-07-0.6b-bf16-mx-pp64-tg128",
               "argv": [
-                "C:/Users/Marko/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "6",
                 "64",
                 "128",
@@ -21183,10 +21183,10 @@
             "call": {
               "name": "call-08-0.6b-bf16-candidate-pp64-tg128",
               "argv": [
-                "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+                "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
                 "bench",
                 "--model",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "--device",
                 "vulkan:0",
                 "--threads",
@@ -22130,67 +22130,67 @@
           },
           "arms": {
             "candidate": {
-              "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
-              "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
-              "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
-              "tool": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
+              "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
+              "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
+              "exe": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+              "tool": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
               "exe_sha256": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512",
               "tool_sha256": "31a61819f3132f054e26f0b312f5318c5acada93a6a52f952a5ee4fbc6e6361e",
               "version": "llmx 0.1.0+ge98453f9e562",
-              "build_manifest": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
+              "build_manifest": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
               "build_manifest_sha256": "63986d7b58289cf57b2234d48e73dc27d68fc8a288f935fc665a35e9923d38f7"
             }
           },
           "reference": {
-            "path": "C:/Users/Marko/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
+            "path": "<home>/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
             "sha256": "cecf43a26e63eca21b7ee226d0ac91879c87918a2ea8eb63052d104eeb929a7b",
             "revision": "eefc4e7321c869496146697d63362f073941aed6",
             "required_recheck": "actual F32-KV Vulkan adapter source/hash, linked libraries and --list-devices; do not substitute CPU or default-f16-KV wrapper",
             "verified_artifacts": [
               {
-                "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-base.dll",
+                "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-base.dll",
                 "expected": "9abe0397529b77a87a07726a1b3e9e90a1a8e064dd59780df00bd763afc29697",
                 "actual": "9abe0397529b77a87a07726a1b3e9e90a1a8e064dd59780df00bd763afc29697",
                 "bytes": 793088
               },
               {
-                "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-cpu.dll",
+                "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-cpu.dll",
                 "expected": "199b3dcbdf120a8ce51c4bb092aba9eb77b89c8c9994e1ca547250e75b86b372",
                 "actual": "199b3dcbdf120a8ce51c4bb092aba9eb77b89c8c9994e1ca547250e75b86b372",
                 "bytes": 979968
               },
               {
-                "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-vulkan.dll",
+                "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-vulkan.dll",
                 "expected": "1c765c39ac41faf3922e01e4ddfef66d1c15e570f1a20a64e1201d7bb064b534",
                 "actual": "1c765c39ac41faf3922e01e4ddfef66d1c15e570f1a20a64e1201d7bb064b534",
                 "bytes": 55581184
               },
               {
-                "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml.dll",
+                "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml.dll",
                 "expected": "fe24236c80794f84455d56f28dc27e9cf287d4f28afaf3c787cf2ab0710cfc19",
                 "actual": "fe24236c80794f84455d56f28dc27e9cf287d4f28afaf3c787cf2ab0710cfc19",
                 "bytes": 68608
               },
               {
-                "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-bench-impl.dll",
+                "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-bench-impl.dll",
                 "expected": "6ef57ffb315abe5778af769243f6b1365891afb12c10a13d4cfa6f95d89f5a68",
                 "actual": "6ef57ffb315abe5778af769243f6b1365891afb12c10a13d4cfa6f95d89f5a68",
                 "bytes": 948224
               },
               {
-                "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-common.dll",
+                "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-common.dll",
                 "expected": "2cdcbdd433a37a32f6bc2c984a20cd26570a6965fc399f5ee9ccdc572aa84bef",
                 "actual": "2cdcbdd433a37a32f6bc2c984a20cd26570a6965fc399f5ee9ccdc572aa84bef",
                 "bytes": 8339968
               },
               {
-                "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama.dll",
+                "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama.dll",
                 "expected": "001ae622f9065841607c29bf10a3e25c17f5306247c5342ba291be2023684c2d",
                 "actual": "001ae622f9065841607c29bf10a3e25c17f5306247c5342ba291be2023684c2d",
                 "bytes": 2669056
               },
               {
-                "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\mx-cli-bench-vulkan.exe",
+                "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\mx-cli-bench-vulkan.exe",
                 "expected": "cecf43a26e63eca21b7ee226d0ac91879c87918a2ea8eb63052d104eeb929a7b",
                 "actual": "cecf43a26e63eca21b7ee226d0ac91879c87918a2ea8eb63052d104eeb929a7b",
                 "bytes": 24064
@@ -22209,7 +22209,7 @@
             "unknown": "Missing counters, inaccessible/new process deltas and invalid samples are unknown, never zero"
           },
           "monitor": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source\\tools\\monitor_windows.py",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source\\tools\\monitor_windows.py",
             "activity_flags": {
               "unrelated_cpu_percent_one_core": 25,
               "disk_busy_percent": 80,
@@ -22217,7 +22217,7 @@
               "unrelated_gpu_engine_percent": 10,
               "unknown": "Missing counters, inaccessible/new process deltas and invalid samples are unknown, never zero"
             },
-            "precedent": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-reference-initial\\run.py",
+            "precedent": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-reference-initial\\run.py",
             "visibility": "Use normal access; preserve inaccessible/new process deltas and invalid counter instances as unknown"
           },
           "clocks": {
@@ -22230,7 +22230,7 @@
           },
           "prerequisites": [
             "Fresh parent/TUI Radeon handoff, all owned builds/tests/transfers terminal.",
-            "XDEV START with successful tui-start.json in this directory before --run.",
+            "a developer START with successful tui-start.json in this directory before --run.",
             "Existing runner rechecks clean source/binary/reference/model identities and physical Radeon UUID; preserve all activity and failures."
           ],
           "limitations": [
@@ -22244,7 +22244,7 @@
             "Pinned e984 runtime comparison; later scheduler integration and numerical qualification are separate."
           ],
           "identity_evidence": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\unchanged-paths\\windows-e98453f9\\completion-audit.json",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\unchanged-paths\\windows-e98453f9\\completion-audit.json",
             "sha256": "08afe6cab7205eda2ce22795a179bd0d0de7823389cd39a1f641bb4eedf3f698"
           },
           "block": "short-bf16",
@@ -22256,10 +22256,10 @@
               "decode": 128,
               "direction": "forward",
               "argv": [
-                "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+                "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
                 "bench",
                 "--model",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "--device",
                 "vulkan:0",
                 "--threads",
@@ -22295,8 +22295,8 @@
               "decode": 128,
               "direction": "forward",
               "argv": [
-                "C:/Users/Marko/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "6",
                 "64",
                 "128",
@@ -22316,10 +22316,10 @@
               "decode": 32,
               "direction": "forward",
               "argv": [
-                "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+                "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
                 "bench",
                 "--model",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "--device",
                 "vulkan:0",
                 "--threads",
@@ -22355,8 +22355,8 @@
               "decode": 32,
               "direction": "forward",
               "argv": [
-                "C:/Users/Marko/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "6",
                 "247",
                 "32",
@@ -22376,8 +22376,8 @@
               "decode": 32,
               "direction": "reverse",
               "argv": [
-                "C:/Users/Marko/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "6",
                 "247",
                 "32",
@@ -22397,10 +22397,10 @@
               "decode": 32,
               "direction": "reverse",
               "argv": [
-                "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+                "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
                 "bench",
                 "--model",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "--device",
                 "vulkan:0",
                 "--threads",
@@ -22436,8 +22436,8 @@
               "decode": 128,
               "direction": "reverse",
               "argv": [
-                "C:/Users/Marko/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "6",
                 "64",
                 "128",
@@ -22457,10 +22457,10 @@
               "decode": 128,
               "direction": "reverse",
               "argv": [
-                "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+                "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
                 "bench",
                 "--model",
-                "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+                "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
                 "--device",
                 "vulkan:0",
                 "--threads",
@@ -22493,7 +22493,7 @@
           "kv": "f32",
           "models": {
             "0.6b-bf16": {
-              "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+              "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
               "bytes": 1198182848,
               "sha256": "f9c9f1d3c1e21755b82d4e165f88dbbbd4355646d632fb5d6cef7c66ed4ee04e",
               "layers": 28
@@ -22521,14 +22521,14 @@
           "monitor_returncode": 0,
           "arms": {
             "candidate": {
-              "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
-              "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
-              "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
-              "tool": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
+              "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
+              "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
+              "exe": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+              "tool": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
               "exe_sha256": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512",
               "tool_sha256": "31a61819f3132f054e26f0b312f5318c5acada93a6a52f952a5ee4fbc6e6361e",
               "version": "llmx 0.1.0+ge98453f9e562",
-              "build_manifest": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
+              "build_manifest": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
               "build_manifest_sha256": "63986d7b58289cf57b2234d48e73dc27d68fc8a288f935fc665a35e9923d38f7"
             }
           },

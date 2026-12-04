@@ -48,37 +48,37 @@
    "initial_identity_check": "Exact source-text check stopped preparation before timing; inspected sole difference, one explanatory comment added at checkpoint. Compiled runtime statements and all other source match. Binary matches archived benchmark hash.",
    "artifacts": {
     "llmx": {
-     "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\candidate-compare.exe",
+     "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\candidate-compare.exe",
      "sha256": "17ba96218c2d32b7ca992b47c6be759d0b4b493b523b74068dcedc71a5cfc590"
     },
     "mx": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
+     "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
      "sha256": "6156452d9e6e3cd63e4d184b1e8c57badfee57fece86092d23b0dc9d64f645bf"
     },
     "tokens": {
-     "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+     "path": "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
      "sha256": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59"
     },
     "ggml-base.dll": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-base.dll",
+     "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-base.dll",
      "sha256": "255b1d609643421a5d1dabecb1d0010076235035cbce0516f6c3988115581a08"
     },
     "ggml-cpu.dll": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-cpu.dll",
+     "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-cpu.dll",
      "sha256": "ac7f8ef50edc9d4d729930b669c81ddefdb56dff7e2c0121d559a02a830035d2"
     },
     "ggml.dll": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml.dll",
+     "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml.dll",
      "sha256": "f8c791dc32f4ebfce0e17ba2ebefba02d16c8f7209f74a5f0a87d0d60d69a12c"
     },
     "llama.dll": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llama.dll",
+     "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llama.dll",
      "sha256": "2d007cdf70a8f0f29daf87d04c73eda7975248de6528de82bf0b7e7820f9f775"
     }
    },
    "plan": "Discard one complete warmup pair per model and run nine fixed alternating measured pairs. Each process has its own unmeasured first iteration. Same original model, token IDs, threads, ubatch and F32 KV. Report mean, median, range and paired wins/ratios. Preserve every sample and keep historical sessions separate. No competing workloads.",
    "comparator_source": "#include <algorithm>\n#include <chrono>\n#include <charconv>\n#include <cmath>\n#include <fstream>\n#include <iomanip>\n#include <iostream>\n#include <stdexcept>\n#include <string_view>\n#include <vector>\n#ifdef LLMX_COMPARE_REFERENCE\n#include \"llama.h\"\n#else\n#include \"model/arch_qwen.hpp\"\n#endif\nusing Clock = std::chrono::steady_clock;\nint main(int argc, char ** argv) {\n    int threads = 6;\n    if (argc =... [4332 chars]",
-   "build_command": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\control\\src\" \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\kernel.cpp\" /Fe:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\control-kernel.exe... [2020 chars]"
+   "build_command": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\control\\src\" \"<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\kernel.cpp\" /Fe:\"<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\control-kernel.exe... [2020 chars]"
   },
   "execution": {
    "status": "pass",
@@ -86,12 +86,12 @@
    "pid": 8708,
    "models": {
     "0.6b": {
-     "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+     "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
      "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
      "bytes": 639446688
     },
     "8b": {
-     "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+     "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
      "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
      "bytes": 8709518112
     }
@@ -105,9 +105,9 @@
       "model": "8b",
       "arm": "mx",
       "command": [
-       "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+       "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
        "--threads",
        "6"
       ],
@@ -146,9 +146,9 @@
       "model": "8b",
       "arm": "mx",
       "command": [
-       "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+       "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
        "--threads",
        "6"
       ],
@@ -413,7 +413,7 @@
     "chat_template.txt"
    ],
    "q16_review": "No additional candidate correctness defect found statically. Test pre-seeding weakness corrected in scratch only; no candidate source change. Allocation-failure recovery untested; shared half helper limits oracle independence.",
-   "q16_refinement_record": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q16-group-study\\review-refinement-20260920\\report.json"
+   "q16_refinement_record": "<home>\\AppData\\Local\\Temp\\llmx-q16-group-study\\review-refinement-20260920\\report.json"
   },
   "script": "from pathlib import Path\nimport datetime,hashlib,json,math,os,statistics,subprocess,time\nr=Path(__file__).resolve().parent\nmeta=json.loads((r/'preparation.json').read_text())\nmodels={'0.6b':Path.home()/'.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf','8b':Path.home()/'.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.ggu... [4794 chars]",
   "reference_comparator_source": "#include <algorithm>\n#include <chrono>\n#include <charconv>\n#include <cmath>\n#include <fstream>\n#include <iomanip>\n#include <iostream>\n#include <stdexcept>\n#include <string_view>\n#include <vector>\n#ifdef LLMX_COMPARE_REFERENCE\n#include \"llama.h\"\n#else\n#include \"model/arch_qwen.hpp\"\n#endif\nusing Clock = std::chrono::steady_clock;\nint main(int argc, char ** argv) {\n    int threads = 6;\n    if (argc =... [4044 chars]",
@@ -428,14 +428,14 @@
      "0.6b-pair-1-mx.stdout"
     ],
     "first_value": {
-     "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-floor-current-20260920\\8b-pair-1-mx.stdout",
+     "path": "<home>\\AppData\\Local\\Temp\\llmx-q8-floor-current-20260920\\8b-pair-1-mx.stdout",
      "bytes": 256,
      "sha256": "12bffd0b408322608acd3e8d9fee798de40c15b285762c263dd83f1d726b1b7b",
      "text": "{\"run\":0,\"threads\":6,\"pp_tokens\":215,\"tg_tokens\":32,\"pp_ms\":10153.5501,\"tg_ms\":8140.6475,\"top1\":4013,\"logit_sum\":-26296.27124}\r\n{\"run\":1,\"threads\":6,\"pp_tokens\":215,\"tg_tokens\":32,\"pp_ms\":10080.2174,\"tg_ms\":8065.1533,\"top1\":4013,\"logit_sum\":-26296.27124}\r\n"
     }
    }
   },
-  "raw_log_directory": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-floor-current-20260920",
+  "raw_log_directory": "<home>\\AppData\\Local\\Temp\\llmx-q8-floor-current-20260920",
   "raw_log_scope": "Every raw stdout is embedded. All raw stderr files remain at the listed path with hashes; full mx stderr is embedded for warmup and last measured process for each model. All llmx stderr is embedded.",
   "limits": [
    "Single fixed matched session, not performance for all prompts/hardware/thread counts.",
@@ -497,7 +497,7 @@
     "base_revision": "bf122fd00440366a704b81c36d4d7c8884384e2b",
     "candidate_cpu_sha256_unchanged": "2887fed6b3c6e8fca7960a44bf74370b2a713b8f78a3250925ea8c1d24fc5234",
     "token_fixture": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests\\data\\qwen3-8b\\baseline_perplexity.json",
+     "path": "<home>\\Desktop\\Projects\\llmx\\tests\\data\\qwen3-8b\\baseline_perplexity.json",
      "sha256": "c6e84d0d0661e07b285c7882ac0dd9d128dd45ad7215c2d83a345f3e84f71178",
      "count": 247
     },

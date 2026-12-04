@@ -292,11 +292,11 @@ Off unless a landing that touches prompt, cache or attention code names them: `-
 That step is a device-against-CPU check: it holds a device to its own repeat and its tokens to llmx on the CPU, and is no comparison with HF.
 Timing, the speed matrix and builds are not part of it.
 
-## Gitea runs
+## Mirror runs
 
-The owner's Gitea server (`admin/llmx`) has one act_runner, Linux only that serves the Ubuntu 24.04 label, so a Windows or macOS job there would queue forever.
+The owner's mirror server (`admin/llmx`) has one act_runner, Linux only that serves the Ubuntu 24.04 label, so a Windows or macOS job there would queue forever.
 Each job of `ci.yml` and `chat-workspace.yml` therefore carries `github.server_url == 'https://github.com' || github.event_name != 'push'` in its `if:`, and the `scope` job also requires the GitHub server URL.
-On Gitea a push starts no job, a pull request or a manual run starts them, and the `cpu` matrix (`ci.yml`) and the `workspace` matrix (`chat-workspace.yml`) hold their Ubuntu entry alone, chosen by `fromJSON` on the same server URL.
+On the mirror a push starts no job, a pull request or a manual run starts them, and the `cpu` matrix (`ci.yml`) and the `workspace` matrix (`chat-workspace.yml`) hold their Ubuntu entry alone, chosen by `fromJSON` on the same server URL.
 On GitHub the server URL is `https://github.com`, so every job keeps its previous condition and both matrices keep all their entries.
 `release.yml` is unchanged: its tags are pushed to GitHub only.
 

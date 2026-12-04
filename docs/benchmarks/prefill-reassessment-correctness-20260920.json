@@ -28,13 +28,13 @@
   },
   "raw_activity_logs": [
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reassessment\\monitor-smoke.jsonl",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-reassessment\\monitor-smoke.jsonl",
     "sha256": "dc929a813516f0496ea85177c6f90fd9c99857b052ba03700d25bc7140281034",
     "bytes": 2342064,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reassessment\\monitor-smoke-final.jsonl",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-reassessment\\monitor-smoke-final.jsonl",
     "sha256": "622f9ec7a95d211472266390e07dc29dd02ead52e3a962de669ac97779bbd3bc",
     "bytes": 2632945,
     "retained_locally": true
@@ -63,13 +63,13 @@
     "record_raw_bytes_checked": 439445,
     "raw_activity_logs_verified": [
      {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reassessment\\monitor-smoke.jsonl",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-reassessment\\monitor-smoke.jsonl",
       "sha256": "dc929a813516f0496ea85177c6f90fd9c99857b052ba03700d25bc7140281034",
       "bytes": 2342064,
       "retained_locally": true
      },
      {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reassessment\\monitor-smoke-final.jsonl",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-reassessment\\monitor-smoke-final.jsonl",
       "sha256": "622f9ec7a95d211472266390e07dc29dd02ead52e3a962de669ac97779bbd3bc",
       "bytes": 2632945,
       "retained_locally": true
@@ -281,7 +281,7 @@
     ],
     "local_link_targets_checked": 67,
     "prior_full_review": {
-     "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-json-validation\\review.json",
+     "path": "<home>\\AppData\\Local\\Temp\\llmx-json-validation\\review.json",
      "sha256": "1138016a60998674c758d4b778ff3d48da35624065343804a6c91380c8e9f157"
     },
     "active_hf_cases": 28,

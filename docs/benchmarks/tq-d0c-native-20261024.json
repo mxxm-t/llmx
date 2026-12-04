@@ -6,11 +6,11 @@
   "version": "llmx 0.1.0+gc1cea7360c25.dirty numerics 92fcef24750c8730",
   "binaries": {
     "llmx.exe": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-integration\\Release\\llmx.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-integration\\Release\\llmx.exe",
       "sha256": "7a1bbcb3a94bf1bf5341efd8cc2aecaab8072fa1bd23d9b0ccd16c1305bbbd8b"
     },
     "llmx-model-logits.exe": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-integration\\Release\\llmx-model-logits.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-integration\\Release\\llmx-model-logits.exe",
       "sha256": "010226656a164f29b33acac3836309f8291abedc54336cf40391123f5e6c8ab4"
     }
   },
@@ -140,9 +140,9 @@
       [
         "cmake",
         "-S",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024",
         "-B",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration",
         "-G",
         "Visual Studio 18 2026",
         "-A",
@@ -152,7 +152,7 @@
       [
         "cmake",
         "--build",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration",
         "--config",
         "Release",
         "--parallel",
@@ -180,45 +180,45 @@
     },
     "after_version": "llmx 0.1.0+g91bfcbf562ae numerics 92fcef24750c8730",
     "after_artifacts": {
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration\\Release\\llmx.exe": {
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration\\Release\\llmx.exe": {
         "sha256": "9d30c67a76f7277b9e80ac5f97b22981997b1ce308a2e08b59acf29accdb7f17",
         "bytes": 9791488
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration\\Release\\llmx-model-logits.exe": {
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration\\Release\\llmx-model-logits.exe": {
         "sha256": "e89b539524ebcdf8e6b3410cbdab022a863adf345106cef26e124c9c3dc1fbbe",
         "bytes": 8488448
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration\\Release\\llmx-tq-test.exe": {
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration\\Release\\llmx-tq-test.exe": {
         "sha256": "b76443de663013b988383e01af6b3ecb0cef8178221219948697342913251e16",
         "bytes": 344064
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration\\Release\\llmx-backend-vulkan-test.exe": {
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration\\Release\\llmx-backend-vulkan-test.exe": {
         "sha256": "d822084f6deaccaca3c8be3292f212cce19947e5c35ef0bd000acc21476cba66",
         "bytes": 8068096
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration\\generated\\config.hpp": {
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration\\generated\\config.hpp": {
         "sha256": "475f1af77251431a7388c28cf42ab29e7a0b6537a982d6117b1838d0fa810e07",
         "bytes": 900
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration\\generated\\llmx-build-info.hpp": {
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-vulkan-integration\\generated\\llmx-build-info.hpp": {
         "sha256": "10a6caa444794d2da56d61af5987aa5cab3cea107cda3be9c96aa92214b6638e",
         "bytes": 418
       }
     },
     "before_build_pins": {
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-vulkan-identity-reference\\Release\\llmx-model-logits.exe": {
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-vulkan-identity-reference\\Release\\llmx-model-logits.exe": {
         "sha256": "a8472c28fd60c93b36ca761f95c80d21b2e0922feaec6a950099984eeb4b4a0e",
         "size": 8457216
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-vulkan-identity-reference\\Release\\llmx-vulkan.lib": {
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-vulkan-identity-reference\\Release\\llmx-vulkan.lib": {
         "sha256": "0657e3bbc2152446c0309a7d6eea15325c697913729efaf2c716a9b1c1283a3e",
         "size": 10104158
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-vulkan-identity-reference\\generated\\config.hpp": {
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-vulkan-identity-reference\\generated\\config.hpp": {
         "sha256": "475f1af77251431a7388c28cf42ab29e7a0b6537a982d6117b1838d0fa810e07",
         "size": 900
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-vulkan-identity-reference\\generated\\llmx-build-info.hpp": {
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-vulkan-identity-reference\\generated\\llmx-build-info.hpp": {
         "sha256": "d05a13817205b4e5492aa641e4dc68d61a91816d801d69c4c0a0e1ed9497c659",
         "size": 418
       }

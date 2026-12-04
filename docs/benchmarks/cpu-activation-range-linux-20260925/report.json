@@ -205,10 +205,10 @@
     "sha256": "83c4b82bada3e461fba887f620421f17a4fd403d0eac3bd208640f8c726ea0f0",
     "scope": "Full CPU suite with required-present hash-verified Q8 fixture, followed by Q4 and Q5 HF checks with each explicit test fixture. Other fixture SKIPs within an individual invocation are not missing aggregate coverage. No Vulkan/performance claim."
   },
-  "raw_artifacts": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-linux-20260925",
+  "raw_artifacts": "<home>\\AppData\\Local\\Temp\\llmx-activation-linux-20260925",
   "artifact_sha256": {
     "build.log": "7388c65aebfa5ad85d9dc5949f962249b77c6c1e7aa3d9b0d1616118dbc877a6",
-    "commands.json": "68d02972961a605f064ad5acfc44790080d76a353ed8c36529b54e164e52e652",
+    "commands.json": "6fb22b45bb4924dda94eb55163f00dccd3a85bc6e5d9c9ca9e7b4a7a9dde5070",
     "complete.json": "a950d69c2594766244192691066d8bf6d151f685e12a1d5a7a89ee38981e91e4",
     "configure.log": "30edec3bdec45efdefe1cd1d9841560db56c51f83ca5c09e2d1865ac95aab15f",
     "full-cpu-q8.log": "115cc2822a4eb16115c5010c4db7eabe2d85010d49a17e969bdc111264183b91",

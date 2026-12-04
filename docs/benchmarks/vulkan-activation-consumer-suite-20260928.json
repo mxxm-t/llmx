@@ -31,13 +31,13 @@
   "binary_sha256": "f72f6a7a78302c7a78f44cfa3dde314d5d9f8b9d8977a1248c8e39795b6346fb",
   "version": "llmx 0.1.0+g70da40af257a.dirty",
   "binary_note": "full all-target build relinked executable after the focused r3 build; record its own hash",
-  "archive": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\consumer-suite-20260928\\activation-consumer-suite-20260928.tar.gz",
+  "archive": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\consumer-suite-20260928\\activation-consumer-suite-20260928.tar.gz",
   "archive_sha256": "8849c4f1826342111f873a4904924edc39bf976cf27e5c5c78660ab0532ba4d6",
   "archive_bytes": 17489,
   "commands": [
     {
       "command": [
-        "C:/Users/Marko/AppData/Local/Programs/Python/Python312/Scripts/cmake.exe",
+        "<home>/AppData/Local/Programs/Python/Python312/Scripts/cmake.exe",
         "--build",
         "build-consumer-20260928-r1",
         "--config",
@@ -50,7 +50,7 @@
     },
     {
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\Scripts\\ctest.exe",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\Scripts\\ctest.exe",
         "--test-dir",
         "build-consumer-20260928-r1",
         "-C",
@@ -103,7 +103,7 @@
       "--no-perf-floor"
     ],
     "binary_sha256": "f72f6a7a78302c7a78f44cfa3dde314d5d9f8b9d8977a1248c8e39795b6346fb",
-    "log": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\consumer-f32-hf-20260928\\run.log",
+    "log": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-20260927\\consumer-f32-hf-20260928\\run.log",
     "log_sha256": "bb50bf55805803b67ab8602578c8c897e0d460ad14e4ec2c247725ddf7c91749"
   }
 }

@@ -1501,7 +1501,7 @@ void pacing_by_hand() {
     const double open = std::numeric_limits<double>::infinity();
     require(infer::queued_groups(0, 0, open) == k && infer::queued_groups(20, 0, open) == k && infer::queued_groups(0, 5, open) == k, "a stage without a measured group or replies' recording did not keep kQueuedGroups");
     require(infer::queued_groups(4, 7, open) == k && infer::queued_groups(7, 7, open) == k, "a group that outlasts the replies' recording kept more than kQueuedGroups");
-    // DSDEV91's layer-4 reading: one-layer groups of about 7 ms against about 14 ms or more of recording the urgent replies' stage.
+    // A measured layer-4 reading: one-layer groups of about 7 ms against about 14 ms or more of recording the urgent replies' stage.
     require(infer::queued_groups(14.5, 7, open) == 4 && infer::queued_groups(30, 7, open) == 6, "a replies' recording longer than the queued groups was not covered with the next group");
     for (double g = 0.5; g < 40; g *= 1.7)
         for (double r = 0.3; r < 200; r *= 1.9) {
@@ -1514,7 +1514,7 @@ void pacing_by_hand() {
                 require(m == std::min(n, std::max<size_t>(1, (size_t)std::floor(w / g))), "a paced stage kept fewer groups than its wait allows");
             }
         }
-    // DSDEV94's 2x2 tail: a 125 ms gap less one replies' pass of 46 ms leaves 39.5 ms at each of two stages; an inflated 300 ms recording would ask 25 groups of 13 ms, and the wait holds three.
+    // A measured 2x2 tail: a 125 ms gap less one replies' pass of 46 ms leaves 39.5 ms at each of two stages; an inflated 300 ms recording would ask 25 groups of 13 ms, and the wait holds three.
     const double wait = infer::stage_wait_ms(125, 1, 46, 2);
     require(std::abs(wait - 39.5) < 1e-9 && infer::stage_wait_ms(40, 2, 30, 2) == 0, "a reply's wait at a stage was read wrongly");
     require(infer::queued_groups(300, 13, wait) == 3 && infer::queued_groups(300, 13, open) == 25, "an inflated replies' recording grew the queue past the wait");

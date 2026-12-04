@@ -340,9 +340,9 @@
       "pair": 0,
       "arm": "control",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "1"
       ],
       "records": [
@@ -524,9 +524,9 @@
       "pair": 0,
       "arm": "current",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "1"
       ],
       "records": [
@@ -708,9 +708,9 @@
       "pair": 0,
       "arm": "control",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "6"
       ],
       "records": [
@@ -892,9 +892,9 @@
       "pair": 0,
       "arm": "current",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "6"
       ],
       "records": [
@@ -1076,9 +1076,9 @@
       "pair": 0,
       "arm": "control",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "1"
       ],
       "records": [
@@ -1260,9 +1260,9 @@
       "pair": 0,
       "arm": "current",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "1"
       ],
       "records": [
@@ -1444,9 +1444,9 @@
       "pair": 0,
       "arm": "control",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "6"
       ],
       "records": [
@@ -1628,9 +1628,9 @@
       "pair": 0,
       "arm": "current",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "6"
       ],
       "records": [
@@ -1812,9 +1812,9 @@
       "pair": 1,
       "arm": "current",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "6"
       ],
       "records": [
@@ -1996,9 +1996,9 @@
       "pair": 1,
       "arm": "control",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "6"
       ],
       "records": [
@@ -2180,9 +2180,9 @@
       "pair": 1,
       "arm": "current",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "1"
       ],
       "records": [
@@ -2364,9 +2364,9 @@
       "pair": 1,
       "arm": "control",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "1"
       ],
       "records": [
@@ -2548,9 +2548,9 @@
       "pair": 1,
       "arm": "current",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "6"
       ],
       "records": [
@@ -2732,9 +2732,9 @@
       "pair": 1,
       "arm": "control",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "6"
       ],
       "records": [
@@ -2916,9 +2916,9 @@
       "pair": 1,
       "arm": "current",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "1"
       ],
       "records": [
@@ -3100,9 +3100,9 @@
       "pair": 1,
       "arm": "control",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "1"
       ],
       "records": [
@@ -3284,9 +3284,9 @@
       "pair": 2,
       "arm": "control",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "1"
       ],
       "records": [
@@ -3468,9 +3468,9 @@
       "pair": 2,
       "arm": "current",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "1"
       ],
       "records": [
@@ -3652,9 +3652,9 @@
       "pair": 2,
       "arm": "control",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "6"
       ],
       "records": [
@@ -3836,9 +3836,9 @@
       "pair": 2,
       "arm": "current",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "6"
       ],
       "records": [
@@ -4020,9 +4020,9 @@
       "pair": 2,
       "arm": "control",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "1"
       ],
       "records": [
@@ -4204,9 +4204,9 @@
       "pair": 2,
       "arm": "current",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "1"
       ],
       "records": [
@@ -4388,9 +4388,9 @@
       "pair": 2,
       "arm": "control",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "6"
       ],
       "records": [
@@ -4572,9 +4572,9 @@
       "pair": 2,
       "arm": "current",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "6"
       ],
       "records": [
@@ -4754,7 +4754,7 @@
   "scripts": {
     "profile.cpp": "#include \"model/arch_qwen.hpp\"\n#include <array>\n#include <chrono>\n#include <iomanip>\n#include <iostream>\nusing Clock = std::chrono::steady_clock;\nstruct Stat { size_t calls = 0; double ms = 0; };\nclass ProfileBackend : public backend::CpuBackend {\npublic:\n    bool enabled = false, nested = false;\n    int ff = 0;\n    std::array<Stat, 7> stats{};\n    void add(size_t kind, Clock::time_point start) {\n        ++stats[kind].calls;\n        stats[kind].ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();\n    }\n    void matmul(uint32_t type, const uint8_t* data, const float* x, float* y,\n                size_t nin, size_t nout, size_t batch) override {\n        if (!enabled || nested) { CpuBackend::matmul(type, data, x, y, nin, nout, batch); return; }\n        const size_t kind = nout > 30000 ? 4 : nin == size_t(ff) ? 3 : 2;\n        auto start = Clock::now();\n        CpuBackend::matmul(type, data, x, y, nin, nout, batch);\n        add(kind, start);\n    }\n    void matmul_group(std::initializer_list<backend::Projection> p, const float* x,\n                      size_t nin, size_t batch) override {\n        if (!enabled) { CpuBackend::matmul_group(p, x, nin, batch); return; }\n        if (p.size() != 2 && p.size() != 3) throw std::runtime_error(\"unexpected group\");\n        nested = true;\n        auto start = Clock::now();\n        CpuBackend::matmul_group(p, x, nin, batch);\n        add(p.size() == 3 ? 0 : 1, start);\n        nested = false;\n    }\n    void attention(const float* q, const float* k, const float* v, float* out,\n                   int nh, int nk, int hd, int past, int batch, size_t stride) override {\n        if (!enabled) { CpuBackend::attention(q, k, v, out, nh, nk, hd, past, batch, stride); return; }\n        nested = true;\n        auto start = Clock::now();\n        CpuBackend::attention(q, k, v, out, nh, nk, hd, past, batch, stride);\n        add(5, start);\n        nested = false;\n    }\n    void parallel_for(int n, const std::function<void(int)>& fn) override {\n        if (!enabled || nested) { CpuBackend::parallel_for(n, fn); return; }\n        auto start = Clock::now();\n        CpuBackend::parallel_for(n, fn);\n        add(6, start);\n    }\n    void dump(const char* phase, double total) {\n        const char* names[] = {\"qkv\", \"gate_up\", \"attn_output\", \"ffn_down\", \"output\", \"attention\", \"parallel_for\"};\n        std::cout << \"\\\"\" << phase << \"\\\":{\\\"total_ms\\\":\" << total << \",\\\"ops\\\":[\";\n        for (size_t i = 0; i < stats.size(); ++i) {\n            if (i) std::cout << ',';\n            std::cout << \"{\\\"name\\\":\\\"\" << names[i] << \"\\\",\\\"calls\\\":\" << stats[i].calls << \",\\\"ms\\\":\" << stats[i].ms << '}';\n        }\n        std::cout << \"]}\";\n    }\n};\nint main(int argc, char** argv) {\n    if (argc != 4) return 2;\n    auto weights = gguf::read_gguf(argv[1]);\n    auto backend = std::make_shared<ProfileBackend>();\n    const auto cfg = infer::load_config(weights);\n    if (cfg.n_embd != 1024 || cfg.n_ff != 3072 || cfg.n_layer != 28) return 3;\n    backend->ff = cfg.n_ff;\n    infer::Model model(weights, backend);\n    const int threads = std::stoi(argv[3]);\n    model.set_threads(threads); model.set_ubatch(128);\n    std::ifstream input(argv[2]); std::vector<uint32_t> ids; uint32_t id;\n    while (input >> id) ids.push_back(id);\n    if (ids.size() != 247) return 4;\n    std::vector<uint32_t> prompt(ids.begin(), ids.begin() + 215);\n    uint64_t control_hash = 0;\n    for (int run = 0; run < 3; ++run) {\n        model.reset(); backend->enabled = run > 0; backend->stats = {};\n        auto start = Clock::now(); auto logits = model.prefill(prompt);\n        const double pp = std::chrono::duration<double, std::milli>(Clock::now() - start).count();\n        if (run) {\n            std::cout << std::setprecision(12) << \"{\\\"run\\\":\" << run << \",\\\"threads\\\":\" << threads << ',';\n            backend->dump(\"pp\", pp);\n        }\n        backend->stats = {}; start = Clock::now();\n        for (size_t i = 215; i < ids.size(); ++i) logits = model.step(ids[i]);\n        const double tg = std::chrono::duration<double, std::milli>(Clock::now() - start).count();\n        backend->enabled = false;\n        uint64_t hash = 14695981039346656037ull;\n        for (float value : logits) {\n            if (!std::isfinite(value)) return 5;\n            uint32_t bits; std::memcpy(&bits, &value, 4);\n            for (int shift = 0; shift < 32; shift += 8) { hash ^= (bits >> shift) & 255; hash *= 1099511628211ull; }\n        }\n        if (!run) control_hash = hash;\n        else {\n            if (hash != control_hash) return 6;\n            std::cout << ','; backend->dump(\"tg\", tg);\n            std::cout << \",\\\"final_vector_fnv64\\\":\\\"\" << std::hex << hash << std::dec << \"\\\"}\\n\" << std::flush;\n        }\n    }\n}\n",
     "run.py": "from pathlib import Path\nimport subprocess,json,os,statistics,hashlib\nr=Path(os.environ['TEMP'])/'llmx-worker-profile'\nmodels={'q8':Path.home()/'.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf','f32':r.parent/'Qwen3-0.6B-F32.gguf'}\nids=r.parent/'llmx-external-perf/eight-pairs/tokens.txt'\nrows=[];hashes={}\nfor pair in range(3):\n for model in (['q8','f32'] if pair%2==0 else ['f32','q8']):\n  for threads in ([1,6] if pair%2==0 else [6,1]):\n   for arm in (['control','current'] if pair%2==0 else ['current','control']):\n    active=subprocess.check_output(['powershell','-NoProfile','-Command',\"Get-CimInstance Win32_Process -Filter \\\"Name='llmx.exe'\\\" | Select-Object -ExpandProperty ProcessId\"],text=True).strip()\n    if active:raise RuntimeError('User llmx process still present; do not start profiling: '+active)\n    cmd=[str(r/(arm+'.exe')),str(models[model]),str(ids),str(threads)]\n    p=subprocess.run(cmd,capture_output=True,timeout=180)\n    name=f'{model}-t{threads}-pair{pair}-{arm}'\n    (r/(name+'.stdout')).write_bytes(p.stdout);(r/(name+'.stderr')).write_bytes(p.stderr)\n    active=subprocess.check_output(['powershell','-NoProfile','-Command',\"Get-CimInstance Win32_Process -Filter \\\"Name='llmx.exe'\\\" | Select-Object -ExpandProperty ProcessId\"],text=True).strip()\n    if active:\n     (r/(name+'.contended')).write_text(active)\n     raise RuntimeError('User chat started during profile; retained raw sample without admitting it: '+active)\n    p.check_returncode();records=[json.loads(x) for x in p.stdout.splitlines()];assert len(records)==2\n    for record in records:\n     assert record['threads']==threads\n     for phase in ['pp','tg']:\n      assert 0<sum(x['ms'] for x in record[phase]['ops'])<=record[phase]['total_ms']\n      qkv=next(x for x in record[phase]['ops'] if x['name']=='qkv');assert qkv['calls']==(56 if phase=='pp' else 896),qkv\n     h=record['final_vector_fnv64']\n     if model in hashes:assert hashes[model]==h\n     else:hashes[model]=h\n    rows.append(dict(model=model,threads=threads,pair=pair,arm=arm,command=cmd,records=records))\n    (r/'results.json').write_text(json.dumps(rows,indent=2));print(name,'pass',flush=True)\nsummary=[]\nfor model in models:\n for threads in [1,6]:\n  for phase in ['pp','tg']:\n   item=dict(model=model,threads=threads,phase=phase)\n   for arm in ['control','current']:\n    runs=[y for x in rows if x['model']==model and x['threads']==threads and x['arm']==arm for y in x['records']]\n    item[arm]={'total_mean_ms':statistics.mean(x[phase]['total_ms'] for x in runs),'total_median_ms':statistics.median(x[phase]['total_ms'] for x in runs),'ops':{op:statistics.mean(next(o['ms'] for o in x[phase]['ops'] if o['name']==op) for x in runs) for op in ['qkv','gate_up','attn_output','ffn_down','output','attention','parallel_for']}}\n   summary.append(item)\n(r/'summary.json').write_text(json.dumps(summary,indent=2));print(json.dumps(summary,indent=2))\n",
-    "build.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /Zi /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control\\src\" \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\profile.cpp\" /Fe:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe\" /Fo:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.obj\" /Fd:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.pdb\" /link /DEBUG /MAP:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\control.map\"\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /Zi /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current\\src\" \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\profile.cpp\" /Fe:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe\" /Fo:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.obj\" /Fd:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.pdb\" /link /DEBUG /MAP:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-worker-profile\\current.map\"\nif errorlevel 1 exit /b 1\nexit /b 0\n",
+    "build.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /Zi /I\"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control\\src\" \"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\profile.cpp\" /Fe:\"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.exe\" /Fo:\"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.obj\" /Fd:\"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.pdb\" /link /DEBUG /MAP:\"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\control.map\"\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /Zi /I\"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current\\src\" \"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\profile.cpp\" /Fe:\"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.exe\" /Fo:\"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.obj\" /Fd:\"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.pdb\" /link /DEBUG /MAP:\"<home>\\AppData\\Local\\Temp\\llmx-worker-profile\\current.map\"\nif errorlevel 1 exit /b 1\nexit /b 0\n",
     "initial-nested-count-profile.cpp": "#include \"model/arch_qwen.hpp\"\n#include <array>\n#include <chrono>\n#include <iomanip>\n#include <iostream>\nusing Clock = std::chrono::steady_clock;\nstruct Stat { size_t calls = 0; double ms = 0; };\nclass ProfileBackend : public backend::CpuBackend {\npublic:\n    bool enabled = false, nested = false;\n    int ff = 0;\n    std::array<Stat, 7> stats{};\n    void add(size_t kind, Clock::time_point start) {\n        ++stats[kind].calls;\n        stats[kind].ms += std::chrono::duration<double, std::milli>(Clock::now() - start).count();\n    }\n    void matmul(uint32_t type, const uint8_t* data, const float* x, float* y,\n                size_t nin, size_t nout, size_t batch) override {\n        if (!enabled || nested) { CpuBackend::matmul(type, data, x, y, nin, nout, batch); return; }\n        const size_t kind = nout > 30000 ? 4 : nin == size_t(ff) ? 3 : 2;\n        auto start = Clock::now();\n        CpuBackend::matmul(type, data, x, y, nin, nout, batch);\n        add(kind, start);\n    }\n    void matmul_group(std::initializer_list<backend::Projection> p, const float* x,\n                      size_t nin, size_t batch) override {\n        if (!enabled) { CpuBackend::matmul_group(p, x, nin, batch); return; }\n        if (p.size() != 2 && p.size() != 3) throw std::runtime_error(\"unexpected group\");\n        nested = true;\n        auto start = Clock::now();\n        CpuBackend::matmul_group(p, x, nin, batch);\n        add(p.size() == 3 ? 0 : 1, start);\n        nested = false;\n    }\n    void attention(const float* q, const float* k, const float* v, float* out,\n                   int nh, int nk, int hd, int past, int batch, size_t stride) override {\n        if (!enabled) { CpuBackend::attention(q, k, v, out, nh, nk, hd, past, batch, stride); return; }\n        auto start = Clock::now();\n        CpuBackend::attention(q, k, v, out, nh, nk, hd, past, batch, stride);\n        add(5, start);\n    }\n    void parallel_for(int n, const std::function<void(int)>& fn) override {\n        if (!enabled) { CpuBackend::parallel_for(n, fn); return; }\n        auto start = Clock::now();\n        CpuBackend::parallel_for(n, fn);\n        add(6, start);\n    }\n    void dump(const char* phase, double total) {\n        const char* names[] = {\"qkv\", \"gate_up\", \"attn_output\", \"ffn_down\", \"output\", \"attention\", \"parallel_for\"};\n        std::cout << \"\\\"\" << phase << \"\\\":{\\\"total_ms\\\":\" << total << \",\\\"ops\\\":[\";\n        for (size_t i = 0; i < stats.size(); ++i) {\n            if (i) std::cout << ',';\n            std::cout << \"{\\\"name\\\":\\\"\" << names[i] << \"\\\",\\\"calls\\\":\" << stats[i].calls << \",\\\"ms\\\":\" << stats[i].ms << '}';\n        }\n        std::cout << \"]}\";\n    }\n};\nint main(int argc, char** argv) {\n    if (argc != 4) return 2;\n    auto weights = gguf::read_gguf(argv[1]);\n    auto backend = std::make_shared<ProfileBackend>();\n    const auto cfg = infer::load_config(weights);\n    if (cfg.n_embd != 1024 || cfg.n_ff != 3072 || cfg.n_layer != 28) return 3;\n    backend->ff = cfg.n_ff;\n    infer::Model model(weights, backend);\n    const int threads = std::stoi(argv[3]);\n    model.set_threads(threads); model.set_ubatch(128);\n    std::ifstream input(argv[2]); std::vector<uint32_t> ids; uint32_t id;\n    while (input >> id) ids.push_back(id);\n    if (ids.size() != 247) return 4;\n    std::vector<uint32_t> prompt(ids.begin(), ids.begin() + 215);\n    uint64_t control_hash = 0;\n    for (int run = 0; run < 3; ++run) {\n        model.reset(); backend->enabled = run > 0; backend->stats = {};\n        auto start = Clock::now(); auto logits = model.prefill(prompt);\n        const double pp = std::chrono::duration<double, std::milli>(Clock::now() - start).count();\n        if (run) {\n            std::cout << std::setprecision(12) << \"{\\\"run\\\":\" << run << \",\\\"threads\\\":\" << threads << ',';\n            backend->dump(\"pp\", pp);\n        }\n        backend->stats = {}; start = Clock::now();\n        for (size_t i = 215; i < ids.size(); ++i) logits = model.step(ids[i]);\n        const double tg = std::chrono::duration<double, std::milli>(Clock::now() - start).count();\n        backend->enabled = false;\n        uint64_t hash = 14695981039346656037ull;\n        for (float value : logits) {\n            if (!std::isfinite(value)) return 5;\n            uint32_t bits; std::memcpy(&bits, &value, 4);\n            for (int shift = 0; shift < 32; shift += 8) { hash ^= (bits >> shift) & 255; hash *= 1099511628211ull; }\n        }\n        if (!run) control_hash = hash;\n        else {\n            if (hash != control_hash) return 6;\n            std::cout << ','; backend->dump(\"tg\", tg);\n            std::cout << \",\\\"final_vector_fnv64\\\":\\\"\" << std::hex << hash << std::dec << \"\\\"}\\n\" << std::flush;\n        }\n    }\n}\n"
   },
   "initial_rejected_profile": {
@@ -4783,7 +4783,7 @@
     ]
   },
   "root_binary_update": {
-    "backup": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-live-generation\\root-before-streaming.exe",
+    "backup": "<home>\\AppData\\Local\\Temp\\llmx-live-generation\\root-before-streaming.exe",
     "old_sha256": "cf428ec36a3d5ec5fb6a74c8217aeab71a944a91256e62ace6dfe47bdc1e5005",
     "new_sha256": "9fcde79c839e1946117267e2fc0fa8b4a6d750cd25e4b6fc5b86644c806b283c",
     "version": "llmx 0.1.0+g9cfe43f262a3"

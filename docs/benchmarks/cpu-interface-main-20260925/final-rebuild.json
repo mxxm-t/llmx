@@ -6,7 +6,7 @@
       "command": [
         "cmake",
         "--build",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-interface-main-20260925\\build",
+        "<home>\\AppData\\Local\\Temp\\llmx-cpu-interface-main-20260925\\build",
         "--config",
         "Release",
         "--clean-first",
@@ -20,7 +20,7 @@
       "command": [
         "ctest",
         "--test-dir",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-interface-main-20260925\\build",
+        "<home>\\AppData\\Local\\Temp\\llmx-cpu-interface-main-20260925\\build",
         "-C",
         "Release",
         "--output-on-failure"

@@ -4,9 +4,9 @@
     "argv": [
       "cmake",
       "-S",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-coverage-20260925",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-coverage-20260925",
       "-B",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-coverage-20260925\\build-attention",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-coverage-20260925\\build-attention",
       "-G",
       "Visual Studio 18 2026",
       "-A",
@@ -19,14 +19,14 @@
     "exit": 0,
     "started": "2026-09-25T04:56:34.931341+00:00",
     "finished": "2026-09-25T04:56:38.208282+00:00",
-    "log_sha256": "e78da8cbe2dada10853b8257752c0f5bb026e2e8255aa01e009b79e99bca1d7a"
+    "log_sha256": "d6678b99672afedd3472e6d7ed3be7b02be9d4eca4a07abdf285b1711e8e9518"
   },
   {
     "stage": "build",
     "argv": [
       "cmake",
       "--build",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-coverage-20260925\\build-attention",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-coverage-20260925\\build-attention",
       "--config",
       "Release",
       "--parallel",
@@ -35,14 +35,14 @@
     "exit": 0,
     "started": "2026-09-25T04:56:38.213792+00:00",
     "finished": "2026-09-25T04:57:17.266695+00:00",
-    "log_sha256": "2c87a59efef85b3a577c4670bc4c9c55fa1b5c51af6c0869c23ef6938b340ed3"
+    "log_sha256": "b9c458fea883fc9376c95a31633580e39df69b0293e7cd2b704bdcfc47799c9e"
   },
   {
     "stage": "native",
     "argv": [
       "ctest",
       "--test-dir",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-coverage-20260925\\build-attention",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-coverage-20260925\\build-attention",
       "-C",
       "Release",
       "--output-on-failure"
@@ -50,6 +50,6 @@
     "exit": 0,
     "started": "2026-09-25T04:57:17.274269+00:00",
     "finished": "2026-09-25T04:57:37.991208+00:00",
-    "log_sha256": "a860ed4e968c0ca67a33536706d6d183d5e773391a0e016479d5c4ebab680b0e"
+    "log_sha256": "70d65e27a88cdbb8d9deec69ec557bb8d6afff21cbd09efaec61a00a40e9a84b"
   }
 ]

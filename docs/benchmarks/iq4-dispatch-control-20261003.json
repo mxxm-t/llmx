@@ -8,22 +8,22 @@
   "binaries": {
     "base": {
       "head": "b18acd9d9c29a95205bb15a4f2427da1d70ef3c0",
-      "source": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-release-b18-20261003/main/source",
-      "exe": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-release-b18-20261003/main/build/llmx",
+      "source": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-release-b18-20261003/main/source",
+      "exe": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-release-b18-20261003/main/build/llmx",
       "version": "llmx 0.1.0+gb18acd9d9c29",
       "exe_sha256": "05f8f383e3719fdf6daf31f798bc337cc6088999a8b4e4341716f1d455ff36ff"
     },
     "candidate": {
       "head": "d2bd7242395ac9610625d76f456ede125adec604",
-      "source": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-release-b18-20261003/candidate/source",
-      "exe": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-release-b18-20261003/candidate/build/llmx",
+      "source": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-release-b18-20261003/candidate/source",
+      "exe": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-release-b18-20261003/candidate/build/llmx",
       "version": "llmx 0.1.0+gd2bd7242395a",
       "exe_sha256": "30c2789af9a2a1de249f88d632f23130bac3934787e743459a6624ef51783634"
     },
     "control": {
       "head": "d91147b4f21e8d073bf5a7bf6e9c60c985e4d25b",
-      "source": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-dispatch-control-20261003/source",
-      "exe": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-dispatch-control-20261003/build/llmx",
+      "source": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-dispatch-control-20261003/source",
+      "exe": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-dispatch-control-20261003/build/llmx",
       "version": "llmx 0.1.0+gd91147b4f21e",
       "exe_sha256": "b4f2e8a5ef5e695ff4ec3bf737e25e002657ab23daff365562707f27a0c2aa94"
     }
@@ -31,14 +31,14 @@
   "models": [
     {
       "label": "0.6b-q8_0",
-      "host_path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-Q8_0.gguf",
+      "host_path": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-Q8_0.gguf",
       "container_path": "/fixtures/fixtures/Qwen3-0.6B-Q8_0.gguf",
       "bytes": 639446688,
       "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
     },
     {
       "label": "30b-q4_k_m",
-      "host_path": "/zpool1/models/llmx-xdev-mxfp4-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
+      "host_path": "<pool>/models/llmx-xdev-mxfp4-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
       "container_path": "/models/llmx-xdev-mxfp4-20260928/Qwen3-30B-A3B-Q4_K_M.gguf",
       "bytes": 18556685824,
       "sha256": "0d003f6662faee786ed5da3e31b29c978de5ae5d275c8794c606a7f3c01aa8f5"
@@ -1267,51 +1267,51 @@
   ],
   "evidence": {
     "build-complete.json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\build-complete.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\build-complete.json",
       "sha256": "e314a97469d72869738d9284f2c12d86dbac209fd4ab5f0da64d94737fef6fad"
     },
     "metadata-proof.json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\metadata-proof.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\metadata-proof.json",
       "sha256": "a702a55abb317cd54efb03cf231cbe8c3596ad7366525384bed8f6470e8b92f6"
     },
     "codegen-proof.json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\codegen-proof.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\codegen-proof.json",
       "sha256": "5a0f27b8c296b4903d510116d33aeba5fd399dae8101526cc0c072fda7a670bc"
     },
     "code-summary.json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\code-summary.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\code-summary.json",
       "sha256": "657cf9780443cf8edd948a35f233d148f66305d073a4ef68b5bb8a7dbd453dd3"
     },
     "packed-dispatch-data.json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\packed-dispatch-data.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\packed-dispatch-data.json",
       "sha256": "cce12c685b6f63b7481e6df0e406a81c4f41705f4a0faf7bab5d65b8c13b1a2e"
     },
     "docs-review.json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\docs-review.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\docs-review.json",
       "sha256": "6045dc298b7761c684f88045de2a18efd504aeea69c8d7d654eaca2704d79dcd"
     },
     "timing/plan.json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\timing\\plan.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\timing\\plan.json",
       "sha256": "b2849627b941df6db42df1a139dffd5e5f9813027037a3e9032ee1089716b668"
     },
     "timing/execution/complete.json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\timing\\execution\\complete.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\timing\\execution\\complete.json",
       "sha256": "fb5e8dcdee31e32d8cb06de6446339b3c256b635dbddb9bbd5845b04b01a9a85"
     },
     "timing/execution/activity.jsonl": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\timing\\execution\\activity.jsonl",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\timing\\execution\\activity.jsonl",
       "sha256": "3049053e82614bebba3aae0a5969b249e6e41ebe0be2eddc2bb31e416c1d8401"
     },
     "timing/execution/analysis.json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\timing\\execution\\analysis.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\timing\\execution\\analysis.json",
       "sha256": "eef1000ebf8c4a5b6c91d194fb7a8860256a3cc68972ceeb2ba34350a37fec95"
     },
     "timing/download-sha256.json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\timing\\download-sha256.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\timing\\download-sha256.json",
       "sha256": "0581e0f2734e8bd2a29abc34acff9be3bffcac8e5834d465ac8c5af812c3bf62"
     },
     "timing/drain.json": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\timing\\drain.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\dispatch-control\\timing\\drain.json",
       "sha256": "b36bed259a68a93dc36931cf332dae74e32241560fb241b58b0815ddb4858e5a"
     }
   }

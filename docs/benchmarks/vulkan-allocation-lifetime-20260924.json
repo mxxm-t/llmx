@@ -69,47 +69,47 @@
   },
   "artifacts": {
     "native-final.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\native-final.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\native-final.log",
       "sha256": "d4de093f0cddb6cfad3dd41ca4647fc8fcdda92b93c82d73e225e0d5ad9bcd15"
     },
     "native-details.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\native-details.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\native-details.log",
       "sha256": "277c8da22d7099c4ac20ed2909143378d725ba7278d0708a4f208f9ba2d4bf22"
     },
     "vulkan-final.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\vulkan-final.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\vulkan-final.log",
       "sha256": "4f34b2fca0fb08ec8788828fc89931c42b31e738688dc06ee7d8009ae10d5455"
     },
     "vulkan-rebuilt.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\vulkan-rebuilt.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\vulkan-rebuilt.log",
       "sha256": "44ec07bbc711551434966f75a4caf7fad0cebab9385e77b57b4a528b3f50fe02"
     },
     "buffer-original-final.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\buffer-original-final.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\buffer-original-final.log",
       "sha256": "b99edac8295648d90a91700006dcf6ae7403a9973695910d181ea9764650f28e"
     },
     "queue-original-final.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\queue-original-final.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\queue-original-final.log",
       "sha256": "0120ce5427a31325d189bf33677a2ff140201ebb5a30a55bf3f35efe06700ec1"
     },
     "baseline_vulkan.cpp": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\baseline_vulkan.cpp",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\baseline_vulkan.cpp",
       "sha256": "d6c136856075dfb061d9fe257b342efb0a6af9e58ae85610c81e0a5bf1c75d04"
     },
     "baseline_test.cpp": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\baseline_test.cpp",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\baseline_test.cpp",
       "sha256": "2d3a21fbf67dd61ea084147ff7c78e05498ca80797ba4066af984cfc62fb9775"
     },
     "build-negative.cmd": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\build-negative.cmd",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\build-negative.cmd",
       "sha256": "97e07f8ac485790d42c34084229e24c278539498be7648257105a1c894b79f06"
     },
     "build-negative.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\build-negative.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\build-negative.log",
       "sha256": "e6067d992820ccf1c379a0af591337687eb7667b82960eab5d8044b74f596ea6"
     },
     "build-final.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\build-final.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-backend-audit-20260924\\build-final.log",
       "sha256": "69e1d1db1d8a3400913a6973ca4bcecfbfce365f94dcf13c4ccda2db09e115b1"
     }
   }

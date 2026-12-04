@@ -516,7 +516,7 @@ void layouts() {
     });
 }
 
-// The tiny file's eight layers against the table of F2DEV's review of 2026-11-05 16:01, and the plan of each.
+// The tiny file's eight layers against the table of the review of 2026-11-05 16:01, and the plan of each.
 void plan() {
     const gguf::GGUFModel m = fork();
     const infer::ModelWeights w = infer::gguf_weights(m);

@@ -2,13 +2,13 @@
   "scope": "Stock libdrm C opportunity microprobe, not Mesa/AR speedup. Fixed positive signaled sync-file; separate completed-fd-equivalent Signal path. Create/import/destroy versus8handle reset/import.1000warmup then ABBA50000ops,bulk C wall/getrusage clocks. Separate stopped100op ioctl counts. No GPUcommands. Real Mesa cache mutex/allocator costs absent.",
   "result": "Complete; pooling deferred in favor of direct submission timings",
   "execution_sha256": "ad26509a00ba0229c46a2b91676fefe0a054cc1dbf9ac442a856ff5bd3accfb9",
-  "rig_artifacts": "/zpool1/llmx-xdev-ar-20261028-v3/native-syncobj-v1",
+  "rig_artifacts": "<pool>/llmx-xdev-ar-20261028-v3/native-syncobj-v1",
   "pins": {
-    "/zpool1/llmx-xdev-ar-20261028-v3/out/native-syncobj": "c03207f6e8085039ae6ec143c00865e0fe0a89e3e7ee23b8740e2b1005fc9a7e",
-    "/zpool1/llmx-xdev-ar-20261028-v3/input/native-syncobj.c": "5bc6502efef3e54e0e7345daabc227f8e6bf7f2a1f18a5f5eaed9378ebf91184",
-    "/zpool1/llmx-xdev-ar-20261028-v3/out/libllmx-vulkan-selected.a": "5f9340f41c47c6c5060825d5bea5cfa7dcbf8f510c0de5cb39a9df134e88e7ac",
+    "<pool>/llmx-xdev-ar-20261028-v3/out/native-syncobj": "c03207f6e8085039ae6ec143c00865e0fe0a89e3e7ee23b8740e2b1005fc9a7e",
+    "<pool>/llmx-xdev-ar-20261028-v3/input/native-syncobj.c": "5bc6502efef3e54e0e7345daabc227f8e6bf7f2a1f18a5f5eaed9378ebf91184",
+    "<pool>/llmx-xdev-ar-20261028-v3/out/libllmx-vulkan-selected.a": "5f9340f41c47c6c5060825d5bea5cfa7dcbf8f510c0de5cb39a9df134e88e7ac",
     "/usr/bin/strace": "69f88291a4e47f258b8e32b089c919a247509f063ef3d6afe5389939051102b3",
-    "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
+    "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
     "/tmp/xdev-ar-input/run-native-syncobj.py": "d6678323c529c591513644f73ac07b20dfaa04098504b568b77a4d790a0bccb0"
   },
   "runtime_libdrm": "eb7a0ac1a08aa514ed9615c137d72b4b5b84dc252aa2da30b6ae712ec6378e00  /lib/x86_64-linux-gnu/libdrm.so.2",

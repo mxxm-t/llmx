@@ -150,7 +150,7 @@
   ],
   "collection": {
     "sha256": "e270237745133105f44180789a0863b782f4e6bd9615ddf3e413f95912548e25",
-    "remote_root": "/zpool1/llmx-xdev-flash-main-20261019",
+    "remote_root": "<pool>/llmx-xdev-flash-main-20261019",
     "local_evidence": "../build-live-dashboard-final-rig-20261017/flash-main-build-preparation-20261019/collected-device-cells"
   },
   "limitations": [

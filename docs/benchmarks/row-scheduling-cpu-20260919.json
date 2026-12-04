@@ -3149,7 +3149,7 @@
     },
     "cli_code_section_equivalence": {
       "llmx.exe": "a07adbc9834725ab879b5660ddb04f2873b04c65e388b44a97f548c73c1aa5e0",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-gap\\guarded\\candidate.exe": "a07adbc9834725ab879b5660ddb04f2873b04c65e388b44a97f548c73c1aa5e0"
+      "<home>\\AppData\\Local\\Temp\\llmx-cpu-gap\\guarded\\candidate.exe": "a07adbc9834725ab879b5660ddb04f2873b04c65e388b44a97f548c73c1aa5e0"
     }
   },
   "candidate_source_sha256": {

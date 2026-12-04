@@ -13,9 +13,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main2-vulkan",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main2-vulkan",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -32,7 +32,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main2-vulkan",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main2-vulkan",
           "--config",
           "Release",
           "--target",

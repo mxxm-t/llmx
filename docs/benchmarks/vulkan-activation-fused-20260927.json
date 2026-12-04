@@ -204,7 +204,7 @@
     }
   },
   "archive": {
-    "path": "/opt/claude-work/llmx-p2-x-mxfp4-vulkan/vulkan-activation-fused-20260927.tar.gz",
+    "path": "<work>/llmx-p2-x-mxfp4-vulkan/vulkan-activation-fused-20260927.tar.gz",
     "sha256": "2defe685c46631b029b602b86e0251678a55f0ea4254bbfea9bb0db6138ffe3c",
     "size": 4494712
   },

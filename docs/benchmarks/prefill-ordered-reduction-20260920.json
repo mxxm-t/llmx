@@ -54,9 +54,9 @@
        "pair": -1,
        "arm": "mx",
        "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "--threads",
         "6"
        ],
@@ -88,9 +88,9 @@
        "pair": 8,
        "arm": "mx",
        "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "--threads",
         "6"
        ],
@@ -362,9 +362,9 @@
        "pair": -1,
        "arm": "mx",
        "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "--threads",
         "6"
        ],
@@ -396,9 +396,9 @@
        "pair": 8,
        "arm": "mx",
        "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
         "--threads",
         "6"
        ],
@@ -924,7 +924,7 @@
     "utf8",
     "tests/run_tests.py",
     "--exe",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
+    "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\\llmx.exe",
     "--require-baseline"
    ],
    "synthetic_perf_smoke": {
@@ -973,7 +973,7 @@
      {
       "args": [
        "perplexity",
-       "/mnt/c/Users/Marko/AppData/Local/Temp/Qwen3-0.6B-F32.gguf",
+       "<home>/AppData/Local/Temp/Qwen3-0.6B-F32.gguf",
        "--file",
        "/tmp/llmx_ppl_kqr_4vw5/excerpt.txt",
        "--threads",
@@ -987,7 +987,7 @@
      {
       "args": [
        "perplexity",
-       "/mnt/c/Users/Marko/AppData/Local/Temp/Qwen3-0.6B-F32.gguf",
+       "<home>/AppData/Local/Temp/Qwen3-0.6B-F32.gguf",
        "--file",
        "/tmp/llmx_ppl_kqr_4vw5/excerpt.txt",
        "--threads",
@@ -1003,7 +1003,7 @@
      {
       "args": [
        "perplexity",
-       "/mnt/c/Users/Marko/AppData/Local/Temp/Qwen3-0.6B-F32.gguf",
+       "<home>/AppData/Local/Temp/Qwen3-0.6B-F32.gguf",
        "--file",
        "/tmp/llmx_ppl_kqr_4vw5/excerpt.txt",
        "--threads",
@@ -1021,7 +1021,7 @@
      {
       "args": [
        "perplexity",
-       "/mnt/c/Users/Marko/AppData/Local/Temp/Qwen3-0.6B-F32.gguf",
+       "<home>/AppData/Local/Temp/Qwen3-0.6B-F32.gguf",
        "--file",
        "/tmp/llmx_ppl_kqr_4vw5/excerpt.txt",
        "--threads",
@@ -1035,7 +1035,7 @@
       "bound": 0.0001
      }
     ],
-    "model": "/mnt/c/Users/Marko/AppData/Local/Temp/Qwen3-0.6B-F32.gguf",
+    "model": "<home>/AppData/Local/Temp/Qwen3-0.6B-F32.gguf",
     "model_sha256_from_existing_provenance": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265",
     "model_rehashed": false,
     "exit_code": 0
@@ -1071,114 +1071,114 @@
    "logs": {
     "candidate-build.log": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/logs/candidate-build.log",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/candidate-build.log",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/candidate-build.log",
      "sha256": "1991de19f428261fbc3327dfe0b9ecd65dcc12ffabde8055b4825b38c97f342f"
     },
     "candidate-configure.log": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/logs/candidate-configure.log",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/candidate-configure.log",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/candidate-configure.log",
      "sha256": "1933e0c0ddf3f859db6973845683d0d9bc0e494245c7a8cbebb25bafa8553fb2"
     },
     "candidate-ctest.log": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/logs/candidate-ctest.log",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/candidate-ctest.log",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/candidate-ctest.log",
      "sha256": "a511f941af6144a386e6437070509bbb5b99cb4d693063e87b78593be6405341"
     },
     "candidate-suite.log": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/logs/candidate-suite.log",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/candidate-suite.log",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/candidate-suite.log",
      "sha256": "b1c5ca2e4890ad04092646e0905b88dbf008bc8cb9a35319345f90d440f7fee6"
     },
     "control-build.log": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/logs/control-build.log",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-build.log",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-build.log",
      "sha256": "91b839d506b1b1ae9687252422466073f17a5f1d02ddb4c3282d5187a9bfa37e"
     },
     "control-configure.log": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/logs/control-configure.log",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-configure.log",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-configure.log",
      "sha256": "dac61badc7669ce40dc47a065388f853eaec982a5c0accf94b47c362949fef98"
     },
     "control-ctest.log": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/logs/control-ctest.log",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-ctest.log",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-ctest.log",
      "sha256": "e6894cb128eb420a1689c9e3507cd7d3ad103994ea735f2edd9804b8635b25f2"
     },
     "control-ordered-build.log": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/logs/control-ordered-build.log",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-ordered-build.log",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-ordered-build.log",
      "sha256": "cb2ea3b2a62f487e6cadc776066dc461b8d70ab0a42a18f2b33db1354562bf9b"
     },
     "control-ordered-test.log": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/logs/control-ordered-test.log",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-ordered-test.log",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-ordered-test.log",
      "sha256": "4aa214b74d6af9d9c4c0faeef21ccfc8190e84992a7ce2a04ec691b81ef22a19"
     },
     "real-f32.log": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/logs/real-f32.log",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/real-f32.log",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/real-f32.log",
      "sha256": "f2f0829829c004e384bf8c063700e0688e0ea589f7a8ba5e26f0787f58f42fc3"
     },
     "candidate-native-raw.log": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/candidate-build/Testing/Temporary/LastTest.log",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/candidate-native-raw.log",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/candidate-native-raw.log",
      "sha256": "52d61be58fb2f9e5f623621921f30484d56e2864b55d847b964340648a53b8a6"
     },
     "control-native-raw.log": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/control-build/Testing/Temporary/LastTest.log",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-native-raw.log",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-native-raw.log",
      "sha256": "36ebb21f1f10108afb7c58d9eaaf922cb36614402c1d36a121d8d4bd685c87ca"
     }
    },
    "artifacts": {
     "prepare.sh": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/prepare.sh",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/prepare.sh",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/prepare.sh",
      "sha256": "fa05ad81b99122824e73f264a768ea26c9696f5a6ac16ff93d9f6e96dae6a712"
     },
     "scoped-checks.sh": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/scoped-checks.sh",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/scoped-checks.sh",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/scoped-checks.sh",
      "sha256": "7dbcab5127a81fe14b7074304a5eaa9c186a6424bf9a864420394a58e3a576e9"
     },
     "real-f32.py": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/real-f32.py",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/real-f32.py",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/real-f32.py",
      "sha256": "3e140df4ec401579e6ed8dbd1e04c8254bcc9078dd53eaad9ef775e304f6ffc4"
     },
     "snapshot-provenance.json": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/snapshot-provenance.json",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/snapshot-provenance.json",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/snapshot-provenance.json",
      "sha256": "543accd506821f311d578f8171c07d5e51db3b7b463f0954dbf1cee72637c078"
     },
     "candidate-sources.sha256": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/candidate-sources.sha256",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/candidate-sources.sha256",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/candidate-sources.sha256",
      "sha256": "fd2fd58940c8d53f4d5f6d927dfb3b3326ff1d3ae96f5d23e2ba7a573bcb3ff3"
     },
     "control-sources.sha256": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/control-sources.sha256",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-sources.sha256",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/control-sources.sha256",
      "sha256": "b617211707e3c6dae0361a72150b734d7585ff2fee5728e95eb1ce254dc2de2f"
     },
     "real-f32-results.json": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/real-f32-results.json",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/real-f32-results.json",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/real-f32-results.json",
      "sha256": "696b3770dfecf7f13170670f221e2f6f85983a18501378a1b9a67950f28fa661"
     },
     "compiler-version.txt": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/compiler-version.txt",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/compiler-version.txt",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/compiler-version.txt",
      "sha256": "59d1cbef41d4ae78d5063d525b7aa13d18dc0493ea00537efc19b2ee398cb5a8"
     },
     "cmake-version.txt": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/cmake-version.txt",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/cmake-version.txt",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/cmake-version.txt",
      "sha256": "d3d5b682f3f5ef5b24a79ed8cf4b8c5868fc950dad48cab1be0e3c060a77f8ee"
     },
     "platform.txt": {
      "linux_path": "/root/.cache/llmx-prefill-reduction/platform.txt",
-     "windows_path": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/platform.txt",
+     "windows_path": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/platform.txt",
      "sha256": "aef9130fe24aa31d664d35ea98dac426fa398f21ce47f240694a6770a3cccffc"
     }
    },
@@ -1188,8 +1188,8 @@
     "Fixture provenance reused from existing verified F32 conversion; file not rehashed in this scoped check.",
     "Snapshot line endings differ; snapshot-provenance.json lists the five actual content changes after CRLF normalization."
    ],
-   "commands_file": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/prepare.sh",
-   "scoped_commands_file": "C:/Users/Marko/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/scoped-checks.sh"
+   "commands_file": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/prepare.sh",
+   "scoped_commands_file": "<home>/AppData/Local/Temp/llmx-prefill-reduction/linux-logs/scoped-checks.sh"
   },
   "documentation": {
    "reviewed_markdown_files": [
@@ -1221,7 +1221,7 @@
    ],
    "review": "All 25 Markdown files reviewed against implementation and evidence; final ASCII/local-link and diff-whitespace audits pass. Runtime/test LF hashes match tested Linux snapshots; both timing summaries recompute exactly from raw samples."
   },
-  "scratch_root": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction",
+  "scratch_root": "<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction",
   "sources": {
    "run.py": {
     "sha256": "f1317f67c8b82dd0e9bec6a7aeeba36a5b9cf7f7b363cadc5ccc0b8eefb653a1",
@@ -1233,7 +1233,7 @@
    },
    "build.bat": {
     "sha256": "e8fdc4b7ccc3921251fb94e7a416d9cbbe4057f0999904c20b162d49430c00c1",
-    "text": "@echo off\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\control\\src\" \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\kernel.cpp\" /Fe:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\control-kernel.... [2032 chars]"
+    "text": "@echo off\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\control\\src\" \"<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\kernel.cpp\" /Fe:\"<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\control-kernel.... [2032 chars]"
    },
    "kernel.cpp": {
     "sha256": "eb55c125e39b99f2ab506b27bd066bf4734088dc5a80fc59615cb9c822c57a20",
@@ -1265,15 +1265,15 @@
    },
    "numerical-build.bat": {
     "sha256": "7e69134b47a264e07743844982efff360984a77c977546bab09241a6bfdedc6d",
-    "text": "@echo off\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /O2 /EHsc /W4 /arch:AVX2 /std:c++17 /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\control\\src\" \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\long.cpp\" /Fe:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\control-long.... [2338 chars]"
+    "text": "@echo off\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /O2 /EHsc /W4 /arch:AVX2 /std:c++17 /I\"<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\control\\src\" \"<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\long.cpp\" /Fe:\"<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\control-long.... [2338 chars]"
    },
    "validate-build.bat": {
     "sha256": "b92b4f951e5518fc3c2b6cdba9e599bb1cc72407235bcd97c8db5c0e4207d5c2",
-    "text": "@echo off\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncmake -S \"C:\\Users\\Marko\\Desktop\\Projects\\llmx\" -B \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\" -G \"NMake Makefiles\" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON\r\nif errorlevel 1 exit /b 1\r\ncmake --build \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llm... [580 chars]"
+    "text": "@echo off\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncmake -S \"<home>\\Desktop\\Projects\\llmx\" -B \"<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\build\" -G \"NMake Makefiles\" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON\r\nif errorlevel 1 exit /b 1\r\ncmake --build \"<home>\\AppData\\Local\\Temp\\llm... [580 chars]"
    },
    "mutant-build.bat": {
     "sha256": "5ad8959311171ff2d89321978f3d7829b58d00ac9278d52edbf36c3ac8aa911c",
-    "text": "@echo off\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /O2 /EHsc /arch:AVX2 /std:c++17 /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\mutant\\src\" \"C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests\\backend_group.cpp\" /Fe:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reduction\\mutant-test.exe\" /Fo:\"C... [496 chars]"
+    "text": "@echo off\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /O2 /EHsc /arch:AVX2 /std:c++17 /I\"<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\mutant\\src\" \"<home>\\Desktop\\Projects\\llmx\\tests\\backend_group.cpp\" /Fe:\"<home>\\AppData\\Local\\Temp\\llmx-prefill-reduction\\mutant-test.exe\" /Fo:\"C... [496 chars]"
    },
    "control-kernel-excerpt.asm": {
     "sha256": "16662c15d1903bcf28531724c59d1f9656b5e674122ef23066fa0f560a3cee33",

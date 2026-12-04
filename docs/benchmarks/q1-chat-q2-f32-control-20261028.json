@@ -106,11 +106,11 @@
     "inputs_unchanged": true,
     "runtime_sha256": "423d994acb0643e289ab587f56ee3f3a05a40320ff445b49db3184f506d99e15",
     "model_pins": {
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/models/Qwen3-0.6B-Q2_0.gguf": "8e15e65d208fcc4709ec949fd11dc4a8584b4569f53539e6c39cc4d00ecf6a8b"
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/models/Qwen3-0.6B-Q2_0.gguf": "8e15e65d208fcc4709ec949fd11dc4a8584b4569f53539e6c39cc4d00ecf6a8b"
     },
     "reference_pins": {
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/released-q2-short-v2/goldens/baseline_logits.json": "c4ed9c1c092a8e3278870d84c5150573177b4c8c9b841ed48cc88db56afad2c4",
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/released-q2-short-v2/goldens/baseline_perplexity.json": "317c0604e278dc7d9c17cfa0d923feb2173fc5e1725da084ef53053127b86010"
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/released-q2-short-v2/goldens/baseline_logits.json": "c4ed9c1c092a8e3278870d84c5150573177b4c8c9b841ed48cc88db56afad2c4",
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/released-q2-short-v2/goldens/baseline_perplexity.json": "317c0604e278dc7d9c17cfa0d923feb2173fc5e1725da084ef53053127b86010"
     },
     "matrix_witnesses": 14,
     "dtype": "f32",
@@ -270,7 +270,7 @@
       },
       {
         "path": "docs/benchmarks/backend-audit-20260925/README.md",
-        "sha256": "161f6a46c87e552bcbc2f7589bcde50d053986215740a6610fc29d5b91273c84",
+        "sha256": "146def9e51d70f58fcb1b469fa2235ecc9a3e09c48e64605e17eb7ee20d92ed9",
         "disposition": "unchanged; prior review applicable to result-only checkpoint"
       },
       {
@@ -290,7 +290,7 @@
       },
       {
         "path": "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md",
-        "sha256": "9b8dc6df58ec701f2afbd79232c469abe2c7ac829b5de580f36d4481bbc8612e",
+        "sha256": "903327e0b12cf667917cf7325541e87810ba316a220ab7cac418ab9c1c4c79f2",
         "disposition": "unchanged; prior review applicable to result-only checkpoint"
       },
       {
@@ -360,7 +360,7 @@
       },
       {
         "path": "docs/benchmarks/q1-q2-f32-proposal-20261027.md",
-        "sha256": "32d5f51d3460d84b94dd75cfd3bae5e64b5a0acd834f60aa7ed55b422a64676e",
+        "sha256": "88254170028e2a35fc26a8ed7632028f00a0b7880c543c1000d0be7077554f95",
         "disposition": "unchanged; prior review applicable to result-only checkpoint"
       },
       {

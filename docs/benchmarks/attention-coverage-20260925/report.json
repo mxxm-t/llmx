@@ -40,7 +40,7 @@
   "numerical_bound": "abs(cpu-gpu) <=1e-4*(1+abs(cpu)); unchanged",
   "batch_invariance": "Every float of both mixed-history rows bit-identical to separate GPU calls; all outputs finite",
   "test_binary": {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-coverage-20260925\\build-attention-final\\Release\\llmx-backend-vulkan-test.exe",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-attention-coverage-20260925\\build-attention-final\\Release\\llmx-backend-vulkan-test.exe",
     "sha256": "542729405c394779ae70d15097af72bd958e51726d3ea17db157984e76b27a67"
   },
   "test_source_sha256": "748e0fa131d5cbd1d386249e4765194715d860d31cbb877d3ec1626d84b980dd",

@@ -89,7 +89,7 @@ At f16 K and V that is 2 KiB plus 0.5 KiB a position a layer, 150 KiB a position
 ## The ops
 
 The module is `src/model/arch/minimax_m3.hpp`, reached through the registry name `minimax-m3`; it reads the configuration, plans the file's tensors and runs the forward pass above with the ops below.
-Each op change goes under its existing owner (F2DEV's reviews of 2026-11-14 22:45 and 2026-11-15 02:46), and each new form is an `Op` mode entry the plan names, so a backend lacking it refuses the model at load:
+Each op change goes under its existing owner (the reviewer's reviews of 2026-11-14 22:45 and 2026-11-15 02:46), and each new form is an `Op` mode entry the plan names, so a backend lacking it refuses the model at load:
 
 - Done in step 4a: `RouteRule::Score::sigmoid` beside softmax and sqrt_softplus, the mode `sigmoid_routing`.
 - Done in step 4b: the GLU form with alpha and the +1 on the up half, `GluForm::quick_gelu` beside the clamp limit on `silu_mul`, `MoeStep` and `MoeShared`, the mode `glu_quick_gelu`, so existing clamped-GLU callers keep their code path.

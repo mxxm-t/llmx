@@ -3,9 +3,9 @@
   "passed": true,
   "plan": {
     "argv": [
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\run_tests.py",
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\run_tests.py",
       "--exe",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-checks-20261003\\build\\Release\\llmx.exe",
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-checks-20261003\\build\\Release\\llmx.exe",
       "--only",
       "split",
       "--require-tools",
@@ -26,15 +26,15 @@
       "tests/spec_decode.py": "0e6ae071f9e60919af54f037e62fbaf5d2d4563bb7249e3b246d585b107cfcd6",
       "tools/split_check.cpp": "c4d57688fa890ff00a86b353997a84453a258c8ecd9f5fccc97b31118a2ec966"
     },
-    "tool": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-checks-20261003\\build\\Release\\llmx-split-check.exe",
+    "tool": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-checks-20261003\\build\\Release\\llmx-split-check.exe",
     "tool_sha256": "c021e6f0381ab047c59d50985bbc0371784bd55829f2c8aa189feb986cf52bef",
-    "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-checks-20261003\\build\\Release\\llmx.exe",
+    "exe": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-checks-20261003\\build\\Release\\llmx.exe",
     "exe_sha256": "3dc5f097d8ca5dd32c9f957de988e2475c146388f3f4d7d79bcf4256dc9f87df",
     "cli_version": "llmx 0.1.0+gd9c37b072b27.dirty",
     "build_command": [
       "cmake",
       "--build",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-checks-20261003\\build",
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-checks-20261003\\build",
       "--config",
       "Release",
       "--target",
@@ -659,7 +659,7 @@
     "child_count": 111,
     "worker_pid": 41452
   },
-  "raw_root": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\split-check",
+  "raw_root": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\split-check",
   "raw_pins": {
     "run.py": "6de74d0823392f8a76c6fbea843f1556940c1cee9da52d9da2952399ee27a4e8",
     "build.stdout": "d54904d16380eb2253f362e8c1e84ee38013e6a04944b9ff57d3a9d3d587e37f",

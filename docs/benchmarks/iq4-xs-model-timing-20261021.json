@@ -904,7 +904,7 @@
       "--label",
       "llmx.timing=llmx-xdev-iq4-xs-model-timing",
       "--cidfile",
-      "/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021/container.cid",
+      "<pool>/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021/container.cid",
       "--network",
       "none",
       "--cpuset-cpus",
@@ -927,15 +927,15 @@
       "-e",
       "XDG_CACHE_HOME=/tmp/llmx-test-cache",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020:/zpool1/llmx-xdev-quant-20261020:ro",
+      "<pool>/llmx-xdev-quant-20261020:<pool>/llmx-xdev-quant-20261020:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021:/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021:rw",
+      "<pool>/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021:<pool>/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021:rw",
       "-v",
-      "/zpool1/models:/zpool1/models:ro",
+      "<pool>/models:<pool>/models:ro",
       "-v",
-      "/opt/claude-work/llmx-vulkan-mi50/models:/opt/claude-work/llmx-vulkan-mi50/models:ro",
+      "<work>/llmx-vulkan-mi50/models:<work>/llmx-vulkan-mi50/models:ro",
       "-v",
-      "/opt/claude-work/llmx-p2-x-mxfp4-cpu:/fixtures:ro",
+      "<work>/llmx-p2-x-mxfp4-cpu:/fixtures:ro",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "sleep",
       "infinity"
@@ -964,7 +964,7 @@
     "platform": "mi50",
     "models": {
       "qwen3-iq4_xs": {
-        "path": "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+        "path": "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
         "bytes": 367804096,
         "sha256": "dacc1fe1dc6f4799f366ac3385299f71c7e02c58b8702448a174f14d91b1c64d"
       }
@@ -987,10 +987,10 @@
         "prompt": 512,
         "decode": 128,
         "argv": [
-          "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+          "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
           "bench",
           "--model",
-          "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "--device",
           "vulkan:0",
           "--threads",
@@ -1023,7 +1023,7 @@
         "decode": 128,
         "argv": [
           "/fixtures/mxfp4-vulkan-reference-20260929/mx-cli-bench-vulkan",
-          "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "4",
           "512",
           "128",
@@ -1040,7 +1040,7 @@
         "decode": 128,
         "argv": [
           "/fixtures/mxfp4-vulkan-reference-20260929/mx-cli-bench-vulkan",
-          "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "4",
           "512",
           "128",
@@ -1056,10 +1056,10 @@
         "prompt": 512,
         "decode": 128,
         "argv": [
-          "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+          "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
           "bench",
           "--model",
-          "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "--device",
           "vulkan:0",
           "--threads",
@@ -1098,7 +1098,7 @@
       "No candidate correctness bound changes."
     ],
     "command_prefix": [],
-    "root": "/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021",
+    "root": "<pool>/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021",
     "output": "round1",
     "container": "llmx-xdev-iq4-xs-model-timing",
     "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
@@ -1108,7 +1108,7 @@
     "minimum_host_available_gib": 8,
     "candidate_head": "6ac523a71",
     "library_path": "/fixtures/mxfp4-vulkan-reference-20260929/build-r2/bin",
-    "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+    "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
     "monitor_sha256": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
     "activity_flags": {
       "system_idle_below_percent": 25,
@@ -1127,11 +1127,11 @@
         "revision": "eefc4e7321c869496146697d63362f073941aed6",
         "required_recheck": "actual F32-KV Vulkan adapter source/hash, linked libraries and --list-devices; do not substitute CPU or default-f16-KV wrapper",
         "linked_library_manifest": ".tmp-half-weight-perf-20261002/cpu-initial/mx-reference.json reference_artifacts; reuse only matching GPU build-r2 libraries, not that manifest CPU executable",
-        "manifest": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
-        "reference_root": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
+        "manifest": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
+        "reference_root": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
       },
       "candidate": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+        "path": "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
         "sha256": "28a4e1cb059dae457c7cd098c7566201638bf7c5d9b01c14ddab77d7f4cacb2a",
         "version": "llmx 0.1.0+unknown numerics b95b8023244846e2"
       }
@@ -1155,8 +1155,8 @@
     "preflight_failures": [],
     "source_arms": {
       "candidate": {
-        "tree": "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src",
-        "manifest": "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/identity/source-pins.json",
+        "tree": "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src",
+        "manifest": "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/identity/source-pins.json",
         "library_sha256": "d05a9c197e0e6f346c7945dd49420badfacfac272c16aab2dece2d8b42a20f49",
         "revision": "ee03deab2 runtime;6ac523a71 evidence; retained unused test delta pinned"
       }
@@ -1175,10 +1175,10 @@
         "prompt": 512,
         "decode": 128,
         "argv": [
-          "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+          "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
           "bench",
           "--model",
-          "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "--device",
           "vulkan:0",
           "--threads",
@@ -1210,7 +1210,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021/round1/00-candidate-qwen3-iq4_xs.usage.json",
+          "<pool>/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021/round1/00-candidate-qwen3-iq4_xs.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -1219,10 +1219,10 @@
           "timeout",
           "--kill-after=10s",
           "300s",
-          "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+          "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
           "bench",
           "--model",
-          "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "--device",
           "vulkan:0",
           "--threads",
@@ -1305,7 +1305,7 @@
         "decode": 128,
         "argv": [
           "/fixtures/mxfp4-vulkan-reference-20260929/mx-cli-bench-vulkan",
-          "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "4",
           "512",
           "128",
@@ -1321,7 +1321,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021/round1/01-mx-qwen3-iq4_xs.usage.json",
+          "<pool>/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021/round1/01-mx-qwen3-iq4_xs.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -1331,7 +1331,7 @@
           "--kill-after=10s",
           "300s",
           "/fixtures/mxfp4-vulkan-reference-20260929/mx-cli-bench-vulkan",
-          "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "4",
           "512",
           "128",
@@ -1457,7 +1457,7 @@
         "decode": 128,
         "argv": [
           "/fixtures/mxfp4-vulkan-reference-20260929/mx-cli-bench-vulkan",
-          "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "4",
           "512",
           "128",
@@ -1473,7 +1473,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021/round1/02-mx-qwen3-iq4_xs.usage.json",
+          "<pool>/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021/round1/02-mx-qwen3-iq4_xs.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -1483,7 +1483,7 @@
           "--kill-after=10s",
           "300s",
           "/fixtures/mxfp4-vulkan-reference-20260929/mx-cli-bench-vulkan",
-          "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "4",
           "512",
           "128",
@@ -1608,10 +1608,10 @@
         "prompt": 512,
         "decode": 128,
         "argv": [
-          "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+          "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
           "bench",
           "--model",
-          "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "--device",
           "vulkan:0",
           "--threads",
@@ -1643,7 +1643,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021/round1/03-candidate-qwen3-iq4_xs.usage.json",
+          "<pool>/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021/round1/03-candidate-qwen3-iq4_xs.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -1652,10 +1652,10 @@
           "timeout",
           "--kill-after=10s",
           "300s",
-          "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+          "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
           "bench",
           "--model",
-          "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "--device",
           "vulkan:0",
           "--threads",
@@ -2019,7 +2019,7 @@
     "exe_sha256": "1d7c5f51d767f78cdea7e24d248c003a5237c7f45895f102bdaaaa74c303f35c",
     "completed": "2026-09-29T04:22:57.863432+00:00"
   },
-  "remote_evidence": "/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021",
+  "remote_evidence": "<pool>/llmx-xdev-quant-20261020/iq4-xs-model-timing-20261021",
   "artifacts": {
     "launch-result.json": "06e62926d4aa2d505d8312d42a9fddf7045a0338555f5aebeb2a5e1ba81a6f1c",
     "launch.py": "9a15c8361b5e1349138d6743e8c3f0a8c49e4224d8433e8326db8e26f39d84e3",
@@ -3814,12 +3814,12 @@
       "platform": "mi50",
       "models": {
         "qwen3-iq4_xs": {
-          "path": "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "path": "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "bytes": 367804096,
           "sha256": "dacc1fe1dc6f4799f366ac3385299f71c7e02c58b8702448a174f14d91b1c64d"
         },
         "qwen3-iq4_nl": {
-          "path": "/zpool1/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
+          "path": "<pool>/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
           "bytes": 381566656,
           "sha256": "f1b14e28a6de64f21672ddf2c8f24736c389da4c64ebf024b1204f4f43a4fd71"
         }
@@ -3842,10 +3842,10 @@
           "prompt": 512,
           "decode": 128,
           "argv": [
-            "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+            "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
             "bench",
             "--model",
-            "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+            "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -3877,10 +3877,10 @@
           "prompt": 512,
           "decode": 128,
           "argv": [
-            "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+            "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
             "bench",
             "--model",
-            "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+            "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -3913,10 +3913,10 @@
           "prompt": 512,
           "decode": 128,
           "argv": [
-            "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+            "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
             "bench",
             "--model",
-            "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+            "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -3948,10 +3948,10 @@
           "prompt": 512,
           "decode": 128,
           "argv": [
-            "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+            "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
             "bench",
             "--model",
-            "/zpool1/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
+            "<pool>/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -3983,10 +3983,10 @@
           "prompt": 512,
           "decode": 128,
           "argv": [
-            "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+            "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
             "bench",
             "--model",
-            "/zpool1/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
+            "<pool>/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -4019,10 +4019,10 @@
           "prompt": 512,
           "decode": 128,
           "argv": [
-            "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+            "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
             "bench",
             "--model",
-            "/zpool1/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
+            "<pool>/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -4058,7 +4058,7 @@
         "No candidate correctness bound changes."
       ],
       "command_prefix": [],
-      "root": "/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-profile-20261021",
+      "root": "<pool>/llmx-xdev-quant-20261020/iq4-xs-model-profile-20261021",
       "output": "round1",
       "container": "llmx-xdev-iq4-xs-model-profile",
       "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
@@ -4068,7 +4068,7 @@
       "minimum_host_available_gib": 8,
       "candidate_head": "6ac523a71",
       "library_path": "/fixtures/mxfp4-vulkan-reference-20260929/build-r2/bin",
-      "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+      "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
       "monitor_sha256": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
       "activity_flags": {
         "system_idle_below_percent": 25,
@@ -4087,11 +4087,11 @@
           "revision": "eefc4e7321c869496146697d63362f073941aed6",
           "required_recheck": "actual F32-KV Vulkan adapter source/hash, linked libraries and --list-devices; do not substitute CPU or default-f16-KV wrapper",
           "linked_library_manifest": ".tmp-half-weight-perf-20261002/cpu-initial/mx-reference.json reference_artifacts; reuse only matching GPU build-r2 libraries, not that manifest CPU executable",
-          "manifest": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
-          "reference_root": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
+          "manifest": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
+          "reference_root": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
         },
         "candidate": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src/build/llmx",
           "sha256": "28a4e1cb059dae457c7cd098c7566201638bf7c5d9b01c14ddab77d7f4cacb2a",
           "version": "llmx 0.1.0+unknown numerics b95b8023244846e2"
         }
@@ -4119,8 +4119,8 @@
       "preflight_failures": [],
       "source_arms": {
         "candidate": {
-          "tree": "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src",
-          "manifest": "/zpool1/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/identity/source-pins.json",
+          "tree": "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/src",
+          "manifest": "<pool>/llmx-xdev-quant-20261020/iq4-xs-vulkan-3118-20261020/identity/source-pins.json",
           "library_sha256": "d05a9c197e0e6f346c7945dd49420badfacfac272c16aab2dece2d8b42a20f49",
           "revision": "ee03deab2 runtime;6ac523a71 evidence; retained unused test delta pinned"
         }
@@ -4137,7 +4137,7 @@
         "--label",
         "llmx.timing=llmx-xdev-iq4-xs-model-profile",
         "--cidfile",
-        "/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-profile-20261021/container.cid",
+        "<pool>/llmx-xdev-quant-20261020/iq4-xs-model-profile-20261021/container.cid",
         "--network",
         "none",
         "--cpuset-cpus",
@@ -4160,15 +4160,15 @@
         "-e",
         "XDG_CACHE_HOME=/tmp/llmx-test-cache",
         "-v",
-        "/zpool1/llmx-xdev-quant-20261020:/zpool1/llmx-xdev-quant-20261020:ro",
+        "<pool>/llmx-xdev-quant-20261020:<pool>/llmx-xdev-quant-20261020:ro",
         "-v",
-        "/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-profile-20261021:/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-profile-20261021:rw",
+        "<pool>/llmx-xdev-quant-20261020/iq4-xs-model-profile-20261021:<pool>/llmx-xdev-quant-20261020/iq4-xs-model-profile-20261021:rw",
         "-v",
-        "/zpool1/models:/zpool1/models:ro",
+        "<pool>/models:<pool>/models:ro",
         "-v",
-        "/opt/claude-work/llmx-vulkan-mi50/models:/opt/claude-work/llmx-vulkan-mi50/models:ro",
+        "<work>/llmx-vulkan-mi50/models:<work>/llmx-vulkan-mi50/models:ro",
         "-v",
-        "/opt/claude-work/llmx-p2-x-mxfp4-cpu:/fixtures:ro",
+        "<work>/llmx-p2-x-mxfp4-cpu:/fixtures:ro",
         "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
         "sleep",
         "infinity"
@@ -4191,7 +4191,7 @@
       },
       "end": 1792537758.0716379
     },
-    "remote_evidence": "/zpool1/llmx-xdev-quant-20261020/iq4-xs-model-profile-20261021",
+    "remote_evidence": "<pool>/llmx-xdev-quant-20261020/iq4-xs-model-profile-20261021",
     "artifacts": {
       "launch-result.json": "554ce17243926cc86d7f42ff60bf43dcbfe967e6493f3f214ef4be89086f87ad",
       "launch.py": "94eac913230942a72355efff88ef423d73e36301861d7420e9511d29a61fbae5",

@@ -2056,7 +2056,7 @@
     "head": "234b5a00c5b292efd3a0b0c03b8f4cd942e5f056",
     "source_clean": true,
     "binary": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-expert-types-windows-20261002\\build\\Release\\llmx.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-expert-types-windows-20261002\\build\\Release\\llmx.exe",
       "sha256": "68626a99a6480973030b850c91b1372a1e5f885a892eec20af7f7546982a205f",
       "version": "llmx 0.1.0+g234b5a00c5b2",
       "config_sha256": "b5de92ffb78768a726a4030c7e5961c582ab1d7876a647f82dff9aa5691583fb"
@@ -2114,7 +2114,7 @@
       "complete": true,
       "head": "47232075dbd2216cd70a32c206e95adb23f8249e",
       "binary": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-expert-types-integration-windows-20261002\\build\\Release\\llmx.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-expert-types-integration-windows-20261002\\build\\Release\\llmx.exe",
         "sha256": "7c47aba7277a1eb77e9c221ac8d97ca3061356f43a21ba7960483397e4fe3e2c",
         "version": "llmx 0.1.0+g47232075dbd2",
         "config_sha256": "b5de92ffb78768a726a4030c7e5961c582ab1d7876a647f82dff9aa5691583fb"
@@ -2166,7 +2166,7 @@
           "command": [
             "git",
             "-C",
-            "/zpool1/llmx-xdev-validation/expert-types-20261002/repo",
+            "<pool>/llmx-xdev-validation/expert-types-20261002/repo",
             "fetch",
             "--depth",
             "3",
@@ -2183,11 +2183,11 @@
           "command": [
             "git",
             "-C",
-            "/zpool1/llmx-xdev-validation/expert-types-20261002/repo",
+            "<pool>/llmx-xdev-validation/expert-types-20261002/repo",
             "worktree",
             "add",
             "--detach",
-            "/zpool1/llmx-xdev-validation/expert-types-20261002/integration-47232075dbd2/candidate",
+            "<pool>/llmx-xdev-validation/expert-types-20261002/integration-47232075dbd2/candidate",
             "47232075dbd2216cd70a32c206e95adb23f8249e"
           ],
           "start": 1790950115.2841074,
@@ -2213,7 +2213,7 @@
             "docker",
             "exec",
             "--workdir",
-            "/zpool1/llmx-xdev-validation/expert-types-20261002/integration-47232075dbd2/candidate",
+            "<pool>/llmx-xdev-validation/expert-types-20261002/integration-47232075dbd2/candidate",
             "llmx-xdev-expert-types-20261002",
             "cmake",
             "-S",
@@ -2234,7 +2234,7 @@
             "docker",
             "exec",
             "--workdir",
-            "/zpool1/llmx-xdev-validation/expert-types-20261002/integration-47232075dbd2/candidate",
+            "<pool>/llmx-xdev-validation/expert-types-20261002/integration-47232075dbd2/candidate",
             "llmx-xdev-expert-types-20261002",
             "cmake",
             "--build",
@@ -2253,7 +2253,7 @@
             "docker",
             "exec",
             "--workdir",
-            "/zpool1/llmx-xdev-validation/expert-types-20261002/integration-47232075dbd2/candidate",
+            "<pool>/llmx-xdev-validation/expert-types-20261002/integration-47232075dbd2/candidate",
             "llmx-xdev-expert-types-20261002",
             "ctest",
             "--test-dir",

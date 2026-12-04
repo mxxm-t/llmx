@@ -141,7 +141,7 @@ Every push to `main` on GitHub rebuilds one pre-release, `nightly`, in place: `.
   While the files are replaced, for under a minute, `SHA256SUMS` may name the previous archives.
 - **No smoke run checks it:** a nightly build has passed the landing gates of its commit, not the smoke checklist above.
 - **Its notes list what is not yet released:** the Unreleased section of `CHANGELOG.md` (The changelog, above).
-- **A manual run on another branch** (`workflow_dispatch`) builds every file and image and publishes nothing; a fork or the Gitea mirror runs none of it.
+- **A manual run on another branch** (`workflow_dispatch`) builds every file and image and publishes nothing; a fork or the mirror runs none of it.
 
 ## Signing keys
 

@@ -319,7 +319,7 @@
           "active_samples": 15
         }
       },
-      "handoff": "XDEV END00:42; LDEV END00:46. Future launches drain all pending reservations first."
+      "handoff": "a developer END00:42; a developer END00:46. Future launches drain all pending reservations first."
     },
     "pressure": {
       "control": {

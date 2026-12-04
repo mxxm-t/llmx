@@ -37,7 +37,7 @@
           "bound": 1e-05
         }
       },
-      "raw_artifacts": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\prompt-consumer-f32"
+      "raw_artifacts": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\prompt-consumer-f32"
     },
     "f16": {
       "state": {
@@ -79,7 +79,7 @@
           "bound": 0.0006043278951057829
         }
       },
-      "raw_artifacts": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\prompt-consumer-f16"
+      "raw_artifacts": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\prompt-consumer-f16"
     }
   },
   "reference_install": {

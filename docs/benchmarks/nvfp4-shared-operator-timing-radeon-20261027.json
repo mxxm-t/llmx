@@ -57,9 +57,9 @@
         "arm": "main",
         "block": "ABBA-1",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-main-08\\shared-pipeline-operators.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-main-08\\shared-pipeline-operators.exe",
           "--timings",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-01\\main",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-01\\main",
           "ABBA-1"
         ],
         "started_utc": "2026-10-27T00:42:50.666498+00:00",
@@ -75,9 +75,9 @@
         "arm": "candidate",
         "block": "ABBA-2",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-candidate-08\\shared-pipeline-operators.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-candidate-08\\shared-pipeline-operators.exe",
           "--timings",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-02\\candidate",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-02\\candidate",
           "ABBA-2"
         ],
         "started_utc": "2026-10-27T00:42:52.899523+00:00",
@@ -93,9 +93,9 @@
         "arm": "candidate",
         "block": "ABBA-3",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-candidate-08\\shared-pipeline-operators.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-candidate-08\\shared-pipeline-operators.exe",
           "--timings",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-03\\candidate",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-03\\candidate",
           "ABBA-3"
         ],
         "started_utc": "2026-10-27T00:42:55.225923+00:00",
@@ -111,9 +111,9 @@
         "arm": "main",
         "block": "ABBA-4",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-main-08\\shared-pipeline-operators.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-main-08\\shared-pipeline-operators.exe",
           "--timings",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-04\\main",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-04\\main",
           "ABBA-4"
         ],
         "started_utc": "2026-10-27T00:42:55.714263+00:00",
@@ -129,9 +129,9 @@
         "arm": "candidate",
         "block": "BAAB-1",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-candidate-08\\shared-pipeline-operators.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-candidate-08\\shared-pipeline-operators.exe",
           "--timings",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-05\\candidate",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-05\\candidate",
           "BAAB-1"
         ],
         "started_utc": "2026-10-27T00:42:56.180667+00:00",
@@ -147,9 +147,9 @@
         "arm": "main",
         "block": "BAAB-2",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-main-08\\shared-pipeline-operators.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-main-08\\shared-pipeline-operators.exe",
           "--timings",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-06\\main",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-06\\main",
           "BAAB-2"
         ],
         "started_utc": "2026-10-27T00:42:56.668780+00:00",
@@ -165,9 +165,9 @@
         "arm": "main",
         "block": "BAAB-3",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-main-08\\shared-pipeline-operators.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-main-08\\shared-pipeline-operators.exe",
           "--timings",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-07\\main",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-07\\main",
           "BAAB-3"
         ],
         "started_utc": "2026-10-27T00:42:57.178510+00:00",
@@ -183,9 +183,9 @@
         "arm": "candidate",
         "block": "BAAB-4",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-candidate-08\\shared-pipeline-operators.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\observer-candidate-08\\shared-pipeline-operators.exe",
           "--timings",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-08\\candidate",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\invocation-08\\candidate",
           "BAAB-4"
         ],
         "started_utc": "2026-10-27T00:42:57.795438+00:00",
@@ -204,7 +204,7 @@
     "activity_monitor_exit_code": 0,
     "activity_sample_count": 2,
     "activity_error_count": 0,
-    "activity_error_file": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\activity.jsonl.errors.jsonl",
+    "activity_error_file": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-pipeline-operators-v1\\bundle\\operator-timing-run-01\\activity.jsonl.errors.jsonl",
     "finished_utc": "2026-10-27T00:43:00.269219+00:00"
   },
   "analysis": {

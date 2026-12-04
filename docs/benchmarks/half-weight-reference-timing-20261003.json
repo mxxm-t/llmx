@@ -31,78 +31,78 @@
       },
       "arms": {
         "base": {
-          "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\source",
-          "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\Release",
-          "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\Release\\llmx.exe",
-          "tool": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\Release\\llmx-model-logits.exe",
+          "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\source",
+          "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\Release",
+          "exe": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\Release\\llmx.exe",
+          "tool": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\Release\\llmx-model-logits.exe",
           "exe_sha256": "b5ab68051149e1198f8a983f6d62d5143713e0d76c555910890265e3634d5ba1",
           "tool_sha256": "e8dec30f594b6459d5dafcb534e77e1583ec4e82998b4afaefb998c625385f79",
           "version": "llmx 0.1.0+gf22367c6fc8f",
-          "build_manifest": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build-complete.json",
+          "build_manifest": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build-complete.json",
           "build_manifest_sha256": "c3f50410f0ce7e7b333f0546370202f6a457985945fa4557c0be951cf5cc6f94"
         },
         "candidate": {
-          "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
-          "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
-          "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
-          "tool": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
+          "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
+          "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
+          "exe": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+          "tool": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
           "exe_sha256": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512",
           "tool_sha256": "31a61819f3132f054e26f0b312f5318c5acada93a6a52f952a5ee4fbc6e6361e",
           "version": "llmx 0.1.0+ge98453f9e562",
-          "build_manifest": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
+          "build_manifest": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
           "build_manifest_sha256": "63986d7b58289cf57b2234d48e73dc27d68fc8a288f935fc665a35e9923d38f7"
         }
       },
       "reference": {
-        "path": "C:/Users/Marko/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
+        "path": "<home>/AppData/Local/Temp/llmx-mx-vulkan-reference-20260929/build/bin/Release/mx-cli-bench-vulkan.exe",
         "sha256": "cecf43a26e63eca21b7ee226d0ac91879c87918a2ea8eb63052d104eeb929a7b",
         "revision": "eefc4e7321c869496146697d63362f073941aed6",
         "required_recheck": "actual F32-KV Vulkan adapter source/hash, linked libraries and --list-devices; do not substitute CPU or default-f16-KV wrapper",
         "verified_artifacts": [
           {
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-base.dll",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-base.dll",
             "expected": "9abe0397529b77a87a07726a1b3e9e90a1a8e064dd59780df00bd763afc29697",
             "actual": "9abe0397529b77a87a07726a1b3e9e90a1a8e064dd59780df00bd763afc29697",
             "bytes": 793088
           },
           {
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-cpu.dll",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-cpu.dll",
             "expected": "199b3dcbdf120a8ce51c4bb092aba9eb77b89c8c9994e1ca547250e75b86b372",
             "actual": "199b3dcbdf120a8ce51c4bb092aba9eb77b89c8c9994e1ca547250e75b86b372",
             "bytes": 979968
           },
           {
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-vulkan.dll",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-vulkan.dll",
             "expected": "1c765c39ac41faf3922e01e4ddfef66d1c15e570f1a20a64e1201d7bb064b534",
             "actual": "1c765c39ac41faf3922e01e4ddfef66d1c15e570f1a20a64e1201d7bb064b534",
             "bytes": 55581184
           },
           {
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml.dll",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml.dll",
             "expected": "fe24236c80794f84455d56f28dc27e9cf287d4f28afaf3c787cf2ab0710cfc19",
             "actual": "fe24236c80794f84455d56f28dc27e9cf287d4f28afaf3c787cf2ab0710cfc19",
             "bytes": 68608
           },
           {
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-bench-impl.dll",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-bench-impl.dll",
             "expected": "6ef57ffb315abe5778af769243f6b1365891afb12c10a13d4cfa6f95d89f5a68",
             "actual": "6ef57ffb315abe5778af769243f6b1365891afb12c10a13d4cfa6f95d89f5a68",
             "bytes": 948224
           },
           {
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-common.dll",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-common.dll",
             "expected": "2cdcbdd433a37a32f6bc2c984a20cd26570a6965fc399f5ee9ccdc572aa84bef",
             "actual": "2cdcbdd433a37a32f6bc2c984a20cd26570a6965fc399f5ee9ccdc572aa84bef",
             "bytes": 8339968
           },
           {
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama.dll",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama.dll",
             "expected": "001ae622f9065841607c29bf10a3e25c17f5306247c5342ba291be2023684c2d",
             "actual": "001ae622f9065841607c29bf10a3e25c17f5306247c5342ba291be2023684c2d",
             "bytes": 2669056
           },
           {
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\mx-cli-bench-vulkan.exe",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\mx-cli-bench-vulkan.exe",
             "expected": "cecf43a26e63eca21b7ee226d0ac91879c87918a2ea8eb63052d104eeb929a7b",
             "actual": "cecf43a26e63eca21b7ee226d0ac91879c87918a2ea8eb63052d104eeb929a7b",
             "bytes": 24064
@@ -111,13 +111,13 @@
       },
       "models": {
         "0.6b-q4_0": {
-          "path": "C:/Users/Marko/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf",
+          "path": "<home>/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf",
           "sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
           "bytes": 382156480,
           "layers": 28
         },
         "0.6b-q4_k_m": {
-          "path": "C:/Users/Marko/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf",
+          "path": "<home>/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf",
           "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
           "bytes": 396705472,
           "layers": 28
@@ -2097,7 +2097,7 @@
     },
     "executables": {
       "candidate": {
-        "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+        "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
         "bytes": 4957064,
         "sha256": "ea7b848aead33c509308d7989e011ee9859646b2c39f79a3f5aedb5fd6891386",
         "version": "llmx 0.1.0+ge98453f9e562"
@@ -2108,8 +2108,8 @@
         "revision": "eefc4e7321c869496146697d63362f073941aed6",
         "required_recheck": "actual F32-KV Vulkan adapter source/hash, linked libraries and --list-devices; do not substitute CPU or default-f16-KV wrapper",
         "linked_library_manifest": ".tmp-half-weight-perf-20261002/cpu-initial/mx-reference.json reference_artifacts; reuse only matching GPU build-r2 libraries, not that manifest CPU executable",
-        "manifest": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
-        "reference_root": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
+        "manifest": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
+        "reference_root": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
       }
     },
     "models": {
@@ -2119,7 +2119,7 @@
         "sha256": "336228a2810f17724ecd6e9e2e40e8381eee81e886316fee311ade2899c31030",
         "revision": "a06e946bb6b655725eafa393f4a9745d460374c9",
         "repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
-        "host_path": "/zpool1/models/llmx-xdev-half-weights-20261002/Qwen3-4B-Instruct-2507-F16.gguf"
+        "host_path": "<pool>/models/llmx-xdev-half-weights-20261002/Qwen3-4B-Instruct-2507-F16.gguf"
       },
       "8b-udq8": {
         "path": "/models/llmx-xdev-half-weights-20261002/Qwen3-8B-UD-Q8_K_XL.gguf",
@@ -2127,13 +2127,13 @@
         "sha256": "67df3caf1ccc9c9aacff028410e4d5ad9a3a4870f19822a22aa3ac14dcab051b",
         "revision": "a6adef130ffb23ddaf1a62fec9dced968c9bc482",
         "repo": "unsloth/Qwen3-8B-GGUF",
-        "host_path": "/zpool1/models/llmx-xdev-half-weights-20261002/Qwen3-8B-UD-Q8_K_XL.gguf"
+        "host_path": "<pool>/models/llmx-xdev-half-weights-20261002/Qwen3-8B-UD-Q8_K_XL.gguf"
       },
       "8b-bf16": {
         "path": "/models/llmx-xdev-mxfp4-20260927/cache/models--unsloth--Qwen3-8B-GGUF/snapshots/a6adef130ffb23ddaf1a62fec9dced968c9bc482/Qwen3-8B-BF16.gguf",
         "sha256": "5e416a2020fe63e76ea13c8979be35fc6070aaf3578f7876400c55c2f5c3eb30",
         "bytes": 16388044384,
-        "host_path": "/zpool1/models/llmx-xdev-mxfp4-20260927/cache/models--unsloth--Qwen3-8B-GGUF/snapshots/a6adef130ffb23ddaf1a62fec9dced968c9bc482/Qwen3-8B-BF16.gguf",
+        "host_path": "<pool>/models/llmx-xdev-mxfp4-20260927/cache/models--unsloth--Qwen3-8B-GGUF/snapshots/a6adef130ffb23ddaf1a62fec9dced968c9bc482/Qwen3-8B-BF16.gguf",
         "repo": "unsloth/Qwen3-8B-GGUF",
         "revision": "a6adef130ffb23ddaf1a62fec9dced968c9bc482"
       }

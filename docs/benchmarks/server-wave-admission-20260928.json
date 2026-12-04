@@ -28,9 +28,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-server-wave-20260928",
+          "<home>\\AppData\\Local\\Temp\\llmx-server-wave-20260928",
           "-B",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-server-wave-final-20260928\\build-windows",
+          "<home>\\AppData\\Local\\Temp\\llmx-server-wave-final-20260928\\build-windows",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -50,7 +50,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-server-wave-final-20260928\\build-windows",
+          "<home>\\AppData\\Local\\Temp\\llmx-server-wave-final-20260928\\build-windows",
           "--config",
           "Release",
           "--parallel",
@@ -66,7 +66,7 @@
         "command": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-server-wave-final-20260928\\build-windows",
+          "<home>\\AppData\\Local\\Temp\\llmx-server-wave-final-20260928\\build-windows",
           "-C",
           "Release",
           "--output-on-failure"
@@ -84,7 +84,7 @@
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-server-wave-final-20260928\\build-windows\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-server-wave-final-20260928\\build-windows\\Release\\llmx.exe",
           "--no-perf-floor",
           "--require-tools",
           "--only",
@@ -99,7 +99,7 @@
       }
     ],
     "exe": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-server-wave-final-20260928\\build-windows\\Release\\llmx.exe",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-server-wave-final-20260928\\build-windows\\Release\\llmx.exe",
       "sha256": "1a457040e7112abe8f7497816f6dfe68a346763bb2a7d517e86820a78b491a95",
       "version": "llmx 0.1.0+g0b74b69d15ed.dirty",
       "newer_than_sources": true
@@ -198,7 +198,7 @@
     ]
   },
   "archive": {
-    "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/server-wave-admission-20260928.tar.gz",
+    "path": "<work>/llmx-p2-x-mxfp4-cpu/server-wave-admission-20260928.tar.gz",
     "sha256": "187546a32204b8ace1928f65547e15930b4697a8d121d71c64a7c841f516a72c",
     "bytes": 15361298
   },

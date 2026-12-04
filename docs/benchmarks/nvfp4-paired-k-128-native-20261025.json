@@ -11,7 +11,7 @@
     "command": [
       "cmake",
       "--build",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\experimental\\windows-build",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\experimental\\windows-build",
       "--config",
       "Release",
       "--target",
@@ -73,7 +73,7 @@
   "native_result": {
     "scope": "Experimental 128-thread native correctness only, desktop/video GPU activity observed; no performance comparison",
     "command": [
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\experimental\\windows-build\\Release\\llmx-nvfp4-test.exe",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-nv128-preparation\\paired-source-v1\\experimental\\windows-build\\Release\\llmx-nvfp4-test.exe",
       "--vulkan"
     ],
     "binary_sha256": "eb019ed41e3ba3afdc0df9eb74cd8bbbd134989b616592e1e348654a6db7d49e",

@@ -2,7 +2,7 @@
   "scope": "Q2/Q3 fixed row geometry development checkpoint, not a final landing gate.",
   "base_checkpoint": "4dc0c3cd7",
   "runtime_base": "e870aa7da9ba80eb2394231bd9dde0ee176e3252",
-  "rig_root": "/zpool1/llmx-xdev-quant-20261020/q23-row-geometry-20261021",
+  "rig_root": "<pool>/llmx-xdev-quant-20261020/q23-row-geometry-20261021",
   "implementation": "Compile-time whole-subgroup mapping and unrolled same-order XOR butterfly in the existing Q2/Q3 float-row builds.",
   "screen": {
     "passed": true,
@@ -285,7 +285,7 @@
       {
         "model": "qwen3-q2_k",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
           "bytes": 296238784,
           "sha256": "26d035ea15c4a2853e8d20ffc56a76f6164e17dbb6c9e532c5766700c404519d",
           "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -310,7 +310,7 @@
       {
         "model": "qwen3-q3_k_s",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
           "bytes": 323075776,
           "sha256": "1d61e10a443e3e335a979eecde30bab6c2489a1e876632e22e0695178d368b67",
           "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -335,7 +335,7 @@
       {
         "model": "qwen3-q8_0",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
           "bytes": 639446688,
           "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
         },
@@ -390,26 +390,26 @@
       "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "executables": {
         "base": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q23-row-geometry-20261021/base/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/q23-row-geometry-20261021/base/build/llmx",
           "sha256": "a9b171e69213457905cf07b8296cbab2787c2ff39429a109a2ffeed3b0527e61",
           "version": "llmx 0.1.0+unknown numerics 436b2569f546d31e"
         },
         "candidate": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q23-row-geometry-20261021/candidate/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/q23-row-geometry-20261021/candidate/build/llmx",
           "sha256": "211d371c2fe8368310f4fe0328bfaa7a0650d71ae9d0cefca7845f010a1414d8",
           "version": "llmx 0.1.0+unknown numerics 8ee1151be6bd4c4c"
         }
       },
       "source_arms": {
         "base": {
-          "tree": "/zpool1/llmx-xdev-quant-20261020/q23-row-geometry-20261021/base",
-          "manifest": "/zpool1/llmx-xdev-quant-20261020/q23-row-geometry-20261021/screen/measurement-sources.json",
+          "tree": "<pool>/llmx-xdev-quant-20261020/q23-row-geometry-20261021/base",
+          "manifest": "<pool>/llmx-xdev-quant-20261020/q23-row-geometry-20261021/screen/measurement-sources.json",
           "revision": "059a2d473+row-block-700d9093d8b7",
           "library_sha256": "1e94f0266141aa6c72cab0dfe5fbd8d3316f2cb2e6d3c4785d237978e250ac6b"
         },
         "candidate": {
-          "tree": "/zpool1/llmx-xdev-quant-20261020/q23-row-geometry-20261021/candidate",
-          "manifest": "/zpool1/llmx-xdev-quant-20261020/q23-row-geometry-20261021/screen/measurement-sources.json",
+          "tree": "<pool>/llmx-xdev-quant-20261020/q23-row-geometry-20261021/candidate",
+          "manifest": "<pool>/llmx-xdev-quant-20261020/q23-row-geometry-20261021/screen/measurement-sources.json",
           "revision": "4dc0c3cd7+row-geometry-dae903a20f1b",
           "library_sha256": "c409d8a8ba2997ce54e299042b037c5c4a5356d95c2b8fa12669658e08e0d49f"
         }
@@ -1808,7 +1808,7 @@
     "capture_verification_sha256": "e7aff563911d98db94575a33f2f3dc7e19f4c67f42a64237388f8819a7f17e51",
     "removed": true,
     "oom": false,
-    "captures_retained_rig_directory": "/zpool1/llmx-xdev-quant-20261020/q23-row-geometry-20261021/identity/evidence-identity-vulkan"
+    "captures_retained_rig_directory": "<pool>/llmx-xdev-quant-20261020/q23-row-geometry-20261021/identity/evidence-identity-vulkan"
   },
   "identity_summary_sha256": "65ca1f5ead523dc58d97b5a72abe0a5623de805bc8d81f3b428644492811660e",
   "identity_archive_sha256": "210b4ca7c1206cbc64ff2a22f4ad6dea63119dc3700fde29ccec9dea9ca05f14",
@@ -1936,7 +1936,7 @@
       },
       {
         "path": "docs/benchmarks/backend-audit-20260925/README.md",
-        "sha256": "161f6a46c87e552bcbc2f7589bcde50d053986215740a6610fc29d5b91273c84"
+        "sha256": "146def9e51d70f58fcb1b469fa2235ecc9a3e09c48e64605e17eb7ee20d92ed9"
       },
       {
         "path": "docs/benchmarks/cpu-activation-final-perf-20260925/README.md",
@@ -1952,7 +1952,7 @@
       },
       {
         "path": "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md",
-        "sha256": "9b8dc6df58ec701f2afbd79232c469abe2c7ac829b5de580f36d4481bbc8612e"
+        "sha256": "903327e0b12cf667917cf7325541e87810ba316a220ab7cac418ab9c1c4c79f2"
       },
       {
         "path": "docs/benchmarks/cpu-activation-range-perf-20260924/raw-completion/README.md",

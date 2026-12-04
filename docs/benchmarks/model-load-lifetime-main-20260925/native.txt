@@ -1,4 +1,4 @@
-Test project C:/Users/Marko/AppData/Local/Temp/llmx-load-lifetime-main-20260925/build
+Test project <home>/AppData/Local/Temp/llmx-load-lifetime-main-20260925/build
       Start  1: hub-manifest
  1/22 Test  #1: hub-manifest .....................   Passed    0.08 sec
       Start  2: hub-pull

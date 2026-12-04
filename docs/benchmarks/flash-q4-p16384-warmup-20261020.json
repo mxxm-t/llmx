@@ -17,7 +17,7 @@
   "cases": {
     "matrix": {
       "raw_summary_sha256": "9bd1137a71e92631d4d1b97b0e1c955fa4ef61c6579e3082657aaf3272d765d8",
-      "raw_rig_summary": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-summary.json",
+      "raw_rig_summary": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-summary.json",
       "record": {
         "scope": "Four-MI50 Flash Q4 P16384/G256 server comparison, MTP on, llmx int8 versus mx ROCm.",
         "matrix": {
@@ -26,30 +26,30 @@
             "reviewed": true,
             "window_seconds": 2520,
             "configs": [
-              "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/layer.json",
-              "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/staged2x2.json",
-              "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/tp4.json"
+              "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/layer.json",
+              "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/staged2x2.json",
+              "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/tp4.json"
             ],
             "scope": "Prepared P16384/G256 MTP matrix. Requires a new production pause of up to 45 minutes, including 180 seconds for restoration."
           },
           "runs": [
             {
-              "config": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/layer.json",
-              "output": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-layer",
+              "config": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/layer.json",
+              "output": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-layer",
               "start": 1792518973.3019943,
               "exit": 0,
               "end": 1792519634.5323007
             },
             {
-              "config": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/staged2x2.json",
-              "output": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-staged2x2",
+              "config": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/staged2x2.json",
+              "output": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-staged2x2",
               "start": 1792519634.5336165,
               "exit": 0,
               "end": 1792520126.0403473
             },
             {
-              "config": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/tp4.json",
-              "output": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-tp4",
+              "config": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/tp4.json",
+              "output": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-tp4",
               "start": 1792520126.041445,
               "exit": 0,
               "end": 1792520823.9292982
@@ -61,7 +61,7 @@
         "topologies": {
           "layer": {
             "evidence": {
-              "directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-layer",
+              "directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-layer",
               "state_file": "complete.json",
               "complete": true,
               "run_passed": true,
@@ -891,7 +891,7 @@
             },
             "plan": {
               "reviewed": true,
-              "output": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-layer",
+              "output": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-layer",
               "context": 16896,
               "order": [
                 "llmx",
@@ -899,14 +899,14 @@
               ],
               "cpuset": "0-7",
               "window_seconds": 1200,
-              "server_load": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
+              "server_load": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
               "server_load_sha256": "258705f725fa39fd970d2f4eaffdf67fdd545a5ee60be3d1fe0819265a6c80d6",
-              "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
-              "model_pins": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
-              "sidecar_host_path": "/zpool1/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
+              "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+              "model_pins": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
+              "sidecar_host_path": "<pool>/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
               "sidecar_sha256": "7104778ae9eabd8ee878c01f25b475b986ef3bb4bda057d00a0e553ab66f9bce",
-              "llmx_source": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src",
-              "mx_source": "/opt/claude-work",
+              "llmx_source": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src",
+              "mx_source": "<work>",
               "llmx_binary_sha256": "17ea81fbb7578789b3f56d66f27d65e9c95050d86455fe90297f1c3119a5b57a",
               "mx_binary_relative": "build-ck/bin/llama-server",
               "mx_binary_sha256": "e718294961d667b2ba675789469252668c6b474dff1f9ea10404edaa4fa4d7bc",
@@ -974,22 +974,22 @@
               "review_notes": "Root reviewed inherited pinned commands, larger prompt/context and zero-cache checks. HostIPC four-rank exact sum passed in both images. Runner explicitly enables custom AR and requests RCCL on tensor groups, retaining its built-in correctness probe. It requires the initialization witness and refuses fallback. Runtime/image/library pins remain the same as the previous block; no silent prebuilt substitution. Layer serving/model-bench differences remain a separate investigation, not an assumed cause. This flag does not authorize stopping production.",
               "prompts": [
                 {
-                  "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-0.txt",
+                  "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-0.txt",
                   "sha256": "969991869c7fdb691eb49ac3aa1bc9bf2448d7ef28db6be33e56281a99496256",
                   "tokens_sha256": "e7d4f956a30b8398169e9ee60413b91f3f241b55dba9e2b1fdc8d92668ca40ed"
                 },
                 {
-                  "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+                  "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
                   "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
                   "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
                 },
                 {
-                  "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-2.txt",
+                  "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-2.txt",
                   "sha256": "a76fe7307e0f57bce9b3c8b8eaa1d74e049092aac7da43b61418c2ec87062faf",
                   "tokens_sha256": "b1eba8739fb2859388c68bde1a6049c9b54a4228b85ded1a2722c611cff1cdfc"
                 },
                 {
-                  "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-3.txt",
+                  "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-3.txt",
                   "sha256": "ec37e377888301f41e276eaf4d8a6927941c40b2592c36e70f8ac73c01da93d4",
                   "tokens_sha256": "db6c0bf4fabd3879455757606377ba9553baca27f2c1e10629746b9979c72cd2"
                 }
@@ -1065,7 +1065,7 @@
           },
           "staged2x2": {
             "evidence": {
-              "directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-staged2x2",
+              "directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-staged2x2",
               "state_file": "complete.json",
               "complete": true,
               "run_passed": true,
@@ -1895,7 +1895,7 @@
             },
             "plan": {
               "reviewed": true,
-              "output": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-staged2x2",
+              "output": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-staged2x2",
               "context": 16896,
               "order": [
                 "mx",
@@ -1903,14 +1903,14 @@
               ],
               "cpuset": "0-7",
               "window_seconds": 1200,
-              "server_load": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
+              "server_load": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
               "server_load_sha256": "258705f725fa39fd970d2f4eaffdf67fdd545a5ee60be3d1fe0819265a6c80d6",
-              "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
-              "model_pins": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
-              "sidecar_host_path": "/zpool1/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
+              "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+              "model_pins": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
+              "sidecar_host_path": "<pool>/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
               "sidecar_sha256": "7104778ae9eabd8ee878c01f25b475b986ef3bb4bda057d00a0e553ab66f9bce",
-              "llmx_source": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src",
-              "mx_source": "/opt/claude-work",
+              "llmx_source": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src",
+              "mx_source": "<work>",
               "llmx_binary_sha256": "17ea81fbb7578789b3f56d66f27d65e9c95050d86455fe90297f1c3119a5b57a",
               "mx_binary_relative": "build-ck/bin/llama-server",
               "mx_binary_sha256": "e718294961d667b2ba675789469252668c6b474dff1f9ea10404edaa4fa4d7bc",
@@ -1984,22 +1984,22 @@
               "review_notes": "Root reviewed inherited pinned commands, larger prompt/context and zero-cache checks. HostIPC four-rank exact sum passed in both images. Runner explicitly enables custom AR and requests RCCL on tensor groups, retaining its built-in correctness probe. It requires the initialization witness and refuses fallback. Runtime/image/library pins remain the same as the previous block; no silent prebuilt substitution. Layer serving/model-bench differences remain a separate investigation, not an assumed cause. This flag does not authorize stopping production.",
               "prompts": [
                 {
-                  "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-0.txt",
+                  "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-0.txt",
                   "sha256": "969991869c7fdb691eb49ac3aa1bc9bf2448d7ef28db6be33e56281a99496256",
                   "tokens_sha256": "e7d4f956a30b8398169e9ee60413b91f3f241b55dba9e2b1fdc8d92668ca40ed"
                 },
                 {
-                  "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+                  "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
                   "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
                   "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
                 },
                 {
-                  "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-2.txt",
+                  "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-2.txt",
                   "sha256": "a76fe7307e0f57bce9b3c8b8eaa1d74e049092aac7da43b61418c2ec87062faf",
                   "tokens_sha256": "b1eba8739fb2859388c68bde1a6049c9b54a4228b85ded1a2722c611cff1cdfc"
                 },
                 {
-                  "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-3.txt",
+                  "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-3.txt",
                   "sha256": "ec37e377888301f41e276eaf4d8a6927941c40b2592c36e70f8ac73c01da93d4",
                   "tokens_sha256": "db6c0bf4fabd3879455757606377ba9553baca27f2c1e10629746b9979c72cd2"
                 }
@@ -2089,7 +2089,7 @@
           },
           "tp4": {
             "evidence": {
-              "directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-tp4",
+              "directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-tp4",
               "state_file": "complete.json",
               "complete": true,
               "run_passed": true,
@@ -2919,7 +2919,7 @@
             },
             "plan": {
               "reviewed": true,
-              "output": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-tp4",
+              "output": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-int8-p16384-tp4",
               "context": 16896,
               "order": [
                 "llmx",
@@ -2927,14 +2927,14 @@
               ],
               "cpuset": "0-7",
               "window_seconds": 1200,
-              "server_load": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
+              "server_load": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
               "server_load_sha256": "258705f725fa39fd970d2f4eaffdf67fdd545a5ee60be3d1fe0819265a6c80d6",
-              "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
-              "model_pins": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
-              "sidecar_host_path": "/zpool1/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
+              "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+              "model_pins": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
+              "sidecar_host_path": "<pool>/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
               "sidecar_sha256": "7104778ae9eabd8ee878c01f25b475b986ef3bb4bda057d00a0e553ab66f9bce",
-              "llmx_source": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src",
-              "mx_source": "/opt/claude-work",
+              "llmx_source": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src",
+              "mx_source": "<work>",
               "llmx_binary_sha256": "17ea81fbb7578789b3f56d66f27d65e9c95050d86455fe90297f1c3119a5b57a",
               "mx_binary_relative": "build-ck/bin/llama-server",
               "mx_binary_sha256": "e718294961d667b2ba675789469252668c6b474dff1f9ea10404edaa4fa4d7bc",
@@ -3008,22 +3008,22 @@
               "review_notes": "Root reviewed inherited pinned commands, larger prompt/context and zero-cache checks. HostIPC four-rank exact sum passed in both images. Runner explicitly enables custom AR and requests RCCL on tensor groups, retaining its built-in correctness probe. It requires the initialization witness and refuses fallback. Runtime/image/library pins remain the same as the previous block; no silent prebuilt substitution. Layer serving/model-bench differences remain a separate investigation, not an assumed cause. This flag does not authorize stopping production.",
               "prompts": [
                 {
-                  "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-0.txt",
+                  "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-0.txt",
                   "sha256": "969991869c7fdb691eb49ac3aa1bc9bf2448d7ef28db6be33e56281a99496256",
                   "tokens_sha256": "e7d4f956a30b8398169e9ee60413b91f3f241b55dba9e2b1fdc8d92668ca40ed"
                 },
                 {
-                  "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+                  "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
                   "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
                   "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
                 },
                 {
-                  "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-2.txt",
+                  "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-2.txt",
                   "sha256": "a76fe7307e0f57bce9b3c8b8eaa1d74e049092aac7da43b61418c2ec87062faf",
                   "tokens_sha256": "b1eba8739fb2859388c68bde1a6049c9b54a4228b85ded1a2722c611cff1cdfc"
                 },
                 {
-                  "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-3.txt",
+                  "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-3.txt",
                   "sha256": "ec37e377888301f41e276eaf4d8a6927941c40b2592c36e70f8ac73c01da93d4",
                   "tokens_sha256": "db6c0bf4fabd3879455757606377ba9553baca27f2c1e10629746b9979c72cd2"
                 }
@@ -3122,26 +3122,26 @@
     },
     "resident_six": {
       "raw_summary_sha256": "05ed32e896e2f671cf99fe5d1bb5576afcc1811074d4a0392cf28d28bd9c529c",
-      "raw_rig_summary": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-six-layer-device-summary.json",
+      "raw_rig_summary": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-six-layer-device-summary.json",
       "record": {
         "complete": true,
         "plan": {
           "reviewed": true,
-          "output": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-six-layer-device",
+          "output": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-six-layer-device",
           "context": 16896,
           "order": [
             "llmx"
           ],
           "cpuset": "0-7",
           "window_seconds": 633,
-          "server_load": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
+          "server_load": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
           "server_load_sha256": "258705f725fa39fd970d2f4eaffdf67fdd545a5ee60be3d1fe0819265a6c80d6",
-          "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
-          "model_pins": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
-          "sidecar_host_path": "/zpool1/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
+          "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+          "model_pins": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
+          "sidecar_host_path": "<pool>/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
           "sidecar_sha256": "7104778ae9eabd8ee878c01f25b475b986ef3bb4bda057d00a0e553ab66f9bce",
-          "llmx_source": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src",
-          "mx_source": "/opt/claude-work",
+          "llmx_source": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src",
+          "mx_source": "<work>",
           "llmx_binary_sha256": "17ea81fbb7578789b3f56d66f27d65e9c95050d86455fe90297f1c3119a5b57a",
           "mx_binary_relative": "build-ck/bin/llama-server",
           "mx_binary_sha256": "e718294961d667b2ba675789469252668c6b474dff1f9ea10404edaa4fa4d7bc",
@@ -3209,22 +3209,22 @@
           "review_notes": "User-requested six-GPU diagnostic, not a performance gate. Same released binary/model, P16384/G256 MTP on, int8, F16 KV, eight threads, ubatch512. Explicit device lookup must fit without fallback. Fitted shares rather than four-card equal shares. State checkpoints disabled to prevent reuse on repeated identical prompts; MTP marks remain enabled. Retain first-touch and all three repeated samples; no claim of globally cold storage or complete file warmup. Only llmx runs, so the prior four-GPU mx result is contextual, not a matched six-GPU baseline.",
           "prompts": [
             {
-              "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+              "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
               "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
               "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
             },
             {
-              "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+              "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
               "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
               "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
             },
             {
-              "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+              "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
               "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
               "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
             },
             {
-              "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+              "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
               "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
               "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
             }
@@ -3263,7 +3263,7 @@
           "retention": "Keep all requests and activity including failures; no replacement samples."
         },
         "evidence": {
-          "directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-six-layer-device",
+          "directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-six-layer-device",
           "state_file": "complete.json",
           "complete": true,
           "run_passed": true,
@@ -3771,26 +3771,26 @@
     },
     "file_four": {
       "raw_summary_sha256": "483c36aaf4cc570d66ccf689d38bf65e4e3190e3e4e2cb6e33013c43e87fc65c",
-      "raw_rig_summary": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-four-layer-warm-summary.json",
+      "raw_rig_summary": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-four-layer-warm-summary.json",
       "record": {
         "complete": true,
         "plan": {
           "reviewed": true,
-          "output": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-four-layer-warm",
+          "output": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-four-layer-warm",
           "context": 16896,
           "order": [
             "llmx"
           ],
           "cpuset": "0-7",
           "window_seconds": 1200,
-          "server_load": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
+          "server_load": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
           "server_load_sha256": "258705f725fa39fd970d2f4eaffdf67fdd545a5ee60be3d1fe0819265a6c80d6",
-          "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
-          "model_pins": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
-          "sidecar_host_path": "/zpool1/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
+          "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+          "model_pins": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
+          "sidecar_host_path": "<pool>/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
           "sidecar_sha256": "7104778ae9eabd8ee878c01f25b475b986ef3bb4bda057d00a0e553ab66f9bce",
-          "llmx_source": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src",
-          "mx_source": "/opt/claude-work",
+          "llmx_source": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src",
+          "mx_source": "<work>",
           "llmx_binary_sha256": "17ea81fbb7578789b3f56d66f27d65e9c95050d86455fe90297f1c3119a5b57a",
           "mx_binary_relative": "build-ck/bin/llama-server",
           "mx_binary_sha256": "e718294961d667b2ba675789469252668c6b474dff1f9ea10404edaa4fa4d7bc",
@@ -3858,12 +3858,12 @@
           "review_notes": "User-requested four-GPU layer diagnostic: one full P16384/G256 warmup then one identical measured prompt, zero KV reuse verified. Original equal layer shares, explicit file-backed PLE, int8, MTP max2, F16 KV, eight threads, ubatch512. State checkpoints disabled as in six-card diagnostic. No full-table prefault patch. This is one repeated-prompt diagnostic, not a final performance gate.",
           "prompts": [
             {
-              "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+              "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
               "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
               "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
             },
             {
-              "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+              "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
               "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
               "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
             }
@@ -3900,7 +3900,7 @@
           "retention": "Keep all requests and activity including failures; no replacement samples."
         },
         "evidence": {
-          "directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-four-layer-warm",
+          "directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-four-layer-warm",
           "state_file": "complete.json",
           "complete": true,
           "run_passed": true,
@@ -4167,26 +4167,26 @@
     },
     "file_six": {
       "raw_summary_sha256": "0a72eb0fe3f0e9fec7e4bd591fe487d926291c93008638c2ff3cf6469c9610f1",
-      "raw_rig_summary": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-six-layer-warm-summary.json",
+      "raw_rig_summary": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-six-layer-warm-summary.json",
       "record": {
         "complete": true,
         "plan": {
           "reviewed": true,
-          "output": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-six-layer-warm",
+          "output": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-six-layer-warm",
           "context": 16896,
           "order": [
             "llmx"
           ],
           "cpuset": "0-7",
           "window_seconds": 1200,
-          "server_load": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
+          "server_load": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
           "server_load_sha256": "258705f725fa39fd970d2f4eaffdf67fdd545a5ee60be3d1fe0819265a6c80d6",
-          "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
-          "model_pins": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
-          "sidecar_host_path": "/zpool1/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
+          "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+          "model_pins": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
+          "sidecar_host_path": "<pool>/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
           "sidecar_sha256": "7104778ae9eabd8ee878c01f25b475b986ef3bb4bda057d00a0e553ab66f9bce",
-          "llmx_source": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src",
-          "mx_source": "/opt/claude-work",
+          "llmx_source": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src",
+          "mx_source": "<work>",
           "llmx_binary_sha256": "17ea81fbb7578789b3f56d66f27d65e9c95050d86455fe90297f1c3119a5b57a",
           "mx_binary_relative": "build-ck/bin/llama-server",
           "mx_binary_sha256": "e718294961d667b2ba675789469252668c6b474dff1f9ea10404edaa4fa4d7bc",
@@ -4254,12 +4254,12 @@
           "review_notes": "User-requested six-GPU warmup control matching four-card file-PLE settings. Equal six-way layer shares, explicit file PLE, one full P16384/G256 warmup then one identical measured request, zero KV reuse verified. MTP max2, int8, F16 KV, eight threads, ubatch512, state checkpoints0, production online and12GiB host cap. Only device count/equal layer partition changes versus four-card warmup control. No full-table prefault patch; one sample is not a final performance gate.",
           "prompts": [
             {
-              "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+              "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
               "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
               "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
             },
             {
-              "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+              "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
               "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
               "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
             }
@@ -4298,7 +4298,7 @@
           "retention": "Keep all requests and activity including failures; no replacement samples."
         },
         "evidence": {
-          "directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-six-layer-warm",
+          "directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-six-layer-warm",
           "state_file": "complete.json",
           "complete": true,
           "run_passed": true,
@@ -4587,7 +4587,7 @@
       "raw_summary_path": "build-quant-resume-20261020/mtp-topologies/mtp-staged2x2-warm-summary.json",
       "raw_summary_sha256": "d2fe5f16cb89e26f36bbf0c5a934162fe41827d566f0ab377ff2fb97aea7b83a",
       "raw_rig_summary": {
-        "directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-staged2x2-warm",
+        "directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-staged2x2-warm",
         "state_file": "complete.json",
         "complete": true,
         "run_passed": true,
@@ -4842,21 +4842,21 @@
           "start": 1792522454.8988183,
           "config": {
             "reviewed": true,
-            "output": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-staged2x2-warm",
+            "output": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-staged2x2-warm",
             "context": 16896,
             "order": [
               "llmx"
             ],
             "cpuset": "0-7",
             "window_seconds": 1200,
-            "server_load": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
+            "server_load": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
             "server_load_sha256": "258705f725fa39fd970d2f4eaffdf67fdd545a5ee60be3d1fe0819265a6c80d6",
-            "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
-            "model_pins": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
-            "sidecar_host_path": "/zpool1/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
+            "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+            "model_pins": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
+            "sidecar_host_path": "<pool>/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
             "sidecar_sha256": "7104778ae9eabd8ee878c01f25b475b986ef3bb4bda057d00a0e553ab66f9bce",
-            "llmx_source": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src",
-            "mx_source": "/opt/claude-work",
+            "llmx_source": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src",
+            "mx_source": "<work>",
             "llmx_binary_sha256": "17ea81fbb7578789b3f56d66f27d65e9c95050d86455fe90297f1c3119a5b57a",
             "mx_binary_relative": "build-ck/bin/llama-server",
             "mx_binary_sha256": "e718294961d667b2ba675789469252668c6b474dff1f9ea10404edaa4fa4d7bc",
@@ -4924,12 +4924,12 @@
             "review_notes": "User-requested four-GPU staged2x2 control matching file-PLE layer warmup. One full P16384/G256 warmup then one identical measured request, zero KV reuse. MTP max2, int8, F16 KV, eight threads, ubatch512, state checkpoints0, production online and12GiB host cap. Only tensor width/stage partition changes. Single control, not a final performance gate; no global cache reset.",
             "prompts": [
               {
-                "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+                "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
                 "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
                 "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
               },
               {
-                "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+                "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
                 "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
                 "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
               }
@@ -4955,7 +4955,7 @@
         "scope": "Four-GPU staged TP2x2 file-PLE warm control",
         "source_identity": {
           "llmx_runtime_commit": "f984840a461de65b12b5ea247d64e5b7e7483997",
-          "llmx_source_path": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src",
+          "llmx_source_path": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src",
           "llmx_binary_sha256": "17ea81fbb7578789b3f56d66f27d65e9c95050d86455fe90297f1c3119a5b57a",
           "llmx_image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
           "harness_source_sha256": "e4a0482b1221c7caa27e806f6c741ba653f786b90d67e2b3eec0ca72f2d1343f",
@@ -4963,12 +4963,12 @@
           "server_load_sha256": "258705f725fa39fd970d2f4eaffdf67fdd545a5ee60be3d1fe0819265a6c80d6"
         },
         "rig_paths": {
-          "evidence_directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-staged2x2-warm",
-          "control_output_directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-staged2x2-warm",
-          "prompt_file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
-          "model_pins_file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
-          "server_load_script": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
-          "monitor_script": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py"
+          "evidence_directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-staged2x2-warm",
+          "control_output_directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-staged2x2-warm",
+          "prompt_file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+          "model_pins_file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
+          "server_load_script": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
+          "monitor_script": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py"
         },
         "settings": {
           "physical_gpus": 4,
@@ -5029,7 +5029,7 @@
       "raw_summary_path": "build-quant-resume-20261020/mtp-topologies/mtp-tp4-warm-summary.json",
       "raw_summary_sha256": "7edb718525baa7221473218e80211625e4c787647e952b071d3328258cc8be30",
       "raw_rig_summary": {
-        "directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-tp4-warm",
+        "directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-tp4-warm",
         "state_file": "complete.json",
         "complete": true,
         "run_passed": true,
@@ -5284,21 +5284,21 @@
           "start": 1792522694.9327185,
           "config": {
             "reviewed": true,
-            "output": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-tp4-warm",
+            "output": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-tp4-warm",
             "context": 16896,
             "order": [
               "llmx"
             ],
             "cpuset": "0-7",
             "window_seconds": 1200,
-            "server_load": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
+            "server_load": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
             "server_load_sha256": "258705f725fa39fd970d2f4eaffdf67fdd545a5ee60be3d1fe0819265a6c80d6",
-            "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
-            "model_pins": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
-            "sidecar_host_path": "/zpool1/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
+            "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+            "model_pins": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
+            "sidecar_host_path": "<pool>/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
             "sidecar_sha256": "7104778ae9eabd8ee878c01f25b475b986ef3bb4bda057d00a0e553ab66f9bce",
-            "llmx_source": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src",
-            "mx_source": "/opt/claude-work",
+            "llmx_source": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src",
+            "mx_source": "<work>",
             "llmx_binary_sha256": "17ea81fbb7578789b3f56d66f27d65e9c95050d86455fe90297f1c3119a5b57a",
             "mx_binary_relative": "build-ck/bin/llama-server",
             "mx_binary_sha256": "e718294961d667b2ba675789469252668c6b474dff1f9ea10404edaa4fa4d7bc",
@@ -5366,12 +5366,12 @@
             "review_notes": "User-requested four-GPU tp4 control matching file-PLE layer warmup. One full P16384/G256 warmup then one identical measured request, zero KV reuse. MTP max2, int8, F16 KV, eight threads, ubatch512, state checkpoints0, production online and12GiB host cap. Only tensor width/stage partition changes. Single control, not a final performance gate; no global cache reset.",
             "prompts": [
               {
-                "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+                "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
                 "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
                 "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
               },
               {
-                "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+                "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
                 "sha256": "0f030cca282c0212edce7d64df7e2f60c0f6f447fbb7907c40a0a5716cde0e11",
                 "tokens_sha256": "ce1315bb46a7c98d214bed1f8eec28258b86e97ad955ecf137265678f797b38e"
               }
@@ -5397,7 +5397,7 @@
         "scope": "Four-GPU TP4 file-PLE warm control",
         "source_identity": {
           "llmx_runtime_commit": "f984840a461de65b12b5ea247d64e5b7e7483997",
-          "llmx_source_path": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src",
+          "llmx_source_path": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src",
           "llmx_binary_sha256": "17ea81fbb7578789b3f56d66f27d65e9c95050d86455fe90297f1c3119a5b57a",
           "llmx_image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
           "harness_source_sha256": "e4a0482b1221c7caa27e806f6c741ba653f786b90d67e2b3eec0ca72f2d1343f",
@@ -5405,12 +5405,12 @@
           "server_load_sha256": "258705f725fa39fd970d2f4eaffdf67fdd545a5ee60be3d1fe0819265a6c80d6"
         },
         "rig_paths": {
-          "evidence_directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-tp4-warm",
-          "control_output_directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-tp4-warm",
-          "prompt_file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
-          "model_pins_file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
-          "server_load_script": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
-          "monitor_script": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py"
+          "evidence_directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-tp4-warm",
+          "control_output_directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-tp4-warm",
+          "prompt_file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/pp16384-preparation/prompt-1.txt",
+          "model_pins_file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
+          "server_load_script": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
+          "monitor_script": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py"
         },
         "settings": {
           "physical_gpus": 4,

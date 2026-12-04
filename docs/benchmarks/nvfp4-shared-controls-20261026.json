@@ -24,7 +24,7 @@
   "missing_property_refusals": 426,
   "property_masks": 128,
   "module_log": "float controls: 502 prepared modules, 426 missing-property refusals, 0 failures\n",
-  "cpu_log": "Test project C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-float-controls-20261026/build-integration/cmake\n    Start 93: nvfp4\n1/1 Test #93: nvfp4 ............................   Passed    0.08 sec\n\n100% tests passed, 0 tests failed out of 1\n\nTotal Test time (real) =   0.09 sec\n",
+  "cpu_log": "Test project <home>/Desktop/Projects/llmx/worktrees/nvfp4-float-controls-20261026/build-integration/cmake\n    Start 93: nvfp4\n1/1 Test #93: nvfp4 ............................   Passed    0.08 sec\n\n100% tests passed, 0 tests failed out of 1\n\nTotal Test time (real) =   0.09 sec\n",
   "focused": {
     "started": 1792977180.5132947,
     "passed": true,
@@ -33,7 +33,7 @@
         "argv": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\cmake",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\cmake",
           "-C",
           "Release",
           "-R",
@@ -45,9 +45,9 @@
       },
       {
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\cmake\\Release\\llmx-vulkan-lifetime-test.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\cmake\\Release\\llmx-vulkan-lifetime-test.exe",
           "--float-controls",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules"
         ],
         "log": "modules.log",
         "exit_code": 0
@@ -57,7 +57,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_reduce_mxfp4-preserved.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_reduce_mxfp4-preserved.spv"
         ],
         "log": "validate-matmul_reduce_mxfp4-preserved.log",
         "exit_code": 0
@@ -67,7 +67,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_reduce_mxfp4.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_reduce_mxfp4.spv"
         ],
         "log": "validate-matmul_reduce_mxfp4.log",
         "exit_code": 0
@@ -77,7 +77,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_row_mxfp4-preserved.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_row_mxfp4-preserved.spv"
         ],
         "log": "validate-matmul_row_mxfp4-preserved.log",
         "exit_code": 0
@@ -87,7 +87,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_row_mxfp4.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_row_mxfp4.spv"
         ],
         "log": "validate-matmul_row_mxfp4.log",
         "exit_code": 0
@@ -97,7 +97,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_row_mxfp4_dot-preserved.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_row_mxfp4_dot-preserved.spv"
         ],
         "log": "validate-matmul_row_mxfp4_dot-preserved.log",
         "exit_code": 0
@@ -107,7 +107,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_row_mxfp4_dot.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_row_mxfp4_dot.spv"
         ],
         "log": "validate-matmul_row_mxfp4_dot.log",
         "exit_code": 0
@@ -117,7 +117,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_row_mxfp4_float_x-preserved.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_row_mxfp4_float_x-preserved.spv"
         ],
         "log": "validate-matmul_row_mxfp4_float_x-preserved.log",
         "exit_code": 0
@@ -127,7 +127,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_row_mxfp4_float_x.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_row_mxfp4_float_x.spv"
         ],
         "log": "validate-matmul_row_mxfp4_float_x.log",
         "exit_code": 0
@@ -137,7 +137,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4-preserved.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4-preserved.spv"
         ],
         "log": "validate-matmul_tile_mxfp4-preserved.log",
         "exit_code": 0
@@ -147,7 +147,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4.spv"
         ],
         "log": "validate-matmul_tile_mxfp4.log",
         "exit_code": 0
@@ -157,7 +157,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4_bf16-preserved.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4_bf16-preserved.spv"
         ],
         "log": "validate-matmul_tile_mxfp4_bf16-preserved.log",
         "exit_code": 0
@@ -167,7 +167,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4_bf16.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4_bf16.spv"
         ],
         "log": "validate-matmul_tile_mxfp4_bf16.log",
         "exit_code": 0
@@ -177,7 +177,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4_bf16_tall-preserved.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4_bf16_tall-preserved.spv"
         ],
         "log": "validate-matmul_tile_mxfp4_bf16_tall-preserved.log",
         "exit_code": 0
@@ -187,7 +187,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4_bf16_tall.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4_bf16_tall.spv"
         ],
         "log": "validate-matmul_tile_mxfp4_bf16_tall.log",
         "exit_code": 0
@@ -197,7 +197,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4_tall-preserved.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4_tall-preserved.spv"
         ],
         "log": "validate-matmul_tile_mxfp4_tall-preserved.log",
         "exit_code": 0
@@ -207,7 +207,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4_tall.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_mxfp4_tall.spv"
         ],
         "log": "validate-matmul_tile_mxfp4_tall.log",
         "exit_code": 0
@@ -217,7 +217,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_nvfp4_f16-preserved.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_nvfp4_f16-preserved.spv"
         ],
         "log": "validate-matmul_tile_nvfp4_f16-preserved.log",
         "exit_code": 0
@@ -227,7 +227,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_nvfp4_f16.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_nvfp4_f16.spv"
         ],
         "log": "validate-matmul_tile_nvfp4_f16.log",
         "exit_code": 0
@@ -237,7 +237,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_nvfp4_f16_tall-preserved.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_nvfp4_f16_tall-preserved.spv"
         ],
         "log": "validate-matmul_tile_nvfp4_f16_tall-preserved.log",
         "exit_code": 0
@@ -247,7 +247,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_nvfp4_f16_tall.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_nvfp4_f16_tall.spv"
         ],
         "log": "validate-matmul_tile_nvfp4_f16_tall.log",
         "exit_code": 0
@@ -257,7 +257,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_q8mx-preserved.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_q8mx-preserved.spv"
         ],
         "log": "validate-matmul_tile_q8mx-preserved.log",
         "exit_code": 0
@@ -267,7 +267,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_q8mx.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_q8mx.spv"
         ],
         "log": "validate-matmul_tile_q8mx.log",
         "exit_code": 0
@@ -277,7 +277,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_q8mx_tall-preserved.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_q8mx_tall-preserved.spv"
         ],
         "log": "validate-matmul_tile_q8mx_tall-preserved.log",
         "exit_code": 0
@@ -287,7 +287,7 @@
           "C:\\VulkanSDK\\1.4.357.0\\Bin\\spirv-val.exe",
           "--target-env",
           "vulkan1.2",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_q8mx_tall.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-float-controls-20261026\\build-integration\\modules\\matmul_tile_q8mx_tall.spv"
         ],
         "log": "validate-matmul_tile_q8mx_tall.log",
         "exit_code": 0

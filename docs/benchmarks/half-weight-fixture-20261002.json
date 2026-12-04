@@ -6,7 +6,7 @@
   "chunk_values": 65536,
   "files": {
     "bf16": {
-      "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+      "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
       "bytes": 1198182848,
       "expected_bytes": 1198182848,
       "sha256": "f9c9f1d3c1e21755b82d4e165f88dbbbd4355646d632fb5d6cef7c66ed4ee04e",
@@ -19,7 +19,7 @@
       }
     },
     "f32": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+      "path": "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
       "bytes": 3012480832,
       "expected_bytes": 3012480832,
       "sha256": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265",

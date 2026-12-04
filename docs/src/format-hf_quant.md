@@ -27,7 +27,7 @@ Word j of a row holds output 8j + order[s] in nibble s, order = {0, 2, 4, 6, 1, 
 `repack` writes Q5_0 with d = s in F16 and code q - z + 16, which is 1 to 31, so each value is the checkpoint's exactly.
 An F16 scale is taken as it is; a BF16 scale is taken through F16 only when the round trip f16(bf16) gives the same value, subnormals included, and otherwise the load is refused naming the tensor, the scale, its output and its group.
 Q5_0 holds 22 bytes for 32 values where AWQ holds 16 bytes of codes plus its share of the zero points and scales, so the repacked tensor is about 29 percent larger than its source.
-The repack is the default path, not a fallback: a native 4-bit-with-zero type is added only on a measured need against the same model's Q4_K_M and Q4_0 files (F2DEV's review of the quant proposal).
+The repack is the default path, not a fallback: a native 4-bit-with-zero type is added only on a measured need against the same model's Q4_K_M and Q4_0 files (the reviewer's review of the quant proposal).
 
 `tests/spec_decode.py` decodes AWQ linears and their Q5_0 repack from the packing description, `raw-blocks` holds both to it, and `load-progress` loads a synthetic AWQ directory to its Q5_0 twin's logits ([TESTS](../TESTS.md)).
 

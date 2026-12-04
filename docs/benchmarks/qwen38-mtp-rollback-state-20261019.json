@@ -66,5 +66,5 @@
     "No HF, model-quality, natural-acceptance or matched-MX result.",
     "Released HF remains492/512 versus512/512 required."
   ],
-  "remote_evidence": "/zpool1/llmx-xdev-flash-restore-20261019/rollback-draft-20261019"
+  "remote_evidence": "<pool>/llmx-xdev-flash-restore-20261019/rollback-draft-20261019"
 }

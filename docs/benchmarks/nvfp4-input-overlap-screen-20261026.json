@@ -538,16 +538,16 @@
       "container_removed": true,
       "binary_pins": {
         "baseline": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-load-main7ac-v1/probe",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-load-main7ac-v1/probe",
           "sha256": "d5b5c28ba7b5c2986b0e4f8c2af810b470b880df9a5b69cbd2a042f6c4e6a0ce"
         },
         "candidate": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/probe",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/probe",
           "sha256": "985d96f1083d96e5f5e23ab9d8de1433859769301407f55ac3a5f43768b976bf",
-          "build_result_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/build-result.json",
+          "build_result_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/build-result.json",
           "build_result_sha256": "f7f386eb72f30fb52ef8ea67c0b1b4d20a571f14f8e733052c7d85cce453818d",
           "source_sha256": "1d9249f14f6e309c8da4411e8f3ffe814e1232dafb42cce2a9b7602393165b64",
-          "library_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/candidate/build/libllmx-vulkan.a",
+          "library_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/candidate/build/libllmx-vulkan.a",
           "library_sha256": "133985e754f102b332fd4967ae2be5441e7626365166530a0e4b2907d40fe27b"
         }
       },
@@ -1090,13 +1090,13 @@
         "--device",
         "/dev/dri/renderD130",
         "-v",
-        "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1:/work",
+        "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1:/work",
         "-v",
-        "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/candidate/source:/work/candidate/source:ro",
+        "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/candidate/source:/work/candidate/source:ro",
         "-v",
-        "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-load-main7ac-v1/candidate/build:/baseline:ro",
+        "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-load-main7ac-v1/candidate/build:/baseline:ro",
         "-v",
-        "/zpool1/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf:/model.gguf:ro",
+        "<pool>/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf:/model.gguf:ro",
         "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
         "sleep",
         "900"

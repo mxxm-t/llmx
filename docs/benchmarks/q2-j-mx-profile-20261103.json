@@ -1056,5 +1056,5 @@
   "full_parsed_profile_sha256": "24190c6545c1e9c1903c3c8064c8d42fecee77c128001717e7635fc654899d20",
   "scope": "Kernel attribution with different instrumentation boundaries, not a matched latency or throughput gate",
   "raw_local": "scratch/q2-prefill-code-table-20261103/model-integration-ef/row-profile-j-mx",
-  "raw_remote": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/row-profile-j-mx"
+  "raw_remote": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/row-profile-j-mx"
 }

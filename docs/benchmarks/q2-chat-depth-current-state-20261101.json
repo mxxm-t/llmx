@@ -3,7 +3,7 @@
   "date": "2026-11-01",
   "scope": "Timestamped observation of the chat selected-stage capture and the still-running F32-quality stage; not a completed candidate comparison or full HF qualification.",
   "source": {
-    "rig_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-layer-major-chat-depth-v1/out/",
+    "rig_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-layer-major-chat-depth-v1/out/",
     "snapshot_root": "scratch/q2-chat-quality-observation-20261101-0921z/",
     "container_state_observed_utc": "2026-11-01T09:21:57Z",
     "execution_snapshot_saved_utc": "2026-11-01T09:22:17Z",

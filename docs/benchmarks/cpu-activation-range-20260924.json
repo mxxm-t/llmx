@@ -81,59 +81,59 @@
   },
   "artifacts": {
     "native.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\native.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\native.log",
       "sha256": "4a18c7e3320637628cb0d7985a98dcc90792a28ecd98d995ab349b977daa183c"
     },
     "native-details.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\native-details.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\native-details.log",
       "sha256": "49864a3bcdb6563457562b05deaed537d202944dc8368c346b53cbdfa7672316"
     },
     "cpu-hf.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\cpu-hf.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\cpu-hf.log",
       "sha256": "b9cbf24706210f5b66cab306d573ed0c96f89f99012b82329682978a70081fe9"
     },
     "negative.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\negative.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\negative.log",
       "sha256": "f7a70169b495ba74d58d8906b293036156e6d7e91022106dbef22e49e57a5a35"
     },
     "probe-before.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\probe-before.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\probe-before.log",
       "sha256": "f2736b440e57c7fb20231dee03d87c348956c97057329c1096618c6909c7bb37"
     },
     "probe-after.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\probe-after.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\probe-after.log",
       "sha256": "130db856285361db6ee4f76d8618281425282e61b05b21eab1ca7d993d8c8b02"
     },
     "build-final.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\build-final.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\build-final.log",
       "sha256": "bf2eb702febd92c284f83c96c81c8d87576b3df3b0fa342862f8ece7154418b0"
     },
     "build-negative.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\build-negative.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\build-negative.log",
       "sha256": "7e1d04ef464207649126130c87d5c519e945e50e0e0268c6c7c5399cc0327057"
     },
     "build-negative.cmd": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\build-negative.cmd",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\build-negative.cmd",
       "sha256": "bd730fef00598448e9f206b4a79ef19ec15a6138435c46cad34c0af1c7e24c6e"
     },
     "ordinary.cpp": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\ordinary.cpp",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\ordinary.cpp",
       "sha256": "b0ca5edb63cd884be990fed69781a773784943796761b2f9979f1ff49e7d2f2c"
     },
     "build-ordinary.cmd": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\build-ordinary.cmd",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\build-ordinary.cmd",
       "sha256": "f7ffd942fc9a60e2799620eae7f4d630cf9b662d6d533fef487584c70c1ea9be"
     },
     "build-ordinary.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\build-ordinary.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\build-ordinary.log",
       "sha256": "b181286faad79362b3502d93270decf940cd5468e6eb2d0d15117b86cbce2479"
     },
     "perf-baseline.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\perf-baseline.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\perf-baseline.log",
       "sha256": "23b9875a924e0282bd4aaef3e5e919db2f8009f84438265263dd3df05765146b"
     },
     "build-baseline-vs.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\build-baseline-vs.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-range-evidence-20260924\\build-baseline-vs.log",
       "sha256": "221c54314f6749f4f588f3c3cb0e59eed871c55a110ae360d7f1d9547403759d"
     }
   },

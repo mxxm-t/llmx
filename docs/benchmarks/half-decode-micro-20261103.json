@@ -1008,7 +1008,7 @@
     "No mx microbenchmark was run. Prior full-model mx numbers cannot be compared with these operator timings."
   ],
   "source_base": "19084b489153f1a8882f3759bb7a402f7a77163b",
-  "artifact_directory": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/half-decode-native-20261103",
+  "artifact_directory": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/half-decode-native-20261103",
   "build_receipt": {
     "matmul_row_wf16.inc": [
       "3874f0b8010f6fdb50779b464e985f6e8586e9ef093f6f63a623320e88f2e014",

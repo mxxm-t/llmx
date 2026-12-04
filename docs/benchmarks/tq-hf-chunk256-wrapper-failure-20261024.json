@@ -45,7 +45,7 @@
   },
   "recovery": {
     "status": "running; no numerical result",
-    "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/hf-chunk256-control-v2",
+    "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/hf-chunk256-control-v2",
     "prep": "build-quant-resume-20261020/tq-hf-chunk256-control-prep-20261024-v2",
     "bundle_sha256": "e0fd42fc269ea848bfffb5d08da4584acce41ccc0af9d67b8157ef5369ea45f7",
     "runner_sha256": "3c81dd595205d2fbb694ff59bc45da4fb80539b8b21e0e818d3e53fa2756caa5",

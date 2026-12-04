@@ -14,7 +14,7 @@
     {
       "model": "qwen3-q2_k",
       "model_pin": {
-        "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
+        "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
         "bytes": 296238784,
         "sha256": "26d035ea15c4a2853e8d20ffc56a76f6164e17dbb6c9e532c5766700c404519d",
         "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -41,7 +41,7 @@
     {
       "model": "qwen3-q3_k_s",
       "model_pin": {
-        "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
+        "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
         "bytes": 323075776,
         "sha256": "1d61e10a443e3e335a979eecde30bab6c2489a1e876632e22e0695178d368b67",
         "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -68,7 +68,7 @@
     {
       "model": "qwen3-q8_0",
       "model_pin": {
-        "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+        "path": "<work>/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
         "bytes": 639446688,
         "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
       },
@@ -404,26 +404,26 @@
     "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
     "executables": {
       "base": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/base/build/llmx",
+        "path": "<pool>/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/base/build/llmx",
         "sha256": "e0af46e95f4338f49a458edb8555426788065f0ff583fae0e510a0c266a4ee16",
         "version": "llmx 0.1.0+unknown numerics 0dbf39d4026dcda1"
       },
       "candidate": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/candidate/build/llmx",
+        "path": "<pool>/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/candidate/build/llmx",
         "sha256": "9f0e30cabf026e98b15168e4f3f78ab9348ea1f4aa5a837265c65a391e5f73bf",
         "version": "llmx 0.1.0+unknown numerics 4408fb09a960349f"
       }
     },
     "source_arms": {
       "base": {
-        "tree": "/zpool1/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/base",
-        "manifest": "/zpool1/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/source-pins.json",
+        "tree": "<pool>/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/base",
+        "manifest": "<pool>/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/source-pins.json",
         "revision": "bb59ae431c2fee1a399fae94298d75df5d082db6",
         "library_sha256": "52db3a8bfdc3643c473edd655a8326330cd8a43a2525d1a368e51f68a5c8a27d"
       },
       "candidate": {
-        "tree": "/zpool1/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/candidate",
-        "manifest": "/zpool1/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/source-pins.json",
+        "tree": "<pool>/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/candidate",
+        "manifest": "<pool>/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/source-pins.json",
         "revision": "0edb013db129eabc3df20af02977a951bc2b93c0",
         "library_sha256": "a143ef79fb87f8fa02e9ba074ceff08e3b507e191c51c59dc0b0801f4eb46a31"
       }
@@ -832,7 +832,7 @@
       "capture_verification_sha256": "a4fcb5d1866e4ad8cb786898467d1cf4c1cb144e19bde5586f6e9d0ed4148cc2",
       "removed": true,
       "oom": false,
-      "captures_retained_rig_directory": "/zpool1/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/identity/evidence-identity-vulkan"
+      "captures_retained_rig_directory": "<pool>/llmx-xdev-quant-20261020/q23-tile-experiment-20261021/identity/evidence-identity-vulkan"
     }
   },
   "windows_radeon": {
@@ -920,7 +920,7 @@
       "scope": "Windows same-kind matched archives, twelve unique planned processes across original screen plus no-repeat continuation.",
       "passed_after_harness_reconciliation": true,
       "original_harness_passed": false,
-      "original_error": "Traceback (most recent call last):\n  File \"C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\run-screen.py\", line 35, in <module>\n    assert len(paths)==1 and paths[0]['dtype']=='f16' and paths[0]['devices']==[expected],paths\nAssertionError: [{'dtype': 'f16', 'devices': [['f32', 'block-int16']]}]\n",
+      "original_error": "Traceback (most recent call last):\n  File \"<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\run-screen.py\", line 35, in <module>\n    assert len(paths)==1 and paths[0]['dtype']=='f16' and paths[0]['devices']==[expected],paths\nAssertionError: [{'dtype': 'f16', 'devices': [['f32', 'block-int16']]}]\n",
       "counts": {
         "planned": 12,
         "numeric_processes_exit0": 12,
@@ -933,10 +933,10 @@
           "model": "qwen3-q2_k",
           "arm": "base",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q2_K.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q2_K.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -988,10 +988,10 @@
           "model": "qwen3-q2_k",
           "arm": "candidate",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q2_K.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q2_K.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -1043,10 +1043,10 @@
           "model": "qwen3-q2_k",
           "arm": "candidate",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q2_K.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q2_K.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -1098,10 +1098,10 @@
           "model": "qwen3-q2_k",
           "arm": "base",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q2_K.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q2_K.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -1153,10 +1153,10 @@
           "model": "qwen3-q3_k_s",
           "arm": "base",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q3_K_S.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q3_K_S.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -1208,10 +1208,10 @@
           "model": "qwen3-q3_k_s",
           "arm": "candidate",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q3_K_S.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q3_K_S.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -1263,10 +1263,10 @@
           "model": "qwen3-q3_k_s",
           "arm": "candidate",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q3_K_S.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q3_K_S.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -1317,10 +1317,10 @@
           "model": "qwen3-q3_k_s",
           "arm": "base",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q3_K_S.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q2-q3-released\\windows\\models\\Qwen3-0.6B-Q3_K_S.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -1372,10 +1372,10 @@
           "model": "qwen3-q8_0",
           "arm": "base",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:/Users/Marko/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+            "<home>/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -1427,10 +1427,10 @@
           "model": "qwen3-q8_0",
           "arm": "candidate",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:/Users/Marko/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+            "<home>/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -1481,10 +1481,10 @@
           "model": "qwen3-q8_0",
           "arm": "candidate",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:/Users/Marko/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+            "<home>/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -1535,10 +1535,10 @@
           "model": "qwen3-q8_0",
           "arm": "base",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:/Users/Marko/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+            "<home>/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -1762,9 +1762,9 @@
         "configure": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -1774,7 +1774,7 @@
         "compile": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\base-build",
           "--config",
           "Release",
           "--parallel",
@@ -1821,9 +1821,9 @@
         "configure": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -1833,7 +1833,7 @@
         "compile": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build",
           "--config",
           "Release",
           "--parallel",
@@ -1874,7 +1874,7 @@
       "cases": [
         {
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx-q2-k-test.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx-q2-k-test.exe",
             "--vulkan"
           ],
           "start": 1792563780.8999438,
@@ -1884,7 +1884,7 @@
         },
         {
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx-q3-k-test.exe",
+            "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-tile-experiment\\windows\\candidate-build\\Release\\llmx-q3-k-test.exe",
             "--vulkan"
           ],
           "start": 1792563787.5227528,

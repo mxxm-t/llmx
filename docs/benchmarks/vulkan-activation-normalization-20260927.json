@@ -492,7 +492,7 @@
     }
   },
   "archive": {
-    "path": "/opt/claude-work/llmx-p2-x-mxfp4-vulkan/vulkan-activation-normalization-20260927.tar.gz",
+    "path": "<work>/llmx-p2-x-mxfp4-vulkan/vulkan-activation-normalization-20260927.tar.gz",
     "sha256": "7915f0dfcb6ee803044ec26ff43681f245d144a3fc759c83a9cb38976c0bf067",
     "size": 5281651
   },

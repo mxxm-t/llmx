@@ -2,7 +2,7 @@
 # package.sh: the investigation's record for docs/benchmarks/server-investigation-20260929: the summaries, analyses, flags and microbench tables as files,
 # every lane's raw records (load-tool tables, server logs, levels, health, progress, clocks, the mix checks' ids) and the monitor's samples in raw.tar.xz, the load-tool JSON records in records.tar.xz, the scripts and the probe trees' diffs.
 # The dispatch traces (*.trace, 30 to 60 MB each) stay on the machine that ran them.
-W=/opt/claude-work/llmx-p2-perf2
+W=<work>/llmx-p2-perf2
 P=$W/package/server-investigation-20260929
 rm -rf $W/package; mkdir -p $P/analysis $P/micro $P/scripts $P/probe-src
 cd $W/jobs

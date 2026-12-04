@@ -1346,7 +1346,7 @@
         "library_sha256": "3bd3fe0c6eb4fd661f66a820b3bac4eb812ffa66b10bb84071e3dd8a1084d193"
       }
     },
-    "rig_path": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/landing-controls-v1/identity-vulkan-v1",
+    "rig_path": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/landing-controls-v1/identity-vulkan-v1",
     "collection_scope": "JSON/stdout/stderr/IDs/logs local;9.9GiB binary payloads retained on rig with freshly recomputed SHA256 manifest checked against all reports.",
     "local_artifacts": {
       "00-candidate-capture.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -1702,7 +1702,7 @@
       "tests/backend_errors.cpp",
       "tests/cli.py"
     ],
-    "archive": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq3-s\\integrated-candidate-source-lf-20261022.tar",
+    "archive": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq3-s\\integrated-candidate-source-lf-20261022.tar",
     "archive_sha256": "e1342ddfb54458c2367dc14596682adb8849bf002c1cb52c8e53a511cbabd504",
     "native_blob_bytes_verified": true,
     "numerics_file_count": 105,
@@ -1836,8 +1836,8 @@
     },
     "scope": "CLI/model-logits/static-library source+configuration equivalence, not whole-tree test equivalence or a new IQ2 result. Main archive must use LF, no .git, same compiler/shader compiler/config/flags to reproduce generated identity. No rebuild required solely for commit hash.",
     "evidence": {
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq3-s\\integration-bundle-20261022\\integrated-candidate-source-20261022-pins.json": "639f2becc79d6621ae1f2bca1ec7cfb8532b2fcbb611c1321ec40245056972bf",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\integrated-candidate-build-evidence-20261022\\payload.json": "65daa21acdd1b18c26b7a1ed467880421737f2b83e425871378d87fa12fe50de"
+      "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq3-s\\integration-bundle-20261022\\integrated-candidate-source-20261022-pins.json": "639f2becc79d6621ae1f2bca1ec7cfb8532b2fcbb611c1321ec40245056972bf",
+      "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\integrated-candidate-build-evidence-20261022\\payload.json": "65daa21acdd1b18c26b7a1ed467880421737f2b83e425871378d87fa12fe50de"
     }
   },
   "scope": "Fresh seven-model CPU and fifteen-model GPU existing-format identity passes. Main-equivalent baseline reuse explicitly proven; raw CPU capture rehash and other landing checks remain.",
@@ -3204,7 +3204,7 @@
       "removed": true,
       "oom_killed": false,
       "source_build_model_pins_verified": true,
-      "rig_path": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/landing-controls-v1/identity-cpu-v1",
+      "rig_path": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/landing-controls-v1/identity-cpu-v1",
       "scope": "Fresh IQ2 identity; retained binary payloads rig-side, full fresh SHA manifest and raw metadata/logs local. No prior IQ3 pass relabeled.",
       "artifacts": {
         "00-candidate-capture.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",

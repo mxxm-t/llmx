@@ -4,12 +4,12 @@
     "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
     "executables": {
       "base": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/q23-alignment-20261021/base/build/llmx",
+        "path": "<pool>/llmx-xdev-quant-20261020/q23-alignment-20261021/base/build/llmx",
         "sha256": "a18aeb6e1569561e2f56db2af0e623323b6b1e9d2cf906d5b65b5a0100fba465",
         "version": "llmx 0.1.0+unknown numerics 170c39dc3c749ce4"
       },
       "candidate": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/q23-alignment-20261021/candidate/build/llmx",
+        "path": "<pool>/llmx-xdev-quant-20261020/q23-alignment-20261021/candidate/build/llmx",
         "sha256": "37f7e584e96b9d760bf616a86858336063052e9cc6cef209789b585e3e8cb57d",
         "version": "llmx 0.1.0+unknown numerics 442daa3270a26f68"
       },
@@ -19,19 +19,19 @@
         "revision": "eefc4e7321c869496146697d63362f073941aed6",
         "required_recheck": "actual F32-KV Vulkan adapter source/hash, linked libraries and --list-devices; do not substitute CPU or default-f16-KV wrapper",
         "linked_library_manifest": ".tmp-half-weight-perf-20261002/cpu-initial/mx-reference.json reference_artifacts; reuse only matching GPU build-r2 libraries, not that manifest CPU executable",
-        "manifest": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
-        "reference_root": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
+        "manifest": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
+        "reference_root": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
       }
     },
     "source_arms": {
       "base": {
-        "tree": "/zpool1/llmx-xdev-quant-20261020/q23-alignment-20261021/base",
+        "tree": "<pool>/llmx-xdev-quant-20261020/q23-alignment-20261021/base",
         "revision": "f7f99555b3c495eafb26b4a2192d4fefe7fcb511-runtime",
         "library_sha256": "5baa0d8db83b0401df45ec91480ea4d1ced8746c7f098c813af86bd32915e2c8",
         "manifest_sha256": "56262918802db56801eea86eeb40f68a6b0d932f252efca8ac52d528f987a647"
       },
       "candidate": {
-        "tree": "/zpool1/llmx-xdev-quant-20261020/q23-alignment-20261021/candidate",
+        "tree": "<pool>/llmx-xdev-quant-20261020/q23-alignment-20261021/candidate",
         "revision": "f7f99555b-alignment-ce30fca07205",
         "library_sha256": "c4fa9d0e8253b48d4911dd0b919e29c392422f4e18b07f809610f1e8487fff64",
         "manifest_sha256": "56262918802db56801eea86eeb40f68a6b0d932f252efca8ac52d528f987a647"

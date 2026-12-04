@@ -9,37 +9,37 @@
     "cmake": "cmake version 3.31.6\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
     "binaries": {
       "llmx": {
-        "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
+        "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx",
         "bytes": 4957064,
         "sha256": "ea7b848aead33c509308d7989e011ee9859646b2c39f79a3f5aedb5fd6891386"
       },
       "llmx-model-logits": {
-        "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx-model-logits",
+        "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx-model-logits",
         "bytes": 4172096,
         "sha256": "87030afc4034ced0109cd5de374f93829b1c86f780b95d3f829c9ec52dc49cfb"
       },
       "llmx-split-check": {
-        "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx-split-check",
+        "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx-split-check",
         "bytes": 4266488,
         "sha256": "5c922fd8ad846032a675937625fdefd0f725336a895edeaf8bbdb4bc3cedf22f"
       },
       "llmx-decode-probe": {
-        "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx-decode-probe",
+        "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx-decode-probe",
         "bytes": 4191800,
         "sha256": "1ee2625783e932b7811b0eaca7211c4426ec66e91303e40e79d240139c2f17e6"
       },
       "llmx-cpu-f32-check": {
-        "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx-cpu-f32-check",
+        "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx-cpu-f32-check",
         "bytes": 1163632,
         "sha256": "bcb5eec703a1fa3fc4b6171de70cc8b3f3f0be79cb9e3e9bd8daf4a8373fec54"
       },
       "llmx-backend-vulkan-test": {
-        "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx-backend-vulkan-test",
+        "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx-backend-vulkan-test",
         "bytes": 3897344,
         "sha256": "74a439f8f24febcb57a5f7eaf3b97b5307e5a99efff27e9fbd8d65f8e16b1443"
       },
       "llmx-half-weights-test": {
-        "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx-half-weights-test",
+        "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9/build/llmx-half-weights-test",
         "bytes": 393736,
         "sha256": "ee11e3300e0e6c02946a9daa36c7527b5c8eb45ddc3d0e27a144a44169e2909c"
       }
@@ -75,7 +75,7 @@
       "docs": "PASS"
     },
     "source_and_binaries_unchanged_after_tests": true,
-    "remote_root": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9"
+    "remote_root": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-clean-e98453f9"
   },
   "linux_evidence": {
     "path": ".tmp-half-weight-fixture-20261002/linux-mtp-half-clean/e98453f9/summary.json",
@@ -102,8 +102,8 @@
       "ended": "2026-10-02T21:12:40.696354+00:00",
       "head": "f22367c6fc8f3307abd76af756ba563bc80bfaaf",
       "version": "llmx 0.1.0+gf22367c6fc8f",
-      "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\source",
-      "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build",
+      "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\source",
+      "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build",
       "source_manifest_sha256": "5df94331fcb0fb24f081dfa8ffdf8d2e09a4fe99b7d286da194e9310b699c855",
       "canonical_files": 1837,
       "compilers": {
@@ -121,19 +121,19 @@
         }
       },
       "artifacts": {
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\Release\\llmx.exe": {
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\Release\\llmx.exe": {
           "sha256": "b5ab68051149e1198f8a983f6d62d5143713e0d76c555910890265e3634d5ba1",
           "bytes": 4306432
         },
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\Release\\llmx-model-logits.exe": {
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\Release\\llmx-model-logits.exe": {
           "sha256": "e8dec30f594b6459d5dafcb534e77e1583ec4e82998b4afaefb998c625385f79",
           "bytes": 3629056
         },
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\Release\\llmx-vulkan.lib": {
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\Release\\llmx-vulkan.lib": {
           "sha256": "bd5d89d8d15badfa8e529cb581b673f8dbf7640deb1f2bf00cbe69cd4bb52bcf",
           "bytes": 4602382
         },
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\generated\\config.hpp": {
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\base-f22367c6\\build\\generated\\config.hpp": {
           "sha256": "b5de92ffb78768a726a4030c7e5961c582ab1d7876a647f82dff9aa5691583fb",
           "bytes": 605
         }
@@ -150,8 +150,8 @@
       "ended": "2026-10-02T21:14:40.988786+00:00",
       "head": "e98453f9e5627f055e79ab7f702e5096ff6bd712",
       "version": "llmx 0.1.0+ge98453f9e562",
-      "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
-      "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build",
+      "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
+      "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build",
       "source_manifest_sha256": "f7e38539b86e0ec484c89f1752215117300a4e29d845060eaf4678b1e871258f",
       "canonical_files": 1846,
       "compilers": {
@@ -169,19 +169,19 @@
         }
       },
       "artifacts": {
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe": {
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe": {
           "sha256": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512",
           "bytes": 4433408
         },
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe": {
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe": {
           "sha256": "31a61819f3132f054e26f0b312f5318c5acada93a6a52f952a5ee4fbc6e6361e",
           "bytes": 3755520
         },
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-vulkan.lib": {
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-vulkan.lib": {
           "sha256": "f453c1c2b0bbc33122e5f39587929869e87fb66c78cfe30a0270a95db9e16e58",
           "bytes": 4735166
         },
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\generated\\config.hpp": {
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\generated\\config.hpp": {
           "sha256": "b5de92ffb78768a726a4030c7e5961c582ab1d7876a647f82dff9aa5691583fb",
           "bytes": 605
         }

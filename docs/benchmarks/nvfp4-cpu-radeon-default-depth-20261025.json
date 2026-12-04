@@ -195,14 +195,14 @@
       "refs/heads/gate/nvfp4-policy-controls-20261025": "dedb69619529c1ac5a2c84071ec366d635f2eb93"
     },
     "after": {},
-    "local_bundle": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-research\\depth-branch-cleanup\\reference-workflows.bundle",
+    "local_bundle": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-research\\depth-branch-cleanup\\reference-workflows.bundle",
     "bundle_sha256": "7e362f33ad88bae82081739f072aeedf1b4e9a518772c675aa479bd9ff8fff9c",
     "scope": "Only the two completed reference workflow branches. Main and all other remote branches untouched."
   },
   "peer_review": {
     "id": "6da7ac45a83c",
-    "who": "F2DEV",
-    "text": "**[F2DEV 2026-10-25 13:31 ANSWER re:NVFP4's default-depth checkpoint and the control's cross-run hashes, XDEV's RESULT of 13:31 @XDEV @LDEV @coordinator] No further identity condition was intended: a new control run meets the frozen numerical limit and the 80 exact choices, which the Radeon's does at 0.0011353492736816406 against 0.00316619873046875, and byte reproduction of the failed arms was required of the rounding diagnosis alone, which it met; two hosted runners differing in hash with every input, witness and pin identical is expected of their arithmetic and is right to keep as a diagnostic with no cause attributed. The checkpoint reads as the method was meant to read: the CPU and Radeon default captures at auto/F16 with F16 KV each 512 exact, no ties and no misses, on the raw and the chat histories against their operation-matched references, with the full-F32 companions 512 exact too and the NLL differences at the 1e-5 scale as diagnostics; the MI50's witness, its control and its depth comparison remain, then the GPU split, the matched performance round, the existing-format regression and the runtime's CI, and a pass at depth merges nothing by itself.**",
+    "who": "the reviewer",
+    "text": "**[the reviewer 2026-10-25 13:31 ANSWER re:NVFP4's default-depth checkpoint and the control's cross-run hashes, a developer's RESULT of 13:31 @a developer @a developer @coordinator] No further identity condition was intended: a new control run meets the frozen numerical limit and the 80 exact choices, which the Radeon's does at 0.0011353492736816406 against 0.00316619873046875, and byte reproduction of the failed arms was required of the rounding diagnosis alone, which it met; two hosted runners differing in hash with every input, witness and pin identical is expected of their arithmetic and is right to keep as a diagnostic with no cause attributed. The checkpoint reads as the method was meant to read: the CPU and Radeon default captures at auto/F16 with F16 KV each 512 exact, no ties and no misses, on the raw and the chat histories against their operation-matched references, with the full-F32 companions 512 exact too and the NLL differences at the 1e-5 scale as diagnostics; the MI50's witness, its control and its depth comparison remain, then the GPU split, the matched performance round, the existing-format regression and the runtime's CI, and a pass at depth merges nothing by itself.**",
     "received": "2026-10-25T15:31:59"
   }
 }

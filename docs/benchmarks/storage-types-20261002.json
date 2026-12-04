@@ -8,7 +8,7 @@
     "hosted_ci": "Not established by these local/rig records."
   },
   "environment": {
-    "root": "/zpool1/llmx-xdev-validation/storage-types-20261002",
+    "root": "<pool>/llmx-xdev-validation/storage-types-20261002",
     "base": "46f60b6491335b62785caf2d0647998864b0283b",
     "candidate": "8923c3762af9cb4befaf4a7eda00365f4b23da62",
     "container": "llmx-xdev-storage-types-20261002",
@@ -52,7 +52,7 @@
   },
   "windows_suite": {
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-X",
       "utf8",
       "tests/run_tests.py",
@@ -100,7 +100,7 @@
       "baseline"
     ],
     "executable_observation": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-storage-types-20261002\\build\\Release\\llmx.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-storage-types-20261002\\build\\Release\\llmx.exe",
       "sha256": "994e113f2ab44e5e042c1b63a74ef49f8de92bf0a5a9d30262f30ee3c40e3248",
       "observed_utc": "2026-10-02T11:57:11.122414+00:00",
       "mtime_utc": "2026-10-02T10:54:59.928916+00:00",
@@ -574,7 +574,7 @@
   "shader_identity": {
     "modules": 99,
     "byte_equal": true,
-    "record": "/zpool1/llmx-xdev-validation/storage-types-20261002/shader-hashes.json"
+    "record": "<pool>/llmx-xdev-validation/storage-types-20261002/shader-hashes.json"
   },
   "control": {
     "commit": "dc72bbd108d59fea1103738e9078aacdea414e42",
@@ -761,7 +761,7 @@
           "disappeared_processes": 208
         }
       },
-      "evidence": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing/timing-analysis.json"
+      "evidence": "<pool>/llmx-xdev-validation/storage-types-20261002/timing/timing-analysis.json"
     },
     "timing-layout": {
       "plan": {
@@ -990,7 +990,7 @@
           "disappeared_processes": 329
         }
       },
-      "evidence": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing-layout/timing-analysis.json"
+      "evidence": "<pool>/llmx-xdev-validation/storage-types-20261002/timing-layout/timing-analysis.json"
     }
   },
   "calls": [
@@ -1005,7 +1005,7 @@
         "tg128": 30.12
       },
       "campaign": "timing",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing/cpu-0-base.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing/cpu-0-base.log",
       "activity": {
         "intervals": 15,
         "observation_samples": 16,
@@ -1057,7 +1057,7 @@
         "tg128": 29.17
       },
       "campaign": "timing",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing/cpu-1-candidate.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing/cpu-1-candidate.log",
       "activity": {
         "intervals": 15,
         "observation_samples": 16,
@@ -1109,7 +1109,7 @@
         "tg128": 30.11
       },
       "campaign": "timing",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing/cpu-2-candidate.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing/cpu-2-candidate.log",
       "activity": {
         "intervals": 15,
         "observation_samples": 16,
@@ -1161,7 +1161,7 @@
         "tg128": 30.58
       },
       "campaign": "timing",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing/cpu-3-base.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing/cpu-3-base.log",
       "activity": {
         "intervals": 14,
         "observation_samples": 15,
@@ -1213,7 +1213,7 @@
         "tg128": 395.68
       },
       "campaign": "timing",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing/vulkan-0-0-base.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing/vulkan-0-0-base.log",
       "activity": {
         "intervals": 2,
         "observation_samples": 3,
@@ -1265,7 +1265,7 @@
         "tg128": 378.27
       },
       "campaign": "timing",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing/vulkan-0-1-candidate.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing/vulkan-0-1-candidate.log",
       "activity": {
         "intervals": 3,
         "observation_samples": 4,
@@ -1317,7 +1317,7 @@
         "tg128": 393.12
       },
       "campaign": "timing",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing/vulkan-0-2-candidate.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing/vulkan-0-2-candidate.log",
       "activity": {
         "intervals": 2,
         "observation_samples": 3,
@@ -1369,7 +1369,7 @@
         "tg128": 389.67
       },
       "campaign": "timing",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing/vulkan-0-3-base.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing/vulkan-0-3-base.log",
       "activity": {
         "intervals": 2,
         "observation_samples": 3,
@@ -1421,7 +1421,7 @@
         "tg128": 43.2
       },
       "campaign": "timing-layout",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing-layout/cpu-0-base.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing-layout/cpu-0-base.log",
       "activity": {
         "intervals": 13,
         "observation_samples": 14,
@@ -1473,7 +1473,7 @@
         "tg128": 42.07
       },
       "campaign": "timing-layout",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing-layout/cpu-1-candidate.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing-layout/cpu-1-candidate.log",
       "activity": {
         "intervals": 12,
         "observation_samples": 13,
@@ -1525,7 +1525,7 @@
         "tg128": 39.61
       },
       "campaign": "timing-layout",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing-layout/cpu-2-control.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing-layout/cpu-2-control.log",
       "activity": {
         "intervals": 13,
         "observation_samples": 14,
@@ -1577,7 +1577,7 @@
         "tg128": 39.67
       },
       "campaign": "timing-layout",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing-layout/cpu-3-control.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing-layout/cpu-3-control.log",
       "activity": {
         "intervals": 13,
         "observation_samples": 14,
@@ -1629,7 +1629,7 @@
         "tg128": 42.86
       },
       "campaign": "timing-layout",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing-layout/cpu-4-candidate.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing-layout/cpu-4-candidate.log",
       "activity": {
         "intervals": 12,
         "observation_samples": 13,
@@ -1681,7 +1681,7 @@
         "tg128": 42.0
       },
       "campaign": "timing-layout",
-      "log": "/zpool1/llmx-xdev-validation/storage-types-20261002/timing-layout/cpu-5-base.log",
+      "log": "<pool>/llmx-xdev-validation/storage-types-20261002/timing-layout/cpu-5-base.log",
       "activity": {
         "intervals": 12,
         "observation_samples": 13,
@@ -1727,7 +1727,7 @@
   "reference_comparison": "No new mx run; this branch screen compares current main. Phase reference work remains separate.",
   "prior_attempts": [
     {
-      "record": "/zpool1/llmx-xdev-validation/storage-types-20261002/missing-numpy-preflight/functional-complete.json",
+      "record": "<pool>/llmx-xdev-validation/storage-types-20261002/missing-numpy-preflight/functional-complete.json",
       "note": "Missing NumPy stopped preflight before builds; verified retained offline dependencies were used for the completed run."
     },
     {
@@ -1735,11 +1735,11 @@
       "note": "Earlier Windows greedy stdout comparison included timing lines. Preserved output text and generated IDs agreed after using the existing parser; this was earlier 8af/dirty-tree evidence, not the current-main 12-case gate."
     },
     {
-      "record": "/zpool1/llmx-xdev-validation/storage-types-20261002/layout-control/complete.json",
+      "record": "<pool>/llmx-xdev-validation/storage-types-20261002/layout-control/complete.json",
       "note": "Declaration-order control cf379fea produced identical .text and was not timed or accepted as a layout control."
     },
     {
-      "record": "/zpool1/llmx-xdev-validation/storage-types-20261002/layout-control-info/complete.json",
+      "record": "<pool>/llmx-xdev-validation/storage-types-20261002/layout-control-info/complete.json",
       "note": "An extra /dev/null argument made nm fail after the info-only control built and passed native checks. Corrected inspection in verified.json proved changed .text and identical Q8 CPU captures without changing the executable."
     }
   ],
@@ -1822,7 +1822,7 @@
     }
   },
   "emitted_code_comparison": {
-    "record": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-storage-types-run-20261002\\emitted-text-attribution.json",
+    "record": "<home>\\Desktop\\Projects\\llmx\\.tmp-storage-types-run-20261002\\emitted-text-attribution.json",
     "sha256": "064514e696ce0acb54b2aff1b425732b615d128ded8a24180d9c28642d3dda1d",
     "summary": {
       "text_vma": "0x12180",
@@ -5275,7 +5275,7 @@
         }
       ],
       "executable": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-storage-types-20261002\\build\\Release\\llmx.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-storage-types-20261002\\build\\Release\\llmx.exe",
         "sha256": "d35c017950d853099b9803a5b56a54dd1857499b4f916709210182ab5ca9230a",
         "version": "llmx 0.1.0+gae20c5d6e8f0"
       },
@@ -5291,7 +5291,7 @@
           "command": [
             "git",
             "-C",
-            "/zpool1/llmx-xdev-validation/storage-types-20261002/repo",
+            "<pool>/llmx-xdev-validation/storage-types-20261002/repo",
             "fetch",
             "--depth",
             "2",
@@ -5307,11 +5307,11 @@
           "command": [
             "git",
             "-C",
-            "/zpool1/llmx-xdev-validation/storage-types-20261002/repo",
+            "<pool>/llmx-xdev-validation/storage-types-20261002/repo",
             "worktree",
             "add",
             "--detach",
-            "/zpool1/llmx-xdev-validation/storage-types-20261002/rebase-58a/candidate",
+            "<pool>/llmx-xdev-validation/storage-types-20261002/rebase-58a/candidate",
             "ae20c5d6e8f0fba870fe2ef3197e4506ed28b4a0"
           ],
           "start": 1790943920.360275,
@@ -5335,7 +5335,7 @@
             "docker",
             "exec",
             "--workdir",
-            "/zpool1/llmx-xdev-validation/storage-types-20261002/rebase-58a/candidate",
+            "<pool>/llmx-xdev-validation/storage-types-20261002/rebase-58a/candidate",
             "llmx-xdev-storage-types-20261002",
             "cmake",
             "-S",
@@ -5355,7 +5355,7 @@
             "docker",
             "exec",
             "--workdir",
-            "/zpool1/llmx-xdev-validation/storage-types-20261002/rebase-58a/candidate",
+            "<pool>/llmx-xdev-validation/storage-types-20261002/rebase-58a/candidate",
             "llmx-xdev-storage-types-20261002",
             "cmake",
             "--build",
@@ -5373,7 +5373,7 @@
             "docker",
             "exec",
             "--workdir",
-            "/zpool1/llmx-xdev-validation/storage-types-20261002/rebase-58a/candidate",
+            "<pool>/llmx-xdev-validation/storage-types-20261002/rebase-58a/candidate",
             "llmx-xdev-storage-types-20261002",
             "ctest",
             "--test-dir",
@@ -5389,7 +5389,7 @@
       ],
       "disk_free": {
         "/": 6046482432,
-        "/zpool1": 440178573312
+        "<pool>": 440178573312
       },
       "executable": {
         "sha256": "4aecade68f6e2848ad02fb64f809e3d7c7531349ad3faf2ad1d586f7fcd1d053",

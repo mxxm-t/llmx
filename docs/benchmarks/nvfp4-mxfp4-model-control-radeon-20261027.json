@@ -43,7 +43,7 @@
     "monitor_path": "build-integration\\shared-row-scale-removal-v2\\bundle\\timing-source\\monitor-activity.ps1",
     "monitor_sha256": "fa36cfa8de7bcb3db5cb36959f212a57eeedae876acc33f6a695053bf35579b3",
     "model": {
-      "path": "C:/Users/Marko/AppData/Local/Temp/llmx-mxfp4-windows-real-20260928/Qwen3-0.6B-MXFP4.gguf",
+      "path": "<home>/AppData/Local/Temp/llmx-mxfp4-windows-real-20260928/Qwen3-0.6B-MXFP4.gguf",
       "sha256": "84de98ed82dbcd8ee077731a03806b6861839684916b468569e65e8b26ddce45",
       "verified_locally_during_preparation": true,
       "bytes": 322830656,

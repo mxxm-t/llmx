@@ -14,7 +14,7 @@
     ]
   },
   "execution": {
-    "remote_root": "/zpool1/llmx-p2-dashboard-lookup-20261023",
+    "remote_root": "<pool>/llmx-p2-dashboard-lookup-20261023",
     "launcher": "gate/run-gate-functional-v2.sh functional",
     "launch_record_sha256": "6fb6cb0272805d07fe81c3c19b63b075a2543582b477d9460e89528edd054bf8",
     "exit": 0,
@@ -25,7 +25,7 @@
     "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
     "vulkan_node": "/dev/dri/renderD130",
     "gpu_pci": "0000:c9:00.0",
-    "runtime_model": "/zpool1/models/llmx-fixtures/Qwen3-0.6B-Q8_0.gguf",
+    "runtime_model": "<pool>/models/llmx-fixtures/Qwen3-0.6B-Q8_0.gguf",
     "runtime_model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
   },
   "builds": {
@@ -48,7 +48,7 @@
     "server_component": "PASS; the component log includes an internal unittest group of 10 plus the subsequent synthetic and released-model integration checks, all reported [ok]."
   },
   "qwen3_06b_cpu_output_identity": {
-    "remote_root": "/zpool1/llmx-p2-dashboard-lookup-20261023/identity-cpu-v1",
+    "remote_root": "<pool>/llmx-p2-dashboard-lookup-20261023/identity-cpu-v1",
     "stage": "CPU; main and candidate used the pinned Qwen3-0.6B-Q8_0 fixture, same raw prompt, greedy ignore-EOS generation of 128 tokens, two threads, auto dtype/load and F32 K/V.",
     "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
     "prompt_sha256": "72d5385699de73780262517170488315f2d21e7582ffe6084ac4e6797b61effa",

@@ -6,15 +6,15 @@
   "scope": "Fresh rebased build, packed producer CTest and mechanical source/doc checks only",
   "files": {
     "source": {
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-vulkan/activation-rebased-source.tar",
+      "path": "<work>/llmx-p2-x-mxfp4-vulkan/activation-rebased-source.tar",
       "sha256": "9c444f14a828338c5a8bbd641963c901bf91571b1e72027deb9bec4db152c067"
     },
     "runtime": {
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-vulkan/build-activation-rebased/llmx",
+      "path": "<work>/llmx-p2-x-mxfp4-vulkan/build-activation-rebased/llmx",
       "sha256": "938aa88e7946e1b996318cf98647fff655ea1dd38d4a4283d01d0ccac489cb55"
     },
     "test": {
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-vulkan/build-activation-rebased/llmx-vulkan-quantization-test",
+      "path": "<work>/llmx-p2-x-mxfp4-vulkan/build-activation-rebased/llmx-vulkan-quantization-test",
       "sha256": "29eca0dcb62747a261a230ffa5d87bdb57e06fd4e0f607d16c203fcb1e41360f"
     }
   },
@@ -120,7 +120,7 @@
     "Full Markdown content review still owed"
   ],
   "archive": {
-    "path": "/opt/claude-work/llmx-p2-x-mxfp4-vulkan/vulkan-activation-rebased-20260927.tar.gz",
+    "path": "<work>/llmx-p2-x-mxfp4-vulkan/vulkan-activation-rebased-20260927.tar.gz",
     "sha256": "4081c4aecd75a1727669175cee318ab64c73fca034efc077005a3369dd726d5b",
     "size": 13595809
   }

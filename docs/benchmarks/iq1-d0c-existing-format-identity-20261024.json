@@ -42,24 +42,24 @@
   "arms": {
     "cpu": {
       "main_cli": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-main-20261023\\build-main-vulkan\\Release\\llmx.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-main-20261023\\build-main-vulkan\\Release\\llmx.exe",
         "sha256": "4b29dfb151f4f9e545f6c48a01f5070e9b0da75b3f04557f0e1edcb40bde5d98",
         "version": "llmx 0.1.0+g58d505f3e698.dirty numerics e3011170275b2364"
       },
       "cpu_cli": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-d0c-20261024\\build-integration\\Release\\llmx.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-d0c-20261024\\build-integration\\Release\\llmx.exe",
         "sha256": "0d64e13e1e86d5f771641363de1fd2d3fc4c50d03a11601f4973533a8da37706",
         "version": "llmx 0.1.0+ge8e1dacc817c.dirty numerics 98bf6b691a333807"
       }
     },
     "vulkan": {
       "main_cli": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-main-20261023\\build-main-vulkan\\Release\\llmx.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-main-20261023\\build-main-vulkan\\Release\\llmx.exe",
         "sha256": "4b29dfb151f4f9e545f6c48a01f5070e9b0da75b3f04557f0e1edcb40bde5d98",
         "version": "llmx 0.1.0+g58d505f3e698.dirty numerics e3011170275b2364"
       },
       "vk_cli": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-d0c-20261024\\build-vulkan-integration\\Release\\llmx.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-d0c-20261024\\build-vulkan-integration\\Release\\llmx.exe",
         "sha256": "91496865c8ddfa3d45d2fc09d70fd5286bd7562f681eb35e05375ad9052bbba2",
         "version": "llmx 0.1.0+g41e31ea5a0e6 numerics 98bf6b691a333807"
       }

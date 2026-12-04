@@ -3,12 +3,12 @@
         "ProcessId":  12308,
         "ParentProcessId":  29324,
         "Name":  "python.exe",
-        "ExecutablePath":  "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe"
+        "ExecutablePath":  "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe"
     },
     {
         "ProcessId":  19524,
         "ParentProcessId":  11060,
         "Name":  "python.exe",
-        "ExecutablePath":  "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe"
+        "ExecutablePath":  "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe"
     }
 ]

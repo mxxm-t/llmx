@@ -4,16 +4,16 @@
   "main": "c1398b1b7916bc0753e33ea5742fa2c495b84826",
   "checks": {
     "windows": {
-      "manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-check-20260930\\complete.json",
+      "manifest": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-check-20260930\\complete.json",
       "sha256": "5ee4508b1c60c2185d2b80be10f155b0a6e7ce8ba46ba233af26bbbf55455039",
       "result": {
         "status": "pass",
         "pid": 15924,
         "arms": {
           "candidate": {
-            "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
+            "source": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
             "head": "9be203b963bcafc2af60289fcffdd295706471fc",
-            "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx.exe",
+            "exe": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx.exe",
             "version": "llmx 0.1.0+g9be203b963bc",
             "sha256": "bae5186c88fd80c0d80af94826e23614022e995505261d0af7dcae16ddcb98ee"
           }
@@ -24,9 +24,9 @@
             "args": [
               "cmake",
               "-S",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
               "-B",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build",
               "-G",
               "Visual Studio 18 2026",
               "-A",
@@ -34,7 +34,7 @@
               "-DLLMX_HAS_BACKEND_VULKAN=OFF",
               "-DBUILD_TESTING=ON"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
             "started": "2026-09-30T01:25:45.470327+00:00",
             "pid": 34296,
             "exit": 0
@@ -44,13 +44,13 @@
             "args": [
               "cmake",
               "--build",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build",
               "--config",
               "Release",
               "--parallel",
               "2"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
             "started": "2026-09-30T01:25:49.544107+00:00",
             "pid": 30804,
             "exit": 0
@@ -60,12 +60,12 @@
             "args": [
               "ctest",
               "--test-dir",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build",
               "-C",
               "Release",
               "--output-on-failure"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
             "started": "2026-09-30T01:26:55.336978+00:00",
             "pid": 32732,
             "exit": 0
@@ -78,13 +78,13 @@
               "utf8",
               "tests/run_tests.py",
               "--exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx.exe",
               "--require-tools",
               "--no-perf-floor",
               "--only",
               "dead-code,docs,arch-boundary,cli,reference-consumer,roundtrip,raw-blocks,f32,moe,mxfp4,qwen35,split,shards,server,chat"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
             "started": "2026-09-30T01:27:39.651626+00:00",
             "pid": 26036,
             "exit": 0
@@ -94,7 +94,7 @@
       }
     },
     "linux": {
-      "manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\mxfp4-cpu-main-q35-linux-complete-20260930.json",
+      "manifest": "<home>\\AppData\\Local\\Temp\\mxfp4-cpu-main-q35-linux-complete-20260930.json",
       "sha256": "b18497f018ebd40a9e5309e8d429d04914d206af8fce578ec3e55f214adcae44",
       "result": {
         "status": "pass",
@@ -110,8 +110,8 @@
               "--single-branch",
               "--branch",
               "integrate/mxfp4-cpu-main",
-              "http://11.10.10.12:3000/admin/llmx.git",
-              "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-q35-linux-20260930/candidate/source"
+              "http://<host>:3000/admin/llmx.git",
+              "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-q35-linux-20260930/candidate/source"
             ],
             "started": "2026-09-30T01:25:45.387893+00:00",
             "pid": 81893,
@@ -217,8 +217,8 @@
           "candidate": {
             "head": "9be203b963bcafc2af60289fcffdd295706471fc",
             "version": "llmx 0.1.0+g9be203b963bc",
-            "source": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-q35-linux-20260930/candidate/source",
-            "build": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-q35-linux-20260930/candidate/build",
+            "source": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-q35-linux-20260930/candidate/source",
+            "build": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-q35-linux-20260930/candidate/build",
             "sha256": "d2f1b6dae0f4c25d6fdbf7a4b54805aabe56159e7929803e858636c0f342ab23"
           }
         },
@@ -227,7 +227,7 @@
       }
     },
     "windows_prior_identity": {
-      "manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\complete.json",
+      "manifest": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\complete.json",
       "sha256": "1e476ad98519afa32982edb5aed39303f980eee503107bbe95ce722546c1ea5b",
       "result": {
         "status": "pass",
@@ -289,10 +289,10 @@
             "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f16-prior",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f16-prior",
               "cpu",
               "f16",
               "128",
@@ -313,10 +313,10 @@
             "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f16-integrated",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f16-integrated",
               "cpu",
               "f16",
               "128",
@@ -337,10 +337,10 @@
             "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f32-prior",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f32-prior",
               "cpu",
               "f32",
               "128",
@@ -361,10 +361,10 @@
             "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f32-integrated",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f32-integrated",
               "cpu",
               "f32",
               "128",
@@ -385,10 +385,10 @@
             "model_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f16-prior",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f16-prior",
               "cpu",
               "f16",
               "128",
@@ -409,10 +409,10 @@
             "model_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f16-integrated",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f16-integrated",
               "cpu",
               "f16",
               "128",
@@ -433,10 +433,10 @@
             "model_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f32-prior",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f32-prior",
               "cpu",
               "f32",
               "128",
@@ -457,10 +457,10 @@
             "model_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f32-integrated",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f32-integrated",
               "cpu",
               "f32",
               "128",
@@ -481,10 +481,10 @@
             "model_sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f16-prior",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f16-prior",
               "cpu",
               "f16",
               "128",
@@ -505,10 +505,10 @@
             "model_sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f16-integrated",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f16-integrated",
               "cpu",
               "f16",
               "128",
@@ -529,10 +529,10 @@
             "model_sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f32-prior",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f32-prior",
               "cpu",
               "f32",
               "128",
@@ -553,10 +553,10 @@
             "model_sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f32-integrated",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f32-integrated",
               "cpu",
               "f32",
               "128",
@@ -577,10 +577,10 @@
             "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f16-prior",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f16-prior",
               "cpu",
               "f16",
               "128",
@@ -601,10 +601,10 @@
             "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f16-integrated",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f16-integrated",
               "cpu",
               "f16",
               "128",
@@ -625,10 +625,10 @@
             "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f32-prior",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f32-prior",
               "cpu",
               "f32",
               "128",
@@ -649,10 +649,10 @@
             "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f32-integrated",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\tokens.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-q35-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f32-integrated",
               "cpu",
               "f32",
               "128",
@@ -974,10 +974,10 @@
             "model_sha256": "044934393776ed63f50a89166302b1b674549b9d27fc5a685af1d74cd7bde125",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied-f16-main",
               "cpu",
               "f16",
               "128",
@@ -998,10 +998,10 @@
             "model_sha256": "044934393776ed63f50a89166302b1b674549b9d27fc5a685af1d74cd7bde125",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied-f16-candidate",
               "cpu",
               "f16",
               "128",
@@ -1022,10 +1022,10 @@
             "model_sha256": "044934393776ed63f50a89166302b1b674549b9d27fc5a685af1d74cd7bde125",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied-f32-main",
               "cpu",
               "f32",
               "128",
@@ -1046,10 +1046,10 @@
             "model_sha256": "044934393776ed63f50a89166302b1b674549b9d27fc5a685af1d74cd7bde125",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied-f32-candidate",
               "cpu",
               "f32",
               "128",
@@ -1070,10 +1070,10 @@
             "model_sha256": "d6e4c3ff942d6d9480910881b1df1cd7ed25440147792a869385afc2d06c4e11",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied-f16-main",
               "cpu",
               "f16",
               "128",
@@ -1094,10 +1094,10 @@
             "model_sha256": "d6e4c3ff942d6d9480910881b1df1cd7ed25440147792a869385afc2d06c4e11",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied-f16-candidate",
               "cpu",
               "f16",
               "128",
@@ -1118,10 +1118,10 @@
             "model_sha256": "d6e4c3ff942d6d9480910881b1df1cd7ed25440147792a869385afc2d06c4e11",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied-f32-main",
               "cpu",
               "f32",
               "128",
@@ -1142,10 +1142,10 @@
             "model_sha256": "d6e4c3ff942d6d9480910881b1df1cd7ed25440147792a869385afc2d06c4e11",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied-f32-candidate",
               "cpu",
               "f32",
               "128",
@@ -1166,10 +1166,10 @@
             "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f16-main",
               "cpu",
               "f16",
               "128",
@@ -1190,10 +1190,10 @@
             "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f16-candidate",
               "cpu",
               "f16",
               "128",
@@ -1214,10 +1214,10 @@
             "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f32-main",
               "cpu",
               "f32",
               "128",
@@ -1238,10 +1238,10 @@
             "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q8_0-f32-candidate",
               "cpu",
               "f32",
               "128",
@@ -1262,10 +1262,10 @@
             "model_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f16-main",
               "cpu",
               "f16",
               "128",
@@ -1286,10 +1286,10 @@
             "model_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f16-candidate",
               "cpu",
               "f16",
               "128",
@@ -1310,10 +1310,10 @@
             "model_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f32-main",
               "cpu",
               "f32",
               "128",
@@ -1334,10 +1334,10 @@
             "model_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_0-f32-candidate",
               "cpu",
               "f32",
               "128",
@@ -1358,10 +1358,10 @@
             "model_sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f16-main",
               "cpu",
               "f16",
               "128",
@@ -1382,10 +1382,10 @@
             "model_sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f16-candidate",
               "cpu",
               "f16",
               "128",
@@ -1406,10 +1406,10 @@
             "model_sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f32-main",
               "cpu",
               "f32",
               "128",
@@ -1430,10 +1430,10 @@
             "model_sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q5_K_M-f32-candidate",
               "cpu",
               "f32",
               "128",
@@ -1454,10 +1454,10 @@
             "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f16-main",
               "cpu",
               "f16",
               "128",
@@ -1478,10 +1478,10 @@
             "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f16-candidate",
               "cpu",
               "f16",
               "128",
@@ -1502,10 +1502,10 @@
             "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f32-main",
               "cpu",
               "f32",
               "128",
@@ -1526,10 +1526,10 @@
             "model_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-Q4_K_M-f32-candidate",
               "cpu",
               "f32",
               "128",
@@ -1550,10 +1550,10 @@
             "model_sha256": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32-f16-main",
               "cpu",
               "f16",
               "128",
@@ -1574,10 +1574,10 @@
             "model_sha256": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32-f16-candidate",
               "cpu",
               "f16",
               "128",
@@ -1598,10 +1598,10 @@
             "model_sha256": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32-f32-main",
               "cpu",
               "f32",
               "128",
@@ -1622,10 +1622,10 @@
             "model_sha256": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-0.6B-F32-f32-candidate",
               "cpu",
               "f32",
               "128",
@@ -1646,10 +1646,10 @@
             "model_sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0-f16-main",
               "cpu",
               "f16",
               "128",
@@ -1670,10 +1670,10 @@
             "model_sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0-f16-candidate",
               "cpu",
               "f16",
               "128",
@@ -1694,10 +1694,10 @@
             "model_sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0-f32-main",
               "cpu",
               "f32",
               "128",
@@ -1718,10 +1718,10 @@
             "model_sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-8B-Q8_0-f32-candidate",
               "cpu",
               "f32",
               "128",
@@ -1742,10 +1742,10 @@
             "model_sha256": "0d003f6662faee786ed5da3e31b29c978de5ae5d275c8794c606a7f3c01aa8f5",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f16-main",
               "cpu",
               "f16",
               "128",
@@ -1766,10 +1766,10 @@
             "model_sha256": "0d003f6662faee786ed5da3e31b29c978de5ae5d275c8794c606a7f3c01aa8f5",
             "cache": "f16",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f16-candidate",
               "cpu",
               "f16",
               "128",
@@ -1790,10 +1790,10 @@
             "model_sha256": "0d003f6662faee786ed5da3e31b29c978de5ae5d275c8794c606a7f3c01aa8f5",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f32-main",
               "cpu",
               "f32",
               "128",
@@ -1814,10 +1814,10 @@
             "model_sha256": "0d003f6662faee786ed5da3e31b29c978de5ae5d275c8794c606a7f3c01aa8f5",
             "cache": "f32",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f32-candidate",
               "cpu",
               "f32",
               "128",
@@ -1928,7 +1928,7 @@
         "models": [
           {
             "file": "tiny-f32-untied.gguf",
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.gguf",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-untied.gguf",
             "sha256": "044934393776ed63f50a89166302b1b674549b9d27fc5a685af1d74cd7bde125",
             "vocab": 257,
             "tiny": true,
@@ -1936,7 +1936,7 @@
           },
           {
             "file": "tiny-f32-tied.gguf",
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.gguf",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-full-windows-identity-20260930\\tiny-f32-tied.gguf",
             "sha256": "d6e4c3ff942d6d9480910881b1df1cd7ed25440147792a869385afc2d06c4e11",
             "vocab": 257,
             "tiny": true,
@@ -1954,7 +1954,7 @@
             "top5_overlap": 5,
             "continuous_nll": 0.01,
             "window_nll": 0.02,
-            "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+            "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
             "vocab": 151936
           },
           {
@@ -1969,7 +1969,7 @@
             "top5_overlap": 4,
             "continuous_nll": 0.16,
             "window_nll": 0.2,
-            "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+            "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
             "vocab": 151936
           },
           {
@@ -1984,7 +1984,7 @@
             "top5_overlap": 4,
             "continuous_nll": 0.05,
             "window_nll": 0.16,
-            "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+            "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
             "vocab": 151936
           },
           {
@@ -1999,24 +1999,24 @@
             "top5_overlap": 4,
             "continuous_nll": 0.13,
             "window_nll": 0.25,
-            "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+            "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
             "vocab": 151936
           },
           {
             "file": "Qwen3-0.6B-F32.gguf",
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+            "path": "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
             "sha256": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265",
             "vocab": 151936
           },
           {
             "file": "Qwen3-8B-Q8_0.gguf",
-            "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+            "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
             "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
             "vocab": 151936
           },
           {
             "file": "Qwen3-30B-A3B-Q4_K_M.gguf",
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
             "sha256": "0d003f6662faee786ed5da3e31b29c978de5ae5d275c8794c606a7f3c01aa8f5",
             "vocab": 151936
           }
@@ -2040,8 +2040,8 @@
       "report": {
         "main": "c1398b1b7916bc0753e33ea5742fa2c495b84826",
         "candidate": "9be203b963bcafc2af60289fcffdd295706471fc",
-        "main_build": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-q35-linux-base-20260930/main/build",
-        "candidate_build": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-q35-linux-20260930/candidate/build",
+        "main_build": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-q35-linux-base-20260930/main/build",
+        "candidate_build": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-q35-linux-20260930/candidate/build",
         "count": 77,
         "same_files": true,
         "equal": true,
@@ -6393,26 +6393,26 @@
         "copies": [
           {
             "file": "Qwen3.5-0.8B-Q8_0.gguf",
-            "source": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3.5-0.8B-Q8_0.gguf",
-            "destination": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3.5-0.8B-GGUF\\snapshots\\6ab461498e2023f6e3c1baea90a8f0fe38ab64d0\\Qwen3.5-0.8B-Q8_0.gguf",
+            "source": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3.5-0.8B-Q8_0.gguf",
+            "destination": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3.5-0.8B-GGUF\\snapshots\\6ab461498e2023f6e3c1baea90a8f0fe38ab64d0\\Qwen3.5-0.8B-Q8_0.gguf",
             "sha256": "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c"
           },
           {
             "file": "Qwen3.5-0.8B-Q4_K_M.gguf",
-            "source": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3.5-0.8B-Q4_K_M.gguf",
-            "destination": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3.5-0.8B-GGUF\\snapshots\\6ab461498e2023f6e3c1baea90a8f0fe38ab64d0\\Qwen3.5-0.8B-Q4_K_M.gguf",
+            "source": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3.5-0.8B-Q4_K_M.gguf",
+            "destination": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3.5-0.8B-GGUF\\snapshots\\6ab461498e2023f6e3c1baea90a8f0fe38ab64d0\\Qwen3.5-0.8B-Q4_K_M.gguf",
             "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
           }
         ],
         "exe_sha256": "44a97d06865de00f3974b16f789d1f88517762a3725ef10915f00cacf8452a74",
         "version": "llmx 0.1.0+g9be203b963bc",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-X",
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build-vulkan\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build-vulkan\\Release\\llmx.exe",
           "--require-tools",
           "--no-perf-floor",
           "--require-baseline",
@@ -6438,16 +6438,16 @@
         "pid": 22732,
         "arms": {
           "main": {
-            "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930",
+            "source": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930",
             "head": "c1398b1b7916bc0753e33ea5742fa2c495b84826",
-            "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build-vulkan\\Release\\llmx.exe",
+            "exe": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build-vulkan\\Release\\llmx.exe",
             "version": "llmx 0.1.0+gc1398b1b7916",
             "sha256": "37aef07fcc87849aff87ae0720bbb953464559198125b115bb42edad9a2ff5b9"
           },
           "candidate": {
-            "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
+            "source": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
             "head": "9be203b963bcafc2af60289fcffdd295706471fc",
-            "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build-vulkan\\Release\\llmx.exe",
+            "exe": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build-vulkan\\Release\\llmx.exe",
             "version": "llmx 0.1.0+g9be203b963bc",
             "sha256": "44a97d06865de00f3974b16f789d1f88517762a3725ef10915f00cacf8452a74"
           }
@@ -6458,9 +6458,9 @@
             "args": [
               "cmake",
               "-S",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930",
               "-B",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build-vulkan",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build-vulkan",
               "-G",
               "Visual Studio 18 2026",
               "-A",
@@ -6468,7 +6468,7 @@
               "-DLLMX_HAS_BACKEND_VULKAN=ON",
               "-DBUILD_TESTING=ON"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930",
             "started": "2026-09-30T02:06:46.318701+00:00",
             "pid": 26988,
             "exit": 0
@@ -6478,7 +6478,7 @@
             "args": [
               "cmake",
               "--build",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build-vulkan",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930\\build-vulkan",
               "--config",
               "Release",
               "--parallel",
@@ -6487,7 +6487,7 @@
               "llmx",
               "llmx-model-logits"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-base-20260930",
             "started": "2026-09-30T02:06:50.371471+00:00",
             "pid": 34400,
             "exit": 0
@@ -6497,9 +6497,9 @@
             "args": [
               "cmake",
               "-S",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
               "-B",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build-vulkan",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build-vulkan",
               "-G",
               "Visual Studio 18 2026",
               "-A",
@@ -6507,7 +6507,7 @@
               "-DLLMX_HAS_BACKEND_VULKAN=ON",
               "-DBUILD_TESTING=ON"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
             "started": "2026-09-30T02:07:41.417659+00:00",
             "pid": 19708,
             "exit": 0
@@ -6517,13 +6517,13 @@
             "args": [
               "cmake",
               "--build",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build-vulkan",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build-vulkan",
               "--config",
               "Release",
               "--parallel",
               "2"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
             "started": "2026-09-30T02:07:44.716671+00:00",
             "pid": 20056,
             "exit": 0
@@ -6533,12 +6533,12 @@
             "args": [
               "ctest",
               "--test-dir",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build-vulkan",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build-vulkan",
               "-C",
               "Release",
               "--output-on-failure"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
             "started": "2026-09-30T02:09:04.385891+00:00",
             "pid": 34776,
             "exit": 0
@@ -6551,21 +6551,21 @@
               "utf8",
               "tests/run_tests.py",
               "--exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build-vulkan\\Release\\llmx.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build-vulkan\\Release\\llmx.exe",
               "--require-tools",
               "--no-perf-floor",
               "--require-baseline",
               "--device",
               "vulkan:0"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930",
             "started": "2026-09-30T02:10:23.837941+00:00",
             "pid": 32392,
             "exit": 2
           }
         ],
         "scope": "Existing-type Radeon regression validation for CPU-only MXFP4 integration 9be203b9 versus main c1398b1b: matching detached sources and fresh MSVC Vulkan builds, native and complete device suite. New MXFP4 device fixtures must report unsupported-type skips. No timing claims.",
-        "error": "Traceback (most recent call last):\n  File \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q35-windows-vulkan-check-20260930.py\", line 21, in <module>\n    run('suite',['python','-X','utf8','tests/run_tests.py','--exe',str(build/'Release/llmx.exe'),'--require-tools','--no-perf-floor','--require-baseline','--device','vulkan:0'],root)\n  File \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q35-windows-vulkan-check-20260930.py\", line 9, in run\n    save();assert rec['exit']==0,label;print('PASS',label,flush=True)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: suite\n"
+        "error": "Traceback (most recent call last):\n  File \"<home>\\AppData\\Local\\Temp\\llmx-cpu-q35-windows-vulkan-check-20260930.py\", line 21, in <module>\n    run('suite',['python','-X','utf8','tests/run_tests.py','--exe',str(build/'Release/llmx.exe'),'--require-tools','--no-perf-floor','--require-baseline','--device','vulkan:0'],root)\n  File \"<home>\\AppData\\Local\\Temp\\llmx-cpu-q35-windows-vulkan-check-20260930.py\", line 9, in run\n    save();assert rec['exit']==0,label;print('PASS',label,flush=True)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: suite\n"
       },
       "native_stdout_sha256": "283067b77f3225415a35b6d5dc759cf3601ac808c27ae3a95a38b97f4d624fb2"
     },
@@ -6577,12 +6577,12 @@
         "version": "llmx 0.1.0+g9be203b963bc",
         "exe_sha256": "bae5186c88fd80c0d80af94826e23614022e995505261d0af7dcae16ddcb98ee",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-X",
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-main-win-q35-20260930\\build\\Release\\llmx.exe",
           "--require-tools",
           "--require-baseline",
           "--no-perf-floor"
@@ -6595,7 +6595,7 @@
       "stdout_sha256": "bfa635f924d07ca2039f0ce1482635ab91dd5d92051ceb01d2795952c0d6cdf0"
     },
     "linux_full_cpu_suite": {
-      "manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\mxfp4-cpu-q35-followup-complete-20260930.json",
+      "manifest": "<home>\\AppData\\Local\\Temp\\mxfp4-cpu-q35-followup-complete-20260930.json",
       "sha256": "73d8e7832f1ab7d05f2ec889868447e9453b735b002f67099ab2ef06ed63a1e6",
       "result": {
         "status": "pass",
@@ -6634,7 +6634,7 @@
             "name": "dense-hf",
             "command": [
               "python3",
-              "/opt/claude-work/llmx-p2-x-mxfp4-cpu/llmx-cpu-q35-dense-hf-20260930.py"
+              "<work>/llmx-p2-x-mxfp4-cpu/llmx-cpu-q35-dense-hf-20260930.py"
             ],
             "started": 1790736295.4678004,
             "pid": 224842,
@@ -6645,7 +6645,7 @@
       }
     },
     "linux_dense_hf": {
-      "manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\mxfp4-cpu-q35-dense-hf-complete-20260930.json",
+      "manifest": "<home>\\AppData\\Local\\Temp\\mxfp4-cpu-q35-dense-hf-complete-20260930.json",
       "sha256": "1d0c1ae1ed85f9c1cd231e52a0697cdc562021f8664687864320a9366d36e08d",
       "result": {
         "status": "pass",
@@ -6665,7 +6665,7 @@
                 512,
                 4096
               ],
-              "host_path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-MXFP4.gguf"
+              "host_path": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-MXFP4.gguf"
             },
             "cache": "f32",
             "command": [
@@ -6714,7 +6714,7 @@
                 512,
                 4096
               ],
-              "host_path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-MXFP4.gguf"
+              "host_path": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-MXFP4.gguf"
             },
             "cache": "f16",
             "command": [
@@ -6763,7 +6763,7 @@
                 512,
                 4096
               ],
-              "host_path": "/zpool1/models/llmx-xdev-mxfp4-20260927/Qwen3-8B-MXFP4.gguf"
+              "host_path": "<pool>/models/llmx-xdev-mxfp4-20260927/Qwen3-8B-MXFP4.gguf"
             },
             "cache": "f32",
             "command": [
@@ -6812,7 +6812,7 @@
                 512,
                 4096
               ],
-              "host_path": "/zpool1/models/llmx-xdev-mxfp4-20260927/Qwen3-8B-MXFP4.gguf"
+              "host_path": "<pool>/models/llmx-xdev-mxfp4-20260927/Qwen3-8B-MXFP4.gguf"
             },
             "cache": "f16",
             "command": [
@@ -6853,7 +6853,7 @@
       }
     },
     "linux_real_server": {
-      "manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\mxfp4-cpu-q35-real-server-complete-20260930.json",
+      "manifest": "<home>\\AppData\\Local\\Temp\\mxfp4-cpu-q35-real-server-complete-20260930.json",
       "sha256": "aa9c37dcf51e1708ee28fe0e72969116413d84911ffc5e6ed4e71f2f6d88d153",
       "result": {
         "status": "pass",
@@ -6953,23 +6953,23 @@
       }
     },
     "shares_windows_builds": {
-      "manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-windows-check-20260930\\complete.json",
+      "manifest": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-windows-check-20260930\\complete.json",
       "sha256": "b9f4ad3aa1f67e01d6c9f3874df4c6d2af702302bda26e09bf3e19f754aa799c",
       "result": {
         "status": "pass",
         "pid": 33600,
         "arms": {
           "main": {
-            "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930",
+            "source": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930",
             "head": "c9b8a4d44b6aa4472586c58c2bcb3666c33d4e9e",
-            "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx.exe",
+            "exe": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx.exe",
             "version": "llmx 0.1.0+gc9b8a4d44b6a",
             "sha256": "9fbad2f76675e1360acfaa2b9826fae5ea626f7acf91fbcea4381e622cb4b7b1"
           },
           "candidate": {
-            "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930",
+            "source": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930",
             "head": "5444f1a5bc8e2124ede51d047b8c001c7937660b",
-            "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx.exe",
+            "exe": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx.exe",
             "version": "llmx 0.1.0+g5444f1a5bc8e",
             "sha256": "78e3a335b5b46ca6b2b5a2b6ca616424b3b3737b66631219a42f4d410b17ea3a"
           }
@@ -6980,9 +6980,9 @@
             "args": [
               "cmake",
               "-S",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930",
               "-B",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build",
               "-G",
               "Visual Studio 18 2026",
               "-A",
@@ -6990,7 +6990,7 @@
               "-DLLMX_HAS_BACKEND_VULKAN=ON",
               "-DBUILD_TESTING=ON"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930",
             "started": "2026-09-30T02:52:09.950239+00:00",
             "pid": 10280,
             "exit": 0
@@ -7000,7 +7000,7 @@
             "args": [
               "cmake",
               "--build",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build",
               "--config",
               "Release",
               "--parallel",
@@ -7009,7 +7009,7 @@
               "llmx",
               "llmx-model-logits"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930",
             "started": "2026-09-30T02:52:13.304775+00:00",
             "pid": 4208,
             "exit": 0
@@ -7019,9 +7019,9 @@
             "args": [
               "cmake",
               "-S",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930",
               "-B",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build",
               "-G",
               "Visual Studio 18 2026",
               "-A",
@@ -7029,7 +7029,7 @@
               "-DLLMX_HAS_BACKEND_VULKAN=ON",
               "-DBUILD_TESTING=ON"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930",
             "started": "2026-09-30T02:53:02.791414+00:00",
             "pid": 19708,
             "exit": 0
@@ -7039,13 +7039,13 @@
             "args": [
               "cmake",
               "--build",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build",
               "--config",
               "Release",
               "--parallel",
               "2"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930",
             "started": "2026-09-30T02:53:06.078677+00:00",
             "pid": 22236,
             "exit": 0
@@ -7055,14 +7055,14 @@
             "args": [
               "ctest",
               "--test-dir",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build",
               "-C",
               "Release",
               "--output-on-failure",
               "-E",
               "vulkan"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930",
             "started": "2026-09-30T02:54:24.677233+00:00",
             "pid": 17632,
             "exit": 0
@@ -7075,23 +7075,23 @@
               "utf8",
               "tests/run_tests.py",
               "--exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx.exe",
               "--require-tools",
               "--no-perf-floor",
               "--only",
               "dead-code,docs,device-reference,mxfp4"
             ],
-            "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930",
+            "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930",
             "started": "2026-09-30T02:55:10.150429+00:00",
             "pid": 33292,
             "exit": 0
           }
         ],
-        "scope": "Matching fresh Vulkan-enabled sources for explicit-share captures: c9b8a4d4 has main c139 runtime plus the tool option; 5444f1a5 adds CPU MXFP4. Build both, run CPU CTests and affected components only while LDEV owns Radeon. GPU CTests and identity remain pending. No timing claim."
+        "scope": "Matching fresh Vulkan-enabled sources for explicit-share captures: c9b8a4d4 has main c139 runtime plus the tool option; 5444f1a5 adds CPU MXFP4. Build both, run CPU CTests and affected components only while a developer owns Radeon. GPU CTests and identity remain pending. No timing claim."
       }
     },
     "shares_linux_builds": {
-      "manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\mxfp4-cpu-shares-linux-complete-20260930.json",
+      "manifest": "<home>\\AppData\\Local\\Temp\\mxfp4-cpu-shares-linux-complete-20260930.json",
       "sha256": "d7e9adacfb8215bc38c5c29f18b043824b3414c2066c84c97e24a177c4d92d2e",
       "result": {
         "status": "pass",
@@ -7107,8 +7107,8 @@
               "--single-branch",
               "--branch",
               "test/model-logits-shares",
-              "http://11.10.10.12:3000/admin/llmx.git",
-              "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-shares-linux-20260930/main/source"
+              "http://<host>:3000/admin/llmx.git",
+              "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-shares-linux-20260930/main/source"
             ],
             "started": "2026-09-30T02:59:33.643030+00:00",
             "pid": 246994,
@@ -7175,8 +7175,8 @@
               "--single-branch",
               "--branch",
               "integrate/mxfp4-cpu-main",
-              "http://11.10.10.12:3000/admin/llmx.git",
-              "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-shares-linux-20260930/candidate/source"
+              "http://<host>:3000/admin/llmx.git",
+              "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-shares-linux-20260930/candidate/source"
             ],
             "started": "2026-09-30T03:01:25.339077+00:00",
             "pid": 250390,
@@ -7284,15 +7284,15 @@
           "main": {
             "head": "c9b8a4d44b6aa4472586c58c2bcb3666c33d4e9e",
             "version": "llmx 0.1.0+gc9b8a4d44b6a",
-            "source": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-shares-linux-20260930/main/source",
-            "build": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-shares-linux-20260930/main/build",
+            "source": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-shares-linux-20260930/main/source",
+            "build": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-shares-linux-20260930/main/build",
             "sha256": "c7345ae7f524f30021df521066f61d57b4bda9e5092a5549abc4cdbcf31d10dc"
           },
           "candidate": {
             "head": "5444f1a5bc8e2124ede51d047b8c001c7937660b",
             "version": "llmx 0.1.0+g5444f1a5bc8e",
-            "source": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-shares-linux-20260930/candidate/source",
-            "build": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-shares-linux-20260930/candidate/build",
+            "source": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-shares-linux-20260930/candidate/source",
+            "build": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-shares-linux-20260930/candidate/build",
             "sha256": "4cafdc9ed54da2b2e8d6aeadc56b7c81f302a3206e3074c5d83db5816a59d3d0"
           }
         },
@@ -7301,7 +7301,7 @@
       }
     },
     "radeon_hybrid_full_identity": {
-      "manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\complete.json",
+      "manifest": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\complete.json",
       "sha256": "127ce612b07678a79ff315ebd62ce7ac34e0dbe16ee775c624d05bcbc8444955",
       "result": {
         "status": "pass",
@@ -7565,10 +7565,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied-f16-main",
               "vulkan:0",
               "f16",
               "128",
@@ -7591,10 +7591,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied-f16-candidate",
               "vulkan:0",
               "f16",
               "128",
@@ -7617,10 +7617,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied-f32-main",
               "vulkan:0",
               "f32",
               "128",
@@ -7643,10 +7643,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied-f32-candidate",
               "vulkan:0",
               "f32",
               "128",
@@ -7669,10 +7669,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied-f16-main",
               "vulkan:0",
               "f16",
               "128",
@@ -7695,10 +7695,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied-f16-candidate",
               "vulkan:0",
               "f16",
               "128",
@@ -7721,10 +7721,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied-f32-main",
               "vulkan:0",
               "f32",
               "128",
@@ -7747,10 +7747,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied-f32-candidate",
               "vulkan:0",
               "f32",
               "128",
@@ -7773,10 +7773,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0-f16-main",
               "vulkan:0",
               "f16",
               "128",
@@ -7799,10 +7799,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0-f16-candidate",
               "vulkan:0",
               "f16",
               "128",
@@ -7825,10 +7825,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0-f32-main",
               "vulkan:0",
               "f32",
               "128",
@@ -7851,10 +7851,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q8_0-f32-candidate",
               "vulkan:0",
               "f32",
               "128",
@@ -7877,10 +7877,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0-f16-main",
               "vulkan:0",
               "f16",
               "128",
@@ -7903,10 +7903,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0-f16-candidate",
               "vulkan:0",
               "f16",
               "128",
@@ -7929,10 +7929,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0-f32-main",
               "vulkan:0",
               "f32",
               "128",
@@ -7955,10 +7955,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_0-f32-candidate",
               "vulkan:0",
               "f32",
               "128",
@@ -7981,10 +7981,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M-f16-main",
               "vulkan:0",
               "f16",
               "128",
@@ -8007,10 +8007,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M-f16-candidate",
               "vulkan:0",
               "f16",
               "128",
@@ -8033,10 +8033,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M-f32-main",
               "vulkan:0",
               "f32",
               "128",
@@ -8059,10 +8059,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q5_K_M-f32-candidate",
               "vulkan:0",
               "f32",
               "128",
@@ -8085,10 +8085,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M-f16-main",
               "vulkan:0",
               "f16",
               "128",
@@ -8111,10 +8111,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M-f16-candidate",
               "vulkan:0",
               "f16",
               "128",
@@ -8137,10 +8137,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M-f32-main",
               "vulkan:0",
               "f32",
               "128",
@@ -8163,10 +8163,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-Q4_K_M-f32-candidate",
               "vulkan:0",
               "f32",
               "128",
@@ -8189,10 +8189,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32-f16-main",
               "vulkan:0",
               "f16",
               "128",
@@ -8215,10 +8215,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32-f16-candidate",
               "vulkan:0",
               "f16",
               "128",
@@ -8241,10 +8241,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32-f32-main",
               "vulkan:0",
               "f32",
               "128",
@@ -8267,10 +8267,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-0.6B-F32-f32-candidate",
               "vulkan:0",
               "f32",
               "128",
@@ -8293,10 +8293,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0-f16-main",
               "vulkan:0",
               "f16",
               "128",
@@ -8319,10 +8319,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0-f16-candidate",
               "vulkan:0",
               "f16",
               "128",
@@ -8345,10 +8345,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0-f32-main",
               "vulkan:0",
               "f32",
               "128",
@@ -8371,10 +8371,10 @@
             "device": "vulkan:0",
             "cpu_experts": 0,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-8B-Q8_0-f32-candidate",
               "vulkan:0",
               "f32",
               "128",
@@ -8397,10 +8397,10 @@
             "device": "vulkan:0",
             "cpu_experts": 12,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f16-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f16-main",
               "vulkan:0",
               "f16",
               "128",
@@ -8423,10 +8423,10 @@
             "device": "vulkan:0",
             "cpu_experts": 12,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f16-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f16-candidate",
               "vulkan:0",
               "f16",
               "128",
@@ -8449,10 +8449,10 @@
             "device": "vulkan:0",
             "cpu_experts": 12,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f32-main",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-base-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f32-main",
               "vulkan:0",
               "f32",
               "128",
@@ -8475,10 +8475,10 @@
             "device": "vulkan:0",
             "cpu_experts": 12,
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f32-candidate",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build\\Release\\llmx-model-logits.exe",
+              "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M.ids",
+              "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\Qwen3-30B-A3B-Q4_K_M-f32-candidate",
               "vulkan:0",
               "f32",
               "128",
@@ -8625,7 +8625,7 @@
         "native_gpu_command": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-candidate-20260930\\build",
           "-C",
           "Release",
           "--output-on-failure",
@@ -8636,7 +8636,7 @@
         "models": [
           {
             "file": "tiny-f32-untied.gguf",
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.gguf",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-untied.gguf",
             "sha256": "044934393776ed63f50a89166302b1b674549b9d27fc5a685af1d74cd7bde125",
             "vocab": 257,
             "tiny": true,
@@ -8644,7 +8644,7 @@
           },
           {
             "file": "tiny-f32-tied.gguf",
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.gguf",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-shares-radeon-identity-20260930\\tiny-f32-tied.gguf",
             "sha256": "d6e4c3ff942d6d9480910881b1df1cd7ed25440147792a869385afc2d06c4e11",
             "vocab": 257,
             "tiny": true,
@@ -8662,7 +8662,7 @@
             "top5_overlap": 5,
             "continuous_nll": 0.01,
             "window_nll": 0.02,
-            "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+            "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
             "vocab": 151936
           },
           {
@@ -8677,7 +8677,7 @@
             "top5_overlap": 4,
             "continuous_nll": 0.16,
             "window_nll": 0.2,
-            "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+            "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
             "vocab": 151936
           },
           {
@@ -8692,7 +8692,7 @@
             "top5_overlap": 4,
             "continuous_nll": 0.05,
             "window_nll": 0.16,
-            "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+            "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
             "vocab": 151936
           },
           {
@@ -8707,24 +8707,24 @@
             "top5_overlap": 4,
             "continuous_nll": 0.13,
             "window_nll": 0.25,
-            "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+            "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
             "vocab": 151936
           },
           {
             "file": "Qwen3-0.6B-F32.gguf",
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+            "path": "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
             "sha256": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265",
             "vocab": 151936
           },
           {
             "file": "Qwen3-8B-Q8_0.gguf",
-            "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+            "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
             "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
             "vocab": 151936
           },
           {
             "file": "Qwen3-30B-A3B-Q4_K_M.gguf",
-            "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
+            "path": "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-device-check-20260928\\Qwen3-30B-A3B-Q4_K_M.gguf",
             "sha256": "0d003f6662faee786ed5da3e31b29c978de5ae5d275c8794c606a7f3c01aa8f5",
             "vocab": 151936
           }
@@ -8744,7 +8744,7 @@
       }
     },
     "two_mi50_equal_split_identity": {
-      "manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\mxfp4-cpu-shares-two-mi50-complete-20260930.json",
+      "manifest": "<home>\\AppData\\Local\\Temp\\mxfp4-cpu-shares-two-mi50-complete-20260930.json",
       "sha256": "559f646a87191e76d7eb8b8faa2ebdcd9fa12761917cb2ff17bb2f0a7b6bbb9a",
       "result": {
         "status": "pass",
@@ -10395,18 +10395,18 @@
             "--security-opt",
             "seccomp=unconfined",
             "-v",
-            "/opt/claude-work/llmx-p2-x-mxfp4-cpu:/work",
+            "<work>/llmx-p2-x-mxfp4-cpu:/work",
             "-v",
-            "/zpool1/models:/models:ro",
+            "<pool>/models:/models:ro",
             "-v",
-            "/opt/claude-work/llmx-vulkan-mi50/models:/root/.cache/huggingface/hub:ro",
+            "<work>/llmx-vulkan-mi50/models:/root/.cache/huggingface/hub:ro",
             "-v",
-            "/zpool1/llmx-xdev-validation:/evidence",
+            "<pool>/llmx-xdev-validation:/evidence",
             "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
             "sleep",
             "infinity"
           ],
-          "output_host_root": "/zpool1/llmx-xdev-validation",
+          "output_host_root": "<pool>/llmx-xdev-validation",
           "devices": [
             "0000:83:00.0",
             "0000:86:00.0"
@@ -10524,7 +10524,7 @@
       }
     },
     "linux_integrated_device_gate": {
-      "manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\mxfp4-cpu-shares-device-followup-complete-20260930.json",
+      "manifest": "<home>\\AppData\\Local\\Temp\\mxfp4-cpu-shares-device-followup-complete-20260930.json",
       "sha256": "f7670f46e4e024b880f28e2958ab6cec1115f8116fe89e73ce030d5ae71874e9",
       "result": {
         "status": "pass",
@@ -10697,7 +10697,7 @@
   "completed_prior_source": {
     "head": "f55f025a1332999ee69acf905badf4b97598362d",
     "archive": {
-      "archive": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-linux-final-20260930.tar.gz",
+      "archive": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-linux-final-20260930.tar.gz",
       "sha256": "e55bbb62ce8b2a89fe6bbc455a9ab6b117966746e4eec2d83879eed58625a9a2",
       "payloads": 99,
       "source": "f55f025a1332999ee69acf905badf4b97598362d",
@@ -10722,7 +10722,7 @@
               512,
               4096
             ],
-            "host_path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-MXFP4.gguf"
+            "host_path": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-MXFP4.gguf"
           },
           "cache": "f32",
           "command": [
@@ -10771,7 +10771,7 @@
               512,
               4096
             ],
-            "host_path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-MXFP4.gguf"
+            "host_path": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-MXFP4.gguf"
           },
           "cache": "f16",
           "command": [
@@ -10820,7 +10820,7 @@
               512,
               4096
             ],
-            "host_path": "/zpool1/models/llmx-xdev-mxfp4-20260927/Qwen3-8B-MXFP4.gguf"
+            "host_path": "<pool>/models/llmx-xdev-mxfp4-20260927/Qwen3-8B-MXFP4.gguf"
           },
           "cache": "f32",
           "command": [
@@ -10869,7 +10869,7 @@
               512,
               4096
             ],
-            "host_path": "/zpool1/models/llmx-xdev-mxfp4-20260927/Qwen3-8B-MXFP4.gguf"
+            "host_path": "<pool>/models/llmx-xdev-mxfp4-20260927/Qwen3-8B-MXFP4.gguf"
           },
           "cache": "f16",
           "command": [
@@ -10946,15 +10946,15 @@
           "version": "0.1.0+gf55f025a1332",
           "captures": {
             "batched": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w0-cpu-f32.batched.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w0-cpu-f32.batched.bin",
               "sha256": "ffb33fbb79b3c75904095e7127197483c903033409c706e0b7038e6ebad67c8a"
             },
             "decode": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w0-cpu-f32.decode.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w0-cpu-f32.decode.bin",
               "sha256": "2f0a05271b40e2b0d33d184ff3b38ee3b4f16dc614cd2f81550f60ca075d0e7d"
             },
             "greedy": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w0-cpu-f32.greedy.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w0-cpu-f32.greedy.bin",
               "sha256": "910521d76a5ab3d049c1e479e62194c757cdd26973caa4125f21dd3461b00fff"
             }
           },
@@ -10991,15 +10991,15 @@
           "version": "0.1.0+gf55f025a1332",
           "captures": {
             "batched": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w0-cpu-f16.batched.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w0-cpu-f16.batched.bin",
               "sha256": "1acc5849636d15190b05181738879bd4dbae333423f967b2650e81c8f5c44f92"
             },
             "decode": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w0-cpu-f16.decode.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w0-cpu-f16.decode.bin",
               "sha256": "1a62bca2ba0c39996243a137a35679fc5903677c5bb41fd42b905767dcf4a6db"
             },
             "greedy": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w0-cpu-f16.greedy.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w0-cpu-f16.greedy.bin",
               "sha256": "b142d8b115fd4aed86f9bc2813e9d7d19a94851d924060673f7cea842ee28a90"
             }
           },
@@ -11036,15 +11036,15 @@
           "version": "0.1.0+gf55f025a1332",
           "captures": {
             "batched": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w512-cpu-f32.batched.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w512-cpu-f32.batched.bin",
               "sha256": "a8bc60039431077c7f6d0af3e5ec7d427280dd47e5dbb03a4b46ca4794f2cd1f"
             },
             "decode": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w512-cpu-f32.decode.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w512-cpu-f32.decode.bin",
               "sha256": "f2aeee37150f5ebac8a78aa302ca5b41dd20024aefae20f0cf75dc54b6a919dd"
             },
             "greedy": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w512-cpu-f32.greedy.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w512-cpu-f32.greedy.bin",
               "sha256": "9c22eeebf03b779a963c921889ad7bf01c0f36429e4a6a79c68b7eaf78583d53"
             }
           },
@@ -11081,15 +11081,15 @@
           "version": "0.1.0+gf55f025a1332",
           "captures": {
             "batched": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w512-cpu-f16.batched.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w512-cpu-f16.batched.bin",
               "sha256": "9f2fceb527322352df65ca23b510acd449c5dd3c35992733ecc20521497200a1"
             },
             "decode": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w512-cpu-f16.decode.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w512-cpu-f16.decode.bin",
               "sha256": "b121eb1f4503ba754d9964ff6a95fe105d1a8a3c9b06945cc82b233f9f305cef"
             },
             "greedy": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w512-cpu-f16.greedy.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w512-cpu-f16.greedy.bin",
               "sha256": "4578169965748ccf0356dc3e24ed44817fedc71067919d48bf2508029c7bd8cb"
             }
           },
@@ -11126,15 +11126,15 @@
           "version": "0.1.0+gf55f025a1332",
           "captures": {
             "batched": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w2048-cpu-f32.batched.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w2048-cpu-f32.batched.bin",
               "sha256": "b02d444f1ab9c584788b2218c50c598019f567e4224ba26d84a0b366d2959c0f"
             },
             "decode": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w2048-cpu-f32.decode.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w2048-cpu-f32.decode.bin",
               "sha256": "1b0775974dbf4e3409ebbc042fb457a2a5452522921d4a064b9fda2f4c58fa65"
             },
             "greedy": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w2048-cpu-f32.greedy.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w2048-cpu-f32.greedy.bin",
               "sha256": "2a69e63c66cacaf79b1914b3409efad1092d1dda4e057bb120a380d4b0ff0f10"
             }
           },
@@ -11171,15 +11171,15 @@
           "version": "0.1.0+gf55f025a1332",
           "captures": {
             "batched": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w2048-cpu-f16.batched.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w2048-cpu-f16.batched.bin",
               "sha256": "996850984613ba9702fa9f8119223bec7a9bde7fe9dd4ce23a2c920710d76e62"
             },
             "decode": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w2048-cpu-f16.decode.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w2048-cpu-f16.decode.bin",
               "sha256": "3147813567be1afdf86f533f79fe7adc89196df21367623e3852e2634c28dc42"
             },
             "greedy": {
-              "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w2048-cpu-f16.greedy.bin",
+              "path": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-moe-replay-20260930/w2048-cpu-f16.greedy.bin",
               "sha256": "007994e3dc6f2064b9bd28faf2152785259413109df9b1d34b25dec67d4c27d9"
             }
           },
@@ -11224,10 +11224,10 @@
           "ids_sha256": "48277ab6fac21aab93599a7f5bcf29e5cb395ab384e76220afb6bb66668e06c9"
         }
       ],
-      "plan_source": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-moe-control-20260929/plan.json",
+      "plan_source": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-moe-control-20260929/plan.json",
       "plan_sha256": "13d2a7ee99143b44bda2bf84daaf0293f958de84de8813637e286e9f7c0d6047",
       "cpu_reference": {
-        "state": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-prompt16-moe-replay-20260929/complete.json",
+        "state": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-prompt16-moe-replay-20260929/complete.json",
         "sha256": "eec262abd7e52f6edead7f4d4a8757a9ca8f1cdcbf7b0ab48eeef567cf8880d8",
         "tool_sha256": "441e3eee3f6970891b7077d8dfd4cba55b11463b00fce64f2b8079f4c2428ea5",
         "head": "8274c70a3f977a62c5b7a5a29259613ce68d0423"
@@ -11456,7 +11456,7 @@
         {
           "name": "focused",
           "command": [
-            "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+            "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
             "-X",
             "utf8",
             "tests/run_tests.py",

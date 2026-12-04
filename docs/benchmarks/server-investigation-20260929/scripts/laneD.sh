@@ -3,8 +3,8 @@
 # main without profiling, the probe traced (--timing and every dispatch timestamped), the probe untimed, the probe untimed with decode rows at extent 64 (the prompt tile),
 # the probe traced with each logits row copied to host memory before sampling (the copy timed apart from the draw), main again.
 LANE=${LANE:-d}; SMI=${SMI:-6}; RENDERS=${RENDERS:-128}
-O=/opt/claude-work/llmx-p2-perf2/jobs/lane-$LANE
-source /opt/claude-work/llmx-p2-perf2/lib.sh
+O=<work>/llmx-p2-perf2/jobs/lane-$LANE
+source <work>/llmx-p2-perf2/lib.sh
 clocks_high
 ALL="1 8 16 32 64"
 for m in "$@"; do

@@ -61,7 +61,7 @@
     }
   ],
   "original_limits_unchanged": true,
-  "rig_output": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/split-hf-focused-v1",
+  "rig_output": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/split-hf-focused-v1",
   "execution_sha256": "e03ed45693e83e4dcb336f0780c7b2ca3eddea7a9dd78b328780f01638ca8104",
   "result_sha256": "c399ff79f1366fa313d5942e96304f8e4b0d86de661e64297e4b25168e48c781",
   "verified_artifacts": {

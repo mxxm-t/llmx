@@ -2,7 +2,7 @@
   "scope": "Matched main/fix byte identity and existing synthetic HF checks; not released Flash qualification or staged MTP proof.",
   "base": "aa598d007cb95c293937064f0c7e47285637a53c",
   "fix": "4a8958dac52157ac4f7cbd7b511402b166e7aff3",
-  "rig_directory": "/zpool1/llmx-xdev-vulkan-ownership-20261018/matched/identity",
+  "rig_directory": "<pool>/llmx-xdev-vulkan-ownership-20261018/matched/identity",
   "trunk_cells": 28,
   "draft_cells": 24,
   "invocations": 104,
@@ -16,37 +16,37 @@
   "model_manifest": [
     {
       "name": "dense",
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-Q8_0.gguf",
+      "path": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-Q8_0.gguf",
       "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
     },
     {
       "name": "qwen3-untied",
-      "path": "/zpool1/llmx-xdev-vulkan-ownership-20261018/matched/identity/fixtures/qwen3-untied.gguf",
+      "path": "<pool>/llmx-xdev-vulkan-ownership-20261018/matched/identity/fixtures/qwen3-untied.gguf",
       "sha256": "5698ba323cc1ab22b3c89ed83d9a4d179e0b557edbc1b90849eb17e698ef9510"
     },
     {
       "name": "qwen3-tied",
-      "path": "/zpool1/llmx-xdev-vulkan-ownership-20261018/matched/identity/fixtures/qwen3-tied.gguf",
+      "path": "<pool>/llmx-xdev-vulkan-ownership-20261018/matched/identity/fixtures/qwen3-tied.gguf",
       "sha256": "952cbc44f037f3ed5ab600280c56349ac4008f7f7ac274ce9fcf303ace5ecd2f"
     },
     {
       "name": "qwen3moe",
-      "path": "/zpool1/llmx-xdev-vulkan-ownership-20261018/matched/identity/fixtures/qwen3moe.gguf",
+      "path": "<pool>/llmx-xdev-vulkan-ownership-20261018/matched/identity/fixtures/qwen3moe.gguf",
       "sha256": "fe018ebca3f10b73e00b72447007bcd62777352cf9546bb9ac2e54b073cd2b88"
     },
     {
       "name": "qwen3moe-Q8-0-with-covering-blocks",
-      "path": "/zpool1/llmx-xdev-vulkan-ownership-20261018/matched/identity/fixtures/qwen3moe-q8.gguf",
+      "path": "<pool>/llmx-xdev-vulkan-ownership-20261018/matched/identity/fixtures/qwen3moe-q8.gguf",
       "sha256": "06ee13af7cd01c770ea0e0c2ee2840bb8088cab43aff6439a2f082d876498518"
     },
     {
       "name": "qwen35",
-      "path": "/zpool1/llmx-xdev-vulkan-ownership-20261018/matched/identity/fixtures/tiny-qwen35-split.gguf",
+      "path": "<pool>/llmx-xdev-vulkan-ownership-20261018/matched/identity/fixtures/tiny-qwen35-split.gguf",
       "sha256": "c83adc3ee8162620b2d962fb590163e56642e39fadbd9e0869ea2f81a043ba46"
     },
     {
       "name": "qwen35moe",
-      "path": "/zpool1/llmx-xdev-vulkan-ownership-20261018/matched/identity/fixtures/tiny-qwen35-split-moe.gguf",
+      "path": "<pool>/llmx-xdev-vulkan-ownership-20261018/matched/identity/fixtures/tiny-qwen35-split-moe.gguf",
       "sha256": "f7eda6c79c73728a9571391304dac172e716f30f2b7e8cc3b0dd63bf10ab4561"
     }
   ],
@@ -73,9 +73,9 @@
         "--ulimit",
         "core=0",
         "-v",
-        "/zpool1/llmx-xdev-vulkan-ownership-20261018/matched/before-src:/src:ro",
+        "<pool>/llmx-xdev-vulkan-ownership-20261018/matched/before-src:/src:ro",
         "-v",
-        "/zpool1/llmx-xdev-vulkan-ownership-20261018/matched/before-build:/build",
+        "<pool>/llmx-xdev-vulkan-ownership-20261018/matched/before-build:/build",
         "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
         "timeout",
         "600",
@@ -119,9 +119,9 @@
         "--ulimit",
         "core=0",
         "-v",
-        "/zpool1/llmx-xdev-vulkan-ownership-20261018/matched/after-src:/src:ro",
+        "<pool>/llmx-xdev-vulkan-ownership-20261018/matched/after-src:/src:ro",
         "-v",
-        "/zpool1/llmx-xdev-vulkan-ownership-20261018/matched/after-build:/build",
+        "<pool>/llmx-xdev-vulkan-ownership-20261018/matched/after-build:/build",
         "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
         "timeout",
         "600",

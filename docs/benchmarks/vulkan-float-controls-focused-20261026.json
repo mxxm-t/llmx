@@ -4,9 +4,9 @@
   "commands": [
     {
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\final-cmake\\Release\\llmx-vulkan-lifetime-test.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\final-cmake\\Release\\llmx-vulkan-lifetime-test.exe",
         "--float-controls",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules"
       ],
       "log": "prepared-modules.log",
       "exit_code": 0,
@@ -17,7 +17,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_reduce_mxfp4-preserved.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_reduce_mxfp4-preserved.spv"
       ],
       "log": "validate-matmul_reduce_mxfp4-preserved.log",
       "exit_code": 0,
@@ -28,7 +28,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_reduce_mxfp4.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_reduce_mxfp4.spv"
       ],
       "log": "validate-matmul_reduce_mxfp4.log",
       "exit_code": 0,
@@ -39,7 +39,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_row_mxfp4-preserved.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_row_mxfp4-preserved.spv"
       ],
       "log": "validate-matmul_row_mxfp4-preserved.log",
       "exit_code": 0,
@@ -50,7 +50,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_row_mxfp4.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_row_mxfp4.spv"
       ],
       "log": "validate-matmul_row_mxfp4.log",
       "exit_code": 0,
@@ -61,7 +61,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_row_mxfp4_dot-preserved.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_row_mxfp4_dot-preserved.spv"
       ],
       "log": "validate-matmul_row_mxfp4_dot-preserved.log",
       "exit_code": 0,
@@ -72,7 +72,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_row_mxfp4_dot.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_row_mxfp4_dot.spv"
       ],
       "log": "validate-matmul_row_mxfp4_dot.log",
       "exit_code": 0,
@@ -83,7 +83,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_row_mxfp4_float_x-preserved.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_row_mxfp4_float_x-preserved.spv"
       ],
       "log": "validate-matmul_row_mxfp4_float_x-preserved.log",
       "exit_code": 0,
@@ -94,7 +94,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_row_mxfp4_float_x.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_row_mxfp4_float_x.spv"
       ],
       "log": "validate-matmul_row_mxfp4_float_x.log",
       "exit_code": 0,
@@ -105,7 +105,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4-preserved.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4-preserved.spv"
       ],
       "log": "validate-matmul_tile_mxfp4-preserved.log",
       "exit_code": 0,
@@ -116,7 +116,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4.spv"
       ],
       "log": "validate-matmul_tile_mxfp4.log",
       "exit_code": 0,
@@ -127,7 +127,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4_bf16-preserved.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4_bf16-preserved.spv"
       ],
       "log": "validate-matmul_tile_mxfp4_bf16-preserved.log",
       "exit_code": 0,
@@ -138,7 +138,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4_bf16.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4_bf16.spv"
       ],
       "log": "validate-matmul_tile_mxfp4_bf16.log",
       "exit_code": 0,
@@ -149,7 +149,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4_bf16_tall-preserved.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4_bf16_tall-preserved.spv"
       ],
       "log": "validate-matmul_tile_mxfp4_bf16_tall-preserved.log",
       "exit_code": 0,
@@ -160,7 +160,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4_bf16_tall.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4_bf16_tall.spv"
       ],
       "log": "validate-matmul_tile_mxfp4_bf16_tall.log",
       "exit_code": 0,
@@ -171,7 +171,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4_tall-preserved.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4_tall-preserved.spv"
       ],
       "log": "validate-matmul_tile_mxfp4_tall-preserved.log",
       "exit_code": 0,
@@ -182,7 +182,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4_tall.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_mxfp4_tall.spv"
       ],
       "log": "validate-matmul_tile_mxfp4_tall.log",
       "exit_code": 0,
@@ -193,7 +193,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_q8mx-preserved.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_q8mx-preserved.spv"
       ],
       "log": "validate-matmul_tile_q8mx-preserved.log",
       "exit_code": 0,
@@ -204,7 +204,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_q8mx.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_q8mx.spv"
       ],
       "log": "validate-matmul_tile_q8mx.log",
       "exit_code": 0,
@@ -215,7 +215,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_q8mx_tall-preserved.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_q8mx_tall-preserved.spv"
       ],
       "log": "validate-matmul_tile_q8mx_tall-preserved.log",
       "exit_code": 0,
@@ -226,7 +226,7 @@
         "C:/VulkanSDK/1.4.357.0/Bin/spirv-val.exe",
         "--target-env",
         "vulkan1.2",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_q8mx_tall.spv"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\prepared-modules\\matmul_tile_q8mx_tall.spv"
       ],
       "log": "validate-matmul_tile_q8mx_tall.log",
       "exit_code": 0,
@@ -234,10 +234,10 @@
     },
     {
       "argv": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\tools\\monitor_windows.py",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\tools\\monitor_windows.py",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\radeon-admission.jsonl",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\radeon-admission.jsonl",
         "--seconds",
         "4",
         "--interval",
@@ -251,7 +251,7 @@
       "argv": [
         "ctest",
         "--test-dir",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\final-cmake",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-float-controls-20261026\\build-float-controls\\final-cmake",
         "-C",
         "Release",
         "--parallel",
@@ -354,7 +354,7 @@
   ],
   "build_log_sha256": "274d34a24b2aecf4fbe25c8e8763d37d42eb35e03244a9dac2a9c28b77aa2993",
   "ctest_detail_sha256": "44fb0fb917dd9130ed07998680ff8da579c4ecaf1b578e3f5513a4d8c6cbab0d",
-  "ctest_detail": "Start testing: Oct 26 02:05 FLE Standard Time\n----------------------------------------------------------\n61/89 Testing: mxfp4-vulkan\n61/89 Test: mxfp4-vulkan\nCommand: \"C:/Users/Marko/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake/Release/llmx-mxfp4-vulkan-test.exe\"\nDirectory: C:/Users/Marko/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake\n\"mxfp4-vulkan\" start time: Oct 26 02:05 FLE Standard Time\nOutput:\n----------------------------------------------------------\ndispatched: embed_mxfp4\ndispatched: matmul_reduce\ndispatched: matmul_reduce_mxfp4\ndispatched: matmul_reduce_mxfp4 head\ndispatched: matmul_row_f32\ndispatched: matmul_row_f32_1col\ndispatched: matmul_row_mxfp4_dot\ndispatched: matmul_row_mxfp4_dot head\ndispatched: matmul_row_mxfp4_dot_1col\ndispatched: matmul_row_mxfp4_dot_1col head\ndispatched: matmul_row_mxfp4_dot_grouped\ndispatched: matmul_row_mxfp4_float_x\ndispatched: matmul_row_mxfp4_float_x head\ndispatched: matmul_row_mxfp4_float_x_1col\ndispatched: matmul_row_mxfp4_float_x_1col head\ndispatched: matmul_row_mxfp4_float_x_grouped\ndispatched: matmul_tile_bf16_small\ndispatched: matmul_tile_mxfp4_bf16_small\ndispatched: matmul_tile_mxfp4_bf16_small head\ndispatched: matmul_tile_mxfp4_small\ndispatched: matmul_tile_mxfp4_small head\ndispatched: matmul_tile_small\ndispatched: moe_combine\ndispatched: moe_group\ndispatched: quantize_x\ndispatched: quantize_x head\nMXFP4 policy paths: 577 cases, 1166678 outputs passed\n<end of output>\nTest time =   7.43 sec\n----------------------------------------------------------\nTest Passed.\n\"mxfp4-vulkan\" end time: Oct 26 02:05 FLE Standard Time\n\"mxfp4-vulkan\" time elapsed: 00:00:07\n----------------------------------------------------------\n\n64/89 Testing: vulkan-buffer\n64/89 Test: vulkan-buffer\nCommand: \"C:/Users/Marko/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake/Release/llmx-vulkan-lifetime-test.exe\"\nDirectory: C:/Users/Marko/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake\n\"vulkan-buffer\" start time: Oct 26 02:05 FLE Standard Time\nOutput:\n----------------------------------------------------------\nallocation error VK_ERROR_OUT_OF_DEVICE_MEMORY host_visible=0: vulkan: test allocation GPU: vkAllocateMemory failed with VK_ERROR_OUT_OF_DEVICE_MEMORY for 64 bytes (memory type 0) PASS\nallocation error VK_ERROR_OUT_OF_DEVICE_MEMORY host_visible=1: vulkan: test allocation GPU: vkAllocateMemory failed with VK_ERROR_OUT_OF_DEVICE_MEMORY for 4294967360 bytes (memory type 2) PASS\nallocation error VK_ERROR_OUT_OF_HOST_MEMORY host_visible=0: vulkan: test allocation GPU: vkAllocateMemory failed with VK_ERROR_OUT_OF_HOST_MEMORY for 64 bytes (memory type 0) PASS\nallocation error VK_ERROR_OUT_OF_HOST_MEMORY host_visible=1: vulkan: test allocation GPU: vkAllocateMemory failed with VK_ERROR_OUT_OF_HOST_MEMORY for 4294967360 bytes (memory type 2) PASS\ncase=0 threw=0 live_buffers=0 live_memory=0 maps=0 PASS\ncase=1 threw=1 live_buffers=0 live_memory=0 maps=0 PASS\ncase=2 threw=1 live_buffers=0 live_memory=0 maps=0 PASS\ncase=3 threw=1 live_buffers=0 live_memory=0 maps=0 PASS\ncase=4 threw=1 live_buffers=0 live_memory=0 maps=0 PASS\ncase=5 threw=1 live_buffers=0 live_memory=0 maps=0 PASS\ncase=6 threw=1 live_buffers=0 live_memory=0 maps=0 PASS\ndevice_need all present: \"\" PASS\ndevice_need 32 lanes: \"\" PASS\ndevice_need 16 lanes: \"has subgroups narrower than 32 lanes\" PASS\ndevice_need 96 lanes: \"has an unsupported subgroup size\" PASS\ndevice_need no subgroup arithmetic: \"has no subgroup arithmetic\" PASS\ndevice_need no subgroup shuffle: \"has no subgroup shuffles\" PASS\ndevice_need no timeline semaphores: \"has no timeline semaphores\" PASS\ndevice_need no dynamic indexing: \"cannot index storage buffer arrays dynamically\" PASS\ndevice_need no 16-bit integers: \"has no 16-bit integer arithmetic\" PASS\ndevice_need no 8-bit integers: \"has no 8-bit integer arithmetic\" PASS\ndevice_need no 16-bit storage: \"has no 16-bit storage buffer access\" PASS\ndevice_need no 8-bit storage: \"has no 8-bit storage buffer access\" PASS\nattention head widths against 32- and 64-lane subgroups PASS\ninteger-dot kernels only with the integer dot product PASS\ntable views of 320001536 rows of 90 bytes from 0 at a range of 4294967295: 7 PASS\ntable views of 320001536 rows of 90 bytes from 4096 at a range of 2147483647: 14 PASS\ntable views of 70000000 rows of 64 bytes from 0 at a range of 4294967295: 2 PASS\ntable views of 248320 rows of 2720 bytes from 0 at a range of 4294967295: 1 PASS\ntable views of 1000 rows of 64 bytes from 12 at a range of 4294967295: 1 PASS\ntable views of 1 rows of 4096 bytes from 0 at a range of 4294967295: 1 PASS\nvulkan-buffer: 30 cases, 0 failures (fake API; no device)\n<end of output>\nTest time =   0.03 sec\n----------------------------------------------------------\nTest Passed.\n\"vulkan-buffer\" end time: Oct 26 02:05 FLE Standard Time\n\"vulkan-buffer\" time elapsed: 00:00:00\n----------------------------------------------------------\n\n65/89 Testing: vulkan-float-controls\n65/89 Test: vulkan-float-controls\nCommand: \"C:/Users/Marko/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake/Release/llmx-vulkan-lifetime-test.exe\" \"--float-controls\"\nDirectory: C:/Users/Marko/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake\n\"vulkan-float-controls\" start time: Oct 26 02:05 FLE Standard Time\nOutput:\n----------------------------------------------------------\nfloat controls: 488 prepared modules, 392 missing-property refusals, 0 failures\n<end of output>\nTest time =   0.02 sec\n----------------------------------------------------------\nTest Passed.\n\"vulkan-float-controls\" end time: Oct 26 02:05 FLE Standard Time\n\"vulkan-float-controls\" time elapsed: 00:00:00\n----------------------------------------------------------\n\n66/89 Testing: vulkan-float-controls-device\n66/89 Test: vulkan-float-controls-device\nCommand: \"C:/Users/Marko/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake/Release/llmx-vulkan-lifetime-test.exe\" \"--float-controls-device\"\nDirectory: C:/Users/Marko/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake\n\"vulkan-float-controls-device\" start time: Oct 26 02:05 FLE Standard Time\nOutput:\n----------------------------------------------------------\nfloat controls: 244 actual vkCreateShaderModule calls, 0 failures\n<end of output>\nTest time =   0.17 sec\n----------------------------------------------------------\nTest Passed.\n\"vulkan-float-controls-device\" end time: Oct 26 02:05 FLE Standard Time\n\"vulkan-float-controls-device\" time elapsed: 00:00:00\n----------------------------------------------------------\n\nEnd testing: Oct 26 02:05 FLE Standard Time\n",
+  "ctest_detail": "Start testing: Oct 26 02:05 FLE Standard Time\n----------------------------------------------------------\n61/89 Testing: mxfp4-vulkan\n61/89 Test: mxfp4-vulkan\nCommand: \"<home>/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake/Release/llmx-mxfp4-vulkan-test.exe\"\nDirectory: <home>/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake\n\"mxfp4-vulkan\" start time: Oct 26 02:05 FLE Standard Time\nOutput:\n----------------------------------------------------------\ndispatched: embed_mxfp4\ndispatched: matmul_reduce\ndispatched: matmul_reduce_mxfp4\ndispatched: matmul_reduce_mxfp4 head\ndispatched: matmul_row_f32\ndispatched: matmul_row_f32_1col\ndispatched: matmul_row_mxfp4_dot\ndispatched: matmul_row_mxfp4_dot head\ndispatched: matmul_row_mxfp4_dot_1col\ndispatched: matmul_row_mxfp4_dot_1col head\ndispatched: matmul_row_mxfp4_dot_grouped\ndispatched: matmul_row_mxfp4_float_x\ndispatched: matmul_row_mxfp4_float_x head\ndispatched: matmul_row_mxfp4_float_x_1col\ndispatched: matmul_row_mxfp4_float_x_1col head\ndispatched: matmul_row_mxfp4_float_x_grouped\ndispatched: matmul_tile_bf16_small\ndispatched: matmul_tile_mxfp4_bf16_small\ndispatched: matmul_tile_mxfp4_bf16_small head\ndispatched: matmul_tile_mxfp4_small\ndispatched: matmul_tile_mxfp4_small head\ndispatched: matmul_tile_small\ndispatched: moe_combine\ndispatched: moe_group\ndispatched: quantize_x\ndispatched: quantize_x head\nMXFP4 policy paths: 577 cases, 1166678 outputs passed\n<end of output>\nTest time =   7.43 sec\n----------------------------------------------------------\nTest Passed.\n\"mxfp4-vulkan\" end time: Oct 26 02:05 FLE Standard Time\n\"mxfp4-vulkan\" time elapsed: 00:00:07\n----------------------------------------------------------\n\n64/89 Testing: vulkan-buffer\n64/89 Test: vulkan-buffer\nCommand: \"<home>/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake/Release/llmx-vulkan-lifetime-test.exe\"\nDirectory: <home>/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake\n\"vulkan-buffer\" start time: Oct 26 02:05 FLE Standard Time\nOutput:\n----------------------------------------------------------\nallocation error VK_ERROR_OUT_OF_DEVICE_MEMORY host_visible=0: vulkan: test allocation GPU: vkAllocateMemory failed with VK_ERROR_OUT_OF_DEVICE_MEMORY for 64 bytes (memory type 0) PASS\nallocation error VK_ERROR_OUT_OF_DEVICE_MEMORY host_visible=1: vulkan: test allocation GPU: vkAllocateMemory failed with VK_ERROR_OUT_OF_DEVICE_MEMORY for 4294967360 bytes (memory type 2) PASS\nallocation error VK_ERROR_OUT_OF_HOST_MEMORY host_visible=0: vulkan: test allocation GPU: vkAllocateMemory failed with VK_ERROR_OUT_OF_HOST_MEMORY for 64 bytes (memory type 0) PASS\nallocation error VK_ERROR_OUT_OF_HOST_MEMORY host_visible=1: vulkan: test allocation GPU: vkAllocateMemory failed with VK_ERROR_OUT_OF_HOST_MEMORY for 4294967360 bytes (memory type 2) PASS\ncase=0 threw=0 live_buffers=0 live_memory=0 maps=0 PASS\ncase=1 threw=1 live_buffers=0 live_memory=0 maps=0 PASS\ncase=2 threw=1 live_buffers=0 live_memory=0 maps=0 PASS\ncase=3 threw=1 live_buffers=0 live_memory=0 maps=0 PASS\ncase=4 threw=1 live_buffers=0 live_memory=0 maps=0 PASS\ncase=5 threw=1 live_buffers=0 live_memory=0 maps=0 PASS\ncase=6 threw=1 live_buffers=0 live_memory=0 maps=0 PASS\ndevice_need all present: \"\" PASS\ndevice_need 32 lanes: \"\" PASS\ndevice_need 16 lanes: \"has subgroups narrower than 32 lanes\" PASS\ndevice_need 96 lanes: \"has an unsupported subgroup size\" PASS\ndevice_need no subgroup arithmetic: \"has no subgroup arithmetic\" PASS\ndevice_need no subgroup shuffle: \"has no subgroup shuffles\" PASS\ndevice_need no timeline semaphores: \"has no timeline semaphores\" PASS\ndevice_need no dynamic indexing: \"cannot index storage buffer arrays dynamically\" PASS\ndevice_need no 16-bit integers: \"has no 16-bit integer arithmetic\" PASS\ndevice_need no 8-bit integers: \"has no 8-bit integer arithmetic\" PASS\ndevice_need no 16-bit storage: \"has no 16-bit storage buffer access\" PASS\ndevice_need no 8-bit storage: \"has no 8-bit storage buffer access\" PASS\nattention head widths against 32- and 64-lane subgroups PASS\ninteger-dot kernels only with the integer dot product PASS\ntable views of 320001536 rows of 90 bytes from 0 at a range of 4294967295: 7 PASS\ntable views of 320001536 rows of 90 bytes from 4096 at a range of 2147483647: 14 PASS\ntable views of 70000000 rows of 64 bytes from 0 at a range of 4294967295: 2 PASS\ntable views of 248320 rows of 2720 bytes from 0 at a range of 4294967295: 1 PASS\ntable views of 1000 rows of 64 bytes from 12 at a range of 4294967295: 1 PASS\ntable views of 1 rows of 4096 bytes from 0 at a range of 4294967295: 1 PASS\nvulkan-buffer: 30 cases, 0 failures (fake API; no device)\n<end of output>\nTest time =   0.03 sec\n----------------------------------------------------------\nTest Passed.\n\"vulkan-buffer\" end time: Oct 26 02:05 FLE Standard Time\n\"vulkan-buffer\" time elapsed: 00:00:00\n----------------------------------------------------------\n\n65/89 Testing: vulkan-float-controls\n65/89 Test: vulkan-float-controls\nCommand: \"<home>/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake/Release/llmx-vulkan-lifetime-test.exe\" \"--float-controls\"\nDirectory: <home>/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake\n\"vulkan-float-controls\" start time: Oct 26 02:05 FLE Standard Time\nOutput:\n----------------------------------------------------------\nfloat controls: 488 prepared modules, 392 missing-property refusals, 0 failures\n<end of output>\nTest time =   0.02 sec\n----------------------------------------------------------\nTest Passed.\n\"vulkan-float-controls\" end time: Oct 26 02:05 FLE Standard Time\n\"vulkan-float-controls\" time elapsed: 00:00:00\n----------------------------------------------------------\n\n66/89 Testing: vulkan-float-controls-device\n66/89 Test: vulkan-float-controls-device\nCommand: \"<home>/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake/Release/llmx-vulkan-lifetime-test.exe\" \"--float-controls-device\"\nDirectory: <home>/Desktop/Projects/llmx/worktrees/vulkan-float-controls-20261026/build-float-controls/final-cmake\n\"vulkan-float-controls-device\" start time: Oct 26 02:05 FLE Standard Time\nOutput:\n----------------------------------------------------------\nfloat controls: 244 actual vkCreateShaderModule calls, 0 failures\n<end of output>\nTest time =   0.17 sec\n----------------------------------------------------------\nTest Passed.\n\"vulkan-float-controls-device\" end time: Oct 26 02:05 FLE Standard Time\n\"vulkan-float-controls-device\" time elapsed: 00:00:00\n----------------------------------------------------------\n\nEnd testing: Oct 26 02:05 FLE Standard Time\n",
   "static_log": "\u02d9\u017ed\u0000e\u0000a\u0000d\u0000-\u0000c\u0000o\u0000d\u0000e\u0000:\u0000 \u00001\u00008\u0000 \u0000f\u0000i\u0000n\u0000d\u0000i\u0000n\u0000g\u0000s\u0000 \u0000(\u0000u\u0000n\u0000u\u0000s\u0000e\u0000d\u0000 \u00001\u0000,\u0000 \u0000t\u0000e\u0000s\u0000t\u0000-\u0000o\u0000n\u0000l\u0000y\u0000 \u00005\u0000,\u0000 \u0000s\u0000h\u0000a\u0000d\u0000e\u0000r\u0000 \u00001\u00002\u0000)\u0000 \u0000a\u0000g\u0000a\u0000i\u0000n\u0000s\u0000t\u0000 \u0000t\u0000h\u0000e\u0000 \u0000l\u0000i\u0000s\u0000t\u0000;\u0000 \u00001\u00009\u0000 \u0000p\u0000l\u0000a\u0000n\u0000t\u0000e\u0000d\u0000 \u0000f\u0000a\u0000u\u0000l\u0000t\u0000s\u0000;\u0000 \u00001\u00008\u0000.\u00007\u0000 \u0000s\u0000 \u0000 \u0000[\u0000o\u0000k\u0000]\u0000\n\u0000\n\u0000d\u0000o\u0000c\u0000s\u0000:\u0000 \u00000\u0000 \u0000f\u0000i\u0000n\u0000d\u0000i\u0000n\u0000g\u0000s\u0000 \u0000(\u0000n\u0000o\u0000n\u0000e\u0000)\u0000 \u0000a\u0000g\u0000a\u0000i\u0000n\u0000s\u0000t\u0000 \u0000t\u0000h\u0000e\u0000 \u0000l\u0000i\u0000s\u0000t\u0000;\u0000 \u00002\u00001\u0000 \u0000p\u0000l\u0000a\u0000n\u0000t\u0000e\u0000d\u0000 \u0000f\u0000a\u0000u\u0000l\u0000t\u0000s\u0000;\u0000 \u00001\u00003\u0000.\u00006\u0000 \u0000s\u0000 \u0000 \u0000[\u0000o\u0000k\u0000]\u0000\n\u0000\n\u0000\n\u0000\n\u0000 \u0000 \u0000d\u0000e\u0000a\u0000d\u0000-\u0000c\u0000o\u0000d\u0000e\u0000 \u0000 \u0000P\u0000A\u0000S\u0000S\u0000\n\u0000\n\u0000 \u0000 \u0000d\u0000o\u0000c\u0000s\u0000 \u0000 \u0000 \u0000 \u0000 \u0000 \u0000 \u0000P\u0000A\u0000S\u0000S\u0000\n\u0000\n\u0000",
   "static_log_sha256": "edf791111d91b0b213ec1f784cc86647ec2a85a6f27de20acba122824e6b9de3",
   "prepared_summary": "float controls: 488 prepared modules, 392 missing-property refusals, 0 failures",

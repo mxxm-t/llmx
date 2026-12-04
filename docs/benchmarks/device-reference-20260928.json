@@ -12,9 +12,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-device-reference-20260928",
+          "<home>\\AppData\\Local\\Temp\\llmx-device-reference-20260928",
           "-B",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-device-reference-check-20260928\\build-final",
+          "<home>\\AppData\\Local\\Temp\\llmx-device-reference-check-20260928\\build-final",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -31,7 +31,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-device-reference-check-20260928\\build-final",
+          "<home>\\AppData\\Local\\Temp\\llmx-device-reference-check-20260928\\build-final",
           "--config",
           "Release",
           "--parallel",
@@ -47,7 +47,7 @@
         "command": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-device-reference-check-20260928\\build-final",
+          "<home>\\AppData\\Local\\Temp\\llmx-device-reference-check-20260928\\build-final",
           "-C",
           "Release",
           "--output-on-failure"
@@ -60,12 +60,12 @@
       {
         "name": "final-suite",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-X",
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-device-reference-check-20260928\\build-final\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-device-reference-check-20260928\\build-final\\Release\\llmx.exe",
           "--only",
           "device-reference,reference-consumer,reference-generator,docs,dead-code,version,f32",
           "--require-tools",
@@ -80,7 +80,7 @@
       {
         "name": "final-help",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-X",
           "utf8",
           "tools/check_device.py",
@@ -94,7 +94,7 @@
     ],
     "commit": "21e4ac6ec09a336623ad6e6fa0b14838582ef412",
     "exe": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-device-reference-check-20260928\\build-final\\Release\\llmx.exe",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-device-reference-check-20260928\\build-final\\Release\\llmx.exe",
       "sha256": "dd4862227cf997473703a694ea403ccd4e6c82f2c3786dd6aa1f94f46ab4e9d0",
       "version": "llmx 0.1.0+g21e4ac6ec09a"
     }
@@ -183,7 +183,7 @@
       ]
     },
     "archive": {
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/device-reference-linux-20260928.tar.gz",
+      "path": "<work>/llmx-p2-x-mxfp4-cpu/device-reference-linux-20260928.tar.gz",
       "sha256": "850dd6ce2b3eff5a91969aed4b8dbd85e5c705224a154649d91edaa7c1ff8d5b",
       "files": [
         {
@@ -247,7 +247,7 @@
     }
   },
   "windows_archive": {
-    "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/device-reference-windows-20260928.tar.gz",
+    "path": "<work>/llmx-p2-x-mxfp4-cpu/device-reference-windows-20260928.tar.gz",
     "sha256": "3a4a849e834b79fb089ce158ff36d7f53c8355a20a356668d8a63f9723085b38",
     "files": [
       "affected-final.log",

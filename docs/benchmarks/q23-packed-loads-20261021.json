@@ -6,26 +6,26 @@
     "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
     "executables": {
       "base": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/q23-packed-loads-20261021/base/build/llmx",
+        "path": "<pool>/llmx-xdev-quant-20261020/q23-packed-loads-20261021/base/build/llmx",
         "sha256": "bdfa2adb6c4ee71481f1a8567365c15bd6ce0b312534525a7566813be740f396",
         "version": "llmx 0.1.0+unknown numerics 65a92e0e99ad0e13"
       },
       "candidate": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/q23-packed-loads-20261021/candidate/build/llmx",
+        "path": "<pool>/llmx-xdev-quant-20261020/q23-packed-loads-20261021/candidate/build/llmx",
         "sha256": "a18aeb6e1569561e2f56db2af0e623323b6b1e9d2cf906d5b65b5a0100fba465",
         "version": "llmx 0.1.0+unknown numerics 170c39dc3c749ce4"
       }
     },
     "source_arms": {
       "base": {
-        "tree": "/zpool1/llmx-xdev-quant-20261020/q23-packed-loads-20261021/base",
-        "manifest": "/zpool1/llmx-xdev-quant-20261020/q23-packed-loads-20261021/screen/measurement-sources.json",
+        "tree": "<pool>/llmx-xdev-quant-20261020/q23-packed-loads-20261021/base",
+        "manifest": "<pool>/llmx-xdev-quant-20261020/q23-packed-loads-20261021/screen/measurement-sources.json",
         "revision": "e8d1737eea8c199da111826c163d57cec544b60e",
         "library_sha256": "73f6ea8c931eae038683bec5a8fed9a6a5dc19168d2301cd8535def2cae2fe4e"
       },
       "candidate": {
-        "tree": "/zpool1/llmx-xdev-quant-20261020/q23-packed-loads-20261021/candidate",
-        "manifest": "/zpool1/llmx-xdev-quant-20261020/q23-packed-loads-20261021/screen/measurement-sources.json",
+        "tree": "<pool>/llmx-xdev-quant-20261020/q23-packed-loads-20261021/candidate",
+        "manifest": "<pool>/llmx-xdev-quant-20261020/q23-packed-loads-20261021/screen/measurement-sources.json",
         "revision": "e8d1737ee+packed-loads",
         "library_sha256": "5baa0d8db83b0401df45ec91480ea4d1ced8746c7f098c813af86bd32915e2c8"
       }
@@ -53,7 +53,7 @@
       {
         "model": "qwen3-q2_k",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
           "bytes": 296238784,
           "sha256": "26d035ea15c4a2853e8d20ffc56a76f6164e17dbb6c9e532c5766700c404519d",
           "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -80,7 +80,7 @@
       {
         "model": "qwen3-q3_k_s",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
           "bytes": 323075776,
           "sha256": "1d61e10a443e3e335a979eecde30bab6c2489a1e876632e22e0695178d368b67",
           "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -107,7 +107,7 @@
       {
         "model": "qwen3-q8_0",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
           "bytes": 639446688,
           "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
         },
@@ -448,7 +448,7 @@
       {
         "model": "qwen3-q2_k",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
           "bytes": 296238784,
           "sha256": "26d035ea15c4a2853e8d20ffc56a76f6164e17dbb6c9e532c5766700c404519d",
           "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -473,7 +473,7 @@
       {
         "model": "qwen3-q3_k_s",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
           "bytes": 323075776,
           "sha256": "1d61e10a443e3e335a979eecde30bab6c2489a1e876632e22e0695178d368b67",
           "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -1233,7 +1233,7 @@
     "hf/summary.json": "22f678fc37d0de136a6ca3cc48dc609a8e9a2048b0b37e75f4972c97b6b1bd5c",
     "hf/terminal-evidence.tar.gz": "25a511deb4de2896b6ed83f03ea33166efcbb6004d412f25aa82433a98d5e9fb"
   },
-  "rig_root": "/zpool1/llmx-xdev-quant-20261020/q23-packed-loads-20261021",
+  "rig_root": "<pool>/llmx-xdev-quant-20261020/q23-packed-loads-20261021",
   "markdown_review": {
     "base": "307a91d1d",
     "count": 117,
@@ -1270,11 +1270,11 @@
       "docs/USAGE.md": "41ba1502dd05b2b9da506b56277c00d930340ba76e54d7cd82aa1246dc77641f",
       "docs/VULKAN.md": "3060f0b71338eff2a3d5e8a3397f650f8c9fa98d8f96521659206b150a3f79a5",
       "docs/benchmarks/attention-coverage-20260925/README.md": "3bd8d8bae1e3dc6d6768761354ef864e5a421602f9febb35c7ae55dc87ae9a26",
-      "docs/benchmarks/backend-audit-20260925/README.md": "161f6a46c87e552bcbc2f7589bcde50d053986215740a6610fc29d5b91273c84",
+      "docs/benchmarks/backend-audit-20260925/README.md": "146def9e51d70f58fcb1b469fa2235ecc9a3e09c48e64605e17eb7ee20d92ed9",
       "docs/benchmarks/cpu-activation-final-perf-20260925/README.md": "96cf9f0a6f19e5ccf8e697c5559dd983887950d0420ea1b792209dd074370de4",
       "docs/benchmarks/cpu-activation-final-perf-20260925/review/cli-analysis-20260925T023611951658Z/summary.md": "4e16f34c535fe463000d59fdf365a2d6c4356ca5dbff2832c39e1f569f04fc63",
       "docs/benchmarks/cpu-activation-final-perf-20260925/review/common-analysis-20260925T022107018446Z/summary.md": "f4921d5e7df6659a85f8f5d2d0c20ff816f60420038a32195c2e5cf8e4d80ce1",
-      "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md": "9b8dc6df58ec701f2afbd79232c469abe2c7ac829b5de580f36d4481bbc8612e",
+      "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md": "903327e0b12cf667917cf7325541e87810ba316a220ab7cac418ab9c1c4c79f2",
       "docs/benchmarks/cpu-activation-range-perf-20260924/raw-completion/README.md": "66e60ef98656aa22664b3756bb6089877d46f2739d653ba39025f78f016a8971",
       "docs/benchmarks/cpu-kernels-cleanup-20260926/README.md": "4f780de740f50f297049bc009a71d7561fc553adff5f5c04e3f22f08d9bef0af",
       "docs/benchmarks/dtype-cpu-final-20261002.md": "fc06f79dad3768b91087859cc0e5c5a9a8711f4823f23f52f77081121e79a5e5",
@@ -1368,9 +1368,9 @@
     "scope": "Windows/Radeon exact frozen e8d archive vs fresh e8d plus three verified experimental shader overlays; no timing/fullsuite/HF regeneration.",
     "build_provenance": {
       "base": {
-        "source_directory": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-row-int16\\windows\\candidate",
-        "build_directory": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-row-int16\\windows\\candidate-build",
-        "source_manifest_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-row-int16\\windows\\candidate-source.json",
+        "source_directory": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-row-int16\\windows\\candidate",
+        "build_directory": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-row-int16\\windows\\candidate-build",
+        "source_manifest_path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-row-int16\\windows\\candidate-source.json",
         "source_manifest_sha256": "107f1911bf7b6af508f6cf5fedfe281206a6e8eff0d26c69dfb97ca9926b3468",
         "version": "llmx 0.1.0+unknown numerics 65a92e0e99ad0e13",
         "binaries": {
@@ -1382,9 +1382,9 @@
         }
       },
       "candidate": {
-        "source_directory": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-packed-loads\\windows\\candidate",
-        "build_directory": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-packed-loads\\windows\\candidate-build",
-        "source_manifest_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-packed-loads\\windows\\candidate-source.json",
+        "source_directory": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-packed-loads\\windows\\candidate",
+        "build_directory": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-packed-loads\\windows\\candidate-build",
+        "source_manifest_path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-packed-loads\\windows\\candidate-source.json",
         "source_manifest_sha256": "19b8ed220c0ea29156376c19b29dd71b31a0f9aa015c4d76666d4677fbbe9e42",
         "version": "llmx 0.1.0+unknown numerics 170c39dc3c749ce4",
         "binaries": {

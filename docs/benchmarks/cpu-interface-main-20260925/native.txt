@@ -1,4 +1,4 @@
-Test project C:/Users/Marko/AppData/Local/Temp/llmx-cpu-interface-main-20260925/build
+Test project <home>/AppData/Local/Temp/llmx-cpu-interface-main-20260925/build
       Start  1: hub-manifest
  1/21 Test  #1: hub-manifest .....................   Passed    0.09 sec
       Start  2: hub-pull

@@ -21,9 +21,9 @@
     "scope": "Integration only. No new build or numerical/performance qualification implied."
   },
   "build_receipt": {
-    "worktree": "C:/Users/Marko/Desktop/Projects/llmx/worktrees/q2-maind364-20261103",
+    "worktree": "<home>/Desktop/Projects/llmx/worktrees/q2-maind364-20261103",
     "commit": "9cd51acb7394b6028c17fd2ab818ef7f345291fc",
-    "build_dir": "C:/Users/Marko/Desktop/Projects/llmx/worktrees/q2-maind364-20261103/build-q2-j-current",
+    "build_dir": "<home>/Desktop/Projects/llmx/worktrees/q2-maind364-20261103/build-q2-j-current",
     "generator": "Visual Studio 18 2026",
     "config": "Release",
     "options": [

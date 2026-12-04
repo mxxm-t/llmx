@@ -37,7 +37,7 @@
     "gpu_exposed": false,
     "receipt_path": "scratch/q2-column32-micro-v1/build-out/receipt.json",
     "receipt_sha256": "44336436cfd33d9f11e4f42b4b5f69c907648ff37623a7ca00d7321ad3139f78",
-    "candidate_build_path_remote": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-column32-micro-v1/candidate/build/",
+    "candidate_build_path_remote": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-column32-micro-v1/candidate/build/",
     "raw_logs_and_receipt_local": "scratch/q2-column32-micro-v1/",
     "log_sha256": "412ab5026b3205f56080e02843c1090cca287cbb7d7ac2f0c3e30ccca8122ae4",
     "container_removed": true,
@@ -238,7 +238,7 @@
       "candidate": "matmul_tile_q2_0_dot_tall_32col"
     },
     "raw_artifacts_local": "scratch/q2-column32-micro-v1/run-out-v1/",
-    "raw_artifacts_remote": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-column32-micro-v1/run-out-v1/",
+    "raw_artifacts_remote": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-column32-micro-v1/run-out-v1/",
     "container_removed": true
   },
   "activity": {

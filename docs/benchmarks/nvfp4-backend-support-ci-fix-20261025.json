@@ -369,7 +369,7 @@
     "calls": [
       {
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\bllnvr\\Release\\llmx-backend-errors-test.exe"
+          "<home>\\Desktop\\Projects\\llmx\\bllnvr\\Release\\llmx-backend-errors-test.exe"
         ],
         "exit_code": 1,
         "seconds": 0.11926984786987305
@@ -378,7 +378,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-backend-error-fix",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-backend-error-fix",
           "--config",
           "Release",
           "--target",
@@ -393,7 +393,7 @@
         "command": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-backend-error-fix",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-backend-error-fix",
           "-C",
           "Release",
           "-R",

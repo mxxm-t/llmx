@@ -8,15 +8,15 @@
   "reference_audit_sha256": "8c0ef2122e649df8b6198ed1a853143cbe5f321de4a3cded118e941bf1244a07",
   "source_receipts": {
     "tq-main-default-short-20261024": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-main-default-short-20261024\\results.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-main-default-short-20261024\\results.json",
       "sha256": "7095ece12142b21795f7d74c03ed86bf773437ac5d04afb9cfa05daf5125b6d9"
     },
     "tq-main-default-short-retry-20261024": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-main-default-short-retry-20261024\\results.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-main-default-short-retry-20261024\\results.json",
       "sha256": "9039b474bd8baedc2a6beb7f345606b7db5bb1f793e44acc616f4b550ac071d8"
     },
     "tq-short-policy-isolation-20261024": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-policy-isolation-20261024\\results.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-short-policy-isolation-20261024\\results.json",
       "sha256": "151e59166624acba764f72fd5cf003da2dbcc09cc1d8cf34ef0c2b1ce3a194cb"
     }
   },
@@ -46,7 +46,7 @@
         "absolute_nll_delta": 0.0306293356,
         "continuous_bound": 0.01,
         "ranking": "top-1 6/6; top-5 set 6/6; exact order 5/6",
-        "log_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-main-default-short-retry-20261024\\tq1-0-cpu.log",
+        "log_path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-main-default-short-retry-20261024\\tq1-0-cpu.log",
         "hf_mean_nll": 16.52482490256211
       },
       {
@@ -65,7 +65,7 @@
         "absolute_nll_delta": 0.030635159,
         "continuous_bound": 0.01,
         "ranking": "top-1 6/6; top-5 set 6/6; exact order 5/6",
-        "log_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-main-default-short-retry-20261024\\tq2-0-cpu.log",
+        "log_path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-main-default-short-retry-20261024\\tq2-0-cpu.log",
         "hf_mean_nll": 16.524830726029982
       }
     ],
@@ -77,10 +77,10 @@
     "status": "completed",
     "model": "TQ1_0",
     "pins": {
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-3ac-integration-20261024\\build-vulkan\\Release\\llmx.exe": "4e75f752c903a2af6a06274ba521522633e0d94285fcc086ae07cd5a7fe5211d",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-model-cache\\models--Majipa--Qwen3-0.6B-GGUF-Quantized\\snapshots\\6df0b3e98df0fd81c85f3eb94215c1aa50470b53\\Qwen3-0.6B-TQ1_0.gguf": "e505d615403d960c79f3a970912c61e41bf32f33e0ec29060fe265fbabdc9812",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-short-ref-prep-v1\\run-40084648588\\tq1-0-unpacked\\tq1-0\\tq1-0-file-exact\\baseline_perplexity.json": "178a123bddd334b88492d0200fb2c72735b91e58bc7cf2bc68deacccb755ecb8",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-3ac-integration-20261024\\tests\\common.py": "a17e58bfc33dfb699c77d722101e3ac69d11cd810fab9ff5bb22c4ed8663d916"
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-3ac-integration-20261024\\build-vulkan\\Release\\llmx.exe": "4e75f752c903a2af6a06274ba521522633e0d94285fcc086ae07cd5a7fe5211d",
+      "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-model-cache\\models--Majipa--Qwen3-0.6B-GGUF-Quantized\\snapshots\\6df0b3e98df0fd81c85f3eb94215c1aa50470b53\\Qwen3-0.6B-TQ1_0.gguf": "e505d615403d960c79f3a970912c61e41bf32f33e0ec29060fe265fbabdc9812",
+      "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-short-ref-prep-v1\\run-40084648588\\tq1-0-unpacked\\tq1-0\\tq1-0-file-exact\\baseline_perplexity.json": "178a123bddd334b88492d0200fb2c72735b91e58bc7cf2bc68deacccb755ecb8",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-3ac-integration-20261024\\tests\\common.py": "a17e58bfc33dfb699c77d722101e3ac69d11cd810fab9ff5bb22c4ed8663d916"
     },
     "threads": 6,
     "tokens": 247,

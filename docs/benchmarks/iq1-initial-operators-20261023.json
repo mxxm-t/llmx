@@ -1,7 +1,7 @@
 {
   "scope": "Development checkpoint: independent CPU format, CPU/Radeon operators and ordinary tiny HF F32 checks. No merge, released-model or performance qualification.",
   "base": "a93d7925de32bc77da86bb4b692bad3acd5e1fd6",
-  "worktree": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-pair-20261023",
+  "worktree": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-pair-20261023",
   "source_sha256": {
     "CMakeLists.txt": "7f6b8be725ac9bbd86c5fb011716c25dc63e595a33beee0d37c93ce827495c7f",
     "cmake/tests.cmake": "97d744990f1745ba1b96daa3d677c9859456239c8de1631210526e00ed75973a",

@@ -42,12 +42,12 @@
         "argv": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927",
           "-B",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1",
           "-G",
           "Visual Studio 18 2026",
-          "-DLLMX_PROBE_SOURCE=C:/Users/Marko/AppData/Local/Temp/llmx-vulkan-activation-20260927"
+          "-DLLMX_PROBE_SOURCE=<home>/AppData/Local/Temp/llmx-vulkan-activation-20260927"
         ],
         "started": "2026-09-27T19:44:36.806006",
         "completed": "2026-09-27T19:44:40.667278",
@@ -58,7 +58,7 @@
         "argv": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1",
           "--config",
           "Release",
           "--parallel",
@@ -75,7 +75,7 @@
       {
         "name": "candidate-producer",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1\\Release\\producer\\llmx.exe"
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1\\Release\\producer\\llmx.exe"
         ],
         "started": "2026-09-27T19:45:21.604381",
         "completed": "2026-09-27T19:45:22.018986",
@@ -84,7 +84,7 @@
       {
         "name": "candidate-fused",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1\\Release\\fused\\llmx.exe"
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1\\Release\\fused\\llmx.exe"
         ],
         "started": "2026-09-27T19:45:22.041705",
         "completed": "2026-09-27T19:45:22.773405",
@@ -93,8 +93,8 @@
       {
         "name": "candidate-ordinary",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1\\Release\\ordinary\\llmx.exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\windows-producer-01\\candidate.bin"
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1\\Release\\ordinary\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\windows-producer-01\\candidate.bin"
         ],
         "started": "2026-09-27T19:45:22.800991",
         "completed": "2026-09-27T19:45:23.531008",
@@ -105,12 +105,12 @@
         "argv": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927",
           "-B",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-base-r1",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-base-r1",
           "-G",
           "Visual Studio 18 2026",
-          "-DLLMX_PROBE_SOURCE=C:/Users/Marko/AppData/Local/Temp/llmx-vulkan-activation-base-20260927"
+          "-DLLMX_PROBE_SOURCE=<home>/AppData/Local/Temp/llmx-vulkan-activation-base-20260927"
         ],
         "started": "2026-09-27T19:45:23.531008",
         "completed": "2026-09-27T19:45:26.537393",
@@ -121,7 +121,7 @@
         "argv": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-base-r1",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-base-r1",
           "--config",
           "Release",
           "--parallel",
@@ -136,8 +136,8 @@
       {
         "name": "base-ordinary",
         "argv": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-base-r1\\Release\\ordinary\\llmx.exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\windows-producer-01\\base.bin"
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-base-r1\\Release\\ordinary\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\windows-producer-01\\base.bin"
         ],
         "started": "2026-09-27T19:45:37.550065",
         "completed": "2026-09-27T19:45:37.952525",
@@ -146,25 +146,25 @@
     ],
     "binaries": {
       "candidate-producer": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1\\Release\\producer\\llmx.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1\\Release\\producer\\llmx.exe",
         "sha256": "53ab50b73a7aa9c7c9b58510e49142915ec85e16f9869f72b3f07d67087601ac",
         "mtime": 1790527496.7237947,
         "newest_source_mtime": 1790527325.0864727
       },
       "candidate-fused": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1\\Release\\fused\\llmx.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1\\Release\\fused\\llmx.exe",
         "sha256": "a6970ace60cc374fc364931dcbe3b66c302d06492966903419f53f29a388d560",
         "mtime": 1790527509.0259223,
         "newest_source_mtime": 1790527325.0864727
       },
       "candidate-ordinary": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1\\Release\\ordinary\\llmx.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-candidate-r1\\Release\\ordinary\\llmx.exe",
         "sha256": "09db25ba83208d947cb5f16f4234bc134c82c9d6f49e2cd1b4a5d2c4bd218ddb",
         "mtime": 1790527521.5240557,
         "newest_source_mtime": 1790527325.0864727
       },
       "base-ordinary": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-base-r1\\Release\\ordinary\\llmx.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\build-base-r1\\Release\\ordinary\\llmx.exe",
         "sha256": "817846969b1639119a5e618d4e15725ca91de947c5f88feea9871d595fb8dff3",
         "mtime": 1790527537.4728382,
         "newest_source_mtime": 1790527326.979875
@@ -185,7 +185,7 @@
     "completed": "2026-09-27T19:45:37.969604"
   },
   "archive": {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\vulkan-activation-radeon-20260927.tar.gz",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-vulkan-activation-evidence-20260927\\vulkan-activation-radeon-20260927.tar.gz",
     "sha256": "12b5984c4da16cc43784d4f64ee3441dbb39776a14b02016811fdadf29a8ed7b",
     "size": 5168227
   },

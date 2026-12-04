@@ -39,7 +39,7 @@
     "build-nvfp4-scaled-cpu-tp2/cpu-tp2-f32-execution.json": "86474be82ca4bc9d777488a6809f1b718f3ea5aaa43c9891b5cd88002679ae5a"
   },
   "markdown_review": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-scaled-hf-markdown-review-20261025.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-scaled-hf-markdown-review-20261025.json",
     "sha256": "94a9505ff3c122745711a7041ee1f99fea6f14b331f369f06a929d7d218626ca"
   },
   "open": [

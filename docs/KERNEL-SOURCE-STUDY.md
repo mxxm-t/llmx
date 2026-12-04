@@ -54,7 +54,7 @@ Wave width stays a skeleton parameter, and matrix units (MFMA, WMMA, IMMA, coope
 
 ## Microbenchmarks (2026-11-29)
 
-The prototype is outside the tree, on the rig in `/opt/claude-work/ksrc1`: one value-only body header, a HIP skeleton file and a GLSL skeleton file.
+The prototype is outside the tree, on the rig in `<work>/ksrc1`: one value-only body header, a HIP skeleton file and a GLSL skeleton file.
 Arm A writes the arithmetic inline in each skeleton; arm B calls the shared header; nothing else differs between the arms of a backend.
 The kernels are simplified stand-ins with production shapes, not the tuned kernels: Q8_0 rows (5120 rows of 17408, two lanes a block, int8 twin, a 64-lane xor tree, 100.3 MB read), an int8 prompt tile (64 by 64, 4 by 4 a thread, k-major shared, M 5120, N 512, K 5120) and attention decode (8 heads, 16384 tokens of F16 K and V, head size 128, online softmax and an in-wave merge, 67.1 MB read).
 One MI50 (renderD130), ROCm 7.2.1 `hipcc -O3 -ffp-contract=off` for gfx906, RADV Mesa 25.0.7 with subgroup 64 and `glslc --target-env=vulkan1.2 -O`; each figure is the median of 30 launches, three interleaved A/B rounds in one timing-lock hold.

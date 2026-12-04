@@ -6,7 +6,7 @@
   "seconds": 167.80870056152344,
   "model": {
     "file": "Qwen3-8B-Q2_0-grid-mse.gguf",
-    "source": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-convert-v1/out-convert-v2/Qwen3-8B-Q2_0-grid-mse.gguf",
+    "source": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-convert-v1/out-convert-v2/Qwen3-8B-Q2_0-grid-mse.gguf",
     "sha256": "3882b2cf5ace23cc984891d9fc697f1c317a06a2f3e68d12e974cbd3de4353c5",
     "bytes": 2310747584
   },

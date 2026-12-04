@@ -1,6 +1,6 @@
 {
  "note": "Raw payload moved out of the repository; the numbers and structure are kept here.",
- "raw_archive": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-evidence\\repo-slim-20260921\\cpu-worker-placement-20260920.json",
+ "raw_archive": "<home>\\Desktop\\Projects\\llmx-evidence\\repo-slim-20260921\\cpu-worker-placement-20260920.json",
  "raw_bytes": 2534244,
  "raw_sha256": "11eb1362e507657c615304b720105f25a835e90cc4285d377a25ed2c04e3bed6",
  "summary": {
@@ -24,17 +24,17 @@
     "kv": "F32",
     "pp_tokens": 215,
     "tg_tokens": 32,
-    "tokens": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+    "tokens": "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
     "tokens_sha256": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59",
     "models": [
      {
       "name": "0.6b",
-      "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
      },
      {
       "name": "8b",
-      "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+      "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
       "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6"
      }
     ],
@@ -65,10 +65,10 @@
       "model": "8b",
       "arm": "fixed",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-worker-placement\\placement-model.exe",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-worker-placement\\timing\\8b-pair-1-fixed.f32",
+       "<home>\\AppData\\Local\\Temp\\llmx-cpu-worker-placement\\placement-model.exe",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+       "<home>\\AppData\\Local\\Temp\\llmx-cpu-worker-placement\\timing\\8b-pair-1-fixed.f32",
        "fixed"
       ],
       "started": "2026-09-20T01:05:43.242639+00:00",
@@ -674,10 +674,10 @@
       "model": "8b",
       "arm": "fixed",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-worker-placement\\placement-model.exe",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-worker-placement\\timing\\8b-pair4-fixed.f32",
+       "<home>\\AppData\\Local\\Temp\\llmx-cpu-worker-placement\\placement-model.exe",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+       "<home>\\AppData\\Local\\Temp\\llmx-cpu-worker-placement\\timing\\8b-pair4-fixed.f32",
        "fixed"
       ],
       "started": "2026-09-20T01:12:34.269021+00:00",
@@ -1282,13 +1282,13 @@
    "models": [
     {
      "name": "0.6b",
-     "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+     "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
      "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
      "bytes": 639446688
     },
     {
      "name": "8b",
-     "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+     "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
      "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
      "bytes": 8709518112
     }
@@ -1454,7 +1454,7 @@
      "bytes": 591,
      "sha256": "4d6baa42f01df7d91e22a0de255d89e439c4011cf86d5c9ffeb1573e7170d33f",
      "encoding": "utf-8",
-     "content": "@echo off\r\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"C:/Users/Marko/AppData/Local/Temp/llmx-cpu-worker-placement/src\" \"C:/Users/Marko/AppData/Local/Temp/llmx-cpu-worker-placement/model.cpp\" /Fe:... [591 chars]"
+     "content": "@echo off\r\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"<home>/AppData/Local/Temp/llmx-cpu-worker-placement/src\" \"<home>/AppData/Local/Temp/llmx-cpu-worker-placement/model.cpp\" /Fe:... [591 chars]"
     },
     "last": {
      "path": "review/checkpoint-docs-review.json",

@@ -23,7 +23,7 @@
     "image_id": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
     "model": {
       "bytes": 578052704,
-      "path": "/zpool1/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+      "path": "<pool>/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
       "sha256": "71a0a29da9481f51d8e301f8ffb67feec1627cd18e92183a1f3918b0a7c35728"
     },
     "verified_arms": {
@@ -31,27 +31,27 @@
         "binaries": {
           "llmx": {
             "bytes": 12779456,
-            "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx",
+            "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx",
             "sha256": "f363fd8e588edf7f09bc9adf5d8962d1f80f7371cc800047ac43b984bfb0f732"
           },
           "llmx-backend-vulkan-test": {
             "bytes": 10526912,
-            "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx-backend-vulkan-test",
+            "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx-backend-vulkan-test",
             "sha256": "c213ff9865cad7b3cd741faf3ba7225e0f535f72dd8c1623fe4fdb4d20e5cca3"
           },
           "llmx-model-logits": {
             "bytes": 10943432,
-            "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx-model-logits",
+            "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx-model-logits",
             "sha256": "343d85b721b1fa8a2983fca22c5ae8a95157ed29836e6c166c371bdc7488a923"
           },
           "llmx-nvfp4-test": {
             "bytes": 9763320,
-            "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx-nvfp4-test",
+            "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx-nvfp4-test",
             "sha256": "d00d61b2fdd789af66d5d2450be3af48cde008bae347e4f8cbac05227f5b8104"
           },
           "llmx-vulkan-lifetime-test": {
             "bytes": 9433656,
-            "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx-vulkan-lifetime-test",
+            "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx-vulkan-lifetime-test",
             "sha256": "1ce53ffc8de1a0568d49a612fee74bea9b530b499af9344d29e091e5122973ba"
           }
         },
@@ -65,12 +65,12 @@
         "binaries": {
           "llmx": {
             "bytes": 12779456,
-            "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/control/build/llmx",
+            "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/control/build/llmx",
             "sha256": "1ee9cbce552d565da83380c61929aa69fb74bcbe90803bd7e1853b906c0ad473"
           },
           "llmx-model-logits": {
             "bytes": 10943432,
-            "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/control/build/llmx-model-logits",
+            "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/control/build/llmx-model-logits",
             "sha256": "7973394e6be14564614edfdbd456b625acf61877f14fe83cadb433a6a9b53c55"
           }
         },
@@ -1490,7 +1490,7 @@
     }
   ],
   "monitoring": {
-    "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+    "path": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
     "sha256": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
     "exit": 0,
     "ok": true,

@@ -3973,9 +3973,9 @@
       "--device",
       "/dev/dri/renderD134",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-two-row-cluster32-native-v1/out/build:/build:ro",
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-two-row-cluster32-native-v1/out/build:/build:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-two-row-cluster32-native-v1/out/native-out:/out:rw",
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-two-row-cluster32-native-v1/out/native-out:/out:rw",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "python3",
       "-B",
@@ -4101,9 +4101,9 @@
             "/dev/dri/renderD133",
             "/dev/dri/renderD136",
             "/dev/dri/renderD137",
-            "/zpool1/llmx-serve/flash-5673d3c25",
-            "/zpool1/llmx-serve/flash-5673d3c25/disk",
-            "/zpool1/models"
+            "<pool>/llmx-serve/flash-5673d3c25",
+            "<pool>/llmx-serve/flash-5673d3c25/disk",
+            "<pool>/models"
           ],
           "passed": true
         },
@@ -4189,9 +4189,9 @@
             "/dev/dri/renderD133",
             "/dev/dri/renderD136",
             "/dev/dri/renderD137",
-            "/zpool1/llmx-serve/flash-5673d3c25",
-            "/zpool1/llmx-serve/flash-5673d3c25/disk",
-            "/zpool1/models"
+            "<pool>/llmx-serve/flash-5673d3c25",
+            "<pool>/llmx-serve/flash-5673d3c25/disk",
+            "<pool>/models"
           ],
           "passed": true
         },
@@ -19600,7 +19600,7 @@
       "rule_owner_sha256": "a17e58bfc33dfb699c77d722101e3ac69d11cd810fab9ff5bb22c4ed8663d916"
     }
   },
-  "rig_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027",
+  "rig_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027",
   "remaining": [
     "split qualification",
     "other devices",
@@ -19642,17 +19642,17 @@
       "-e",
       "XDG_CACHE_HOME=/tmp/cache",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-two-row-cluster32-v1/rig-out/source:/source:ro",
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-two-row-cluster32-v1/rig-out/source:/source:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-two-row-cluster32-v1/rig-out/build:/b:ro",
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-two-row-cluster32-v1/rig-out/build:/b:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-cluster32-short-v1:/runner:ro",
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-cluster32-short-v1:/runner:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/models:/models:ro",
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/models:/models:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/released-q1-short-v1/out/goldens:/goldens:ro",
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/released-q1-short-v1/out/goldens:/goldens:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-cluster32-short-v1/out:/out:rw",
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-cluster32-short-v1/out:/out:rw",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "sleep",
       "infinity"
@@ -19684,7 +19684,7 @@
       "tests/moe.py": "b84b40727fab61812247080ad7367c437eee6f911d49ef3949d0c7eae133505a",
       "tests/dead_code.py": "18ef5e227e91f75c8c774e79511af3afd88456720222ebd0a8ad932d45ab3ea0",
       "tests/q5_1.py": "1342068f5c95f73a0b8b0dd2a23a9e86b17a5811acb2ca642c5f5a3e2e762b83",
-      "tests/baseline_mxfp4.py": "a68df65f6e1e9f99216bf4e59682ef95c2112f85998e5829ab97bcbafb58240e",
+      "tests/baseline_mxfp4.py": "008668989dcde68bd52f448b6095ea3b67981535b4154addb940260ac05d5f62",
       "tests/tq.py": "cb564e3422f6c8278a3360a5249ec2751802c61d11e6c9376f2393b2bea3f6f7",
       "tests/iq3_s.py": "0bbe43a2a6bddb4d250ee7bbf69c036ffc0f476365cba2f52b5d04257ee20495",
       "tests/arch_boundary.py": "85132c11572a2a9ce534f971d1dded0fa46931980c630c8a06c0781ae8f34b2e",

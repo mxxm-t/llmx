@@ -1308,7 +1308,7 @@
     {
       "model": "qwen3-q2_k",
       "model_pin": {
-        "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
+        "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
         "bytes": 296238784,
         "sha256": "26d035ea15c4a2853e8d20ffc56a76f6164e17dbb6c9e532c5766700c404519d",
         "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -1365,26 +1365,26 @@
     "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
     "executables": {
       "base": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/q2-packed-dot-20261021/base/build/llmx",
+        "path": "<pool>/llmx-xdev-quant-20261020/q2-packed-dot-20261021/base/build/llmx",
         "sha256": "7af428a30ea9736a1c2dbb586f7e6aa13350fd46582212113c335bae1f401d78",
         "version": "llmx 0.1.0+unknown numerics 154dafc6e8e5af9a"
       },
       "candidate": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/q2-packed-dot-20261021/candidate/build/llmx",
+        "path": "<pool>/llmx-xdev-quant-20261020/q2-packed-dot-20261021/candidate/build/llmx",
         "sha256": "5a6400d4e52f883df3a4276c634705cc8c0672eaddec206567ed71988ea8013a",
         "version": "llmx 0.1.0+unknown numerics d0377c18ff16bf7c"
       }
     },
     "source_arms": {
       "base": {
-        "tree": "/zpool1/llmx-xdev-quant-20261020/q2-packed-dot-20261021/base",
-        "manifest": "/zpool1/llmx-xdev-quant-20261020/q2-packed-dot-20261021/screen/measurement-sources.json",
+        "tree": "<pool>/llmx-xdev-quant-20261020/q2-packed-dot-20261021/base",
+        "manifest": "<pool>/llmx-xdev-quant-20261020/q2-packed-dot-20261021/screen/measurement-sources.json",
         "revision": "cbe8d6033-runtime+native-test-override",
         "library_sha256": "6b3b7b7f6e01f0e5b8d384709221ad0acae4511c8dc78d7dfe4f17fbbbb8b7de"
       },
       "candidate": {
-        "tree": "/zpool1/llmx-xdev-quant-20261020/q2-packed-dot-20261021/candidate",
-        "manifest": "/zpool1/llmx-xdev-quant-20261020/q2-packed-dot-20261021/screen/measurement-sources.json",
+        "tree": "<pool>/llmx-xdev-quant-20261020/q2-packed-dot-20261021/candidate",
+        "manifest": "<pool>/llmx-xdev-quant-20261020/q2-packed-dot-20261021/screen/measurement-sources.json",
         "revision": "cbe8d6033+q2-worktree-aaf58354811f",
         "library_sha256": "052ec0f110fcae73de192361683c14f40c9b5030f47923995143e319007f6cf4"
       }
@@ -1421,7 +1421,7 @@
     "Q2_K: 65011712 exact decoded values, 554656 independent embedding/range/product values, 1309 exact row-class pairs; 584 block-int16 calls; F32/BF16 paths checked",
     "Q3_K: 32505856 exact decoded values, 1185512 independent embedding/range/product values, 1309 exact row-class pairs; 586 block-int16 calls; F32/BF16 witnesses checked"
   ],
-  "rig_root": "/zpool1/llmx-xdev-quant-20261020/q2-packed-dot-20261021",
+  "rig_root": "<pool>/llmx-xdev-quant-20261020/q2-packed-dot-20261021",
   "source_snapshot": "cbe8d6033+q2-worktree-aaf58354811f",
   "archive_sha256": "53c9a90fa34230a4a7e2dc0539dd511eefaa1fb10c72a70819d0bb3ed0829b41",
   "shader_controls": {

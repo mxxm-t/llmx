@@ -26,9 +26,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-vulkan",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-vulkan",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -45,7 +45,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-vulkan",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-vulkan",
           "--config",
           "Release",
           "--target",
@@ -126,7 +126,7 @@
     "command": [
       "ctest",
       "--test-dir",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-vulkan",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-vulkan",
       "-C",
       "Release",
       "--output-on-failure",
@@ -141,7 +141,7 @@
   },
   "mutation": {
     "purpose": "negative-control proving the vision mmproj scale-refusal regression catches removal of the format-owner check",
-    "source_root": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
+    "source_root": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
     "source_test": "tests\\arch_qwen3vl_vision.cpp",
     "source_test_sha256": "1f39734dc4c0706fb175635f2a88e7a0b541539c4db1ee3cd01b0eafa8dcc506",
     "overlay_header": "vision-scale-mutant-overlay\\model\\arch\\registry.hpp",
@@ -149,17 +149,17 @@
     "mutant_registry_sha256": "d476712b33fff222effbc6b59b25855a4379b5fcbd3a01427f2c56f4bb6a82f5",
     "mutation": "remove only gguf::weight_scales(m, false); from copied registry.hpp",
     "include_order": [
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-evidence\\vision-scale-mutant-overlay",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\src"
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-evidence\\vision-scale-mutant-overlay",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\src"
     ],
     "compile_policy": "C++17; MSVC /O2 /arch:AVX2 /bigobj and project warning errors; one CMake build worker; no Vulkan",
     "configure": {
       "argv": [
         "cmake",
         "-S",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-evidence\\vision-scale-mutant-project",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-evidence\\vision-scale-mutant-project",
         "-B",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-evidence\\vision-scale-mutant-build",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-evidence\\vision-scale-mutant-build",
         "-DBUILD_TESTING=OFF"
       ],
       "timeout_seconds": 180,
@@ -173,7 +173,7 @@
       "argv": [
         "cmake",
         "--build",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-evidence\\vision-scale-mutant-build",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-evidence\\vision-scale-mutant-build",
         "--config",
         "Release",
         "--parallel",
@@ -188,7 +188,7 @@
     },
     "run": {
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-evidence\\vision-scale-mutant-build\\Release\\vision_scale_mutant.exe"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-main4-evidence\\vision-scale-mutant-build\\Release\\vision_scale_mutant.exe"
       ],
       "timeout_seconds": 90,
       "timed_out": false,

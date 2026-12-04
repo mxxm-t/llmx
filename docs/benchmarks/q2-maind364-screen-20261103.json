@@ -5,14 +5,14 @@
   "audit_script_sha256": "09f3405fe0ba09cbe9b0bd5473f6bad54985ca3a9dfdb20564c021652dd7ba0c",
   "verified_result_file_pins": 21,
   "local_provenance_pins": {
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-main7a46-build/results/build-receipt.json": "0f71414f82f715049c2890db848b1fe1cf636453a1e331f64d62789f0489019a",
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-maind364-build/results/build-receipt.json": "0b6bc0bcd52dc78ef84dde6df0d5cbd0050775143417f7b76b89d087d5b03212"
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-main7a46-build/results/build-receipt.json": "0f71414f82f715049c2890db848b1fe1cf636453a1e331f64d62789f0489019a",
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-maind364-build/results/build-receipt.json": "0b6bc0bcd52dc78ef84dde6df0d5cbd0050775143417f7b76b89d087d5b03212"
   },
   "externally_pinned_payloads_not_local": [
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-main7a46-build/results/build-I/llmx",
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-main7a46-build/results/build-I/llmx-low-bits-test",
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-maind364-build/results/build-J/llmx",
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-maind364-build/results/build-J/llmx-low-bits-test"
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-main7a46-build/results/build-I/llmx",
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-main7a46-build/results/build-I/llmx-low-bits-test",
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-maind364-build/results/build-J/llmx",
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-maind364-build/results/build-J/llmx-low-bits-test"
   ],
   "samples": [
     {
@@ -262,7 +262,7 @@
   ],
   "full_audit_sha256": "eb6f42ce6786fc6d184171c5ab5e7745c839993cb0695aa453d8c53aaa11657d",
   "raw_local": "scratch/q2-prefill-code-table-20261103/model-integration-ef/current-maind364-screen",
-  "raw_remote": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-maind364-screen",
+  "raw_remote": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/current-maind364-screen",
   "source_commit": "a04a408e81e9afc5892ecc3570cf298467927a64",
   "scope": "Short I/J/mx Vulkan screen, not full performance or correctness qualification",
   "q2_modules_note": "15 named modules include Q2_0, TQ2_0 and shared reduction modules; not 15 exclusively Q2_0 modules."

@@ -274,7 +274,7 @@
   "plan": {
     "scope": "Preparation only: bounded tiny Qwen3 whole-versus-layered checks for checkpoint loading and exact Q2_0 GGUF loading; no HF download, build, inference launch, or runtime change by the preparer.",
     "candidate_revision": "7fbe5d33b11d9d296123df369b852f5dd36f96ae",
-    "source_mount": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/landing-20261029/candidate/source",
+    "source_mount": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/landing-20261029/candidate/source",
     "source_pins": {
       "tools/gen_baseline.py": "2210c1a0e9a4bd9e3f4b65f9745988d43cc294fde7211958f10246a80cd9754a",
       "tests/spec_decode.py": "18a6c78c55c862a36e6302c6b257cf98fba397d9745d014758ddec87b119058c",
@@ -292,7 +292,7 @@
     },
     "environment": {
       "image": "sha256:229a2c5bfa27522db7815ea81f9bed70af17ccb9de9fc7ad142b1877b5830d36",
-      "venv": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/hf-reference/venv",
+      "venv": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/hf-reference/venv",
       "versions": {
         "torch": "2.5.1+cpu",
         "transformers": "4.55.2",
@@ -301,7 +301,7 @@
       },
       "network": "none",
       "HF_download_or_cache_mount": false,
-      "reference_overlay": "/zpool1/llmx-xdev-quant-20261020/q1-q2-bf16-calibration-v1/overlay",
+      "reference_overlay": "<pool>/llmx-xdev-quant-20261020/q1-q2-bf16-calibration-v1/overlay",
       "PYTHONPATH": "/reference-overlay"
     },
     "method": {
@@ -386,6 +386,6 @@
     "import_correction": "gen_baseline prepends source/tools during import. Restore reviewed overlay precedence afterward and assert imported layered module path. v3 stopped before inference at unsupported-model check with old module."
   },
   "execution_sha256": "231d5b53e421b49b7e4ed0b31f635b78c46cfcea4daf73004ea522673a68b6e5",
-  "remote_artifacts": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/layered-tiny-v4/out",
+  "remote_artifacts": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/layered-tiny-v4/out",
   "earlier_attempts": "v2 refused transformers5.17 before inference because the existing4.55.2 reference overlay was missing. v3 imported the old source module after gen_baseline changed sys.path, then refused qwen3 before inference. Both results are retained. v4 restores the package overlay and asserts the reviewed layered module path. Runtime and limits unchanged."
 }

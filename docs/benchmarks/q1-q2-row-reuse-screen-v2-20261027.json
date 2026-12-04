@@ -19,11 +19,11 @@
   },
   "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
   "pins": {
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/row-four-v2/build/llmx": "dedef34a6714b2a1e60289a4335195aa47736c79da6c16e4438b5743562b77bf",
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/row-reuse-v2/build/llmx": "29d99971840aa98eb021c83814be6846c9edb977638ab37f1889410eea557321",
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/row-reuse-v2/build/llmx-low-bits-test": "938e04530f013beeb24f08990c4c0cc4d101d737c58f72a9a39f53033d92e48b",
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/models/Boole-1.7B-Q1_0.gguf": "3ea624d8d9c06cf2f056384f86c6ab3ced12a4495158bbc98ba19f0acd8b891d",
-    "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/models/Qwen3-0.6B-Q2_0.gguf": "8e15e65d208fcc4709ec949fd11dc4a8584b4569f53539e6c39cc4d00ecf6a8b"
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/row-four-v2/build/llmx": "dedef34a6714b2a1e60289a4335195aa47736c79da6c16e4438b5743562b77bf",
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/row-reuse-v2/build/llmx": "29d99971840aa98eb021c83814be6846c9edb977638ab37f1889410eea557321",
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/row-reuse-v2/build/llmx-low-bits-test": "938e04530f013beeb24f08990c4c0cc4d101d737c58f72a9a39f53033d92e48b",
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/models/Boole-1.7B-Q1_0.gguf": "3ea624d8d9c06cf2f056384f86c6ab3ced12a4495158bbc98ba19f0acd8b891d",
+    "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/models/Qwen3-0.6B-Q2_0.gguf": "8e15e65d208fcc4709ec949fd11dc4a8584b4569f53539e6c39cc4d00ecf6a8b"
   },
   "version": {
     "before": "llmx 0.1.0+unknown numerics c6e60afdb400f1fa\n",

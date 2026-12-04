@@ -122,10 +122,10 @@
     {
       "file": "Qwen3-0.6B-UD-IQ1_S.gguf",
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-integrated-20261023\\build-integrated-vulkan\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-integrated-20261023\\build-integrated-vulkan\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-models\\Qwen3-0.6B-UD-IQ1_S.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-models\\Qwen3-0.6B-UD-IQ1_S.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -146,10 +146,10 @@
     {
       "file": "Qwen3-0.6B-UD-IQ1_M.gguf",
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-integrated-20261023\\build-integrated-vulkan\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-integrated-20261023\\build-integrated-vulkan\\Release\\llmx.exe",
         "bench",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-models\\Qwen3-0.6B-UD-IQ1_M.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-models\\Qwen3-0.6B-UD-IQ1_M.gguf",
         "--device",
         "vulkan:0",
         "--threads",
@@ -290,7 +290,7 @@
         "--tmpfs",
         "/tmp:rw,size=256m",
         "-v",
-        "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1:/bundle",
+        "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1:/bundle",
         "-w",
         "/bundle/source",
         "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",

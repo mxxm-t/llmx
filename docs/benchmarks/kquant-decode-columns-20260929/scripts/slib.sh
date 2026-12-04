@@ -2,7 +2,7 @@
 # slib.sh: sourced by a lane script, which sets LANE, O, SMI and RENDERS (comma separated renderD numbers) first.
 # llmx_arm NAME TREE MODEL "LEVELS" "EXTRA" "ENVS": TREE/b/llmx serve --max-seqs 64 --threads 6 EXTRA over the lane's cards, one server for all levels, tools/server_load.py from main,
 # closed loop, 128-token prompts and replies with the end of text ignored, greedy, two rounds a level; NAME-L.json/.out per level and NAME.levels (level, CLOCK_MONOTONIC start and end).
-W=/opt/claude-work/llmx-p2-kqcols
+W=<work>/llmx-p2-kqcols
 CPUS=${CPUS:-4-7,12-15}
 TOOL=$W/main/tools/server_load.py
 IMG=llmx-p2-dev:vulkan-ccache
@@ -11,7 +11,7 @@ ndev=$(echo $RENDERS | tr ',' '\n' | wc -l)
 DLIST=""; for ((k=0;k<ndev;k++)); do DLIST="$DLIST${DLIST:+,}vulkan:$k"; done
 DARGS=""; for d in ${RENDERS//,/ }; do DARGS="$DARGS --device /dev/dri/renderD$d"; done
 GROUPS_="--group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3)"
-VOLS="-v $W:$W -v /opt/claude-work/llmx-vulkan-mi50/models:/m:ro -v /opt/claude-work/llmx-p2-perf2/models:/m2:ro"
+VOLS="-v $W:$W -v <work>/llmx-vulkan-mi50/models:/m:ro -v <work>/llmx-p2-perf2/models:/m2:ro"
 model_path() {
   case $1 in
     q8) echo /m/models--Qwen--Qwen3-8B-GGUF/snapshots/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q8_0.gguf;;

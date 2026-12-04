@@ -4,15 +4,15 @@
   "windows": {
     "state": {
       "passed": true,
-      "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\source",
-      "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\build",
+      "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\source",
+      "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\build",
       "steps": [
         {
           "label": "build",
           "argv": [
             "cmake",
             "--build",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\build",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\build",
             "--config",
             "Release",
             "--parallel",
@@ -28,7 +28,7 @@
           "argv": [
             "ctest",
             "--test-dir",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\build",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\build",
             "-C",
             "Release",
             "--output-on-failure"
@@ -41,13 +41,13 @@
         {
           "label": "suite-cpu",
           "argv": [
-            "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+            "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
             "-X",
             "utf8",
             "-B",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\source\\tests\\run_tests.py",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\source\\tests\\run_tests.py",
             "--exe",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\build\\Release\\llmx.exe",
             "--no-perf-floor",
             "--require-baseline",
             "--require-tools",
@@ -62,13 +62,13 @@
         {
           "label": "suite-radeon",
           "argv": [
-            "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+            "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
             "-X",
             "utf8",
             "-B",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\source\\tests\\run_tests.py",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\source\\tests\\run_tests.py",
             "--exe",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-model-initial\\build\\Release\\llmx.exe",
             "--no-perf-floor",
             "--require-baseline",
             "--require-tools",
@@ -89,7 +89,7 @@
     },
     "logs": {
       "ctest": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\windows-full-36fb1548\\ctest.log",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\windows-full-36fb1548\\ctest.log",
         "sha256": "05d9042165bd9fc522e3df74cead37b86ee1d6642175d1c5416ff3bca625cfcc",
         "component_passes": [],
         "count": 0,
@@ -97,7 +97,7 @@
         "native_pass_count": 44
       },
       "suite-cpu": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\windows-full-36fb1548\\suite-cpu.log",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\windows-full-36fb1548\\suite-cpu.log",
         "sha256": "51ee59a50eb9fe0b1d3e1ceaa613015b9f5d790d954d169b4a54a27a9564a2b8",
         "component_passes": [
           "dead-code",
@@ -133,7 +133,7 @@
         ]
       },
       "suite-radeon": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\windows-full-36fb1548\\suite-radeon.log",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\windows-full-36fb1548\\suite-radeon.log",
         "sha256": "4daebb0ec22e321da97d9fd88c15a82351eb0334c061f003222168affe44d7b6",
         "component_passes": [
           "dead-code",
@@ -202,7 +202,7 @@
         "command": [
           "cmake",
           "--build",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-vulkan-36fb1548/build",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-vulkan-36fb1548/build",
           "--parallel",
           "4"
         ],
@@ -216,7 +216,7 @@
         "command": [
           "ctest",
           "--test-dir",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-vulkan-36fb1548/build",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-vulkan-36fb1548/build",
           "--parallel",
           "2",
           "--output-on-failure"
@@ -227,7 +227,7 @@
         "finished": 1790970910.8678281
       }
     ],
-    "harness_failure_after_successful_ctest": "Traceback (most recent call last):\n  File \"/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-vulkan-36fb1548/full-validation/functional.py\", line 98, in <module>\n    assert '100% tests passed, 0 tests failed out of %d' % len(native['tests']) in text\n           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~\nValueError: unsupported format character 't' (0x74) at index 5\n",
+    "harness_failure_after_successful_ctest": "Traceback (most recent call last):\n  File \"<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-vulkan-36fb1548/full-validation/functional.py\", line 98, in <module>\n    assert '100% tests passed, 0 tests failed out of %d' % len(native['tests']) in text\n           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~^~~~~~~~~~~~~~~~~~~~~~\nValueError: unsupported format character 't' (0x74) at index 5\n",
     "full_python_suites": "separate resume in progress",
     "artifacts": {
       "binaries.json": {
@@ -309,7 +309,7 @@
         "utf8",
         "tests/run_tests.py",
         "--exe",
-        "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-vulkan-36fb1548/build/llmx",
+        "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-vulkan-36fb1548/build/llmx",
         "--device",
         "cpu",
         "--dtype",

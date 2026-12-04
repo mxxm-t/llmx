@@ -80,7 +80,7 @@
       "-e",
       "XDG_CACHE_HOME=/tmp/cache",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/f16-staging-a5b190d13/candidate/build:/build:ro",
+      "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/f16-staging-a5b190d13/candidate/build:/build:ro",
       "--entrypoint",
       "timeout",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
@@ -147,10 +147,10 @@
           "-DLLMX_NVFP4",
           "-DLLMX_INPUT_F16",
           "-DLLMX_PRESERVE_F32",
-          "-IC:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\src\\backends\\vulkan\\shaders",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\src\\backends\\vulkan\\shaders\\matmul_tile.comp",
+          "-I<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\src\\backends\\vulkan\\shaders",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\src\\backends\\vulkan\\shaders\\matmul_tile.comp",
           "-o",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-f16-staging-20261026\\build-staging-probe\\control.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-f16-staging-20261026\\build-staging-probe\\control.spv"
         ]
       },
       "candidate": {
@@ -170,10 +170,10 @@
           "-DLLMX_NVFP4",
           "-DLLMX_INPUT_F16",
           "-DLLMX_PRESERVE_F32",
-          "-IC:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-f16-staging-20261026\\src\\backends\\vulkan\\shaders",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-f16-staging-20261026\\src\\backends\\vulkan\\shaders\\matmul_tile.comp",
+          "-I<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-f16-staging-20261026\\src\\backends\\vulkan\\shaders",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-f16-staging-20261026\\src\\backends\\vulkan\\shaders\\matmul_tile.comp",
           "-o",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-f16-staging-20261026\\build-staging-probe\\candidate.spv"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-f16-staging-20261026\\build-staging-probe\\candidate.spv"
         ]
       }
     },
@@ -1161,11 +1161,11 @@
       "candidate": {
         "binaries": {
           "llmx": {
-            "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/f16-staging-a5b190d13/candidate/build/llmx",
+            "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/f16-staging-a5b190d13/candidate/build/llmx",
             "sha256": "dfedaab9063112481b8df5d4674abbc69d5810a47500be33e5ff63fd919605df"
           },
           "llmx-nvfp4-test": {
-            "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/f16-staging-a5b190d13/candidate/build/llmx-nvfp4-test",
+            "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/f16-staging-a5b190d13/candidate/build/llmx-nvfp4-test",
             "sha256": "135cf7ff600c33ae7f963f2f48feb7c10bba8558415d3fa9751b71b6a6d40240"
           }
         },
@@ -1175,11 +1175,11 @@
       "control": {
         "binaries": {
           "llmx": {
-            "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx",
+            "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx",
             "sha256": "f363fd8e588edf7f09bc9adf5d8962d1f80f7371cc800047ac43b984bfb0f732"
           },
           "llmx-nvfp4-test": {
-            "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx-nvfp4-test",
+            "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx-nvfp4-test",
             "sha256": "d00d61b2fdd789af66d5d2450be3af48cde008bae347e4f8cbac05227f5b8104"
           }
         },
@@ -1191,7 +1191,7 @@
     "runner_sha256": "d5cd3d0aa12883d648b438d5ea31bd3c7771ee2c23a7092561cf98433c46f78c"
   },
   "raw_artifacts": {
-    "rig_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/f16-staging-a5b190d13",
+    "rig_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/f16-staging-a5b190d13",
     "execution_sha256": "1a64b400ce2178664bd26dbecc61f4b520a21233727fbc916b7b21802ed1642e",
     "hashes_reverified": 77,
     "hashes": {

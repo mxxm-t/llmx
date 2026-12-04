@@ -54,7 +54,7 @@
     "analyze_final.py ASCII and syntax",
     "test_analyze_final.py ASCII and syntax"
   ],
-  "fixture_directory": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-final-perf-20260925\\review\\offline-fixtures-20260925T015241378729Z",
+  "fixture_directory": "<home>\\AppData\\Local\\Temp\\llmx-activation-final-perf-20260925\\review\\offline-fixtures-20260925T015241378729Z",
   "analyzer_sha256": "61efb6222492457be699b2926b366fc696570a330b922a826e60770ff18ee5d1",
   "test_sha256": "662172aa310cff9b093d3f3dd1d06b9fbd83aec2272801ca505121ffcb018b74",
   "limits": [

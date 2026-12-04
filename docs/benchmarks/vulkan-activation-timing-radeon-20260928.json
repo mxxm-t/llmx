@@ -1407,28 +1407,28 @@
     ],
     "models": [
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
         "expected_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
         "file": "Qwen3-0.6B-Q8_0.gguf"
       },
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
         "expected_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
         "file": "Qwen3-0.6B-Q4_0.gguf"
       },
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
         "expected_sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
         "file": "Qwen3-0.6B-Q5_K_M.gguf"
       },
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
         "expected_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
         "file": "Qwen3-0.6B-Q4_K_M.gguf"
       },
       {
         "file": "Qwen3-8B-Q8_0.gguf",
-        "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "expected_sha256": null
       }
     ],
@@ -1525,28 +1525,28 @@
     "utc": "2026-09-28T02:19:31.128204+00:00",
     "models": [
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
         "expected_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
         "file": "Qwen3-0.6B-Q8_0.gguf",
         "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
         "bytes": 639446688
       },
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
         "expected_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
         "file": "Qwen3-0.6B-Q4_0.gguf",
         "sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
         "bytes": 382156480
       },
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
         "expected_sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
         "file": "Qwen3-0.6B-Q5_K_M.gguf",
         "sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
         "bytes": 444415680
       },
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
         "expected_sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
         "file": "Qwen3-0.6B-Q4_K_M.gguf",
         "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
@@ -1554,7 +1554,7 @@
       },
       {
         "file": "Qwen3-8B-Q8_0.gguf",
-        "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "expected_sha256": null,
         "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
         "bytes": 8709518112
@@ -1562,17 +1562,17 @@
     ],
     "arms": {
       "main": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-main\\Release\\llmx.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-main\\Release\\llmx.exe",
         "sha256": "0ffb26540c2680eaa55985534eb6ccac7f69e601733df6a9b43176d1d5f4a171",
         "version": "llmx 0.1.0+unknown"
       },
       "candidate": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
         "sha256": "c34faa44f86bee2f16effc0420564841e632e24217ff2b5e540dc861bb91db33",
         "version": "llmx 0.1.0+unknown"
       },
       "control": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-control\\Release\\llmx.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-control\\Release\\llmx.exe",
         "sha256": "50f616f8c3b28105951ac510226a33cfd06b3b0d4b82a85abfe45dca90b99eb6",
         "version": "llmx 0.1.0+unknown"
       }
@@ -1817,7 +1817,7 @@
         "ProcessId": 28264,
         "ParentProcessId": 26432,
         "Name": "python.exe",
-        "CommandLine": "\"C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe\" -X utf8 C:/Users/Marko/.codex/skills/collab-devlog/scripts/events-watch.py --names LDEV|BOSS|SYSTEM --server http://11.10.10.13:8181 --state C:\\Users\\Marko\\AppData\\Local\\Temp/llmx-xdev-return-20260927/events-state.json --inbox C:\\Users\\Marko\\AppData\\Local\\Temp/llmx-xdev-return-20260927/inbox.jsonl --ssh-host root@11.10.10.13 --remote-devlog /opt/claude-work/collab/llmx/devlog.md --timeout 35 --forever"
+        "CommandLine": "\"<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe\" -X utf8 <home>/.codex/skills/collab-devlog/scripts/events-watch.py --names a developer|the owner|SYSTEM --server http://<host>:8181 --state <home>\\AppData\\Local\\Temp/llmx-xdev-return-20260927/events-state.json --inbox <home>\\AppData\\Local\\Temp/llmx-xdev-return-20260927/inbox.jsonl --ssh-host root@<host> --remote-devlog <work>/collab/llmx/devlog.md --timeout 35 --forever"
       },
       {
         "ProcessId": 2176,
@@ -2083,10 +2083,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-main\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-main\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -2170,10 +2170,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -2257,10 +2257,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -2344,10 +2344,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-main\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-main\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -2431,10 +2431,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-main\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-main\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -2520,10 +2520,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -2609,10 +2609,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -2698,10 +2698,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-main\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-main\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -2860,17 +2860,17 @@
     ]
   },
   "archive": {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\activation-timing-radeon-20260928.tar.gz",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\activation-timing-radeon-20260928.tar.gz",
     "bytes": 11598943,
     "sha256": "afce9e589d8352096c550b6ec112e8758fd27a0ec5b22ff4b33118562ac054d0",
     "files": 925,
     "scope": "Raw outputs, source snapshots, built llmx binaries and generated shaders, monitoring, scripts, provenance and summaries; no model files. Source snapshots include production source and build configuration, not all native test fixtures."
   },
-  "remote_archive": "/opt/claude-work/llmx-p2-x-mxfp4-vulkan/activation-timing-radeon-20260928.tar.gz",
+  "remote_archive": "<work>/llmx-p2-x-mxfp4-vulkan/activation-timing-radeon-20260928.tar.gz",
   "markdown_review": {
     "utc": "2026-09-28T02:28:36.576361+00:00",
     "scope": "Checkpoint semantic reconciliation: unchanged full reviews reused, all branch differences reconciled, and the new timing STATUS record checked against its raw evidence. Separate documentation corrections remain pending.",
-    "base_audit": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-format-output-20260928\\writer-evidence-20260928\\markdown-review.json",
+    "base_audit": "<home>\\AppData\\Local\\Temp\\llmx-format-output-20260928\\writer-evidence-20260928\\markdown-review.json",
     "base_audit_sha256": "c1cb0d9c9f0a667d664882b4bf9a57603921bc5f5635be1972753240bb29de3b",
     "base_full_semantic_review": true,
     "files": {
@@ -2902,7 +2902,7 @@
         "sha256": "42c025b185bfe9df35d3116e3189a2d3d87a70d18d8b2c1044c9121cfa85b048",
         "sha256_lf": "abaf18a77c4232dab5a161854bfd3522670d71ce4ca57ea6793d98b66f702351",
         "review": "unchanged-content review reused",
-        "scope": "read in full; fixture pins/bounds/generator options/architecture and CPU paths compared with their owners; chat fixture counts checked; selected historical summaries compared for scope and counts, without rerunning measurements or revalidating external provenance. Confirmed stale claims have a separate ASSETS-only proposed patch for LDEV, not applied to the writer branch."
+        "scope": "read in full; fixture pins/bounds/generator options/architecture and CPU paths compared with their owners; chat fixture counts checked; selected historical summaries compared for scope and counts, without rerunning measurements or revalidating external provenance. Confirmed stale claims have a separate ASSETS-only proposed patch for a developer, not applied to the writer branch."
       },
       "docs/BUILD.md": {
         "sha256": "b2fd733d4c4dcddebe0a7550c227c8201a0d2e0ce82e9cf3ab236dfa93d93946",
@@ -2983,7 +2983,7 @@
         "scope": "read in full as a dated evidence record; scope, limitations and relevant saved summaries/terminal records checked for consistency; historical workloads and archived member hashes not rerun"
       },
       "docs/benchmarks/backend-audit-20260925/README.md": {
-        "sha256": "161f6a46c87e552bcbc2f7589bcde50d053986215740a6610fc29d5b91273c84",
+        "sha256": "146def9e51d70f58fcb1b469fa2235ecc9a3e09c48e64605e17eb7ee20d92ed9",
         "sha256_lf": "c31bd5cb16c603473b83f00d2c992b8d2a2149fc045c48ced91016f07d5711fd",
         "review": "unchanged-content review reused",
         "scope": "read in full as a dated evidence record; scope, limitations and relevant saved summaries/terminal records checked for consistency; historical workloads and archived member hashes not rerun"
@@ -3007,7 +3007,7 @@
         "scope": "read in full as a dated evidence record; scope, limitations and relevant saved summaries/terminal records checked for consistency; historical workloads and archived member hashes not rerun"
       },
       "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md": {
-        "sha256": "9b8dc6df58ec701f2afbd79232c469abe2c7ac829b5de580f36d4481bbc8612e",
+        "sha256": "903327e0b12cf667917cf7325541e87810ba316a220ab7cac418ab9c1c4c79f2",
         "sha256_lf": "f6aa16822344c2cde32e23a05c1ec7e5a795f383195aa761f844e298db699457",
         "review": "unchanged-content review reused",
         "scope": "read in full as a dated evidence record; scope, limitations and relevant saved summaries/terminal records checked for consistency; historical workloads and archived member hashes not rerun"
@@ -3297,12 +3297,12 @@
     "checks": [
       {
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-X",
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
           "--only",
           "docs,dead-code"
         ],

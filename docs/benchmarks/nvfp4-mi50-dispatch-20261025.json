@@ -33,12 +33,12 @@
     "ended": 1792940575.1991906
   },
   "binary_pins_verified": {
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/build-pair-v1/candidate-build/llmx": "17a62d9cb9f3f91036c6a9a0737efbe1726344ac72c6212d86b94403eb5b02fe",
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/build-pair-v1/candidate-build/llmx-nvfp4-test": "c3c56b6ff01a78d2bb89993b74f651568440e01406e742c47292c3afda3745ec",
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/build-pair-v1/candidate-build/llmx-model-logits": "bfdaecaacef705b8df15839c481f12de9eac1698bfa1eae64ff2f1b4b64fad0b",
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/build-pair-v1/candidate-build/llmx-split-check": "49e41b342cbf04e2956f4b567ef8e5e6f186a4c24fdefe9b048fb692deb6d99d",
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/mx-probes-v2/build/nvfp4-default-witness": "fa432caf781524f5672d71b636f8dc1c2052680f125198bc7c313742d8b27f54",
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/mx-probes-v2/build/nvfp4-depth-capture": "d86614e5a18212bfa10b9f3cea9798f8acdb2e89c7fa780a1117999b3f54e4d6"
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/build-pair-v1/candidate-build/llmx": "17a62d9cb9f3f91036c6a9a0737efbe1726344ac72c6212d86b94403eb5b02fe",
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/build-pair-v1/candidate-build/llmx-nvfp4-test": "c3c56b6ff01a78d2bb89993b74f651568440e01406e742c47292c3afda3745ec",
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/build-pair-v1/candidate-build/llmx-model-logits": "bfdaecaacef705b8df15839c481f12de9eac1698bfa1eae64ff2f1b4b64fad0b",
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/build-pair-v1/candidate-build/llmx-split-check": "49e41b342cbf04e2956f4b567ef8e5e6f186a4c24fdefe9b048fb692deb6d99d",
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/mx-probes-v2/build/nvfp4-default-witness": "fa432caf781524f5672d71b636f8dc1c2052680f125198bc7c313742d8b27f54",
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/mx-probes-v2/build/nvfp4-depth-capture": "d86614e5a18212bfa10b9f3cea9798f8acdb2e89c7fa780a1117999b3f54e4d6"
   },
   "setup": {
     "kind": "setup",

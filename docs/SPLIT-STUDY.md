@@ -18,8 +18,8 @@ Constants (docs/DEVICE-TUNING.md, Device limits, MI50 gfx906 under ROCm):
 | Constant | Value | Source |
 |---|---|---|
 | Product call | 3.3 us + bytes / 889 GB/s (held Q8_0 fit); 755 GB/s production Q8_0 average | DEVICE-TUNING |
-| int8 dot4, f32 FMA peak | 24.4 TMAC/s, 6.1 TFMA/s | INKPP9 budget |
-| Link | 8.3-8.4 GB/s egress per card all-to-all within a root complex, 13-14 one way, 1.1 GB/s reads across complexes | SUMS68, TENSOR-SPLIT 4.5 |
+| int8 dot4, f32 FMA peak | 24.4 TMAC/s, 6.1 TFMA/s | A developer budget |
+| Link | 8.3-8.4 GB/s egress per card all-to-all within a root complex, 13-14 one way, 1.1 GB/s reads across complexes | A developer, TENSOR-SPLIT 4.5 |
 | One-shot sum, standalone | 2304 floats: 4.6 us W2, 8.5 us W4; 5120 floats: 5.3 us W2, 14.4 us W4 | pushbench, this study (run r1) |
 | One-shot sum after a product, in situ | 2304: 7.7 W2, 11.8 W4; 5120: 8.5 W2, 17.3 W4 | matbench mode 1 minus mode 0, run r1 |
 | Small dependent kernel | about 7 us each in a decode token (27B: 3.55 ms over about 480 non-product launches; Inkling: 10.2 ms over about 1540) | fitted below |
@@ -30,8 +30,8 @@ Widths 8 and 10 cross root complexes on this rig; their sums are extrapolated (a
 ## 2. Microbenchmarks against the model (2026-11-27)
 
 All on MI50s renderD128-131, ROCm 7.2.1 container, cores 12-15 under `llmx.timing=1`, cards locked then `timing.lock`.
-Benches: `/opt/claude-work/split2/b/` (matbench from SUMS69: a Q8_0-byte-volume int8 row product, one row a wave, sdot4, batch 1, devices started together and timed on device clocks, mode 1 adding a one-shot sum; pushbench from SUMS68; `sb.cpp` for attention and the row chain).
-Raw output `/opt/claude-work/split2/out/r1.csv`, `r2.csv`.
+Benches: `<work>/split2/b/` (matbench from a developer: a Q8_0-byte-volume int8 row product, one row a wave, sdot4, batch 1, devices started together and timed on device clocks, mode 1 adding a one-shot sum; pushbench from a developer; `sb.cpp` for attention and the row chain).
+Raw output `<work>/split2/out/r1.csv`, `r2.csv`.
 Widths 8 and 10 ("8c", "10c") are one card running its share, with no sum.
 
 ### 2.1 Dense product at decode, tensor split (us a call, p50 of 92)
@@ -91,11 +91,11 @@ The model at peak is 7-25x below this kernel, so the measured gain is a property
 | SP total, gather on the critical path | 1069 | 876 (-18%) | 807 (-25%) | | |
 | SP total, gather on a side stream | 1069 | 591 (-45%) | 348 (-67%) | | |
 
-Count: the chain scales near linearly with rows to 256 rows a card (INKPP8 measured the same 0.49-0.60 ratio on the real kernels); the gather decides whether SP pays, so it must run beside the other part's products (INKPP8/INKPP10 design).
+Count: the chain scales near linearly with rows to 256 rows a card (a developer measured the same 0.49-0.60 ratio on the real kernels); the gather decides whether SP pays, so it must run beside the other part's products (INKPP8/a developer design).
 
 ### 2.5 Expert placement against real routing (analysis, no cards)
 
-Routes were dumped by the CPU route probe on pve1 (three prompts: short, chat, long; DeepSeek-V4.1-Flash MXFP4 over 40 routed layers and 4832 tokens, Qwen3.6-35B-A3B Q4_K_M, Inkling-2-Mini UD-Q4_K_XL) and replayed against placements in `/opt/claude-work/split3/analyze.py`.
+Routes were dumped by the CPU route probe on the build host (three prompts: short, chat, long; DeepSeek-V4.1-Flash MXFP4 over 40 routed layers and 4832 tokens, Qwen3.6-35B-A3B Q4_K_M, Inkling-2-Mini UD-Q4_K_XL) and replayed against placements in `<work>/split3/analyze.py`.
 Placements: naive (expert e on card e*N/E), DeepSeek EPLB (`deepseek-ai/EPLB`: R redundant slots to the experts with the highest load per replica, heaviest first onto the lightest card, from a fitted load history; the official V4.1 `model.py` places experts statically and has no rearrangement), and partial width w (an expert's rows split over w cards, experts spread over N/w groups).
 Each step picks the replica of every chosen expert that minimises the busiest card (optimal matching).
 The figure is EP over TP: the mean over steps of the busiest card's distinct experts read, over the distinct experts divided by N, which is EP's time over TP's when every expert read costs the same bytes.
@@ -128,17 +128,17 @@ EPLB is fitted on short and chat and evaluated on long, except the in-prompt row
 Count:
 - Real routing is skewed (DeepSeek-V4.1: the top tenth of experts takes 63% of picks, the hottest 38x the mean; Qwen3.6 51%, 14.9x; Inkling 43%, 8.6x), but the hot set moves with the content: per-layer load correlates -0.06 (DeepSeek), -0.11 (Qwen3.6) and -0.13 (Inkling) between prompts and +0.61, +0.58 and +0.75 between the halves of one prompt.
   So a placement fitted on history (EPLB as DeepSeek deploys it) does no better than naive at small batch: R=4N stays within 1-8% of naive.
-  DeepSeek's deployment notes (DeepInfer, `doc/inference_deployment_qa.md`) give decode EP64 with one redundant expert a GPU, a 1000-step load history and reassignment every 10000 steps (slowest over mean 1.09), and report no EPLB speedup at batch 1 or 16 (XDEV, 2026-11-27).
+  DeepSeek's deployment notes (DeepInfer, `doc/inference_deployment_qa.md`) give decode EP64 with one redundant expert a GPU, a 1000-step load history and reassignment every 10000 steps (slowest over mean 1.09), and report no EPLB speedup at batch 1 or 16 (2026-11-27).
 - Refitted within the prompt, EPLB with replicas pays at every N (B1 at R=4N: 1.08-1.13 at N=2, 1.32-1.47 at N=4, 1.8-2.1 at N=8; at R=E 1.0-1.4), but at B1 nothing memory-neutral comes within 25% of TP past N=2; the integer floor alone is 1.33 at N=4 and 8 for DeepSeek.
 - Width N/2 is exactly the N=2 EP figure at every N (two groups), so a hybrid can only win where halving a card's slice saves less than (1 - ratio/2), about 35%: section 2.6 measures that.
 
 ### 2.6 Routed experts on the cards: expert-parallel against tensor split (2026-11-27)
 
-`tools/ep_bench.cpp` (diagnostic, not on main; source `/opt/claude-work/split3/ep_bench.cpp`) runs llmx's own routed kernels per card: the clear of the card's partial rows, `matmul_experts` (gate and up), `silu_mul` (SwiGLU limit 10) and `matmul_experts_add` (down) over the card's local expert ids (`kNoExpert` where a pick lives elsewhere), then `Collective::sum_in_place` over 5120 x B floats.
+`tools/ep_bench.cpp` (diagnostic, not on main; source `<work>/split3/ep_bench.cpp`) runs llmx's own routed kernels per card: the clear of the card's partial rows, `matmul_experts` (gate and up), `silu_mul` (SwiGLU limit 10) and `matmul_experts_add` (down) over the card's local expert ids (`kNoExpert` where a pick lives elsewhere), then `Collective::sum_in_place` over 5120 x B floats.
 DeepSeek-V4.1 shapes (D 5120, FF 2304, 384 experts, top 6), MXFP4 weights with scale bytes 119-121 as in the file, f16 activations; 48 steps of uniform synthetic routing, 20 repeats each.
 TP holds every expert at FF/N rows; EP arms hold whole experts placed as in 2.5.
 Columns: card = the slowest card's products a step (cards in parallel threads, no sum); chain = products and sum steps back to back from one thread (`chain1`, the queues carrying the dependency).
-MI50s renderD128-131 (one root complex), ROCm 7.2.1 container, cores 12-15 under `llmx.timing=1`, cards then `timing.lock`; raw `/opt/claude-work/split3/out/s4c4c.csv` (renderD128-131, 15:29).
+MI50s renderD128-131 (one root complex), ROCm 7.2.1 container, cores 12-15 under `llmx.timing=1`, cards then `timing.lock`; raw `<work>/split3/out/s4c4c.csv` (renderD128-131, 15:29).
 
 | Arm (us a layer) | N=1 B1 | N=2 B1 card / chain | N=4 B1 card / chain | N=1 B16 | N=2 B16 card / chain | N=4 B16 card / chain |
 |---|---:|---:|---:|---:|---:|---:|
@@ -168,7 +168,7 @@ Count:
 - Biases toward EP in this bench: each card's ids are on the card before timing, while real decode must build and send them per layer after routing (TP needs none); routing is uniform here, and real skew raises EP's busiest card (2.5: real DeepSeek routing matches uniform within 2% at N=2-4 B1, 5% at B16).
 - The threaded chain (cards driven by one thread each with a barrier a step) reads up to 70 us above `chain1` for the EP arms (R=E 227.5 against 155.4): one thread enqueues a whole N=4 step in 64-131 us, so the chain is host-bound and thread wake-ups add to it; `chain1` is the figure to compare.
 
-Real DeepSeek-V4.1 routing, the same bench: 48 steps of (random layer, B random tokens) from the route dump of the held-out long prompt, placements fitted on short and chat as in 2.5 (`/opt/claude-work/split3/cases.ds41.w24`); raw `/opt/claude-work/split3/out/s4r4.csv` (renderD128-131, 20:43, host load 8-13).
+Real DeepSeek-V4.1 routing, the same bench: 48 steps of (random layer, B random tokens) from the route dump of the held-out long prompt, placements fitted on short and chat as in 2.5 (`<work>/split3/cases.ds41.w24`); raw `<work>/split3/out/s4r4.csv` (renderD128-131, 20:43, host load 8-13).
 Only ratios within one run are compared: the two runs differ by up to 13% on the same TP arm (below).
 
 | Arm (us a layer, card / chain) | N=2 B1 | N=4 B1 | N=2 B16 | N=4 B16 |
@@ -197,7 +197,7 @@ Count, real routing:
 
 ## 3. Per op class: does N help? (crossover N, best split per phase)
 
-From section 2, the shapes in the GGUF files (`/opt/claude-work/split2/m*.txt`) and the model.
+From section 2, the shapes in the GGUF files (`<work>/split2/m*.txt`) and the model.
 "Crossover" is the N past which adding cards stops making that op faster on this rig.
 
 ### 3.1 Per op, measured (decode unless named, us a call or a layer)
@@ -242,7 +242,7 @@ Decode b1 predicted with the products at 755 GB/s production (Q8_0; MXFP4 and ro
 | Qwen3.6-27B (qwen35, Q8_0, 27.2 GB read a token) | tw2 45, tw4 69 tok/s | keep tensor width 4 at decode; width 8 saves about 4 ms of products and adds about 3 ms of sums extrapolated across complexes, with the small calls 18-29% above the fit | tw4 69.4 (model), tw8 about 75 predicted, unmeasured (no eight-card contention in the bench) |
 | Qwen3.6-35B-A3B (qwen35moe, 2.6 GB read a token) | tensor groups and layer split | tensor split everywhere; EP not for decode (2.2); at N=4 the 80 sums a token cost 1.2-1.4 ms against 0.65 GB/card of products | no change predicted |
 | DeepSeek-V4.1-Flash (deepseek41, MXFP4, about 13 GB read a token) | 5x2 decode 33.8 tok/s, pp16384 1720-1850 | memory forces every byte stored once on ten cards; 5x2 is right for b1; a 10-card group (attention by its 8 output groups, experts over 10) cuts products from about 8.6 to 3.1 ms a token but adds about 80 sums at width 8-10 (about 3-5 ms extrapolated, cross-complex): no net gain predicted; the 21 ms a token outside products and sums is where the time is, and since the model explains only 9 of 29.6 ms this is not concluded | 5x2 for now; a routed layer at N=2 is 216 us TP against 242 us naive EP (2.6), so whole-expert EP across stages is not predicted to gain; pairs as a width-2 hybrid over more cards is the candidate (2.6) |
-| Inkling-2-Mini (inkling2_loop, Q8_0) | decode tw2 76.5-88.9, pp2048 tw2 2465 / tw4 3342 | decode: keep attention products unsplit-equivalent (width 2 at most; width 4 loses on 7.5 MB calls, 2.1), experts tensor; prefill: sequence split of the replicated chain (INKPP10) | pp2048 tw2 2560 (gather serial) to 2700 (hidden), tw4 3580 to 4100-4300 |
+| Inkling-2-Mini (inkling2_loop, Q8_0) | decode tw2 76.5-88.9, pp2048 tw2 2465 / tw4 3342 | decode: keep attention products unsplit-equivalent (width 2 at most; width 4 loses on 7.5 MB calls, 2.1), experts tensor; prefill: sequence split of the replicated chain | pp2048 tw2 2560 (gather serial) to 2700 (hidden), tw4 3580 to 4100-4300 |
 | Qwen3.8-Flash-Next (qwen4exp, 111 GB with 28.8 GB lookup) | 3 stages of tw2 on six MI50s | lookup rows on host (none), experts and GDN tensor-split, layer split for capacity, row-local hyper-connection mix (4 streams, low rank 320) sequence-split at prefill | prefill: chain share not measured |
 | MiniMax-M3.1-Flash (minimax-m3, 60 layers, 128 experts top 4, d 6144) | layer split | experts dominate (3 x 6144 x 3072 a chosen expert); tensor split; KV 4 heads: head split to 4, replicate KV past it | not modelled further (expert type 40 bytes not decoded by this study's reader) |
 
@@ -257,9 +257,9 @@ Calibration of the whole-model figures:
 
 Reviewed (2026-11-27), whose findings are folded in above.
 
-1. **Sequence-split the row-local prefill chain, gather on a side stream** (INKPP10 is building it for Inkling; this study adds that the seam is generic: any op between two sums that is row-local, norms, mixes, router, gates, convs with a halo).
+1. **Sequence-split the row-local prefill chain, gather on a side stream** (a developer is building it for Inkling; this study adds that the seam is generic: any op between two sums that is row-local, norms, mixes, router, gates, convs with a halo).
    Measured chain -45% at N=2 and -67% at N=4 with the gather hidden, -18%/-25% with it serial.
-   Predicted Inkling pp2048 on the 165 ms row-local part (INKPP8): tw4 3342 to 4100-4300 tok/s hidden (about 3580 serial, and INKPP10 expects about 35 ms of exchange stall), tw2 2465 to about 2700.
+   Predicted Inkling pp2048 on the 165 ms row-local part: tw4 3342 to 4100-4300 tok/s hidden (about 3580 serial, and a developer expects about 35 ms of exchange stall), tw2 2465 to about 2700.
    Owner: the model runtime's pass plan (`ModelPlan`, a row-local flag on the cut between sums) with the gather in the backend collective (`collective_core.hpp` shares form), no model-specific path.
 2. **Routed experts as a width-2 hybrid at N=4**: each expert's rows split over a pair, experts cyclic over the pairs, one sum over the four cards; the same memory as tensor split.
    Measured on the DeepSeek-V4.1 layer (2.6), real routing: 160.1 against 159.4 us chained at b1 (a tie), 1643 against 1781 at b16 (-8%); under uniform routing it read -13% at b1 and +6% at b16. Ids are on the cards before timing, so the per-layer id dispatch is still to be charged.
@@ -275,10 +275,10 @@ Not recommended, with measurement: whole-expert parallelism for decode inside on
 
 ## 6. Open questions (planned measurements)
 
-- Routed experts at N=8: the eight-card arm (`cases.ds.w8`, renderD128-135) queued 4.4 hours behind a hung card hold and did not run; it needs a COORD quiet window.
+- Routed experts at N=8: the eight-card arm (`cases.ds.w8`, renderD128-135) queued 4.4 hours behind a hung card hold and did not run; it needs a coordinated quiet window.
 - The routed kernels' fixed part (2.6): removal arms (gate and up alone, down and combine alone at FF 2304/1152/576/288, an all-`kNoExpert` step) to name the term before tuning it.
 - The width-2 hybrid with the per-layer id dispatch charged, at B 1/4/8/16 on real routing, beside an interleaved TP drift control (uniform, real and constant ids three times) and per-card step times; R=E at width 2 and a placement refitted within the prompt (2.5) on the cards.
 - Widths 8 and 10 sums across root complexes and eight-card contention (only extrapolated here).
-- Sum overlap with the next op's norm prefix (SUMS69 modes 2-4 exist; not rerun here).
+- Sum overlap with the next op's norm prefix (a developer modes 2-4 exist; not rerun here).
 - Split per phase: tensor for decode, sequence or data parallel for prefill, stages pipelined across requests at b16; sequence-split attention queries at prefill with KV replicated.
 - llmx's DeepSeek sparse attention per layer at decode; Flash-Next and MiniMax prefill chain shares (hyper-connection mix, indexer) for item 1.

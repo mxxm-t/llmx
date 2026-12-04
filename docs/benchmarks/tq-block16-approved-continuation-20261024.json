@@ -1,7 +1,7 @@
 {
   "scope": "Approved selected-reference method continuation, not full TQ qualification",
   "approval": {
-    "authority": "BOSS",
+    "authority": "the owner",
     "date": "2026-10-24",
     "text": "Approve scoped reference correction"
   },
@@ -25,9 +25,9 @@
   "method_frozen_before_remaining_cells": true,
   "numerical_limits_changed": false,
   "completed_raw_cell": {
-    "scope": "BOSS-approved reference-method correction, two pinned TQ files only; no changed numerical limit.",
+    "scope": "Owner-approved reference-method correction, two pinned TQ files only; no changed numerical limit.",
     "approval": {
-      "authority": "BOSS",
+      "authority": "the owner",
       "date": "2026-10-24",
       "text": "Approve scoped reference correction"
     },
@@ -341,7 +341,7 @@
     "passed": true,
     "limitation": "One depth cell only; remaining cells and independent operator/range, identity and performance gates are separate."
   },
-  "remaining_run": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/tq-block16-approved-remaining-v1/released-reference-20261024T180550Z-2365535",
+  "remaining_run": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/tq-block16-approved-remaining-v1/released-reference-20261024T180550Z-2365535",
   "remaining_cells": [
     "tq1-0/chat",
     "tq2-0/raw",

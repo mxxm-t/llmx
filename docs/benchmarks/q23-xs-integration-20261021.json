@@ -178,7 +178,7 @@
         "device": "cpu",
         "execution": {
           "args": [
-            "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+            "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
             "-X",
             "utf8",
             "tests/run_tests.py",
@@ -203,7 +203,7 @@
         "device": "vulkan-0",
         "execution": {
           "args": [
-            "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+            "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
             "-X",
             "utf8",
             "tests/run_tests.py",
@@ -239,7 +239,7 @@
     "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
     "collection_archive_sha256": "e53d16fc87159c6480a6b7e17cda73c0e4f53c38aebef51e39fab76d1d691dca",
     "collection_manifest_sha256": "5bee8d80f7a94161e86e024021c0a699f0ae7fca441fd58da86f65330fea8720",
-    "evidence_root": "/zpool1/llmx-xdev-quant-20261020/q23-xs-integration-20261021",
+    "evidence_root": "<pool>/llmx-xdev-quant-20261020/q23-xs-integration-20261021",
     "stages": {
       "evidence-backend-remaining": {
         "passed": false,
@@ -865,31 +865,31 @@
       "CMakeFiles/llmx.dir/link.txt": "ceb23f9175b910364c3cc50f77c9541c017b5cf299de3901257571a1f0f5a299"
     },
     "model_pins": {
-      "/opt/claude-work/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf": {
+      "<work>/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf": {
         "bytes": 639446688,
         "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
       },
-      "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf": {
+      "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf": {
         "bytes": 382156480,
         "sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb"
       },
-      "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q5_K_M.gguf": {
+      "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q5_K_M.gguf": {
         "bytes": 444415680,
         "sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a"
       },
-      "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf": {
+      "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf": {
         "bytes": 396705472,
         "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
       },
-      "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-UD-Q8_K_XL.gguf": {
+      "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-UD-Q8_K_XL.gguf": {
         "bytes": 844288704,
         "sha256": "523982b2bb2ce75857aa0de6763c41e46ef2be5f79c26867f73be143f2ba8bad"
       },
-      "/zpool1/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q8_0.gguf": {
+      "<pool>/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q8_0.gguf": {
         "bytes": 811843840,
         "sha256": "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c"
       },
-      "/zpool1/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q4_K_M.gguf": {
+      "<pool>/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q4_K_M.gguf": {
         "bytes": 532517120,
         "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
       }
@@ -2668,7 +2668,7 @@
       {
         "model": "qwen3-q8_0",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
           "bytes": 639446688,
           "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
         },
@@ -2706,7 +2706,7 @@
       {
         "model": "qwen3-q4_0",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf",
           "bytes": 382156480,
           "sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb"
         },
@@ -2744,7 +2744,7 @@
       {
         "model": "qwen3-q5_k_m",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q5_K_M.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q5_K_M.gguf",
           "bytes": 444415680,
           "sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a"
         },
@@ -2781,7 +2781,7 @@
       {
         "model": "qwen3-q4_k_m",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf",
           "bytes": 396705472,
           "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
         },
@@ -2818,7 +2818,7 @@
       {
         "model": "qwen35-q8_0",
         "model_pin": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q8_0.gguf",
+          "path": "<pool>/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q8_0.gguf",
           "bytes": 811843840,
           "sha256": "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c"
         },
@@ -2855,7 +2855,7 @@
       {
         "model": "qwen35-q4_k_m",
         "model_pin": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q4_K_M.gguf",
+          "path": "<pool>/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q4_K_M.gguf",
           "bytes": 532517120,
           "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
         },
@@ -2892,7 +2892,7 @@
       {
         "model": "qwen3-q5_1",
         "model_pin": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q5-file-reference/Qwen3-0.6B-Q5_1.gguf",
+          "path": "<pool>/llmx-xdev-quant-20261020/q5-file-reference/Qwen3-0.6B-Q5_1.gguf",
           "bytes": 569888576,
           "sha256": "10a55cebb3d4d17c89d570de9aab45cb5577584a2deb73cce9f60a5351ef4460"
         },
@@ -2929,7 +2929,7 @@
       {
         "model": "qwen3-iq4_nl",
         "model_pin": {
-          "path": "/zpool1/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
+          "path": "<pool>/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
           "bytes": 381566656,
           "sha256": "f1b14e28a6de64f21672ddf2c8f24736c389da4c64ebf024b1204f4f43a4fd71"
         },
@@ -2967,7 +2967,7 @@
       {
         "model": "qwen3-f16",
         "model_pin": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/half-f16-file-reference/Qwen3-0.6B-F16-converted.gguf",
+          "path": "<pool>/llmx-xdev-quant-20261020/half-f16-file-reference/Qwen3-0.6B-F16-converted.gguf",
           "bytes": 1509347136,
           "sha256": "75f93a0c1122bf99ec17712fbcf34397689480c801fe4d1884f4d55d17191be2"
         },
@@ -3005,7 +3005,7 @@
       {
         "model": "qwen3-bf16",
         "model_pin": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/half-bf16-file-reference/Qwen3-0.6B-BF16.gguf",
+          "path": "<pool>/llmx-xdev-quant-20261020/half-bf16-file-reference/Qwen3-0.6B-BF16.gguf",
           "bytes": 1198182848,
           "sha256": "f9c9f1d3c1e21755b82d4e165f88dbbbd4355646d632fb5d6cef7c66ed4ee04e"
         },
@@ -3042,7 +3042,7 @@
       {
         "model": "qwen3-q5_0",
         "model_pin": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q50-real-reference-a1fc99258/Qwen3-0.6B-Q5_0-converted.gguf",
+          "path": "<pool>/llmx-xdev-quant-20261020/q50-real-reference-a1fc99258/Qwen3-0.6B-Q5_0-converted.gguf",
           "bytes": 522915648,
           "sha256": "f4c47da009634e667ab016c9053b519500cf93290f1da989095fd32d711acf89"
         },
@@ -3079,7 +3079,7 @@
       {
         "model": "qwen3-iq4_xs",
         "model_pin": {
-          "path": "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+          "path": "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
           "bytes": 367804096,
           "sha256": "dacc1fe1dc6f4799f366ac3385299f71c7e02c58b8702448a174f14d91b1c64d"
         },
@@ -3118,7 +3118,7 @@
       {
         "model": "qwen3-q2_k",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
           "bytes": 296238784,
           "sha256": "26d035ea15c4a2853e8d20ffc56a76f6164e17dbb6c9e532c5766700c404519d",
           "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -3157,7 +3157,7 @@
       {
         "model": "qwen3-q3_k_s",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
           "bytes": 323075776,
           "sha256": "1d61e10a443e3e335a979eecde30bab6c2489a1e876632e22e0695178d368b67",
           "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -3202,7 +3202,7 @@
       "sample_gap": 0
     },
     "provenance": {
-      "activity_owner": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq4-xs-model-timing\\summarize.py",
+      "activity_owner": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq4-xs-model-timing\\summarize.py",
       "activity_owner_sha256": "c7b7fdc0dbe5a329ce431d44147222ac03bd2795ebe25fef81041671b2658e87",
       "plan_sha256": "b0c9496d0010948789e0db65ac23e662a42a3e837a5ebb53e23c398a34fd6059",
       "complete_sha256": "a47aa76fd0db0d6870311bf13b6b42586580c807ecbe1d25cfc96ae8b61d08a3"
@@ -3216,30 +3216,30 @@
           "revision": "eefc4e7321c869496146697d63362f073941aed6",
           "required_recheck": "actual F32-KV Vulkan adapter source/hash, linked libraries and --list-devices; do not substitute CPU or default-f16-KV wrapper",
           "linked_library_manifest": ".tmp-half-weight-perf-20261002/cpu-initial/mx-reference.json reference_artifacts; reuse only matching GPU build-r2 libraries, not that manifest CPU executable",
-          "manifest": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
-          "reference_root": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
+          "manifest": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
+          "reference_root": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
         },
         "base": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q23-xs-integration-20261021/base/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/q23-xs-integration-20261021/base/build/llmx",
           "sha256": "34ed0fb507a65118bd9d3f733a77db76ea92055bca3868083c67e49b02140568",
           "version": "llmx 0.1.0+unknown numerics a167275ca2df1ffc"
         },
         "candidate": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q23-xs-integration-20261021/candidate/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/q23-xs-integration-20261021/candidate/build/llmx",
           "sha256": "e0af46e95f4338f49a458edb8555426788065f0ff583fae0e510a0c266a4ee16",
           "version": "llmx 0.1.0+unknown numerics 0dbf39d4026dcda1"
         }
       },
       "source_arms": {
         "base": {
-          "tree": "/zpool1/llmx-xdev-quant-20261020/q23-xs-integration-20261021/base",
-          "manifest": "/zpool1/llmx-xdev-quant-20261020/q23-xs-integration-20261021/source-pins.json",
+          "tree": "<pool>/llmx-xdev-quant-20261020/q23-xs-integration-20261021/base",
+          "manifest": "<pool>/llmx-xdev-quant-20261020/q23-xs-integration-20261021/source-pins.json",
           "revision": "fe0abd785e440a2eed40c5e30eb74ec2765482f5",
           "library_sha256": "f0e6f6c28f6c145e3366073490e9fda4c0380f91a18b7645ed7dbfb25916d3ab"
         },
         "candidate": {
-          "tree": "/zpool1/llmx-xdev-quant-20261020/q23-xs-integration-20261021/candidate",
-          "manifest": "/zpool1/llmx-xdev-quant-20261020/q23-xs-integration-20261021/source-pins.json",
+          "tree": "<pool>/llmx-xdev-quant-20261020/q23-xs-integration-20261021/candidate",
+          "manifest": "<pool>/llmx-xdev-quant-20261020/q23-xs-integration-20261021/source-pins.json",
           "revision": "bb59ae431c2fee1a399fae94298d75df5d082db6",
           "library_sha256": "52db3a8bfdc3643c473edd655a8326330cd8a43a2525d1a368e51f68a5c8a27d"
         }
@@ -3437,7 +3437,7 @@
     },
     "removed": true,
     "seconds": 132.6044580936432,
-    "evidence_root": "/zpool1/llmx-xdev-quant-20261020/q23-xs-timing-bb59-20261021",
+    "evidence_root": "<pool>/llmx-xdev-quant-20261020/q23-xs-timing-bb59-20261021",
     "interpretation": "All 56 planned calls retained. Existing-path phase deltas span -0.7213% to +0.7994%; this two-sample screen shows no material existing-path slowdown, but does not establish a precise noise band. Q2_K and Q3_K_S remain far below pinned mx Vulkan on both phases; first-support recovery remains open. Disk activity flags affect the round, and four intervals flag unrelated CPU work. No idle-machine, ROCm, latest-mx or MTP claim."
   },
   "released_file_checkpoint": {
@@ -3930,15 +3930,15 @@
         "stage": "q2-k-default",
         "sha256": "f70e278d425b84e55179d70daabecc1da6527a56c157e77e4349d8268a295bab",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\compare-default-depth.py",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\compare-default-depth.py",
           "--source",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q23-xs-integration-20261021",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q23-xs-integration-20261021",
           "--reference",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-depth\\completed\\released-depth-q2_k-f32\\reference",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-depth\\completed\\released-depth-q2_k-f32\\reference",
           "--captures",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\collected\\evidence-q2-k-default",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\collected\\evidence-q2-k-default",
           "--kind",
           "q2-k",
           "--role",
@@ -3946,22 +3946,22 @@
           "--variant",
           "both",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\root-replay-q2-k-default.json"
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\root-replay-q2-k-default.json"
         ]
       },
       {
         "stage": "q2-k-f32",
         "sha256": "82ae0684fadace7ec9191620dc9e7ddc64e3138daf3ea7f2eb792f367f015480",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\compare-default-depth.py",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\compare-default-depth.py",
           "--source",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q23-xs-integration-20261021",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q23-xs-integration-20261021",
           "--reference",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-depth\\completed\\released-depth-q2_k-f32\\reference",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-depth\\completed\\released-depth-q2_k-f32\\reference",
           "--captures",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\collected\\evidence-q2-k-f32",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\collected\\evidence-q2-k-f32",
           "--kind",
           "q2-k",
           "--role",
@@ -3969,22 +3969,22 @@
           "--variant",
           "both",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\root-replay-q2-k-f32.json"
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\root-replay-q2-k-f32.json"
         ]
       },
       {
         "stage": "q3-k-s-default",
         "sha256": "638ea6de901a86c991fedd2927aba84a9005c467b6e001a4297747a142d6146d",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\compare-default-depth.py",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\compare-default-depth.py",
           "--source",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q23-xs-integration-20261021",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q23-xs-integration-20261021",
           "--reference",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-depth\\completed\\released-depth-q3_k_s-f32\\reference",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-depth\\completed\\released-depth-q3_k_s-f32\\reference",
           "--captures",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\collected\\evidence-q3-k-s-default",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\collected\\evidence-q3-k-s-default",
           "--kind",
           "q3-k-s",
           "--role",
@@ -3992,22 +3992,22 @@
           "--variant",
           "both",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\root-replay-q3-k-s-default.json"
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\root-replay-q3-k-s-default.json"
         ]
       },
       {
         "stage": "q3-k-s-f32",
         "sha256": "aebfcf6411f394aad5cfa8c3a2893e92c3a8568fe4db13ead5f3805cfd7a81be",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\compare-default-depth.py",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\compare-default-depth.py",
           "--source",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q23-xs-integration-20261021",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q23-xs-integration-20261021",
           "--reference",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-depth\\completed\\released-depth-q3_k_s-f32\\reference",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-depth\\completed\\released-depth-q3_k_s-f32\\reference",
           "--captures",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\collected\\evidence-q3-k-s-f32",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\collected\\evidence-q3-k-s-f32",
           "--kind",
           "q3-k-s",
           "--role",
@@ -4015,7 +4015,7 @@
           "--variant",
           "both",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\root-replay-q3-k-s-f32.json"
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\depth-requalification\\root-replay-q3-k-s-f32.json"
         ]
       }
     ],
@@ -4327,7 +4327,7 @@
       "policy_changes": false,
       "calls": 324,
       "retained_setup_failure": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\split-current-results\\q2-raw\\evidence-split-q3-k-auto-dense-untied\\execution.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\split-current-results\\q2-raw\\evidence-split-q3-k-auto-dense-untied\\execution.json",
         "sha256": "b9394e59fc2eab1db73518057d46ee88e0a873fef50c7e789ac904c3a0255858",
         "scope": "Original CPU16-19 Docker-create failure, no container/inference, excluded from successful variants."
       }
@@ -4493,7 +4493,7 @@
       "policy_changes": false,
       "calls": 162,
       "retained_setup_failure": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\split-current-results\\q3-raw\\evidence-split-q3-k-auto-dense-untied\\execution.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-xs-integration\\split-current-results\\q3-raw\\evidence-split-q3-k-auto-dense-untied\\execution.json",
         "sha256": "b9394e59fc2eab1db73518057d46ee88e0a873fef50c7e789ac904c3a0255858",
         "scope": "Original CPU16-19 Docker-create failure, no container/inference, excluded from successful variants."
       }

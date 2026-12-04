@@ -1,7 +1,7 @@
 {
   "review_utc": "2026-09-25T02:49:52.871965+00:00",
   "status": "pass",
-  "worktree": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925",
+  "worktree": "<home>\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925",
   "scope": "Full project Markdown inventory and affected-claim review for the CPU activation repair checkpoint. Read current STATUS and new evidence READMEs/summary tables; compare affected implementation/test/build/CLI/architecture statements against current source and retained evidence. Historical dated experiments retain their original scope and were not rerun.",
   "markdown_count": 45,
   "relative_file_targets_checked": 153,
@@ -80,7 +80,7 @@
     },
     {
       "path": "docs/benchmarks/backend-audit-20260925/README.md",
-      "sha256": "161f6a46c87e552bcbc2f7589bcde50d053986215740a6610fc29d5b91273c84",
+      "sha256": "146def9e51d70f58fcb1b469fa2235ecc9a3e09c48e64605e17eb7ee20d92ed9",
       "bytes": 6080
     },
     {
@@ -100,7 +100,7 @@
     },
     {
       "path": "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md",
-      "sha256": "9b8dc6df58ec701f2afbd79232c469abe2c7ac829b5de580f36d4481bbc8612e",
+      "sha256": "903327e0b12cf667917cf7325541e87810ba316a220ab7cac418ab9c1c4c79f2",
       "bytes": 3266
     },
     {
@@ -249,8 +249,8 @@
   "source_diff_output_bytes": 0,
   "evidence_sha256": {
     "docs/benchmarks/cpu-activation-final-perf-20260925/README.md": "96cf9f0a6f19e5ccf8e697c5559dd983887950d0420ea1b792209dd074370de4",
-    "docs/benchmarks/cpu-activation-final-perf-20260925/package-manifest.json": "0baddad50b8f4a85c12f66c3755a2b55de99e022eba00e8b1325a1ae71eca310",
-    "docs/benchmarks/cpu-activation-final-perf-20260925/package-verification.json": "7011afdbcee71cf16f01b7de7a7f72129085d99034b18f5f962415741ca7a80a",
+    "docs/benchmarks/cpu-activation-final-perf-20260925/package-manifest.json": "5cc5e20001c7d95d10d7bedb7a69921a1808e8df104f7f9cacfe5e6d1fcf8d80",
+    "docs/benchmarks/cpu-activation-final-perf-20260925/package-verification.json": "8d32179df6ea50947faf549329d7844b6f815a1fe3905a8c7a6b50a3e1ff55d5",
     "docs/benchmarks/cpu-activation-final-perf-20260925/review/common-analysis-20260925T022107018446Z/summary.md": "f4921d5e7df6659a85f8f5d2d0c20ff816f60420038a32195c2e5cf8e4d80ce1",
     "docs/benchmarks/cpu-activation-final-perf-20260925/review/cli-analysis-20260925T023611951658Z/summary.md": "4e16f34c535fe463000d59fdf365a2d6c4356ca5dbff2832c39e1f569f04fc63"
   },

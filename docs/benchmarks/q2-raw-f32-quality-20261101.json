@@ -10,7 +10,7 @@
     "candidate_CLI_sha256": "8e50c737a7a611157913635404e16fab1c6cfb0aaade3d9ab27aaa3a888909a1",
     "candidate_library_sha256": "1ae161d366a8e183f67f7cdb23cdeb7eab22397d171146f09760f1d1506fa194",
     "candidate_pins_sha256": "808127326943dba4ee6d327c35e682f4d7a593bd535e24dfb43de0971b782c0e",
-    "candidate_source_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/source"
+    "candidate_source_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/source"
   },
   "runtime_scores_sha256": "ba75e53a8838fd8bd5607695ce61d7e49e57d7b4199c59e8561767a8d773d8cf",
   "shape": [
@@ -80,7 +80,7 @@
     "cpu_stat": "usage_usec 10267730\nuser_usec 6125511\nsystem_usec 4142219\nnice_usec 0\ncore_sched.force_idle_usec 0\nnr_periods 116\nnr_throttled 0\nthrottled_usec 0\nnr_bursts 0\nburst_usec 0\n",
     "monitor_samples": 5,
     "container_removed": true,
-    "remote_output": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-raw-depth-f32-compare-v1/run-out-e72"
+    "remote_output": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-raw-depth-f32-compare-v1/run-out-e72"
   },
   "remaining": [
     "Chat F32-quality comparison",

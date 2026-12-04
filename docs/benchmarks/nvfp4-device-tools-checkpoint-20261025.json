@@ -3,9 +3,9 @@
   "radeon": {
     "passed": true,
     "command": [
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-radeon-isa-main3\\llmx-backend-vulkan-test.exe",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-radeon-isa-main3\\llmx-backend-vulkan-test.exe",
       "--isa",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-radeon-isa-main3\\isa"
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-radeon-isa-main3\\isa"
     ],
     "binary_sha256": "919d2daf6411c090193a5d3fa3f2e0ba6e9df6d8ac72c7abf09d473753b451dc",
     "source_sha256": {

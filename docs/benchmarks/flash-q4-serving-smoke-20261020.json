@@ -1,7 +1,7 @@
 {
   "date": "2026-10-20",
   "scope": "Four-GPU real-file Qwen3.8 Flash Q4 serving smoke on the quant landing release candidate. Not HF correctness, quality, full-context, prefix-reuse, performance qualification, merge approval, or production deployment.",
-  "local_scratch_base": "C:/Users/Marko/Desktop/Projects/llmx",
+  "local_scratch_base": "<home>/Desktop/Projects/llmx",
   "candidate": {
     "head": "f984840a461de65b12b5ea247d64e5b7e7483997",
     "hosted_ci": {

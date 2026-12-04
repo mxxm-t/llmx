@@ -7,15 +7,15 @@
   },
   "arms": {
     "base": {
-      "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\claude\\c--Users-Marko-Desktop-Projects-llmx\\f87029ee-2743-4ce3-825d-331cf3f6b7c6\\scratchpad\\views\\base-wt\\build\\Release\\llmx.exe",
+      "exe": "<home>\\AppData\\Local\\Temp\\claude\\<home>-Desktop-Projects-llmx\\f87029ee-2743-4ce3-825d-331cf3f6b7c6\\scratchpad\\views\\base-wt\\build\\Release\\llmx.exe",
       "sha256": "7c74005ba03efe0c38c9e0243a71034e6d0e14f006a718c4f23214187e2f6ac5"
     },
     "cand0": {
-      "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\claude\\c--Users-Marko-Desktop-Projects-llmx\\f87029ee-2743-4ce3-825d-331cf3f6b7c6\\scratchpad\\views\\cand-wt\\build\\Release\\llmx.exe",
+      "exe": "<home>\\AppData\\Local\\Temp\\claude\\<home>-Desktop-Projects-llmx\\f87029ee-2743-4ce3-825d-331cf3f6b7c6\\scratchpad\\views\\cand-wt\\build\\Release\\llmx.exe",
       "sha256": "8615622eb490c715454bdf8e77026b79cb68476f2661ed45538b8d373930cdea"
     },
     "ctrl": {
-      "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\claude\\c--Users-Marko-Desktop-Projects-llmx\\f87029ee-2743-4ce3-825d-331cf3f6b7c6\\scratchpad\\views\\ctrl-wt\\build\\Release\\llmx.exe",
+      "exe": "<home>\\AppData\\Local\\Temp\\claude\\<home>-Desktop-Projects-llmx\\f87029ee-2743-4ce3-825d-331cf3f6b7c6\\scratchpad\\views\\ctrl-wt\\build\\Release\\llmx.exe",
       "sha256": "75244eeb357223c1a0f574a9443eed7466d56f4cb71093ac6f7cc2f71c083218"
     }
   },
@@ -24,10 +24,10 @@
   "limits": "One model and one prompt. Host load is recorded, not controlled. This runner covers only the regression half of the bar, baseline against candidate. The external mx-llama.cpp floor is a separate matched comparison and is NOT run here; a step that passes this runner still has to clear that floor.",
   "max_tokens": 32,
   "measured_rounds": 9,
-  "model": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+  "model": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
   "model_sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
   "order": "arms rotate by one place per round; the rotation reverses on odd rounds",
-  "prompt": "C:\\Users\\Marko\\AppData\\Local\\Temp\\claude\\c--Users-Marko-Desktop-Projects-llmx\\f87029ee-2743-4ce3-825d-331cf3f6b7c6\\scratchpad\\screen\\p250.txt",
+  "prompt": "<home>\\AppData\\Local\\Temp\\claude\\<home>-Desktop-Projects-llmx\\f87029ee-2743-4ce3-825d-331cf3f6b7c6\\scratchpad\\screen\\p250.txt",
   "prompt_sha256": "bcf043d4cb9f583da9e79266e616a614ad6f67fcaed03b507b5661042f2c3844",
   "threads": 6,
   "warmup_rounds": 1

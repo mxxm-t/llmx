@@ -125,7 +125,7 @@
       "mismatches": []
     },
     "result_passed": true,
-    "model_path": "/zpool1/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+    "model_path": "<pool>/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
     "model_sha256": "71a0a29da9481f51d8e301f8ffb67feec1627cd18e92183a1f3918b0a7c35728",
     "baseline_cli_sha256": "9021fe322d52d4d5e811a8af10b3896893283bd7f159f976199aaa46a55cfde0",
     "candidate_cli_sha256": "85dd648f0923f8c1e421227b9fd05291471c4508fb50500bf3bc0ba9314efc5a",
@@ -364,7 +364,7 @@
   },
   "decision_and_limits": {
     "adoption": "Not adopted; this is a scratch-only experiment.",
-    "policy": "F2DEV decision 118c532d5831 requires a common policy, whole-prompt split and row_class coverage, followed by reopening the affected HF/depth checks before any adoption.",
+    "policy": "the reviewer decision 118c532d5831 requires a common policy, whole-prompt split and row_class coverage, followed by reopening the affected HF/depth checks before any adoption.",
     "not_established": [
       "MX performance comparison",
       "Model/HF correctness",

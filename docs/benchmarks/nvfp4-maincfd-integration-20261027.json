@@ -10,9 +10,9 @@
       "command": [
         "cmake",
         "-S",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027",
         "-B",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\maincfd-cmake",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\maincfd-cmake",
         "-DLLMX_HAS_BACKEND_VULKAN=ON",
         "-DLLMX_GLSLC=C:/VulkanSDK/1.4.357.0/Bin/glslc.exe",
         "-DLLMX_VULKAN_INCLUDE_DIR=C:/VulkanSDK/1.4.357.0/Include"
@@ -28,7 +28,7 @@
       "command": [
         "cmake",
         "--build",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\maincfd-cmake",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\maincfd-cmake",
         "--config",
         "Release",
         "--parallel",
@@ -49,7 +49,7 @@
       "command": [
         "ctest",
         "--test-dir",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\maincfd-cmake",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\maincfd-cmake",
         "-C",
         "Release",
         "-R",

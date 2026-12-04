@@ -23,9 +23,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-required-device-types-20260928",
+          "<home>\\AppData\\Local\\Temp\\llmx-required-device-types-20260928",
           "-B",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-required-device-types-check-20260928\\build",
+          "<home>\\AppData\\Local\\Temp\\llmx-required-device-types-check-20260928\\build",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -42,7 +42,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-required-device-types-check-20260928\\build",
+          "<home>\\AppData\\Local\\Temp\\llmx-required-device-types-check-20260928\\build",
           "--config",
           "Release",
           "--parallel",
@@ -58,7 +58,7 @@
         "command": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-required-device-types-check-20260928\\build",
+          "<home>\\AppData\\Local\\Temp\\llmx-required-device-types-check-20260928\\build",
           "-C",
           "Release",
           "--output-on-failure"
@@ -71,12 +71,12 @@
       {
         "name": "suite",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-X",
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-required-device-types-check-20260928\\build\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-required-device-types-check-20260928\\build\\Release\\llmx.exe",
           "--device",
           "cpu",
           "--no-perf-floor",
@@ -92,7 +92,7 @@
       }
     ],
     "exe": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-required-device-types-check-20260928\\build\\Release\\llmx.exe",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-required-device-types-check-20260928\\build\\Release\\llmx.exe",
       "sha256": "68d656994c3fd786403c641acc8f1bf1970a7e8889cfcefecfd7392ceb710826",
       "version": "llmx 0.1.0+gfecbdf3667cd.dirty"
     }
@@ -132,7 +132,7 @@
     "unchanged": 66
   },
   "archive": {
-    "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/required-device-types-20260928.tar.gz",
+    "path": "<work>/llmx-p2-x-mxfp4-cpu/required-device-types-20260928.tar.gz",
     "sha256": "9c8640e4d1bfc82d01d79182503179235adb9a782f51c01bc57e46e80783ecbb",
     "files": 18,
     "bytes": 1310836

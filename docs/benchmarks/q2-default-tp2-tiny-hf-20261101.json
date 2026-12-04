@@ -61,7 +61,7 @@
     "stdout_summary": "Q2-only TP2 result: True"
   },
   "execution": {
-    "rig_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-tp2-focused-v2-20261101",
+    "rig_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-tp2-focused-v2-20261101",
     "execution_sha256": "87ec468616eaa39e72a2c887636080276bf9ce6692eee5e4faccea954f7b8e7a",
     "stdout_sha256": "64e6011c5919742f51d5be099dd973aff74fa75c2e2c398106789653eac57a63",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -86,7 +86,7 @@
     ]
   },
   "superseded_attempt": {
-    "rig_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-tp2-focused-20261101",
+    "rig_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-tp2-focused-20261101",
     "execution_sha256": "279bb815d4fb7502a98b641d81b6a6de9c143849dd1dfad08b34335b2799efa3",
     "stop_reason_sha256": "92950929bead917aca7c2d99892be3db44bab30fa66abe155a3c923a2c57dd05",
     "elapsed_seconds": 416.3559648990631,

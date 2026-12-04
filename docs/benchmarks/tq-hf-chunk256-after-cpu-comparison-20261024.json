@@ -65,7 +65,7 @@
   ],
   "primary_json_sha256": "b791bdb5e954421e5f8c8e76e385829d47fe6e88cb7976b6ffa7084a4132d8aa",
   "approval": {
-    "authority": "BOSS",
+    "authority": "the owner",
     "date": "2026-10-24",
     "text": "Approve scoped reference correction"
   },

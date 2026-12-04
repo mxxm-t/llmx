@@ -506,7 +506,7 @@
   },
   "limitations": [
     "Shared host contention retained; four timed samples/arm/shape",
-    "ADEV4 reported machine-wide KFD-open D-state pending reboot; no KFD/HIP/rocm-smi used, cc Vulkan checks/execution passed",
+    "a developer reported machine-wide KFD-open D-state pending reboot; no KFD/HIP/rocm-smi used, cc Vulkan checks/execution passed",
     "Kernel-only prepared-twin screen excludes producer quantization; no runtime/model/HF claim"
   ],
   "activity": {

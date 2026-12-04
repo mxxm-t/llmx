@@ -182,12 +182,12 @@
     "scope": "Retained target raw winners under forced EOS suppression; not draft-rejection attribution",
     "header_audit": {
       "epoch": 1792407681.424969,
-      "path": "/zpool1/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf",
+      "path": "<pool>/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf",
       "bytes": 10946624,
       "mtime_ns": 1787849835449888521,
       "inode": 622663,
       "header_sha256": "2dabcbb53ca537a7947bc7d20414fd464eeaf4d66d43021b5b2556cc87544ad2",
-      "parser_path": "/zpool1/llmx-xdev-flash-restore-20261019/source/tests/spec_decode.py",
+      "parser_path": "<pool>/llmx-xdev-flash-restore-20261019/source/tests/spec_decode.py",
       "parser_sha256": "c70a7c462181461184ee2a5f3d6b813483fc740dcfc0bad66bd6c00bb688521a",
       "tensor_count": 0,
       "eos_id": 248046,
@@ -328,7 +328,7 @@
   ],
   "artifacts": {
     "local": "build-live-dashboard-final-rig-20261017/flash-positive-current-20261019/fresh-reuse-draft",
-    "rig": "/zpool1/llmx-xdev-flash-restore-20261019/fresh-reuse-draft-20261019",
+    "rig": "<pool>/llmx-xdev-flash-restore-20261019/fresh-reuse-draft-20261019",
     "bundle_sha256": "72c8d737756a59e8055f2f6fcfe122faa0d65596fee50caf13bc172b8d1efaf5",
     "archive_sha256": "cce5c451f098fd39755edc53bf42c0dad9ebb4bd10e80dc5a997dd952c7ad73d",
     "independent_review_sha256": "fd4af1121265bb02b2bec62f82475bc1a19023be6b4ed7ffba0fef10d9a0d87a",

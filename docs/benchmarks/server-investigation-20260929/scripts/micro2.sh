@@ -1,7 +1,7 @@
 #!/bin/bash
 # micro2.sh TAG SMI RENDER: the matmul probe (probe2's llmx-perf-matmul-probe) on one card: per file the tile's and the decode tile's bits (check), then an 8B pass's matmuls per column count through the decode path, the tile and the decode tile (time),
 # twice in alternating model order, then once with every dispatch timestamped (the kernels' device time).
-W=/opt/claude-work/llmx-p2-perf2
+W=<work>/llmx-p2-perf2
 tag=$1; SMI=$2; RENDERS=$3; LANE=m
 O=$W/jobs/$tag
 source $W/lib.sh

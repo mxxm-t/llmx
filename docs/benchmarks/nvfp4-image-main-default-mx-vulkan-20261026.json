@@ -5,7 +5,7 @@
     "candidate": {
       "binary": "candidate/build/llmx",
       "build_image_same_as_timing_image": true,
-      "build_root": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1",
+      "build_root": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1",
       "bytes": 13156128,
       "launch_receipt": "launch-result.json",
       "receipt": "build-result.json",
@@ -34,7 +34,7 @@
     "guard": {
       "cpus": "0,1,8,9",
       "gpu_guard": "fresh gpu_free check for renderD130/0000:c9:00.0 immediately before create",
-      "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/common-float-split-v1/diagnostic-v1/run-common-float-split.py",
+      "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/common-float-split-v1/diagnostic-v1/run-common-float-split.py",
       "requirement": "Explicit root --run authorization, fresh guards, no active owned build/correctness process, bounded one-hour deadline; no assumed external reservation."
     },
     "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
@@ -49,7 +49,7 @@
       "This timing screen does not assert numerical identity, a speed threshold, or final qualification.",
       "Existing candidate correctness gates and path witnesses remain separate evidence.",
       "The original direct-I/O comparison is preserved but not accepted because mx faults during loading. This fresh fixed schedule uses mapped loading in both arms after a clean diagnostic control. Acceptance additionally requires no benchmark-GPU kernel faults over the complete schedule.",
-      "F2DEV requested each runtime use its default loading path. No load override is passed in this fixed schedule. The mapped/mapped round remains a clean diagnostic, not the default-load acceptance run."
+      "the reviewer requested each runtime use its default loading path. No load override is passed in this fixed schedule. The mapped/mapped round remains a clean diagnostic, not the default-load acceptance run."
     ],
     "llmx_args": [
       "bench",
@@ -76,14 +76,14 @@
     ],
     "model": {
       "mtp": "disabled",
-      "path": "/zpool1/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+      "path": "<pool>/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
       "sha256": "71a0a29da9481f51d8e301f8ffb67feec1627cd18e92183a1f3918b0a7c35728"
     },
     "monitor": {
       "classification": "Retain raw samples. Offline attribution must identify benchmark processes by exact container ID/cgroup from execution.json/container membership, monitor by its recorded PID, and leave remaining processes unrelated or unknown; do not trust empty benchmark_cgroups in monitor samples.",
       "interval_seconds": 2,
       "output_policy": "Do not create or touch activity.jsonl before launching the pinned monitor; its output path is exclusive-opened. Preserve the established read-only-root shader-cache behavior for both arms (warnings are captured), with no per-arm cache environment difference.",
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+      "path": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
       "sha256": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
       "thresholds": {
         "disk_bytes_per_second_above": 104857600,
@@ -93,7 +93,7 @@
       }
     },
     "mx": {
-      "assets_root": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification",
+      "assets_root": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification",
       "binary_sha256": "5824cbde1e95295f3434e44f90a0b03833b3d9481a6c85f005824d74745838aa",
       "context": 262144,
       "context_change_sha256": "0dd4be3f19f7413f92fd1882287c59e9a37c01305cc40f21f09ef32b51ee569c",
@@ -1846,13 +1846,13 @@
       "--device",
       "/dev/dri/renderD130",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1:/work:ro",
+      "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1:/work:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/mx-context-warmup-build/build:/mx:ro",
+      "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/mx-context-warmup-build/build:/mx:ro",
       "-v",
-      "/zpool1/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf:/model.gguf:ro",
+      "<pool>/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf:/model.gguf:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/image-main-mx-default-v4/attempt-01:/out:rw",
+      "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/image-main-mx-default-v4/attempt-01:/out:rw",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "sleep",
       "infinity"
@@ -1876,7 +1876,7 @@
     "monitor": {
       "benchmark_cgroup": "62f81bc8ecda0cade1ccce6c89bc6306c3a60180c00bd6a556e6724e18f3fa0f",
       "interval_seconds": 2,
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+      "path": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
       "pid": 3436427,
       "sha256": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf"
     },

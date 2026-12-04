@@ -3074,11 +3074,11 @@
   "execution": [
     {
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-hf-moe-file-exact-evidence-20261003\\.reference-venv\\Scripts\\python.exe",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-hf-moe-file-exact-evidence-20261003\\.reference-venv\\Scripts\\python.exe",
         "-X",
         "utf8",
         "-u",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\low-bits-reference-sweep.py"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\low-bits-reference-sweep.py"
       ],
       "timeout_seconds": 900,
       "minimum_available_bytes": 2147483648,
@@ -3903,11 +3903,11 @@
     },
     {
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-hf-moe-file-exact-evidence-20261003\\.reference-venv\\Scripts\\python.exe",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-hf-moe-file-exact-evidence-20261003\\.reference-venv\\Scripts\\python.exe",
         "-X",
         "utf8",
         "-u",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\low-bits-reference-sweep.py"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\low-bits-reference-sweep.py"
       ],
       "timeout_seconds": 900,
       "minimum_available_bytes": 2147483648,
@@ -5056,11 +5056,11 @@
     },
     {
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-hf-moe-file-exact-evidence-20261003\\.reference-venv\\Scripts\\python.exe",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-hf-moe-file-exact-evidence-20261003\\.reference-venv\\Scripts\\python.exe",
         "-X",
         "utf8",
         "-u",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\low-bits-reference-sweep.py"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\low-bits-reference-sweep.py"
       ],
       "timeout_seconds": 900,
       "minimum_available_bytes": 2147483648,

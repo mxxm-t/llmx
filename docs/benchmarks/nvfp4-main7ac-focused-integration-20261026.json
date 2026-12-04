@@ -40,9 +40,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-main7ac-20261026",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-main7ac-20261026",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-main7ac-20261026\\build-integration\\cmake",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-main7ac-20261026\\build-integration\\cmake",
           "-DLLMX_HAS_BACKEND_VULKAN=ON",
           "-DLLMX_GLSLC=C:/VulkanSDK/1.4.357.0/Bin/glslc.exe",
           "-DLLMX_VULKAN_INCLUDE_DIR=C:/VulkanSDK/1.4.357.0/Include"
@@ -55,7 +55,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-main7ac-20261026\\build-integration\\cmake",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-main7ac-20261026\\build-integration\\cmake",
           "--config",
           "Release",
           "--parallel",

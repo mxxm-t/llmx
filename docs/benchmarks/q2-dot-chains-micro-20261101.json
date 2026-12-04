@@ -105,7 +105,7 @@
     "plan_sha256": "3fd20908ea839a653c5067ef214b3139691b63ca0a35d1dc3b1c89e00fdca04f",
     "runner_sha256": "9fab9afcb5e51443224aee871ed10453cd393e51407a85230b9ecb59b0aab9e7",
     "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
-    "rig_raw_output": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-dot-chains-micro-v1/run-out-v1",
+    "rig_raw_output": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-dot-chains-micro-v1/run-out-v1",
     "local_summary": "scratch/q2-dot-chains-micro-v1/summary.json",
     "container_id": "31eeb5af58235c194047f6badf0e4240b67f29c376d45fdb03342ca1e460008d",
     "container_removed": true

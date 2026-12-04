@@ -760,7 +760,7 @@
   "reference_sha256": "c2c3bff9f0181b8f7010bf75816cf083c47901a21a9cc7cb00dd868ce7c5159e",
   "reference_head": "eefc4e7321c869496146697d63362f073941aed6",
   "invalid_attempt": {
-    "path": "/zpool1/llmx-xdev-validation/dtype-main0bf-20261002/model-screen-reporter-control-v6",
+    "path": "<pool>/llmx-xdev-validation/dtype-main0bf-20261002/model-screen-reporter-control-v6",
     "done": {
       "complete": false,
       "calls": 1,
@@ -816,13 +816,13 @@
       }
     ],
     "incident": {
-      "path": "/zpool1/llmx-xdev-validation/dtype-main0bf-20261002/model-screen-reporter-control-v6",
+      "path": "<pool>/llmx-xdev-validation/dtype-main0bf-20261002/model-screen-reporter-control-v6",
       "reason": "Build quota remained at one CPU. Failed resource preflight was not respected by outer orchestration; first main Q4 call launched, then owned container was stopped before any second call.",
       "retained": true,
       "eligible_for_performance_comparison": false,
       "correction": "Parent explicitly assigns --cpus 4 and cores 0-3. Existing runner now executes resource/memory preflight with subprocess.run(check=True) before any benchmark."
     },
-    "build_quota_proof": "/zpool1/llmx-xdev-validation/dtype-main0bf-20261002/perf-prepared-v6/container-build-limits.json"
+    "build_quota_proof": "<pool>/llmx-xdev-validation/dtype-main0bf-20261002/perf-prepared-v6/container-build-limits.json"
   },
   "corrected_preflight": {
     "time": 1790926829.372891,
@@ -832,9 +832,9 @@
     "container_id": "dd1646919198efdaf49e65e817ed17859be4389531f75b25e069d5edb34e532a",
     "container_limits": {
       "Binds": [
-        "/zpool1/llmx-xdev-validation/dtype-main0bf-20261002:/probe:rw",
-        "/opt/claude-work/llmx-p2-x-mxfp4-cpu:/work:ro",
-        "/opt/claude-work/llmx-vulkan-mi50/models:/legacy:ro"
+        "<pool>/llmx-xdev-validation/dtype-main0bf-20261002:/probe:rw",
+        "<work>/llmx-p2-x-mxfp4-cpu:/work:ro",
+        "<work>/llmx-vulkan-mi50/models:/legacy:ro"
       ],
       "ContainerIDFile": "",
       "LogConfig": {

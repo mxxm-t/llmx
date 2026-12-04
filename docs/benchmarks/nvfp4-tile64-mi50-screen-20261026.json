@@ -25,12 +25,12 @@
       "binary_sha256": {
         "llmx": {
           "bytes": 12779456,
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/f16-staging-a5b190d13/candidate/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/f16-staging-a5b190d13/candidate/build/llmx",
           "sha256": "dfedaab9063112481b8df5d4674abbc69d5810a47500be33e5ff63fd919605df"
         },
         "llmx-nvfp4-test": {
           "bytes": 9763320,
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/f16-staging-a5b190d13/candidate/build/llmx-nvfp4-test",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/f16-staging-a5b190d13/candidate/build/llmx-nvfp4-test",
           "sha256": "135cf7ff600c33ae7f963f2f48feb7c10bba8558415d3fa9751b71b6a6d40240"
         }
       },
@@ -42,12 +42,12 @@
       "binary_sha256": {
         "llmx": {
           "bytes": 12779456,
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/tile64-20261026/candidate/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/tile64-20261026/candidate/build/llmx",
           "sha256": "4b073749c7bcc2c7dc5c7326396882baa609218b10ec657d65df56899b6893b5"
         },
         "llmx-nvfp4-test": {
           "bytes": 9763320,
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/tile64-20261026/candidate/build/llmx-nvfp4-test",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/tile64-20261026/candidate/build/llmx-nvfp4-test",
           "sha256": "5aa1877a88d174131095dc55cf084da15c0f47efc4e2673911e75922017bfdf7"
         }
       },
@@ -135,7 +135,7 @@
       "-e",
       "XDG_CACHE_HOME=/tmp/cache",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/tile64-20261026/candidate/build:/build:ro",
+      "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/tile64-20261026/candidate/build:/build:ro",
       "--entrypoint",
       "timeout",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
@@ -150,7 +150,7 @@
   },
   "model": {
     "bytes": 578052704,
-    "path": "/zpool1/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+    "path": "<pool>/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
     "sha256": "71a0a29da9481f51d8e301f8ffb67feec1627cd18e92183a1f3918b0a7c35728"
   },
   "device": {

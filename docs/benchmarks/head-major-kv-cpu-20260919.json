@@ -7,23 +7,23 @@
   "scope": "Nine matched short-prompt rounds; 1943-token HF and exact long gates; synthetic and platform checks. Not full corpus or maximum context.",
   "bench_metadata": {
    "hashes": {
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\control-compare.exe": "67b1d8fc69026a797ffd3611cb66c04e45911a87ebc34ced07e7ef56c78a786c",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate-compare.exe": "8c05220dcd4cbabce4170361db0c85fe28181df2587df86a3a3e5661a0659d7d",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe": "6156452d9e6e3cd63e4d184b1e8c57badfee57fece86092d23b0dc9d64f645bf",
-    "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate\\backends\\backend.hpp": "88a9904ddce16740507e075383cbec71d3888e6cc0259e5404f735eede5ec3e2",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate\\model\\arch_qwen.hpp": "c064955de07e4f41537a50f9e9f343affe9db2f52571bf988476f2b448bd1ff5",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate\\model\\host_kv_cache.hpp": "2dc1963fffe7d062fb29ae8402c66cbd144aeb3c01104df9ce62e3dde60f1b64",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate\\backends\\cpu\\cpu_backend.hpp": "22e0f9b39112547bb5c9c8669a984e330d3c23f60df54ea048f0cd8833571f0d",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\control\\backends\\backend.hpp": "04bf0529f9e6756b22e541c5374bf44a72a9f68e7264f3f52325aed97ffb3600",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\control\\model\\arch_qwen.hpp": "f606f6e2d630037812b03185ca284cdb7c96bf671a95ad4db0c0d4ee1a3651bc",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\control\\backends\\cpu\\cpu_backend.hpp": "47dc75e47ab2b2e7251f401b8483a93e81ac13f3e935e4a96a42596ac1bd5695",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llama.dll": "2d007cdf70a8f0f29daf87d04c73eda7975248de6528de82bf0b7e7820f9f775",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml.dll": "f8c791dc32f4ebfce0e17ba2ebefba02d16c8f7209f74a5f0a87d0d60d69a12c",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-base.dll": "255b1d609643421a5d1dabecb1d0010076235035cbce0516f6c3988115581a08",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-cpu.dll": "ac7f8ef50edc9d4d729930b669c81ddefdb56dff7e2c0121d559a02a830035d2"
+    "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\control-compare.exe": "67b1d8fc69026a797ffd3611cb66c04e45911a87ebc34ced07e7ef56c78a786c",
+    "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate-compare.exe": "8c05220dcd4cbabce4170361db0c85fe28181df2587df86a3a3e5661a0659d7d",
+    "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe": "6156452d9e6e3cd63e4d184b1e8c57badfee57fece86092d23b0dc9d64f645bf",
+    "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
+    "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265",
+    "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59",
+    "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate\\backends\\backend.hpp": "88a9904ddce16740507e075383cbec71d3888e6cc0259e5404f735eede5ec3e2",
+    "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate\\model\\arch_qwen.hpp": "c064955de07e4f41537a50f9e9f343affe9db2f52571bf988476f2b448bd1ff5",
+    "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate\\model\\host_kv_cache.hpp": "2dc1963fffe7d062fb29ae8402c66cbd144aeb3c01104df9ce62e3dde60f1b64",
+    "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate\\backends\\cpu\\cpu_backend.hpp": "22e0f9b39112547bb5c9c8669a984e330d3c23f60df54ea048f0cd8833571f0d",
+    "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\control\\backends\\backend.hpp": "04bf0529f9e6756b22e541c5374bf44a72a9f68e7264f3f52325aed97ffb3600",
+    "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\control\\model\\arch_qwen.hpp": "f606f6e2d630037812b03185ca284cdb7c96bf671a95ad4db0c0d4ee1a3651bc",
+    "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\control\\backends\\cpu\\cpu_backend.hpp": "47dc75e47ab2b2e7251f401b8483a93e81ac13f3e935e4a96a42596ac1bd5695",
+    "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llama.dll": "2d007cdf70a8f0f29daf87d04c73eda7975248de6528de82bf0b7e7820f9f775",
+    "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml.dll": "f8c791dc32f4ebfce0e17ba2ebefba02d16c8f7209f74a5f0a87d0d60d69a12c",
+    "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-base.dll": "255b1d609643421a5d1dabecb1d0010076235035cbce0516f6c3988115581a08",
+    "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-cpu.dll": "ac7f8ef50edc9d4d729930b669c81ddefdb56dff7e2c0121d559a02a830035d2"
    },
    "threads": 6,
    "ubatch": 128,
@@ -1167,53 +1167,53 @@
     "command": [
      "cmd",
      "/c",
-     "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\build.bat"
+     "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\build.bat"
     ],
     "exit": 0
    },
    {
     "name": "f32-hf",
     "command": [
-     "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+     "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
      "-X",
      "utf8",
      "-u",
-     "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\f32-gate.py"
+     "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\f32-gate.py"
     ],
     "exit": 0
    },
    {
     "name": "long-hf",
     "command": [
-     "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+     "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
      "-X",
      "utf8",
      "-u",
-     "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\long-gate.py"
+     "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\long-gate.py"
     ],
     "exit": 0
    },
    {
     "name": "exact",
     "command": [
-     "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+     "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
      "-X",
      "utf8",
      "-u",
-     "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\exact-gate.py"
+     "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\exact-gate.py"
     ],
     "exit": 0
    },
    {
     "name": "windows-suite",
     "command": [
-     "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+     "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
      "-X",
      "utf8",
      "-u",
      "tests/run_tests.py",
      "--exe",
-     "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\candidate.exe",
+     "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\candidate.exe",
      "--require-baseline"
     ],
     "exit": 0
@@ -1227,7 +1227,7 @@
      "--",
      "cmake",
      "-S",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/validation/source",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/validation/source",
      "-B",
      "/root/.cache/llmx-kv-head-major-release",
      "-DCMAKE_BUILD_TYPE=Release"
@@ -1272,7 +1272,7 @@
      "--",
      "python3",
      "-u",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/validation/source/tests/run_tests.py",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/validation/source/tests/run_tests.py",
      "--exe",
      "/root/.cache/llmx-kv-head-major-release/llmx",
      "--require-baseline"
@@ -1288,9 +1288,9 @@
      "--",
      "cmake",
      "-C",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/validation/ubsan-cache.cmake",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/validation/ubsan-cache.cmake",
      "-S",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/validation/source",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/validation/source",
      "-B",
      "/root/.cache/llmx-kv-head-major-ubsan",
      "-DCMAKE_BUILD_TYPE=Release"
@@ -1337,7 +1337,7 @@
      "LLMX_BASELINE_GGUF=/root/.cache/llmx-f32-missing/Qwen3-0.6B-Q8_0.gguf",
      "python3",
      "-u",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/validation/source/tests/run_tests.py",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/validation/source/tests/run_tests.py",
      "--exe",
      "/root/.cache/llmx-kv-head-major-ubsan/llmx",
      "--no-perf-floor"
@@ -1369,14 +1369,14 @@
     "command": [
      "cmd",
      "/c",
-     "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\integration\\build.bat"
+     "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\integration\\build.bat"
     ],
     "exit": 0
    },
    {
     "name": "windows-kv",
     "command": [
-     "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\integration\\kv-cache.exe"
+     "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\integration\\kv-cache.exe"
     ],
     "exit": 0
    },
@@ -1768,8 +1768,8 @@
      "-fno-sanitize-recover=undefined",
      "-pthread",
      "-I",
-     "/mnt/c/Users/Marko/Desktop/Projects/llmx/src",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/history.cpp",
+     "<home>/Desktop/Projects/llmx/src",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/history.cpp",
      "-o",
      "/root/.cache/llmx-kv-head-major-ubsan/history-control"
     ],
@@ -1779,8 +1779,8 @@
      "Ubuntu",
      "--",
      "/root/.cache/llmx-kv-head-major-ubsan/history-control",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/history-2-1-42.gguf",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/validation/linux-history/2-1-42-control.f32"
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/history-2-1-42.gguf",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/validation/linux-history/2-1-42-control.f32"
     ],
     [
      "wsl",
@@ -1788,8 +1788,8 @@
      "Ubuntu",
      "--",
      "/root/.cache/llmx-kv-head-major-ubsan/history-control",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/history-4-2-42.gguf",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/validation/linux-history/4-2-42-control.f32"
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/history-4-2-42.gguf",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/validation/linux-history/4-2-42-control.f32"
     ],
     [
      "wsl",
@@ -1797,8 +1797,8 @@
      "Ubuntu",
      "--",
      "/root/.cache/llmx-kv-head-major-ubsan/history-control",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/history-4-4-10.gguf",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/validation/linux-history/4-4-10-control.f32"
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/history-4-4-10.gguf",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/validation/linux-history/4-4-10-control.f32"
     ],
     [
      "wsl",
@@ -1815,8 +1815,8 @@
      "-fno-sanitize-recover=undefined",
      "-pthread",
      "-I",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/validation/source/src",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/history.cpp",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/validation/source/src",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/history.cpp",
      "-o",
      "/root/.cache/llmx-kv-head-major-ubsan/history-candidate"
     ],
@@ -1826,8 +1826,8 @@
      "Ubuntu",
      "--",
      "/root/.cache/llmx-kv-head-major-ubsan/history-candidate",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/history-2-1-42.gguf",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/validation/linux-history/2-1-42-candidate.f32"
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/history-2-1-42.gguf",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/validation/linux-history/2-1-42-candidate.f32"
     ],
     [
      "wsl",
@@ -1835,8 +1835,8 @@
      "Ubuntu",
      "--",
      "/root/.cache/llmx-kv-head-major-ubsan/history-candidate",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/history-4-2-42.gguf",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/validation/linux-history/4-2-42-candidate.f32"
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/history-4-2-42.gguf",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/validation/linux-history/4-2-42-candidate.f32"
     ],
     [
      "wsl",
@@ -1844,8 +1844,8 @@
      "Ubuntu",
      "--",
      "/root/.cache/llmx-kv-head-major-ubsan/history-candidate",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/history-4-4-10.gguf",
-     "/mnt/c/Users/Marko/AppData/Local/Temp/llmx-kv-head-major/validation/linux-history/4-4-10-candidate.f32"
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/history-4-4-10.gguf",
+     "<home>/AppData/Local/Temp/llmx-kv-head-major/validation/linux-history/4-4-10-candidate.f32"
     ]
    ],
    "exact": true,
@@ -1873,44 +1873,44 @@
    "tests/kv_cache.cpp": "7fde5749a745210cceec242f535168fe84aca230745651abf279fbbe4e9671af",
    "CMakeLists.txt": "70f1e84ea3784e93f5f94a763a9e19a88cd263636e1f0feae6ddf2dc55eacd8c",
    "src/cli/main.cpp": "7672ec2face633fbfcf7070ed23cc19687169a43577c0d7842009e96f80830eb",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\candidate.exe": "3f3b81da4f3955c897b199d2cbe4e2660cc66f05b81c6c46746ffc38519bfb91",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\integration\\llmx.exe": "cf428ec36a3d5ec5fb6a74c8217aeab71a944a91256e62ace6dfe47bdc1e5005",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\kv-candidate.exe": "7a26439b509aa0fd1cb8fcd4b3de9fdf46f921bd6b270ad7109ac63b94fd2420",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\kv-mutant.exe": "178aa0a9efdec768753c6222adcdc75afd1efc1b8b7a158c735c42ba86db2f21",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-logits.f32": "26237a675ab791cdcdf0c626dab2d3f4e08ba39884198b35a7eeb6dcb0dba13d",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-00.f32": "93605c6fd5c56c03702ed32ac42b7027b441db5844963f701b8f2bdab451d19b",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-01.f32": "62b3d1b15e1cf7684c5f1eb85c65fc8621e331fff3eaeffea623e053b6e5c15f",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-02.f32": "0088a7e854a614207488fddead3e9d080b20b9611d45c9cb8d6043b781288650",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-03.f32": "e5128667f6d2a84a60f35ec36ce582ba6e1792c844c26d7c48fa66ce33e11651",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-04.f32": "790d90bbc2794bc58d59e05025388d17485e7e1d1ddfe9c7cd7026b9968d8777",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-05.f32": "5a9dfee1a4959efff872f05967d593ae6c6f6994817b39b7dcad2c226c7d8177",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-06.f32": "564ea400d2f241b931c0848f9dcd15b232ffe5fc5f24d24162c40dd0697a41bc",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-07.f32": "091388035fdbdf1234401ffc8d62cab71d1b1677481e6d9d319c850fdac3983a",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-08.f32": "e2100a4a1999dc760c097dcc3be8f3c9e85b54d8b50669c0017e640a98537bc7",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-09.f32": "2fcd98f719d071c6bef7451d237d56e269e741001b32a22206a70028bed9558a",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-10.f32": "b0848e2f13e2360b51b5a47c767764ca1c8c21fc80aeba03f76ef9a27f17b0d5",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-11.f32": "066e76bfd395f8817e8d1f54817f8737f9575d6fdc05ca22dbdae6e8c911701b",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-12.f32": "f036b4e5248bde6322ca231f2a9b2752262eaf61c91ebc7f0a855c49eaef83ab",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-13.f32": "eb3ceb032065b44d717012edcd9f30ccecd0d14705ee009674fef549a4229a9f",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-14.f32": "d37178029ace2b9ac064b858f41f136f020c9499781d9f7ba56ec087720df068",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-15.f32": "dbcc191b2e7b5e6187d6c67694276d525723d8a06e7355b8274a5c676f1e9020",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-16.f32": "be5cfaf61c5a490f80d138ca207bd2f854e205bedef57873a6fc08ee3bfd832d",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-17.f32": "55b6eb397f3bd4c587ef28ce41364e0f0b2baac78b80412199359d8c99b287c6",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-18.f32": "fc059e6545a1f94f24b0575f2e2214e312b0acce6d2b4b1df9d14b3b389f6f08",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-19.f32": "9518cca18afa181093a9b78a00af24e5cdee41086194269950826359c45f6b51",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-20.f32": "08c0f45bf0e0f0ed10d2d8ceb8623b4461a0920f5a7f123daf68a5bab78d71a4",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-21.f32": "cf531c32761b02df629b5857dd7ad44c15c83e23a4bce7e079489f7cb30cd48a",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-22.f32": "2301ae2ba3ac7aa82678f0e681cc8025ddc6a751968f58631019d2171063397c",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-23.f32": "838fa74500a817cdd2ca30514613fc6067733617d0447106aa2307e73f0bef83",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-24.f32": "4436f3e309be9a6dd31f594d50df2a26331e356735bee975e09d3c6094f1443c",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-25.f32": "7755274cfdf41fb2eb337dddb349b07b5b94cbf54cf71a0a7c8aaaa872eead19",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-26.f32": "336e7e4450051a2e504acb3931aa57fa27656aaa03e5f061bf147dfd89e8929b",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-27.f32": "136e167ca802e891e206da5f557fef7b0bdf547c428be7625691f0ca985dd34f",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-28.f32": "fe711a0165e474c9db8f3ed30c54ead60199985ca129758e3daa7865f63e1a45",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-29.f32": "e0b1a474ceab0651a496749d14aa2b9b93debddc854838d6b6d98f93123349a3",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-30.f32": "08e8726d2a73c43e26058890768d41364763563dd4222af26685c175fba72dee",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-31.f32": "fdbc0851cbe624a0b279845dc87600ae0ef70c75d527007fa52d3b7f886b1deb",
-   "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-generated.json": "f67a0e33e2f340af231dce1bcff3873de204464ffa03a5b2f79c29ec421165d5"
+   "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\candidate.exe": "3f3b81da4f3955c897b199d2cbe4e2660cc66f05b81c6c46746ffc38519bfb91",
+   "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\integration\\llmx.exe": "cf428ec36a3d5ec5fb6a74c8217aeab71a944a91256e62ace6dfe47bdc1e5005",
+   "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\kv-candidate.exe": "7a26439b509aa0fd1cb8fcd4b3de9fdf46f921bd6b270ad7109ac63b94fd2420",
+   "<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\kv-mutant.exe": "178aa0a9efdec768753c6222adcdc75afd1efc1b8b7a158c735c42ba86db2f21",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-logits.f32": "26237a675ab791cdcdf0c626dab2d3f4e08ba39884198b35a7eeb6dcb0dba13d",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-00.f32": "93605c6fd5c56c03702ed32ac42b7027b441db5844963f701b8f2bdab451d19b",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-01.f32": "62b3d1b15e1cf7684c5f1eb85c65fc8621e331fff3eaeffea623e053b6e5c15f",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-02.f32": "0088a7e854a614207488fddead3e9d080b20b9611d45c9cb8d6043b781288650",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-03.f32": "e5128667f6d2a84a60f35ec36ce582ba6e1792c844c26d7c48fa66ce33e11651",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-04.f32": "790d90bbc2794bc58d59e05025388d17485e7e1d1ddfe9c7cd7026b9968d8777",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-05.f32": "5a9dfee1a4959efff872f05967d593ae6c6f6994817b39b7dcad2c226c7d8177",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-06.f32": "564ea400d2f241b931c0848f9dcd15b232ffe5fc5f24d24162c40dd0697a41bc",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-07.f32": "091388035fdbdf1234401ffc8d62cab71d1b1677481e6d9d319c850fdac3983a",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-08.f32": "e2100a4a1999dc760c097dcc3be8f3c9e85b54d8b50669c0017e640a98537bc7",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-09.f32": "2fcd98f719d071c6bef7451d237d56e269e741001b32a22206a70028bed9558a",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-10.f32": "b0848e2f13e2360b51b5a47c767764ca1c8c21fc80aeba03f76ef9a27f17b0d5",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-11.f32": "066e76bfd395f8817e8d1f54817f8737f9575d6fdc05ca22dbdae6e8c911701b",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-12.f32": "f036b4e5248bde6322ca231f2a9b2752262eaf61c91ebc7f0a855c49eaef83ab",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-13.f32": "eb3ceb032065b44d717012edcd9f30ccecd0d14705ee009674fef549a4229a9f",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-14.f32": "d37178029ace2b9ac064b858f41f136f020c9499781d9f7ba56ec087720df068",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-15.f32": "dbcc191b2e7b5e6187d6c67694276d525723d8a06e7355b8274a5c676f1e9020",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-16.f32": "be5cfaf61c5a490f80d138ca207bd2f854e205bedef57873a6fc08ee3bfd832d",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-17.f32": "55b6eb397f3bd4c587ef28ce41364e0f0b2baac78b80412199359d8c99b287c6",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-18.f32": "fc059e6545a1f94f24b0575f2e2214e312b0acce6d2b4b1df9d14b3b389f6f08",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-19.f32": "9518cca18afa181093a9b78a00af24e5cdee41086194269950826359c45f6b51",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-20.f32": "08c0f45bf0e0f0ed10d2d8ceb8623b4461a0920f5a7f123daf68a5bab78d71a4",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-21.f32": "cf531c32761b02df629b5857dd7ad44c15c83e23a4bce7e079489f7cb30cd48a",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-22.f32": "2301ae2ba3ac7aa82678f0e681cc8025ddc6a751968f58631019d2171063397c",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-23.f32": "838fa74500a817cdd2ca30514613fc6067733617d0447106aa2307e73f0bef83",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-24.f32": "4436f3e309be9a6dd31f594d50df2a26331e356735bee975e09d3c6094f1443c",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-25.f32": "7755274cfdf41fb2eb337dddb349b07b5b94cbf54cf71a0a7c8aaaa872eead19",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-26.f32": "336e7e4450051a2e504acb3931aa57fa27656aaa03e5f061bf147dfd89e8929b",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-27.f32": "136e167ca802e891e206da5f557fef7b0bdf547c428be7625691f0ca985dd34f",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-28.f32": "fe711a0165e474c9db8f3ed30c54ead60199985ca129758e3daa7865f63e1a45",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-29.f32": "e0b1a474ceab0651a496749d14aa2b9b93debddc854838d6b6d98f93123349a3",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-30.f32": "08e8726d2a73c43e26058890768d41364763563dd4222af26685c175fba72dee",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-31.f32": "fdbc0851cbe624a0b279845dc87600ae0ef70c75d527007fa52d3b7f886b1deb",
+   "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-generated.json": "f67a0e33e2f340af231dce1bcff3873de204464ffa03a5b2f79c29ec421165d5"
   },
   "source": {
    "src/backends/backend.hpp": "#pragma once\n#include <cstdint>\n#include <cstddef>\n#include <memory>\n#include <functional>\n#include <initializer_list>\n\n// Compute backend abstraction. The inference graph runs its primitive ops\n// (matmul, attention, RMSNorm, RoPE) through a Backend so the same model code\n// can target CPU now and ROCm / Vulkan later.\n//\n// This interface is device-agnostic in shape, but host-pointer based: every... [3781 chars]",
@@ -1928,10 +1928,10 @@
    "validation\\linux-history.py": "from pathlib import Path\nimport os,subprocess,json,math,struct,hashlib\nv=Path(__file__).parent;r=v.parent;repo=Path.cwd();out=v/'linux-history';out.mkdir(exist_ok=False)\ndef wp(p):return '/mnt/'+str(p)[0].lower()+str(p)[2:].replace('\\\\','/')\nrows=[];commands=[]\nfor arm,includes in [('control',repo/'src'),('candidate',v/'source/src')]:\n exe='/root/.cache/llmx-kv-head-major-ubsan/history-'+arm\n cmd=... [1539 chars]",
    "validation\\long-gate.py": "import json, math, struct, subprocess, os\nfrom pathlib import Path\nroot=Path(__file__).parent\nold=Path(os.environ['TEMP'])/'llmx-attention-long'\nout=root/'long'\nout.mkdir(exist_ok=False)\np=subprocess.run([str(root/'candidate-long.exe'),str(Path(os.environ['TEMP'])/'Qwen3-0.6B-F32.gguf'),str(Path(os.environ['TEMP'])/'llmx-f32-controls/prompt.txt'),str(out/'llmx')],capture_output=True,timeout=180)\n(... [1364 chars]",
    "validation\\validate.py": "from pathlib import Path\nimport os,subprocess,sys,json\nv=Path(__file__).parent;repo=Path.cwd();source=v/'source'\ndef wslpath(p): return '/mnt/'+str(p)[0].lower()+str(p)[2:].replace('\\\\','/')\nlinux='/root/.cache/llmx-kv-head-major-release';ubsan='/root/.cache/llmx-kv-head-major-ubsan'\ncommands=[\n ('windows-build',['cmd','/c',str(v/'build.bat')]),\n ('f32-hf',[sys.executable,'-X','utf8','-u',str(v/'f... [2116 chars]",
-   "validation\\build-kv-unit.bat": "@echo off\ncall \"C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /O2 /EHsc /W4 /arch:AVX2 /std:c++17 /I \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate\" /Fe:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\kv-candidate.exe\" /Fo:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\valida... [924 chars]",
-   "validation\\build.bat": "@echo off\ncall \"C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /O2 /EHsc /W4 /arch:AVX2 /std:c++17 /I \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate\" /I \"C:\\Users\\Marko\\Desktop\\Projects\\llmx\\src\" /Fe:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\candidate.exe\" /Fo:\"C:\\Users\\Marko\\A... [1838 chars]",
+   "validation\\build-kv-unit.bat": "@echo off\ncall \"C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /O2 /EHsc /W4 /arch:AVX2 /std:c++17 /I \"<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate\" /Fe:\"<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\kv-candidate.exe\" /Fo:\"<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\valida... [924 chars]",
+   "validation\\build.bat": "@echo off\ncall \"C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /O2 /EHsc /W4 /arch:AVX2 /std:c++17 /I \"<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\candidate\" /I \"<home>\\Desktop\\Projects\\llmx\\src\" /Fe:\"<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\candidate.exe\" /Fo:\"<home>\\A... [1838 chars]",
    "validation\\integration\\verify.py": "from pathlib import Path\nimport subprocess,json,hashlib,struct\nr=Path(__file__).parent\ncommands=[('windows-build',['cmd','/c',str(r/'build.bat')]),('windows-kv',[str(r/'kv-cache.exe')])]\nfor name,path in [('linux','/root/.cache/llmx-xdev-ci-20260919'),('ubsan','/root/.cache/llmx-f32-ubsan')]:\n commands += [(name+'-build',['wsl','-d','Ubuntu','--','cmake','--build',path,'--parallel','2']),(name+'-n... [1524 chars]",
-   "validation\\integration\\build.bat": "@echo off\ncall \"C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /O2 /EHsc /W4 /arch:AVX2 /std:c++17 /I \"C:\\Users\\Marko\\Desktop\\Projects\\llmx\\src\" /Fe:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\integration\\llmx.exe\" /Fo:\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\integration\\l... [858 chars]",
+   "validation\\integration\\build.bat": "@echo off\ncall \"C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Auxiliary\\Build\\vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /O2 /EHsc /W4 /arch:AVX2 /std:c++17 /I \"<home>\\Desktop\\Projects\\llmx\\src\" /Fe:\"<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\integration\\llmx.exe\" /Fo:\"<home>\\AppData\\Local\\Temp\\llmx-kv-head-major\\validation\\integration\\l... [858 chars]",
    "validation\\ubsan-cache.cmake": "set(CMAKE_CXX_FLAGS \"-fsanitize=undefined -fno-sanitize-recover=undefined\" CACHE STRING \"\" FORCE)\n"
   },
   "logs": {

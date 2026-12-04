@@ -2,8 +2,8 @@ Start testing: Sep 25 02:56 FLE Daylight Time
 ----------------------------------------------------------
 1/21 Testing: hub-manifest
 1/21 Test: hub-manifest
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-hub-manifest-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-hub-manifest-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "hub-manifest" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -18,8 +18,8 @@ Test Passed.
 
 2/21 Testing: hub-pull
 2/21 Test: hub-pull
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-hub-pull-test.exe" "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-hub-pull-test.exe" "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "hub-pull" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -34,8 +34,8 @@ Test Passed.
 
 3/21 Testing: hub-transport
 3/21 Test: hub-transport
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-hub-transport-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-hub-transport-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "hub-transport" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -50,8 +50,8 @@ Test Passed.
 
 4/21 Testing: gguf-shards
 4/21 Test: gguf-shards
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-gguf-shards-test.exe" "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/gguf-shards-fixtures"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-gguf-shards-test.exe" "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/gguf-shards-fixtures"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "gguf-shards" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -66,8 +66,8 @@ Test Passed.
 
 5/21 Testing: model-validation
 5/21 Test: model-validation
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-model-validation-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-model-validation-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "model-validation" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -82,8 +82,8 @@ Test Passed.
 
 6/21 Testing: gguf-validation
 6/21 Test: gguf-validation
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-gguf-validation-test.exe" "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/gguf-validation-fixture.gguf"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-gguf-validation-test.exe" "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/gguf-validation-fixture.gguf"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "gguf-validation" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -98,8 +98,8 @@ Test Passed.
 
 7/21 Testing: json
 7/21 Test: json
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-json-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-json-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "json" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -115,8 +115,8 @@ Test Passed.
 
 8/21 Testing: cli-output
 8/21 Test: cli-output
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-cli-output-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-cli-output-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "cli-output" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -131,8 +131,8 @@ Test Passed.
 
 9/21 Testing: load-progress
 9/21 Test: load-progress
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-load-progress-test.exe" "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/load-progress-fixture.gguf"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-load-progress-test.exe" "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/load-progress-fixture.gguf"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "load-progress" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -147,8 +147,8 @@ Test Passed.
 
 10/21 Testing: generation-stream
 10/21 Test: generation-stream
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-generation-stream-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-generation-stream-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "generation-stream" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -163,8 +163,8 @@ Test Passed.
 
 11/21 Testing: backend-group
 11/21 Test: backend-group
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-backend-group-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-backend-group-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "backend-group" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -179,8 +179,8 @@ Test Passed.
 
 12/21 Testing: fused-dot-overflow
 12/21 Test: fused-dot-overflow
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-fused-dot-overflow-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-fused-dot-overflow-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "fused-dot-overflow" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -195,8 +195,8 @@ Test Passed.
 
 13/21 Testing: q8-dots
 13/21 Test: q8-dots
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-q8-dots-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-q8-dots-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "q8-dots" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -212,8 +212,8 @@ Test Passed.
 
 14/21 Testing: backend-errors
 14/21 Test: backend-errors
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-backend-errors-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-backend-errors-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "backend-errors" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -230,8 +230,8 @@ Test Passed.
 
 15/21 Testing: prefill-scope
 15/21 Test: prefill-scope
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-prefill-scope-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-prefill-scope-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "prefill-scope" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -246,8 +246,8 @@ Test Passed.
 
 16/21 Testing: prefill-placement
 16/21 Test: prefill-placement
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-prefill-placement-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-prefill-placement-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "prefill-placement" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -318,8 +318,8 @@ Test Passed.
 
 17/21 Testing: chat-template
 17/21 Test: chat-template
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-chat-template-test.exe" "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/tests/data/baseline_chat_template.json"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-chat-template-test.exe" "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/tests/data/baseline_chat_template.json"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "chat-template" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -334,8 +334,8 @@ Test Passed.
 
 18/21 Testing: fp16
 18/21 Test: fp16
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-fp16-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-fp16-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "fp16" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -350,8 +350,8 @@ Test Passed.
 
 19/21 Testing: kv-cache
 19/21 Test: kv-cache
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-kv-cache-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-kv-cache-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "kv-cache" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -366,8 +366,8 @@ Test Passed.
 
 20/21 Testing: placement
 20/21 Test: placement
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-placement-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-placement-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "placement" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------
@@ -382,8 +382,8 @@ Test Passed.
 
 21/21 Testing: http
 21/21 Test: http
-Command: "C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-http-test.exe"
-Directory: C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
+Command: "<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build/Release/llmx-http-test.exe"
+Directory: <home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925/build
 "http" start time: Sep 25 02:56 FLE Daylight Time
 Output:
 ----------------------------------------------------------

@@ -1,7 +1,7 @@
 {
   "schema": "nvfp4-final-timing-summary-v1",
   "receipt_sha256": "46811576114c1dbb0b9c13236b852f3cee21ea1861e17fa7e269260131f7e3e5",
-  "receipt_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/final-timing-startup-v1/attempt-01/execution.json",
+  "receipt_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/final-timing-startup-v1/attempt-01/execution.json",
   "plan_sha256": "b8d88aa604a83044f877dfdf2e2d5e30ed23b6c1a460426c382d36618d95ca7a",
   "build_pins": {
     "candidate": {

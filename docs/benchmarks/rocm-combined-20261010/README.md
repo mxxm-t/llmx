@@ -132,7 +132,7 @@ owned-container removal, default clocks and exact starting VRAM restoration pass
 Immutable `combined-evidence-20261010.tar.gz`: 395 files, 342685 bytes,
 SHA256 `30f25b3920a8fe1982f7d17ecbfc76cb9b7f3d991fb5d4b31515c8597a9cc713`,
 verified on rig and workstation. Local evidence is under `.tmp-rocm-probe-20261009/`;
-the rig root is `/zpool1/llmx-xdev-validation/rocm-probe-20261009/`.
+the rig root is `<pool>/llmx-xdev-validation/rocm-probe-20261009/`.
 Native binaries remain on the rig; the archive includes source, compiler
 assembly, oracle, frozen protocol/plan, all samples, monitors and checks.
 

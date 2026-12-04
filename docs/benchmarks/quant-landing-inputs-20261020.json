@@ -139,7 +139,7 @@
     "tests/baseline.py": "45a79515e02021a702976634fac0e30b889a124ef53fdec4b9f50774f921d935",
     "tests/baseline_8b.py": "5458095d73e4a17316d39d0ba546ccad1d7cb300500b4811e99c0a0b7a01e1f3",
     "tests/baseline_layered.py": "7f877f2d91dcf5e007edf47a79a7641fb5d203224d7efdf50881bd0b7c34de41",
-    "tests/baseline_mxfp4.py": "a68df65f6e1e9f99216bf4e59682ef95c2112f85998e5829ab97bcbafb58240e",
+    "tests/baseline_mxfp4.py": "008668989dcde68bd52f448b6095ea3b67981535b4154addb940260ac05d5f62",
     "tests/baseline_qwen35.py": "f99168ad0890173fe5ec437ea575e39675e4fe074df2fc44808ce3c91362b711",
     "tests/block_fixture.py": "d10b96f627d392c4d4124ef43c6f583a280d63938a1944f5891faffc4466b8d8",
     "tests/cache_scenario.cpp": "6e77f5501146d61f425a9ff44d91828a58c0afbb7ee7b7d66558fcacdd473cd3",

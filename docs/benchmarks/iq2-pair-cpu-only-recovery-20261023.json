@@ -103,7 +103,7 @@
   "scope": "Fresh CPU-only llmx-iq2-small-test build and its focused CTest pass. Vulkan helper bodies and assertions are unchanged. Original CI remains failed; corrected hosted head still required.",
   "initial_log_access": "Unauthenticated log request returned HTTP403 before the credential helper was used.",
   "ci_log": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq2-original-ubuntu-ci.log",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq2-original-ubuntu-ci.log",
     "sha256": "08bb098c077bb38fe9a12adaf26a4666414b1bded1e0399c094964ae30e3cbbb",
     "bytes": 68278,
     "job": 120516091584

@@ -3,8 +3,8 @@
 # so a prompt's last row depended on how its prompt was sliced and the mix check failed): the batch-invariance witness of the decode tile again, a control without the decode tile,
 # and the decode tile served again at 1, 16 and 64 users. One MI50 (rocm-smi GPU[3], renderD133, on loan).
 LANE=${LANE:-e2}; SMI=${SMI:-3}; RENDERS=${RENDERS:-133}
-O=/opt/claude-work/llmx-p2-perf2/jobs/lane-$LANE
-source /opt/claude-work/llmx-p2-perf2/lib.sh
+O=<work>/llmx-p2-perf2/jobs/lane-$LANE
+source <work>/llmx-p2-perf2/lib.sh
 clocks_high
 mix() {   # mix NAME MODEL ENVS
   local name=$1 m=$2 envs=$3

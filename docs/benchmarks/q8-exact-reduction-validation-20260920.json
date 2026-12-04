@@ -4,7 +4,7 @@
   "study": "Exact Q8 horizontal reduction - completed validation checkpoint",
   "runtime_base": "bf122fd00440366a704b81c36d4d7c8884384e2b",
   "base_checkpoint": "a58a6bc2b3b00389702b9000648120fda8e1ea90",
-  "scratch": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction",
+  "scratch": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction",
   "verdict": "Exact arithmetic and scoped HF/native gates pass. Candidate is not adopted; fixed timing session20083 is still running and has no verdict. Production src unchanged.",
   "reports": {
    "preparation.json": {
@@ -45,7 +45,7 @@
        "cmd.exe",
        "/d",
        "/c",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\build-windows.bat"
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\build-windows.bat"
       ],
       "returncode": 0,
       "seconds": 21.951972484588623
@@ -56,7 +56,7 @@
        "cmd.exe",
        "/d",
        "/c",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\build-compare.bat"
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\build-compare.bat"
       ],
       "returncode": 0,
       "seconds": 5.03699517250061
@@ -66,11 +66,11 @@
       "command": [
        "ctest",
        "--test-dir",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build",
        "--output-on-failure"
       ],
       "returncode": 0,
-      "stdout": "Test project C:/Users/Marko/AppData/Local/Temp/llmx-q8-exact-reduction/control-build\n    Start 1: cli-output\n1/7 Test #1: cli-output .......................   Passed    0.02 sec\n    Start 2: load-progress\n2/7 Test #2: load-progress ....................   Passed    0.06 sec\n    Start 3: generation-stream\n3/7 Test #3: generation-stream ................   Passed    0.03 sec\n    Start 4: backend-group... [835 chars]",
+      "stdout": "Test project <home>/AppData/Local/Temp/llmx-q8-exact-reduction/control-build\n    Start 1: cli-output\n1/7 Test #1: cli-output .......................   Passed    0.02 sec\n    Start 2: load-progress\n2/7 Test #2: load-progress ....................   Passed    0.06 sec\n    Start 3: generation-stream\n3/7 Test #3: generation-stream ................   Passed    0.03 sec\n    Start 4: backend-group... [835 chars]",
       "stderr": ""
      },
      {
@@ -78,11 +78,11 @@
       "command": [
        "ctest",
        "--test-dir",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build",
        "--output-on-failure"
       ],
       "returncode": 0,
-      "stdout": "Test project C:/Users/Marko/AppData/Local/Temp/llmx-q8-exact-reduction/candidate-build\n    Start 1: cli-output\n1/7 Test #1: cli-output .......................   Passed    0.03 sec\n    Start 2: load-progress\n2/7 Test #2: load-progress ....................   Passed    0.06 sec\n    Start 3: generation-stream\n3/7 Test #3: generation-stream ................   Passed    0.03 sec\n    Start 4: backend-gro... [837 chars]",
+      "stdout": "Test project <home>/AppData/Local/Temp/llmx-q8-exact-reduction/candidate-build\n    Start 1: cli-output\n1/7 Test #1: cli-output .......................   Passed    0.03 sec\n    Start 2: load-progress\n2/7 Test #2: load-progress ....................   Passed    0.06 sec\n    Start 3: generation-stream\n3/7 Test #3: generation-stream ................   Passed    0.03 sec\n    Start 4: backend-gro... [837 chars]",
       "stderr": ""
      }
     ]
@@ -96,9 +96,9 @@
        "python",
        "-X",
        "utf8",
-       "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests\\run_tests.py",
+       "<home>\\Desktop\\Projects\\llmx\\tests\\run_tests.py",
        "--exe",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe",
        "--require-baseline",
        "--no-perf-floor"
       ],
@@ -112,9 +112,9 @@
        "python",
        "-X",
        "utf8",
-       "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests\\run_tests.py",
+       "<home>\\Desktop\\Projects\\llmx\\tests\\run_tests.py",
        "--exe",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
        "--require-baseline",
        "--no-perf-floor"
       ],
@@ -653,14 +653,14 @@
      },
      "candidate_sha256_before": "1d5b64ac72bb722da403b0deec3d27ef2aff3260664c42fe980efcdb10b15190",
      "control_sha256_before": "74741c5b0ac2496baa5e78bfa85942abe0438ac7babc784e4e1919815778f29f",
-     "compile_command": "cl /nologo /Bv /std:c++17 /O2 /EHsc /W4 /arch:AVX2 /I \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate\\src\" /Fe:oracle.exe /Fo:oracle.obj oracle.cpp",
+     "compile_command": "cl /nologo /Bv /std:c++17 /O2 /EHsc /W4 /arch:AVX2 /I \"<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate\\src\" /Fe:oracle.exe /Fo:oracle.obj oracle.cpp",
      "compile_invocation": [
       "cmd.exe",
       "/d",
       "/c",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\build.bat"
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\build.bat"
      ],
-     "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle",
+     "cwd": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle",
      "math_review": "After acc=(s0+s1)+(s2+s3), let a_j=acc_j+acc_(j+4). Original HADD returns (a0+a1)+(a2+a3). Shuffle/add forms lanes [a0+a1,a1+a0,a2+a3,a3+a2]; final low add returns lane0+lane2 with identical operand order. No reassociation of contributing operations.",
      "oracle": "Independent finite half conversion via exact powers of two; signed bytes decoded arithmetically; separate float weight multiplication, std::fma in four scalar lane chains, explicit original addition tree with volatile rounding. Same compiler control/candidate coexist in separate namespaces. Access-only headers expose existing CPU flags.",
      "coverage_plan": {
@@ -729,7 +729,7 @@
      ],
      "compile_exit": 0,
      "run_command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\oracle.exe"
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\oracle.exe"
      ],
      "run_exit": 0,
      "stdout": "completed simd hardware_half=1\r\ncompleted simd hardware_half=0\r\n{\"finite_bit_checks\":612267,\"nonfinite_class_checks\":1939,\"direct_checks\":6336,\"finite_half_checks\":507904,\"grouped_checks\":49896,\"standalone_checks\":49896}\r\n",
@@ -797,36 +797,36 @@
     "sha256": "f26c10a26f85a02ce7c0583f5ba96d4b88920cee7976d8ae35c70ed2ce684d40",
     "data": {
      "mutation": "Incorrect shuffle doubles a0 instead of adding a1 to a0 in the returned reduction. Original candidate unchanged.",
-     "compile_command": "cl /nologo /Bv /std:c++17 /O2 /EHsc /W4 /arch:AVX2 /I \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate\\src\" /Fe:oracle.exe /Fo:oracle.obj oracle.cpp",
+     "compile_command": "cl /nologo /Bv /std:c++17 /O2 /EHsc /W4 /arch:AVX2 /I \"<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate\\src\" /Fe:oracle.exe /Fo:oracle.obj oracle.cpp",
      "compile_invocation": [
       "cmd.exe",
       "/d",
       "/c",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\mutation\\build.bat"
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\mutation\\build.bat"
      ],
      "protected_before": {
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\report.json": "bba61b17b1c02cf3d0405dfdcddc86b8270f55a088753a03a759cc20effae47a",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\oracle.cpp": "037a1ccfce30648aa720e420a343ab116d01a40e5376b4e2502081e1bdf12694",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\candidate_access.hpp": "0a4f299df083f6a8366b08df8f7a9865e5601a8e2b39d53a9f0036eb2331b56a",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\control_access.hpp": "fe47297658ac3ce85b52f64b90b02a47ef647f8c8d42026781c998a6acf91bfa",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate\\src\\backends\\cpu\\cpu_backend.hpp": "1d5b64ac72bb722da403b0deec3d27ef2aff3260664c42fe980efcdb10b15190",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control\\src\\backends\\cpu\\cpu_backend.hpp": "74741c5b0ac2496baa5e78bfa85942abe0438ac7babc784e4e1919815778f29f"
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\report.json": "bba61b17b1c02cf3d0405dfdcddc86b8270f55a088753a03a759cc20effae47a",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\oracle.cpp": "037a1ccfce30648aa720e420a343ab116d01a40e5376b4e2502081e1bdf12694",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\candidate_access.hpp": "0a4f299df083f6a8366b08df8f7a9865e5601a8e2b39d53a9f0036eb2331b56a",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\control_access.hpp": "fe47297658ac3ce85b52f64b90b02a47ef647f8c8d42026781c998a6acf91bfa",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate\\src\\backends\\cpu\\cpu_backend.hpp": "1d5b64ac72bb722da403b0deec3d27ef2aff3260664c42fe980efcdb10b15190",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control\\src\\backends\\cpu\\cpu_backend.hpp": "74741c5b0ac2496baa5e78bfa85942abe0438ac7babc784e4e1919815778f29f"
      },
      "status": "expected-numerical-rejection",
      "compile_exit": 0,
      "run_command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\mutation\\oracle.exe"
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\mutation\\oracle.exe"
      ],
      "run_exit": 1,
      "stdout": "",
      "stderr": "direct detail=3 control=0.00013061831123195589 candidate=0.00013388606021180749 expected=0.00013061831123195589 bits=956888726,957113284,956888726\r\nfinite bit comparison failed\r\n",
      "protected_after": {
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\report.json": "bba61b17b1c02cf3d0405dfdcddc86b8270f55a088753a03a759cc20effae47a",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\oracle.cpp": "037a1ccfce30648aa720e420a343ab116d01a40e5376b4e2502081e1bdf12694",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\candidate_access.hpp": "0a4f299df083f6a8366b08df8f7a9865e5601a8e2b39d53a9f0036eb2331b56a",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\control_access.hpp": "fe47297658ac3ce85b52f64b90b02a47ef647f8c8d42026781c998a6acf91bfa",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate\\src\\backends\\cpu\\cpu_backend.hpp": "1d5b64ac72bb722da403b0deec3d27ef2aff3260664c42fe980efcdb10b15190",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control\\src\\backends\\cpu\\cpu_backend.hpp": "74741c5b0ac2496baa5e78bfa85942abe0438ac7babc784e4e1919815778f29f"
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\report.json": "bba61b17b1c02cf3d0405dfdcddc86b8270f55a088753a03a759cc20effae47a",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\oracle.cpp": "037a1ccfce30648aa720e420a343ab116d01a40e5376b4e2502081e1bdf12694",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\candidate_access.hpp": "0a4f299df083f6a8366b08df8f7a9865e5601a8e2b39d53a9f0036eb2331b56a",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\control_access.hpp": "fe47297658ac3ce85b52f64b90b02a47ef647f8c8d42026781c998a6acf91bfa",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate\\src\\backends\\cpu\\cpu_backend.hpp": "1d5b64ac72bb722da403b0deec3d27ef2aff3260664c42fe980efcdb10b15190",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control\\src\\backends\\cpu\\cpu_backend.hpp": "74741c5b0ac2496baa5e78bfa85942abe0438ac7babc784e4e1919815778f29f"
      },
      "protected_unchanged": true,
      "files": {
@@ -887,9 +887,9 @@
      "status": "review-complete",
      "scope": "Read-only source review of run-numerical.py, forced.cpp and ppl.cpp; small-file verification of prior prompt-token alignment and terminal numerical report. No tests, model reads or timings performed by this review.",
      "reviewed_files": {
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\run-numerical.py": "de55e6ca35d1fcf1a70d601ab970484e16513bef10620ba111979de6a0734139",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\forced.cpp": "7457a4c6a485ab1dd7f9cc7aa9015e5a0f02f5402650022258b1c7d8ef12d405",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\ppl.cpp": "9378bab1826f3d6efab5c8e80322d45034511c11f695caeaaf114b2d0c79e60a"
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\run-numerical.py": "de55e6ca35d1fcf1a70d601ab970484e16513bef10620ba111979de6a0734139",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\forced.cpp": "7457a4c6a485ab1dd7f9cc7aa9015e5a0f02f5402650022258b1c7d8ef12d405",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\ppl.cpp": "9378bab1826f3d6efab5c8e80322d45034511c11f695caeaaf114b2d0c79e60a"
      },
      "findings": [
       "Control runs twice, then candidate. Every one of the 33 vectors is finite, has 151936 float32 elements, and both repeat/candidate bytes must equal control0 bytes.",
@@ -900,7 +900,7 @@
       "Long coverage is 1943 prefix tokens plus 32 forced tokens at ubatch128. This is not a maximum-context or full-corpus claim."
      ],
      "alignment": {
-      "prior_committed_artifact": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\docs\\benchmarks\\q8-integer-activation-20260919.json",
+      "prior_committed_artifact": "<home>\\Desktop\\Projects\\llmx\\docs\\benchmarks\\q8-integer-activation-20260919.json",
       "prior_artifact_sha256": "a80923e5cc3ac67dcfe016b854a8371bb876a5232bbdacaa9e5cf4d0e8e86a4b",
       "prior_artifact_key": "long_token_alignment",
       "prior_evidence": {
@@ -911,9 +911,9 @@
        "prompt_sha256": "b6b45b11937fb5a556ba2b29545100d2cbdc8749e3f60ad40de54830d26b9b22",
        "match": true
       },
-      "current_prompt_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-f32-controls\\prompt.txt",
+      "current_prompt_path": "<home>\\AppData\\Local\\Temp\\llmx-f32-controls\\prompt.txt",
       "current_prompt_file_sha256": "b6b45b11937fb5a556ba2b29545100d2cbdc8749e3f60ad40de54830d26b9b22",
-      "current_hf_prefix_ids_path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\ids.json",
+      "current_hf_prefix_ids_path": "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\ids.json",
       "current_hf_prefix_ids_file_sha256": "3750496f3db729af50bcbaf7245e2453d3bd2a5fd1067aa4a53725d2327849d7",
       "current_hf_prefix_ids_uint32_le_sha256": "3eef836c5620aeeca00c9b9b46b54a4a599a90e96a8636adc5dc29a88420d444",
       "count": 1943,
@@ -922,7 +922,7 @@
       "limit": "No fresh model tokenization was executed for this review; correspondence relies on exact prior artifact matches and the unchanged tokenizer scope."
      },
      "terminal_numerical_evidence": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\numerical\\report.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\numerical\\report.json",
       "sha256": "02bbff0090d44ed403dc66ec04435199241897ddd1d966fff6b91040dde0d22b",
       "status": "pass",
       "arms": [
@@ -947,59 +947,59 @@
       "hf_serial_windows_nll_absolute": 0.02
      },
      "inputs": {
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests\\data\\baseline_perplexity.json": "7a7a310054bbcd6e4a558adea4f06f007fc0cee80766b6edacd14542cecef15c",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-integer\\hf-continuation.txt": "a595db7f21ac66f78d957a7dd1fac08619c63a6d878b21e7548731fd0f8dbdb4",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-f32-controls\\prompt.txt": "b6b45b11937fb5a556ba2b29545100d2cbdc8749e3f60ad40de54830d26b9b22",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-generated.json": "f67a0e33e2f340af231dce1bcff3873de204464ffa03a5b2f79c29ec421165d5",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-logits.f32": "26237a675ab791cdcdf0c626dab2d3f4e08ba39884198b35a7eeb6dcb0dba13d",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-00.f32": "93605c6fd5c56c03702ed32ac42b7027b441db5844963f701b8f2bdab451d19b",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-01.f32": "62b3d1b15e1cf7684c5f1eb85c65fc8621e331fff3eaeffea623e053b6e5c15f",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-02.f32": "0088a7e854a614207488fddead3e9d080b20b9611d45c9cb8d6043b781288650",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-03.f32": "e5128667f6d2a84a60f35ec36ce582ba6e1792c844c26d7c48fa66ce33e11651",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-04.f32": "790d90bbc2794bc58d59e05025388d17485e7e1d1ddfe9c7cd7026b9968d8777",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-05.f32": "5a9dfee1a4959efff872f05967d593ae6c6f6994817b39b7dcad2c226c7d8177",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-06.f32": "564ea400d2f241b931c0848f9dcd15b232ffe5fc5f24d24162c40dd0697a41bc",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-07.f32": "091388035fdbdf1234401ffc8d62cab71d1b1677481e6d9d319c850fdac3983a",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-08.f32": "e2100a4a1999dc760c097dcc3be8f3c9e85b54d8b50669c0017e640a98537bc7",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-09.f32": "2fcd98f719d071c6bef7451d237d56e269e741001b32a22206a70028bed9558a",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-10.f32": "b0848e2f13e2360b51b5a47c767764ca1c8c21fc80aeba03f76ef9a27f17b0d5",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-11.f32": "066e76bfd395f8817e8d1f54817f8737f9575d6fdc05ca22dbdae6e8c911701b",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-12.f32": "f036b4e5248bde6322ca231f2a9b2752262eaf61c91ebc7f0a855c49eaef83ab",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-13.f32": "eb3ceb032065b44d717012edcd9f30ccecd0d14705ee009674fef549a4229a9f",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-14.f32": "d37178029ace2b9ac064b858f41f136f020c9499781d9f7ba56ec087720df068",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-15.f32": "dbcc191b2e7b5e6187d6c67694276d525723d8a06e7355b8274a5c676f1e9020",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-16.f32": "be5cfaf61c5a490f80d138ca207bd2f854e205bedef57873a6fc08ee3bfd832d",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-17.f32": "55b6eb397f3bd4c587ef28ce41364e0f0b2baac78b80412199359d8c99b287c6",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-18.f32": "fc059e6545a1f94f24b0575f2e2214e312b0acce6d2b4b1df9d14b3b389f6f08",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-19.f32": "9518cca18afa181093a9b78a00af24e5cdee41086194269950826359c45f6b51",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-20.f32": "08c0f45bf0e0f0ed10d2d8ceb8623b4461a0920f5a7f123daf68a5bab78d71a4",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-21.f32": "cf531c32761b02df629b5857dd7ad44c15c83e23a4bce7e079489f7cb30cd48a",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-22.f32": "2301ae2ba3ac7aa82678f0e681cc8025ddc6a751968f58631019d2171063397c",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-23.f32": "838fa74500a817cdd2ca30514613fc6067733617d0447106aa2307e73f0bef83",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-24.f32": "4436f3e309be9a6dd31f594d50df2a26331e356735bee975e09d3c6094f1443c",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-25.f32": "7755274cfdf41fb2eb337dddb349b07b5b94cbf54cf71a0a7c8aaaa872eead19",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-26.f32": "336e7e4450051a2e504acb3931aa57fa27656aaa03e5f061bf147dfd89e8929b",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-27.f32": "136e167ca802e891e206da5f557fef7b0bdf547c428be7625691f0ca985dd34f",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-28.f32": "fe711a0165e474c9db8f3ed30c54ead60199985ca129758e3daa7865f63e1a45",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-29.f32": "e0b1a474ceab0651a496749d14aa2b9b93debddc854838d6b6d98f93123349a3",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-30.f32": "08e8726d2a73c43e26058890768d41364763563dd4222af26685c175fba72dee",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-31.f32": "fdbc0851cbe624a0b279845dc87600ae0ef70c75d527007fa52d3b7f886b1deb",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-forced.exe": "3a6f4bff782ec3dca8152d5e6c9357b31dde2990927f9d7963438bb4178479bb",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-ppl.exe": "b27b9720cf0b912705f6e5a0b877e0bc78cf930c97a97c732ca48c2598597ca6",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-forced.exe": "b4ebb25dd586e7d7feccbdd9502e1eea919cffb039af9b612f25e9c1d65559db",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-ppl.exe": "3f3ae0a949b4720c94f1dacb63ce29c2b83bfd390a7c5ca6fe4bb247c747fece"
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
+      "<home>\\Desktop\\Projects\\llmx\\tests\\data\\baseline_perplexity.json": "7a7a310054bbcd6e4a558adea4f06f007fc0cee80766b6edacd14542cecef15c",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-integer\\hf-continuation.txt": "a595db7f21ac66f78d957a7dd1fac08619c63a6d878b21e7548731fd0f8dbdb4",
+      "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59",
+      "<home>\\AppData\\Local\\Temp\\llmx-f32-controls\\prompt.txt": "b6b45b11937fb5a556ba2b29545100d2cbdc8749e3f60ad40de54830d26b9b22",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-generated.json": "f67a0e33e2f340af231dce1bcff3873de204464ffa03a5b2f79c29ec421165d5",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-logits.f32": "26237a675ab791cdcdf0c626dab2d3f4e08ba39884198b35a7eeb6dcb0dba13d",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-00.f32": "93605c6fd5c56c03702ed32ac42b7027b441db5844963f701b8f2bdab451d19b",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-01.f32": "62b3d1b15e1cf7684c5f1eb85c65fc8621e331fff3eaeffea623e053b6e5c15f",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-02.f32": "0088a7e854a614207488fddead3e9d080b20b9611d45c9cb8d6043b781288650",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-03.f32": "e5128667f6d2a84a60f35ec36ce582ba6e1792c844c26d7c48fa66ce33e11651",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-04.f32": "790d90bbc2794bc58d59e05025388d17485e7e1d1ddfe9c7cd7026b9968d8777",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-05.f32": "5a9dfee1a4959efff872f05967d593ae6c6f6994817b39b7dcad2c226c7d8177",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-06.f32": "564ea400d2f241b931c0848f9dcd15b232ffe5fc5f24d24162c40dd0697a41bc",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-07.f32": "091388035fdbdf1234401ffc8d62cab71d1b1677481e6d9d319c850fdac3983a",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-08.f32": "e2100a4a1999dc760c097dcc3be8f3c9e85b54d8b50669c0017e640a98537bc7",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-09.f32": "2fcd98f719d071c6bef7451d237d56e269e741001b32a22206a70028bed9558a",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-10.f32": "b0848e2f13e2360b51b5a47c767764ca1c8c21fc80aeba03f76ef9a27f17b0d5",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-11.f32": "066e76bfd395f8817e8d1f54817f8737f9575d6fdc05ca22dbdae6e8c911701b",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-12.f32": "f036b4e5248bde6322ca231f2a9b2752262eaf61c91ebc7f0a855c49eaef83ab",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-13.f32": "eb3ceb032065b44d717012edcd9f30ccecd0d14705ee009674fef549a4229a9f",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-14.f32": "d37178029ace2b9ac064b858f41f136f020c9499781d9f7ba56ec087720df068",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-15.f32": "dbcc191b2e7b5e6187d6c67694276d525723d8a06e7355b8274a5c676f1e9020",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-16.f32": "be5cfaf61c5a490f80d138ca207bd2f854e205bedef57873a6fc08ee3bfd832d",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-17.f32": "55b6eb397f3bd4c587ef28ce41364e0f0b2baac78b80412199359d8c99b287c6",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-18.f32": "fc059e6545a1f94f24b0575f2e2214e312b0acce6d2b4b1df9d14b3b389f6f08",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-19.f32": "9518cca18afa181093a9b78a00af24e5cdee41086194269950826359c45f6b51",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-20.f32": "08c0f45bf0e0f0ed10d2d8ceb8623b4461a0920f5a7f123daf68a5bab78d71a4",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-21.f32": "cf531c32761b02df629b5857dd7ad44c15c83e23a4bce7e079489f7cb30cd48a",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-22.f32": "2301ae2ba3ac7aa82678f0e681cc8025ddc6a751968f58631019d2171063397c",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-23.f32": "838fa74500a817cdd2ca30514613fc6067733617d0447106aa2307e73f0bef83",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-24.f32": "4436f3e309be9a6dd31f594d50df2a26331e356735bee975e09d3c6094f1443c",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-25.f32": "7755274cfdf41fb2eb337dddb349b07b5b94cbf54cf71a0a7c8aaaa872eead19",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-26.f32": "336e7e4450051a2e504acb3931aa57fa27656aaa03e5f061bf147dfd89e8929b",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-27.f32": "136e167ca802e891e206da5f557fef7b0bdf547c428be7625691f0ca985dd34f",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-28.f32": "fe711a0165e474c9db8f3ed30c54ead60199985ca129758e3daa7865f63e1a45",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-29.f32": "e0b1a474ceab0651a496749d14aa2b9b93debddc854838d6b6d98f93123349a3",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-30.f32": "08e8726d2a73c43e26058890768d41364763563dd4222af26685c175fba72dee",
+      "<home>\\AppData\\Local\\Temp\\llmx-attention-long\\hf-step-31.f32": "fdbc0851cbe624a0b279845dc87600ae0ef70c75d527007fa52d3b7f886b1deb",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-forced.exe": "3a6f4bff782ec3dca8152d5e6c9357b31dde2990927f9d7963438bb4178479bb",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-ppl.exe": "b27b9720cf0b912705f6e5a0b877e0bc78cf930c97a97c732ca48c2598597ca6",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-forced.exe": "b4ebb25dd586e7d7feccbdd9502e1eea919cffb039af9b612f25e9c1d65559db",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-ppl.exe": "3f3ae0a949b4720c94f1dacb63ce29c2b83bfd390a7c5ca6fe4bb247c747fece"
      },
      "runs": [
       {
        "name": "control0-long",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-forced.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-f32-controls\\prompt.txt",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\numerical\\control0",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-integer\\hf-continuation.txt"
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-forced.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-f32-controls\\prompt.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\numerical\\control0",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-integer\\hf-continuation.txt"
        ],
        "status": "pass",
        "returncode": 0
@@ -1007,9 +1007,9 @@
       {
        "name": "control0-ppl",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-ppl.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt"
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-ppl.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt"
        ],
        "status": "pass",
        "returncode": 0
@@ -1017,11 +1017,11 @@
       {
        "name": "control1-long",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-forced.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-f32-controls\\prompt.txt",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\numerical\\control1",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-integer\\hf-continuation.txt"
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-forced.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-f32-controls\\prompt.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\numerical\\control1",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-integer\\hf-continuation.txt"
        ],
        "status": "pass",
        "returncode": 0
@@ -1029,9 +1029,9 @@
       {
        "name": "control1-ppl",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-ppl.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt"
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-ppl.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt"
        ],
        "status": "pass",
        "returncode": 0
@@ -1039,11 +1039,11 @@
       {
        "name": "candidate-long",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-forced.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-f32-controls\\prompt.txt",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\numerical\\candidate",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-integer\\hf-continuation.txt"
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-forced.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-f32-controls\\prompt.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\numerical\\candidate",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-integer\\hf-continuation.txt"
        ],
        "status": "pass",
        "returncode": 0
@@ -1051,9 +1051,9 @@
       {
        "name": "candidate-ppl",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-ppl.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt"
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-ppl.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt"
        ],
        "status": "pass",
        "returncode": 0
@@ -1315,8 +1315,8 @@
      },
      "threads": 6,
      "ubatch": 128,
-     "model": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-     "executable": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+     "model": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+     "executable": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
      "fixture_sha256_lf": {
       "baseline_tokenizer.json": "9f8cdedcd91e89e388ac6081c6e496ea7e2f95d2565664cc5117144e29b1fe2a",
       "baseline_logits.json": "e3eb726e06ff3bd9d5ecd69712c324a9842ccd58ec33fda4bb19dc4476f9680e",
@@ -1328,7 +1328,7 @@
       {
        "label": "version",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "--version"
        ],
        "status": "exited",
@@ -1337,9 +1337,9 @@
       {
        "label": "tokenizer-00",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "hello world"
        ],
        "status": "exited",
@@ -1348,9 +1348,9 @@
       {
        "label": "tokenizer-01",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "The capital of France is Paris."
        ],
        "status": "exited",
@@ -1359,9 +1359,9 @@
       {
        "label": "tokenizer-02",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "  hello"
        ],
        "status": "exited",
@@ -1370,9 +1370,9 @@
       {
        "label": "tokenizer-03",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "   spaced   out   "
        ],
        "status": "exited",
@@ -1381,9 +1381,9 @@
       {
        "label": "tokenizer-04",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "\ttabbed"
        ],
        "status": "exited",
@@ -1392,9 +1392,9 @@
       {
        "label": "tokenizer-05",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "trailing   "
        ],
        "status": "exited",
@@ -1403,9 +1403,9 @@
       {
        "label": "tokenizer-06",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "a\n\nb"
        ],
        "status": "exited",
@@ -1414,9 +1414,9 @@
       {
        "label": "tokenizer-07",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "don't can't won't"
        ],
        "status": "exited",
@@ -1425,9 +1425,9 @@
       {
        "label": "tokenizer-08",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "Hello, World! 123 456"
        ],
        "status": "exited",
@@ -1436,9 +1436,9 @@
       {
        "label": "tokenizer-09",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "3.14159 and 1e-9"
        ],
        "status": "exited",
@@ -1447,9 +1447,9 @@
       {
        "label": "tokenizer-10",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "cafe naive jalapeno"
        ],
        "status": "exited",
@@ -1458,9 +1458,9 @@
       {
        "label": "tokenizer-11",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "\u00e9\u00e8\u00ea \u65e5\u672c\u8a9e \u0440\u0443\u0441\u0441\u043a\u0438\u0439"
        ],
        "status": "exited",
@@ -1469,9 +1469,9 @@
       {
        "label": "tokenizer-12",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "\ud83d\ude00 emoji \ud83d\ude80"
        ],
        "status": "exited",
@@ -1480,9 +1480,9 @@
       {
        "label": "tokenizer-13",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "def f(x):\n    if x > 0:\n        return x\n    return -x"
        ],
        "status": "exited",
@@ -1491,9 +1491,9 @@
       {
        "label": "tokenizer-14",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "<|im_start|>user\nhi<|im_end|>"
        ],
        "status": "exited",
@@ -1502,9 +1502,9 @@
       {
        "label": "tokenizer-15",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "MixedCASE_snake_case-kebab.dot"
        ],
        "status": "exited",
@@ -1513,9 +1513,9 @@
       {
        "label": "tokenizer-16",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "\u00ad"
        ],
        "status": "exited",
@@ -1524,9 +1524,9 @@
       {
        "label": "tokenizer-17",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "co\u00adoperate"
        ],
        "status": "exited",
@@ -1535,9 +1535,9 @@
       {
        "label": "tokenizer-18",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "\u4e2d\u6587"
        ],
        "status": "exited",
@@ -1546,9 +1546,9 @@
       {
        "label": "tokenizer-19",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "\u036d"
        ],
        "status": "exited",
@@ -1557,9 +1557,9 @@
       {
        "label": "logits-00-ids",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "The capital of France is"
        ],
        "status": "exited",
@@ -1568,9 +1568,9 @@
       {
        "label": "logits-00",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "logits",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "The capital of France is",
         "--top",
         "10",
@@ -1585,9 +1585,9 @@
       {
        "label": "logits-01-ids",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "Machine learning is"
        ],
        "status": "exited",
@@ -1596,9 +1596,9 @@
       {
        "label": "logits-01",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "logits",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "Machine learning is",
         "--top",
         "10",
@@ -1613,9 +1613,9 @@
       {
        "label": "logits-02-ids",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "def add(a, b):"
        ],
        "status": "exited",
@@ -1624,9 +1624,9 @@
       {
        "label": "logits-02",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "logits",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "def add(a, b):",
         "--top",
         "10",
@@ -1641,9 +1641,9 @@
       {
        "label": "logits-03-ids",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "The three primary colors are red,"
        ],
        "status": "exited",
@@ -1652,9 +1652,9 @@
       {
        "label": "logits-03",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "logits",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "The three primary colors are red,",
         "--top",
         "10",
@@ -1669,9 +1669,9 @@
       {
        "label": "logits-04-ids",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "In 1969, humans first walked on the"
        ],
        "status": "exited",
@@ -1680,9 +1680,9 @@
       {
        "label": "logits-04",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "logits",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "In 1969, humans first walked on the",
         "--top",
         "10",
@@ -1697,9 +1697,9 @@
       {
        "label": "logits-05-ids",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "The capital of France is Paris. The capital of Italy is Rome. The capital of"
        ],
        "status": "exited",
@@ -1708,9 +1708,9 @@
       {
        "label": "logits-05",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "logits",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "The capital of France is Paris. The capital of Italy is Rome. The capital of",
         "--top",
         "10",
@@ -1725,9 +1725,9 @@
       {
        "label": "ppl-ids",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "tokenize",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         " = Robert Boulter = \n Robert Boulter is an English film , television and theatre actor . He had a guest @-@ starring role on the television series The Bill in 2000 . This was followed by a starring role in the play Herons written by Simon Stephens , which was performed in 2001 at the Royal Court Theatre . He had a guest role in the television series Judge John Deed in 2002 . In 2004 Boulter landed... [1024 chars]"
        ],
        "status": "exited",
@@ -1736,11 +1736,11 @@
       {
        "label": "ppl-00",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "perplexity",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "--file",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\hf-8b-candidate\\excerpt.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\hf-8b-candidate\\excerpt.txt",
         "--threads",
         "6",
         "--ubatch",
@@ -1752,11 +1752,11 @@
       {
        "label": "ppl-01",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "perplexity",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "--file",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\hf-8b-candidate\\excerpt.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\hf-8b-candidate\\excerpt.txt",
         "--threads",
         "6",
         "--ubatch",
@@ -1770,11 +1770,11 @@
       {
        "label": "ppl-02",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "perplexity",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "--file",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\hf-8b-candidate\\excerpt.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\hf-8b-candidate\\excerpt.txt",
         "--threads",
         "6",
         "--ubatch",
@@ -1790,11 +1790,11 @@
       {
        "label": "ppl-03",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe",
         "perplexity",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "--file",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\hf-8b-candidate\\excerpt.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\hf-8b-candidate\\excerpt.txt",
         "--threads",
         "6",
         "--ubatch",
@@ -2191,13 +2191,13 @@
       "pair": -1,
       "arm": "candidate",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+       "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
        "-X",
        "utf8",
        "-c",
        "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-       "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
+       "<home>\\Desktop\\Projects\\llmx\\tests",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
       ],
       "returncode": 0,
       "stdout": "perf: matmul 43.23 GFLOPS (0.194 ms), prefill 8201 tok/s, decode 7748 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -2207,13 +2207,13 @@
       "pair": -1,
       "arm": "control",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+       "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
        "-X",
        "utf8",
        "-c",
        "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-       "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
+       "<home>\\Desktop\\Projects\\llmx\\tests",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
       ],
       "returncode": 0,
       "stdout": "perf: matmul 42.44 GFLOPS (0.198 ms), prefill 8084 tok/s, decode 7698 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -2223,13 +2223,13 @@
       "pair": 0,
       "arm": "control",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+       "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
        "-X",
        "utf8",
        "-c",
        "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-       "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
+       "<home>\\Desktop\\Projects\\llmx\\tests",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
       ],
       "returncode": 0,
       "stdout": "perf: matmul 43.39 GFLOPS (0.193 ms), prefill 7650 tok/s, decode 7494 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -2239,13 +2239,13 @@
       "pair": 0,
       "arm": "candidate",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+       "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
        "-X",
        "utf8",
        "-c",
        "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-       "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
+       "<home>\\Desktop\\Projects\\llmx\\tests",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
       ],
       "returncode": 0,
       "stdout": "perf: matmul 43.75 GFLOPS (0.192 ms), prefill 8212 tok/s, decode 7686 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -2255,13 +2255,13 @@
       "pair": 1,
       "arm": "candidate",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+       "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
        "-X",
        "utf8",
        "-c",
        "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-       "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
+       "<home>\\Desktop\\Projects\\llmx\\tests",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
       ],
       "returncode": 0,
       "stdout": "perf: matmul 42.29 GFLOPS (0.198 ms), prefill 8023 tok/s, decode 7790 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -2271,13 +2271,13 @@
       "pair": 1,
       "arm": "control",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+       "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
        "-X",
        "utf8",
        "-c",
        "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-       "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
+       "<home>\\Desktop\\Projects\\llmx\\tests",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
       ],
       "returncode": 0,
       "stdout": "perf: matmul 43.81 GFLOPS (0.191 ms), prefill 7972 tok/s, decode 7651 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -2287,13 +2287,13 @@
       "pair": 2,
       "arm": "control",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+       "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
        "-X",
        "utf8",
        "-c",
        "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-       "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
+       "<home>\\Desktop\\Projects\\llmx\\tests",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
       ],
       "returncode": 0,
       "stdout": "perf: matmul 41.95 GFLOPS (0.200 ms), prefill 7966 tok/s, decode 7691 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -2303,13 +2303,13 @@
       "pair": 2,
       "arm": "candidate",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+       "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
        "-X",
        "utf8",
        "-c",
        "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-       "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
+       "<home>\\Desktop\\Projects\\llmx\\tests",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
       ],
       "returncode": 0,
       "stdout": "perf: matmul 33.87 GFLOPS (0.248 ms), prefill 7856 tok/s, decode 7773 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -2344,42 +2344,42 @@
      },
      "artifacts": {
       "mx": {
-       "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
+       "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
        "sha256": "6156452d9e6e3cd63e4d184b1e8c57badfee57fece86092d23b0dc9d64f645bf"
       },
       "tokens": {
-       "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+       "path": "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
        "sha256": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59"
       },
       "ggml-base.dll": {
-       "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-base.dll",
+       "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-base.dll",
        "sha256": "255b1d609643421a5d1dabecb1d0010076235035cbce0516f6c3988115581a08"
       },
       "ggml-cpu.dll": {
-       "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-cpu.dll",
+       "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-cpu.dll",
        "sha256": "ac7f8ef50edc9d4d729930b669c81ddefdb56dff7e2c0121d559a02a830035d2"
       },
       "ggml.dll": {
-       "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml.dll",
+       "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml.dll",
        "sha256": "f8c791dc32f4ebfce0e17ba2ebefba02d16c8f7209f74a5f0a87d0d60d69a12c"
       },
       "llama.dll": {
-       "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llama.dll",
+       "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llama.dll",
        "sha256": "2d007cdf70a8f0f29daf87d04c73eda7975248de6528de82bf0b7e7820f9f775"
       },
       "control": {
-       "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-compare.exe",
+       "path": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-compare.exe",
        "sha256": "a4b0cd3f5fddfa0257bdb244773c9ecd82beefc37a7599f404d26a0d8255be9c"
       },
       "candidate": {
-       "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-compare.exe",
+       "path": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-compare.exe",
        "sha256": "235c0cce5a988aa6e75598830f4bdf0dcb1dd713c29cf7adaf9a9bc4826da132"
       }
      },
      "plan": "One discarded complete warmup round, then nine fixed measured rounds. Three arms per model; cyclic Latin order, reverse cycle each three-round block. Model order alternates by round. Second internal iteration measured; retain every sample. No competing compute. No model timing before exact/native checks pass.",
      "comparator_source": "#include <algorithm>\n#include <chrono>\n#include <charconv>\n#include <cmath>\n#include <fstream>\n#include <iomanip>\n#include <iostream>\n#include <stdexcept>\n#include <string_view>\n#include <vector>\n#ifdef LLMX_COMPARE_REFERENCE\n#include \"llama.h\"\n#else\n#include \"model/arch_qwen.hpp\"\n#endif\nusing Clock = std::chrono::steady_clock;\nint main(int argc, char ** argv) {\n    int threads = 6;\n    if (argc =... [4332 chars]",
-     "build_command": "@echo off\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control\\src\" \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\compare.cpp\" /F... [1171 chars]",
-     "source_snapshot_manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\source-manifest.json",
+     "build_command": "@echo off\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control\\src\" \"<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\compare.cpp\" /F... [1171 chars]",
+     "source_snapshot_manifest": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\source-manifest.json",
      "source_manifest_sha256": "fc15833d36467fa60c95ae263e7957a9acc3e7c0c9cef3418be2725c5db16308",
      "build_record": [
       {
@@ -2388,7 +2388,7 @@
         "cmd.exe",
         "/d",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\build-compare.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\build-compare.bat"
        ],
        "returncode": 0,
        "seconds": 5.03699517250061
@@ -2464,8 +2464,8 @@
   "reproduction_sources": {
    "compare.cpp": "#include <algorithm>\n#include <chrono>\n#include <charconv>\n#include <cmath>\n#include <fstream>\n#include <iomanip>\n#include <iostream>\n#include <stdexcept>\n#include <string_view>\n#include <vector>\n#ifdef LLMX_COMPARE_REFERENCE\n#include \"llama.h\"\n#else\n#include \"model/arch_qwen.hpp\"\n#endif\nusing Clock = std::chrono::steady_clock;\nint main(int argc, char ** argv) {\n    int threads = 6;\n    if (argc =... [4332 chars]",
    "run-timing.py": "from pathlib import Path\nimport datetime,hashlib,json,math,os,statistics,subprocess,time\nroot=Path(__file__).resolve().parent\nr=root/'timing'\nr.mkdir(exist_ok=False)\nmeta=json.loads((root/'timing-preparation.json').read_text())\nmodels={'0.6b':Path.home()/'.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf','8b':Path.home()/'... [5375 chars]",
-   "run-numerical.py": "from pathlib import Path\nimport hashlib,json,math,os,struct,subprocess,time\nr=Path(__file__).resolve().parent\nt=r.parent\nout=r/'numerical'\nout.mkdir(exist_ok=False)\nmodel=Path.home()/'.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf'\nhf=t/'llmx-attention-long'\nfixture=Path('C:/Users/Marko/Desktop/Projects/llmx/tests/data/b... [4149 chars]",
-   "run-micro.py": "from pathlib import Path\nimport json,os,subprocess,sys,statistics\nr=Path(__file__).resolve().parent\nout=r/'micro';out.mkdir(exist_ok=False)\nrepo=Path('C:/Users/Marko/Desktop/Projects/llmx')\nrows=[]\nfor pair in range(-1,3):\n for arm in (['control','candidate'] if pair%2==0 else ['candidate','control']):\n  exe=r/(arm+'-build')/'llmx.exe'\n  code='import sys;sys.path.insert(0,sys.argv[1]);import commo... [979 chars]",
+   "run-numerical.py": "from pathlib import Path\nimport hashlib,json,math,os,struct,subprocess,time\nr=Path(__file__).resolve().parent\nt=r.parent\nout=r/'numerical'\nout.mkdir(exist_ok=False)\nmodel=Path.home()/'.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf'\nhf=t/'llmx-attention-long'\nfixture=Path('<home>/Desktop/Projects/llmx/tests/data/b... [4149 chars]",
+   "run-micro.py": "from pathlib import Path\nimport json,os,subprocess,sys,statistics\nr=Path(__file__).resolve().parent\nout=r/'micro';out.mkdir(exist_ok=False)\nrepo=Path('<home>/Desktop/Projects/llmx')\nrows=[]\nfor pair in range(-1,3):\n for arm in (['control','candidate'] if pair%2==0 else ['candidate','control']):\n  exe=r/(arm+'-build')/'llmx.exe'\n  code='import sys;sys.path.insert(0,sys.argv[1]);import commo... [979 chars]",
    "forced.cpp": "#include <algorithm>\n#include <fstream>\n#include <iostream>\n#include <string>\n#include \"model/arch_qwen.hpp\"\n#include \"tokenizer/tokenizer.hpp\"\nint main(int argc,char**argv) {\n    if(argc!=5) return 2;\n    std::ifstream continuation(argv[4]);\n    std::vector<int> forced; int id; while(continuation >> id) forced.push_back(id);\n    if(forced.size()!=32) return 4;\n    auto weights=gguf::read_gguf(arg... [1336 chars]",
    "ppl.cpp": "#include <fstream>\n#include <iostream>\n#include <iomanip>\n#include \"inference/perplexity.hpp\"\nint main(int argc,char** argv) {\n    if(argc!=3)return 2;\n    auto weights=gguf::read_gguf(argv[1]);infer::Model model(weights);model.set_threads(6);model.set_ubatch(128);\n    std::ifstream in(argv[2]);std::vector<uint32_t> ids;uint32_t id;while(in>>id)ids.push_back(id);\n    if(ids.size()!=247)return 3;\n ... [852 chars]",
    "oracle/oracle.cpp": "#include \"candidate_access.hpp\"\n#include \"control_access.hpp\"\n#include <array>\n#include <cfenv>\n#include <iomanip>\n#include <iostream>\n#include <stdexcept>\n\nstatic uint64_t finite_checks = 0, nonfinite_checks = 0, direct_checks = 0;\nstatic uint64_t scale_checks = 0, grouped_checks = 0, standalone_checks = 0;\nstatic uint32_t random_state = 12345;\nstatic uint32_t next() { random_state = random_state... [12052 chars]"
@@ -2482,7 +2482,7 @@
     ],
     "first_value": {
      "sha256": "22185d16eda79f5face494bb93d515d5882dc3b6894e4835fc41689258e9bf9a",
-     "text": "Test project C:/Users/Marko/AppData/Local/Temp/llmx-q8-exact-reduction/candidate-build\n    Start 1: cli-output\n1/7 Test #1: cli-output .......................   Passed    0.03 sec\n    Start 2: load-progress\n2/7 Test #2: load-progress ....................   Passed    0.06 sec\n    Start 3: generation-stream\n3/7 Test #3: generation-stream ................   Passed    0.03 sec\n    Start 4: backend-gro... [837 chars]"
+     "text": "Test project <home>/AppData/Local/Temp/llmx-q8-exact-reduction/candidate-build\n    Start 1: cli-output\n1/7 Test #1: cli-output .......................   Passed    0.03 sec\n    Start 2: load-progress\n2/7 Test #2: load-progress ....................   Passed    0.06 sec\n    Start 3: generation-stream\n3/7 Test #3: generation-stream ................   Passed    0.03 sec\n    Start 4: backend-gro... [837 chars]"
     }
    }
   },
@@ -2956,15 +2956,15 @@
      "README/USAGE preserve streaming/filter behavior, future backend/server limitations and main-only publication gates."
     ],
     "light_evidence": {
-     "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\report.json": "bba61b17b1c02cf3d0405dfdcddc86b8270f55a088753a03a759cc20effae47a",
-     "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\mutation\\report.json": "f26c10a26f85a02ce7c0583f5ba96d4b88920cee7976d8ae35c70ed2ce684d40",
-     "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\numerical-runner-review.json": "20f281c93e664fdfd31f8dbb3edcd8be59d34f65db25150aa313b8fb6b979d31",
-     "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\numerical\\report.json": "02bbff0090d44ed403dc66ec04435199241897ddd1d966fff6b91040dde0d22b",
-     "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\windows-suite.json": "dd8caf61f6f8368e25ac9626bb248f0df326d75329c22600894a16067bb4ecf1"
+     "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\report.json": "bba61b17b1c02cf3d0405dfdcddc86b8270f55a088753a03a759cc20effae47a",
+     "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\mutation\\report.json": "f26c10a26f85a02ce7c0583f5ba96d4b88920cee7976d8ae35c70ed2ce684d40",
+     "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\numerical-runner-review.json": "20f281c93e664fdfd31f8dbb3edcd8be59d34f65db25150aa313b8fb6b979d31",
+     "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\numerical\\report.json": "02bbff0090d44ed403dc66ec04435199241897ddd1d966fff6b91040dde0d22b",
+     "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\windows-suite.json": "dd8caf61f6f8368e25ac9626bb248f0df326d75329c22600894a16067bb4ecf1"
     },
     "pending": [],
     "final_archive_review": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\docs\\benchmarks\\q8-exact-reduction-validation-20260920.json",
+     "path": "<home>\\Desktop\\Projects\\llmx\\docs\\benchmarks\\q8-exact-reduction-validation-20260920.json",
      "sha256_before_parent_embeds_this_review": "c702dc37c166d9af5264935cbb6dba60d7a1fb8f9d7c564335a7c220d9fdd823",
      "ascii": true,
      "verified_embedded_reports": [

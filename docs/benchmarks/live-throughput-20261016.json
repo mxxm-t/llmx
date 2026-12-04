@@ -34,14 +34,14 @@
   "filesystem_reproduction": {
     "sandbox": {
       "environment": "sandbox",
-      "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_help_repro_4nc3bt5v",
-      "temp": "C:\\Users\\Marko\\AppData\\Local\\Temp",
+      "cwd": "<home>\\AppData\\Local\\Temp\\llmx_help_repro_4nc3bt5v",
+      "temp": "<home>\\AppData\\Local\\Temp",
       "entries_before": [],
       "arms": [
         {
           "arm": "main_runtime",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-health-dashboard-20261016\\build-health-dashboard\\native\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-health-dashboard-20261016\\build-health-dashboard\\native\\Release\\llmx.exe",
             "dequantize",
             "missing.gguf",
             "out.json",
@@ -54,7 +54,7 @@
         {
           "arm": "live_work",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-live-throughput-20261016\\build-live\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-live-throughput-20261016\\build-live\\Release\\llmx.exe",
             "dequantize",
             "missing.gguf",
             "out.json",
@@ -69,14 +69,14 @@
     },
     "unsandbox": {
       "environment": "unsandbox",
-      "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx_help_repro_gvn1yuwa",
-      "temp": "C:\\Users\\Marko\\AppData\\Local\\Temp",
+      "cwd": "<home>\\AppData\\Local\\Temp\\llmx_help_repro_gvn1yuwa",
+      "temp": "<home>\\AppData\\Local\\Temp",
       "entries_before": [],
       "arms": [
         {
           "arm": "main_runtime",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-health-dashboard-20261016\\build-health-dashboard\\native\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-health-dashboard-20261016\\build-health-dashboard\\native\\Release\\llmx.exe",
             "dequantize",
             "missing.gguf",
             "out.json",
@@ -89,7 +89,7 @@
         {
           "arm": "live_work",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-live-throughput-20261016\\build-live\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-live-throughput-20261016\\build-live\\Release\\llmx.exe",
             "dequantize",
             "missing.gguf",
             "out.json",
@@ -109,12 +109,12 @@
     "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
     "arms": {
       "main_runtime": {
-        "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-health-dashboard-20261016\\build-health-dashboard\\native\\Release\\llmx.exe",
+        "exe": "<home>\\Desktop\\Projects\\llmx\\.tmp-health-dashboard-20261016\\build-health-dashboard\\native\\Release\\llmx.exe",
         "sha256": "76191b03fd217f69e3435dcefd5e47ed73a9c22202294b0e95cc8de1c1d33c84",
         "version": "llmx 0.1.0+g1da7a977f3f0 numerics f1c2064b7f390e71"
       },
       "live_work": {
-        "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-live-throughput-20261016\\build-live\\Release\\llmx.exe",
+        "exe": "<home>\\Desktop\\Projects\\llmx\\.tmp-live-throughput-20261016\\build-live\\Release\\llmx.exe",
         "sha256": "f74cb64ddb550b500e2611dc66f752659fb108eb8f743bca551e146424ba8d3e",
         "version": "llmx 0.1.0+gf801f404b9ae.dirty numerics f1c2064b7f390e71"
       }
@@ -126,9 +126,9 @@
           {
             "arm": "main_runtime",
             "argv": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-health-dashboard-20261016\\build-health-dashboard\\native\\Release\\llmx.exe",
+              "<home>\\Desktop\\Projects\\llmx\\.tmp-health-dashboard-20261016\\build-health-dashboard\\native\\Release\\llmx.exe",
               "logits",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
               "The capital of France is",
               "--threads",
               "2",
@@ -147,9 +147,9 @@
           {
             "arm": "live_work",
             "argv": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-live-throughput-20261016\\build-live\\Release\\llmx.exe",
+              "<home>\\Desktop\\Projects\\llmx\\.tmp-live-throughput-20261016\\build-live\\Release\\llmx.exe",
               "logits",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
               "The capital of France is",
               "--threads",
               "2",
@@ -174,9 +174,9 @@
           {
             "arm": "main_runtime",
             "argv": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-health-dashboard-20261016\\build-health-dashboard\\native\\Release\\llmx.exe",
+              "<home>\\Desktop\\Projects\\llmx\\.tmp-health-dashboard-20261016\\build-health-dashboard\\native\\Release\\llmx.exe",
               "generate",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
               "The capital of France is",
               "--threads",
               "2",
@@ -198,9 +198,9 @@
           {
             "arm": "live_work",
             "argv": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-live-throughput-20261016\\build-live\\Release\\llmx.exe",
+              "<home>\\Desktop\\Projects\\llmx\\.tmp-live-throughput-20261016\\build-live\\Release\\llmx.exe",
               "generate",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
               "The capital of France is",
               "--threads",
               "2",
@@ -228,9 +228,9 @@
           {
             "arm": "main_runtime",
             "argv": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-health-dashboard-20261016\\build-health-dashboard\\native\\Release\\llmx.exe",
+              "<home>\\Desktop\\Projects\\llmx\\.tmp-health-dashboard-20261016\\build-health-dashboard\\native\\Release\\llmx.exe",
               "generate",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
               "The capital of France is",
               "--threads",
               "2",
@@ -254,9 +254,9 @@
           {
             "arm": "live_work",
             "argv": [
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-live-throughput-20261016\\build-live\\Release\\llmx.exe",
+              "<home>\\Desktop\\Projects\\llmx\\.tmp-live-throughput-20261016\\build-live\\Release\\llmx.exe",
               "generate",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
               "The capital of France is",
               "--threads",
               "2",
@@ -575,7 +575,7 @@
       },
       {
         "path": "docs/benchmarks/backend-audit-20260925/README.md",
-        "sha256": "161f6a46c87e552bcbc2f7589bcde50d053986215740a6610fc29d5b91273c84",
+        "sha256": "146def9e51d70f58fcb1b469fa2235ecc9a3e09c48e64605e17eb7ee20d92ed9",
         "review": "Unchanged from accepted base; carry its prior review."
       },
       {
@@ -595,7 +595,7 @@
       },
       {
         "path": "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md",
-        "sha256": "9b8dc6df58ec701f2afbd79232c469abe2c7ac829b5de580f36d4481bbc8612e",
+        "sha256": "903327e0b12cf667917cf7325541e87810ba316a220ab7cac418ab9c1c4c79f2",
         "review": "Unchanged from accepted base; carry its prior review."
       },
       {
@@ -1006,13 +1006,13 @@
     "resource_guards": "Before container creation and each device phase: host MemAvailable >=8 GiB, assigned GPU busy <5 percent and VRAM <64 MiB. Refusals retained; no broadening.",
     "initial_refusal": {
       "t": "2026-10-16T21:25:16.324802+00:00",
-      "owner": "/zpool1/llmx-live-throughput-healthui-20261017",
+      "owner": "<pool>/llmx-live-throughput-healthui-20261017",
       "memory": {
         "MemAvailable": 17313394688
       },
       "disk_free": {
         "/": 214484123648,
-        "/zpool1": 596685881344
+        "<pool>": 596685881344
       },
       "pci": "/sys/bus/pci/devices/0000:83:00.0",
       "busy_percent": 0,
@@ -1043,7 +1043,7 @@
     },
     "verified_fixture": [
       {
-        "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+        "path": "<work>/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
         "bytes": 639446688,
         "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
       }
@@ -1051,15 +1051,15 @@
     "build_candidate": {
       "phase": "build-candidate",
       "start": "2026-10-16T21:30:04.942533+00:00",
-      "source": "/zpool1/llmx-live-throughput-healthui-20261017/candidate",
+      "source": "<pool>/llmx-live-throughput-healthui-20261017/candidate",
       "commands": [
         {
           "argv": [
             "cmake",
             "-S",
-            "/zpool1/llmx-live-throughput-healthui-20261017/candidate",
+            "<pool>/llmx-live-throughput-healthui-20261017/candidate",
             "-B",
-            "/zpool1/llmx-live-throughput-healthui-20261017/candidate/build",
+            "<pool>/llmx-live-throughput-healthui-20261017/candidate/build",
             "-DCMAKE_BUILD_TYPE=Release",
             "-DLLMX_HAS_BACKEND_VULKAN=ON",
             "-DBUILD_TESTING=OFF"
@@ -1070,7 +1070,7 @@
           "argv": [
             "cmake",
             "--build",
-            "/zpool1/llmx-live-throughput-healthui-20261017/candidate/build",
+            "<pool>/llmx-live-throughput-healthui-20261017/candidate/build",
             "--target",
             "llmx",
             "--parallel",
@@ -1089,7 +1089,7 @@
     "server_gate": {
       "phase": "server-candidate",
       "start": "2026-10-16T21:32:27.530795+00:00",
-      "source": "/zpool1/llmx-live-throughput-healthui-20261017/candidate",
+      "source": "<pool>/llmx-live-throughput-healthui-20261017/candidate",
       "commands": [
         {
           "argv": [
@@ -1116,15 +1116,15 @@
     "build_main": {
       "phase": "build-main",
       "start": "2026-10-16T21:35:22.735638+00:00",
-      "source": "/zpool1/llmx-live-throughput-healthui-20261017/main",
+      "source": "<pool>/llmx-live-throughput-healthui-20261017/main",
       "commands": [
         {
           "argv": [
             "cmake",
             "-S",
-            "/zpool1/llmx-live-throughput-healthui-20261017/main",
+            "<pool>/llmx-live-throughput-healthui-20261017/main",
             "-B",
-            "/zpool1/llmx-live-throughput-healthui-20261017/main/build",
+            "<pool>/llmx-live-throughput-healthui-20261017/main/build",
             "-DCMAKE_BUILD_TYPE=Release",
             "-DLLMX_HAS_BACKEND_VULKAN=ON",
             "-DBUILD_TESTING=OFF"
@@ -1135,7 +1135,7 @@
           "argv": [
             "cmake",
             "--build",
-            "/zpool1/llmx-live-throughput-healthui-20261017/main/build",
+            "<pool>/llmx-live-throughput-healthui-20261017/main/build",
             "--target",
             "llmx",
             "--parallel",
@@ -1183,10 +1183,10 @@
       "gpu_vram_used": 10932224,
       "disk_free": {
         "/": 214484910080,
-        "/zpool1": 590168981504
+        "<pool>": 590168981504
       }
     },
-    "remote_artifacts": "/zpool1/llmx-live-throughput-healthui-20261017",
+    "remote_artifacts": "<pool>/llmx-live-throughput-healthui-20261017",
     "preserved_binaries": [
       "main/build/llmx",
       "candidate/build/llmx"
@@ -1815,7 +1815,7 @@
       "build-live/overhead/31-candidate-cached-c4/result.json": "2b028dccdfedf978f3b2fa6a9423c3a637adde9890705b0429806977c1ab37be",
       "build-live/overhead/31-candidate-cached-c4/server.log": "f5f8b72d219639e69bed0b759fa4f9bf21ab6c109f21e140833a3088c0ab0278"
     },
-    "remote_artifacts": "/zpool1/llmx-live-throughput-healthui-20261017/overhead",
+    "remote_artifacts": "<pool>/llmx-live-throughput-healthui-20261017/overhead",
     "conclusion": "No demonstrated net throughput regression in this fixed experiment. Gains/losses and wide concurrent fresh-prefix interval retained; no zero-overhead or isolated-atomic-cost claim.",
     "process_attribution_correction": {
       "finding": "Original CID-substring role matcher failed under private cgroup namespace: own llmx cgroup is 0::/ and is labeled unrelated in every block. Monitor self-PID attribution worked. Role-derived unrelated CPU range is withdrawn, not a valid background CPU estimate.",

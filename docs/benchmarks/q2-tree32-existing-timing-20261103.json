@@ -1326,7 +1326,7 @@
   ],
   "raw_audit_sha256": "01422b92b5fe626e9050cda683c9d9a76f22c75c1ae73db0d7be17f3d3f2911b",
   "audit_script_sha256": "3ced63c83047e6efaed044c8908415463402c552c6a22e748631278a32153cab",
-  "raw_bundle": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/tree32-existing-q8",
+  "raw_bundle": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/tree32-existing-q8",
   "disposition": {
     "timing_round": "COMPLETE_WITH_DISCLOSED_UNCERTAINTY",
     "decision": "Retain the candidate for landing subject to hosted CI. Assess the possible small CPU cost alongside the measured GPU gains, following the owner instruction to report and assess workload tradeoffs rather than reject isolated per-case differences.",

@@ -87,7 +87,7 @@
             "--name",
             "llmx-xdev-q23-row16-backend-isa",
             "--cidfile",
-            "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test/evidence-isa/container.cid",
+            "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test/evidence-isa/container.cid",
             "--label",
             "llmx.q23-row16-backend=llmx-xdev-q23-row16-backend-isa",
             "--network",
@@ -110,11 +110,11 @@
             "-e",
             "XDG_CACHE_HOME=/tmp/llmx-test-cache",
             "-v",
-            "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/candidate:/w:ro",
+            "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/candidate:/w:ro",
             "-v",
-            "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test:/test:ro",
+            "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test:/test:ro",
             "-v",
-            "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test/evidence-isa:/out",
+            "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test/evidence-isa:/out",
             "--device",
             "/dev/dri/renderD134",
             "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
@@ -174,7 +174,7 @@
             "version": "llmx 0.1.0+unknown numerics 65a92e0e99ad0e13"
           },
           "test_binary_sha256": "13a091e1b703985d9cd800456c5dc06d5532abde34a53babbfa968c8acf1346b",
-          "error": "Traceback (most recent call last):\n  File \"/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test/run-isa.py\", line 63, in <module>\n    assert representations\n           ^^^^^^^^^^^^^^^\nAssertionError\n",
+          "error": "Traceback (most recent call last):\n  File \"<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test/run-isa.py\", line 63, in <module>\n    assert representations\n           ^^^^^^^^^^^^^^^\nAssertionError\n",
           "state": {
             "Status": "exited",
             "Running": false,
@@ -279,7 +279,7 @@
             "--name",
             "llmx-xdev-q23-row16-backend-isa2",
             "--cidfile",
-            "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test/evidence-isa2/container.cid",
+            "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test/evidence-isa2/container.cid",
             "--label",
             "llmx.q23-row16-backend=llmx-xdev-q23-row16-backend-isa2",
             "--network",
@@ -302,11 +302,11 @@
             "-e",
             "XDG_CACHE_HOME=/tmp/llmx-test-cache",
             "-v",
-            "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/candidate:/w:ro",
+            "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/candidate:/w:ro",
             "-v",
-            "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test:/test:ro",
+            "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test:/test:ro",
             "-v",
-            "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test/evidence-isa2:/out",
+            "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/backend-test/evidence-isa2:/out",
             "--device",
             "/dev/dri/renderD134",
             "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
@@ -470,7 +470,7 @@
       {
         "model": "qwen3-q2_k",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
           "bytes": 296238784,
           "sha256": "26d035ea15c4a2853e8d20ffc56a76f6164e17dbb6c9e532c5766700c404519d",
           "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -498,7 +498,7 @@
       {
         "model": "qwen3-q3_k_s",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
           "bytes": 323075776,
           "sha256": "1d61e10a443e3e335a979eecde30bab6c2489a1e876632e22e0695178d368b67",
           "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -534,12 +534,12 @@
       "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "executables": {
         "base": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/base/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/base/build/llmx",
           "sha256": "211d371c2fe8368310f4fe0328bfaa7a0650d71ae9d0cefca7845f010a1414d8",
           "version": "llmx 0.1.0+unknown numerics 8ee1151be6bd4c4c"
         },
         "candidate": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/candidate/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/candidate/build/llmx",
           "sha256": "bdfa2adb6c4ee71481f1a8567365c15bd6ce0b312534525a7566813be740f396",
           "version": "llmx 0.1.0+unknown numerics 65a92e0e99ad0e13"
         },
@@ -549,20 +549,20 @@
           "revision": "eefc4e7321c869496146697d63362f073941aed6",
           "required_recheck": "actual F32-KV Vulkan adapter source/hash, linked libraries and --list-devices; do not substitute CPU or default-f16-KV wrapper",
           "linked_library_manifest": ".tmp-half-weight-perf-20261002/cpu-initial/mx-reference.json reference_artifacts; reuse only matching GPU build-r2 libraries, not that manifest CPU executable",
-          "manifest": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
-          "reference_root": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
+          "manifest": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
+          "reference_root": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
         }
       },
       "source_arms": {
         "base": {
-          "tree": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/base",
-          "manifest": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/mx/measurement-sources.json",
+          "tree": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/base",
+          "manifest": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/mx/measurement-sources.json",
           "revision": "4dc0c3cd7+row-geometry-dae903a20f1b",
           "library_sha256": "c409d8a8ba2997ce54e299042b037c5c4a5356d95c2b8fa12669658e08e0d49f"
         },
         "candidate": {
-          "tree": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/candidate",
-          "manifest": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/mx/measurement-sources.json",
+          "tree": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/candidate",
+          "manifest": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/mx/measurement-sources.json",
           "revision": "4a0eeb0d6+row-int16-b44770a24f15",
           "library_sha256": "73f6ea8c931eae038683bec5a8fed9a6a5dc19168d2301cd8535def2cae2fe4e"
         }
@@ -2497,31 +2497,31 @@
     "component_skips": 0,
     "skip_lines": [],
     "model_pins": {
-      "/opt/claude-work/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf": {
+      "<work>/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf": {
         "bytes": 639446688,
         "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
       },
-      "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf": {
+      "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf": {
         "bytes": 382156480,
         "sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb"
       },
-      "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q5_K_M.gguf": {
+      "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q5_K_M.gguf": {
         "bytes": 444415680,
         "sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a"
       },
-      "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf": {
+      "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf": {
         "bytes": 396705472,
         "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a"
       },
-      "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-UD-Q8_K_XL.gguf": {
+      "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-UD-Q8_K_XL.gguf": {
         "bytes": 844288704,
         "sha256": "523982b2bb2ce75857aa0de6763c41e46ef2be5f79c26867f73be143f2ba8bad"
       },
-      "/zpool1/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q8_0.gguf": {
+      "<pool>/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q8_0.gguf": {
         "bytes": 811843840,
         "sha256": "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c"
       },
-      "/zpool1/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q4_K_M.gguf": {
+      "<pool>/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q4_K_M.gguf": {
         "bytes": 532517120,
         "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
       }

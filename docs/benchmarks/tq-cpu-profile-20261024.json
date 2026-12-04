@@ -17,10 +17,10 @@
       "quant::dequantize_row_tq1_0(unsigned char const*, float*, unsigned long)": 2.282905428745776
     },
     "pins": {
-      "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/clean-depth-capture-v3/probes/f32-probe": "6861305e727d287526793edcc42e6ea16c594cc890ca5aca01961b96b01d2a84",
-      "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/models/Qwen3-0.6B-TQ1_0.gguf": "e505d615403d960c79f3a970912c61e41bf32f33e0ec29060fe265fbabdc9812",
-      "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/clean-depth-capture-v3/fixtures/depth-raw.json": "d25ed7ec8183544a44bd35e1264edee51ae34a6ef0155e139dc51ccb958411d3",
-      "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/cpu-perf-tool-20261003/root/usr/bin/perf": "b3d4e91e3ad2cd5003fea5de5386947a3f846346c7f8869577a603be1bf23d83"
+      "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/clean-depth-capture-v3/probes/f32-probe": "6861305e727d287526793edcc42e6ea16c594cc890ca5aca01961b96b01d2a84",
+      "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/models/Qwen3-0.6B-TQ1_0.gguf": "e505d615403d960c79f3a970912c61e41bf32f33e0ec29060fe265fbabdc9812",
+      "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/clean-depth-capture-v3/fixtures/depth-raw.json": "d25ed7ec8183544a44bd35e1264edee51ae34a6ef0155e139dc51ccb958411d3",
+      "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/cpu-perf-tool-20261003/root/usr/bin/perf": "b3d4e91e3ad2cd5003fea5de5386947a3f846346c7f8869577a603be1bf23d83"
     },
     "activity_samples": 49,
     "monitor_returncode": 0,
@@ -37,23 +37,23 @@
     "candidate_revision": "a0fa25492b3ec9badaa43f8cd489fbb68fe06494",
     "artifacts": {
       "observer": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/step-observer-v2/build/llmx-tq-step-observer",
+        "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/step-observer-v2/build/llmx-tq-step-observer",
         "sha256": "60cf7065639893216032c64cefafda18ab2027813fdc0d316a09b4d112d0dcc6"
       },
       "vulkan_library": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/step-observer-v2/build/libllmx-vulkan.a",
+        "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/step-observer-v2/build/libllmx-vulkan.a",
         "sha256": "73e990e3dd405287ea7c846364cb9508bc2fa2ad4023dbb48993b7e8c6cb7b61"
       },
       "config": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/step-observer-v2/build/generated/config.hpp",
+        "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/step-observer-v2/build/generated/config.hpp",
         "sha256": "cffa6da5cbbeb9d258e8ed6d4505d16a512511ae681cc798d3afb30dea978749"
       },
       "build_info": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/step-observer-v2/build/generated/llmx-build-info.hpp",
+        "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/step-observer-v2/build/generated/llmx-build-info.hpp",
         "sha256": "4262880819f2614c6ee7b409ab466e6fc792c40c3d4f3697b1d76b342db4c24e"
       },
       "compile_commands": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/step-observer-v2/build/compile_commands.json",
+        "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/step-observer-v2/build/compile_commands.json",
         "sha256": "e72a0c5e2c1a103f05ff47f2baed0449ff9c47545a990e0ed2059f44997e6abd"
       }
     },
@@ -100,7 +100,7 @@
   },
   "cpu_f32_rig_continuation": {
     "status": "running; no result",
-    "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/cpu-f32-rig-raw-v1",
+    "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/cpu-f32-rig-raw-v1",
     "cpu_set": "0-3",
     "quota": 4,
     "memory_cap_gib": 10,

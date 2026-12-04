@@ -4,8 +4,8 @@
 # the same with calls of up to 16 columns through the decode tile (shaders/matmul_dtile2.comp, the tile's bits), and the probe untimed again.
 # Then the batch-invariance witness of the decode tile: tools/server_mix_check.py with log-probabilities, 32 requests at up to 32 at once, so passes cross the 16-column switch.
 LANE=${LANE:-e}; SMI=${SMI:-3}; RENDERS=${RENDERS:-133}
-O=/opt/claude-work/llmx-p2-perf2/jobs/lane-$LANE
-source /opt/claude-work/llmx-p2-perf2/lib.sh
+O=<work>/llmx-p2-perf2/jobs/lane-$LANE
+source <work>/llmx-p2-perf2/lib.sh
 clocks_high
 ALL="1 8 16 32 64"
 for m in "$@"; do

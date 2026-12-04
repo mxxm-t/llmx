@@ -12,13 +12,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
         "--case",
         "1024x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\00-1024x896-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\00-1024x896-before"
       ],
       "start": 1792888979.959083,
       "log": "00-1024x896-before.log",
@@ -45,13 +45,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
         "--case",
         "1024x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\01-1024x896-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\01-1024x896-after"
       ],
       "start": 1792888980.785786,
       "log": "01-1024x896-after.log",
@@ -78,13 +78,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
         "--case",
         "1024x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\02-1024x896-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\02-1024x896-after"
       ],
       "start": 1792888982.3358004,
       "log": "02-1024x896-after.log",
@@ -111,13 +111,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
         "--case",
         "1024x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\03-1024x896-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\03-1024x896-before"
       ],
       "start": 1792888983.7244956,
       "log": "03-1024x896-before.log",
@@ -144,13 +144,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
         "--case",
         "1024x4096",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\04-1024x4096-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\04-1024x4096-before"
       ],
       "start": 1792888984.5245473,
       "log": "04-1024x4096-before.log",
@@ -177,13 +177,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
         "--case",
         "1024x4096",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\05-1024x4096-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\05-1024x4096-after"
       ],
       "start": 1792888986.05209,
       "log": "05-1024x4096-after.log",
@@ -210,13 +210,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
         "--case",
         "1024x4096",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\06-1024x4096-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\06-1024x4096-after"
       ],
       "start": 1792888989.6616657,
       "log": "06-1024x4096-after.log",
@@ -243,13 +243,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
         "--case",
         "1024x4096",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\07-1024x4096-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\07-1024x4096-before"
       ],
       "start": 1792888992.922654,
       "log": "07-1024x4096-before.log",
@@ -276,13 +276,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
         "--case",
         "3072x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\08-3072x896-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\08-3072x896-before"
       ],
       "start": 1792888994.4577858,
       "log": "08-3072x896-before.log",
@@ -309,13 +309,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
         "--case",
         "3072x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\09-3072x896-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\09-3072x896-after"
       ],
       "start": 1792888995.7475858,
       "log": "09-3072x896-after.log",
@@ -342,13 +342,13 @@
       "arm": "after",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
         "--case",
         "3072x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\10-3072x896-after"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\10-3072x896-after"
       ],
       "start": 1792888998.3991468,
       "log": "10-3072x896-after.log",
@@ -375,13 +375,13 @@
       "arm": "before",
       "status": "passed",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
         "--case",
         "3072x896",
         "--iterations",
         "1000",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\11-3072x896-before"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\11-3072x896-before"
       ],
       "start": 1792889000.9969757,
       "log": "11-3072x896-before.log",
@@ -452,12 +452,12 @@
   "monitor": {
     "pid": 60660,
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\tools\\monitor_windows.py",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\tools\\monitor_windows.py",
       "--output",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\activity.jsonl",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\activity.jsonl",
       "--stop-file",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\monitor.stop",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-body16-v1\\monitor.stop",
       "--seconds",
       "1200",
       "--interval",
@@ -643,7 +643,7 @@
     "calls": [
       {
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-body16\\Release\\llmx-nvfp4-test.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-body16\\Release\\llmx-nvfp4-test.exe",
           "--vulkan"
         ],
         "start": 1792888953.6825547,
@@ -654,16 +654,16 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16",
           "-G",
           "Visual Studio 18 2026",
           "-A",
           "x64",
-          "-DLLMX_SOURCE_ROOT=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
-          "-DLLMX_GENERATED_DIR=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe-pins",
-          "-DLLMX_FROZEN_VULKAN_LIBRARY=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-body16\\Release\\llmx-vulkan.lib"
+          "-DLLMX_SOURCE_ROOT=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
+          "-DLLMX_GENERATED_DIR=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe-pins",
+          "-DLLMX_FROZEN_VULKAN_LIBRARY=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-body16\\Release\\llmx-vulkan.lib"
         ],
         "start": 1792888958.961088,
         "seconds": 3.9288740158081055,
@@ -673,7 +673,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16",
           "--config",
           "Release",
           "--parallel",
@@ -685,12 +685,12 @@
       },
       {
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-body16\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x896",
           "--diagnostic",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\body16-checks\\smoke"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\body16-checks\\smoke"
         ],
         "start": 1792888965.287363,
         "seconds": 0.42499756813049316,
@@ -712,9 +712,9 @@
       [
         "cmake",
         "-S",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
         "-B",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-body16",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-body16",
         "-G",
         "Visual Studio 18 2026",
         "-A",
@@ -726,7 +726,7 @@
       [
         "cmake",
         "--build",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-body16",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-body16",
         "--config",
         "Release",
         "--target",

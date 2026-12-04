@@ -6,7 +6,7 @@
   "build": {
     "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
     "build_receipt_sha256": "d43a171a694245090118f49646f6965fdac5ccfe6a7c4351ab1514126f8165ef",
-    "build_receipt_path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-shorttile-build-20261101/cli-v1/out/receipt.json",
+    "build_receipt_path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-shorttile-build-20261101/cli-v1/out/receipt.json",
     "source_archive_sha256": "0365d904881e0f8e66326291352293f6ff9e2fd90232b7f48345a333317a6320",
     "source_files": 3275,
     "source_manifest_sha256": {
@@ -104,7 +104,7 @@
       "q2-8b-secondary-p128-g256-3-shorttile.stderr": "60c1d80da70742b0ae871aa53c33a0bcf7814e97b141e6301b5e4c277f0feaba"
     },
     "local_raw_root": "scratch/q2-e72-timing-20261101/shorttile-model-screen-v1/raw-out",
-    "rig_raw_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-shorttile-build-20261101/model-screen-v1/raw-out",
+    "rig_raw_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-shorttile-build-20261101/model-screen-v1/raw-out",
     "wrapper_exit": {"ssh_exit": 1, "sha256": "5b76916600c4a87b856ea422c81050111fb52e88d1a8eb9dd27fa32623f5f7e0", "reason": "The final diagnostic print passed flush=True to json.dumps after the completed receipt, measurements, input checks, and container cleanup had been saved. No re-run occurred."},
     "raw_sha_source": "These per-file values are copied from the completed execution receipt's files map; execution.json itself is pinned above."
   },

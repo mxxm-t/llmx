@@ -29,7 +29,7 @@
     ],
     "first_value": {
      "sha256": "569fe57d10750f9ea70181661e74257cf8226676fe2bc38e6b1bd2332a3e21ef",
-     "text": "@echo off\r\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-split-storage\\control\\src\" \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-split-storage\\matrix.cpp\" /Fe... [644 chars]"
+     "text": "@echo off\r\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"<home>\\AppData\\Local\\Temp\\llmx-q8-split-storage\\control\\src\" \"<home>\\AppData\\Local\\Temp\\llmx-q8-split-storage\\matrix.cpp\" /Fe... [644 chars]"
     }
    }
   }

@@ -7136,7 +7136,7 @@
     "results/009-singleGPU-q1-0-dense-untied-t4-u3.stderr": "9ffb62f4582dce5fa092c34796f05811897659b6d8d67b26abade0c3d065818a",
     "results/017-singleGPU-q1-0-dense-tied-t4-u1.stderr": "9ffb62f4582dce5fa092c34796f05811897659b6d8d67b26abade0c3d065818a"
   },
-  "rig_directory": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/row-four-hf-v1",
+  "rig_directory": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/row-four-hf-v1",
   "scope_limits": [
     "Six split fixtures on one device, threads4, ubatches1/3/16, F32 KV.",
     "Uses existing user-approved exact-fixture logit allowances. NLL limit remains 1e-5.",

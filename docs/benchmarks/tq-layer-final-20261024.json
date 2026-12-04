@@ -285,16 +285,16 @@
       "-e",
       "PYTHONDONTWRITEBYTECODE=1",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/packed-module-v1/candidate/source:/source:ro",
+      "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/packed-module-v1/candidate/source:/source:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/packed-module-v1/candidate/build:/b:ro",
+      "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/packed-module-v1/candidate/build:/b:ro",
       "sha256:ac4b0b5da16647efbccba9e5799e24554a1e3813d205bc68e855523d65526725",
       "sleep",
       "infinity"
     ]
   },
   "layer_receipt_sha256": "0e5782d5d24afaca3167b0866881163601d9d684940aef5ef504d7e09275dc23",
-  "layer_receipt_rig": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/packed-module-v1/layer-hf-cells/receipt.json",
+  "layer_receipt_rig": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/packed-module-v1/layer-hf-cells/receipt.json",
   "layer_counts": {
     "cells": 8,
     "full_logit_cases": 1200,

@@ -3,7 +3,7 @@
   "source_checkpoint": "10ac84660c3481839358fc07f1b77c31b5bb60a9",
   "units": "PP and TG rates are tokens/second; phase times are seconds.",
   "candidate": {
-    "root": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1",
+    "root": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1",
     "build": "recovery-v1/build",
     "source": "source",
     "source_manifest": "recovery-pins.json",
@@ -26,13 +26,13 @@
   "models": [
     {
       "label": "IQ1_S",
-      "path": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1/models/Qwen3-0.6B-UD-IQ1_S.gguf",
+      "path": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1/models/Qwen3-0.6B-UD-IQ1_S.gguf",
       "sha256": "fcb165efedaee2cfbdefe02bd3bbf22c80cfdb728915fbbe54fa809a8556710a",
       "bytes": 214643392
     },
     {
       "label": "IQ1_M",
-      "path": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1/models/Qwen3-0.6B-UD-IQ1_M.gguf",
+      "path": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1/models/Qwen3-0.6B-UD-IQ1_M.gguf",
       "sha256": "7b3e7f1ba1b743d9f97c4c8fe926cf92b0ac1902cb4a99309fe58b3bdd30d33b",
       "bytes": 220754624
     }

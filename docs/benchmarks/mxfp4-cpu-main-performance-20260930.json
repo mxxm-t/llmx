@@ -2,7 +2,7 @@
   "status": "Measured checkpoint; no MXFP4 merge readiness claim",
   "source_head": "f55f025a1332999ee69acf905badf4b97598362d",
   "archive": {
-    "archive": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-perf-evidence-r2-20260930.tar.gz",
+    "archive": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-perf-evidence-r2-20260930.tar.gz",
     "sha256": "5b4092c71442f18353104c9b32fac726b81fdb6c257261051ab5889b9e0b06d1",
     "payloads": 238,
     "plan_sha256": "2fccc248597a64556677bf94f4ca46881da8c819192108fdf3670965d6c1d92f",
@@ -16,7 +16,7 @@
     "models": [
       {
         "file": "Qwen3-0.6B-Q8_0.gguf",
-        "host_path": "/opt/claude-work/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+        "host_path": "<work>/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
         "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
         "group": "existing",
         "size": 639446688,
@@ -24,28 +24,28 @@
       },
       {
         "file": "Qwen3-0.6B-Q4_0.gguf",
-        "host_path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf",
+        "host_path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf",
         "runtime_path": "/fixtures/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_0.gguf",
         "sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
         "group": "existing"
       },
       {
         "file": "Qwen3-0.6B-Q4_K_M.gguf",
-        "host_path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf",
+        "host_path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf",
         "runtime_path": "/fixtures/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q4_K_M.gguf",
         "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a",
         "group": "existing"
       },
       {
         "file": "Qwen3-0.6B-Q5_K_M.gguf",
-        "host_path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q5_K_M.gguf",
+        "host_path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q5_K_M.gguf",
         "runtime_path": "/fixtures/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q5_K_M.gguf",
         "sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
         "group": "existing"
       },
       {
         "file": "Qwen3-0.6B-MXFP4.gguf",
-        "host_path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-MXFP4.gguf",
+        "host_path": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-MXFP4.gguf",
         "sha256": "84de98ed82dbcd8ee077731a03806b6861839684916b468569e65e8b26ddce45",
         "group": "new",
         "exists": true,
@@ -54,7 +54,7 @@
       },
       {
         "file": "Qwen3-8B-MXFP4.gguf",
-        "host_path": "/zpool1/models/llmx-xdev-mxfp4-20260927/Qwen3-8B-MXFP4.gguf",
+        "host_path": "<pool>/models/llmx-xdev-mxfp4-20260927/Qwen3-8B-MXFP4.gguf",
         "sha256": "ebfb5ea2edd1cd6ba5c08a0f31d6c40bb0984a360fe1f694adacb21adfb4d807",
         "group": "new",
         "exists": true,
@@ -137,21 +137,21 @@
     "retention": "Retain all readiness and measured calls and both helper iterations. Primary warm second iteration; report first separately. No automatic sample discard. Unknown process coverage is not idle.",
     "layout_scope": "Uncalled retained function in candidate q8_dots.hpp; private committed control, not shipped or a universal layout bound.",
     "compiler": "g++ (Debian 14.2.0-19) 14.2.0\nCopyright (C) 2024 Free Software Foundation, Inc.\nThis is free software; see the source for copying conditions.  There is NO\nwarranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.",
-    "source_build_report": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-linux-20260930/report.json",
+    "source_build_report": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-linux-20260930/report.json",
     "previous_plan_sha256": "e5d3eafad487fb865878a6a6a4dbc89ce2cb8779a6eee0f7706413d7be8da569",
     "clean_cli_artifacts": {
       "main": {
         "head": "6282500fdd1d539e4b94f065e881396860378b25",
         "version": "llmx 0.1.0+g6282500fdd1d",
-        "source": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-linux-20260930/main/source",
-        "build": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-linux-20260930/main/build",
+        "source": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-linux-20260930/main/source",
+        "build": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-linux-20260930/main/build",
         "sha256": "cd307c5953296c87f3854fca96a8bbe993fdfc02246200656784e444aa70ff2f"
       },
       "candidate": {
         "head": "f55f025a1332999ee69acf905badf4b97598362d",
         "version": "llmx 0.1.0+gf55f025a1332",
-        "source": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-linux-20260930/candidate/source",
-        "build": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-linux-20260930/candidate/build",
+        "source": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-linux-20260930/candidate/source",
+        "build": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-main-linux-20260930/candidate/build",
         "sha256": "c1ad4c9e1d2994fccbe7076fed4c27b85e0b946be49d192832e7fe7fd8470723"
       }
     }
@@ -1826,7 +1826,7 @@
     "Q5_K_M decode candidate/main median is -3.21 percent, with block means -9.96 and -3.17; layout/main block means -9.85 and +0.13. Preserve the observed loss without claiming a cause.",
     "All calls have GPU activity flags; 60 have unrelated CPU flags and 25 disk flags. Every call has process-coverage limitations. No sample was discarded or replaced.",
     "Top1/logit-sum equality is diagnostic, not a replacement for raw-output identity or HF checks.",
-    "First-support speed allowance recorded by LDEV on 2026-09-29 at 22:57 is not a correctness waiver."
+    "First-support speed allowance recorded by a developer on 2026-09-29 at 22:57 is not a correctness waiver."
   ],
   "linux_existing_type_identity": {
     "manifest_sha256": "4beab9c948194f406c15c3b50da987f9beaeae3ec0c9329cb1043a086c8c782d",

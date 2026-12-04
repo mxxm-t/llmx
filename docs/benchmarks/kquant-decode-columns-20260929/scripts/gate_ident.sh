@@ -1,9 +1,9 @@
 #!/bin/bash
 # gate_ident.sh DEV OUT: byte identity of mainref and gate CLI outputs (generate, logits, per-token perplexity) on DEV for the Qwen3 files, run inside the build image.
-A=/opt/claude-work/llmx-p2-kqcols/mainref/b/llmx
-B=/opt/claude-work/llmx-p2-kqcols/gate/b/llmx
+A=<work>/llmx-p2-kqcols/mainref/b/llmx
+B=<work>/llmx-p2-kqcols/gate/b/llmx
 dev=$1; O=$2; mkdir -p $O
-T=/opt/claude-work/llmx-p2-kqcols/gate/tests/data/wiki.test.raw
+T=<work>/llmx-p2-kqcols/gate/tests/data/wiki.test.raw
 head -c 4000 $T > $O/excerpt.txt
 P="The history of the printing press begins in"
 M06=/m/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b

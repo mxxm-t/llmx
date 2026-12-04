@@ -14,13 +14,13 @@
         "arm": "before",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\00-1024x896-before"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\00-1024x896-before"
         ],
         "start": 1792887972.39203,
         "log": "00-1024x896-before.log",
@@ -48,13 +48,13 @@
         "arm": "after",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\01-1024x896-after"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\01-1024x896-after"
         ],
         "start": 1792887981.956639,
         "log": "01-1024x896-after.log",
@@ -82,13 +82,13 @@
         "arm": "after",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\02-1024x896-after"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\02-1024x896-after"
         ],
         "start": 1792887993.5728617,
         "log": "02-1024x896-after.log",
@@ -116,13 +116,13 @@
         "arm": "before",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\03-1024x896-before"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\03-1024x896-before"
         ],
         "start": 1792887996.682844,
         "log": "03-1024x896-before.log",
@@ -150,13 +150,13 @@
         "arm": "before",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x4096",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\04-1024x4096-before"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\04-1024x4096-before"
         ],
         "start": 1792887997.5709486,
         "log": "04-1024x4096-before.log",
@@ -184,13 +184,13 @@
         "arm": "after",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x4096",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\05-1024x4096-after"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\05-1024x4096-after"
         ],
         "start": 1792887999.3558664,
         "log": "05-1024x4096-after.log",
@@ -218,13 +218,13 @@
         "arm": "after",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x4096",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\06-1024x4096-after"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\06-1024x4096-after"
         ],
         "start": 1792888003.2246327,
         "log": "06-1024x4096-after.log",
@@ -252,13 +252,13 @@
         "arm": "before",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x4096",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\07-1024x4096-before"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\07-1024x4096-before"
         ],
         "start": 1792888006.5752642,
         "log": "07-1024x4096-before.log",
@@ -286,13 +286,13 @@
         "arm": "before",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "3072x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\08-3072x896-before"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\08-3072x896-before"
         ],
         "start": 1792888008.1600835,
         "log": "08-3072x896-before.log",
@@ -320,13 +320,13 @@
         "arm": "after",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "3072x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\09-3072x896-after"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\09-3072x896-after"
         ],
         "start": 1792888009.5411525,
         "log": "09-3072x896-after.log",
@@ -354,13 +354,13 @@
         "arm": "after",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "3072x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\10-3072x896-after"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\10-3072x896-after"
         ],
         "start": 1792888012.2636905,
         "log": "10-3072x896-after.log",
@@ -388,13 +388,13 @@
         "arm": "before",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "3072x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\11-3072x896-before"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\11-3072x896-before"
         ],
         "start": 1792888015.0382504,
         "log": "11-3072x896-before.log",
@@ -466,12 +466,12 @@
     "monitor": {
       "pid": 72976,
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\tools\\monitor_windows.py",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\tools\\monitor_windows.py",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\activity.jsonl",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\activity.jsonl",
         "--stop-file",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\monitor.stop",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-v1\\monitor.stop",
         "--seconds",
         "1200",
         "--interval",
@@ -615,21 +615,21 @@
           [
             "cmake",
             "-S",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe",
             "-B",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before",
             "-G",
             "Visual Studio 18 2026",
             "-A",
             "x64",
-            "-DLLMX_SOURCE_ROOT=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
-            "-DLLMX_GENERATED_DIR=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe-pins",
-            "-DLLMX_FROZEN_VULKAN_LIBRARY=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe-pins\\llmx-vulkan.lib"
+            "-DLLMX_SOURCE_ROOT=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
+            "-DLLMX_GENERATED_DIR=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe-pins",
+            "-DLLMX_FROZEN_VULKAN_LIBRARY=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe-pins\\llmx-vulkan.lib"
           ],
           [
             "cmake",
             "--build",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before",
             "--config",
             "Release",
             "--parallel",
@@ -647,21 +647,21 @@
           [
             "cmake",
             "-S",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe",
             "-B",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after",
             "-G",
             "Visual Studio 18 2026",
             "-A",
             "x64",
-            "-DLLMX_SOURCE_ROOT=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
-            "-DLLMX_GENERATED_DIR=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe-pins",
-            "-DLLMX_FROZEN_VULKAN_LIBRARY=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe-pins\\llmx-vulkan-128.lib"
+            "-DLLMX_SOURCE_ROOT=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
+            "-DLLMX_GENERATED_DIR=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe-pins",
+            "-DLLMX_FROZEN_VULKAN_LIBRARY=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe-pins\\llmx-vulkan-128.lib"
           ],
           [
             "cmake",
             "--build",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after",
+            "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-after",
             "--config",
             "Release",
             "--parallel",
@@ -738,13 +738,13 @@
         "arm": "before",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\00-1024x896-before"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\00-1024x896-before"
         ],
         "start": 1792888580.9442773,
         "log": "00-1024x896-before.log",
@@ -771,13 +771,13 @@
         "arm": "after",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\01-1024x896-after"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\01-1024x896-after"
         ],
         "start": 1792888581.7879229,
         "log": "01-1024x896-after.log",
@@ -804,13 +804,13 @@
         "arm": "after",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\02-1024x896-after"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\02-1024x896-after"
         ],
         "start": 1792888582.8915882,
         "log": "02-1024x896-after.log",
@@ -837,13 +837,13 @@
         "arm": "before",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\03-1024x896-before"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\03-1024x896-before"
         ],
         "start": 1792888583.8677168,
         "log": "03-1024x896-before.log",
@@ -870,13 +870,13 @@
         "arm": "before",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x4096",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\04-1024x4096-before"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\04-1024x4096-before"
         ],
         "start": 1792888584.714945,
         "log": "04-1024x4096-before.log",
@@ -903,13 +903,13 @@
         "arm": "after",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x4096",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\05-1024x4096-after"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\05-1024x4096-after"
         ],
         "start": 1792888586.2924292,
         "log": "05-1024x4096-after.log",
@@ -936,13 +936,13 @@
         "arm": "after",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x4096",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\06-1024x4096-after"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\06-1024x4096-after"
         ],
         "start": 1792888589.8845057,
         "log": "06-1024x4096-after.log",
@@ -969,13 +969,13 @@
         "arm": "before",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x4096",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\07-1024x4096-before"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\07-1024x4096-before"
         ],
         "start": 1792888593.1319149,
         "log": "07-1024x4096-before.log",
@@ -1002,13 +1002,13 @@
         "arm": "before",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "3072x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\08-3072x896-before"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\08-3072x896-before"
         ],
         "start": 1792888594.6796825,
         "log": "08-3072x896-before.log",
@@ -1035,13 +1035,13 @@
         "arm": "after",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "3072x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\09-3072x896-after"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\09-3072x896-after"
         ],
         "start": 1792888595.992641,
         "log": "09-3072x896-after.log",
@@ -1068,13 +1068,13 @@
         "arm": "after",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "3072x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\10-3072x896-after"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\10-3072x896-after"
         ],
         "start": 1792888597.9644766,
         "log": "10-3072x896-after.log",
@@ -1101,13 +1101,13 @@
         "arm": "before",
         "status": "passed",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-before\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "3072x896",
           "--iterations",
           "1000",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\11-3072x896-before"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\11-3072x896-before"
         ],
         "start": 1792888599.9465582,
         "log": "11-3072x896-before.log",
@@ -1178,12 +1178,12 @@
     "monitor": {
       "pid": 80500,
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\tools\\monitor_windows.py",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\tools\\monitor_windows.py",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\activity.jsonl",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\activity.jsonl",
         "--stop-file",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\monitor.stop",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\comparison-stage16-v1\\monitor.stop",
         "--seconds",
         "1200",
         "--interval",
@@ -1370,7 +1370,7 @@
     "calls": [
       {
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-stage16\\Release\\llmx-nvfp4-test.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-stage16\\Release\\llmx-nvfp4-test.exe",
           "--vulkan"
         ],
         "start": 1792888549.3026316,
@@ -1381,16 +1381,16 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16",
           "-G",
           "Visual Studio 18 2026",
           "-A",
           "x64",
-          "-DLLMX_SOURCE_ROOT=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
-          "-DLLMX_GENERATED_DIR=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe-pins",
-          "-DLLMX_FROZEN_VULKAN_LIBRARY=C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-stage16\\Release\\llmx-vulkan.lib"
+          "-DLLMX_SOURCE_ROOT=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
+          "-DLLMX_GENERATED_DIR=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe-pins",
+          "-DLLMX_FROZEN_VULKAN_LIBRARY=<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-stage16\\Release\\llmx-vulkan.lib"
         ],
         "start": 1792888554.1722565,
         "seconds": 4.388085126876831,
@@ -1400,7 +1400,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16",
           "--config",
           "Release",
           "--parallel",
@@ -1412,12 +1412,12 @@
       },
       {
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\build-stage16\\Release\\nvfp4-tile-probe.exe",
           "--case",
           "1024x896",
           "--diagnostic",
           "--output",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\stage16-checks\\smoke"
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-tile-probe\\stage16-checks\\smoke"
         ],
         "start": 1792888561.3071284,
         "seconds": 0.39049649238586426,
@@ -1447,9 +1447,9 @@
       [
         "cmake",
         "-S",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025",
         "-B",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-stage16",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-stage16",
         "-G",
         "Visual Studio 18 2026",
         "-A",
@@ -1461,7 +1461,7 @@
       [
         "cmake",
         "--build",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-stage16",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-threads128-stage16",
         "--config",
         "Release",
         "--target",
@@ -1514,15 +1514,15 @@
       "-e",
       "MKL_NUM_THREADS=1",
       "--mount",
-      "type=bind,source=/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/source-57b14db94,target=/llmx,readonly",
+      "type=bind,source=<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/source-57b14db94,target=/llmx,readonly",
       "--mount",
-      "type=bind,source=/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/hf-reference,target=/work/hf-reference,readonly",
+      "type=bind,source=<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/hf-reference,target=/work/hf-reference,readonly",
       "--mount",
-      "type=bind,source=/zpool1/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf,target=/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf,readonly",
+      "type=bind,source=<pool>/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf,target=/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf,readonly",
       "--mount",
-      "type=bind,source=/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/hf-depth-short-control-20261025-v1/bundle,target=/bundle,readonly",
+      "type=bind,source=<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/hf-depth-short-control-20261025-v1/bundle,target=/bundle,readonly",
       "--mount",
-      "type=bind,source=/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/hf-depth-short-control-20261025-v1/output,target=/output",
+      "type=bind,source=<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/hf-depth-short-control-20261025-v1/output,target=/output",
       "--entrypoint",
       "/work/hf-reference/venv/bin/python",
       "sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de",
@@ -1543,7 +1543,7 @@
     "passed": false,
     "coordination": "CPU16 outside posted0-15 reservation; scheduling notice appended after earlier requests had no reply; noGPU,8GiBcap,oneCPU,controlonly",
     "bundle_sha256": "751f4c3653ee24674ce1ccdbfb86139ad15af2dfd748d3ab52cb4d5e502ada22",
-    "error": "Traceback (most recent call last):\n  File \"/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/launch-linux-control.py\", line 24, in <module>\n    state['container_id']=subprocess.check_output(command,text=True).strip(); created=True; save()\n                          ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/subprocess.py\", line 472, in check_output\n    return run(*popenargs, stdout=PIPE, timeout=timeout, check=True,\n           ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n               **kwargs).stdout\n               ^^^^^^^^^\n  File \"/usr/lib/python3.13/subprocess.py\", line 577, in run\n    raise CalledProcessError(retcode, process.args,\n                             output=stdout, stderr=stderr)\nsubprocess.CalledProcessError: Command '['docker', 'create', '--name', 'llmx-xdev-nvfp4-hf-control-20261025-v1', '--network', 'none', '--cpuset-cpus', '16', '--cpus', '1', '--memory', '8g', '--memory-swap', '8g', '--cgroupns', 'private', '--ulimit', 'core=0', '--read-only', '--tmpfs', '/tmp:rw,size=512m', '-e', 'HF_HUB_OFFLINE=1', '-e', 'TRANSFORMERS_OFFLINE=1', '-e', 'HF_HOME=/work/hf-reference/hf-cache', '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'TOKENIZERS_PARALLELISM=false', '-e', 'OMP_NUM_THREADS=1', '-e', 'MKL_NUM_THREADS=1', '--mount', 'type=bind,source=/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/source-57b14db94,target=/llmx,readonly', '--mount', 'type=bind,source=/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/hf-reference,target=/work/hf-reference,readonly', '--mount', 'type=bind,source=/zpool1/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf,target=/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf,readonly', '--mount', 'type=bind,source=/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/hf-depth-short-control-20261025-v1/bundle,target=/bundle,readonly', '--mount', 'type=bind,source=/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/hf-depth-short-control-20261025-v1/output,target=/output', '--entrypoint', '/work/hf-reference/venv/bin/python', 'sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de', '-X', 'utf8', '-u', '/bundle/run_control_linux.py', '--source', '/llmx', '--model', '/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf', '--hf-home', '/work/hf-reference/hf-cache', '--output', '/output/control-attempt-01']' returned non-zero exit status 1.\n",
+    "error": "Traceback (most recent call last):\n  File \"<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/launch-linux-control.py\", line 24, in <module>\n    state['container_id']=subprocess.check_output(command,text=True).strip(); created=True; save()\n                          ~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/subprocess.py\", line 472, in check_output\n    return run(*popenargs, stdout=PIPE, timeout=timeout, check=True,\n           ~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n               **kwargs).stdout\n               ^^^^^^^^^\n  File \"/usr/lib/python3.13/subprocess.py\", line 577, in run\n    raise CalledProcessError(retcode, process.args,\n                             output=stdout, stderr=stderr)\nsubprocess.CalledProcessError: Command '['docker', 'create', '--name', 'llmx-xdev-nvfp4-hf-control-20261025-v1', '--network', 'none', '--cpuset-cpus', '16', '--cpus', '1', '--memory', '8g', '--memory-swap', '8g', '--cgroupns', 'private', '--ulimit', 'core=0', '--read-only', '--tmpfs', '/tmp:rw,size=512m', '-e', 'HF_HUB_OFFLINE=1', '-e', 'TRANSFORMERS_OFFLINE=1', '-e', 'HF_HOME=/work/hf-reference/hf-cache', '-e', 'PYTHONDONTWRITEBYTECODE=1', '-e', 'TOKENIZERS_PARALLELISM=false', '-e', 'OMP_NUM_THREADS=1', '-e', 'MKL_NUM_THREADS=1', '--mount', 'type=bind,source=<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/source-57b14db94,target=/llmx,readonly', '--mount', 'type=bind,source=<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/hf-reference,target=/work/hf-reference,readonly', '--mount', 'type=bind,source=<pool>/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf,target=/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf,readonly', '--mount', 'type=bind,source=<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/hf-depth-short-control-20261025-v1/bundle,target=/bundle,readonly', '--mount', 'type=bind,source=<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/hf-depth-short-control-20261025-v1/output,target=/output', '--entrypoint', '/work/hf-reference/venv/bin/python', 'sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de', '-X', 'utf8', '-u', '/bundle/run_control_linux.py', '--source', '/llmx', '--model', '/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf', '--hf-home', '/work/hf-reference/hf-cache', '--output', '/output/control-attempt-01']' returned non-zero exit status 1.\n",
     "seconds": 0.034287214279174805
   },
   "hf_short_control_disposition": "Docker refused nonexistent CPU 16 before creating a container. No HF process ran. The host has CPUs 0-15, all covered by the peer reservation; coordinate a valid core before a corrected launch.",

@@ -4,11 +4,11 @@
   "status": "incomplete; no full qualification claim",
   "scope": "BF16 split-fixture correctness qualification; existing HF consumer bounds; no model generation or policy edits.",
   "source": {
-    "rig_base": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/bf16-split-v1/out",
+    "rig_base": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/bf16-split-v1/out",
     "rig_files": {
-      "supervisor_receipt": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/bf16-split-v1/out/supervisor-receipt.json",
-      "execution": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/bf16-split-v1/out/results/execution.json",
-      "calls": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/bf16-split-v1/out/results/calls.jsonl"
+      "supervisor_receipt": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/bf16-split-v1/out/supervisor-receipt.json",
+      "execution": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/bf16-split-v1/out/results/execution.json",
+      "calls": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/bf16-split-v1/out/results/calls.jsonl"
     },
     "local_evidence": "build-low-bits-dev/bf16-split-v1/cli-sweep-evidence",
     "sha256": {

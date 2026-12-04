@@ -13,7 +13,7 @@ permissions:
 jobs:
   build:
     name: Build
-    # Gitea mirrors main and a fork has none of the keys, so neither runs the channel.
+    # The mirror follows main and a fork has none of the keys, so neither runs the channel.
     if: github.server_url == 'https://github.com' && github.repository == 'mxxm-t/llmx'
     # A newer push cancels an older build; the publish job below has a group of its own, so a cancel never stops a release half updated.
     concurrency:

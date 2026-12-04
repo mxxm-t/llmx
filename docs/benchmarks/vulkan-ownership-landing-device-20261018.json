@@ -7,7 +7,7 @@
       "build": {
         "source_commit": "2d85bfc12858e5be82a16bc6ac3344e4c2b7a1e3",
         "base_commit": "2b942cc2ba70da9472883548e0cdb1826206102f",
-        "work_root": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018",
+        "work_root": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018",
         "container_name": "llmx-xdev-ownership-baseline-2d85bfc-20261018",
         "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
         "archive_sha256_expected": "52ee19b1d5b6ad73280835a6374b1af5167afb7940a6541fd85120c2030bf6e9",
@@ -185,7 +185,7 @@
           "--ulimit",
           "core=0",
           "-v",
-          "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/build:/build:ro",
+          "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/build:/build:ro",
           "--device",
           "/dev/dri/renderD136",
           "--device",
@@ -220,7 +220,7 @@
         "finished": "2026-10-18T19:14:10.418579+00:00",
         "stdout.log_sha256": "17884811650f79c1d896ee8b6bb019feada93fd4d517bbc8d6111d1f29a0707d",
         "stderr.log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "remote_directory": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/collective-20261018T191408Z",
+        "remote_directory": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/collective-20261018T191408Z",
         "stdout": "collective_join_case=1 threw=1 clean=1 summed=1 PASS\ncollective_join_case=2 threw=1 clean=1 summed=1 PASS\ncollective_join_case=3 threw=1 clean=1 summed=1 PASS\ncollective_join_case=4 threw=1 clean=1 summed=1 PASS\ncollective_ownership payload=1 submission=6 consumer read lacks preceding matching acquire FAIL\ncollective_in_flight sums=7 FAIL\ncollective_capability_refused before_shared_allocation=1 PASS\ncollective_import_refused named=1 PASS\ncollective_ownership payload=3 submission=9 consumer read lacks preceding matching acquire FAIL\ncollective_two_shot_ownership sums=5 FAIL\ncollective_second_exchange_failure kind=0 drained=1 recovered=1 PASS\ncollective_second_exchange_failure kind=1 drained=1 recovered=1 PASS\ncollective_second_exchange_failure kind=2 drained=1 recovered=1 PASS\ncollective_sum_case=1 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=2 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=3 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=4 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=5 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=6 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=7 members=3 threw=1 drained=1 summed=1 closed=1 PASS\n",
         "stderr": "",
         "expected_result": true
@@ -230,7 +230,7 @@
       "build": {
         "source_commit": "b50af594cfa7f74f53739160372f11f6d5a0dc36",
         "base_commit": "2b942cc2ba70da9472883548e0cdb1826206102f",
-        "work_root": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018",
+        "work_root": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018",
         "container_name": "llmx-xdev-ownership-candidate-b50af594-20261018",
         "owner": "llmx-xdev-ownership-candidate-b50af594-20261018",
         "invocation": "f1019fa2-2c36-4eda-9b32-c789149d15b1",
@@ -404,7 +404,7 @@
           "--ulimit",
           "core=0",
           "-v",
-          "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/build:/build:ro",
+          "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/build:/build:ro",
           "--device",
           "/dev/dri/renderD136",
           "--device",
@@ -439,7 +439,7 @@
         "finished": "2026-10-18T19:21:05.376556+00:00",
         "stdout.log_sha256": "95fc00fa948ff472f74d178e25131bffd4955dadce4886d4af99d61ab04ff399",
         "stderr.log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "remote_directory": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/collective-20261018T192103Z",
+        "remote_directory": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/collective-20261018T192103Z",
         "stdout": "collective_join_case=1 threw=1 clean=1 summed=1 PASS\ncollective_join_case=2 threw=1 clean=1 summed=1 PASS\ncollective_join_case=3 threw=1 clean=1 summed=1 PASS\ncollective_join_case=4 threw=1 clean=1 summed=1 PASS\ncollective_ownership payloads=4 peer_reads=14 PASS\ncollective_ownership_negative cases=5 rejected=5 PASS\ncollective_in_flight sums=7 PASS\ncollective_capability_refused before_shared_allocation=1 PASS\ncollective_import_refused named=1 PASS\ncollective_ownership payloads=24 peer_reads=60 PASS\ncollective_ownership_negative cases=5 rejected=5 PASS\ncollective_two_shot_ownership members=3 sums=5 PASS\ncollective_ownership payloads=24 peer_reads=60 PASS\ncollective_ownership_negative cases=5 rejected=5 PASS\ncollective_mixed_shots_ownership members=3 rows=80,1,1,80,1,1,80 unchanged_tails=1 PASS\ncollective_second_exchange_failure members=3 kind=0 drained=1 recovered=1 PASS\ncollective_second_exchange_failure members=3 kind=1 drained=1 recovered=1 PASS\ncollective_second_exchange_failure members=3 kind=2 drained=1 recovered=1 PASS\ncollective_sum_case=1 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=2 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=3 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=4 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=5 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=6 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=7 members=3 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_ownership payloads=48 peer_reads=120 PASS\ncollective_ownership_negative cases=5 rejected=5 PASS\ncollective_two_shot_ownership members=4 sums=5 PASS\ncollective_ownership payloads=48 peer_reads=120 PASS\ncollective_ownership_negative cases=5 rejected=5 PASS\ncollective_mixed_shots_ownership members=4 rows=80,1,1,80,1,1,80 unchanged_tails=1 PASS\ncollective_second_exchange_failure members=4 kind=0 drained=1 recovered=1 PASS\ncollective_second_exchange_failure members=4 kind=1 drained=1 recovered=1 PASS\ncollective_second_exchange_failure members=4 kind=2 drained=1 recovered=1 PASS\ncollective_sum_case=1 members=4 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=2 members=4 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=3 members=4 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=4 members=4 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=5 members=4 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=6 members=4 threw=1 drained=1 summed=1 closed=1 PASS\ncollective_sum_case=7 members=4 threw=1 drained=1 summed=1 closed=1 PASS\n",
         "stderr": "",
         "expected_result": true

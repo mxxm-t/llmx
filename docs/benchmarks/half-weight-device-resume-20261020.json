@@ -22,7 +22,7 @@
       {
         "name": "half-models-cpu",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "tests/run_tests.py",
           "--exe",
           "build-half-vulkan/Release/llmx.exe",
@@ -38,7 +38,7 @@
       {
         "name": "half-models-vulkan",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "tests/run_tests.py",
           "--exe",
           "build-half-vulkan/Release/llmx.exe",
@@ -149,7 +149,7 @@
       "ctest --test-dir build --output-on-failure -R ^backend-vulkan$",
       "python3 -B tests/run_tests.py --exe build/llmx --only half-weights --device vulkan:0 --require-tools --require-device-types F16,BF16 --no-perf-floor"
     ],
-    "artifacts": "/zpool1/llmx-xdev-quant-20261020/half-{tests-initial,LastTest-initial,recheck,build}.log",
+    "artifacts": "<pool>/llmx-xdev-quant-20261020/half-{tests-initial,LastTest-initial,recheck,build}.log",
     "local_log_hashes": {
       "rig-half-tests-initial.log": "de332875fb3400b172832a6997cec58864520d43feed94160c33e0063d388740",
       "rig-half-recheck.log": "a2ab04ac597212676d2c5df6685a901c94de4aabf3dddddb2af70e1479e94f59",

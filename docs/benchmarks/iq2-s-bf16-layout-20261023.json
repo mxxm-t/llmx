@@ -13,41 +13,41 @@
   "pins": {
     "model": {
       "qwen3-bf16": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/half-bf16-file-reference/Qwen3-0.6B-BF16.gguf",
+        "path": "<pool>/llmx-xdev-quant-20261020/half-bf16-file-reference/Qwen3-0.6B-BF16.gguf",
         "bytes": 1198182848,
         "sha256": "f9c9f1d3c1e21755b82d4e165f88dbbbd4355646d632fb5d6cef7c66ed4ee04e"
       }
     },
     "executables": {
       "base": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/iq3-s-20261021/integrated-candidate-build-20261022/llmx",
+        "path": "<pool>/llmx-xdev-quant-20261020/iq3-s-20261021/integrated-candidate-build-20261022/llmx",
         "sha256": "73105ebbe106df277f447341d4b5685b8f6b4682679e3ae9de993f7b4b9b9dbb",
         "version": "llmx 0.1.0+unknown numerics db63f4ba243aad41"
       },
       "candidate": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/build/llmx",
+        "path": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/build/llmx",
         "sha256": "d7829cf93ec1ef5aba972b5b8c26f0043ef89be484df1b8ebbadc401782074ee",
         "version": "llmx 0.1.0+unknown numerics 509b833272aa2ff4"
       },
       "control": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/bf16-main-layout-control-build-v1/llmx",
+        "path": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/bf16-main-layout-control-build-v1/llmx",
         "sha256": "10e56f2d068707ed836c73256c809a56d182c7576233cf6805a54068e44d72ca",
         "version": "llmx 0.1.0+unknown numerics db63f4ba243aad41"
       }
     },
     "source_arms": {
       "base": {
-        "tree": "/zpool1/llmx-xdev-quant-20261020/iq3-s-20261021/integrated-candidate-source-20261022",
-        "build": "/zpool1/llmx-xdev-quant-20261020/iq3-s-20261021/integrated-candidate-build-20261022",
-        "manifest": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/bf16-layout-timing-v1/timing-source-pins.json",
+        "tree": "<pool>/llmx-xdev-quant-20261020/iq3-s-20261021/integrated-candidate-source-20261022",
+        "build": "<pool>/llmx-xdev-quant-20261020/iq3-s-20261021/integrated-candidate-build-20261022",
+        "manifest": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/bf16-layout-timing-v1/timing-source-pins.json",
         "revision": "167c6f8348a173fefff856a4c6f09e2ec6a58f09",
         "physical_revision": "cf408d0ef1577d02466ada90df03ec0d33ec589a",
         "library_sha256": "1d1f9cb38388e6a8fc3c1d08d9c9c0eb73a150ffc0388a4b87df488f5dfc5505"
       },
       "candidate": {
-        "tree": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/source",
-        "build": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/build",
-        "manifest": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/bf16-layout-timing-v1/timing-source-pins.json",
+        "tree": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/source",
+        "build": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/build",
+        "manifest": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/bf16-layout-timing-v1/timing-source-pins.json",
         "revision": "frozen-direct-grid-v4",
         "physical_revision": "frozen-direct-grid-v4",
         "library_sha256": "3bd3fe0c6eb4fd661f66a820b3bac4eb812ffa66b10bb84071e3dd8a1084d193"
@@ -2123,7 +2123,7 @@
       "artifact_count_verified": 66,
       "artifact_paths": "Normalized only path separators to POSIX; original full report hash retained."
     },
-    "rig_root": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/bf16-layout-timing-v1",
+    "rig_root": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/bf16-layout-timing-v1",
     "control_disassembly": {
       "path": "build-quant-resume-20261020/iq2-landing-prep-20261023/bf16-layout-control-bundle/disassembly-audit.json",
       "sha256": "299e21be1ab5dfcc87134e48373fc02bf840a99645a50d6f0edabe330966c374",

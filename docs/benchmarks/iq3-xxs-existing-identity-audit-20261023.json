@@ -701,7 +701,7 @@
         "removed": true,
         "oom_killed": false,
         "source_build_model_pins_verified": true,
-        "rig_path": "/zpool1/llmx-xdev-quant-20261020/iq3-xxs-20261023/landing-identity-v1/identity-cpu-v1",
+        "rig_path": "<pool>/llmx-xdev-quant-20261020/iq3-xxs-20261023/landing-identity-v1/identity-cpu-v1",
         "scope": "Fresh IQ3_XXS identity against public main 272e3bde6 using frozen 4da runtime; binary payloads remain on the rig, fresh hashes and raw metadata/logs are collected locally.",
         "artifacts": {
           "00-candidate-capture.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -2201,7 +2201,7 @@
         "removed": true,
         "oom_killed": false,
         "source_build_model_pins_verified": true,
-        "rig_path": "/zpool1/llmx-xdev-quant-20261020/iq3-xxs-20261023/landing-identity-v1/identity-vulkan-v1",
+        "rig_path": "<pool>/llmx-xdev-quant-20261020/iq3-xxs-20261023/landing-identity-v1/identity-vulkan-v1",
         "scope": "Fresh IQ3_XXS identity against public main 272e3bde6 using frozen 4da runtime; binary payloads remain on the rig, fresh hashes and raw metadata/logs are collected locally.",
         "artifacts": {
           "00-candidate-capture.stderr": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",

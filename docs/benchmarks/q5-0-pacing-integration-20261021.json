@@ -23,7 +23,7 @@
   "carried_hf": "HF reference CPU does not run CTest. Its original Q5_0 result carries with unchanged producer, fixtures, runtime, Python suite and workflow. It is not an affected gate for this integration.",
   "local": {
     "command": "ctest --test-dir build-pacing-vs18 -C Release -R ^server-passes(-cpu)?$ --output-on-failure --parallel 2",
-    "output": "Test project C:/Users/Marko/Desktop/Projects/llmx/worktrees/q50-pacing-integration-20261021/build-pacing-vs18\r\n    Start 43: server-passes\r\n    Start 45: server-passes-cpu\r\n1/2 Test #43: server-passes ....................   Passed    5.25 sec\r\n2/2 Test #45: server-passes-cpu ................   Passed  287.17 sec\r\n\r\n100% tests passed, 0 tests failed out of 2\r\n\r\nTotal Test time (real) = 287.25 sec\r\n",
+    "output": "Test project <home>/Desktop/Projects/llmx/worktrees/q50-pacing-integration-20261021/build-pacing-vs18\r\n    Start 43: server-passes\r\n    Start 45: server-passes-cpu\r\n1/2 Test #43: server-passes ....................   Passed    5.25 sec\r\n2/2 Test #45: server-passes-cpu ................   Passed  287.17 sec\r\n\r\n100% tests passed, 0 tests failed out of 2\r\n\r\nTotal Test time (real) = 287.25 sec\r\n",
     "log_sha256": "36adbd4ad58063c10ddb9835ad800f6d8ee83ba1755c5df5398f09b58bddfc67",
     "compile_log_sha256": "c2cc6ae09fd5d4c3083d89445a6666803bef463c5f6c6fa143e601558804ae92",
     "binaries": {

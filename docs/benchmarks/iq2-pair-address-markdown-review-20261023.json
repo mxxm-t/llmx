@@ -222,7 +222,7 @@
     },
     {
       "path": "docs/benchmarks/backend-audit-20260925/README.md",
-      "sha256": "161f6a46c87e552bcbc2f7589bcde50d053986215740a6610fc29d5b91273c84",
+      "sha256": "146def9e51d70f58fcb1b469fa2235ecc9a3e09c48e64605e17eb7ee20d92ed9",
       "head_blob": "59c66c121f18fdd953d6a8191c03560f3763eff2",
       "worktree_blob": "59c66c121f18fdd953d6a8191c03560f3763eff2",
       "unchanged": true
@@ -250,7 +250,7 @@
     },
     {
       "path": "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md",
-      "sha256": "9b8dc6df58ec701f2afbd79232c469abe2c7ac829b5de580f36d4481bbc8612e",
+      "sha256": "903327e0b12cf667917cf7325541e87810ba316a220ab7cac418ab9c1c4c79f2",
       "head_blob": "51f59dc4eac634694cdb2b80e62bf3eee9516dc7",
       "worktree_blob": "51f59dc4eac634694cdb2b80e62bf3eee9516dc7",
       "unchanged": true

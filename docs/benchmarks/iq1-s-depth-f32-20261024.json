@@ -272,7 +272,7 @@
     "input_manifest_sha256": "0793196265ad4e2af0d4674ffc86432ee002d5d985379011d4b33ef09532bdbe",
     "comparison_script_sha256": "464033c8eb755b2ad86d497ed444db0ba5636403f0a0478e9804dcea95edeef8",
     "full_rows_and_input_pins": "iq1-s-f32-comparison-v2-collected/comparison.json in retained task scratch",
-    "rig_output": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/comparison-results/iq1-f32-depth-compare-v2/s-only-20261023T213659Z",
+    "rig_output": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/comparison-results/iq1-f32-depth-compare-v2/s-only-20261023T213659Z",
     "exit": 0,
     "removed": true,
     "oom_killed": false,

@@ -2,8 +2,8 @@
   "scope": "Private RADV research checkpoint. No llmx runtime change, host driver replacement, model gate or new ROCm comparison.",
   "native_driver_timing": {
     "scope": "Diagnostic, not an optimization. Matched private Debian Mesa 25.0.7-2+deb13u1 source, all nine package patches, same compiler/build options and frozen selected helper binary. 120 warmups then 100 measured tiny collectives per process; all eight planned calls retained. No host or production driver replacement.",
-    "raw_artifacts": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\allreduce-20261028\\driver-timing-screen-v1",
-    "rig_artifacts": "/zpool1/llmx-xdev-ar-20261028-v3/driver-timing-v1/screen-v1",
+    "raw_artifacts": "<home>\\Desktop\\Projects\\llmx\\scratch\\allreduce-20261028\\driver-timing-screen-v1",
+    "rig_artifacts": "<pool>/llmx-xdev-ar-20261028-v3/driver-timing-v1/screen-v1",
     "input_hashes": {
       "execution.json": "297dbc6865e5f8345368ac13ef640779b3faaa5d3f65cc31293a052dbac75f19",
       "timing-summary.json": "a3b43cf03ea6ef6bca77ee27b032b3473d1690e892d7e61ced9665b73c2e3c78",
@@ -312,21 +312,21 @@
         "off"
       ],
       "pins": {
-        "/zpool1/llmx-xdev-ar-20261028-v3/driver-timing-v1/out/ar-driver-timing": "291b194e6e9dc5e7c60909bb970ffa1456056244a9be3e37fe35a948f1090dad",
-        "/zpool1/llmx-xdev-ar-20261028-v3/driver-timing-v1/ar-driver-timing.cpp": "f4dac74b622a15383c9cb2f53e2fa814e5dfa47f76e92c54f56c6ce1b4a35e88",
-        "/zpool1/llmx-xdev-ar-20261028-v3/out/libllmx-vulkan-selected.a": "5f9340f41c47c6c5060825d5bea5cfa7dcbf8f510c0de5cb39a9df134e88e7ac",
-        "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
+        "<pool>/llmx-xdev-ar-20261028-v3/driver-timing-v1/out/ar-driver-timing": "291b194e6e9dc5e7c60909bb970ffa1456056244a9be3e37fe35a948f1090dad",
+        "<pool>/llmx-xdev-ar-20261028-v3/driver-timing-v1/ar-driver-timing.cpp": "f4dac74b622a15383c9cb2f53e2fa814e5dfa47f76e92c54f56c6ce1b4a35e88",
+        "<pool>/llmx-xdev-ar-20261028-v3/out/libllmx-vulkan-selected.a": "5f9340f41c47c6c5060825d5bea5cfa7dcbf8f510c0de5cb39a9df134e88e7ac",
+        "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
         "/tmp/xdev-ar-input/run-driver-localbos.py": "e200491d1c7d81db4bfd933b6ae61195e35965e6dd20518c031ccf170679e3b1",
-        "/zpool1/llmx-xdev-ar-20261028-v3/driver-timing-v1/instrumented/lib/libvulkan_radeon.so": "b5b7ba81d3d958b2ad164c4d9f26323670b42ae63116d3b346988c209ade1989",
-        "/zpool1/llmx-xdev-ar-20261028-v3/driver-timing-v1/instrumented/radeon_icd.x86_64.json": "e8d9501ad4a602427697f90527bdfb22a35778e17e7fe8dca2f611b48cd8a834"
+        "<pool>/llmx-xdev-ar-20261028-v3/driver-timing-v1/instrumented/lib/libvulkan_radeon.so": "b5b7ba81d3d958b2ad164c4d9f26323670b42ae63116d3b346988c209ade1989",
+        "<pool>/llmx-xdev-ar-20261028-v3/driver-timing-v1/instrumented/radeon_icd.x86_64.json": "e8d9501ad4a602427697f90527bdfb22a35778e17e7fe8dca2f611b48cd8a834"
       },
       "off_inside_dso_pin": "b5b7ba81d3d958b2ad164c4d9f26323670b42ae63116d3b346988c209ade1989  /private-radv/lib/libvulkan_radeon.so",
       "localbos_inside_dso_pin": "b5b7ba81d3d958b2ad164c4d9f26323670b42ae63116d3b346988c209ade1989  /private-radv/lib/libvulkan_radeon.so",
       "off_driver_environment": "{\"RADV_PERFTEST\": \"\", \"VK_DRIVER_FILES\": \"/private-radv/radeon_icd.x86_64.json\", \"XDG_CACHE_HOME\": \"/tmp/cache\"}\n",
       "localbos_driver_environment": "{\"RADV_PERFTEST\": \"localbos\", \"VK_DRIVER_FILES\": \"/private-radv/radeon_icd.x86_64.json\", \"XDG_CACHE_HOME\": \"/tmp/cache\"}\n"
     },
-    "raw_artifacts": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\allreduce-20261028\\driver-localbos-v1",
-    "rig_artifacts": "/zpool1/llmx-xdev-ar-20261028-v3/driver-timing-v1/localbos-v1",
+    "raw_artifacts": "<home>\\Desktop\\Projects\\llmx\\scratch\\allreduce-20261028\\driver-localbos-v1",
+    "rig_artifacts": "<pool>/llmx-xdev-ar-20261028-v3/driver-timing-v1/localbos-v1",
     "hashes": {
       "execution.json": "fac6187e02ed90d3fc074cb2c7399f1b81cdc8632ca1c89b57a3c0d259a3befc",
       "timing-summary.json": "1a0a7c0e42276394483dda27f53b3d85e09e36edb0476503ad5e0ca225fbc7ae",
@@ -417,7 +417,7 @@
       "missed_process_observations": 0
     },
     "pause_receipt": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\allreduce-20261028\\localbos-pause-v1.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\scratch\\allreduce-20261028\\localbos-pause-v1.json",
       "sha256": "95bc7856489bd69efa36ad6ea8af7c10ca247a695fee2ff706f3ef9a8550dd06"
     },
     "decision": "Mechanism advances to uninstrumented four-size screen. TP2 on samples are below both off samples; TP4 overlaps and is provisional. No model qualification yet."
@@ -433,8 +433,8 @@
   },
   "next": "Review one short matched actual-model decode screen at TP2/TP4, same selected executable and same private baseline DSO off/localbos. Selected application cache/fanout landing qualification proceeds independently. No new transport variant, full driver gate or product environment knob.",
   "localbos_uninstrumented": {
-    "raw_artifacts": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\allreduce-20261028\\driver-localbos-screen-v1",
-    "rig_artifacts": "/zpool1/llmx-xdev-ar-20261028-v3/driver-timing-v1/localbos-screen-v1",
+    "raw_artifacts": "<home>\\Desktop\\Projects\\llmx\\scratch\\allreduce-20261028\\driver-localbos-screen-v1",
+    "rig_artifacts": "<pool>/llmx-xdev-ar-20261028-v3/driver-timing-v1/localbos-screen-v1",
     "hashes": {
       "execution.json": "cf1ec984f188a35b34a261534e69e767596dc2c7b08030e85980d1754e8acf42",
       "summary.json": "402216530a7ee180cf2eb03f669577901da15d419f1cd449c7c65e90280a733d",
@@ -449,13 +449,13 @@
         "0000:cc:00.0"
       ],
       "pins": {
-        "/zpool1/llmx-xdev-ar-20261028-v3/merge-reference-screen-v2/bin/ar-selected": "ca715529522f17b507920e96c0c2527637897a6d95ffbe1f0f3ff3cdcdb46211",
-        "/zpool1/llmx-xdev-ar-20261028-v3/merge-reference-screen-v2/config/ar-constant.cpp": "197ad076670e91a0561666b7a9794bf2e409880887eab7d082bc49a7823db04e",
-        "/zpool1/llmx-xdev-ar-20261028-v3/out/libllmx-vulkan-selected.a": "5f9340f41c47c6c5060825d5bea5cfa7dcbf8f510c0de5cb39a9df134e88e7ac",
-        "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
+        "<pool>/llmx-xdev-ar-20261028-v3/merge-reference-screen-v2/bin/ar-selected": "ca715529522f17b507920e96c0c2527637897a6d95ffbe1f0f3ff3cdcdb46211",
+        "<pool>/llmx-xdev-ar-20261028-v3/merge-reference-screen-v2/config/ar-constant.cpp": "197ad076670e91a0561666b7a9794bf2e409880887eab7d082bc49a7823db04e",
+        "<pool>/llmx-xdev-ar-20261028-v3/out/libllmx-vulkan-selected.a": "5f9340f41c47c6c5060825d5bea5cfa7dcbf8f510c0de5cb39a9df134e88e7ac",
+        "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
         "/tmp/xdev-ar-input/run-driver-localbos-screen.py": "0c8264be1e1ed1752e7bf9c0763e5848a43091c8eedfcbfaabbb69ac357d74c3",
-        "/zpool1/llmx-xdev-ar-20261028-v3/driver-timing-v1/base/lib/libvulkan_radeon.so": "6c27e8b934a1f5a9774764372cb3e61d9811ab4e80aee8447855c097243e9c09",
-        "/zpool1/llmx-xdev-ar-20261028-v3/driver-timing-v1/base/radeon_icd.x86_64.json": "e8d9501ad4a602427697f90527bdfb22a35778e17e7fe8dca2f611b48cd8a834"
+        "<pool>/llmx-xdev-ar-20261028-v3/driver-timing-v1/base/lib/libvulkan_radeon.so": "6c27e8b934a1f5a9774764372cb3e61d9811ab4e80aee8447855c097243e9c09",
+        "<pool>/llmx-xdev-ar-20261028-v3/driver-timing-v1/base/radeon_icd.x86_64.json": "e8d9501ad4a602427697f90527bdfb22a35778e17e7fe8dca2f611b48cd8a834"
       },
       "off_inside_dso_pin": "6c27e8b934a1f5a9774764372cb3e61d9811ab4e80aee8447855c097243e9c09  /private-radv/lib/libvulkan_radeon.so",
       "localbos_inside_dso_pin": "6c27e8b934a1f5a9774764372cb3e61d9811ab4e80aee8447855c097243e9c09  /private-radv/lib/libvulkan_radeon.so",
@@ -635,7 +635,7 @@
       "caveat": "CPU-flagged TP2 final off and TP4 first off share max1.139352 cores. Raw other-GPU flag on TP2 final off belongs to interval1793219857.99249..1793219859.99391, spanning own TP4 start1793219858.96116; c9/cc endpoint68/65percent does not establish unrelated competition. Retain every sample."
     },
     "pause_receipt": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\allreduce-20261028\\localbos-screen-pause-v1.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\scratch\\allreduce-20261028\\localbos-screen-pause-v1.json",
       "sha256": "e870f670b4d522e35493a28af90677a5b78bc7984afeeb795dd401a6844a9b53",
       "paused_seconds": 22.5449672,
       "resumed_running": true

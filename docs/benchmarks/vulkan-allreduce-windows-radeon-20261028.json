@@ -3,7 +3,7 @@
   "source_commit": "94c1680faa9a160ec0441222a2aa994f805f37a3",
   "main_commit": "9d00fb0a5b21bd8c68a1cef55bb3e0134147f1ee",
   "full_suite": {
-    "receipt": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-shared-timeline-20261028\\build-landing-review-20261028\\radeon-suite.json",
+    "receipt": "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-shared-timeline-20261028\\build-landing-review-20261028\\radeon-suite.json",
     "sha256": "3e090d445ed2c09b9fa7054601157637355489e73a71edcbe6ad2c6738bf5403",
     "log_sha256": "a51e6da7641f4cc6ec7ecfe2f6df3ae6ff1ce5038c926f2a122e6ed2a22012dd",
     "exit": 1,
@@ -196,7 +196,7 @@
     "failure": "vkCreateInstance returned VK_ERROR_INCOMPATIBLE_DRIVER: vulkan: the loader has no driver. No numerical comparison failure reported for that call. Root cause unproven."
   },
   "focused_mxfp4": {
-    "receipt": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-shared-timeline-20261028\\build-landing-review-20261028\\mxfp4-loader-focused-v1\\execution.json",
+    "receipt": "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-shared-timeline-20261028\\build-landing-review-20261028\\mxfp4-loader-focused-v1\\execution.json",
     "sha256": "ad22e495718515993dc6ad226735e64aec9965a0006104da75020c09ea6b0dc3",
     "exit": 0,
     "recorded_calls": 289,
@@ -207,7 +207,7 @@
     "note": "All MXFP4 dense/tied/MoE and prompt-boundary HF comparisons passed. Original failure is not erased."
   },
   "radeon_identity": {
-    "receipt": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\allreduce-20261028\\windows-identity\\radeon\\execution.json",
+    "receipt": "<home>\\Desktop\\Projects\\llmx\\scratch\\allreduce-20261028\\windows-identity\\radeon\\execution.json",
     "sha256": "3338b7b93ad9847ef64c123ea0495b9ce9ab0c526ccb559d429cecaf6075cddf",
     "models": 7,
     "payload_pairs": 21,
@@ -216,12 +216,12 @@
     "arms": {
       "main": {
         "cli": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\ar-main-20261028\\build-identity\\Release\\llmx.exe",
+          "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\ar-main-20261028\\build-identity\\Release\\llmx.exe",
           "sha256_before": "7b5e833edb256aa27a89426743dd95cd61ac33bcc4bffa66c51c4377021a5679",
           "sha256_after": "7b5e833edb256aa27a89426743dd95cd61ac33bcc4bffa66c51c4377021a5679"
         },
         "tool": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\ar-main-20261028\\build-identity\\Release\\llmx-model-logits.exe",
+          "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\ar-main-20261028\\build-identity\\Release\\llmx-model-logits.exe",
           "sha256_before": "b2d8347c289f1b808b7c8580d69ebd7abe64750bef6cb98eeadd6894a88835dc",
           "sha256_after": "b2d8347c289f1b808b7c8580d69ebd7abe64750bef6cb98eeadd6894a88835dc"
         },
@@ -233,12 +233,12 @@
       },
       "selected": {
         "cli": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-shared-timeline-20261028\\build-cache-win\\Release\\llmx.exe",
+          "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-shared-timeline-20261028\\build-cache-win\\Release\\llmx.exe",
           "sha256_before": "c4c8a63bd2a67546dba36625b6200564ea3b43c95c4f33be60f6d01dded18c72",
           "sha256_after": "c4c8a63bd2a67546dba36625b6200564ea3b43c95c4f33be60f6d01dded18c72"
         },
         "tool": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\vulkan-shared-timeline-20261028\\build-cache-win\\Release\\llmx-model-logits.exe",
+          "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\vulkan-shared-timeline-20261028\\build-cache-win\\Release\\llmx-model-logits.exe",
           "sha256_before": "8f094f9d217fa119c4b79fa2c7747e80b9591dae7b7fcfd63bbe01c8ead4413f",
           "sha256_after": "8f094f9d217fa119c4b79fa2c7747e80b9591dae7b7fcfd63bbe01c8ead4413f"
         },

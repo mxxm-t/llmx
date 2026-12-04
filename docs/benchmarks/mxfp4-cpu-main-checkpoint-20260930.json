@@ -30,15 +30,15 @@
     ]
   },
   "identity": {
-    "model": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+    "model": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
     "arms": {
       "main": {
-        "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-server-mix-cache-20260930\\build\\Release\\llmx.exe",
+        "exe": "<home>\\AppData\\Local\\Temp\\llmx-server-mix-cache-20260930\\build\\Release\\llmx.exe",
         "sha256": "c63637c9cce149b96fabdc2a46b149f773db0ef255c681e4495277d653e2c7c9",
         "version": "llmx 0.1.0+g893e3c9ab45b.dirty"
       },
       "candidate": {
-        "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-cpu-main-20260930\\build\\Release\\llmx.exe",
+        "exe": "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-cpu-main-20260930\\build\\Release\\llmx.exe",
         "sha256": "189b922f6c755eaa02921ab4953346b3bc1e0a65b1bb972b534eecb095cbd882",
         "version": "llmx 0.1.0+g83b943a29adf.dirty"
       }
@@ -80,12 +80,12 @@
     "checks": [
       {
         "args": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-X",
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-cpu-main-20260930\\build-vulkan\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-cpu-main-20260930\\build-vulkan\\Release\\llmx.exe",
           "--only",
           "mxfp4",
           "--device",
@@ -98,12 +98,12 @@
       },
       {
         "args": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-X",
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-cpu-main-20260930\\build-vulkan\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-cpu-main-20260930\\build-vulkan\\Release\\llmx.exe",
           "--only",
           "mxfp4",
           "--device",
@@ -138,7 +138,7 @@
     "server_bound": 0.0004
   },
   "binary": {
-    "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mxfp4-cpu-main-20260930\\build\\Release\\llmx.exe",
+    "exe": "<home>\\AppData\\Local\\Temp\\llmx-mxfp4-cpu-main-20260930\\build\\Release\\llmx.exe",
     "sha256": "189b922f6c755eaa02921ab4953346b3bc1e0a65b1bb972b534eecb095cbd882",
     "version": "llmx 0.1.0+g83b943a29adf.dirty"
   },
@@ -150,7 +150,7 @@
     "Main advanced docs-only to6282500 after this branch was created; reconcile before final gates"
   ],
   "archive": {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\mxfp4-cpu-main-checkpoint-20260930.tar.gz",
+    "path": "<home>\\AppData\\Local\\Temp\\mxfp4-cpu-main-checkpoint-20260930.tar.gz",
     "sha256": "c8843d05f7b0073562b8b5a9d6541ed4628d0066b4faf15c6de2c675a146fd79",
     "payloads": 18
   }

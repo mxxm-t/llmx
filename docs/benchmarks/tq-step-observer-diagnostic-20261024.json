@@ -75,7 +75,7 @@
     "outer_removed": true,
     "payload_error": "AssertionError()",
     "payload_passed": false,
-    "remote_path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/step-observer-v1/observer-captures/tq1-chat-gpu8-v3"
+    "remote_path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/step-observer-v1/observer-captures/tq1-chat-gpu8-v3"
   },
   "outer_inventory_reconciliation": {
     "additional_capture_files_match": [

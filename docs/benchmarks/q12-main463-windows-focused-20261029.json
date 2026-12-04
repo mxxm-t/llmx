@@ -48,7 +48,7 @@
     ],
     "completed": true,
     "version": "llmx 0.1.0+g0d9bddfdf1cd.dirty numerics 7f76bd19ff129ca2",
-    "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q12-main463-20261029\\build-vulkan\\Release\\llmx.exe",
+    "exe": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q12-main463-20261029\\build-vulkan\\Release\\llmx.exe",
     "exe_sha256": "143895587f720beafc53d315cb8ae69b861806ef2e7843bf4a9be66aacd8d5e0",
     "unchanged": true,
     "seconds": 184.4105041027069
@@ -77,15 +77,15 @@
     "ctest.log": "6a2577f1b1342696650a0a3326a8e79b599965887e2f7cf7884e1b8bca1e59fa",
     "ctest.xml": "869e81f39d98b7635e5f1c2f05550f8ecb62451e3ee9e064103eb626e82bc1a2"
   },
-  "raw_directory": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\q12-landing-20261029\\main463-windows-focused-v1",
+  "raw_directory": "<home>\\Desktop\\Projects\\llmx\\scratch\\q12-landing-20261029\\main463-windows-focused-v1",
   "last_test_log_sha256": "522430038dd4b8417cae8366cd7aa9cb6827e24fb30f8802a1eda1e568219c52",
   "wide_tile_output": [
     "vulkan-quantization: wide tile (preserving build): 30322568 outputs, 0 differ from the float tile",
     "vulkan-quantization: wide tile (plain build): 30322568 outputs, 0 differ from the float tile"
   ],
   "shader_comparison": {
-    "old_directory": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q12-main80cb-20261029\\build-vulkan\\generated\\vulkan",
-    "new_directory": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q12-main463-20261029\\build-vulkan\\generated\\vulkan",
+    "old_directory": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q12-main80cb-20261029\\build-vulkan\\generated\\vulkan",
+    "new_directory": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q12-main463-20261029\\build-vulkan\\generated\\vulkan",
     "identical_shared_count": 322,
     "shared_hashes": {
       "add.inc": "c5fcf6022b9dd4d471666924d51762739ba7dd4b4899923dcac2867034d3889a",

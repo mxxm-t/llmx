@@ -616,19 +616,19 @@
     "models": [
       {
         "label": "IQ1_S",
-        "path": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1/models/Qwen3-0.6B-UD-IQ1_S.gguf",
+        "path": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1/models/Qwen3-0.6B-UD-IQ1_S.gguf",
         "sha256": "fcb165efedaee2cfbdefe02bd3bbf22c80cfdb728915fbbe54fa809a8556710a",
         "bytes": 214643392
       },
       {
         "label": "IQ1_M",
-        "path": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1/models/Qwen3-0.6B-UD-IQ1_M.gguf",
+        "path": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1/models/Qwen3-0.6B-UD-IQ1_M.gguf",
         "sha256": "7b3e7f1ba1b743d9f97c4c8fe926cf92b0ac1902cb4a99309fe58b3bdd30d33b",
         "bytes": 220754624
       }
     ],
     "candidate": {
-      "root": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/main-58-v1",
+      "root": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/main-58-v1",
       "build": "build",
       "source": "source",
       "execution": "build-execution.json",
@@ -642,7 +642,7 @@
       "source_revision": "fc6ee3b558c38c364829147da66ac014f040459b"
     },
     "reference": {
-      "root": "/zpool1/llmx-xdev-quant-20261020/iq3-xxs-20261023/mx-current-v1",
+      "root": "<pool>/llmx-xdev-quant-20261020/iq3-xxs-20261023/mx-current-v1",
       "execution": "build-execution-r2.json",
       "execution_sha256": "5b5aadfbf902887eb403854c99291e6befc555c7000c26ed49f0501153c8da4f",
       "head": "c4d12e2c0094c9028318bed5bb1a30bb48f8a35b",
@@ -702,5 +702,5 @@
     "execution.json": "3399bf0ba36977a0886306f6d820cfa8b8ab3b1cf2f99b28615b687a26de83c8",
     "activity.jsonl": "5a775d7b56ce70196f2540aebe9ba4a9e5e7a6aaefaa5df1225eeb318d8f1927"
   },
-  "rig_results": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/main-final-mx-timing-v1/results"
+  "rig_results": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/main-final-mx-timing-v1/results"
 }

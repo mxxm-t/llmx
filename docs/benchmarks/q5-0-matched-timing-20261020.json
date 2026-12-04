@@ -17,7 +17,7 @@
     "candidate_head_at_measurement": "711b92250",
     "mx_revision": "eefc4e7321c869496146697d63362f073941aed6",
     "mx_binary_sha256": "1d7c5f51d767f78cdea7e24d248c003a5237c7f45895f102bdaaaa74c303f35c",
-    "mx_reference_manifest": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
+    "mx_reference_manifest": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/retry2/complete.json",
     "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
     "main_build_log_sha256": "541814cc344483a0b0c6b34c00ce1ac731e49d8f778f7ab912b3a54b020497d2",
     "matched_candidate_build_flags": true,

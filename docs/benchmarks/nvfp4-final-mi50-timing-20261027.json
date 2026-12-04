@@ -11,8 +11,8 @@
   "bundles": [
     {
       "name": "routed-35b-timing-row-dispatch-v1",
-      "remote_bundle": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-35b-timing-row-dispatch-v1",
-      "local_retained_bundle": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\completed-mi50-timings-20261027\\routed-35b-timing-row-dispatch-v1",
+      "remote_bundle": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-35b-timing-row-dispatch-v1",
+      "local_retained_bundle": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\completed-mi50-timings-20261027\\routed-35b-timing-row-dispatch-v1",
       "plan": {
         "schema": "llmx-routed-35b-lookup-main-v1-row-dispatch-v2-timing-v1",
         "status": "prepared-awaiting-device-release",
@@ -20,31 +20,31 @@
         "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
         "build_receipts": {
           "main": {
-            "result_host_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-main-linux-v1/build-result.json",
+            "result_host_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-main-linux-v1/build-result.json",
             "result_local_path": "build-integration/lookup-linux-build-20261027/remote-artifacts/build-result.json",
-            "launch_host_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-main-linux-v1/launch-result.json",
+            "launch_host_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-main-linux-v1/launch-result.json",
             "launch_local_path": "build-integration/lookup-linux-build-20261027/remote-artifacts/launch-result.json",
             "schema": "lookup-main-linux-build-result-v1",
             "launch_schema": "lookup-main-linux-build-launch-v1",
             "result_sha256": "353e8ac2d702b4d784c325b264cdc408377d9c77552f3eb6f29ec2bfbfe94d31",
             "launch_sha256": "b70b5f758fd11897d5d83341c928744053a3f60cde48d13dc0a5fb9e01c60743",
             "bound_from_local": {
-              "build_result": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-linux-build-20261027\\remote-artifacts\\build-result.json",
-              "launch_result": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-linux-build-20261027\\remote-artifacts\\launch-result.json"
+              "build_result": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-linux-build-20261027\\remote-artifacts\\build-result.json",
+              "launch_result": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-linux-build-20261027\\remote-artifacts\\launch-result.json"
             }
           },
           "candidate": {
-            "result_host_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2/build-result.json",
+            "result_host_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2/build-result.json",
             "result_local_path": "build-integration/lookup-row-dispatch-linux-v2/remote-artifacts/build-result.json",
-            "launch_host_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2/launch-result.json",
+            "launch_host_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2/launch-result.json",
             "launch_local_path": "build-integration/lookup-row-dispatch-linux-v2/remote-artifacts/launch-result.json",
             "schema": "lookup-row-dispatch-linux-build-result-v2",
             "launch_schema": "lookup-row-dispatch-linux-build-v2",
             "result_sha256": "774a5e748b24141bf75b556c5f58069a4c287ac29f2788795b7615d149e6d1d3",
             "launch_sha256": "09a1f7d8b8456bd5d3ab473b5d649f2f6bd4c0c43a79d90d481d0934f7c63e7d",
             "bound_from_local": {
-              "build_result": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-row-dispatch-linux-v2\\remote-artifacts\\build-result.json",
-              "launch_result": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-row-dispatch-linux-v2\\remote-artifacts\\launch-result.json"
+              "build_result": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-row-dispatch-linux-v2\\remote-artifacts\\build-result.json",
+              "launch_result": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-row-dispatch-linux-v2\\remote-artifacts\\launch-result.json"
             }
           }
         },
@@ -73,7 +73,7 @@
           }
         },
         "model": {
-          "path": "/zpool1/models/Qwen3.6-35B-A3B/Qwen3.6-35B-A3B-Q4_K_M.gguf",
+          "path": "<pool>/models/Qwen3.6-35B-A3B/Qwen3.6-35B-A3B-Q4_K_M.gguf",
           "container_path": "/model.gguf",
           "bytes": 21166758880,
           "sha256": "a8adba03e892f519579290e30f21abb1a9dbb5bfd092afecccd12a4ee670f0de",
@@ -143,7 +143,7 @@
           "interpretation": "Each process invocation reports a prompt-prefill phase at the cell prompt length and a separate empty-history TG256 phase. Keep both records for every invocation; do not trim samples."
         },
         "monitor": {
-          "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+          "path": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
           "sha256": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
           "interval_seconds": 2,
           "retain_raw": true,
@@ -156,7 +156,7 @@
           }
         },
         "guard": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/common-float-split-v1/diagnostic-v1/run-common-float-split.py",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/common-float-split-v1/diagnostic-v1/run-common-float-split.py",
           "cpus": "0,1,8,9",
           "gpu_checks": [
             "renderD130 / 0000:c9:00.0",
@@ -186,17 +186,17 @@
         "estimated_duration": "Approximately 30-60 minutes. The 90-minute stop-admission deadline reserves 15 minutes for cleanup; it is not a hard completion bound. Timed-out GPU work receives TERM and remains retained until it exits; no SIGKILL.",
         "build_roots": {
           "main": {
-            "host_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-main-linux-v1",
+            "host_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-main-linux-v1",
             "container_path": "/work/main-root",
             "receipt_container_path": "/receipts/main"
           },
           "candidate": {
-            "host_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2",
+            "host_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2",
             "container_path": "/work/candidate-root",
             "receipt_container_path": "/receipts/candidate"
           }
         },
-        "bundle_root": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-35b-timing-row-dispatch-v1",
+        "bundle_root": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-35b-timing-row-dispatch-v1",
         "candidate_source_correction": {
           "base_revision": "af6a4dfdbbc43a2c7e8e3063948266db7e9a0b66",
           "source_manifest_before_sha256": "78c3dfbd1ea583d4b51732a0adfbfc112242dda76e33a1c105c7f2f847736deb",
@@ -248,11 +248,11 @@
         "coordination": {
           "slot_authorized": true,
           "status": "assigned by coordinator 04:55",
-          "order": "Coordinator 2026-10-27 04:55: VDEV and DDEV complete, XDEV Flash then 35B then MXFP4, shared xdev-flash-v2-DONE, SDEV then quiet",
+          "order": "Coordinator 2026-10-27 04:55: The developers complete, a developer Flash then 35B then MXFP4, shared xdev-flash-v2-DONE, a developer then quiet",
           "markers": {
-            "predecessor_done": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-flash-identity-v3/capture-DONE",
-            "go": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/combined-mi50-timing-v1/timing-GO",
-            "done": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-35b-timing-row-dispatch-v1/timing-DONE"
+            "predecessor_done": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-flash-identity-v3/capture-DONE",
+            "go": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/combined-mi50-timing-v1/timing-GO",
+            "done": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-35b-timing-row-dispatch-v1/timing-DONE"
           },
           "protected_gpu_ids": [
             "4",
@@ -2589,8 +2589,8 @@
     },
     {
       "name": "mxfp4-mi50-control-v1",
-      "remote_bundle": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/mxfp4-mi50-control-v1",
-      "local_retained_bundle": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\completed-mi50-timings-20261027\\mxfp4-mi50-control-v1",
+      "remote_bundle": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/mxfp4-mi50-control-v1",
+      "local_retained_bundle": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\completed-mi50-timings-20261027\\mxfp4-mi50-control-v1",
       "plan": {
         "schema": "nvfp4-mxfp4-mi50-control-plan-v1",
         "status": "prepared; explicit combined-slot handoff required; no launch",
@@ -2598,16 +2598,16 @@
         "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
         "build_receipts": {
           "main": {
-            "result_host_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-main-linux-v1/build-result.json",
-            "launch_host_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-main-linux-v1/launch-result.json",
+            "result_host_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-main-linux-v1/build-result.json",
+            "launch_host_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-main-linux-v1/launch-result.json",
             "schema": "lookup-main-linux-build-result-v1",
             "launch_schema": "lookup-main-linux-build-launch-v1",
             "result_sha256": "353e8ac2d702b4d784c325b264cdc408377d9c77552f3eb6f29ec2bfbfe94d31",
             "launch_sha256": "b70b5f758fd11897d5d83341c928744053a3f60cde48d13dc0a5fb9e01c60743"
           },
           "candidate": {
-            "result_host_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2/build-result.json",
-            "launch_host_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2/launch-result.json",
+            "result_host_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2/build-result.json",
+            "launch_host_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2/launch-result.json",
             "schema": "lookup-row-dispatch-linux-build-result-v2",
             "launch_schema": "lookup-row-dispatch-linux-build-v2",
             "result_sha256": "774a5e748b24141bf75b556c5f58069a4c287ac29f2788795b7615d149e6d1d3",
@@ -2639,7 +2639,7 @@
           }
         },
         "model": {
-          "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-MXFP4.gguf",
+          "path": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-MXFP4.gguf",
           "container_path": "/model.gguf",
           "bytes": 322830656,
           "sha256": "84de98ed82dbcd8ee077731a03806b6861839684916b468569e65e8b26ddce45",
@@ -2723,7 +2723,7 @@
           "interpretation": "Each call reports PP128 and empty-history TG256. Retain every call, every sample and both blocks."
         },
         "monitor": {
-          "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+          "path": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
           "sha256": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
           "interval_seconds": 2,
           "retain_raw": true,
@@ -2736,7 +2736,7 @@
           }
         },
         "guard": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/common-float-split-v1/diagnostic-v1/run-common-float-split.py",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/common-float-split-v1/diagnostic-v1/run-common-float-split.py",
           "cpus": "0,1,8,9",
           "gpu_checks": [
             "renderD134 / 0000:89:00.0",
@@ -2775,17 +2775,17 @@
         "estimated_duration": "Short 0.6B model screen; stop admitting calls after 17 minutes within the planned 20-minute window, reserving 3 minutes for cleanup. TERM-only termination can retain live children beyond that window.",
         "build_roots": {
           "main": {
-            "host_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-main-linux-v1",
+            "host_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-main-linux-v1",
             "container_path": "/work/main-root",
             "receipt_container_path": "/receipts/main"
           },
           "candidate": {
-            "host_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2",
+            "host_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2",
             "container_path": "/work/candidate-root",
             "receipt_container_path": "/receipts/candidate"
           }
         },
-        "bundle_root": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/mxfp4-mi50-control-v1",
+        "bundle_root": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/mxfp4-mi50-control-v1",
         "candidate_source_correction": {
           "base_revision": "af6a4dfdbbc43a2c7e8e3063948266db7e9a0b66",
           "source_manifest_before_sha256": "78c3dfbd1ea583d4b51732a0adfbfc112242dda76e33a1c105c7f2f847736deb",
@@ -2801,7 +2801,7 @@
             "matmul_row_mxfp4_float_x.inc"
           ],
           "dedicated_nvfp4_module_count": 7,
-          "row_dispatch_plan": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2/plan.json",
+          "row_dispatch_plan": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/lookup-row-dispatch-linux-v2/plan.json",
           "row_dispatch_plan_sha256": "517389C245A034F3656B141DA963E9F776DE70DFE165E0DFBF2D93BF5999A9CF"
         },
         "receipt_binding": {
@@ -2838,9 +2838,9 @@
           "slot_authorized": true,
           "status": "assigned by coordinator 04:55",
           "markers": {
-            "predecessor_done": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-flash-identity-v3/capture-DONE",
-            "go": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/combined-mi50-timing-v1/timing-GO",
-            "done": "/zpool1/llmx-ldev-scratch/slots/xdev-flash-v2-DONE"
+            "predecessor_done": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-flash-identity-v3/capture-DONE",
+            "go": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/combined-mi50-timing-v1/timing-GO",
+            "done": "<pool>/llmx-ldev-scratch/slots/xdev-flash-v2-DONE"
           },
           "write_done_marker": false,
           "completion_marker_owner": "parent combined-slot controller; this worker never writes the shared DONE marker",
@@ -2893,7 +2893,7 @@
             }
           ],
           "mapping_evidence": "Physical GPU to PCI/render-node mapping copied from routed-flash-identity-v3 plan host_admission; fresh node/card availability and peer mapping checks remain required.",
-          "order": "Coordinator 2026-10-27 04:55: VDEV and DDEV complete, XDEV Flash then 35B then MXFP4, shared xdev-flash-v2-DONE, SDEV then quiet",
+          "order": "Coordinator 2026-10-27 04:55: The developers complete, a developer Flash then 35B then MXFP4, shared xdev-flash-v2-DONE, a developer then quiet",
           "idle_access_exception": {
             "container_id": "5ec6a0de8494b57581a4d641a549392ecd226ebb8f23344455117875408a34e7",
             "container_name": "/cdev-abc-run2",

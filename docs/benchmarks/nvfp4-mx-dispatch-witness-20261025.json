@@ -4,9 +4,9 @@
   "archive_sha256": "057e0720b5edfb49fa7a1bca482c9c3ada58a98d05db325a0bb6aad75ac3d2bd",
   "model_sha256": "71a0a29da9481f51d8e301f8ffb67feec1627cd18e92183a1f3918b0a7c35728",
   "command": [
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\bmxnv\\bin\\Release\\llama-bench.exe",
+    "<home>\\Desktop\\Projects\\llmx\\bmxnv\\bin\\Release\\llama-bench.exe",
     "-m",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+    "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
     "-p",
     "512",
     "-n",

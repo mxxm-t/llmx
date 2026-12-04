@@ -1035,7 +1035,7 @@
     "all_call_activity": true
   },
   "decision": {
-    "source": "TUI bd31af44dad8, F2DEV, 2026-10-26 16:28 UTC",
+    "source": "TUI bd31af44dad8, the reviewer, 2026-10-26 16:28 UTC",
     "below_reference": "PP128 -5.17%, retained as recovery follow-up",
     "reason": "PP4096 +15.18% and decode approximately +85% justify the minor short-prompt loss under the project tradeoff rule. This is not per-cell parity.",
     "conditions": [
@@ -1044,8 +1044,8 @@
       "Existing-main timing, integrated split/device checks and hosted CI remain required"
     ],
     "current_status": "Acceptance held pending owner-directed paired mx P128 source/profile study",
-    "hold_source": "LDEV bb004973b768 at16:41UTC, F2DEV b30614f532e7 at16:42UTC on2026-10-26",
+    "hold_source": "a developer bb004973b768 at16:41UTC, the reviewer b30614f532e7 at16:42UTC on2026-10-26",
     "initial_verdict": "Accepted performance tradeoff for the arithmetic of frozen 0bc6f22cb"
   },
-  "remote_artifacts": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/current-main-mx-v2/attempt-01"
+  "remote_artifacts": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/current-main-mx-v2/attempt-01"
 }

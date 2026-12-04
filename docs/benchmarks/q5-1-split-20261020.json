@@ -63,7 +63,7 @@
     "q5-split-captures.py": "f16bb1be063d0c833e2bae52f5d63436efa201db7a2231cc846da0104725b9ac",
     "q5-split-captures.sh": "cede7f5a4ef26a50f62a99459e65fdeb6c4d7514a99830ebaf50ae6a1e9cab0a"
   },
-  "artifact_root": "/zpool1/llmx-xdev-quant-20261020/q5-c9309c3da/build/q5-split-captures",
+  "artifact_root": "<pool>/llmx-xdev-quant-20261020/q5-c9309c3da/build/q5-split-captures",
   "development_failures": [
     "Initial CLI consumer requested 257 logits for a 260-token fixture and correctly failed incomplete output. Fixed to request the full reference vocabulary; a focused consumer check covers 260 entries.",
     "The corrected full CLI sweep was stopped because each prompt recreated Vulkan devices. It is retained as incomplete, not a pass. The existing capture tool reused loaded models for the bounded check above."

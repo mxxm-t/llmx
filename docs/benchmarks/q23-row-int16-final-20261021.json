@@ -393,7 +393,7 @@
     "passed": true,
     "candidate_revision": "e8d1737eea8c199da111826c163d57cec544b60e",
     "base_revision": "e870aa7da9ba80eb2394231bd9dde0ee176e3252",
-    "candidate_executable": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-row-int16\\windows\\candidate-build\\Release\\llmx.exe",
+    "candidate_executable": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-row-int16\\windows\\candidate-build\\Release\\llmx.exe",
     "candidate_binaries": {
       "llmx.exe": "7b219656d100aee5f78335f7194db0a016e2b5d0f54df59ec624f7d570abe9e1",
       "llmx-model-logits.exe": "c10473de9e079a145cc4567299c4a3887f8a0259994dbd8e89c59c44e154eacd",
@@ -447,7 +447,7 @@
     "identity_scope": "Q2_K/Q3_K_S247raw prompt rows x151936fullvocab,batched/per-token+64greedy binary32exact; twelve capturefiles retained locally with size/hash in audited-results.",
     "isa": {
       "binary_sha256": "ac84e0aac3d588ad578086cc9cf7db18cf1c557db1975e9a67a02a2edbecaa2a",
-      "fresh_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-row-int16\\windows\\backend-isa\\fresh-executable-path\\llmx-backend-vulkan-test.exe",
+      "fresh_path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-row-int16\\windows\\backend-isa\\fresh-executable-path\\llmx-backend-vulkan-test.exe",
       "representations": 113,
       "specialized_q23_isa_exported": [],
       "collective_skip": [
@@ -457,7 +457,7 @@
         "backend-vulkan: 509 expected weight dispatches and type refusals",
         "backend-vulkan: 111888 shared matrix precision values passed",
         "backend-vulkan: 96 matrix-path witnesses match arithmetic",
-        "backend-vulkan: 113 kernel representations written to C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-row-int16\\windows\\backend-isa\\representations",
+        "backend-vulkan: 113 kernel representations written to <home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\q23-row-int16\\windows\\backend-isa\\representations",
         "backend-vulkan: 0 Q6 builds retain native 16-bit dots",
         "backend-vulkan: row kernel builds against their one-column build's float multiplies and adds: 23 the same, 0 those and whole columns, 0 pairs of two-row builds whole columns apart, 0 Q8_0 decode builds those their shape and forms give, 0 their kinds only; 11 grouped builds the same as their wide build"
       ],
@@ -804,7 +804,7 @@
       },
       {
         "path": "docs/benchmarks/backend-audit-20260925/README.md",
-        "sha256": "161f6a46c87e552bcbc2f7589bcde50d053986215740a6610fc29d5b91273c84"
+        "sha256": "146def9e51d70f58fcb1b469fa2235ecc9a3e09c48e64605e17eb7ee20d92ed9"
       },
       {
         "path": "docs/benchmarks/cpu-activation-final-perf-20260925/README.md",
@@ -820,7 +820,7 @@
       },
       {
         "path": "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md",
-        "sha256": "9b8dc6df58ec701f2afbd79232c469abe2c7ac829b5de580f36d4481bbc8612e"
+        "sha256": "903327e0b12cf667917cf7325541e87810ba316a220ab7cac418ab9c1c4c79f2"
       },
       {
         "path": "docs/benchmarks/cpu-activation-range-perf-20260924/raw-completion/README.md",

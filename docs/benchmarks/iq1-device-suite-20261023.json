@@ -64,7 +64,7 @@
   "focused_replay": {
     "scope": "Only reference-generator; full suite not repeated",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-X",
       "utf8",
       "-u",

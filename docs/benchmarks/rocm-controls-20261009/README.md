@@ -114,7 +114,7 @@ route and the Vulkan tensor-split prerequisite are unchanged.
 
 ## Evidence
 
-Canonical directory: `/zpool1/llmx-xdev-validation/rocm-probe-20261009`.
+Canonical directory: `<pool>/llmx-xdev-validation/rocm-probe-20261009`.
 The workstation mirror is `.tmp-rocm-probe-20261009`.
 
 - `controls-protocol.md`, SHA256 `2e4f858c24222a9fefc0dc911ae337641e12b01bb4f45984ac327785fc298368`, and `controls-plan.json` freeze every cell, arm order, bound and activity flag.

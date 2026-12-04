@@ -1,9 +1,9 @@
 {
   "scope": "Terminal resource stop, not a numerical failure or completed reference.",
-  "execution_path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-resume-v1/out-resume-002/execution.json",
+  "execution_path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-resume-v1/out-resume-002/execution.json",
   "execution_sha256": "1ce4be803a155df34ab7d973872511cb03419331910dec6c4eecbb440025b360",
   "complete": false,
-  "error": "Traceback (most recent call last):\n  File \"/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-resume-v1/supervise-resume.py\", line 321, in <module>\n    run_policy(policy)\n    ~~~~~~~~~~^^^^^^^^\n  File \"/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-resume-v1/supervise-resume.py\", line 292, in run_policy\n    assert (stage['exit'] == stage['state']['ExitCode'] == 0 and not stage['state']['OOMKilled']\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n            and 'stopped_guard_reasons' not in stage)\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError\n",
+  "error": "Traceback (most recent call last):\n  File \"<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-resume-v1/supervise-resume.py\", line 321, in <module>\n    run_policy(policy)\n    ~~~~~~~~~~^^^^^^^^\n  File \"<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-resume-v1/supervise-resume.py\", line 292, in run_policy\n    assert (stage['exit'] == stage['state']['ExitCode'] == 0 and not stage['state']['OOMKilled']\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n            and 'stopped_guard_reasons' not in stage)\n            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError\n",
   "container_id": "e2b39b218d098a151fcdb9da265b25a168853e496843b450ae6ea61076fcc009",
   "state": {
     "Status": "exited",

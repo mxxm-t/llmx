@@ -893,12 +893,12 @@
         "/dev/dri/renderD137",
         "/dev/dri/renderD132",
         "/dev/dri/renderD133",
-        "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk",
-        "/zpool1/models",
-        "/zpool1/llmx-serve/flash-preview-c4121c3d6",
-        "/zpool1/llmx-serve/flash-preview-c4121c3d6",
-        "/zpool1/models",
-        "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk"
+        "<pool>/llmx-serve/flash-preview-c4121c3d6/disk",
+        "<pool>/models",
+        "<pool>/llmx-serve/flash-preview-c4121c3d6",
+        "<pool>/llmx-serve/flash-preview-c4121c3d6",
+        "<pool>/models",
+        "<pool>/llmx-serve/flash-preview-c4121c3d6/disk"
       ],
       "errors": []
     },
@@ -914,5 +914,5 @@
     "samples_and_medians_verified": true
   },
   "disposition": "No established gain: candidate time +0.09627 percent with overlapping samples. Keep pitch66 unpromoted. Original paired-store screening failure preserved; the separate authorized timing measured its net tradeoff. The previous paired-load candidate remains separate.",
-  "raw_evidence": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-int16-activation-lds-20261102"
+  "raw_evidence": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-int16-activation-lds-20261102"
 }

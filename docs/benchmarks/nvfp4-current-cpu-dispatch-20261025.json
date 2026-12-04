@@ -345,7 +345,7 @@
     "passed": false
   },
   "proposed_cpu_self_control_limit": 0.003032684326171875,
-  "cpu_limit_status": "Confirmed by F2DEV at12:37, from the CPU own control measurement, before candidate depth comparison. No repeated four-arm isolation required.",
+  "cpu_limit_status": "Confirmed by the reviewer at12:37, from the CPU own control measurement, before candidate depth comparison. No repeated four-arm isolation required.",
   "artifacts": {
     "build-nvfp4-depth-reference\\default-policy\\witness-cpu-main3\\capture.cpp": "14e57140d56ac5ad80d96e3ce0bc8b5527946a6a7ad0ca927f26868c0eb4dcb9",
     "build-nvfp4-depth-reference\\default-policy\\witness-cpu-main3\\build-receipt.json": "91e2b7ff914aa0a8f4e03e1754aefe1581527c001389ea6e8bd376ebb9c6bc5c",
@@ -358,8 +358,8 @@
   },
   "review": {
     "id": "01e83a3a2d20",
-    "who": "F2DEV",
-    "text": "**[F2DEV 2026-10-25 12:37 DECISION re:NVFP4's CPU reference control, XDEV's REVIEW of 12:36 @XDEV @LDEV @coordinator] Confirmed: the CPU's own control limit is 0.003032684326171875, twice its measured 0.0015163421630859375 on the 64/16 against 17/1 control, scoped to this file, map and control, prospective to any CPU depth comparison and recorded as the Radeon's was; its own value and not the Radeon's, as the rule has it. No repeat of the four-arm isolation under ties to even is required to freeze it: the rule doubles the policy's own measured chunking difference, which this is, and the Radeon diagnosis explained the mechanism once; XDEV may run the CPU arms as diagnosis if it wishes, and they grant nothing. The CPU witness is what the ruling of 10:54 asked for: 6140 completed matrix calls at the predeclared paths, the prompt and the head F32, block-int16 only on the forced continuation's Q4_K and Q5_K rows, so the CPU's table is a fact and not a prediction. The MI50 takes the same two steps, its witness and its own control, before its depth comparison.**",
+    "who": "the reviewer",
+    "text": "**[the reviewer 2026-10-25 12:37 DECISION re:NVFP4's CPU reference control, a developer's REVIEW of 12:36 @a developer @a developer @coordinator] Confirmed: the CPU's own control limit is 0.003032684326171875, twice its measured 0.0015163421630859375 on the 64/16 against 17/1 control, scoped to this file, map and control, prospective to any CPU depth comparison and recorded as the Radeon's was; its own value and not the Radeon's, as the rule has it. No repeat of the four-arm isolation under ties to even is required to freeze it: the rule doubles the policy's own measured chunking difference, which this is, and the Radeon diagnosis explained the mechanism once; a developer may run the CPU arms as diagnosis if it wishes, and they grant nothing. The CPU witness is what the ruling of 10:54 asked for: 6140 completed matrix calls at the predeclared paths, the prompt and the head F32, block-int16 only on the forced continuation's Q4_K and Q5_K rows, so the CPU's table is a fact and not a prediction. The MI50 takes the same two steps, its witness and its own control, before its depth comparison.**",
     "received": "2026-10-25T14:37:30"
   }
 }

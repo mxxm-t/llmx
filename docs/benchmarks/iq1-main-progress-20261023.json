@@ -17,9 +17,9 @@
         "argv": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-main-20261023",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-main-20261023",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-main-20261023\\build-main-vulkan",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-main-20261023\\build-main-vulkan",
           "-G",
           "Visual Studio 18 2026",
           "-DLLMX_HAS_BACKEND_VULKAN=ON"
@@ -30,7 +30,7 @@
         "argv": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-main-20261023\\build-main-vulkan",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-main-20261023\\build-main-vulkan",
           "--config",
           "Release",
           "--parallel",
@@ -220,7 +220,7 @@
     }
   },
   "linux_current_main_build": {
-    "root": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/main-58-v1",
+    "root": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/main-58-v1",
     "cpu_set": "14-15",
     "status": "PASS; terminal exit0, removed without OOM.",
     "source_tree": "fc6ee3b558c38c364829147da66ac014f040459b",

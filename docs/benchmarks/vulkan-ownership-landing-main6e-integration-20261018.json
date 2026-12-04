@@ -130,7 +130,7 @@
     "summary_sha256": "2b53363304cd74127741f194471d0aac4f619fabc257067e7b83545d46ec7ec9",
     "plan_sha256": "106d55274e5867e9d454062381db70694d5cdae56cee622985dfcbfc6b0a9b65",
     "collection_manifest_sha256": "def17a1e5b3118d6b0a045caa04c4187e4054acac08171e06b11abe8232738c2",
-    "remote_root": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/identity",
+    "remote_root": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/identity",
     "local_evidence_root": "build-live-dashboard-final-rig-20261017/ownership-landing-main2b-20261018/collected-identity-main6e"
   },
   "carry_forward": {

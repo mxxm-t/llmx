@@ -112,7 +112,7 @@
       "refs/heads/gate/nvfp4-integration-20261025": "84665f6fdfedb3a1fe9a70a1f383b15b58e6f633"
     },
     "after": {},
-    "local_bundle": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-research\\runtime-ci-main3\\final-40201966143\\nvfp4-integration-gate.bundle",
+    "local_bundle": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-research\\runtime-ci-main3\\final-40201966143\\nvfp4-integration-gate.bundle",
     "bundle_sha256": "fbbbbdcf433e5d0ad447197bebc31c975947239eb85e3ae82b012d37ed6da308",
     "bundle_prerequisite": "9df63df36d512fa3239834934df66ffc382c110a",
     "branch_delete_log_sha256": "03df8e991b77fe53245da62aaa8dfb7137c3c26cd8bf02f5471d1160fa164243",

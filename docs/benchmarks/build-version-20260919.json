@@ -74,14 +74,14 @@
       "command": [
         "cmd",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source\\build.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source\\build.bat"
       ],
       "exit": 0
     },
     {
       "name": "plain-clean",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source\\llmx.exe",
         "--version"
       ],
       "exit": 0,
@@ -93,7 +93,7 @@
       "command": [
         "cmd",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake-configure.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake-configure.bat"
       ],
       "exit": 0
     },
@@ -102,14 +102,14 @@
       "command": [
         "cmd",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake-clean-build.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake-clean-build.bat"
       ],
       "exit": 0
     },
     {
       "name": "cmake-clean",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\\llmx.exe",
         "--version"
       ],
       "exit": 0,
@@ -121,7 +121,7 @@
       "command": [
         "cmd",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake-noop.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake-noop.bat"
       ],
       "exit": 0
     },
@@ -130,14 +130,14 @@
       "command": [
         "cmd",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake-dirty-build.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake-dirty-build.bat"
       ],
       "exit": 0
     },
     {
       "name": "cmake-dirty",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\\llmx.exe",
         "--version"
       ],
       "exit": 0,
@@ -149,14 +149,14 @@
       "command": [
         "cmd",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source\\build.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source\\build.bat"
       ],
       "exit": 0
     },
     {
       "name": "plain-dirty",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source\\llmx.exe",
         "--version"
       ],
       "exit": 0,
@@ -197,14 +197,14 @@
       "command": [
         "cmd",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake-new-commit-build.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake-new-commit-build.bat"
       ],
       "exit": 0
     },
     {
       "name": "cmake-new-commit",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\\llmx.exe",
         "--version"
       ],
       "exit": 0,
@@ -216,14 +216,14 @@
       "command": [
         "cmd",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source\\build.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source\\build.bat"
       ],
       "exit": 0
     },
     {
       "name": "plain-new-commit",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source\\llmx.exe",
         "--version"
       ],
       "exit": 0,
@@ -235,14 +235,14 @@
       "command": [
         "cmd",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source\\archive\\build.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source\\archive\\build.bat"
       ],
       "exit": 0
     },
     {
       "name": "plain-archive",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source\\archive\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source\\archive\\llmx.exe",
         "--version"
       ],
       "exit": 0,
@@ -254,7 +254,7 @@
       "command": [
         "cmd",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake-archive-configure.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake-archive-configure.bat"
       ],
       "exit": 0
     },
@@ -263,14 +263,14 @@
       "command": [
         "cmd",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake-archive-build.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake-archive-build.bat"
       ],
       "exit": 0
     },
     {
       "name": "cmake-archive",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\archive build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\archive build\\llmx.exe",
         "--version"
       ],
       "exit": 0,
@@ -284,7 +284,7 @@
       "command": [
         "git",
         "-C",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source",
         "rev-parse",
         "--short=12",
         "HEAD"
@@ -300,7 +300,7 @@
         "--",
         "cmake",
         "-S",
-        "/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source",
+        "<home>/AppData/Local/Temp/llmx build version final/source",
         "-B",
         "/root/.cache/llmx-build-version",
         "-DBUILD_TESTING=OFF",
@@ -344,20 +344,20 @@
         "--",
         "python3",
         "-c",
-        "import sys;sys.path.insert(0,'/mnt/c/Users/Marko/Desktop/Projects/llmx/tests');import common,version;common.EXE='/root/.cache/llmx-build-version/llmx';version.run()"
+        "import sys;sys.path.insert(0,'<home>/Desktop/Projects/llmx/tests');import common,version;common.EXE='/root/.cache/llmx-build-version/llmx';version.run()"
       ],
       "exit": 0
     },
     {
       "name": "windows-version-suite",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
         "-X",
         "utf8",
         "-u",
         "tests/run_tests.py",
         "--exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\\llmx.exe",
         "--require-baseline"
       ],
       "exit": 0
@@ -367,10 +367,10 @@
       "command": [
         "cmake",
         "-DCMAKE_DISABLE_FIND_PACKAGE_Git=TRUE",
-        "-DSOURCE_ROOT=C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source",
-        "-DOUTPUT_FILE=C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\no-git.hpp",
+        "-DSOURCE_ROOT=<home>\\AppData\\Local\\Temp\\llmx build version final\\source",
+        "-DOUTPUT_FILE=<home>\\AppData\\Local\\Temp\\llmx build version final\\no-git.hpp",
         "-P",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source\\cmake\\build-info.cmake"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source\\cmake\\build-info.cmake"
       ],
       "exit": 0
     }
@@ -381,7 +381,7 @@
       "command": [
         "git",
         "-C",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source",
         "rev-parse",
         "--short=12",
         "HEAD"
@@ -420,7 +420,7 @@
       "command": [
         "git",
         "-C",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source",
         "commit",
         "-am",
         "Linux refresh fixture"
@@ -432,7 +432,7 @@
       "command": [
         "git",
         "-C",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\source",
         "rev-parse",
         "--short=12",
         "HEAD"
@@ -471,14 +471,14 @@
       "command": [
         "cmd",
         "/c",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\project-build.bat"
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\project-build.bat"
       ],
       "exit": 0
     },
     {
       "name": "project-dirty-version",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\project build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx build version final\\project build\\llmx.exe",
         "--version"
       ],
       "exit": 0
@@ -496,17 +496,17 @@
   ],
   "logs": {
     "cmake-archive-build.log": "[  0%] Built target llmx-build-info\n[ 50%] Building CXX object CMakeFiles/llmx.dir/src/cli/main.cpp.obj\nmain.cpp\n[100%] Linking CXX executable llmx.exe\n[100%] Built target llmx\n'vswhere.exe' is not recognized as an internal or external command,\noperable program or batch file.\n",
-    "cmake-archive-configure.log": "-- The CXX compiler identification is MSVC 19.50.35728.0\n-- Detecting CXX compiler ABI info\n-- Detecting CXX compiler ABI info - done\n-- Check for working CXX compiler: C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.50.35717/bin/Hostx64/x64/cl.exe - skipped\n-- Detecting CXX compile features\n-- Detecting CXX compile features - done\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Failed\n-- Looking for pthread_create in pthreads\n-- Looking for pthread_create in pthreads - not found\n-- Looking for pthread_create in pthread\n-- Looking for pthread_create in pthread - not found\n-- Found Threads: TRUE\n-- Configuring done (2.6s)\n-- Generating done (0.0s)\n-- Build files have been written to: C:/Users/Marko/AppData/Local/Temp/llmx build version final/archive build\n'vswhere.exe' is not recognized as an internal or external command,\noperable program or batch file.\n",
+    "cmake-archive-configure.log": "-- The CXX compiler identification is MSVC 19.50.35728.0\n-- Detecting CXX compiler ABI info\n-- Detecting CXX compiler ABI info - done\n-- Check for working CXX compiler: C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.50.35717/bin/Hostx64/x64/cl.exe - skipped\n-- Detecting CXX compile features\n-- Detecting CXX compile features - done\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Failed\n-- Looking for pthread_create in pthreads\n-- Looking for pthread_create in pthreads - not found\n-- Looking for pthread_create in pthread\n-- Looking for pthread_create in pthread - not found\n-- Found Threads: TRUE\n-- Configuring done (2.6s)\n-- Generating done (0.0s)\n-- Build files have been written to: <home>/AppData/Local/Temp/llmx build version final/archive build\n'vswhere.exe' is not recognized as an internal or external command,\noperable program or batch file.\n",
     "cmake-archive.log": "llmx 0.1.0+unknown\n",
     "cmake-clean-build.log": "[  0%] Built target llmx-build-info\n[ 50%] Building CXX object CMakeFiles/llmx.dir/src/cli/main.cpp.obj\nmain.cpp\n[100%] Linking CXX executable llmx.exe\n[100%] Built target llmx\n'vswhere.exe' is not recognized as an internal or external command,\noperable program or batch file.\n",
     "cmake-clean.log": "llmx 0.1.0+gd0308584937b\n",
-    "cmake-configure.log": "-- The CXX compiler identification is MSVC 19.50.35728.0\n-- Detecting CXX compiler ABI info\n-- Detecting CXX compiler ABI info - done\n-- Check for working CXX compiler: C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.50.35717/bin/Hostx64/x64/cl.exe - skipped\n-- Detecting CXX compile features\n-- Detecting CXX compile features - done\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Failed\n-- Looking for pthread_create in pthreads\n-- Looking for pthread_create in pthreads - not found\n-- Looking for pthread_create in pthread\n-- Looking for pthread_create in pthread - not found\n-- Found Threads: TRUE\n-- Configuring done (2.0s)\n-- Generating done (0.0s)\n-- Build files have been written to: C:/Users/Marko/AppData/Local/Temp/llmx build version final/cmake windows\n'vswhere.exe' is not recognized as an internal or external command,\noperable program or batch file.\n",
+    "cmake-configure.log": "-- The CXX compiler identification is MSVC 19.50.35728.0\n-- Detecting CXX compiler ABI info\n-- Detecting CXX compiler ABI info - done\n-- Check for working CXX compiler: C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.50.35717/bin/Hostx64/x64/cl.exe - skipped\n-- Detecting CXX compile features\n-- Detecting CXX compile features - done\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Failed\n-- Looking for pthread_create in pthreads\n-- Looking for pthread_create in pthreads - not found\n-- Looking for pthread_create in pthread\n-- Looking for pthread_create in pthread - not found\n-- Found Threads: TRUE\n-- Configuring done (2.0s)\n-- Generating done (0.0s)\n-- Build files have been written to: <home>/AppData/Local/Temp/llmx build version final/cmake windows\n'vswhere.exe' is not recognized as an internal or external command,\noperable program or batch file.\n",
     "cmake-dirty-build.log": "[  0%] Built target llmx-build-info\n[ 50%] Building CXX object CMakeFiles/llmx.dir/src/cli/main.cpp.obj\nmain.cpp\n[100%] Linking CXX executable llmx.exe\n[100%] Built target llmx\n'vswhere.exe' is not recognized as an internal or external command,\noperable program or batch file.\n",
     "cmake-dirty.log": "llmx 0.1.0+gd0308584937b.dirty\n",
     "cmake-new-commit-build.log": "[  0%] Built target llmx-build-info\n[ 50%] Building CXX object CMakeFiles/llmx.dir/src/cli/main.cpp.obj\nmain.cpp\n[100%] Linking CXX executable llmx.exe\n[100%] Built target llmx\n'vswhere.exe' is not recognized as an internal or external command,\noperable program or batch file.\n",
     "cmake-new-commit.log": "llmx 0.1.0+g8f60c75cd0b7\n",
     "cmake-noop.log": "[  0%] Built target llmx-build-info\n[100%] Built target llmx\n'vswhere.exe' is not recognized as an internal or external command,\noperable program or batch file.\n",
-    "git-0.log": "Initialized empty Git repository in C:/Users/Marko/AppData/Local/Temp/llmx build version final/source/.git/\n",
+    "git-0.log": "Initialized empty Git repository in <home>/AppData/Local/Temp/llmx build version final/source/.git/\n",
     "git-1.log": "",
     "git-17.log": "",
     "git-18.log": "[master 8f60c75] New revision fixture\n 1 file changed, 1 insertion(+), 1 deletion(-)\n",
@@ -518,12 +518,12 @@
     "git-6.log": "d0308584937b\n",
     "linux-after-sha.log": "e09f26773020\n",
     "linux-before-sha.log": "8f60c75cd0b7\n",
-    "linux-dirty-build.log": "[  0%] Built target llmx-build-info\n[ 50%] Building CXX object CMakeFiles/llmx.dir/src/cli/main.cpp.o\n[100%] Linking CXX executable llmx\n[100%] Built target llmx\nIn file included from /mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/cli/main.cpp:30:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp: In function \u2018void quant::quantize_row_q4_0(const float*, uint8_t*, size_t)\u2019:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:78:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n   78 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |             ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:78:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n   78 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |                                   ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:79:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n   79 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |             ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:79:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n   79 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |                                   ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp: In function \u2018void quant::quantize_row_q4_1(const float*, uint8_t*, size_t)\u2019:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:120:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n  120 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |             ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:120:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n  120 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |                                   ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:121:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n  121 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |             ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:121:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n  121 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |                                   ^~\nIn file included from /mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/cli/main.cpp:31:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/backends/cpu/cpu_backend.hpp: In member function \u2018float backend::CpuBackend::dot_row_impl(const uint8_t*, const float*, size_t)\u2019:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/backends/cpu/cpu_backend.hpp:782:31: warning: comparison of integer expressions of different signedness: \u2018int\u2019 and \u2018const size_t\u2019 {aka \u2018const long unsigned int\u2019} [-Wsign-compare]\n  782 |             for (int j = 0; j < gguf::Q8_0_BLOCK; j++)\n      |                             ~~^~~~~~~~~~~~~~~~~~\n",
+    "linux-dirty-build.log": "[  0%] Built target llmx-build-info\n[ 50%] Building CXX object CMakeFiles/llmx.dir/src/cli/main.cpp.o\n[100%] Linking CXX executable llmx\n[100%] Built target llmx\nIn file included from <home>/AppData/Local/Temp/llmx build version final/source/src/cli/main.cpp:30:\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp: In function \u2018void quant::quantize_row_q4_0(const float*, uint8_t*, size_t)\u2019:\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:78:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n   78 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |             ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:78:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n   78 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |                                   ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:79:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n   79 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |             ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:79:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n   79 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |                                   ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp: In function \u2018void quant::quantize_row_q4_1(const float*, uint8_t*, size_t)\u2019:\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:120:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n  120 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |             ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:120:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n  120 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |                                   ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:121:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n  121 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |             ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:121:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n  121 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |                                   ^~\nIn file included from <home>/AppData/Local/Temp/llmx build version final/source/src/cli/main.cpp:31:\n<home>/AppData/Local/Temp/llmx build version final/source/src/backends/cpu/cpu_backend.hpp: In member function \u2018float backend::CpuBackend::dot_row_impl(const uint8_t*, const float*, size_t)\u2019:\n<home>/AppData/Local/Temp/llmx build version final/source/src/backends/cpu/cpu_backend.hpp:782:31: warning: comparison of integer expressions of different signedness: \u2018int\u2019 and \u2018const size_t\u2019 {aka \u2018const long unsigned int\u2019} [-Wsign-compare]\n  782 |             for (int j = 0; j < gguf::Q8_0_BLOCK; j++)\n      |                             ~~^~~~~~~~~~~~~~~~~~\n",
     "linux-dirty.log": "llmx 0.1.0+g8f60c75cd0b7.dirty\n",
-    "linux-new-build.log": "[  0%] Built target llmx-build-info\n[ 50%] Building CXX object CMakeFiles/llmx.dir/src/cli/main.cpp.o\n[100%] Linking CXX executable llmx\n[100%] Built target llmx\nIn file included from /mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/cli/main.cpp:30:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp: In function \u2018void quant::quantize_row_q4_0(const float*, uint8_t*, size_t)\u2019:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:78:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n   78 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |             ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:78:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n   78 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |                                   ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:79:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n   79 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |             ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:79:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n   79 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |                                   ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp: In function \u2018void quant::quantize_row_q4_1(const float*, uint8_t*, size_t)\u2019:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:120:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n  120 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |             ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:120:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n  120 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |                                   ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:121:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n  121 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |             ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:121:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n  121 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |                                   ^~\nIn file included from /mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/cli/main.cpp:31:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/backends/cpu/cpu_backend.hpp: In member function \u2018float backend::CpuBackend::dot_row_impl(const uint8_t*, const float*, size_t)\u2019:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/backends/cpu/cpu_backend.hpp:782:31: warning: comparison of integer expressions of different signedness: \u2018int\u2019 and \u2018const size_t\u2019 {aka \u2018const long unsigned int\u2019} [-Wsign-compare]\n  782 |             for (int j = 0; j < gguf::Q8_0_BLOCK; j++)\n      |                             ~~^~~~~~~~~~~~~~~~~~\n",
+    "linux-new-build.log": "[  0%] Built target llmx-build-info\n[ 50%] Building CXX object CMakeFiles/llmx.dir/src/cli/main.cpp.o\n[100%] Linking CXX executable llmx\n[100%] Built target llmx\nIn file included from <home>/AppData/Local/Temp/llmx build version final/source/src/cli/main.cpp:30:\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp: In function \u2018void quant::quantize_row_q4_0(const float*, uint8_t*, size_t)\u2019:\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:78:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n   78 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |             ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:78:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n   78 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |                                   ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:79:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n   79 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |             ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:79:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n   79 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |                                   ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp: In function \u2018void quant::quantize_row_q4_1(const float*, uint8_t*, size_t)\u2019:\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:120:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n  120 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |             ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:120:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n  120 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |                                   ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:121:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n  121 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |             ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:121:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n  121 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |                                   ^~\nIn file included from <home>/AppData/Local/Temp/llmx build version final/source/src/cli/main.cpp:31:\n<home>/AppData/Local/Temp/llmx build version final/source/src/backends/cpu/cpu_backend.hpp: In member function \u2018float backend::CpuBackend::dot_row_impl(const uint8_t*, const float*, size_t)\u2019:\n<home>/AppData/Local/Temp/llmx build version final/source/src/backends/cpu/cpu_backend.hpp:782:31: warning: comparison of integer expressions of different signedness: \u2018int\u2019 and \u2018const size_t\u2019 {aka \u2018const long unsigned int\u2019} [-Wsign-compare]\n  782 |             for (int j = 0; j < gguf::Q8_0_BLOCK; j++)\n      |                             ~~^~~~~~~~~~~~~~~~~~\n",
     "linux-new-fixture-commit.log": "[master e09f267] Linux refresh fixture\n 1 file changed, 1 insertion(+), 1 deletion(-)\n",
     "linux-new.log": "llmx 0.1.0+ge09f26773020\n",
-    "linux-version-build.log": "[  0%] Built target llmx-build-info\n[ 50%] Building CXX object CMakeFiles/llmx.dir/src/cli/main.cpp.o\n[100%] Linking CXX executable llmx\n[100%] Built target llmx\nIn file included from /mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/cli/main.cpp:30:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp: In function \u2018void quant::quantize_row_q4_0(const float*, uint8_t*, size_t)\u2019:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:78:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n   78 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |             ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:78:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n   78 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |                                   ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:79:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n   79 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |             ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:79:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n   79 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |                                   ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp: In function \u2018void quant::quantize_row_q4_1(const float*, uint8_t*, size_t)\u2019:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:120:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n  120 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |             ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:120:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n  120 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |                                   ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:121:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n  121 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |             ^~\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:121:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n  121 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |                                   ^~\nIn file included from /mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/cli/main.cpp:31:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/backends/cpu/cpu_backend.hpp: In member function \u2018float backend::CpuBackend::dot_row_impl(const uint8_t*, const float*, size_t)\u2019:\n/mnt/c/Users/Marko/AppData/Local/Temp/llmx build version final/source/src/backends/cpu/cpu_backend.hpp:782:31: warning: comparison of integer expressions of different signedness: \u2018int\u2019 and \u2018const size_t\u2019 {aka \u2018const long unsigned int\u2019} [-Wsign-compare]\n  782 |             for (int j = 0; j < gguf::Q8_0_BLOCK; j++)\n      |                             ~~^~~~~~~~~~~~~~~~~~\n",
+    "linux-version-build.log": "[  0%] Built target llmx-build-info\n[ 50%] Building CXX object CMakeFiles/llmx.dir/src/cli/main.cpp.o\n[100%] Linking CXX executable llmx\n[100%] Built target llmx\nIn file included from <home>/AppData/Local/Temp/llmx build version final/source/src/cli/main.cpp:30:\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp: In function \u2018void quant::quantize_row_q4_0(const float*, uint8_t*, size_t)\u2019:\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:78:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n   78 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |             ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:78:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n   78 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |                                   ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:79:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n   79 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |             ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:79:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n   79 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |                                   ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp: In function \u2018void quant::quantize_row_q4_1(const float*, uint8_t*, size_t)\u2019:\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:120:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n  120 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |             ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:120:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n  120 |             if (lo > 15) lo = 15; if (lo < 0) lo = 0;\n      |                                   ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:121:13: warning: this \u2018if\u2019 clause does not guard... [-Wmisleading-indentation]\n  121 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |             ^~\n<home>/AppData/Local/Temp/llmx build version final/source/src/quant/quant.hpp:121:35: note: ...this statement, but the latter is misleadingly indented as if it were guarded by the \u2018if\u2019\n  121 |             if (hi > 15) hi = 15; if (hi < 0) hi = 0;\n      |                                   ^~\nIn file included from <home>/AppData/Local/Temp/llmx build version final/source/src/cli/main.cpp:31:\n<home>/AppData/Local/Temp/llmx build version final/source/src/backends/cpu/cpu_backend.hpp: In member function \u2018float backend::CpuBackend::dot_row_impl(const uint8_t*, const float*, size_t)\u2019:\n<home>/AppData/Local/Temp/llmx build version final/source/src/backends/cpu/cpu_backend.hpp:782:31: warning: comparison of integer expressions of different signedness: \u2018int\u2019 and \u2018const size_t\u2019 {aka \u2018const long unsigned int\u2019} [-Wsign-compare]\n  782 |             for (int j = 0; j < gguf::Q8_0_BLOCK; j++)\n      |                             ~~^~~~~~~~~~~~~~~~~~\n",
     "linux-version-configure.log": "-- The CXX compiler identification is GNU 13.3.0\n-- Detecting CXX compiler ABI info\n-- Detecting CXX compiler ABI info - done\n-- Check for working CXX compiler: /usr/bin/c++ - skipped\n-- Detecting CXX compile features\n-- Detecting CXX compile features - done\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success\n-- Found Threads: TRUE  \n-- Configuring done (1.2s)\n-- Generating done (0.0s)\n-- Build files have been written to: /root/.cache/llmx-build-version\n",
     "linux-version-smoke.log": "version: release/build identifier and usage banner agree  [ok]\n",
     "linux-version.log": "llmx 0.1.0+g8f60c75cd0b7\n",
@@ -536,7 +536,7 @@
     "plain-dirty.log": "llmx 0.1.0+gd0308584937b.dirty\n",
     "plain-new-commit-build.log": "main.cpp\n'vswhere.exe' is not recognized as an internal or external command,\noperable program or batch file.\n",
     "plain-new-commit.log": "llmx 0.1.0+g8f60c75cd0b7\n",
-    "project-build.log": "-- The CXX compiler identification is MSVC 19.50.35728.0\n-- Detecting CXX compiler ABI info\n-- Detecting CXX compiler ABI info - done\n-- Check for working CXX compiler: C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.50.35717/bin/Hostx64/x64/cl.exe - skipped\n-- Detecting CXX compile features\n-- Detecting CXX compile features - done\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Failed\n-- Looking for pthread_create in pthreads\n-- Looking for pthread_create in pthreads - not found\n-- Looking for pthread_create in pthread\n-- Looking for pthread_create in pthread - not found\n-- Found Threads: TRUE\n-- Configuring done (1.2s)\n-- Generating done (0.0s)\n-- Build files have been written to: C:/Users/Marko/AppData/Local/Temp/llmx build version final/project build\n[  0%] Built target llmx-build-info\n[ 50%] Building CXX object CMakeFiles/llmx.dir/src/cli/main.cpp.obj\nmain.cpp\n[100%] Linking CXX executable llmx.exe\n[100%] Built target llmx\n'vswhere.exe' is not recognized as an internal or external command,\noperable program or batch file.\n",
+    "project-build.log": "-- The CXX compiler identification is MSVC 19.50.35728.0\n-- Detecting CXX compiler ABI info\n-- Detecting CXX compiler ABI info - done\n-- Check for working CXX compiler: C:/Program Files/Microsoft Visual Studio/18/Community/VC/Tools/MSVC/14.50.35717/bin/Hostx64/x64/cl.exe - skipped\n-- Detecting CXX compile features\n-- Detecting CXX compile features - done\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD\n-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Failed\n-- Looking for pthread_create in pthreads\n-- Looking for pthread_create in pthreads - not found\n-- Looking for pthread_create in pthread\n-- Looking for pthread_create in pthread - not found\n-- Found Threads: TRUE\n-- Configuring done (1.2s)\n-- Generating done (0.0s)\n-- Build files have been written to: <home>/AppData/Local/Temp/llmx build version final/project build\n[  0%] Built target llmx-build-info\n[ 50%] Building CXX object CMakeFiles/llmx.dir/src/cli/main.cpp.obj\nmain.cpp\n[100%] Linking CXX executable llmx.exe\n[100%] Built target llmx\n'vswhere.exe' is not recognized as an internal or external command,\noperable program or batch file.\n",
     "project-dirty-version.log": "llmx 0.1.0+g62223a4d81ce.dirty\n",
     "project-sha.log": "62223a4d81ce\n",
     "source-sha.log": "8f60c75cd0b7\n",
@@ -544,15 +544,15 @@
   },
   "scripts": {
     "archive.py": "\ufefffrom pathlib import Path\nimport os,json,subprocess,hashlib,re\nr=Path(os.environ['TEMP'])/'llmx build version final';repo=Path.cwd()\np=Path('docs/STATUS.md');s=p.read_text();s=s.replace('  builds and version smoke pass. Windows full required-HF suite passes with','  clean/dirty/new-commit rebuilds and version smoke pass. The current project\\n  build also reports its actual HEAD plus dirty state. Windows full required-HF suite passes with')\ns=s.replace('- **Left:** finish the current-repo and Linux refresh checks, archive evidence,\\n  review every Markdown file and commit. Then start live generation/progress.','- **Left:** merge with the validated stack after its external gates pass. Next\\n  development work is live generation/progress. Full evidence is in\\n  `benchmarks/build-version-20260919.json`; all 25 Markdown files were reviewed\\n  for current capabilities, future goals, build behavior and ASCII compliance.')\ns=s.replace('Automatic build identification and the README/ASCII cleanup are in final\\nvalidation.','Automatic build identification and the README/ASCII cleanup are validated.')\np.write_text(s)\np=Path('docs/ASSETS.md');s=p.read_text();s+='''\n## Build identification and documentation checkpoint (2026-09-19)\n\nEvidence: [build-version-20260919.json](benchmarks/build-version-20260919.json).\nBase is 62223a4. Builds now report release plus Git revision, with tracked-dirty\nstate and an unknown fallback. Build identifiers are refreshed by CMake's\nbuild dependency and by the plain Windows build; the runtime has no Git call.\nIntegration fixtures use isolated repositories, including directories with\nspaces. Their test commit IDs are fixture provenance, not llmx release commits.\n\n| Integration case | Windows build.bat | Windows CMake | Linux CMake |\n|---|---|---|---|\n| Clean checkout, including ignored untracked files | Pass | Pass | Pass |\n| Tracked change produces dirty marker | Pass | Pass | Pass |\n| Commit refresh without reconfiguration | Pass | Pass | Pass |\n| Archive nested inside another repo stays unknown | Pass | Pass | Not repeated |\n| No-op rebuild avoids recompilation | Always compiles | Pass | Not repeated |\n\nThe separate CMake metadata script also passes with Git discovery disabled.\nThe actual project build reports `62223a4d81ce.dirty` before this checkpoint's\ncommit. A first Windows trial exposed for/f splitting an unquoted --short=12;\nquoting the argument fixed it, and the complete isolated matrix then passed.\nThe failed trial is retained in the evidence rather than omitted.\n\nWindows full required-HF suite passes all nine components, including the new\n--version/banner check, thread controls, chat and real Q8/Q4 fixtures. Linux\nbuild and the version check pass; unchanged inference checks retain the prior\nCLI checkpoint's evidence. No new arithmetic or throughput claim is made.\n\nREADME was reviewed against the roadmap and now separates current CPU support\nfrom planned GPU/device/cluster/server/HF work. All 25 Markdown files were\nreviewed, links checked, and source/comments/docs normalized to ASCII. Unicode\nfixture data remains intact. Existing commit history was not rewritten; new\ncommit messages follow the ASCII rule. Live token delivery and reusable loading\nprogress are recorded as the next requested feature, not claimed implemented.\n''';p.write_text(s)\nreview=[]\nfor name in subprocess.check_output(['git','ls-files','*.md'],text=True).splitlines():\n p=Path(name);txt=p.read_text();assert txt.isascii(),name\n for target in re.findall(r'\\]\\(([^)]+)\\)',txt):\n  if '://' in target or target.startswith('#'):continue\n  dest=target.split('#')[0]\n  if dest and not (p.parent/dest).exists():assert dest=='benchmarks/build-version-20260919.json',(name,dest)\n review.append(dict(path=name,sha256=hashlib.sha256(p.read_bytes()).hexdigest()))\nassert len(review)==25\nfailed=r.parent/'llmx build version'\ndoc=dict(base='62223a4',scope='Build metadata, version command, README alignment and ASCII cleanup. No inference arithmetic change.',validation=json.loads((r/'validation.json').read_text()),finish=json.loads((r/'finish.json').read_text()),refresh=json.loads((r/'refresh.json').read_text()),logs={p.name:p.read_text(errors='replace') for p in r.glob('*.log')},scripts={p.name:p.read_text(errors='replace') for p in r.iterdir() if p.suffix in ['.py','.bat']},first_failed_trial=dict(logs={n:(failed/n).read_text(errors='replace') for n in ['plain-clean-build.log','plain-clean.log']},verdict='Expected clean Git identifier but got unknown; fixed quoting of --short=12 in batch for/f command.'),diff=subprocess.check_output(['git','diff','--','src','CMakeLists.txt','build.bat','cmake','tests'],text=True),new_sources={n:Path(n).read_text() for n in ['cmake/build-info.cmake','tests/version.py']},docs_review=review)\n(repo/'docs/benchmarks/build-version-20260919.json').write_text(json.dumps(doc,indent=2)+'\\n')\nfor name in subprocess.check_output(['git','ls-files'],text=True).splitlines()+['cmake/build-info.cmake','tests/version.py','docs/benchmarks/build-version-20260919.json']:\n p=Path(name)\n if p.is_file() and (name.startswith('docs/') or p.suffix in ['.md','.py','.hpp','.cpp','.cmake','.bat','.yml','.txt','.in']):assert p.read_bytes().isascii(),name\nprint('Archive, full documentation review and ASCII checks pass.')\n",
-    "cmake-archive-build.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake --build \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\archive build\"\nexit /b %errorlevel%\n",
-    "cmake-archive-configure.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake -S \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source\\archive\" -B \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\archive build\" -G \"NMake Makefiles\" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF\nexit /b %errorlevel%\n",
-    "cmake-clean-build.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake --build \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\"\nexit /b %errorlevel%\n",
-    "cmake-configure.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake -S \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\source\" -B \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\" -G \"NMake Makefiles\" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF\nexit /b %errorlevel%\n",
-    "cmake-dirty-build.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake --build \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\"\nexit /b %errorlevel%\n",
-    "cmake-new-commit-build.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake --build \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\"\nexit /b %errorlevel%\n",
-    "cmake-noop.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake --build \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\"\nexit /b %errorlevel%\n",
-    "finish.py": "from pathlib import Path\nimport subprocess,json,sys\nr=Path(__file__).parent;src=r/'source'\nw='/mnt/c/'+str(src)[3:].replace('\\\\','/')\nrows=[]\ndef run(name,cmd):\n print('START',name,flush=True)\n p=subprocess.run(cmd,capture_output=True);(r/(name+'.log')).write_bytes(p.stdout+p.stderr)\n rows.append(dict(name=name,command=cmd,exit=p.returncode));(r/'finish.json').write_text(json.dumps(rows,indent=2))\n if p.returncode: print(p.stdout.decode(errors='replace')[-2500:],p.stderr.decode(errors='replace')[-1000:])\n p.check_returncode();print('END',name,flush=True);return p.stdout.decode(errors='replace').strip()\nsha=run('source-sha',['git','-C',str(src),'rev-parse','--short=12','HEAD'])\nrun('linux-version-configure',['wsl','-d','Ubuntu','--','cmake','-S',w,'-B','/root/.cache/llmx-build-version','-DBUILD_TESTING=OFF','-DCMAKE_BUILD_TYPE=Release'])\nrun('linux-version-build',['wsl','-d','Ubuntu','--','cmake','--build','/root/.cache/llmx-build-version','--parallel','2'])\nvalue=run('linux-version',['wsl','-d','Ubuntu','--','/root/.cache/llmx-build-version/llmx','--version']);assert value=='llmx 0.1.0+g'+sha,value\nrun('linux-version-smoke',['wsl','-d','Ubuntu','--','python3','-c',\"import sys;sys.path.insert(0,'/mnt/c/Users/Marko/Desktop/Projects/llmx/tests');import common,version;common.EXE='/root/.cache/llmx-build-version/llmx';version.run()\"])\nrun('windows-version-suite',[sys.executable,'-X','utf8','-u','tests/run_tests.py','--exe',str(r/'cmake windows/llmx.exe'),'--require-baseline'])\nrun('no-git-script',['cmake','-DCMAKE_DISABLE_FIND_PACKAGE_Git=TRUE','-DSOURCE_ROOT='+str(src),'-DOUTPUT_FILE='+str(r/'no-git.hpp'),'-P',str(src/'cmake/build-info.cmake')])\nassert '\"unknown\"' in (r/'no-git.hpp').read_text()\nprint('Finish validation passed.',flush=True)\n",
-    "project-build.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake -S \"C:\\Users\\Marko\\Desktop\\Projects\\llmx\" -B \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\project build\" -G \"NMake Makefiles\" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF\nif errorlevel 1 exit /b 1\ncmake --build \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx build version final\\project build\"\nexit /b %errorlevel%\n",
+    "cmake-archive-build.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake --build \"<home>\\AppData\\Local\\Temp\\llmx build version final\\archive build\"\nexit /b %errorlevel%\n",
+    "cmake-archive-configure.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake -S \"<home>\\AppData\\Local\\Temp\\llmx build version final\\source\\archive\" -B \"<home>\\AppData\\Local\\Temp\\llmx build version final\\archive build\" -G \"NMake Makefiles\" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF\nexit /b %errorlevel%\n",
+    "cmake-clean-build.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake --build \"<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\"\nexit /b %errorlevel%\n",
+    "cmake-configure.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake -S \"<home>\\AppData\\Local\\Temp\\llmx build version final\\source\" -B \"<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\" -G \"NMake Makefiles\" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF\nexit /b %errorlevel%\n",
+    "cmake-dirty-build.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake --build \"<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\"\nexit /b %errorlevel%\n",
+    "cmake-new-commit-build.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake --build \"<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\"\nexit /b %errorlevel%\n",
+    "cmake-noop.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake --build \"<home>\\AppData\\Local\\Temp\\llmx build version final\\cmake windows\"\nexit /b %errorlevel%\n",
+    "finish.py": "from pathlib import Path\nimport subprocess,json,sys\nr=Path(__file__).parent;src=r/'source'\nw='/mnt/c/'+str(src)[3:].replace('\\\\','/')\nrows=[]\ndef run(name,cmd):\n print('START',name,flush=True)\n p=subprocess.run(cmd,capture_output=True);(r/(name+'.log')).write_bytes(p.stdout+p.stderr)\n rows.append(dict(name=name,command=cmd,exit=p.returncode));(r/'finish.json').write_text(json.dumps(rows,indent=2))\n if p.returncode: print(p.stdout.decode(errors='replace')[-2500:],p.stderr.decode(errors='replace')[-1000:])\n p.check_returncode();print('END',name,flush=True);return p.stdout.decode(errors='replace').strip()\nsha=run('source-sha',['git','-C',str(src),'rev-parse','--short=12','HEAD'])\nrun('linux-version-configure',['wsl','-d','Ubuntu','--','cmake','-S',w,'-B','/root/.cache/llmx-build-version','-DBUILD_TESTING=OFF','-DCMAKE_BUILD_TYPE=Release'])\nrun('linux-version-build',['wsl','-d','Ubuntu','--','cmake','--build','/root/.cache/llmx-build-version','--parallel','2'])\nvalue=run('linux-version',['wsl','-d','Ubuntu','--','/root/.cache/llmx-build-version/llmx','--version']);assert value=='llmx 0.1.0+g'+sha,value\nrun('linux-version-smoke',['wsl','-d','Ubuntu','--','python3','-c',\"import sys;sys.path.insert(0,'<home>/Desktop/Projects/llmx/tests');import common,version;common.EXE='/root/.cache/llmx-build-version/llmx';version.run()\"])\nrun('windows-version-suite',[sys.executable,'-X','utf8','-u','tests/run_tests.py','--exe',str(r/'cmake windows/llmx.exe'),'--require-baseline'])\nrun('no-git-script',['cmake','-DCMAKE_DISABLE_FIND_PACKAGE_Git=TRUE','-DSOURCE_ROOT='+str(src),'-DOUTPUT_FILE='+str(r/'no-git.hpp'),'-P',str(src/'cmake/build-info.cmake')])\nassert '\"unknown\"' in (r/'no-git.hpp').read_text()\nprint('Finish validation passed.',flush=True)\n",
+    "project-build.bat": "@echo off\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncmake -S \"<home>\\Desktop\\Projects\\llmx\" -B \"<home>\\AppData\\Local\\Temp\\llmx build version final\\project build\" -G \"NMake Makefiles\" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF\nif errorlevel 1 exit /b 1\ncmake --build \"<home>\\AppData\\Local\\Temp\\llmx build version final\\project build\"\nexit /b %errorlevel%\n",
     "refresh.py": "\ufefffrom pathlib import Path\nimport os,subprocess,json\nr=Path(os.environ['TEMP'])/'llmx build version final';src=r/'source';rows=[]\ndef run(name,cmd):\n p=subprocess.run(cmd,capture_output=True);(r/(name+'.log')).write_bytes(p.stdout+p.stderr);p.check_returncode();rows.append(dict(name=name,command=cmd,exit=p.returncode));(r/'refresh.json').write_text(json.dumps(rows,indent=2));return p.stdout.decode(errors='replace').strip()\nold=run('linux-before-sha',['git','-C',str(src),'rev-parse','--short=12','HEAD'])\n(src/'README.md').write_text('Linux refresh fixture.\\n')\nrun('linux-dirty-build',['wsl','-d','Ubuntu','--','cmake','--build','/root/.cache/llmx-build-version','--parallel','2'])\nactual=run('linux-dirty',['wsl','-d','Ubuntu','--','/root/.cache/llmx-build-version/llmx','--version']);assert actual=='llmx 0.1.0+g'+old+'.dirty',actual\nrun('linux-new-fixture-commit',['git','-C',str(src),'commit','-am','Linux refresh fixture'])\nnew=run('linux-after-sha',['git','-C',str(src),'rev-parse','--short=12','HEAD'])\nrun('linux-new-build',['wsl','-d','Ubuntu','--','cmake','--build','/root/.cache/llmx-build-version','--parallel','2'])\nactual=run('linux-new',['wsl','-d','Ubuntu','--','/root/.cache/llmx-build-version/llmx','--version']);assert actual=='llmx 0.1.0+g'+new,actual\nprint('Linux dirty and commit refresh pass.',flush=True)\nrepo=Path.cwd();build=r/'project build';bat=r/'project-build.bat'\nbat.write_text('@echo off\\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\\nif errorlevel 1 exit /b 1\\n'+f'cmake -S \"{repo}\" -B \"{build}\" -G \"NMake Makefiles\" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF\\nif errorlevel 1 exit /b 1\\ncmake --build \"{build}\"\\nexit /b %errorlevel%\\n')\nrun('project-build',['cmd','/c',str(bat)])\nactual=run('project-dirty-version',[str(build/'llmx.exe'),'--version']);sha=run('project-sha',['git','rev-parse','--short=12','HEAD']);assert actual=='llmx 0.1.0+g'+sha+'.dirty',actual\nprint(actual,flush=True)\n",
     "validate.py": "from pathlib import Path\nimport subprocess,json,shutil,hashlib\nr=Path(__file__).parent;src=r/'source';rows=[]\ndef run(name,cmd,cwd=src):\n p=subprocess.run(cmd,cwd=cwd,capture_output=True)\n (r/(name+'.log')).write_bytes(p.stdout+p.stderr)\n rows.append(dict(name=name,command=cmd,exit=p.returncode));(r/'validation.json').write_text(json.dumps(rows,indent=2))\n if p.returncode:print(p.stdout.decode(errors='replace')[-3000:],p.stderr.decode(errors='replace')[-1000:])\n p.check_returncode();return p.stdout.decode(errors='replace').strip()\ndef git(*args):return run('git-'+str(len(rows)),['git',*args])\ndef version(name,exe,expected):\n actual=run(name,[str(exe),'--version']);assert actual==expected,(name,actual,expected)\n print(name,actual,flush=True)\n rows[-1]['expected']=expected;rows[-1]['actual']=actual;(r/'validation.json').write_text(json.dumps(rows,indent=2))\ndef cmake(name,command):\n bat=r/(name+'.bat');bat.write_text('@echo off\\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\\nif errorlevel 1 exit /b 1\\n'+command+'\\nexit /b %errorlevel%\\n')\n run(name,['cmd','/c',str(bat)])\ngit('init');git('config','user.name','Version test');git('config','user.email','version@example.invalid');git('config','core.autocrlf','false');git('add','.');git('commit','-m','Initial version fixture')\nrev=git('rev-parse','--short=12','HEAD');expected='llmx 0.1.0+g'+rev\n(src/'untracked.txt').write_text('Untracked files do not mark builds dirty.\\n')\nrun('plain-clean-build',['cmd','/c',str(src/'build.bat')]);version('plain-clean',src/'llmx.exe',expected)\nbuild=r/'cmake windows'\ncmake('cmake-configure',f'cmake -S \"{src}\" -B \"{build}\" -G \"NMake Makefiles\" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF')\ncmake('cmake-clean-build',f'cmake --build \"{build}\"');version('cmake-clean',build/'llmx.exe',expected)\nmtime=(build/'llmx.exe').stat().st_mtime_ns\ncmake('cmake-noop',f'cmake --build \"{build}\"');assert (build/'llmx.exe').stat().st_mtime_ns==mtime,'unchanged build recompiled'\n(src/'README.md').write_text('Tracked change.\\n')\ncmake('cmake-dirty-build',f'cmake --build \"{build}\"');version('cmake-dirty',build/'llmx.exe',expected+'.dirty')\nrun('plain-dirty-build',['cmd','/c',str(src/'build.bat')]);version('plain-dirty',src/'llmx.exe',expected+'.dirty')\ngit('add','README.md');git('commit','-m','New revision fixture');rev=git('rev-parse','--short=12','HEAD');expected='llmx 0.1.0+g'+rev\ncmake('cmake-new-commit-build',f'cmake --build \"{build}\"');version('cmake-new-commit',build/'llmx.exe',expected)\nrun('plain-new-commit-build',['cmd','/c',str(src/'build.bat')]);version('plain-new-commit',src/'llmx.exe',expected)\narchive=src/'archive';archive.mkdir()\nfor name in ['src','cmake']:shutil.copytree(src/name,archive/name)\nfor name in ['CMakeLists.txt','build.bat','.gitignore']:shutil.copy2(src/name,archive/name)\n# Nested inside another repository: must not inherit its revision.\nrun('plain-archive-build',['cmd','/c',str(archive/'build.bat')],archive);version('plain-archive',archive/'llmx.exe','llmx 0.1.0+unknown')\nab=r/'archive build'\ncmake('cmake-archive-configure',f'cmake -S \"{archive}\" -B \"{ab}\" -G \"NMake Makefiles\" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF')\ncmake('cmake-archive-build',f'cmake --build \"{ab}\"');version('cmake-archive',ab/'llmx.exe','llmx 0.1.0+unknown')\nprint('All version integration cases pass.',flush=True)\n"
   },

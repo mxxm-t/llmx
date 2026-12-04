@@ -1297,9 +1297,9 @@
     "prepared_remote_runner_path": "../build-live-dashboard-final-rig-20261017/ownership-layout-timing.remote.py",
     "prepared_remote_runner_sha256": "3e071e1712f5f57040bb5908a922c956432978232d3c0fa5b939974611162bb1",
     "activity_summarizer_sha256": "b9a6d7ba3b0c4e6230a7438132b5367dd7e06d033a4134f3ee15ad48b69e6326",
-    "rig_path": "/zpool1/llmx-xdev-vulkan-ownership-20261018/layout64/timing",
+    "rig_path": "<pool>/llmx-xdev-vulkan-ownership-20261018/layout64/timing",
     "model": {
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-Q8_0.gguf",
+      "path": "<work>/llmx-p2-x-mxfp4-cpu/fixtures/Qwen3-0.6B-Q8_0.gguf",
       "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
     },
     "devices_pci": [
@@ -1441,10 +1441,10 @@
       }
     },
     "build_log_paths": {
-      "before": "/zpool1/llmx-xdev-vulkan-ownership-20261018/integrated/before-build.log",
-      "after": "/zpool1/llmx-xdev-vulkan-ownership-20261018/integrated/after-build.log",
-      "before-align64": "/zpool1/llmx-xdev-vulkan-ownership-20261018/layout64/before-align64-build.log",
-      "after-align64": "/zpool1/llmx-xdev-vulkan-ownership-20261018/layout64/after-align64-build.log"
+      "before": "<pool>/llmx-xdev-vulkan-ownership-20261018/integrated/before-build.log",
+      "after": "<pool>/llmx-xdev-vulkan-ownership-20261018/integrated/after-build.log",
+      "before-align64": "<pool>/llmx-xdev-vulkan-ownership-20261018/layout64/before-align64-build.log",
+      "after-align64": "<pool>/llmx-xdev-vulkan-ownership-20261018/layout64/after-align64-build.log"
     }
   }
 }

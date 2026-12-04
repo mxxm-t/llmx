@@ -25,17 +25,17 @@
   "canonical_archive_files_verified": 1845,
   "binaries": {
     "llmx": {
-      "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-mtp-d1c1ad35-dev-r2/build/llmx",
+      "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-mtp-d1c1ad35-dev-r2/build/llmx",
       "bytes": 4957064,
       "sha256": "8a892ce22b81b7758630a6bb611720c7180c803572b90151bfca88417872c641"
     },
     "llmx-backend-vulkan-test": {
-      "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-mtp-d1c1ad35-dev-r2/build/llmx-backend-vulkan-test",
+      "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-mtp-d1c1ad35-dev-r2/build/llmx-backend-vulkan-test",
       "bytes": 3897344,
       "sha256": "74a439f8f24febcb57a5f7eaf3b97b5307e5a99efff27e9fbd8d65f8e16b1443"
     },
     "llmx-half-weights-test": {
-      "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-mtp-d1c1ad35-dev-r2/build/llmx-half-weights-test",
+      "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-mtp-d1c1ad35-dev-r2/build/llmx-half-weights-test",
       "bytes": 393736,
       "sha256": "ee11e3300e0e6c02946a9daa36c7527b5c8eb45ddc3d0e27a144a44169e2909c"
     }
@@ -68,7 +68,7 @@
       "matmul_tile_wf16_preserve.inc"
     ]
   },
-  "remote_root": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-mtp-d1c1ad35-dev-r2",
+  "remote_root": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-mtp-d1c1ad35-dev-r2",
   "validation_scope": "Dirty development only: build, shader identity and two focused native tests; no model matrix or timing.",
   "preserved_harness_failures": [
     "Windows Git archive line-ending conversion before compile in first attempt",

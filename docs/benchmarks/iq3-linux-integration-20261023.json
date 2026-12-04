@@ -762,12 +762,12 @@
       "sha256": "8498df8884750ece14620e7015bd507aa9c1633bed28fcd5cda80f2d7c8d24d5",
       "manifest": {
         "qwen35-q8_0": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q8_0.gguf",
+          "path": "<pool>/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q8_0.gguf",
           "bytes": 811843840,
           "sha256": "0ad885ffd4bb022fc4f0d33a3308fa108ef8613159d3b3a67e23abca056b7a6c"
         },
         "qwen35-q4_k_m": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q4_K_M.gguf",
+          "path": "<pool>/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q4_K_M.gguf",
           "bytes": 532517120,
           "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517"
         }

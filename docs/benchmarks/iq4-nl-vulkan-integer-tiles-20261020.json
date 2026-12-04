@@ -67,7 +67,7 @@
       },
       "arm": {
         "base": {
-          "tree": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq4-tile-screen-base-20261020",
+          "tree": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq4-tile-screen-base-20261020",
           "head": "3aec9ab68764154ede8ab84bbf44a93b951b181e",
           "status": "",
           "version": "llmx 0.1.0+g3aec9ab68764 numerics 90ea68ad2f5b0fca",
@@ -77,7 +77,7 @@
           "weight_source_sha256": "dfb2857558cfe88a1d3f4a204741e36d9c012b806050c213a21aba07c47124ce"
         },
         "candidate": {
-          "tree": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq4-tile-screen-candidate-20261020",
+          "tree": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq4-tile-screen-candidate-20261020",
           "head": "76d9c64168b7bf1882eb57259b2d45d3e60163de",
           "status": "",
           "version": "llmx 0.1.0+g76d9c64168b7 numerics af7af59f92a3d230",

@@ -9,7 +9,7 @@
     "device": "vulkan:0",
     "render_node": "/dev/dri/renderD131",
     "pci": "0000:cc:00.0",
-    "source_root": "/zpool1/llmx-xdev-quant-20261020/dashboard-current-main-20261023/paired-cli-v1/candidate/source"
+    "source_root": "<pool>/llmx-xdev-quant-20261020/dashboard-current-main-20261023/paired-cli-v1/candidate/source"
   },
   "test_identity": {
     "source_commit": "6a045bf8c30db1327cda9d8577ce221041bfa45b",
@@ -28,7 +28,7 @@
     "cpu_quota": 2,
     "memory_limit": "8g",
     "tmp_backing": {
-      "target": "/zpool1",
+      "target": "<pool>",
       "fstype": "zfs",
       "options": "rw,noatime,xattr,noacl,casesensitive"
     },

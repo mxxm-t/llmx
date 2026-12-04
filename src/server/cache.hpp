@@ -483,7 +483,7 @@ public:
                 const Served s = served(mine, own, r.get(), &active, skip, &hashes);
                 // A host copy goes back to the devices as a donor of its own and the question is asked again; a request finding no room waits, at most kWaitBound, rather than computing rows a copy holds (P2), a job never.
                 const auto promoted = [&](size_t h, size_t tokens, const char* what) -> std::optional<bool> {
-                    // A copy whose parts are still queued is promoted in a later round, so the round never waits for them; its parts report as they run, which wakes it (F2DEV's ruling of 2026-10-30).
+                    // A copy whose parts are still queued is promoted in a later round, so the round never waits for them; its parts report as they run, which wakes it (a review ruling of 2026-10-30).
                     // On a model that keeps a state the restore reads the copy's token tail on the host, so the copy must also have retired on its devices, which the round looks at again a millisecond on (next_disk_bound).
                     if (!model_.host_settle(host_[h].history, false)) return std::nullopt;
                     if (model_.keeps_state() && !model_.copies_retired(host_[h].history.tickets)) {
@@ -971,7 +971,7 @@ public:
         std::lock_guard<std::mutex> lk(m_);
         follows_.insert(follows_.begin(), std::make_move_iterator(later.begin()), std::make_move_iterator(later.end()));
         const bool stalled = std::any_of(active.begin(), active.end(), [](const std::shared_ptr<Request>& r) { return r->stalled_; });
-        // The waiting jobs in order: one reading its history from disk, or refused room while requests run, is passed over, so a younger one that needs neither starts (F2DEV's audit, 2026-10-22).
+        // The waiting jobs in order: one reading its history from disk, or refused room while requests run, is passed over, so a younger one that needs neither starts (a review audit, 2026-10-22).
         for (size_t i = 0; !stalled && lines.queue.empty() && lines.paused.empty() && active.size() < max_seqs_ && i < jobs_.size();) {
             const std::shared_ptr<Request> j = jobs_[i];
             // A job whose history is being read from disk starts once the read has ended or its bound passed (reading).
@@ -991,7 +991,7 @@ public:
             jobs_.erase(jobs_.begin() + (std::ptrdiff_t)i);
         }
     }
-    // A finished request's donor `id` keeps only the token prefix its next turn's whole ids share with it, in whole blocks: no turn forks the rows past it, a reply's reasoning among them (F2DEV and XDEV, 2026-10-20 08:29).
+    // A finished request's donor `id` keeps only the token prefix its next turn's whole ids share with it, in whole blocks: no turn forks the rows past it, a reply's reasoning among them (design review, 2026-10-20 08:29).
     // A state model's donor ends at its checkpoint, which no retract moves, so it stays on the devices whole and is copied and written only where that checkpoint lies within the prefix.
     void trim(uint64_t id, const std::vector<uint32_t>& ids) {
         std::lock_guard<std::mutex> lk(m_);
@@ -1002,7 +1002,7 @@ public:
             while (same < x.tokens.size() && same < ids.size() && x.tokens[same] == ids[same]) ++same;
             const size_t bt = model_.kv_block_tokens(), keep = same / bt * bt;
             if (keep >= x.seq.length() / bt * bt) return;
-            // A file of this donor in flight past the prefix stops, so none of the rows let go is left under the history's old identity; the prefix is written again (F2DEV, 2026-10-22).
+            // A file of this donor in flight past the prefix stops, so none of the rows let go is left under the history's old identity; the prefix is written again (review, 2026-10-22).
             if (disk_ && disk_->writes_past(digests(x), bt, keep)) disk_->cancel_write();
             x.keep = keep;
             x.digests.clear();

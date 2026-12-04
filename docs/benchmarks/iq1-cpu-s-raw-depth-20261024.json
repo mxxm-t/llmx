@@ -16,7 +16,7 @@
     "process_exit": 1,
     "removed": true,
     "oom_killed": false,
-    "wrapper_error": "Traceback (most recent call last):\n  File \"/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/cpu-depth-v2/run-cpu-depth.py\", line 192, in main\n    assert child.returncode == 0\n           ^^^^^^^^^^^^^^^^^^^^^\nAssertionError\n",
+    "wrapper_error": "Traceback (most recent call last):\n  File \"<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/cpu-depth-v2/run-cpu-depth.py\", line 192, in main\n    assert child.returncode == 0\n           ^^^^^^^^^^^^^^^^^^^^^\nAssertionError\n",
     "container_state": {
       "Status": "exited",
       "Running": false,

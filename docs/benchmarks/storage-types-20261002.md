@@ -59,7 +59,7 @@ The initial monitor retained 63 samples/62 intervals; the control monitor retain
 
 Prior harness attempts remain recorded: missing NumPy stopped before builds; an earlier Windows stdout comparison mistakenly included timing text and was corrected using the existing text/ID parser; a declaration-order control emitted identical code and was never timed; and an extra `nm` argument was corrected without rebuilding the final control. These are retained harness/setup records, not discarded performance samples.
 
-Original evidence is under `/zpool1/llmx-xdev-validation/storage-types-20261002`: `functional-complete.json`, `identity/complete.json`, `binaries.json`, `shader-hashes.json`, `fixture-inventory.json`, both `timing-analysis.json` files, and `layout-control-info/verified.json`. Windows evidence is under `.tmp-storage-types-run-20261002`: `windows-suite-result.json`, `windows-suite.log` and `rebase-ctest.log`. The companion JSON hashes every retrieved record and retains all 14 calls and their log paths.
+Original evidence is under `<pool>/llmx-xdev-validation/storage-types-20261002`: `functional-complete.json`, `identity/complete.json`, `binaries.json`, `shader-hashes.json`, `fixture-inventory.json`, both `timing-analysis.json` files, and `layout-control-info/verified.json`. Windows evidence is under `.tmp-storage-types-run-20261002`: `windows-suite-result.json`, `windows-suite.log` and `rebase-ctest.log`. The companion JSON hashes every retrieved record and retains all 14 calls and their log paths.
 
 ## Integration refresh onto split-hold main
 

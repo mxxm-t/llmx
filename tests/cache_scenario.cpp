@@ -1309,7 +1309,7 @@ void last_block(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint3
     same(alone[1], rc, "cache-scenario" + on_what + ": the next turn");
 }
 
-// The waiting jobs are walked in order (Cache::follow_up, F2DEV's audit of 2026-10-22): an older job reading its history from disk, or refused room beside a running request, holds back no younger job that needs neither.
+// The waiting jobs are walked in order (Cache::follow_up, a review audit of 2026-10-22): an older job reading its history from disk, or refused room beside a running request, holds back no younger job that needs neither.
 void jobs_passed_over(const gguf::GGUFModel& weights, const Make& make, const bpe::Tokenizer& tok, uint32_t v) {
     {
         // After a restart over kept files the first conversation's turn is sent again and its job given ids whose last rows only the files hold, its read held; the second's job, of ids no file holds beyond memory, completes meanwhile.

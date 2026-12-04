@@ -1,8 +1,8 @@
 {
   "scope": "Q2_0 chat F32 quality attempt interruption; no completed reference or numerical qualification",
-  "rig_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-recovery-20261101",
+  "rig_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-recovery-20261101",
   "complete": false,
-  "error": "Traceback (most recent call last):\n  File \"/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-recovery-20261101/supervise.py\", line 229, in <module>\n    run_policy(policy)\n    ~~~~~~~~~~^^^^^^^^\n  File \"/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-recovery-20261101/supervise.py\", line 170, in run_policy\n    last_admission = admission(exclude=cid)\n  File \"/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-recovery-20261101/supervise.py\", line 81, in admission\n    assert not selected & {topology[cpu] for cpu in cpu_set(cpuset)}, 'physical CPU overlap: ' + info['Name']\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: physical CPU overlap: /mdev-tr-build\n",
+  "error": "Traceback (most recent call last):\n  File \"<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-recovery-20261101/supervise.py\", line 229, in <module>\n    run_policy(policy)\n    ~~~~~~~~~~^^^^^^^^\n  File \"<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-recovery-20261101/supervise.py\", line 170, in run_policy\n    last_admission = admission(exclude=cid)\n  File \"<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-recovery-20261101/supervise.py\", line 81, in admission\n    assert not selected & {topology[cpu] for cpu in cpu_set(cpuset)}, 'physical CPU overlap: ' + info['Name']\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: physical CPU overlap: /mdev-tr-build\n",
   "seconds": 6305.466705083847,
   "stage_terminal": {
     "policy": "F32-quality",

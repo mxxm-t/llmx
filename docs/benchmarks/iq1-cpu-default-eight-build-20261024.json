@@ -17,7 +17,7 @@
     "iq1-m-default-chat"
   ],
   "admission_refusal": {
-    "log": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-eight-default-schat-launch-20261024.log",
+    "log": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-eight-default-schat-launch-20261024.log",
     "sha256": "545722f9036fed60047e3f3a0720aee915bb6fa66a292e88af2fd26c489228b8",
     "meaning": "Host memory plus unused peer reservation check refused before creating the capture directory or container; no numerical result"
   },

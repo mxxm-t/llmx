@@ -292,5 +292,5 @@
     "attempt1: pre-container admission refusal; incorrect Z dispatch never reached GPU",
     "attempt2: CRLF shell failure before C++ compilation; container removed"
   ],
-  "raw_evidence": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-paired-load-next-stage-20261102/operator/jobs/20261102T152131Z-1095286"
+  "raw_evidence": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-paired-load-next-stage-20261102/operator/jobs/20261102T152131Z-1095286"
 }

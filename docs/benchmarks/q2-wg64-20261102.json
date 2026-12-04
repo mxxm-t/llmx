@@ -11,7 +11,7 @@
     "compute_multipipe_sysfs_path": "/sys/module/amdgpu/parameters/compute_multipipe",
     "compute_multipipe_sysfs_value": "-1",
     "kernel_release": "6.17.13-2-pve",
-    "disk": "Filesystem        Size  Used Avail Use% Mounted on\nrpool/ROOT/pve-1  934G  638G  297G  69% /\nzpool1            3.2T  2.8T  349G  90% /zpool1\n",
+    "disk": "Filesystem        Size  Used Avail Use% Mounted on\nrpool/ROOT/pve-1  934G  638G  297G  69% /\n<pool>            3.2T  2.8T  349G  90% <pool>\n",
     "cmdline_compute_multipipe_tokens": []
   },
   "timings": {

@@ -7,22 +7,22 @@
     "runtime_and_tests_revision": "b6545e9724088982ff7c34131fc6ae11681c4db3"
   },
   "binary": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\build-q2-j-current\\Release\\llmx.exe",
+    "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\build-q2-j-current\\Release\\llmx.exe",
     "sha256": "dbe3136ab3bb518c09b7fa3feaa087c2fd842c1441fad173247404dae50b0f52",
     "version": "llmx 0.1.0+g9cd51acb7394 numerics f80e8ccb8ac1dbe0"
   },
   "command": [
-    "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+    "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
     "-X",
     "utf8",
     "-u",
     "tests/run_tests.py",
     "--exe",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\build-q2-j-current\\Release\\llmx.exe",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\build-q2-j-current\\Release\\llmx.exe",
     "--only",
     "server"
   ],
-  "working_directory": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103",
+  "working_directory": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103",
   "started_at": "2026-11-03T11:14:20.656732+00:00",
   "finished_at": "2026-11-03T11:39:11.913469+00:00",
   "elapsed_seconds": 1491.256737,
@@ -59,52 +59,52 @@
   ],
   "raw_artifacts": [
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\job\\receipt.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\job\\receipt.json",
       "sha256": "09177e998ce9c8da64f9f1010fd714424f29cb2e4744953e66a0a4a3e65ed1a7"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\job\\stdout.log",
+      "path": "<home>\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\job\\stdout.log",
       "sha256": "a2868569796576c187374e06dc121588551caa4c207e3feb7012cefdba1733a7"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\job\\stderr.log",
+      "path": "<home>\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\job\\stderr.log",
       "sha256": "8c20accb7a0064c406c417cfc727f0816a245f2195f1a980c79142dd6e703875"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\failed-launch.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\failed-launch.json",
       "sha256": "c7fc54c12f6057edf54d2b3173cf2b85822c34e78064e981088ab5c457bf7bd1"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\supervisor.stderr.log",
+      "path": "<home>\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\supervisor.stderr.log",
       "sha256": "c868fdc1f64549e50032ce7f4a527d4bc10f90e605d1bb6a4a35d9753b5af2d5"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\supervisor.stdout.log",
+      "path": "<home>\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\supervisor.stdout.log",
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     }
   ],
   "source_inputs": [
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\tests\\server.py",
+      "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\tests\\server.py",
       "sha256": "2fe3f8f32ed464187146f3ed5e20b48debd17d6e467c4f5ed1a3690e11a3213a"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\tests\\run_tests.py",
+      "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\tests\\run_tests.py",
       "sha256": "2e983d73939a13b9333302ef63718ab8a6c79079dcded9eadf623492521a1e8a"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\build-q2-j-current\\Release\\llmx.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\build-q2-j-current\\Release\\llmx.exe",
       "sha256": "dbe3136ab3bb518c09b7fa3feaa087c2fd842c1441fad173247404dae50b0f52"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\build-q2-j-current\\Release\\llmx.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q2-maind364-20261103\\build-q2-j-current\\Release\\llmx.exe",
       "sha256": "dbe3136ab3bb518c09b7fa3feaa087c2fd842c1441fad173247404dae50b0f52"
     }
   ],
   "launcher_attempt": {
     "classification": "pre-test launcher failure, not server failure",
     "reason": "Wrapper --metadata expects a file path although help says JSON object. No job directory or child test was created.",
-    "artifact_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\failed-launch.json",
+    "artifact_path": "<home>\\Desktop\\Projects\\llmx\\scratch\\q2-current-server-20261103\\failed-launch.json",
     "sha256": "c7fc54c12f6057edf54d2b3173cf2b85822c34e78064e981088ab5c457bf7bd1"
   },
   "claims_not_established": [

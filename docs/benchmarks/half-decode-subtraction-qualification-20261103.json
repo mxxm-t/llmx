@@ -241,6 +241,6 @@
     "full_receipt": "execution.json",
     "remote_hash_manifest": "remote-audit.json"
   },
-  "artifact_root_local": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\half-decode-subtraction-20261103\\qualification-v1",
-  "artifact_root_rig": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/half-decode-subtraction-20261103/qualification-v1"
+  "artifact_root_local": "<home>\\Desktop\\Projects\\llmx\\scratch\\half-decode-subtraction-20261103\\qualification-v1",
+  "artifact_root_rig": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/half-decode-subtraction-20261103/qualification-v1"
 }

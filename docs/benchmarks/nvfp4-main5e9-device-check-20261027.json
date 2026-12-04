@@ -23,7 +23,7 @@
   "command": [
     "ctest",
     "--test-dir",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\main5e9-cmake",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\main5e9-cmake",
     "-C",
     "Release",
     "-R",

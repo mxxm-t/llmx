@@ -154,7 +154,7 @@
   {
    "path": "binaries.sha256",
    "bytes": 2027,
-   "sha256": "947ee3e6e728372355327a3acfd85d2cbadb57232f8935e5e36716d3234db775",
+   "sha256": "bb4541555eeb2b6bc721d9a8dc7ec1b16cf7264dc39be941f860c84bdd1f6a44",
    "what": "SHA-256 of every llmx and probe binary that ran"
   },
   {
@@ -846,13 +846,13 @@
   {
    "path": "scripts/build.sh",
    "bytes": 1138,
-   "sha256": "5732e1b3b90bdae51ad9a9fca5cb8244945ca377abe2940b6cac2ffedbf0a7a1",
+   "sha256": "33f9cc97f4931d8c1d0b23f8cf4e629607a91e4375fefef229a9ae986f02d89e",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/fetch.sh",
    "bytes": 691,
-   "sha256": "c0186031e06bc195da63640c81df1cecfde7a4c437469be48d454c5d3a6e8b0a",
+   "sha256": "015477e39305e5c8d9d5fd2c5a42dbe63692c8fa2a2d42e0a09e2f66dd09c1d0",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
@@ -870,85 +870,85 @@
   {
    "path": "scripts/laneA.sh",
    "bytes": 844,
-   "sha256": "72ce6c6437cb4a086f2a4131beb11ec19f697a8132549f2cb0c6cc8dda0bf7fc",
+   "sha256": "395297c26849220a5d972c828f6e6b49f5407933cb1debfca64c387cf9bf8a94",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/laneB.sh",
    "bytes": 1107,
-   "sha256": "6ad479c6a123c0675b46499d666005b6744434b5e41cfb2021d4c88218fd2537",
+   "sha256": "e69613fb7ba6578d6a93f574ae9ddb68e10e88530c974d38958b4e5cf7ad0c51",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/laneD.sh",
    "bytes": 1013,
-   "sha256": "6af38556dcbd0ee6f60e537fb6d5502ea497e3d2ebd8af00fbcab5953b22760b",
+   "sha256": "2892dd0d322eef2248c1eaae66526d68525c562a7d0cb14ff2aa17b0be99828e",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/laneE.sh",
    "bytes": 1700,
-   "sha256": "c45fe33db48e6c4e4335b9f622567c03bfb9856904eecf6d0aeae5eb66123611",
+   "sha256": "283fc28e02d3c3e956bb05c328d24bdfabfd0f074c669fb34e966332e069413c",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/laneE2.sh",
    "bytes": 1670,
-   "sha256": "6eb384d8ba2a03588a31316b6bddec85efcb05ddb1560bbad457cb156b2eb351",
+   "sha256": "b7e27b038610af4f129d20002d630703b22f6325109fe7e7364a368a0ba5c5ed",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/laneF.sh",
    "bytes": 743,
-   "sha256": "d0c9b2f66e28b99bc7bab781e0e98505ddfdf1723dd52078a225e794a9b26c04",
+   "sha256": "93f9bd935feaa13a1f9203b6a2c41ef2a60b4ce5472dbad003a5223e481ac4d9",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/laneH.sh",
    "bytes": 1209,
-   "sha256": "cc8d832eae9f1c0d2e31163849e7358f3998a2129ced7c9a0bc7f28ed2cdf76e",
+   "sha256": "e6996c10252a9b07a87329ddce872b6bea695a2af1df3e4b32f62cfa38d44f60",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/lib.sh",
    "bytes": 5712,
-   "sha256": "dc0109e1093587fe7287e3c33014b33ce66a86185d380924e5b1510f2a772e44",
+   "sha256": "4ba048a8f175906000f9cb424ec65a0de14c5a535caf144bc34b1f1529337f1f",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/micro2.sh",
    "bytes": 1602,
-   "sha256": "a86e7b6c321c5664f3bab09c63aa05487b382aabf03c58325822b39700dd68a8",
+   "sha256": "c581ec235759d71a8a52b6504a70032d021decf898d3d8acfc277ec52110a7fc",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/micro3.sh",
    "bytes": 1601,
-   "sha256": "82fcc8941a6f378918443bf60b301623d16aaf3abdbf8f9a10eaf72765051fb4",
+   "sha256": "4ef12824f56f95cd2c5a54398b1bb1dbe3b6868f44e5eff86b31bd28a38cb137",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/micro4.sh",
    "bytes": 1553,
-   "sha256": "e2bd8a4fa31e1be1016f836b49e5801d538130c60b8d24522aa804592d676145",
+   "sha256": "691d1c65a07091c469c92a133ca54f04a389452a410751de71608a7fea452369",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/micro5.sh",
    "bytes": 1801,
-   "sha256": "4e081807f43940f61411a410bedab8b777af826c0a1113b06415f58dff879470",
+   "sha256": "ddf71eac4e89991f8cd4430ecbe88b835a126e4374b49e6e83f333eec6b351a9",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/micro6.sh",
    "bytes": 1552,
-   "sha256": "80a1739b13fc2e93003e8f8c4b7a220af38e5e3ceacdfc60e846bdd21d86fed9",
+   "sha256": "a6cd67ef04c0dc8d95bf61698fe8f15a5d7a8978a40e775d2e2e3794d2c04869",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
    "path": "scripts/micro7.sh",
    "bytes": 1223,
-   "sha256": "0ebdeed4497ab711b07bf1e39cc540945fa8adad1a531229cc5ec9df5d2e5986",
+   "sha256": "49d7e7b803f14afe601c7556b988e9c54fb1e02757e129970e4a263aac1ddf3f",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
@@ -966,7 +966,7 @@
   {
    "path": "scripts/package.sh",
    "bytes": 2544,
-   "sha256": "314844f0c20bdebc64a2c4803ceb07ff23b6c5de050bf3646343f2c933a550ce",
+   "sha256": "1f3d9506a2490a6d172dfb774f8062551ff8f9ea32c414bd66f40240ec488053",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {
@@ -984,7 +984,7 @@
   {
    "path": "scripts/witness.sh",
    "bytes": 674,
-   "sha256": "3d57ef4354bc6824dc584cfbf75a8abdf11d5618bce18657dec8e69cef7abd03",
+   "sha256": "e30531f74d35f5e484be189d4a46af04d14171b0787b5205b6e6315006ba54f2",
    "what": "the lane, microbench, witness, build, fetch and packaging scripts, the monitor, the flag definitions, and the analysis and table scripts"
   },
   {

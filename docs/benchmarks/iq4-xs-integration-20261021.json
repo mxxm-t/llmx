@@ -93,7 +93,7 @@
     "docs_head": "ff755fea8 (documentation-only delta; runtime, tests, fixtures and build inputs match the tested tree)",
     "summary": "build-quant-resume-20261020/iq4-xs-integration/rig/device-suite-17-summary.json",
     "summary_sha256": "9c994126a8f1a2cad035e2bec84653953f4354dc9a82de90684c4c5efac9fe85",
-    "raw_rig": "/zpool1/llmx-xdev-quant-20261020/iq4-xs-integration-20261021/evidence-device-suite-17",
+    "raw_rig": "<pool>/llmx-xdev-quant-20261020/iq4-xs-integration-20261021/evidence-device-suite-17",
     "execution_sha256": "0ef29a96feb00f81dbd5058be9a73262c3d612005f67e4e8e8308385db3f9cf2",
     "run_log_sha256": "1d031938ad74deb0d207af992d4ad98e934cd6d09175f3016ee2d3e59a0a1e5d",
     "result": {
@@ -295,7 +295,7 @@
       "base_head": "5b545e772950498fbab9ba159dc11e77956e676b"
     },
     "iq4_xs_file": {
-      "path": "/zpool1/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
+      "path": "<pool>/models/llmx-xdev-iq4-xs-20261021/Qwen3-0.6B-IQ4_XS.gguf",
       "bytes": 367804096,
       "sha256": "dacc1fe1dc6f4799f366ac3385299f71c7e02c58b8702448a174f14d91b1c64d"
     },
@@ -785,7 +785,7 @@
   "approved_f32_requalification": {
     "approval": "User explicitly approved the exact-fixture scope on 2026-10-21 after the original failures; not a family-wide waiver.",
     "policy": "iq4-xs-split-f32-policy-proposal-20261021.md",
-    "rig_artifacts": "/zpool1/llmx-xdev-quant-20261020/iq4-xs-integration-20261021/f32-approved-requalification",
+    "rig_artifacts": "<pool>/llmx-xdev-quant-20261020/iq4-xs-integration-20261021/f32-approved-requalification",
     "summary_sha256": "1a45e40775514b1c4a1def673579ae146ebc5e5dc36d589ff4526516283fcfba",
     "summary": {
       "scope": "Approved affected XS split-MoE F32 requalification only; original strict observations retained. No runtime/source rebuild.",

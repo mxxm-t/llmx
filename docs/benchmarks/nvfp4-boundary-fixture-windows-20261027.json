@@ -11,9 +11,9 @@
       "command": [
         "cmake",
         "-S",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027",
         "-B",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\boundary-pinned-cmake",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\boundary-pinned-cmake",
         "-DLLMX_HAS_BACKEND_VULKAN=OFF",
         "-DBUILD_TESTING=ON"
       ],
@@ -28,7 +28,7 @@
       "command": [
         "cmake",
         "--build",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\boundary-pinned-cmake",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\boundary-pinned-cmake",
         "--config",
         "Release",
         "--parallel",
@@ -47,7 +47,7 @@
       "command": [
         "ctest",
         "--test-dir",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\boundary-pinned-cmake",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\boundary-pinned-cmake",
         "-C",
         "Release",
         "-R",

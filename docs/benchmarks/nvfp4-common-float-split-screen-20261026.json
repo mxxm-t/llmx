@@ -3,7 +3,7 @@
   "scope": "Isolated common float-tile split policy development screen. Not adopted into tracked runtime; not final HF/depth, mx, or landing qualification.",
   "base_runtime": "0bc6f22cbd367d740379253cf6d4bb2d29d0930e",
   "integration_source": "7956764c64e0fbdd52b162cb471de7a1b0a5b484",
-  "review": "F2DEV 30d17d2ff496 approves common experiment with actual-height, whole-prompt, affected-family and row-class conditions.",
+  "review": "the reviewer 30d17d2ff496 approves common experiment with actual-height, whole-prompt, affected-family and row-class conditions.",
   "source": {
     "scope": "Prepared isolated common float split candidate. Not built, run, adopted or qualified.",
     "base_integration": "7956764c64e0fbdd52b162cb471de7a1b0a5b484",
@@ -373,7 +373,7 @@
         "--device",
         "/dev/dri/renderD130",
         "-v",
-        "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/common-float-split-v1/candidate/build:/build:ro",
+        "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/common-float-split-v1/candidate/build:/build:ro",
         "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
         "timeout",
         "180",

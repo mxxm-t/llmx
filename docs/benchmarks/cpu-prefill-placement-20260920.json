@@ -1,6 +1,6 @@
 {
  "note": "Raw payload moved out of the repository; the numbers and structure are kept here.",
- "raw_archive": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-evidence\\repo-slim-20260921\\cpu-prefill-placement-20260920.json",
+ "raw_archive": "<home>\\Desktop\\Projects\\llmx-evidence\\repo-slim-20260921\\cpu-prefill-placement-20260920.json",
  "raw_bytes": 3633318,
  "raw_sha256": "439b8b941a47f2baeca906b002bfc0f59cb59c30ef097c4d2a53840d938de554",
  "summary": {
@@ -24,17 +24,17 @@
     "kv": "F32",
     "pp_tokens": 215,
     "tg_tokens": 32,
-    "tokens": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+    "tokens": "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
     "tokens_sha256": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59",
     "models": [
      {
       "name": "0.6b",
-      "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
      },
      {
       "name": "8b",
-      "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+      "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
       "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6"
      }
     ],
@@ -65,10 +65,10 @@
       "model": "8b",
       "arm": "prefill",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-prefill-placement\\placement-model.exe",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-prefill-placement\\timing\\8b-pair-1-prefill.f32",
+       "<home>\\AppData\\Local\\Temp\\llmx-cpu-prefill-placement\\placement-model.exe",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+       "<home>\\AppData\\Local\\Temp\\llmx-cpu-prefill-placement\\timing\\8b-pair-1-prefill.f32",
        "prefill"
       ],
       "started": "2026-09-20T01:29:16.313950+00:00",
@@ -2006,10 +2006,10 @@
       "model": "8b",
       "arm": "prefill",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-prefill-placement\\placement-model.exe",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-prefill-placement\\timing\\8b-pair4-prefill.f32",
+       "<home>\\AppData\\Local\\Temp\\llmx-cpu-prefill-placement\\placement-model.exe",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+       "<home>\\AppData\\Local\\Temp\\llmx-cpu-prefill-placement\\timing\\8b-pair4-prefill.f32",
        "prefill"
       ],
       "started": "2026-09-20T01:36:14.178004+00:00",
@@ -3946,13 +3946,13 @@
    "models": [
     {
      "name": "0.6b",
-     "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+     "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
      "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
      "bytes": 639446688
     },
     {
      "name": "8b",
-     "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+     "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
      "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
      "bytes": 8709518112
     }
@@ -4118,14 +4118,14 @@
      "bytes": 595,
      "sha256": "7121a4278dee4a3f7e97ff05c30042b7b11f95bf59bab66cd338067058f949b5",
      "encoding": "utf-8",
-     "content": "@echo off\r\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"C:/Users/Marko/AppData/Local/Temp/llmx-cpu-prefill-placement/src\" \"C:/Users/Marko/AppData/Local/Temp/llmx-cpu-prefill-placement/model.cpp\" /F... [595 chars]"
+     "content": "@echo off\r\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"<home>/AppData/Local/Temp/llmx-cpu-prefill-placement/src\" \"<home>/AppData/Local/Temp/llmx-cpu-prefill-placement/model.cpp\" /F... [595 chars]"
     },
     "last": {
      "path": "review/next-phase-review.json",
      "bytes": 7659,
      "sha256": "5cccec315aae9afd4caede6dcc7b311239de55d376ffbd203af1e606f40d8961",
      "encoding": "utf-8",
-     "content": "{\r\n  \"verdict\": \"Recommend one fresh observer-free two-arm scratch comparison before production interface design.\",\r\n  \"scope\": \"Read-only proposal. No source/helper edits, build, test, inference or timing executed.\",\r\n  \"source_reviewed\": {\r\n    \"C:\\\\Users\\\\Marko\\\\AppData\\\\Local\\\\Temp\\\\llmx-cpu-prefill-placement\\\\model.cpp\": \"e3c9d0739e9ad03ab2852210fa4f60902ce0cb501db8c569e9d900b1cc92a46d\",\r\n   ... [7659 chars]"
+     "content": "{\r\n  \"verdict\": \"Recommend one fresh observer-free two-arm scratch comparison before production interface design.\",\r\n  \"scope\": \"Read-only proposal. No source/helper edits, build, test, inference or timing executed.\",\r\n  \"source_reviewed\": {\r\n    \"<home>\\\\AppData\\\\Local\\\\Temp\\\\llmx-cpu-prefill-placement\\\\model.cpp\": \"e3c9d0739e9ad03ab2852210fa4f60902ce0cb501db8c569e9d900b1cc92a46d\",\r\n   ... [7659 chars]"
     }
    }
   },

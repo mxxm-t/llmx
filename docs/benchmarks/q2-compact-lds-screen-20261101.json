@@ -35,7 +35,7 @@
   "screen": {
     "plan_sha256": "449257f05d4c1f6fc243e05c04f05e44bba844b1b29d26b64dbccd7eec466c95",
     "runner_sha256": "cc8283c807748d5defbd24de20eb0e71933e81ce9d8c2d9c5e7ed798749a5147",
-    "execution_path_remote": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-compact-lds-micro-v1/run-out-v1/execution.json",
+    "execution_path_remote": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-compact-lds-micro-v1/run-out-v1/execution.json",
     "raw_artifacts_path_local": "scratch/q2-compact-lds-micro-v1/raw-out",
     "execution_sha256": "0ccecd5477ee6a6820ea68a7bd69214939e96ae60648b5c9f0f5650f680134ed",
     "activity_path": "scratch/q2-compact-lds-micro-v1/raw-out/activity.jsonl",

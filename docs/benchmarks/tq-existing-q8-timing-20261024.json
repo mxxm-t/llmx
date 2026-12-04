@@ -100,12 +100,12 @@
   },
   "executables": {
     "base": {
-      "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/arms/main-build/llmx",
+      "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/arms/main-build/llmx",
       "sha256": "817c146a09f165fe2e4a793c01f7e18293e7e12b95421fc6d000d1df496b24c8",
       "version": "llmx 0.1.0+geaea90857b2f numerics 858ff6e3d04e18b1"
     },
     "candidate": {
-      "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/arms/candidate-build/llmx",
+      "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/arms/candidate-build/llmx",
       "sha256": "abb515f5aa00189932b4777b69c61d90024e80770152d0473bd77577808437f8",
       "version": "llmx 0.1.0+ga0fa25492b3e numerics 2eafd37875f29183"
     }

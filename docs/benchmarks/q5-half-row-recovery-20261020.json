@@ -6586,7 +6586,7 @@
     "manifest.json": "21c323bb70590465556c60f11c27c78893feaf7a69f73050c25f8b9081a5fdc1",
     "runs.json": "aa5ffac7e3e92efc49e8b1385a75b0e609a1c3647baa79b309218308c3ec4dbf"
   },
-  "raw_root": "/zpool1/llmx-xdev-quant-20261020/q5-integration-screen-5a99",
+  "raw_root": "<pool>/llmx-xdev-quant-20261020/q5-integration-screen-5a99",
   "interpretation": [
     "Q4_1 12288x2048 n4 device medians main/half/Q5: 180.8/180.4/181.0 us; the earlier 255-256 us shared-row regression is absent.",
     "Q4_0 at the same shape: 179.6/179.4/179.6 us.",

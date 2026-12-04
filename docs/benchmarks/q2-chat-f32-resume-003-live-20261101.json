@@ -3,8 +3,8 @@
   "status": "running; no full-vector result or qualification claim",
   "observed_at_utc": "2026-11-01T15:19:48Z",
   "observation_source": "direct rig UTC and read-only Docker/execution/checkpoint inspection",
-  "root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-resume-cpu2367-20261101",
-  "prior_root_preserved": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-resume-v1",
+  "root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-resume-cpu2367-20261101",
+  "prior_root_preserved": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-chat-f32-resume-v1",
   "attempt": "resume-003",
   "migration": {
     "receipt": "migration-receipt.json",

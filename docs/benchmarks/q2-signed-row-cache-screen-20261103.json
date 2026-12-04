@@ -887,7 +887,7 @@
   "base": "4c3c997d4c609755f7f1d7348310aa3c34ac080d",
   "decision": "No useful measured improvement. Do not promote or run broad qualification.",
   "raw_local": "scratch/q2-prefill-code-table-20261103/model-integration-ef/signed-row-cache-v2",
-  "raw_remote": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/signed-row-cache-v2/results",
+  "raw_remote": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/signed-row-cache-v2/results",
   "physical_dot2_counts": [
     80,
     64

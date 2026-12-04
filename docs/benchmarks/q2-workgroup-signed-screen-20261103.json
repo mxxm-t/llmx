@@ -13,7 +13,7 @@
     "oom_killed": false,
     "model": {
       "file": "Qwen3-8B-Q2_0-grid-mse.gguf",
-      "source": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-convert-v1/out-convert-v2/Qwen3-8B-Q2_0-grid-mse.gguf",
+      "source": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-convert-v1/out-convert-v2/Qwen3-8B-Q2_0-grid-mse.gguf",
       "sha256": "3882b2cf5ace23cc984891d9fc697f1c317a06a2f3e68d12e974cbd3de4353c5",
       "bytes": 2310747584
     },
@@ -39,12 +39,12 @@
         "/dev/dri/renderD137",
         "/dev/dri/renderD132",
         "/dev/dri/renderD133",
-        "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk",
-        "/zpool1/models",
-        "/zpool1/llmx-serve/flash-preview-58efd82a7",
-        "/zpool1/llmx-serve/flash-preview-58efd82a7",
-        "/zpool1/models",
-        "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk"
+        "<pool>/llmx-serve/flash-preview-c4121c3d6/disk",
+        "<pool>/models",
+        "<pool>/llmx-serve/flash-preview-58efd82a7",
+        "<pool>/llmx-serve/flash-preview-58efd82a7",
+        "<pool>/models",
+        "<pool>/llmx-serve/flash-preview-c4121c3d6/disk"
       ],
       "errors": []
     },
@@ -725,7 +725,7 @@
         "secondary_shape": "M4096 N1 K12288 ROWS4 cluster32 E WG256 candidate WG64",
         "source_sha256": "4b61b1c7433736acc162e9f0980b8df74b5aaa0febdceb3815259bee34193a6b",
         "candidate_sha256": "266099dd1c484dc6c342280f6bea2132977e30ddcc4d0478550c4ad074e93852",
-        "probe_source": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/workgroup-restore-micro-v2/results/probe",
+        "probe_source": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/workgroup-restore-micro-v2/results/probe",
         "new_probe_source_sha256": "6b792059603e029405cc771ebd4c596ee30fb8f27ce01fd543510f976eabdbb2",
         "candidate_entry_sha256": "f5e26a8be267882850d18f338b5bc39e2b0d06c9b4be5162a8c943580661ad6e",
         "baseline_entry_sha256": "43de7118e63c48822470a5647939f708edec5715fbebba22838ddea5d5187add"

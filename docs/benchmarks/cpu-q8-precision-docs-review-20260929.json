@@ -1,7 +1,7 @@
 {
   "base": "96ef9c6b1c3654354594b82f9f8b226ce3163381",
   "scope": "All 71 project Markdown pages reviewed for this change. Content hashes and source-change impact checked against main; unchanged pages retain the completed source-backed review recorded at c84125f and c348cfb, which in turn carries 33 unchanged pages from the full writer review. This is an incremental semantic review, not a claim to reread all unchanged historical text or rerun historical measurements.",
-  "prior_full_review": "/opt/claude-work/llmx-p2-x-mxfp4-vulkan/writer-markdown-review-20260928.json",
+  "prior_full_review": "<work>/llmx-p2-x-mxfp4-vulkan/writer-markdown-review-20260928.json",
   "main_review": "docs/STATUS.md, qwen35 step 4 Markdown read at the rebased head; commits c84125f and c348cfb",
   "source_change": [
     "src/backends/cpu/q8_dots.hpp"

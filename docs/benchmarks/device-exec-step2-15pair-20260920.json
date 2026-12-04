@@ -16,11 +16,11 @@
     },
     "arms": {
       "base": {
-        "exe": "C:/Users/Marko/AppData/Local/Temp/llmx-4a-step2/base.exe",
+        "exe": "<home>/AppData/Local/Temp/llmx-4a-step2/base.exe",
         "sha256": "f3c90571ed589e0c6cd8cfe62a3ca54cd3ccf09eab691a006566d9ec18a281a1"
       },
       "cand": {
-        "exe": "C:/Users/Marko/AppData/Local/Temp/llmx-4a-step2/cand.exe",
+        "exe": "<home>/AppData/Local/Temp/llmx-4a-step2/cand.exe",
         "sha256": "c10120a237ee020224485f2e633ad2468d6ee88ca52c8cc2c71d40ebc51a187c"
       }
     },
@@ -29,10 +29,10 @@
     "limits": "One model and one prompt. Host load is recorded, not controlled. This runner covers only the regression half of the bar, baseline against candidate. The external mx-llama.cpp floor is a separate matched comparison and is NOT run here; a step that passes this runner still has to clear that floor.",
     "max_tokens": 32,
     "measured_rounds": 15,
-    "model": "C:/Users/Marko/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+    "model": "<home>/.cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
     "model_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
     "order": "arms alternate within a round; order reverses on odd rounds",
-    "prompt": "C:/Users/Marko/AppData/Local/Temp/llmx-4a-step2/prompt.txt",
+    "prompt": "<home>/AppData/Local/Temp/llmx-4a-step2/prompt.txt",
     "prompt_sha256": "d1c26639d70e7fbc79ff93c15897d2fab6ba4f9d18af737f89b806d5e0effad7",
     "threads": 6,
     "warmup_rounds": 1

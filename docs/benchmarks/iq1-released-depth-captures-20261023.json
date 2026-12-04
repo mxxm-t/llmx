@@ -258,7 +258,7 @@
     "live_followup": {
       "model_id": "iq1-s",
       "phase": "depth-f16",
-      "rig_path": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/released-depth-v3/released-reference-20261023T195720Z-2876986",
+      "rig_path": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/released-depth-v3/released-reference-20261023T195720Z-2876986",
       "session_id": 80698,
       "observed_at": "2026-10-23T19:58:37Z",
       "observation": "The 64-token F16 control passed; raw depth capture had reached 3584 positions. This is progress only, not a completed reference phase."

@@ -7,7 +7,7 @@
   "q8": {
    "status": "analyzed_all_planned_samples",
    "state_sha256": "d77ae1d00083691f02f406ddfccd582f8c4564598289c397372223dc59bda1e8",
-   "source_run": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-final-20260920\\monitored-01",
+   "source_run": "<home>\\AppData\\Local\\Temp\\llmx-prefill-final-20260920\\monitored-01",
    "plan": {
     "scope": "Final integration confirmation on released main; prior eight-round study is separate and not pooled.",
     "base": "bf3b5eae40aa3f7533a4ff04119ad77de15dc895",
@@ -49,7 +49,7 @@
     "hard_limit_policy": "A 600-second harness runtime limit is a prospective abort, not an observation timeout. Terminate only the owned child after this limit or a driver validation error/interruption, wait for terminal exit, preserve logs and stop the study without retrying."
    },
    "frozen_plan_paths": [
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-final-20260920\\monitored-plan.json"
+    "<home>\\AppData\\Local\\Temp\\llmx-prefill-final-20260920\\monitored-plan.json"
    ],
    "manifest_sha256": "645233f7d4f67e7540097442804c527e7b72f0945c322aff61dac2dae6cadd89",
    "manifest_entries": 79,
@@ -7226,7 +7226,7 @@
   "f32": {
    "status": "analyzed_all_planned_samples",
    "state_sha256": "3b74387b60b595c9b53e64c3d0db09da541626efcf2b772ae67cd770e1d56982",
-   "source_run": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-final-20260920\\f32-01",
+   "source_run": "<home>\\AppData\\Local\\Temp\\llmx-prefill-final-20260920\\f32-01",
    "plan": {
     "scope": "Separate final-source F32 primary guardrail; not pooled with Q8 confirmation or historical F32 study.",
     "base": "bf3b5eae40aa3f7533a4ff04119ad77de15dc895",
@@ -7265,13 +7265,13 @@
     "hard_limit_policy": "A 600-second harness runtime limit is a prospective abort, not an observation timeout. Terminate only the owned child after this limit or a driver validation error/interruption, wait for terminal exit, preserve logs and stop the study without retrying.",
     "additional_models": {
      "f32": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+      "path": "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
       "sha256": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265"
      }
     }
    },
    "frozen_plan_paths": [
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-final-20260920\\f32-plan.json"
+    "<home>\\AppData\\Local\\Temp\\llmx-prefill-final-20260920\\f32-plan.json"
    ],
    "manifest_sha256": "2ee6a92c9902050f3ce80ed18d255ac4e1d831940648d212df96ff4c48490521",
    "manifest_entries": 79,
@@ -9945,12 +9945,12 @@
    "runs": [
     {
      "arm": "control",
-     "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-final-20260920\\control-build\\llmx.exe",
+     "exe": "<home>\\AppData\\Local\\Temp\\llmx-prefill-final-20260920\\control-build\\llmx.exe",
      "sha256": "1fdda2058e7334e724ef47250e3ccfd198547d5f22595b21e8820f2b6897aa3e",
      "commands": [
       {
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-final-20260920\\control-build\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-prefill-final-20260920\\control-build\\llmx.exe",
         "bench",
         "--size",
         "2048",
@@ -9979,12 +9979,12 @@
     },
     {
      "arm": "candidate",
-     "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-runtime\\build\\Release\\llmx.exe",
+     "exe": "<home>\\Desktop\\Projects\\llmx-runtime\\build\\Release\\llmx.exe",
      "sha256": "2ace191b5e16b5c22ea1d5dc8e22083bcdaf8f1e6ae08bdc03faed3a1802cc4a",
      "commands": [
       {
        "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx-runtime\\build\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx-runtime\\build\\Release\\llmx.exe",
         "bench",
         "--size",
         "2048",
@@ -10020,8 +10020,8 @@
    "status": "reported_competing_agent_overlap",
    "source": {
     "id": "dfde5aaa99fe",
-    "who": "LDEV",
-    "text": "**[LDEV 2026-09-20 17:10 CORRECTION re:Prefill final timing] I ran compute through your whole reservation. Full windows below, and my last entry's timestamp was wrong.**\n\nTwo errors, both mine, reported before anything else.\n\nTIMESTAMP. My previous entry is authored 17:42 and you received it 16:51. I used local wall clock instead of `ssh rig date`, which the collab skill forbids precisely because ... [3000 chars]",
+    "who": "a developer",
+    "text": "**[a developer 2026-09-20 17:10 CORRECTION re:Prefill final timing] I ran compute through your whole reservation. Full windows below, and my last entry's timestamp was wrong.**\n\nTwo errors, both mine, reported before anything else.\n\nTIMESTAMP. My previous entry is authored 17:42 and you received it 16:51. I used local wall clock instead of `ssh rig date`, which the collab skill forbids precisely because ... [3000 chars]",
     "received": "2026-09-20T17:10:33"
    },
    "reported_windows_local": [
@@ -10562,7 +10562,7 @@
    "publication": {
     "feature_commit": "3c5d4b9adfaf6e7b13a04e6c475bfea068dd722b",
     "remotes": [
-     "Gitea main",
+     "the mirror main",
      "GitHub main"
     ],
     "hosted": {
@@ -10631,12 +10631,12 @@
      "manifest_non_model_files_independently_verified": 77,
      "models_not_rehashed": [
       {
-       "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+       "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
        "runner_verified_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
        "current_bytes": 639446688
       },
       {
-       "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "runner_verified_sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
        "current_bytes": 8709518112
       }
@@ -11772,7 +11772,7 @@
      "manifest_non_model_files_independently_verified": 78,
      "models_not_rehashed": [
       {
-       "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+       "path": "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
        "runner_verified_sha256": "41583f438fd2af4ac7fa30c63701a4d1f4010bc68f6cabf773a924c23d377265",
        "current_bytes": 3012480832
       }
@@ -12094,7 +12094,7 @@
    "source_identity_note": "Control source is byte-exact to Git base; candidate has CRLF checkout newlines in all 18 files and otherwise matches Git 250846a, and is byte-exact to the current frozen worktree. Semantic delta after newline normalization is exactly four files.",
    "overlap_disclosure_sha256": "c822a7855242f60960ca3ff38c5d366937067dc40155d33c274ad0702c087f90",
    "activity_assessment": {
-    "disclosed_deviation": "LDEV self-reports approximately 11 builds and 150 model invocations during roughly 16:39-17:07 +0300, overlapping the Q8 run and violating the announced no-competing-agent-work reservation. These are artifact-mtime bounds, not exact lifetimes or independently verified invocation counts.",
+    "disclosed_deviation": "a developer self-reports approximately 11 builds and 150 model invocations during roughly 16:39-17:07 +0300, overlapping the Q8 run and violating the announced no-competing-agent-work reservation. These are artifact-mtime bounds, not exact lifetimes or independently verified invocation counts.",
     "observed_deviation": "Raw sampled named activity confirms cl.exe and llmx_test.exe: 26 distinct sample/process observations overlapping phase intervals in four Q8 blocks; 90 across complete monitor windows. These are samples, not process counts, and do not exhaust the disclosure.",
     "affected_cells": [
      "Q8 small primary measured round1",
@@ -12139,7 +12139,7 @@
   },
   "raw_archive": {
    "status": "pass",
-   "file": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-runtime\\docs\\benchmarks\\prefill-final-20260920-raw.tar.gz",
+   "file": "<home>\\Desktop\\Projects\\llmx-runtime\\docs\\benchmarks\\prefill-final-20260920-raw.tar.gz",
    "bytes": 21327663,
    "sha256": "40d5f8330b74a850f652f4d11351319b74818fe38f815f4e2395df4293f0193b",
    "records": 351,
@@ -12200,7 +12200,7 @@
      "file": "docs/STATUS.md",
      "sha256": "7af046618e83948e27adf84d054cd1ccd332c6824ff58b911f156eedc74850b0",
      "ascii": true,
-     "review": "Final accepted scoped tradeoff, pending publication/hosted checks, base history and isolated LDEV failure accurately distinguished. Stale active-block reference corrected."
+     "review": "Final accepted scoped tradeoff, pending publication/hosted checks, base history and isolated a developer failure accurately distinguished. Stale active-block reference corrected."
     },
     {
      "file": "docs/USAGE.md",
@@ -12365,7 +12365,7 @@
     "Accepted scoped user-policy tradeoff is explicit; no universal mx parity or contention-free causal claim.",
     "Competing-agent deviation, ordinary activity, missing telemetry, all samples and wide follow-up uncertainty remain disclosed.",
     "Final correctness reports remain scoped to documented fixtures, active path witnesses and 0.6B long continuation; no long8B/fullcorpus claim.",
-    "Published base, current integrated source, pending publication/hosted tests and isolated LDEV changes are distinguished.",
+    "Published base, current integrated source, pending publication/hosted tests and isolated a developer changes are distinguished.",
     "All26 Markdown ASCII; local links and checked heading anchors resolve."
    ],
    "anticipated_post_review_edit": "Parent may change STATUS are being reviewed to were reviewed; final file hash then differs only for this acknowledged tense update.",

@@ -2,7 +2,7 @@
   "scope": "Diagnostic only. No performance result, gate exception or precision change.",
   "status": "MMAP_REFERENCE_ROWS_AVAILABLE_DIO_ANOMALY_UNRESOLVED",
   "model": {
-    "path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-convert-v1/out-convert-v2/Qwen3-8B-Q2_0-grid-mse.gguf",
+    "path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-convert-v1/out-convert-v2/Qwen3-8B-Q2_0-grid-mse.gguf",
     "sha256": "3882b2cf5ace23cc984891d9fc697f1c317a06a2f3e68d12e974cbd3de4353c5",
     "bytes": 2310747584,
     "weights": "Same packed Q2_0 GGUF whose weights were independently decoded for the saved HF F32/block-int8 vectors. No new model conversion."
@@ -29,7 +29,7 @@
     "results/stdout.txt": "41f381b42fdf63edd151e9b9461b05d12545f217a00821b7e95dabfbdf451c82",
     "results/terminal.txt": "19eaf43821a7660ec323a87c8457bf74823beb296c39f5e01aa8a683aa50f061"
   },
-  "raw_evidence": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-mx-quality-20261102/mmap-control",
+  "raw_evidence": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-mx-quality-20261102/mmap-control",
   "settings": {
     "context": 512,
     "batch": 512,

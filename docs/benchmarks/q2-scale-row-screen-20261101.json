@@ -15,10 +15,10 @@
     ],
     "base_library_sha256": "1ae161d366a8e183f67f7cdb23cdeb7eab22397d171146f09760f1d1506fa194",
     "candidate_library_sha256": "e3975c9ce257039bdafa272a270e93011bd483f2f17234a92d2f33556c2ded94",
-    "base_source_tree_path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/source",
-    "candidate_source_tree_path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-scale-check-micro-v1/candidate/source",
-    "base_library_path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/build/libllmx-vulkan.a",
-    "candidate_library_path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-scale-check-micro-v1/candidate/build/libllmx-vulkan.a",
+    "base_source_tree_path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/source",
+    "candidate_source_tree_path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-scale-check-micro-v1/candidate/source",
+    "base_library_path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/build/libllmx-vulkan.a",
+    "candidate_library_path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-scale-check-micro-v1/candidate/build/libllmx-vulkan.a",
     "probe_path": "scratch/q2-scale-row-screen-20261101/probe.cpp",
     "probe_sha256": "6b01d2ca6de17fc2df6145025d5b2b4ac0c733adb90e6da8272b528b31200a79",
     "compile_script_sha256": "a52ec4f37f9b8c420b1e7832a403c88bf86c41b01828ed144f932c1ea8b87fad",
@@ -86,12 +86,12 @@
           "/dev/dri/renderD137",
           "/dev/dri/renderD132",
           "/dev/dri/renderD133",
-          "/zpool1/llmx-serve/flash-int-lm3/disk",
-          "/zpool1/models",
-          "/zpool1/llmx-serve/flash-int-lm3",
-          "/zpool1/llmx-serve/flash-int-lm3",
-          "/zpool1/models",
-          "/zpool1/llmx-serve/flash-int-lm3/disk"
+          "<pool>/llmx-serve/flash-int-lm3/disk",
+          "<pool>/models",
+          "<pool>/llmx-serve/flash-int-lm3",
+          "<pool>/llmx-serve/flash-int-lm3",
+          "<pool>/models",
+          "<pool>/llmx-serve/flash-int-lm3/disk"
         ],
         "errors": []
       },
@@ -117,12 +117,12 @@
           "/dev/dri/renderD137",
           "/dev/dri/renderD132",
           "/dev/dri/renderD133",
-          "/zpool1/llmx-serve/flash-int-lm3/disk",
-          "/zpool1/models",
-          "/zpool1/llmx-serve/flash-int-lm3",
-          "/zpool1/llmx-serve/flash-int-lm3",
-          "/zpool1/models",
-          "/zpool1/llmx-serve/flash-int-lm3/disk"
+          "<pool>/llmx-serve/flash-int-lm3/disk",
+          "<pool>/models",
+          "<pool>/llmx-serve/flash-int-lm3",
+          "<pool>/llmx-serve/flash-int-lm3",
+          "<pool>/models",
+          "<pool>/llmx-serve/flash-int-lm3/disk"
         ],
         "errors": []
       }

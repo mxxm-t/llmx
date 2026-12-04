@@ -100,7 +100,7 @@
     "settings": "CPU, six threads, auto dtype, F16 KV, auto loading for server and CLI",
     "check": "server.check_conversation, unchanged assertions; six turns, context 1024, 16 generated tokens per turn",
     "model": {
-      "path": "C:/Users/Marko/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-IQ4_NL.gguf",
+      "path": "<home>/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-IQ4_NL.gguf",
       "bytes": 381566656,
       "sha256": "f1b14e28a6de64f21672ddf2c8f24736c389da4c64ebf024b1204f4f43a4fd71",
       "revision": "50968a4468ef4233ed78cd7c3de230dd1d61a56b"
@@ -114,10 +114,10 @@
     },
     "owned_drained": true,
     "source_pins": {
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\server.py": "d2f3e10e42e3b32292adfebbb093525b3965d0caf4151da1679e39fec7969b18",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\common.py": "01877fcbe5d04c333baf28e4e5e61d2d2caffbfdd5121d1d39430eb3b42d7c1c",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\data\\baseline_perplexity.json": "7a7a310054bbcd6e4a558adea4f06f007fc0cee80766b6edacd14542cecef15c",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\check-reuse.py": "c037ffc93513f796b73994a3dbf8d62717d0c756985d210f2326a8bbd5d2caba"
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\server.py": "d2f3e10e42e3b32292adfebbb093525b3965d0caf4151da1679e39fec7969b18",
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\common.py": "01877fcbe5d04c333baf28e4e5e61d2d2caffbfdd5121d1d39430eb3b42d7c1c",
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\data\\baseline_perplexity.json": "7a7a310054bbcd6e4a558adea4f06f007fc0cee80766b6edacd14542cecef15c",
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\check-reuse.py": "c037ffc93513f796b73994a3dbf8d62717d0c756985d210f2326a8bbd5d2caba"
     },
     "raw_pins": {
       "plan.json": "39d768b99095dfdbfd68321b3fd09211e03ebb646c8c8b38df9e5bf2585de979",

@@ -3,31 +3,31 @@
  "scope": "Packed-format owner relocation E2 versus retained E1 candidate, not original unpack baseline or mx. Developmental preservation screen only.",
  "source_receipts": {
   "execution.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\execution.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\execution.json",
    "sha256": "df88d63e1db549e8625ddaa284724d01f8654c9870f1ba5faa92f1638c47ce81"
   },
   "screen-pins.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\screen-pins.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\screen-pins.json",
    "sha256": "457d7e23f029f4d2d9cabbaac79f0c9792954ad6e3d31c8d8552619d3eb38b70"
   },
   "source-delta.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\source-delta.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\source-delta.json",
    "sha256": "26f585761d0a71c36b4a6ead0380cc751f252ea36c24797d639dbfcc75407db3"
   },
   "plan.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\plan.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\plan.json",
    "sha256": "4d5c18a70788c86df15365c9559393244d233ed391f0b1ef5480577fe7d9ffc9"
   },
   "screen-identity/receipt.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\screen-identity\\receipt.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\screen-identity\\receipt.json",
    "sha256": "7ea36fbb78f58d9a74c57f7f3cf0004cbfdff657d2d92d13f8f779b8cfb149cf"
   },
   "screen-timing/receipt.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\screen-timing\\receipt.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\screen-timing\\receipt.json",
    "sha256": "8df9562831227b8e5a2af323bd78648d66b53c7b115c802aee85db906d30e721"
   },
   "screen-timing/analysis.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\screen-timing\\analysis.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-owner-20261024\\screen-timing\\analysis.json",
    "sha256": "aafd9e4947f5961e448e9d6291a08f5cccfbd7333dd79d185182c0bcbb56dac1"
   }
  },

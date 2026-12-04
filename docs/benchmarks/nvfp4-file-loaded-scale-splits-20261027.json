@@ -17,9 +17,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\startup-scale-cmake",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\startup-scale-cmake",
           "-DLLMX_HAS_BACKEND_VULKAN=OFF",
           "-DBUILD_TESTING=ON"
         ],
@@ -34,7 +34,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\startup-scale-cmake",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\startup-scale-cmake",
           "--config",
           "Release",
           "--parallel",
@@ -53,7 +53,7 @@
         "command": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\startup-scale-cmake",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\startup-scale-cmake",
           "-C",
           "Release",
           "-R",
@@ -86,7 +86,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\startup-scale-cmake",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\startup-scale-cmake",
           "--config",
           "Release",
           "--parallel",
@@ -105,7 +105,7 @@
         "command": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\startup-scale-cmake",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5e9-20261027\\build-integration\\startup-scale-cmake",
           "-C",
           "Release",
           "-R",
@@ -122,7 +122,7 @@
     "binary_sha256": "59b1d1a2e38feeb05bdf22885877339489200d55c16b1c7b016cf20d3155a4c2",
     "ended_unix": 1793095362.0319386
   },
-  "test_transcript": "Start testing: Oct 27 12:02 FLE Standard Time\n----------------------------------------------------------\n77/78 Testing: model-weight-scales\n77/78 Test: model-weight-scales\nCommand: \"C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-main5e9-20261027/build-integration/startup-scale-cmake/Release/llmx-model-weight-scales-test.exe\" \"C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-main5e9-20261027/build-integration/startup-scale-cmake/weight-scales-fixture.gguf\"\nDirectory: C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-main5e9-20261027/build-integration/startup-scale-cmake\n\"model-weight-scales\" start time: Oct 27 12:02 FLE Standard Time\nOutput:\n----------------------------------------------------------\nmodel weight scales: single-file mapped streamed MoE prompt/decode/follow-up pass\nmodel weight scales: single-file auto streamed MoE prompt/decode/follow-up pass\nmodel weight scales: cross-shard mapped streamed MoE prompt/decode/follow-up pass\nmodel weight scales: cross-shard auto streamed MoE prompt/decode/follow-up pass\nmodel weight scales: independent F32, tied head, layer/tensor split and load modes pass\n<end of output>\nTest time =   0.32 sec\n----------------------------------------------------------\nTest Passed.\n\"model-weight-scales\" end time: Oct 27 12:02 FLE Standard Time\n\"model-weight-scales\" time elapsed: 00:00:00\n----------------------------------------------------------\n\nEnd testing: Oct 27 12:02 FLE Standard Time\n",
+  "test_transcript": "Start testing: Oct 27 12:02 FLE Standard Time\n----------------------------------------------------------\n77/78 Testing: model-weight-scales\n77/78 Test: model-weight-scales\nCommand: \"<home>/Desktop/Projects/llmx/worktrees/nvfp4-main5e9-20261027/build-integration/startup-scale-cmake/Release/llmx-model-weight-scales-test.exe\" \"<home>/Desktop/Projects/llmx/worktrees/nvfp4-main5e9-20261027/build-integration/startup-scale-cmake/weight-scales-fixture.gguf\"\nDirectory: <home>/Desktop/Projects/llmx/worktrees/nvfp4-main5e9-20261027/build-integration/startup-scale-cmake\n\"model-weight-scales\" start time: Oct 27 12:02 FLE Standard Time\nOutput:\n----------------------------------------------------------\nmodel weight scales: single-file mapped streamed MoE prompt/decode/follow-up pass\nmodel weight scales: single-file auto streamed MoE prompt/decode/follow-up pass\nmodel weight scales: cross-shard mapped streamed MoE prompt/decode/follow-up pass\nmodel weight scales: cross-shard auto streamed MoE prompt/decode/follow-up pass\nmodel weight scales: independent F32, tied head, layer/tensor split and load modes pass\n<end of output>\nTest time =   0.32 sec\n----------------------------------------------------------\nTest Passed.\n\"model-weight-scales\" end time: Oct 27 12:02 FLE Standard Time\n\"model-weight-scales\" time elapsed: 00:00:00\n----------------------------------------------------------\n\nEnd testing: Oct 27 12:02 FLE Standard Time\n",
   "static_checks": {
     "docs": "pass",
     "dead-code": "pass"

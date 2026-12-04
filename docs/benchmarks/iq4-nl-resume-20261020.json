@@ -5,7 +5,7 @@
   "adapted_checkpoint": "46a34479e",
   "scope": "Focused local CPU support recovery. No GPU, full gate, performance campaign, reference regeneration, transfer or public operation.",
   "binary": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq4-nl-20261020\\build-iq4\\Release\\llmx.exe",
+    "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq4-nl-20261020\\build-iq4\\Release\\llmx.exe",
     "version": "llmx 0.1.0+gc9c426f8d1b2.dirty numerics 19169764fcad2934",
     "sha256": "bc852e9f42dba7fdb8d50f8920681b0aa7abcfb063877704117cb33f60547b57"
   },

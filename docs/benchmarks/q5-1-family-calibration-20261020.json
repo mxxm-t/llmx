@@ -1773,11 +1773,11 @@
   "original_class_data_unchanged": true,
   "proposal_file_sha256": "05bda2e7aaaee6a52a7bf564d35036d84eba84ddd65fc16aa41edd723fc5834f",
   "source_hashes": [
-    "523e1b2fe000a678b877cd1552039eb5340b1d614d8e59ef69cab49345c40c4b  /zpool1/llmx-xdev-quant-20261020/q5-c9309c3da/tools/calibrate_dtype.py",
-    "b07ac687eb920574014fe76c366c5505f07c88e036d407ad4f3f4873ceabb8fe  /zpool1/llmx-xdev-quant-20261020/q5-c9309c3da/tools/gen_baseline.py",
-    "950b5e94e228219c50041323c21d4f02864479200ffb7bb571f9dbde9e000549  /zpool1/llmx-xdev-quant-20261020/q5-c9309c3da/tests/block_fixture.py",
-    "be5d07eae6db9bf88d44921083500252dfd4e5f13a58bd409de9dcd14afb792d  /zpool1/llmx-xdev-quant-20261020/q5-c9309c3da/tests/q5_1.py",
-    "dbe0f1b01d12f992529d7226c2733b0eb9d74ba1ec6aacb1a78228c36dd5e9bf  /zpool1/llmx-xdev-quant-20261020/q5-c9309c3da/tests/data/dtype_budget.json"
+    "523e1b2fe000a678b877cd1552039eb5340b1d614d8e59ef69cab49345c40c4b  <pool>/llmx-xdev-quant-20261020/q5-c9309c3da/tools/calibrate_dtype.py",
+    "b07ac687eb920574014fe76c366c5505f07c88e036d407ad4f3f4873ceabb8fe  <pool>/llmx-xdev-quant-20261020/q5-c9309c3da/tools/gen_baseline.py",
+    "950b5e94e228219c50041323c21d4f02864479200ffb7bb571f9dbde9e000549  <pool>/llmx-xdev-quant-20261020/q5-c9309c3da/tests/block_fixture.py",
+    "be5d07eae6db9bf88d44921083500252dfd4e5f13a58bd409de9dcd14afb792d  <pool>/llmx-xdev-quant-20261020/q5-c9309c3da/tests/q5_1.py",
+    "dbe0f1b01d12f992529d7226c2733b0eb9d74ba1ec6aacb1a78228c36dd5e9bf  <pool>/llmx-xdev-quant-20261020/q5-c9309c3da/tests/data/dtype_budget.json"
   ],
   "routing_diagnostic": {
     "scope": "Independent HF routing diagnostic only; no candidate output or acceptance change",
@@ -1891,6 +1891,6 @@
     ],
     "interpretation": "The intervention fixes only the selected expert sets; current rounded-run router scores still set their normalized weights."
   },
-  "raw_artifacts": "/zpool1/llmx-xdev-quant-20261020/q5-c9309c3da/build/q5-family-calibration-20261020",
+  "raw_artifacts": "<pool>/llmx-xdev-quant-20261020/q5-c9309c3da/build/q5-family-calibration-20261020",
   "limits": "Large intrinsic int8 MoE routing sensitivity requires review before activating its family envelope; original F32, range, identity and real-file gates unchanged."
 }

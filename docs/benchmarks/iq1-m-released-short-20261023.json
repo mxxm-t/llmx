@@ -58,7 +58,7 @@
     "build_log_sha256": "3b059f8273f83108af052b4ab11a4cd32661c374eab4cad6d39e01c47dd3e005"
   },
   "model": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-models\\Qwen3-0.6B-UD-IQ1_M.gguf",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-models\\Qwen3-0.6B-UD-IQ1_M.gguf",
     "bytes": 220754624,
     "sha256": "7b3e7f1ba1b743d9f97c4c8fe926cf92b0ac1902cb4a99309fe58b3bdd30d33b"
   },
@@ -101,19 +101,19 @@
       "stderr": "build-quant-resume-20261020/iq1-m-released-short-consumers-v1/cpu-f32.stderr",
       "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
         "-X",
         "utf8",
         "-u",
         "tests/baseline.py",
         "--exe",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-integrated-20261023\\build-integrated-vulkan\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-integrated-20261023\\build-integrated-vulkan\\Release\\llmx.exe",
         "--device",
         "cpu",
         "--file-exact",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-m-short-6g-v1\\completed\\short-f32",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-m-short-6g-v1\\completed\\short-f32",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-models\\Qwen3-0.6B-UD-IQ1_M.gguf"
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-models\\Qwen3-0.6B-UD-IQ1_M.gguf"
       ],
       "test_configuration": {
         "LLMX_DEVICE": "cpu",
@@ -162,19 +162,19 @@
       "stderr": "build-quant-resume-20261020/iq1-m-released-short-consumers-v1/radeon-vii-f32.stderr",
       "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
         "-X",
         "utf8",
         "-u",
         "tests/baseline.py",
         "--exe",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-integrated-20261023\\build-integrated-vulkan\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-integrated-20261023\\build-integrated-vulkan\\Release\\llmx.exe",
         "--device",
         "vulkan:0",
         "--file-exact",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-m-short-6g-v1\\completed\\short-f32",
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-m-short-6g-v1\\completed\\short-f32",
         "--model",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-models\\Qwen3-0.6B-UD-IQ1_M.gguf"
+        "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-released-models\\Qwen3-0.6B-UD-IQ1_M.gguf"
       ],
       "test_configuration": {
         "LLMX_DEVICE": "vulkan:0",

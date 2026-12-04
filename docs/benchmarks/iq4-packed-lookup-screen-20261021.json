@@ -2,7 +2,7 @@
   "scope": "Shared lookup diagnostic on retained XS archives; product branch is main-based and does not include XS support.",
   "native": {
     "scope": "XS retained-source diagnostic with only the shared packed lookup helper replacement; product optimization branch remains independently main-based.",
-    "rig_root": "/zpool1/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021",
+    "rig_root": "<pool>/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021",
     "source_count": 2104,
     "changed_source": [
       "src/backends/vulkan/shaders/qdecode.glsl"
@@ -22,7 +22,7 @@
           "--name",
           "llmx-xdev-iq4-packed-build",
           "--cidfile",
-          "/zpool1/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021/build/container.cid",
+          "<pool>/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021/build/container.cid",
           "--label",
           "llmx.iq4-packed=llmx-xdev-iq4-packed-build",
           "--network",
@@ -43,9 +43,9 @@
           "--tmpfs",
           "/tmp:rw,size=256m",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021/src:/w",
+          "<pool>/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021/src:/w",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021:/probe",
+          "<pool>/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021:/probe",
           "-e",
           "XDG_CACHE_HOME=/tmp/llmx-test-cache",
           "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
@@ -110,7 +110,7 @@
           "--name",
           "llmx-xdev-iq4-packed-test",
           "--cidfile",
-          "/zpool1/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021/test/container.cid",
+          "<pool>/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021/test/container.cid",
           "--label",
           "llmx.iq4-packed=llmx-xdev-iq4-packed-test",
           "--network",
@@ -131,9 +131,9 @@
           "--tmpfs",
           "/tmp:rw,size=256m",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021/src:/w",
+          "<pool>/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021/src:/w",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021:/probe",
+          "<pool>/llmx-xdev-quant-20261020/iq4-packed-lookup-20261021:/probe",
           "-e",
           "XDG_CACHE_HOME=/tmp/llmx-test-cache",
           "--device",
@@ -1933,7 +1933,7 @@
       "cli_sha256": "9612c51fed25731fee8b4df08d14c87e40c63f818837f200204f59a207300e26",
       "result": "PASS: docs zero findings/21 planted faults; dead-code five listed findings/18 planted faults."
     },
-    "path": "C:/Users/Marko/Desktop/Projects/llmx/build-quant-resume-20261020/iq4-packed-lookup/product-review.json",
+    "path": "<home>/Desktop/Projects/llmx/build-quant-resume-20261020/iq4-packed-lookup/product-review.json",
     "dated_supplement": {
       "date": "2026-10-21",
       "method": "Reconciled the changed STATUS, evidence record and Vulkan source-owner page against Windows logs, retained identity/profile diagnostics and the exact 175-module audit; unchanged pages rely on the original 115-page review. Final landing-timing summary, plan, call record, activity samples, launch result and product-evidence carry-forward were checked against the exact 2b9e/5b builds and raw artifact hashes.",
@@ -3703,6 +3703,6 @@
     ],
     "source_review": "PASS: existing qdecode owner; exact16codebook values, activation policy, arithmetic order and range repair retained.",
     "evidence_review": "Six raw artifact hashes, all11main/candidate timing cells and separatemx pair verified; all applicable local and hosted checks pass.",
-    "cleanup": "Verify public main before deleting unchanged gate/iq4-lookup-20261021; no Gitea push."
+    "cleanup": "Verify public main before deleting unchanged gate/iq4-lookup-20261021; no the mirror push."
   }
 }

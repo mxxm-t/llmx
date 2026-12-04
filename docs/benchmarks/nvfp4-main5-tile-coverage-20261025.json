@@ -10,7 +10,7 @@
   },
   "native_run": {
     "command": [
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-main5-vulkan\\Release\\llmx-nvfp4-test.exe",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-main5-vulkan\\Release\\llmx-nvfp4-test.exe",
       "--vulkan"
     ],
     "started_epoch": 1792958049.6779284,
@@ -56,7 +56,7 @@
     "argv": [
       "cmake",
       "--build",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-main5-vulkan",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-main5-20261025\\build-main5-vulkan",
       "--config",
       "Release",
       "--target",

@@ -35,7 +35,7 @@
     "candidate-test": "29eca0dcb62747a261a230ffa5d87bdb57e06fd4e0f607d16c203fcb1e41360f"
   },
   "archive": {
-    "path": "/opt/claude-work/llmx-p2-x-mxfp4-vulkan/vulkan-activation-permanent-packed-20260927.tar.gz",
+    "path": "<work>/llmx-p2-x-mxfp4-vulkan/vulkan-activation-permanent-packed-20260927.tar.gz",
     "sha256": "af8ba97090106ab8ead80efdefdbdbafebb7410ec07ca8cecfaaf7a209abfa38",
     "size": 1044105
   }

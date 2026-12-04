@@ -48,7 +48,7 @@
   "next": "Independent HF control rounding incoming K/V to F16 before cache update and attention, with F32 attention arithmetic. No limit change or default gate waiver.",
   "runtime_and_inputs_unchanged": true,
   "owned_capture_and_comparison_containers_removed": true,
-  "remote_root": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/kv-f32-control-v1",
+  "remote_root": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/kv-f32-control-v1",
   "artifacts": {
     "probe-source.diff": "456650f2b4994fc14f18eaf2181c85b4912acbed0b5287a723f07f1f9e5a3fdb",
     "capture/execution.json": "18c286b01120dc95eb583dfbed2ba8ab9caf1a5b52c36b43f4cde683e3eb3666",

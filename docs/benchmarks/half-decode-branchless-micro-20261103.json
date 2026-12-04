@@ -2048,11 +2048,11 @@
     "driver": "7ad998b763b899649facdb4e53ac37d666dff372e84184accc0d19508e8c55e1  /usr/lib/x86_64-linux-gnu/libvulkan_radeon.so\nbbd6827e9fe418e9b9740aea57ce6d21fcea03e9876b4b17835c5a9c58f849fc  /usr/lib/x86_64-linux-gnu/libvulkan.so.1\n",
     "old_libs": {
       "A": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/half-decode-native-20261103/build-results/build-candidate/libllmx-vulkan.a",
+        "path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/half-decode-native-20261103/build-results/build-candidate/libllmx-vulkan.a",
         "sha256": "caf97f758305baf89cd84ba2dd50454304789cd511949ee71710de04938d8b0f"
       },
       "main": {
-        "path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/half-decode-native-20261103/build-results/build-main/libllmx-vulkan.a",
+        "path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/half-decode-native-20261103/build-results/build-main/libllmx-vulkan.a",
         "sha256": "18219527888e419363b6e60edb813850c41c6b65cc0ec780fda6309ec8909d3a"
       }
     },

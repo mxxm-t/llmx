@@ -29,8 +29,8 @@
     "separate_explicit_int8_arm": "failed top-5; retained unchanged in the original record"
   },
   "artifact_comparison": {
-    "old_tested_generated_modules": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-int8-center-2row-validation-v1/cli-out/generated/vulkan",
-    "new_native_int8_generated_modules": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-int8-build-v1/out/generated/vulkan",
+    "old_tested_generated_modules": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-int8-center-2row-validation-v1/cli-out/generated/vulkan",
+    "new_native_int8_generated_modules": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-int8-build-v1/out/generated/vulkan",
     "old_source_tree_sha256": "80dfb113c7a1ce9d895b4552a85715d8019577cad178e45c42d337ce66a4dec0",
     "new_source_base": "91e36cf6fa8eba4a55696f775a376f5da731be23",
     "new_source_archive_sha256": "824facc08be0ab8ba96e63ecbc0d3b13d16c0049fb3ece4329242a3cdc53ea30",

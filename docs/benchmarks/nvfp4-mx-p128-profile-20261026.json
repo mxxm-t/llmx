@@ -648,7 +648,7 @@
   },
   "prior_debug_dispatch": {
     "scope": "Prior debug capture only; original context assertion failed. No timing or context claim.",
-    "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/mx-comparison/main730-performance-v2/mx-debug-p128.stderr",
+    "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/mx-comparison/main730-performance-v2/mx-debug-p128.stderr",
     "bytes": 278929923,
     "dispatch_record_count": 212,
     "mapped_shape_split_groups": [
@@ -1008,7 +1008,7 @@
       "receipt": "docs/benchmarks/nvfp4-mx-dispatch-build-20261026.json",
       "receipt_sha256": "70b282bb82097684c0e052677a85beba71f0375608a92c4d5c66edff078d6040",
       "debug_vulkan_library_sha256": "28f26c37938f91704ff1831050bc0ffd01a3181ebc8f6afb8ce4d2d6817905ff",
-      "reference_build": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/mx-context-warmup-build/build",
+      "reference_build": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/mx-context-warmup-build/build",
       "reference_benchmark_binary_sha256": "5824cbde1e95295f3434e44f90a0b03833b3d9481a6c85f005824d74745838aa",
       "reference_timed_vulkan_library_sha256": "174f770194974d53f587ae2beed0a79b11cb79a3465059a08c7032b42d27b2b9",
       "context_warmup": "same pinned MX context/warmup plan; debug capture itself failed its post-run context assertion",
@@ -1050,7 +1050,7 @@
     }
   },
   "activity": {
-    "helper": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-main7ac-20261026\\build-integration\\mx-comparison-v4\\performance_summary.py",
+    "helper": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-main7ac-20261026\\build-integration\\mx-comparison-v4\\performance_summary.py",
     "helper_sha256": "aaf8ff34e4110e7c541e2eb26c3c14b11a62d94ae73a3567e2f9823a14cf6a0a",
     "samples": 83,
     "intervals": 82,

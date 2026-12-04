@@ -3,11 +3,11 @@
  "scope": "TQ same-file matched MI50 Vulkan screen. All 40 planned calls retained. PP and TG have independent empty histories, so their summed times are not request latency. No ROCm, existing-path regression, or full qualification result.",
  "source_receipts": {
   "analysis": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\analysis.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\analysis.json",
    "sha256": "07646f2695b75d86303a976da980e20152fdb9d606b9e161fe97efe11e3066ea"
   },
   "matched_build_audit": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-matched-build-prep-v1\\run-40088982736\\build-audit.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-matched-build-prep-v1\\run-40088982736\\build-audit.json",
    "sha256": "5e7121020502a074c7f06476a6687b6740c196cf36d8618a8da745b8ed472984"
   }
  },
@@ -71,7 +71,7 @@
  "oom_killed": false,
  "execution_image": {
   "id": "sha256:ac4b0b5da16647efbccba9e5799e24554a1e3813d205bc68e855523d65526725",
-  "equivalence_receipt": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-build-40088982736/image-equivalence.json",
+  "equivalence_receipt": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-build-40088982736/image-equivalence.json",
   "equivalence_receipt_sha256": "e2a61e2e8ba2cf3b22a825620516154dd2dbe52a5c3ca3ab8e1b5a0d7ee793f3",
   "proof": {
    "loaded_manifest_sha256": "ac4b0b5da16647efbccba9e5799e24554a1e3813d205bc68e855523d65526725",
@@ -81,7 +81,7 @@
   "interpretation": "The rig-reported OCI manifest ID is distinct from the hosted config ID. The pinned equivalence receipt binds the manifest digest to the hosted config digest, hashes the exact config and manifest bytes, and matches all rootfs diff IDs and semantic execution configuration. This establishes identical image content for execution, not any performance conclusion."
  },
  "candidate": {
-  "root": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-build-40088982736/arms/candidate-build",
+  "root": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-build-40088982736/arms/candidate-build",
   "build": ".",
   "source": "source",
   "execution": "build-result.json",
@@ -92,9 +92,9 @@
   "config_sha256": "cffa6da5cbbeb9d258e8ed6d4505d16a512511ae681cc798d3afb30dea978749"
  },
  "mx_wrapper": {
-  "receipt": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-wrapper-build-v1/compile-receipt.json",
+  "receipt": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-wrapper-build-v1/compile-receipt.json",
   "receipt_sha256": "b778b79daad6cc27a4d8e52c1d439b94a4ba4e058f02e53c9e3880a26ef7fd9c",
-  "binary": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-wrapper-build-v1/mx-cli-bench-vulkan",
+  "binary": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-wrapper-build-v1/mx-cli-bench-vulkan",
   "binary_sha256": "433f99767ea451942ec9a3a1bae99b7fb76bdc26009a6202c49608da941e90fc",
   "image_id": "sha256:ac4b0b5da16647efbccba9e5799e24554a1e3813d205bc68e855523d65526725",
   "mx_revision": "c4d12e2c0094c9028318bed5bb1a30bb48f8a35b",
@@ -108,9 +108,9 @@
    "bin/libllama-common.so": "7406c4537780c9b9cc4e01a335a7b5e4b049d55acd245e557ea9141d063faeaa",
    "bin/libllama.so": "010735191aab5ba1abf864b2c40231da76965d62e8f465c40178cc101a6897a6"
   },
-  "header_manifest": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-wrapper-build-v1/wrapper-headers.json",
+  "header_manifest": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-wrapper-build-v1/wrapper-headers.json",
   "header_manifest_sha256": "fe9d326207d727a5b14497c577c8f9a8711b93072138d8e7c8e1a7fbc4b673b9",
-  "header_archive": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-wrapper-build-v1/wrapper-headers.tar",
+  "header_archive": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/hosted-wrapper-build-v1/wrapper-headers.tar",
   "header_archive_sha256": "6ce2deb08d203f482f8cfdf921bdfd1d5e4d69cfa499febde6fee23202fba2f9",
   "source_archive_sha256": "deef5ae289239d8816d8db5cba845120c13a0bf7b7594a32ccadf1498b0efefa"
  },
@@ -120,18 +120,18 @@
   "uuid": "00000000-c900-0000-0000-000000000000",
   "driver": "Mesa 25.0.7-2+deb13u1",
   "name": "RADV VEGA20",
-  "note": "Freshly verified physical GPU8 = PCI c9 = renderD130, default clocks and no clients. Exact-image enumeration confirms the UUID and driver. Production owns GPUs0-3, LDEV owns4-7."
+  "note": "Freshly verified physical GPU8 = PCI c9 = renderD130, default clocks and no clients. Exact-image enumeration confirms the UUID and driver. Production owns GPUs0-3, a developer owns4-7."
  },
  "models": [
   {
    "label": "TQ1_0",
-   "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/models/Qwen3-0.6B-TQ1_0.gguf",
+   "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/models/Qwen3-0.6B-TQ1_0.gguf",
    "sha256": "e505d615403d960c79f3a970912c61e41bf32f33e0ec29060fe265fbabdc9812",
    "bytes": 314252544
   },
   {
    "label": "TQ2_0",
-   "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/models/Qwen3-0.6B-TQ2_0.gguf",
+   "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/models/Qwen3-0.6B-TQ2_0.gguf",
    "sha256": "047d7f218e106cbd421c21e6f2a81b188cf6f47bcc1044e5cc0be5d194ac3f0a",
    "bytes": 334896384
   }
@@ -1225,39 +1225,39 @@
   "scope": "Instrumented model TG256 GPU timing and static shader resource statistics, not uninstrumented speed or measured occupancy/bandwidth.",
   "receipt_pins": {
    "activity.jsonl": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\activity.jsonl",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\activity.jsonl",
     "sha256": "c233533f100d7cec857c4791b5c69841e3d3d7ef6a5c7c8f5fe305bd06feb379"
    },
    "audit.json": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\audit.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\audit.json",
     "sha256": "c29e8f589f08c6223beb0f5c8d29a2f2a71a39ffd05ae8140f6d0ef22dbdd985"
    },
    "monitor.log": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\monitor.log",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\monitor.log",
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
    },
    "monitor.stop": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\monitor.stop",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\monitor.stop",
     "sha256": "a11c3d917a2149a4b548217038bc8f2dd2130a1966e0c7af5c4225d81f25a8c3"
    },
    "receipt.json": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\receipt.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\receipt.json",
     "sha256": "35e7158785872d0bff305812f986d548ee98e9f9c8da4d90663256f34644c005"
    },
    "TQ1_0.stderr": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\TQ1_0.stderr",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\TQ1_0.stderr",
     "sha256": "e8bb500dd7d5146ffcb5368b98e4463a35a217da79fb8e7ae873a1b9428d4045"
    },
    "TQ1_0.stdout": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\TQ1_0.stdout",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\TQ1_0.stdout",
     "sha256": "3ad1b4f7ac216a8e2daddf6f19befd479c1fa755465ce759eb38425f7f7104e2"
    },
    "TQ2_0.stderr": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\TQ2_0.stderr",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\TQ2_0.stderr",
     "sha256": "78e7775de861bf374de3952e85f563243cd5077c519c224d1d6c8d7e142afe71"
    },
    "TQ2_0.stdout": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\TQ2_0.stdout",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hosted-timing-prep-v1\\model-profile-v1\\TQ2_0.stdout",
     "sha256": "7d78e8879798ad2e8cc9f39a7cd802f1200399c8db61ff13edfc59c60011cf51"
    }
   },

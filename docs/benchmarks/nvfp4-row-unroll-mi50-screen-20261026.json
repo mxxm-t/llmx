@@ -394,11 +394,11 @@
     "candidate": {
       "binaries": {
         "llmx": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/row-unroll-20261026/candidate/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/row-unroll-20261026/candidate/build/llmx",
           "sha256": "b1512b135ba4422627577207003d530868f5d704bb491f81d864392729e83bcf"
         },
         "llmx-nvfp4-test": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/row-unroll-20261026/candidate/build/llmx-nvfp4-test",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/row-unroll-20261026/candidate/build/llmx-nvfp4-test",
           "sha256": "74c598711b115051c380877df18cf9f154dd3329599d355549833f68c310ea7a"
         }
       },
@@ -410,11 +410,11 @@
     "control": {
       "binaries": {
         "llmx": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx",
           "sha256": "f363fd8e588edf7f09bc9adf5d8962d1f80f7371cc800047ac43b984bfb0f732"
         },
         "llmx-nvfp4-test": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx-nvfp4-test",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/candidate/build/llmx-nvfp4-test",
           "sha256": "d00d61b2fdd789af66d5d2450be3af48cde008bae347e4f8cbac05227f5b8104"
         }
       },
@@ -528,7 +528,7 @@
   ],
   "model": {
     "bytes": 578052704,
-    "path": "/zpool1/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+    "path": "<pool>/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
     "sha256": "71a0a29da9481f51d8e301f8ffb67feec1627cd18e92183a1f3918b0a7c35728"
   },
   "retained_artifacts": {

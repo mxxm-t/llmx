@@ -41,9 +41,9 @@
     "scope": "Independent F32 reference outputs only; no candidate comparison"
   },
   "pins": {
-    "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/clean-depth-capture-v3/probes/f32-probe": "6861305e727d287526793edcc42e6ea16c594cc890ca5aca01961b96b01d2a84",
-    "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/models/Qwen3-0.6B-TQ1_0.gguf": "e505d615403d960c79f3a970912c61e41bf32f33e0ec29060fe265fbabdc9812",
-    "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/clean-depth-capture-v3/fixtures/depth-raw.json": "d25ed7ec8183544a44bd35e1264edee51ae34a6ef0155e139dc51ccb958411d3"
+    "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/clean-depth-capture-v3/probes/f32-probe": "6861305e727d287526793edcc42e6ea16c594cc890ca5aca01961b96b01d2a84",
+    "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/models/Qwen3-0.6B-TQ1_0.gguf": "e505d615403d960c79f3a970912c61e41bf32f33e0ec29060fe265fbabdc9812",
+    "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/clean-depth-capture-v3/fixtures/depth-raw.json": "d25ed7ec8183544a44bd35e1264edee51ae34a6ef0155e139dc51ccb958411d3"
   },
   "capture_sha256": "0a2e32996b7027d8040713a8026e411d9e978f78becfe03503036246baee4742",
   "complete_sha256": "6aa08ba44d4d299254f948a22fde86d0a5a4597cdcc514d98ad10c59dc0da9f4",
@@ -51,7 +51,7 @@
   "numerical_limits_changed": false,
   "remaining_cpu_f32_continuation": {
     "status": "three cells running serially; no results",
-    "path": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/cpu-f32-rig-raw-v1/continuation-v2",
+    "path": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/tq-existing-path-v1/cpu-f32-rig-raw-v1/continuation-v2",
     "cpu_set": "0-3",
     "quota": 4,
     "memory_cap_gib": 10,

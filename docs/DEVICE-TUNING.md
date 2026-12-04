@@ -15,7 +15,7 @@ Profile before changing a hot path and keep the trace: the rocm-perfetto-profile
 ### Source keys (2026-11-23)
 
 Sources are abbreviated in the sections below.
-D:N is line N of the shared devlog `collab/llmx/devlog.md`, A:N line N of its archive `devlog-archive-20261120.md`, and I:N line N of the ideas ledger `collab/llmx/ideas.md`, all on the rig under `/opt/claude-work/`.
+D:N is line N of the shared devlog `collab/llmx/devlog.md`, A:N line N of its archive `devlog-archive-20261120.md`, and I:N line N of the ideas ledger `collab/llmx/ideas.md`, all on the rig under `<work>/`.
 A bare stream name such as keff33 is that stream's directory there (its `handoff.md` and `out/`); a hex string is an llmx commit.
 Percent of HBM always names its denominator: the MI50's nominal 1024 GB/s, or a measured read ceiling.
 
@@ -120,7 +120,7 @@ The hardware sheet for kernel work on the R9700 (Navi 48, RDNA4), written before
 Every number says where it comes from: **DS** is an AMD datasheet or AMD document, **2nd** a secondary site quoting one, **ISA** the LLVM AMDGPU sources or AMD's matrix instruction calculator, **F** a formula from those, and **M** a measurement by the r97spec1 probes.
 The probes are HIP kernels built with TheRock 10.1 `hipcc` for gfx1201 and run through the driver's `amdhip64_7.dll` (HIP runtime 7.2), and Vulkan shaders run on the AMD proprietary driver 26.6.4 (LLPC, driverVersion 2.0.331), on the R9700 sandbox box (rocm:1, vulkan:0), at default clocks.
 Sources, logs and the box commands are in r97spec1 (`hip/`, `vk/`, `out/run2.log`, `out/vk4.log`); peak rates are the best of five timed launches (six in Vulkan) of a kernel of 3 to 24 ms, memory and clock runs the best of two or three; logs `out/run2.log`, `out/vk4.log` and, with random operands and buffers, `out/run3.log`.
-HIP lists one R9700 (rocm:1); Vulkan lists it twice with one device UUID, a duplicate driver entry of the same card (per COORD), and the probes take the first.
+HIP lists one R9700 (rocm:1); Vulkan lists it twice with one device UUID, a duplicate driver entry of the same card (per the coordinator), and the probes take the first.
 
 ### Specs
 
@@ -234,14 +234,14 @@ Its HIP backend runs quantized products as int8 WMMA MMQ on RDNA4 (PR 17156) wit
 ### Implications for llmx
 
 1. **Prompt tile: f16 WMMA first, int8 as the opt-in.**
-   The default f16 class has a 191 T/s matrix peak, four times the packed VALU rate, and Vulkan exposes it now; R97TUNE1's cooperative-matrix Q8_0 tile measured 47.7 TFLOPS on 1024 x 4096 x 512 (`r97tune/cm1.log`), 25% of it.
+   The default f16 class has a 191 T/s matrix peak, four times the packed VALU rate, and Vulkan exposes it now; a developer's cooperative-matrix Q8_0 tile measured 47.7 TFLOPS on 1024 x 4096 x 512 (`r97tune/cm1.log`), 25% of it.
    int8 cooperative matrix is fully exposed in Vulkan at twice that peak (350-357 T/s measured with random operands) and stays an opt-in under docs/PRECISION.md.
    A dependent WMMA takes about 28 cycles against 16 to issue, so a tile keeps at least two independent accumulators a wave.
 2. **Ridge: the matrix cores need wide tiles or cache-resident weights.**
    At 195 T/s over the 620 GB/s DRAM read the ridge is about 315 operations a byte, so a weight read from DRAM is compute-bound only above about 89 prompt rows for Q4_K and 167 for Q8_0 in f16, and about 160 and 300 in int8 at 352 T/s (Where prefill crosses to compute-bound, below, gives the method).
    From the caches, at 4.6 TB/s or more up to 32 MiB (a lower bound), the ridge falls to about 42 operations a byte or less, so a tile order that rereads weight panels from them matters more here than on the MI50.
 3. **Shared memory is 32 KiB in Vulkan on the AMD driver.**
-   A Vulkan tile there has half the shared memory a HIP kernel gets (RADV's limit is not measured), so staging both operands in LDS limits the tile; loading B straight from global memory into the matrix operand, as R97TUNE4's xh candidate does, is the direction.
+   A Vulkan tile there has half the shared memory a HIP kernel gets (RADV's limit is not measured), so staging both operands in LDS limits the tile; loading B straight from global memory into the matrix operand, as a developer's xh candidate does, is the direction.
 4. **Choose the subgroup size per type.**
    With random operands f16 cooperative matrix ran 6% faster at subgroup 64 and int8 1-2% faster at 32; FP32 FMA and the dot instructions run 1.7-1.9x faster in wave64 than as single VOP3 in wave32, about the rate VOPD pairs give in wave32, and v_pk_fma_f16 gains nothing from either.
    LDS reads ran 25-30% faster in CU mode than in the default WGP mode.
@@ -373,7 +373,7 @@ None of these is probed today; the MI50 values above come from separate microben
 | Tile row state in registers | `llmx_attention_tile` and `llmx_attention_tile256` had no launch bound, so gfx9 assumed 1024 threads, held a thread at 64 VGPRs and kept the rows' query, accumulator and total in scratch (36 and 408 B a lane); on wave64 every loop is unrolled (`LLMX_UNROLL`) and the tiles are held to three and two waves a SIMD (`LLMX_TILE_BOUNDS`): 128 wide 82 VGPRs and no scratch, 256 wide 128 VGPRs and 132 B, same bits; wave32 and CUDA keep main's code | ms main to branch, one MI50: 256 wide, 6/1 heads, 512 rows at depth 16384 38.46 to 16.47, 512 at depth 0 0.991 to 0.515, 16384 at depth 0 574.5 to 203.6; 128 wide, 512 at depth 16384 32/8 heads 34.71 to 31.19, 8/2 11.40 to 10.41, 512 at depth 0 32/8 0.667 to 0.594, 16384 at depth 0 8/2 125.4 to 115.3 | attention_tile, attention_tile256, one MI50 ROCm | STATUS.md, Prompt attention tiles in registers on gfx9 |
 | Convolution head on the waves the sum leaves idle | in a one-row llmx_conv_ring_sum, waves 2-3 copy the ring slot, load the weights and form every tap but the current one while waves 0-1 push and take; the summed row stays in shared memory for the last tap's fma and the post step (SGPR spills 25 to 58, scratch 16 to 0 B a lane, LDS 18.6 to 23.7 KB) | per call int8 13.0 to 11.8 us, f16 a tie (12.2 to 12.3 us) | llmx_conv_ring_sum, two MI50 ROCm | inkp2/mb8, inkp2/rv |
 | A kernel table in device memory | `attention_rel_sink` took its views and block table from the argument ring in host memory (`arg`), so a pooled row read a block index over PCIe a key; `pass_arg` puts it in device memory as the other attention ops have theirs | traced p50 at tw2 int8, 64 tokens: global layers 51.2 to 40.0 us, ring 36.5 to 33.9 us, ring p75 50.9 to 35.0; about 0.17 ms a token, ids equal | llmx_attention_rel_lanes_g3, MI50 ROCm, Inkling-2-Mini | inkcore17/c3 |
-| Push and take in separate waves | a one-row sum of at most a wave of float4 units: wave 0 loads its units and pushes them while wave 1 takes the peers' into the sum, so the take no longer waits behind the push stores and their barrier | 13.92 to 12.0-12.3 us a call (f16 probe); decode int8 68.3 to 73.3 tok/s, f16 a tie | llmx_conv_ring_sum, two MI50 ROCm | inkp2/rf, inkp2/rG, inkp2/rH, SUMINK9 |
+| Push and take in separate waves | a one-row sum of at most a wave of float4 units: wave 0 loads its units and pushes them while wave 1 takes the peers' into the sum, so the take no longer waits behind the push stores and their barrier | 13.92 to 12.0-12.3 us a call (f16 probe); decode int8 68.3 to 73.3 tok/s, f16 a tie | llmx_conv_ring_sum, two MI50 ROCm | inkp2/rf, inkp2/rG, inkp2/rH, a developer |
 | Eight blocks for a cut part's sum into the residual at four members, the owner adding it | the lane's shares sum beside the other part's work was capped at 4 blocks, and at four members it overran its window; 8 blocks shorten it more than they slow the work beside (12 and 16 slow it again, two members and a sum in place keep 4), and the owner of a share adds the residual before sending, so the finish only waits | 27B Q8_0 int8 tw4 prompt 1200.3 to 1258.6 tok/s at pp512, 1242.5 to 1301.4 at pp2048; the owner add alone at cap 4 lost 0.8 and 1.8% | lane shares sum, four MI50s ROCm | measured before landing |
 | Code prefetch into L2 | a 64-byte line a thread up to the end label; the weight stream had evicted the code | 35.84 to 28.64 us bench; 66.02 to 67.20 tok/s | llmx_delta_step, MI50 ROCm | 57ee77537, cuts22, cuts25 |
 | Delta step: per-head loads with the prefetch, products on the upper waves, state stored last | dt_bias, a and the norm weight load with the code prefetch before the state; the alpha and beta products start on waves 2-3 while waves 0-1 issue the state loads; the state store moves after the gated norm; same bits | -2.47 to -2.82 us a step (-11.4 to -14.5%) for the kernel's own text in the harness, 8 of 8 cells outside the band; 27B Q8_0 int8 tg128 at four MI50s 78.95 to 79.75 tok/s (+1.01%) | llmx_delta_step, MI50 ROCm | products/delta-wave |
@@ -436,7 +436,7 @@ Each line is the arm, the reason as read at the time, and its numbers; "implemen
 | What | Why | Numbers | Source |
 |---|---|---|---|
 | The 128-wide attention tile held to two or four waves a SIMD beside the unroll, and the unroll alone | unrolled without a bound it is no faster; at two or four waves gfx906 builds a slower tile, where three waves give 82 VGPRs, no spill and occupancy 3 | ms on one MI50, main / unroll alone / two waves / three waves / four waves: 512 rows at depth 16384, 8/2 heads 11.33 / 11.38 / 13.29 / 10.36 / 13.29; 2048 at 16384 35.52 / 35.76 / 36.84 / 32.11 / 36.86; same bits | STATUS.md, Prompt attention tiles in registers on gfx9 |
-| Decode exchange as producer push + one flag (INKP2, PLAN P2): fenced 16 B block pushes in the int8 attention and down producers, the flag raised at llmx_conv_ring_sum entry | each producer block waits on its cross-card stores at the system fence (vmcnt(0) + L1 invalidate) before it retires, and the wait for the flag serializes with a plain take where the armed take overlapped the skew; a 5.4 us conv entry floor that both forms pay was never the push | Inkling-2-Mini Q8_0 int8 tw2, two MI50: tg256 57.9-67.0 to 52.0-60.8 tok/s, per call 13.9-14.4 to 15.7-16.3 us, ids equal | inkp2/r4, inkp2/PLAN-FEEDBACK.md |
+| Decode exchange as producer push + one flag (PLAN P2): fenced 16 B block pushes in the int8 attention and down producers, the flag raised at llmx_conv_ring_sum entry | each producer block waits on its cross-card stores at the system fence (vmcnt(0) + L1 invalidate) before it retires, and the wait for the flag serializes with a plain take where the armed take overlapped the skew; a 5.4 us conv entry floor that both forms pay was never the push | Inkling-2-Mini Q8_0 int8 tw2, two MI50: tg256 57.9-67.0 to 52.0-60.8 tok/s, per call 13.9-14.4 to 15.7-16.3 us, ids equal | inkp2/r4, inkp2/PLAN-FEEDBACK.md |
 | Flagged push in the int8 routed down walk (barrier, LDS, two 16 B stores a peer, fence) | same registers (26 VGPRs); the barrier carries vmcnt(0) on the y stores and the fence the cross-card ack, so every block lives longer, paid over two generations (240 of 288 resident) | +1.7 to +2.4 us an exchange, bits same | inkp2/mb2 |
 | Alternating the members' flush order at two members | none at W=2: the early card waits push + hop and the late one finds its rows, whatever the order | not built; an alternating 2 us skew case measures the other ideas instead |  |
 | Q8_0 half words as one unaligned dwordx4 plus a dword (X4D) | slower at every depth | down 18.75 to 22.7-32.3 us a layer, glu 40 to 49-50 | inkp5/mb out.r1 |
@@ -475,7 +475,7 @@ Each line is the arm, the reason as read at the time, and its numbers; "implemen
 | Guess-ahead expert pull | | tg128 60.0 to 55.8/49.8 | moeoff21b |
 | Copy queue on the transfer family | | -38% on 27B 1x4 | tscq1 |
 | No-P2P ring, CPU reduce, LL8/LL16 sums | link-bound bytes | 5641 vs 2924 us; 1015 vs 552 us; 2x bytes | sums22, A:18171 |
-| Pulls (host writes) for the prompt sum of an Inkling-2-Mini chunk at width 2 | a load-time pick took pulls in 2 of 12 loads on a 0.03 ms edge and a pass then shows 96 host-visible gaps | `rates forms`, 2048 x 2304 (18.9 MB) behind a Q8_0 product, 5 rounds, MI50 pair: shares and one_shot 2.0-2.1 ms a sum every round, pulls 2.01-3.94 ms (rounds 3.15, 2.16, 2.01, 3.94, 2.08), so pulls never clearly win and sometimes cost 2x; kept as a guard, pulls and copies are picked only below 0.7 of the best kernel form in the interleaved duel | SUMINK1, SUMINK6, SUMINK7 |
+| Pulls (host writes) for the prompt sum of an Inkling-2-Mini chunk at width 2 | a load-time pick took pulls in 2 of 12 loads on a 0.03 ms edge and a pass then shows 96 host-visible gaps | `rates forms`, 2048 x 2304 (18.9 MB) behind a Q8_0 product, 5 rounds, MI50 pair: shares and one_shot 2.0-2.1 ms a sum every round, pulls 2.01-3.94 ms (rounds 3.15, 2.16, 2.01, 3.94, 2.08), so pulls never clearly win and sometimes cost 2x; kept as a guard, pulls and copies are picked only below 0.7 of the best kernel form in the interleaved duel | The developers |
 | Sixteen lanes a block (Vulkan) | in-order load counter | 245-272 GB/s, fewer registers | VULKAN, Kernels |
 | One-column build of wide Q8_0 (Vulkan) | | -9% of 8B decode | VULKAN, Kernel notes |
 | Attention four heads a block (ROCm) | | 24.6 vs 17.7 us | STATUS, ROCm decode launches and host time |
@@ -499,7 +499,7 @@ Each line is the arm, the reason as read at the time, and its numbers; "implemen
 | moe_step_down: amdgpu_waves_per_eu(4) on every down build | occupancy is confirmed as the bound, but forcing 64 VGPRs spills: Q5_K needs a smaller lane state, not a register cap | dummy LDS for 4/3/2 workgroups a CU: null / Q5_1 40 to 49, Q8_0 43 to 56, Q5_K 47 to 48 / Q5_1 66, Q5_K 66, Q8_0 78 ns a workgroup; Q5_1 padded to 68 and 83 VGPR both 49; the cap takes Q5_K from 79 to 64 VGPR with 40 bytes a lane of scratch, 47 to 58-59 ns a workgroup and 19.7 to 28 us at one row; bits identical | dspine30 m11 (2026-11-27) |
 | moe_step_down: late K45 header with packed scales (rd), and with the header before the next prefetch (m13) | rd takes Q5_K to 63 VGPR, no scratch, 4 workgroups a CU and the slope from 47 to 41 ns a workgroup, but the header read lands on each unit step and the scale packing in the unsplit load also slows the shared dense k_rows | down_q5_k at one row 19.7 to 20.5 us, up_q4_k_c2_w 27.5 to 31.4 us; Qwen3.6-35B-A3B UD-Q4_K_XL int8 on one MI50 plain 144.14 to 139.71 tok/s (-3.1%), MTP k7 228.49 to 221.71 (-3.0%); Qwen3.5-9B Q4_K_M plain f16 83.22 to 77.75 (-6.6%), int8 91.41 to 86.55 (-5.3%); m13 down_q5_k 21.3 us, slope 41, also null | dspine30 t35, t36, m13 (2026-11-27) |
 | Host ring of 16 slots in place of kRingSlots 4 (ROCm decode sums) | the period-3 decode burst is host issue under CPU load, not ring reuse | 27B Q8_0 int8 tg256, 16 vs 4 slots: tw4 71.75/71.16 vs 71.53/71.13, tw2 45.60 vs 45.59 tok/s | sums97, D:18041 |
-| C16 held push at decode | matmul slows 7 us, more than the lone last-rank push saves | W4 down 46.6 vs 44.8 us one-shot, o_proj 34.9 vs 31.7; model 72.96 vs 73.07 tok/s tw4 | sums92, SUMS72 |
+| C16 held push at decode | matmul slows 7 us, more than the lone last-rank push saves | W4 down 46.6 vs 44.8 us one-shot, o_proj 34.9 vs 31.7; model 72.96 vs 73.07 tok/s tw4 | sums92, a developer |
 
 Recurring readings across the ledger:
 - Microbenchmark wins shrink or reverse in situ: tile push, held_t and the held-stride arm all did, from a wrong shape or build flag, a cold I-cache or a dirty L2.
@@ -522,10 +522,10 @@ Peaks below are derived from the hardware or the spec sheet unless a source name
 | MI50 | dot2 (v_dot2_i32_i16, v_dot2_f32_f16) | 26.5 TOPS | two MACs a lane; the 16-bit twin tiles (the f16 class) run on it; keff1 uses 26.5-26.8 |
 | MI50 | dot4 (v_dot4_i32_i8) | 53.0-53.6 TOPS | four MACs a lane; the `--dtype int8` tiles; keff1, A:14593 |
 | MI50 | no MFMA | none | gfx906 has no matrix core and no cooperative-matrix path, so every prompt product is a VALU dot |
-| MI50, effective | clock under load | 1567-1609 MHz of 1725 | GRBM_GUI_ACTIVE over duration at default clocks; 7-9% of any nominal peak is clock, not code; keff1 KEFF8 |
+| MI50, effective | clock under load | 1567-1609 MHz of 1725 | GRBM_GUI_ACTIVE over duration at default clocks; 7-9% of any nominal peak is clock, not code; keff1 a developer |
 | Radeon VII | same gfx906 silicon | about 13.8 TFLOPS F32, double and quadruple that for dot2 and dot4 | 60 CUs, 1.8 GHz peak boost; derived, no prefill rate is recorded on it (gap) |
 | MI50 under RADV | float tile | 4.65-4.87 TFLOPS, 35-37% of F32 peak | 4096 x 14336 over 512 rows, Mesa, 2026-09 history; VULKAN, Kernels |
-| RTX 3090 sm_86 | F32 | 35 TFLOPS | F2DEV review, A:21649 |
+| RTX 3090 sm_86 | F32 | 35 TFLOPS | The reviewer review, A:21649 |
 | RTX 3090 sm_86 | tensor cores | f16 and int8 spec-sheet peaks not recorded here | unverified; measured int8 tile rates are in the CUDA rows below |
 | sm_90 | tensor cores | no rate measured | only compile checks and tile8_tall spills exist (cuda82); CUDA.md says Hopper doubles the IMMA rate an SM |
 
@@ -544,7 +544,7 @@ Rows at the ridge R = ridge x bytes a weight / 2, derived with Q4_K at 0.5625 by
 | Q8_0 | about 17 rows | about 33 rows |
 
 This agrees with the measured crossovers: the sdot4 product is compute bound above 16-20 rows a group (A:14593) and the profile's `tile_from_8bit` is 32 (From specs to shapes, above).
-A 64-row column tile at pp512 sits above every ridge, so the K tiles are compute-bound and the counters say so: VALUBusy 80-85% and MemUnitBusy 17-28% on the 27B shapes (keff1, KEFF6).
+A 64-row column tile at pp512 sits above every ridge, so the K tiles are compute-bound and the counters say so: VALUBusy 80-85% and MemUnitBusy 17-28% on the 27B shapes (keff1, a developer).
 The derivation ignores activation reads, and the tile re-reads weights once a column tile from L2, which is why a tile reaches 40-55% of the peak and not more.
 Below the ridge, at 1 to 8 prompt rows, the product is a rows kernel and the decode rules apply.
 
@@ -553,21 +553,21 @@ Below the ridge, at 1 to 8 prompt rows, the product is a rows kernel and the dec
 1. **Instruction class, by precision rule.**
    The default path computes in the class its dtype names: the f16 class runs the 16-bit twin on dot2 at 26.5 TOPS peak and int8 on dot4 at 53, twice the rate.
    8-bit activations are an opt-in with their own bound and never the default (docs/PRECISION.md; AGENTS.md, Traps the gates exist for), so a prompt speedup from int8 is reported beside the f16 figure and never replaces it.
-   On the 27B Q4_K_M, int8 reads 353-393 tok/s against f16 251-262 (keff1, KEFF7 fm7), 1.4x for a 2x peak, because int8 reaches 43-44% of its peak and f16 55%.
+   On the 27B Q4_K_M, int8 reads 353-393 tok/s against f16 251-262 (keff1, a developer fm7), 1.4x for a 2x peak, because int8 reaches 43-44% of its peak and f16 55%.
 2. **The dot share of VALU, then busy, then clock.**
-   KEFF8 closed the model: percent of nominal dot peak = dynamic dot share x VALUBusy x clock / 1725 MHz.
-   Q4_K f16 0.691 x 0.863 x 0.928 = 55.3 (measured 54.9); Q4_K int8 0.552 x 0.849 x 0.933 = 43.7 (43.5); Q6_K f16 46.3 (46.0); Q6_K int8 35.1 (35.2); all keff1, KEFF8.
+   a developer closed the model: percent of nominal dot peak = dynamic dot share x VALUBusy x clock / 1725 MHz.
+   Q4_K f16 0.691 x 0.863 x 0.928 = 55.3 (measured 54.9); Q4_K int8 0.552 x 0.849 x 0.933 = 43.7 (43.5); Q6_K f16 46.3 (46.0); Q6_K int8 35.1 (35.2); all keff1, a developer.
    Only the first factor is code: the rest of a sub-block's VALU is the float epilogue, conversions and staging.
 3. **Dequantize and convert overhead per dot.**
-   A Q4_K f16 sub-block issues 256 dot2 beside 32 fmac, 20 cvt, 16 mul and 36 ds_read_b128 (keff1 ISA count); a Q6_K int8 step spends about 110 of 1052 VALU on 64-bit address math (KEFF8).
-   The float epilogue is about 4 VALU an accumulator, 28% of Q4_K int8 VALU, and caps Q4_K at about 69% of dot2 peak and 55-58% of dot4 even at full issue (KEFF6); Q4_K sits at about 75% of that reachable limit.
+   A Q4_K f16 sub-block issues 256 dot2 beside 32 fmac, 20 cvt, 16 mul and 36 ds_read_b128 (keff1 ISA count); a Q6_K int8 step spends about 110 of 1052 VALU on 64-bit address math.
+   The float epilogue is about 4 VALU an accumulator, 28% of Q4_K int8 VALU, and caps Q4_K at about 69% of dot2 peak and 55-58% of dot4 even at full issue; Q4_K sits at about 75% of that reachable limit.
 4. **Register tile against occupancy.**
    gfx906 gives a lane 256 VGPRs a SIMD, so 64 keeps four waves, 84 three and 128 two.
-   Every tile that grew past 84 lost: a 128-row tile at 115 VGPR and two waves ran Q4_K f16 8-25% slower, and load-ahead builds at 105-109 VGPR ran 7-26% slower (KEFF6, KEFF9).
+   Every tile that grew past 84 lost: a 128-row tile at 115 VGPR and two waves ran Q4_K f16 8-25% slower, and load-ahead builds at 105-109 VGPR ran 7-26% slower.
    The shipped tiles sit at 71-76 VGPR and 19.5-21.5 KB of LDS, three blocks to a CU.
 5. **LDS staging and bank conflicts.**
-   LDS time is about 15% of VALU time and a minor co-limit (KEFF8); conflicts were 0 on Q4_K and 3.6% on Q6_K f16, but 74.6% of LDS-active cycles on Q6_K int8, the one kernel with no pad.
-   Exposed staging is latency, not VALU: removing the staging time (a wrong-math probe) bounds the gain at +15-19% for Q4_K f16, and the exposed staging share is 11-34% a type (KEFF9 pr1).
+   LDS time is about 15% of VALU time and a minor co-limit; conflicts were 0 on Q4_K and 3.6% on Q6_K f16, but 74.6% of LDS-active cycles on Q6_K int8, the one kernel with no pad.
+   Exposed staging is latency, not VALU: removing the staging time (a wrong-math probe) bounds the gain at +15-19% for Q4_K f16, and the exposed staging share is 11-34% a type (a developer pr1).
 6. **Attention is a different roof.**
    The attention tile is F32 (docs/PRECISION.md) and read 4.5-5.0 TFLOPS on the MI50 at every depth, 34-38% of the F32 peak, a per-tile rate limit (A:2935).
    A GQA group re-reading its K/V and a 16-key step with two barriers explain it (A:21649).
@@ -579,9 +579,9 @@ Setups: one MI50, ROCm, `--dtype` as named, p512 unless stated.
 | Fact | Model, setup | Number | Source |
 |---|---|---|---|
 | Prompt time by kernel | Qwen3.6-27B Q4_K_M, ROCm, auto, pp512 | 208 tok/s; q4_k_tile16 72.3%, q6_k_tile16 17.4%, attention_vec256 3.3%, delta 2.6% | keff1 profile 2026-11-19 |
-| K tile rate, base | same shapes, 512 rows | Q4_K f16 46-53% of dot2 peak, Q6_K 39-45%; int8 Q4_K 36-43%, Q6_K 27-34% of dot4 | keff1 KEFF2, KEFF6 |
-| Staging 3 (ebias, pad 8) | 27B pp512 f16 / int8, A=C ids | f16 251.3-252.6 to 261.3-262.2 (+3.9%); int8 352.6-385.4 to 366.9-393.1; mx 245.9-247.8; contended host | keff1 KEFF7 fm7, READY 372ff2d70 |
-| Uniform weight index (c4) | same tiles, bits equal | Q4_K f16 55.0 to 55.7%, int8 43.7 to 44.9, Q6_K f16 46.2 to 47.6; every type +0.5-3.3% | KEFF9 kt8a |
+| K tile rate, base | same shapes, 512 rows | Q4_K f16 46-53% of dot2 peak, Q6_K 39-45%; int8 Q4_K 36-43%, Q6_K 27-34% of dot4 | keff1 the developers |
+| Staging 3 (ebias, pad 8) | 27B pp512 f16 / int8, A=C ids | f16 251.3-252.6 to 261.3-262.2 (+3.9%); int8 352.6-385.4 to 366.9-393.1; mx 245.9-247.8; contended host | keff1 a developer fm7, READY 372ff2d70 |
+| Uniform weight index (c4) | same tiles, bits equal | Q4_K f16 55.0 to 55.7%, int8 43.7 to 44.9, Q6_K f16 46.2 to 47.6; every type +0.5-3.3% | A developer kt8a |
 | Inkling prefill profile | Inkling-2-Mini Q8_0, auto f16, ROCm | attention_rel_sink 60% (15.3 ms a call); routed tiles 15% at about 4 TFLOPS (15% of f16); matmul_rows_f32 8%; conv_ring 5% | D:4277, inkgpu7 |
 | Inkling attention_rel_sink | same, baseline | 1077 of 1839 ms of pp512 (59%) | I:2246 |
 | Inkling rel_sink tile build | Vulkan, one card, pp512 | 395.0 / 397.9 to 552.9 tok/s, tg unchanged | inkgpu10 t1 (wip/inkgpu10 f9730d52) |
@@ -599,13 +599,13 @@ Tile builds that lost, with the arm and the cost, as the failed ledger above lis
 
 | Arm | Result | Source |
 |---|---|---|
-| 128-row 16-bit tile (r128, 4x8 thread) | Q4_K f16 -8 to -25%, 115 VGPR and two waves; parity with the split fix, dropped | KEFF6 kt0, t10 |
-| Column swizzle (xor 8 a part) | Q4_K f16 +3.2-4.7%, but Q6_K -1.5-3%, MXFP4 int8 -2-4%, IQ4_NL int8 -8%; the xor does not fold into ds_read offsets | KEFF6 |
-| Staging pad in place | f16 +2-5% on most types, IQ4_NL f16 -4, Q6_K int8 -8, Q4_1 int8 -3; +8-12 VGPR | KEFF6 kt3 |
-| STEP 2 and next-step loads (c2, c3) | -7 to -26%, 105-109 VGPR, below the occupancy step | KEFF9 kt8a |
-| Part rotation (c5) | Q6_K f16 -4% and changes every kernel | KEFF9 |
-| Saddr-style weight loads (c6, c7) | the compiler still emits v_add_co and `off` loads; Q6_K int8 static VALU 1274 to 1253 only; a lead, not screened | KEFF9 |
-| Plain int16 object read as the shipped one | gfx906 runs int16dot.hipfb; counts from the plain module misled the first ISA reads | keff1 KEFF8 |
+| 128-row 16-bit tile (r128, 4x8 thread) | Q4_K f16 -8 to -25%, 115 VGPR and two waves; parity with the split fix, dropped | A developer kt0, t10 |
+| Column swizzle (xor 8 a part) | Q4_K f16 +3.2-4.7%, but Q6_K -1.5-3%, MXFP4 int8 -2-4%, IQ4_NL int8 -8%; the xor does not fold into ds_read offsets | A developer |
+| Staging pad in place | f16 +2-5% on most types, IQ4_NL f16 -4, Q6_K int8 -8, Q4_1 int8 -3; +8-12 VGPR | A developer kt3 |
+| STEP 2 and next-step loads (c2, c3) | -7 to -26%, 105-109 VGPR, below the occupancy step | A developer kt8a |
+| Part rotation (c5) | Q6_K f16 -4% and changes every kernel | A developer |
+| Saddr-style weight loads (c6, c7) | the compiler still emits v_add_co and `off` loads; Q6_K int8 static VALU 1274 to 1253 only; a lead, not screened | A developer |
+| Plain int16 object read as the shipped one | gfx906 runs int16dot.hipfb; counts from the plain module misled the first ISA reads | keff1 a developer |
 | Q8_0 tile at 2 waves a SIMD (waves_per_eu 2, or a full-stage hoist at 100 VGPRs) | the 8-bit tile is issue-bound, and 3 waves hide its LDS reads | 3781 and 2280 us against 3435 and 1952 at 3 waves | INKSPD3ab res_f |
 | Whole-block tile left at the compiler's registers in the product build | `llmx_q8_0_routed_tile8` compiled to 88 VGPRs (2 waves) where the microbenchmark's copy had 84; check the trace's VGPR_Count against the microbenchmark's | Inkling-2-Mini pp2048 tw2 int8 trace: gate-up 4092 to 3776 us and down 2351 to 2323 only, then 3415 and 1936 at 84 VGPRs under `LLMX_WAVES_BOUNDS(kThreads, 3)` | INKSPD3ac t, h2 |
 | Dense Q8_0 tile left at the compiler's registers | `llmx_q8_0_tile8` compiled to 85 VGPRs (2 waves); `LLMX_WAVES(3)` holds it at 84 | Inkling-2-Mini trace: 12288x32 1271 to 1156 us, 9216x32 633 to 571; pp2048 tw2 int8 2146-2188 to 2202-2208 tok/s, f16 1657-1662 to 1662-1665, same pair, 3 interleaved rounds | INKSPD3ad j |
@@ -645,8 +645,8 @@ Ranked by the largest stated payoff, with the evidence behind each; all but the 
    and a conv_ring row grid (339 to 50-80 us estimated, I:2279, I:2312).
 2. Attention at depth, where it is 82-96% of a 30B pass at 16k and beyond (A:2935): the tile at 4.5-5 TFLOPS of 13.3 is a third of peak.
    Levers: a query group in one block, deeper keys a step and K/V staged once (A:21649), and a flash tile for QSA at about 1.2 TFLOPS (I:101).
-3. K tiles at 55% of dot2 and 44% of dot4: the reachable limit is about 69% and 55-58%, and removing exposed staging bounds +15-19% (KEFF6, KEFF9).
-   Leads: per-type tile height (Q6_K int8 at 128 rows +5-7% on big shapes, bits change) and a base-plus-32-bit-offset load (KEFF7, KEFF9).
+3. K tiles at 55% of dot2 and 44% of dot4: the reachable limit is about 69% and 55-58%, and removing exposed staging bounds +15-19%.
+   Leads: per-type tile height (Q6_K int8 at 128 rows +5-7% on big shapes, bits change) and a base-plus-32-bit-offset load.
 4. CUDA prompts: a BF16 tensor-core tile (3454 against a 10279 target, I:654), the f16-class IMMA tile by byte planes (8B AWQ f16 pp512 704 to a 220-260 ms target, I:1228),
    a square tile for the 64-output qkv and down products (+8-10% estimated, I:607), and prompt attention on tensor cores (I:1096).
 5. Non-matmul work in a prompt pass: gated_delta_rule 53 of 491 ms in a 3090 27B pp512 profile, matmul_rows_f32 at 595 against 60 us, and the per-pass dispatches fusions (I:611, D:4277).
@@ -655,8 +655,8 @@ Ranked by the largest stated payoff, with the evidence behind each; all but the 
 
 ## Tile push at decode: why the microbenchmark gain vanishes (2026-11-27)
 
-Pushing a decode sum from inside the product as its tiles finish hid about half of the sum in the sums74 matbench, yet gave no tok/s in the model (Qwen3.6-27B Q8_0 --dtype int8 tg128: held push 72.96 against forced one-shot 73.07 at tw4, 46.13 both at tw2, SUMS72).
-SUMS92 tested four causes on MI50 quads, each with its own arm; times are p50 microseconds over 3 rounds of 92 iterations, the critical path being the last-arriving rank's own clock from its product start to its take end.
+Pushing a decode sum from inside the product as its tiles finish hid about half of the sum in the sums74 matbench, yet gave no tok/s in the model (Qwen3.6-27B Q8_0 --dtype int8 tg128: held push 72.96 against forced one-shot 73.07 at tw4, 46.13 both at tw2, a developer).
+A developer tested four causes on MI50 quads, each with its own arm; times are p50 microseconds over 3 rounds of 92 iterations, the critical path being the last-arriving rank's own clock from its product start to its take end.
 
 | Cause | Arm | Result | Verdict |
 |---|---|---|---|
@@ -680,10 +680,10 @@ Without the barrier (sums92/mb.cpp, NOBAR=1) the critical path reads, in us:
 
 Extra skew of 5, 10 or 25 us on one rank leaves these within 1 us: once the ranks are staggered at all, the last rank pays a lone push, about 11.5 us at W4 instead of 18.5 contended.
 C16, the form main ships, slows the product by about 7 us at W4 (33.3 to 40.3) and saves less than that, so on the critical path it loses 1.8 us a down sum and 3.2 us an o_proj sum, which matches the model's null; at W2 every form loses.
-The walk still hides 0.29-0.35 of a staggered sum, about 7 us a layer or +3% at tw4 by this bench, but its model prototype lost (68.6 against 72.5 tok/s, SUMS77), so something the bench does not hold costs it more in situ: the in-model spin shows what a late sum costs there. Spin of 8 us after each sum costs 6.1 us a sum at tw4 (slope 0.76) and 4.1 us at tw2, 8 us on a single card costs the same (5.6 us tw4, 6.5 us tw2), so every card waits for the latest one and the sum sits on the critical path with little slack (the first 2 us are absorbed, 16 us does not cost more than 8). The walk lost 6 us a sum (68.6 against 72.5 tok/s, 14.58 against 13.79 ms a token), the cost of an 8 us spin, so in situ it adds about that much to the last rank, as C16 does with its 7 us on the product, more than the 0.3 of a sum the bench says it hides; the data does not separate the product slowing from the take holding the stream. Host load was 20-27 during m1, S0 reads 68.7 against 72.5 earlier, and one round varies by 1-3 tok/s, which is 0.3 ms a token, the size of the 4 us effect, so only the 8 and 16 us slopes are firm
+The walk still hides 0.29-0.35 of a staggered sum, about 7 us a layer or +3% at tw4 by this bench, but its model prototype lost (68.6 against 72.5 tok/s, a developer), so something the bench does not hold costs it more in situ: the in-model spin shows what a late sum costs there. Spin of 8 us after each sum costs 6.1 us a sum at tw4 (slope 0.76) and 4.1 us at tw2, 8 us on a single card costs the same (5.6 us tw4, 6.5 us tw2), so every card waits for the latest one and the sum sits on the critical path with little slack (the first 2 us are absorbed, 16 us does not cost more than 8). The walk lost 6 us a sum (68.6 against 72.5 tok/s, 14.58 against 13.79 ms a token), the cost of an 8 us spin, so in situ it adds about that much to the last rank, as C16 does with its 7 us on the product, more than the 0.3 of a sum the bench says it hides; the data does not separate the product slowing from the take holding the stream. Host load was 20-27 during m1, S0 reads 68.7 against 72.5 earlier, and one round varies by 1-3 tok/s, which is 0.3 ms a token, the size of the 4 us effect, so only the 8 and 16 us slopes are firm
 
 What would make overlap pay at decode: only the last rank's push matters, so the lever is a push that does not slow the product (C16's stores cost more than they hide) and a shorter lone push, not more overlap of the early ranks.
-Prefill never reaches the in-product push: held push is taken only for the one-shot form (GpuCollective::summed), and prompt sums of 15.6k floats and more pick shares at tw4 (SUMS75), so the microbenchmark's prompt-shape gains (sums75 p1: W4 tile push to owner 7797 against 10679 us at 2048 rows of down) are not claimed in the model.
+Prefill never reaches the in-product push: held push is taken only for the one-shot form (GpuCollective::summed), and prompt sums of 15.6k floats and more pick shares at tw4, so the microbenchmark's prompt-shape gains (sums75 p1: W4 tile push to owner 7797 against 10679 us at 2048 rows of down) are not claimed in the model.
 A microbenchmark of a sum across cards starts its ranks as the model does, staggered by their launches, never behind a common barrier.
 Sources: sums92 HANDOFF.md, out/k1.raw (barrier), out/k2.raw (staggered), out/m1.summary, an92.py; sums74, sums75, sums83.
 
@@ -759,7 +759,7 @@ Hypotheses, ranked by stated payoff:
 8. Pre-enqueue token N+1 with a device argmax: 0.5-1.5 ms a token (bypass27).
 9. moe_step_down on the 27B drafter waits on load latency at its occupancy: about 7.6 KB of LDS caps a CU at 8 workgroups and Q5_K at 80 VGPR at 6; Q5_K at 64 VGPR or less is predicted at 47 to 35 ns a workgroup (dspine30 m9, untested).
 
-## Vision encoder encode time, Inkling-2-Mini mmproj on one MI50 (2026-11-27, INKVIS22, land/inkling6 8dcf6260)
+## Vision encoder encode time, Inkling-2-Mini mmproj on one MI50 (2026-11-27, land/inkling6 8dcf6260)
 
 Measured with `llmx-encode-image` `--repeat 4` on the same MI50 under the timing lock, each cell the median of four repeats after the first encode.
 
@@ -773,7 +773,7 @@ On ROCm, rocprofv3 (kernel trace, 827 dispatches, 12.28 s of kernels) puts 10.80
 The non-causal call has 64-wide heads, so it misses the tile route (causal, head_dim 128 or 256) and the vector route and takes the one-row-per-block chunk kernel, which reads K and V from global memory once per query row with a quarter of its threads live in the value sum (src/backends/gpu/backend_core.hpp attend, kernels/f32.gpu attention_chunk; read through, not built).
 The candidate is `attention_tile` for head_dim 64 with a non-causal flag and a 256-key fold, which changes ROCm and CUDA vision sums within the 4e-6 rule of docs/PRECISION.md and needs its own failing test (`vision::dominant_key` at 1296 and 4096 keys) and the CUDA vision check; it is not done.
 Vulkan 1080p is within its bound at 8.53e-6 of 9.37e-6, ROCm 4.38e-6, CPU 4.03e-6.
-## Walking held build with dedicated takers (2026-11-27, SUMS77 to SUMS100, branch sums83-take on main 6adeee63)
+## Walking held build with dedicated takers (2026-11-27, branch sums83-take on main 6adeee63)
 
 The pushing held Q8_0 build at four MI50s also takes the sum (`q8_0_half_walk`, docs/src/backends-gpu.md), so a decode sum in place launches nothing after the product.
 Its first `kWalkTakers` blocks only take; the blocks after them are the held build's and push each tile as it completes.
@@ -792,7 +792,7 @@ Dedicated takers keep row blocks and take blocks apart; sweep of the taker count
 Two is chosen: four measured alike, one is too few to keep up with the tiles, eight takes slots from the rows.
 Six interleaved rounds on the base da500e81: tw4 69.93 to 71.95 tok/s (+2.9%), tw2 45.88 to 45.79 (-0.2%, ranges overlap; tw2 is below `held_push_members` and runs main's path).
 Generated ids are the same as main's at tw2 and tw4 (short and long prompt, n=128).
-On main 6adeee63 (renderD132-135, 6 interleaved rounds, tg128 mean, gfx906 builds on pve1 from detached worktrees):
+On main 6adeee63 (renderD132-135, 6 interleaved rounds, tg128 mean, gfx906 builds on the build host from detached worktrees):
 
 | width | main 6adeee63 | walk 771dfde8 | change |
 |---|---|---|---|
@@ -804,7 +804,7 @@ A layout control at tw2 (main plus an unused function appended to `collective_co
 The f32 module, whose `llmx_group_sum` and `llmx_group_take` tw2 runs, was not layout-only: with `group_take_unit` a called function with an early return, the take loop gained a call and SGPR use rose from 88 to 90 on gfx906.
 Forcing it inline with main's loop shape (a met flag, no early return) gives main's instructions modulo register renaming (SGPR 88, VGPR 48 against 47).
 A layout control for the int16 module (main plus eight unused push-sized kernels in `int16.gpu`) measures the band the four added kernels can move.
-Interleaved on main 6adeee63, renderD132-135, tg128 mean tok/s, gfx906 builds on pve1 from detached worktrees (SUMS96):
+Interleaved on main 6adeee63, renderD132-135, tg128 mean tok/s, gfx906 builds on the build host from detached worktrees:
 
 | arm | tw2 (12 rounds) | tw4 (6 rounds) |
 |---|---|---|
@@ -815,7 +815,7 @@ Interleaved on main 6adeee63, renderD132-135, tg128 mean tok/s, gfx906 builds on
 
 The control moves tw2 by +0.27% with no executed change, so the band is at least that wide and the -0.19% dip of the landed form is layout; ids are the same as main's for both walk arms at tw2 and tw4 (n=128).
 
-## Split one-shot roles (2026-11-28, SUMS99 to SUMS104, branch products/sum-split-roles on c17a410d7)
+## Split one-shot roles (2026-11-28, branch products/sum-split-roles on c17a410d7)
 
 A plain one-shot block pushes its rows and then takes its peers', so its take starts only after its own push; the split launches twice the blocks, the first half only pushing and the second only taking (docs/src/backends-gpu.md).
 It reaches the 128 layer sums a token of a 27B qwen35 model at tw2, where `held_push_members` (3) keeps the pushing build off and no take is held; at tw4 those sums go through the walking held build instead.
@@ -828,7 +828,7 @@ Matbench on llmx's own sum kernels after a product (sums99 mb3/mb4, last rank's 
 | W4 o | 12.48 | 9.28 | -3.2 |
 | W4 down | 12.40 | 9.12-9.20 | -3.2 |
 
-Qwen3.6-27B Q8_0 `--dtype int8` tg128 tok/s, 6 interleaved rounds a take, gfx906 builds on pve1 from detached worktrees:
+Qwen3.6-27B Q8_0 `--dtype int8` tg128 tok/s, 6 interleaved rounds a take, gfx906 builds on the build host from detached worktrees:
 
 | take | base c17a410d7 | layout control C | split off S0 | split S |
 |---|---|---|---|---|
@@ -839,7 +839,7 @@ Qwen3.6-27B Q8_0 `--dtype int8` tg128 tok/s, 6 interleaved rounds a take, gfx906
 C adds one unused kernel to the f32 module and moved tw2 by +0.5% alone; S0 is S with the split forced off, the same GPU code object, and measures the base, so the split's own gain at tw2 is +0.33 tok/s (+0.7%), about 1.2 us a sum against the matbench's 1.8.
 Taking the sum inside the next one-block norm loses: with the push and take on that one block, 0.8 to 4.4 us behind split plus norm; with wide push blocks and block 0 taking before the unchanged norm, 0.7 to 1.4 us ahead of split plus norm in matbench (one launch fewer), not integrated (sums104/mb, mb5.cpp).
 
-## Microbenchmark translation (2026-11-28, KCAL1 and KCAL2, branch kcal1/calibration on main 5cfe8cb1c)
+## Microbenchmark translation (2026-11-28, branch kcal1/calibration on main 5cfe8cb1c)
 
 How well a per-op microbenchmark at a model's real shapes predicts the model's own time, so kernel work can target a model no card holds.
 Three figures per op and phase: a, the shape bench (`tools/shape_bench.cpp`, target `llmx-shape-bench`) device time a call times the calls a pass; b, the same kernel's time in `llmx bench --profile` on the real model; c, the pass time from `llmx bench` tok/s.
@@ -875,13 +875,13 @@ ROCm pp2048 rows of the first build ran one 2048-row call and are left out.
 The prior was b/a 1.0-1.1 for weight products over 4 MB, 1.3-1.6 for small kernels, plus 2.4-4 us a dependent launch on ROCm.
 - Weight products hold the prior everywhere: decode products 0.99 (MI50 RADV and R9700, 8B), 1.05-1.06 (MI50 ROCm); prompt tiles 1.00-1.03 on all three.
 - Small decode kernels miss it the other way on Vulkan: alone they measure slower than in the model, attention_vec 0.62-0.88 and attention_merge 0.26-0.52, 0.6B products 0.73-0.83 (R9700, MI50 RADV), so a pass of small kernels is overpredicted by up to 1.5x (0.6B tg sum 0.64-0.74). On ROCm small kernels sit at 0.96-1.18.
-- The cause is the clock, not the timestamps (KCAL3, rig `kcal1/clk`). Sampling `pp_dpm_sclk` every 28 ms, read-only, on renderD128 put the MI50 at 930 MHz in about 60% of samples during the isolated 0.6B decode cells, with short rises to 1725 MHz. Through `llmx bench` it stayed at 1725 MHz. A chain of small kernels on its own leaves the device idle enough for its power management to drop the clock; in the model the products between them keep it up.
+- The cause is the clock, not the timestamps (rig `kcal1/clk`). Sampling `pp_dpm_sclk` every 28 ms, read-only, on renderD128 put the MI50 at 930 MHz in about 60% of samples during the isolated 0.6B decode cells, with short rises to 1725 MHz. Through `llmx bench` it stayed at 1725 MHz. A chain of small kernels on its own leaves the device idle enough for its power management to drop the clock; in the model the products between them keep it up.
 - The start-stamp hypothesis (the TOP_OF_PIPE stamp counting queueing behind the predecessor) does not hold for ordered calls, because RADV emits the pending barrier's flush before the stamp. Its removal arm, a BOTTOM_OF_PIPE start stamp, was dropped before running: back-to-back BOTTOM stamps tile the timeline, so their sum equals the timed wall by construction.
 - The stamps do overlap inside an unordered region. In the 27B `delta_step` cell, whose products run under `unordered(true)`, the stamp sum was 232 us a call against an untimed wall of 163 us. There the sum of kernel times in `--profile` double counts, and the untimed wall is the reading to use.
-- The harness fix (KCAL3, redesigned by KCAL4): in a decode cell (rows 1), every call runs after repeats of a spacer, the pass's largest layer product other than the head and the routed step, as many as make the spacer three times the cell's own wall, so the device stays about 75% busy as between a model's products. Blocks of the spacer alone, as many spacer calls as the cell's block holds, are interleaved with the cell's and subtracted from its wall and, kernel by kernel, from its device time. Where the cell and the spacer share a kernel the difference is noisy and can go negative (27B ssm_out -12.86 us, R9700 8B attn_output -8.22 us with one spacer call); the head's kernels carry " head" and the small kernels' names differ from the spacer's, so those come out exact.
+- The harness fix (redesigned by a developer): in a decode cell (rows 1), every call runs after repeats of a spacer, the pass's largest layer product other than the head and the routed step, as many as make the spacer three times the cell's own wall, so the device stays about 75% busy as between a model's products. Blocks of the spacer alone, as many spacer calls as the cell's block holds, are interleaved with the cell's and subtracted from its wall and, kernel by kernel, from its device time. Where the cell and the spacer share a kernel the difference is noisy and can go negative (27B ssm_out -12.86 us, R9700 8B attn_output -8.22 us with one spacer call); the head's kernels carry " head" and the small kernels' names differ from the spacer's, so those come out exact.
 - With one spacer call, MI50 RADV small decode kernels came to b/a 1.04-1.14 (rms_norm 1.13 and 1.14, attention_vec 1.10 and 1.04 on 0.6B and 8B; 27B 0.98-1.08), from 0.26-0.88 alone; decode c/u 1.09 (0.6B), 1.06 (8B), 1.01 (27B). MI50 ROCm: c/u 0.97 on 0.6B and 8B. On the R9700 small kernels stayed at b/a 0.53-0.72 and c/u moved to 1.07 (0.6B) and 0.99 (8B), and a split of device time by position in the issue order missed the head on 0.6B, 8B and the Next-shaped file (dev 5.3, 57 and 13 us against walls of 235, 1042 and 822 us; right on 122B, 1288 against 1291 us), because a call's ops depend on what ran before it: the backend skips `quantize_x` while an input's 8-bit twin is current, a spacer that quantizes its own input displaces it, and the head then issues one op more than 16 back-to-back calls of it counted. The split by name above replaced it, and on the R9700 it puts the head right: 0.6B dev 226 against a wall of 229 us, 8B 967 against 1043. Names the spacer also issues still come out noisy there, the 0.6B spacer's `matmul_row_q8w` leaving -6 to -40 us in cells that run none, so a decode pass is read from untimed walls (c/u 1.02 on 0.6B, 0.99 on 8B) and per-name device time only for kernels the spacer does not issue. A single spacer did not hold the MI50 clock either (930 MHz in 2399 of 3060 samples over the whole run), so the repeats above replace it.
 - The launch term: what the profile does not cover is c - sum(b), 0.7 ms a token on 0.6B RADV (277 dispatches, 2.5 us each) and 1.4 ms on 8B RADV (355, 4.0 us); on R9700 0.25 ms and 0.27 ms (0.7-0.9 us a dispatch).
-- ROCm decode b is still high after PROFFIX1 (`fix/profile-host-gaps`, b8895b125, in the base): b exceeds c by 19% on 8B and 59% on 0.6B, and only the first 4096 ops (about 11 tokens) are timed, so ROCm tg b/a and c/sum(b) above are not trusted. The untimed shape-bench wall is: c/u 1.00-1.01 on ROCm decode.
+- ROCm decode b is still high after a developer (`fix/profile-host-gaps`, b8895b125, in the base): b exceeds c by 19% on 8B and 59% on 0.6B, and only the first 4096 ops (about 11 tokens) are timed, so ROCm tg b/a and c/sum(b) above are not trusted. The untimed shape-bench wall is: c/u 1.00-1.01 on ROCm decode.
 - Prompt passes: c/sum(b) 0.97-1.01 and c/u 0.97-1.02 on all three devices for 8B; one outlier, R9700 0.6B pp512 (b 51.0 against c 40.5), is a profile-run effect, not a kernel one.
 
 Rule for targeting a model no card holds, from these: predict a pass from the first-K fit of the real graph (below), times the measured c/u where the shape route is used; use a for attribution and products (b/a 0.99-1.06), not for a decode token.
@@ -901,16 +901,16 @@ Rule for targeting a model no card holds, from these: predict a pass from the fi
 The 8B tg miss on MI50 RADV was the full arm's host load, not the fit (an interleaved rerun): that full run locked at load 19-25 and read 73.20 +- 4.50 tok/s, while the same card and binary at load 12 read 77.56 +- 0.03. Rerun interleaved, full file, L16 and L8 in four rounds on renderD134 at load 16-20 (prompt 16, tg128, 3 runs a cell), the full file read 76.82-77.65 tok/s and each round's own 8/16 fit predicted it at 0.994-1.014 (mean 1.001). The 35B-A3B full arm locked at load 25 against 8-15 for its first-K arms, so its +3.2% likely shares the cause. Bands for first-K decode with both arms in one hold: +-1.5% dense (MI50 RADV, R9700), +-4% routed; a fit from K=4 and 8 reads 3-6% slow (8B 0.968, 35B 0.939), so the two largest K should be 8 and 16; prompt passes +-2%.
 The 122B UD-Q8_K_XL file reads the same bytes a token in every layer (278.6 MiB, `kcal1/lbytes.py`), so its first layers stand for all; the 35B-A3B Q4_K_M first 8 read 3% more than its mean.
 
-### Predictions for models no card holds (KCAL7)
+### Predictions for models no card holds
 
-Layer split, one request: a pass is one card's first-K fit, t = fixed + layers x slope, plus the hand-over between cards fitted on Qwen3.6-35B-A3B Q4_K_M over 1, 2 and 3 cards (rig `kcal1/ls35`, `C:/mxh/kcal6/pred.py`).
+Layer split, one request: a pass is one card's first-K fit, t = fixed + layers x slope, plus the hand-over between cards fitted on Qwen3.6-35B-A3B Q4_K_M over 1, 2 and 3 cards (rig `kcal1/ls35`, `<work>/kcal6/pred.py`).
 Decode adds a hop a card boundary: 0.26 ms on RADV with no one-off, 0.37 ms once plus 0.29 a boundary on ROCm.
 A prompt pipelines across cards: 35B-A3B pp2048 on 1, 2 and 3 cards read 1265, 1926 and 2430 tok/s on RADV and 1561, 2516 and 2978 on ROCm, which T_n = (sqrt(T_1 / n) + sqrt((n - 1) f))^2 fits with a hand-over term f per boundary; f is measured at 2 and 3 cards and carried to 6 as a/n + h with a scaled by 48/40 layers.
 Tensor width 2 scales the one-card pass by the measured 35B-A3B Q4_K_M ratio of width 2 to one card on the same backend and phase (rig `kcal1/tw35`): RADV tg 132.1 to 106.2 tok/s, pp512 1320 to 1934, pp2048 1265 to 1872; ROCm tg 102.5 to 117.0, pp512 1473 to 1952, pp2048 1561 to 2490.
 A model splits by width only where the width divides its KV heads or is a multiple of them and leaves whole quant blocks (TENSOR-SPLIT.md), so the Next-shaped Q4_K_M file and 122B (2 KV heads each) take width 2, and the Vulkan backend on Windows forms no group, so the R9700 has no width rows.
 Next-shaped: the 35B-A3B Q4_K_M layers with 512 experts, 10 used (`tools/gguf_layers.py --experts 512 --experts-used 10`), 48 layers, about 49 GB; 122B: Qwen3.5-122B-A10B UD-Q8_K_XL, 48 layers, 170.8 GB (3.51 GB a layer plus 2.35 GB).
 Fits: MI50 Next from K = 8 and 16 (rig `kcal1/r2-V`, `kcal1/r2-R`), 122B from K = 4 and 6 (`kcal1/k122`, `kcal1/k122b`).
-The R9700 Next fit uses the smaller K the link allowed (K = 4 and 8, `C:/mxh/kcal7/r97j`), times the MI50 RADV ratio of its large-K to its small-K fit of the same file (Next tg 0.931, pp512 0.973, pp2048 0.969; 122B 0.971, 0.993, 0.949).
+The R9700 Next fit uses the smaller K the link allowed (K = 4 and 8, `<work>/kcal7/r97j`), times the MI50 RADV ratio of its large-K to its small-K fit of the same file (Next tg 0.931, pp512 0.973, pp2048 0.969; 122B 0.971, 0.993, 0.949).
 
 | model | device, cards, layout | tg128 tok/s | pp512 tok/s | pp2048 tok/s | band (tg / pp) |
 |---|---|---|---|---|---|
@@ -935,9 +935,9 @@ Starred figures are extrapolated beyond what was measured: 6-card prompts from t
 The bands follow the calibration: first-K decode +-1.5% dense and +-4% routed with matched host load (8B, 27B, 35B-A3B; on ROCm the 35B-A3B fit read 1.020, 0.986 and 0.994 of the full file and 27B 1.009, 1.001 and 1.001), prompt +-2%, widened by the layer-split hand-over, by the Next-shaped file standing in for Qwen3-Next's own weights, by the width ratio taken from another model (ROCm +-8% for the Next-shaped file, +-25% for 122B, whose groups hand over unmeasured; RADV no band, as Sums per tensor width (below) gives) and, on the R9700, by the small-K correction taken from the MI50.
 ROCm decode of the routed 35B-A3B matches its shape-bench untimed wall at c/u 0.98, pp512 0.92 (`kcal1/moe-R` walls against `kcal1/r2-R`).
 
-### Sums per tensor width (KCAL7)
+### Sums per tensor width
 
-KCAL6's model of a width-w decode token, t(w) = F + M / w + S x s, with one cost s a sum fitted at width 2 on Qwen3.6-27B Q8_0, put width 4 on RADV at 54.7 tok/s against 41.39 measured.
+A developer's model of a width-w decode token, t(w) = F + M / w + S x s, with one cost s a sum fitted at width 2 on Qwen3.6-27B Q8_0, put width 4 on RADV at 54.7 tok/s against 41.39 measured.
 27B refuses width 3 (4 KV heads, 16 delta-net groups), so the cost a sum is measured per width on synthetic qwen3 Q8_0 files instead, hidden 5120, 24 heads over 12 KV heads, ffn 17280, 2 and 8 layers, and 8 layers at ffn 8640 and 8448 to separate product scaling, at widths 1 to 4 on four MI50s (rig `kcal1/tw3`, `kcal1/tw3q`, generator `kcal1/syngen.py`, analysis `kcal1/syn.py`).
 From the slope of the 8-layer file over the 2-layer one, two sums a layer, the effective cost s(w) = (slope(w) - slope(1) / w) / 2:
 
@@ -949,7 +949,7 @@ From the slope of the 8-layer file over the 2-layer one, two sums a layer, the e
 On ROCm the product share scales as 1/w at widths 2 and 3 (the ffn pair gives 0.484 and 0.290), so s(w) is the sum and its wait on the slowest member, about three times the isolated sum. With S = 129 sums a token on 27B and F 2.29, M 41.70 ms from width 1 and 2, width 4 reads 57.0 tok/s at s(4) 37.4 us (-7.2% against 61.43 measured) and 64.1 at a constant 22.4 (+4.3%); the measured 16.28 ms implies 27.6 us a sum, so on ROCm a sum costs 22 to 37 us at widths 2 to 4, bracketed by one validation point, not fitted.
 On RADV the products scale worse than 1/w (0.59 and 0.67 at width 2 from the two ffn pairs, taken in holds at host load 20-27 and 6, with 8-layer rounds 8% apart), and 27B's width 1 and 2 give F below zero, so the same model puts width 4 at 49.7 tok/s against 41.39 (+20%): the cost a sum growing with width explains about a third of that model's miss, and RADV has no fit yet, so its width rows quote the measured ratio with no band.
 
-### Shape bench fixes for routed layers (KCAL4)
+### Shape bench fixes for routed layers
 
 - 35B-A3B gave empty files on RADV and the Next-shaped and 122B files "matrix outside its allocation" on the R9700: the shared expert's weights were freed when their cell was built, while `MoeShared` kept their raw buffer pointers (a backtrace under rocgdb on the CPU backend stopped in `CpuBackend::mat` from `moe_step`). They are now kept beside the cells.
 - The 122B 512-row cells then ran out of the R9700's memory: the activation slots were sized by the experts used twice over (26 GB for 16 slots); they now hold one pick's rows per expert used, the shared expert's past them and the picks' down outputs.
@@ -1122,9 +1122,9 @@ RTX 3090, Qwen3-0.6B BF16, 64 requests of 512 in and 128 out, c16.
 GL (graph replay and lever B, 79d9070e) 1800 tok/s against vLLM 2655; at c1 349 against 353.
 Of the 1.40 s gap per 64-request round, about 75% is the prompt phase and 25% the 16-row decode matmul (2575 against 1739 us a step); the host is about 0 (device 96-99% busy).
 In the prompt phase one 512-token prompt runs per round: attention tile 7.6 ms, prefill gemm 11.2 ms, and 6.3 ms of device-to-host KV copies (162 runs, 59 MB) for the host cache, issued in the compute stream.
-Evidence: cuda160/s/results/20261127-0957-S171 (CUDA184).
+Evidence: cuda160/s/results/20261127-0957-S171.
 
-### Design review of a copy stream (CUDA186, Fable, 2026-11-27)
+### Design review of a copy stream (2026-11-27)
 
 A second stream for the host-cache copies with a done event per source buffer is not sound as it stands.
 Writers reach buffers by raw pointer (Held carries pointers, not Buffer), the writers of KV, auxiliary, state and carry buffers are many (kv_write, norm_rope_kv, pool_write, pool_kv, delta_step, copy, write), KV growth frees through a stream_sync of the compute stream alone, and a wait cannot sit inside a replayed graph run.
@@ -1132,7 +1132,7 @@ The sound rule is one open copy epoch with one event, waited before the first op
 The H arm (+3.1% against +9% predicted) is unreconciled: count the to-host copies per round (not every donor is copied: outranked, room and memory skip it) before trusting the prediction.
 The admission cap is `--ubatch` (kDefaultUbatch 512, src/model/runtime.hpp), so rows per round needs no code: session S172 arms GLH (--host-cache-bytes 0), GLU1 (--ubatch 1024), GLU2 (--ubatch 2048) beside GL (run.sh sections tserve and tnsrv in cuda160/s).
 
-### S172 result (CUDA186, 2026-11-27, results/20261127-1022-S171)
+### S172 result (2026-11-27, results/20261127-1022-S171)
 
 RTX 3090, Qwen3-0.6B BF16 --dtype bf16, 64 req x 512 in / 128 out, GL 79d9070e, no --timing, two interleaved runs a arm, texts identical in every arm (sha 1eacdd62be154bae).
 
@@ -1150,13 +1150,13 @@ RTX 3090, Qwen3-0.6B BF16 --dtype bf16, 64 req x 512 in / 128 out, GL 79d9070e, 
 - --ubatch 1024 and 2048 change nothing: 165 prompt passes in every arm and the same round spans, so the flag does not raise the server's prompt rows per round (scheduler slice rules, src/server/scheduler.hpp next_slice, slice_rows, plan.overlap).
 - GLH is 79% of vLLM at c16 (1.26x gap left), c1 above vLLM.
 
-### Lever 1: the host-cache copies on a beside stream (CUDA187, CUDA188, 2026-11-27)
+### Lever 1: the host-cache copies on a beside stream (2026-11-27)
 
 `Backend::begin_beside`, `submit_beside`, `wait_device` and `runs_beside` (src/backends/backend.hpp) put the copies of a donor the count evicts on a second stream of the GPU core, after a device event of the work before them; the CPU and Vulkan run them in order as before.
 The cache holds such a donor's blocks and slot (`Cache::held_`, `reap_held`) until the copy's tickets retire, in place of the in-order rule that a pass reusing the blocks queues after the copy.
 A copy back from the slabs waits on the device for the copy's ticket (`wait_device` in `Model::copy_in` and `restore_host`), never on the host.
-Fable's review of the first cut found three faults, fixed before any card run: the held entry was found by the host tier's size, which a dropped entry plus a new one leaves unchanged; the token tail is a `write` whose staging slot is freed in `submit` order, so it moved out of the window; and freed buffers waited on the compute stream alone.
-Session S171 (CUDA189, 2026-11-28, cuda160/s/results/20261128-0107-S171): RTX 3090, Qwen3-0.6B BF16 --dtype bf16, 64 requests of 512 in and 128 out, no --timing, means of two interleaved runs, texts identical in every arm (sha 1eacdd62be154bae).
+The design review of the first cut found three faults, fixed before any card run: the held entry was found by the host tier's size, which a dropped entry plus a new one leaves unchanged; the token tail is a `write` whose staging slot is freed in `submit` order, so it moved out of the window; and freed buffers waited on the compute stream alone.
+Session S171 (2026-11-28, cuda160/s/results/20261128-0107-S171): RTX 3090, Qwen3-0.6B BF16 --dtype bf16, 64 requests of 512 in and 128 out, no --timing, means of two interleaved runs, texts identical in every arm (sha 1eacdd62be154bae).
 
 | arm | c16 out tok/s | c1 out tok/s |
 |---|---|---|
@@ -1170,12 +1170,12 @@ Session S171 (CUDA189, 2026-11-28, cuda160/s/results/20261128-0107-S171): RTX 30
 - The host cache still costs about 5% at c16 with lever 1 (1950 against 2040 to 2050): the copies overlap only the tail of their own submission.
 - TPOT p50 at c16 is 7.4 to 7.8 ms against vLLM's 4.98 ms, TTFT p50 52 to 63 ms against 111 ms; c1 ties vLLM, so the gap is the 16-row decode step.
 
-### Lever 2: the prompt rows a round takes while replies wait (CUDA187, 2026-11-27)
+### Lever 2: the prompt rows a round takes while replies wait (2026-11-27)
 
 While replies and prompts both wait, a round's prompt chunk is the layout `chunk_plan` gives (src/server/policy.hpp, kReplyTokensPerSecond 8 and kMaxStepGapMs 500), so `--ubatch` bounds only the rounds without replies (src/server/scheduler.hpp, the slice rules), which is why GLU1 and GLU2 matched GL in S172.
 Whether a longer chunk at the reply objective raises the prefill gemm's rate on the 3090 is open: a microbenchmark of the gemm at 512, 1024 and 2048 rows decides it before any scheduler change.
 
-### Session S171 microbenchmarks and profile (CUDA190, CUDA192, 2026-11-28, cuda160/s/results/20261128-0249-S171)
+### Session S171 microbenchmarks and profile (2026-11-28, cuda160/s/results/20261128-0249-S171)
 
 RTX 3090 (82 SMs, driver 580.178), Qwen3-0.6B BF16 shapes at 16 decode rows, production flags, two runs each; every arm's output hashes equal to production's (0 outputs differ).
 mb190 times the BF16 decode columns at ring depths s8 (production) to s2, as `bf16_cols` (cols2) and `bf16_cols_wide` (wide), q|k|v and gate|up with their weights concatenated:
@@ -1191,7 +1191,7 @@ mb190 times the BF16 decode columns at ring depths s8 (production) to s2, as `bf
 | gate\|up 6144 x 1024 | 384 | 23.67 | 21.07 | | 26.16, 26.77 |
 | head 151936 x 1024 | 9496 | 379.90 (819 GB/s) | | | |
 
-- Grouping q|k|v saves 6.0 us a layer and gate|up 5.1 us on the wide build, about 0.31 ms of a 16-row step over 28 layers, not Fable's 0.9 ms estimate.
+- Grouping q|k|v saves 6.0 us a layer and gate|up 5.1 us on the wide build, about 0.31 ms of a 16-row step over 28 layers, not the design review's 0.9 ms estimate.
 - Wide wins under one block a compute unit and again at 256 and 384 blocks, while cols2 wins at 128 and 192, so `brain_columns` takes wide below 1 and from 3 to 5 blocks a compute unit at two tiles, for one projection or a group (docs/CUDA.md, BF16 decode columns).
   The band is fitted to two shapes at nin 1024; a sweep of 1024 to 8192 outputs at nin 1024 and 4096, 16 and 32 rows, and the integrated `TileCall` kernel decide it on the next session. Groups at 17 to 32 rows keep one call a projection until then.
 - Ring depth: s8 is best or within 0.6 us at every shape except q|k|v, where s4 cols2 is 1.5 us faster than s8 wide; one depth serves every product, so s8 stays.
@@ -1220,7 +1220,7 @@ nsys at c16 of lever 1 (S, 881f46e4) with the host cache on and off (`--host-cac
 - With the host cache off, the 16-row decode span, 5.07 ms, already matches vLLM's 4.98 ms tpot. The gap to vLLM is the 92 mixed rounds of about 27.5 ms, a third of the wall time, and in them prefill attention takes 275 us a layer, about 4 TFLOPS against the tensor cores' rate.
 - Plan, ranked by measured cost: prefill attention on BF16 tensor cores (7.7 ms a mixed round), the prefill gemm per projection (11.4 ms), the host cache's work before decode rounds (620 us a round), the prompt round's norm and twin (2.8 ms), then the grouped decode columns above (0.31 ms a step).
 
-### Session S171 serving arms and microbenchmarks (CUDA193, CUDA194, CUDA196, 2026-11-28, cuda160/s/results/20261128-0348-S171)
+### Session S171 serving arms and microbenchmarks (2026-11-28, cuda160/s/results/20261128-0348-S171)
 
 RTX 3090 (82 SMs, driver 580.178, Threadripper PRO 5975WX host), Qwen3-0.6B BF16 safetensors, `--dtype bf16`, 64 requests of 512 in and 128 out, out tok/s and p50 ms of two interleaved rounds; vLLM bf16 on the same card and files.
 
@@ -1273,7 +1273,7 @@ Truncation biases a sum of terms of one sign toward zero, which the set's mean s
 mbg194 ran without cuBLAS (the vLLM venv library did not load), so it gives the prompt tile alone: at 128 rows q|k|v 32.54 us (33 TF) and gate|up 43.91 (37 TF), a layer 165 us fused against 214 separate.
 A copy of the tile and its swapped grid keep production's bits and time 3 to 8% under it, which the next session reruns in the other order before reading it as a grid effect; ncu is still refused (ERR_NVGPUCTRPERM).
 
-### Session S197 serving arms and microbenchmarks (CUDA197, CUDA199, 2026-11-28, cuda160/s/results/20261128-0624-S197)
+### Session S197 serving arms and microbenchmarks (2026-11-28, cuda160/s/results/20261128-0624-S197)
 
 RTX 3090 (82 SMs, driver 615.71.09, EPYC 7702 host), Qwen3-0.6B BF16 safetensors, `--dtype bf16`, 64 requests of 512 in and 128 out, out tok/s and p50 ms, two rounds interleaved D0 T1 D1 G3 G3 D1 T1 D0; vLLM 0.33.0 bf16 on the same card and files. This host is not S171's, so its figures do not subtract from S171's.
 
@@ -1334,4 +1334,4 @@ mbg194 against cuBLAS 13 (vLLM's), the BF16 prompt tile per layer, us, x28 in ms
 | 2048 | 1227.9 | 725.5 | 1252.7 | 701.8 | 121.7 |
 
 - The tile holds about 45 to 50 TF from 512 to 2048 rows, cuBLAS 55 to 90; warm L2 changes nothing and the copy and swapped grid 3 to 9%, so it is not the grid or the cache. A 512-row prompt is 8.74 ms of tile against 6.52 of cuBLAS over 28 layers.
-- Fable's reading: operand reuse per warp, 16 mma for 8 fragment loads and a barrier every 32 of k on four warps a 64x64 tile; the next arm is 64x128 or 128x128 on eight warps, the same bits since each output's k order stays.
+- The review's reading: operand reuse per warp, 16 mma for 8 fragment loads and a barrier every 32 of k on four warps a 64x64 tile; the next arm is 64x128 or 128x128 on eight warps, the same bits since each output's k order stays.

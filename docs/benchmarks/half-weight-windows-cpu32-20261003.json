@@ -10,18 +10,18 @@
       "mx": "eefc4e7321c869496146697d63362f073941aed6"
     },
     "candidate": {
-      "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
-      "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
-      "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
-      "tool": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
+      "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
+      "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
+      "exe": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+      "tool": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
       "exe_sha256": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512",
       "tool_sha256": "31a61819f3132f054e26f0b312f5318c5acada93a6a52f952a5ee4fbc6e6361e",
       "version": "llmx 0.1.0+ge98453f9e562",
-      "build_manifest": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
+      "build_manifest": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
       "build_manifest_sha256": "63986d7b58289cf57b2234d48e73dc27d68fc8a288f935fc665a35e9923d38f7"
     },
     "reference": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\mx-cli-bench-placement.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\mx-cli-bench-placement.exe",
       "bytes": 45568,
       "sha256": "f595e3670c29d16f7e94d78ff89f28585b8b32b03bb6f14134d8bf9c0cfcd6f0"
     },
@@ -33,7 +33,7 @@
       "unchanged_body_sha256": "6bc153cf3060e28dbb64b602af04697873a441428adb1013e259ced9eb2bd874",
       "workload_body_exact_source_identity": true,
       "scope": "Two-line loader-mode adapter built successfully with unchanged pinned inputs; raw benchmark body unchanged.",
-      "prior_adapter_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\reference-placements\\reference-placement.cpp",
+      "prior_adapter_path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\reference-placements\\reference-placement.cpp",
       "prior_adapter_sha256": "864033355c54630ed69d32a492e7b4716dc8f16edbf89d6df985d929900b5af9",
       "only_changes": [
         "mp.load_mode: LLAMA_LOAD_MODE_NONE -> LLAMA_LOAD_MODE_MMAP",
@@ -44,7 +44,7 @@
       "raw_body_scope": "Raw source bytes from the first byte of auto cp through end of file, including CRLF; exactly identical in both adapters."
     },
     "model": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
       "bytes": 35989944896,
       "sha256": "25693e28926e2277d9edd0f55d33ddb6fea8f10e344105b02e4bf328f37f1c3a"
     },
@@ -88,10 +88,10 @@
         "started": true,
         "accepted_by_runner": true,
         "expected_argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+          "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
           "--device",
           "vulkan:0",
           "--threads",
@@ -118,10 +118,10 @@
         "process": {
           "name": "qualification-candidate-pp4096-tg1",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
             "bench",
             "--model",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
             "--device",
             "vulkan:0",
             "--threads",
@@ -285,7 +285,7 @@
         "pressure": {
           "samples": 94,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.pressure.jsonl",
             "bytes": 60154,
             "sha256": "84a2e6075ab13a1f22ed4b7182cb771be671f131848120b740dfdb23f23424c1"
           },
@@ -303,12 +303,12 @@
           "last_faults": 5215128
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.stdout",
           "bytes": 95,
           "sha256": "5d0eb2548a8dbf1dd64061fe12768025f861fab5c2bf57605cd60b8423334280"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.stderr",
           "bytes": 474,
           "sha256": "f3acde8ea1b3860ab118d2c76dfa55e87702751b8e84b6e9ab9e1f4ac469a9af"
         },
@@ -391,8 +391,8 @@
         "started": true,
         "accepted_by_runner": true,
         "expected_argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\mx-cli-bench-placement.exe",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\mx-cli-bench-placement.exe",
+          "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
           "6",
           "4096",
           "1",
@@ -405,8 +405,8 @@
         "process": {
           "name": "qualification-mx-pp4096-tg1",
           "argv": [
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\mx-cli-bench-placement.exe",
-            "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\mx-cli-bench-placement.exe",
+            "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
             "6",
             "4096",
             "1",
@@ -418,7 +418,7 @@
           ],
           "started": "2026-10-03T01:46:57.701579+00:00",
           "monotonic_start": 487753.9832677,
-          "reference_child_PATH_prefix": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
+          "reference_child_PATH_prefix": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
           "pid": 39032,
           "returncode": 0,
           "ended": "2026-10-03T01:49:15.834164+00:00",
@@ -557,7 +557,7 @@
         "pressure": {
           "samples": 137,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.pressure.jsonl",
             "bytes": 87715,
             "sha256": "bd87a5acb148442ef49bd1bac761732e325631f7702abb4856c3ab808133bfdf"
           },
@@ -575,12 +575,12 @@
           "last_faults": 8719981
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.stdout",
           "bytes": 89,
           "sha256": "ae90bf20479bfdc1c1dabab9ec2bca28192922283fd3891eeef69f5c15862fe0"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.stderr",
           "bytes": 106929,
           "sha256": "ee1a852fb1d228f23a612e5cca61409cefc3d5da2302ee8b9349b8f8be29a18f"
         },
@@ -720,14 +720,14 @@
       "monitor_returncode": 0,
       "arms": {
         "candidate": {
-          "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
-          "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
-          "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
-          "tool": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
+          "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
+          "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
+          "exe": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+          "tool": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
           "exe_sha256": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512",
           "tool_sha256": "31a61819f3132f054e26f0b312f5318c5acada93a6a52f952a5ee4fbc6e6361e",
           "version": "llmx 0.1.0+ge98453f9e562",
-          "build_manifest": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
+          "build_manifest": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
           "build_manifest_sha256": "63986d7b58289cf57b2234d48e73dc27d68fc8a288f935fc665a35e9923d38f7"
         }
       },
@@ -782,51 +782,51 @@
       "requires_separate_scheduling": true
     },
     "pin_checks": {
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json": {
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json": {
         "expected": "63986d7b58289cf57b2234d48e73dc27d68fc8a288f935fc665a35e9923d38f7",
         "actual": "63986d7b58289cf57b2234d48e73dc27d68fc8a288f935fc665a35e9923d38f7"
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe": {
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe": {
         "expected": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512",
         "actual": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512"
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\reference-placement.cpp": {
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\reference-placement.cpp": {
         "expected": "e2240e4cc329e95563008bb64a96f879f0c19f84e2aeeb878df2179b3c2ab7f4",
         "actual": "e2240e4cc329e95563008bb64a96f879f0c19f84e2aeeb878df2179b3c2ab7f4"
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\complete.json": {
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\complete.json": {
         "expected": "0ab298992c2b474f0c37e73da31259071d7600a8bc53c580971098b89a6fc775",
         "actual": "0ab298992c2b474f0c37e73da31259071d7600a8bc53c580971098b89a6fc775"
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\mx-cli-bench-placement.exe": {
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\mx-cli-bench-placement.exe": {
         "expected": "f595e3670c29d16f7e94d78ff89f28585b8b32b03bb6f14134d8bf9c0cfcd6f0",
         "actual": "f595e3670c29d16f7e94d78ff89f28585b8b32b03bb6f14134d8bf9c0cfcd6f0"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-base.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-base.dll": {
         "expected": "9abe0397529b77a87a07726a1b3e9e90a1a8e064dd59780df00bd763afc29697",
         "actual": "9abe0397529b77a87a07726a1b3e9e90a1a8e064dd59780df00bd763afc29697"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-cpu.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-cpu.dll": {
         "expected": "199b3dcbdf120a8ce51c4bb092aba9eb77b89c8c9994e1ca547250e75b86b372",
         "actual": "199b3dcbdf120a8ce51c4bb092aba9eb77b89c8c9994e1ca547250e75b86b372"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-vulkan.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-vulkan.dll": {
         "expected": "1c765c39ac41faf3922e01e4ddfef66d1c15e570f1a20a64e1201d7bb064b534",
         "actual": "1c765c39ac41faf3922e01e4ddfef66d1c15e570f1a20a64e1201d7bb064b534"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml.dll": {
         "expected": "fe24236c80794f84455d56f28dc27e9cf287d4f28afaf3c787cf2ab0710cfc19",
         "actual": "fe24236c80794f84455d56f28dc27e9cf287d4f28afaf3c787cf2ab0710cfc19"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-bench-impl.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-bench-impl.dll": {
         "expected": "6ef57ffb315abe5778af769243f6b1365891afb12c10a13d4cfa6f95d89f5a68",
         "actual": "6ef57ffb315abe5778af769243f6b1365891afb12c10a13d4cfa6f95d89f5a68"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-common.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-common.dll": {
         "expected": "2cdcbdd433a37a32f6bc2c984a20cd26570a6965fc399f5ee9ccdc572aa84bef",
         "actual": "2cdcbdd433a37a32f6bc2c984a20cd26570a6965fc399f5ee9ccdc572aa84bef"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama.dll": {
         "expected": "001ae622f9065841607c29bf10a3e25c17f5306247c5342ba291be2023684c2d",
         "actual": "001ae622f9065841607c29bf10a3e25c17f5306247c5342ba291be2023684c2d"
       }
@@ -834,217 +834,217 @@
     "pins_still_match": true,
     "artifacts": {
       "complete.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\complete.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\complete.json",
         "bytes": 1252,
         "sha256": "dd0afc1b3fab510fc89e24e3a62a0588f8cb6d9bac1c8a91ebaf4b987492d63a"
       },
       "launch-plan-final.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\launch-plan-final.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\launch-plan-final.json",
         "bytes": 18014,
         "sha256": "aace55a8d45eb8cf9b0e89d6a54aea8c9c1aec6d3704856fbadef13d80698453"
       },
       "launch-plan.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\launch-plan.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\launch-plan.json",
         "bytes": 17707,
         "sha256": "8daa4d96ad98a1bbb13b2416928213bf068a3f352f5f18dffe6ab77d88b6ff4e"
       },
       "monitor-complete.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\monitor-complete.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\monitor-complete.json",
         "bytes": 90,
         "sha256": "642ae44b51447c30d3b68dab6044b7bc72529338c834b08d53cdec99bbbf3343"
       },
       "monitor-process.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\monitor-process.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\monitor-process.json",
         "bytes": 72,
         "sha256": "1475e6c40d3d3ec7f16704132ec86ff0efb68309b42663294838d4d90021506f"
       },
       "monitor.jsonl": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\monitor.jsonl",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\monitor.jsonl",
         "bytes": 30300656,
         "sha256": "84b765721734768d8c58a659b9ea709d989abc1c4a278b179b7c989edb0cdff8"
       },
       "monitor.stderr": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\monitor.stderr",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\monitor.stderr",
         "bytes": 0,
         "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       },
       "monitor.stdout": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\monitor.stdout",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\monitor.stdout",
         "bytes": 0,
         "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
       },
       "preflight-admission.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\preflight-admission.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\preflight-admission.json",
         "bytes": 1162,
         "sha256": "2fabf73ddd2e69aff04e4e5e6592f2e204d62ce8c46d4c0be2b13cf461576da8"
       },
       "preflight-vulkaninfo.txt": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\preflight-vulkaninfo.txt",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\preflight-vulkaninfo.txt",
         "bytes": 64752,
         "sha256": "ead6bde06f68e67608ef3549a6a476ce10b5d2be5225836f2fb96bd84a002feb"
       },
       "process-preflight.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\process-preflight.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\process-preflight.json",
         "bytes": 180766,
         "sha256": "f205e228867ba2223270a7111435d2b3e8130a30f521b5bb85d4b4866fecd5f8"
       },
       "qualification-calls.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-calls.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-calls.json",
         "bytes": 17937,
         "sha256": "0dbdfe893e5d835faa8d77ee903aab0c2ea9e6bd821911ecf92361035578df96"
       },
       "qualification-candidate-pp4096-tg1-after-admission.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1-after-admission.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1-after-admission.json",
         "bytes": 1162,
         "sha256": "698d76a7c11f7963141d052bcb0db9f7c69502afab4d00ee108b6c340019ec01"
       },
       "qualification-candidate-pp4096-tg1-after-vulkaninfo.stderr": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1-after-vulkaninfo.stderr",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1-after-vulkaninfo.stderr",
         "bytes": 345,
         "sha256": "d380aa63a237054542032da5e39714a560945751ad70cad0d29b432fda7f1125"
       },
       "qualification-candidate-pp4096-tg1-after-vulkaninfo.txt": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1-after-vulkaninfo.txt",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1-after-vulkaninfo.txt",
         "bytes": 64785,
         "sha256": "439dd466757cac342f7d9a1510370572bd54f91c0599f8238f19996e4165368c"
       },
       "qualification-candidate-pp4096-tg1-before-admission.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1-before-admission.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1-before-admission.json",
         "bytes": 1162,
         "sha256": "62969c6bec0f0f1c96f1fb5671dee260bd485abbe159506301072c1af7e89722"
       },
       "qualification-candidate-pp4096-tg1-before-vulkaninfo.stderr": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1-before-vulkaninfo.stderr",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1-before-vulkaninfo.stderr",
         "bytes": 345,
         "sha256": "d380aa63a237054542032da5e39714a560945751ad70cad0d29b432fda7f1125"
       },
       "qualification-candidate-pp4096-tg1-before-vulkaninfo.txt": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1-before-vulkaninfo.txt",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1-before-vulkaninfo.txt",
         "bytes": 64752,
         "sha256": "ead6bde06f68e67608ef3549a6a476ce10b5d2be5225836f2fb96bd84a002feb"
       },
       "qualification-candidate-pp4096-tg1.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.json",
         "bytes": 891,
         "sha256": "7327002b6f2f8eac6ff1f73c9c21a02d06213fa1091517a687323a8f2e9f4c4c"
       },
       "qualification-candidate-pp4096-tg1.pressure.jsonl": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.pressure.jsonl",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.pressure.jsonl",
         "bytes": 60154,
         "sha256": "84a2e6075ab13a1f22ed4b7182cb771be671f131848120b740dfdb23f23424c1"
       },
       "qualification-candidate-pp4096-tg1.stderr": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.stderr",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.stderr",
         "bytes": 474,
         "sha256": "f3acde8ea1b3860ab118d2c76dfa55e87702751b8e84b6e9ab9e1f4ac469a9af"
       },
       "qualification-candidate-pp4096-tg1.stdout": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.stdout",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-candidate-pp4096-tg1.stdout",
         "bytes": 95,
         "sha256": "5d0eb2548a8dbf1dd64061fe12768025f861fab5c2bf57605cd60b8423334280"
       },
       "qualification-complete.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-complete.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-complete.json",
         "bytes": 19539,
         "sha256": "c8cc7123dd0c7394b20739db2f60cd4610f05ccee0c67d3c3c67714df26bf03b"
       },
       "qualification-mx-pp4096-tg1-after-admission.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1-after-admission.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1-after-admission.json",
         "bytes": 1155,
         "sha256": "8e4cdedc9cc25267a0b5d5c816847f7eaedc9c594919a52b6a4921b077ae3232"
       },
       "qualification-mx-pp4096-tg1-after-vulkaninfo.stderr": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1-after-vulkaninfo.stderr",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1-after-vulkaninfo.stderr",
         "bytes": 345,
         "sha256": "d380aa63a237054542032da5e39714a560945751ad70cad0d29b432fda7f1125"
       },
       "qualification-mx-pp4096-tg1-after-vulkaninfo.txt": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1-after-vulkaninfo.txt",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1-after-vulkaninfo.txt",
         "bytes": 64785,
         "sha256": "439dd466757cac342f7d9a1510370572bd54f91c0599f8238f19996e4165368c"
       },
       "qualification-mx-pp4096-tg1-before-admission.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1-before-admission.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1-before-admission.json",
         "bytes": 1154,
         "sha256": "0312563a916651663a42035d65b8db70b592be0e931b9bc52d9afe5d277d1129"
       },
       "qualification-mx-pp4096-tg1-before-vulkaninfo.stderr": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1-before-vulkaninfo.stderr",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1-before-vulkaninfo.stderr",
         "bytes": 345,
         "sha256": "d380aa63a237054542032da5e39714a560945751ad70cad0d29b432fda7f1125"
       },
       "qualification-mx-pp4096-tg1-before-vulkaninfo.txt": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1-before-vulkaninfo.txt",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1-before-vulkaninfo.txt",
         "bytes": 64785,
         "sha256": "439dd466757cac342f7d9a1510370572bd54f91c0599f8238f19996e4165368c"
       },
       "qualification-mx-pp4096-tg1.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.json",
         "bytes": 778,
         "sha256": "acc4365ca38dd9cea5dfc65e8cfc07b2ac73635b9782a54e679c2f85806be7a5"
       },
       "qualification-mx-pp4096-tg1.pressure.jsonl": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.pressure.jsonl",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.pressure.jsonl",
         "bytes": 87715,
         "sha256": "bd87a5acb148442ef49bd1bac761732e325631f7702abb4856c3ab808133bfdf"
       },
       "qualification-mx-pp4096-tg1.stderr": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.stderr",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.stderr",
         "bytes": 106929,
         "sha256": "ee1a852fb1d228f23a612e5cca61409cefc3d5da2302ee8b9349b8f8be29a18f"
       },
       "qualification-mx-pp4096-tg1.stdout": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.stdout",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-mx-pp4096-tg1.stdout",
         "bytes": 89,
         "sha256": "ae90bf20479bfdc1c1dabab9ec2bca28192922283fd3891eeef69f5c15862fe0"
       },
       "qualification-plan.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-plan.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-plan.json",
         "bytes": 17546,
         "sha256": "01645ef199c12200d5c1eb68159c04a10a49ded0fbe66e127f64247821db95df"
       },
       "reference-devices.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\reference-devices.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\reference-devices.json",
         "bytes": 565,
         "sha256": "86fedb9844fc57391c153c9be39e489958967c47fd182a83da0d0bbd7abfe7db"
       },
       "reference-devices.stderr": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\reference-devices.stderr",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\reference-devices.stderr",
         "bytes": 428,
         "sha256": "f149eed44ced9144339e7c2ebf1f4df2eec3fd4d19d7f1e7564e91b96954f25f"
       },
       "report-retained.py": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\report-retained.py",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\report-retained.py",
         "bytes": 14514,
         "sha256": "dad98e7275c9f80a3f63a898f6c83fb2f178b50269a2815d57b02c552c1010e6"
       },
       "run.py": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\run.py",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\run.py",
         "bytes": 16421,
         "sha256": "7ff7b08f5c4dfb3e446748438c454b16dd41f7da2f2f162f7861da960386744f"
       },
       "runner.patch": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\runner.patch",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\runner.patch",
         "bytes": 7923,
         "sha256": "d8b801406d25d14e1d592276867acc0e7c68f6a747923d04667b8130180d4647"
       },
       "runtime-plan.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\runtime-plan.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\runtime-plan.json",
         "bytes": 18984,
         "sha256": "4a50a476879c2ad2e99b3ebe7c84406ac526ae22834fd9f333eebab2e079d151"
       },
       "timing-proposal.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing-proposal.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing-proposal.json",
         "bytes": 27271,
         "sha256": "b839dff8198424159a849988c6ed16b83c2495653e1bc841bf8544edfd631cac"
       },
       "tui-start.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\tui-start.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\tui-start.json",
         "bytes": 171,
         "sha256": "404ad98d526e51028b069c529b9fe1e94675bd0bc0890bd6d2b832fa4f03396c"
       },
       "verified.json": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\verified.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\verified.json",
         "bytes": 2627,
         "sha256": "b829a0c3e224e9df7b85bfbeff5c331f73ebff1557fad4d897e078c6d04e5568"
       }
@@ -1160,7 +1160,7 @@
         "pressure": {
           "samples": 30,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-01-30b-ud-q8-candidate-pp64-tg128.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-01-30b-ud-q8-candidate-pp64-tg128.pressure.jsonl",
             "bytes": 19177,
             "sha256": "215c14ca1c06e0221f4e68eedf520e65f204e53ff29577c2429d5eec2607732f"
           },
@@ -1178,12 +1178,12 @@
           "last_faults": 3713802
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-01-30b-ud-q8-candidate-pp64-tg128.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-01-30b-ud-q8-candidate-pp64-tg128.stdout",
           "bytes": 95,
           "sha256": "806d4b9c247a58afac1065534efb6df6bb598ad268934710a684e755aae85e61"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-01-30b-ud-q8-candidate-pp64-tg128.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-01-30b-ud-q8-candidate-pp64-tg128.stderr",
           "bytes": 474,
           "sha256": "42da21830be123a78160ecde1aedde2c0c954a5ef74a253a2cb3ab27730c00d7"
         },
@@ -1270,7 +1270,7 @@
         "process": {
           "started": "2026-10-03T01:51:24.182002+00:00",
           "monotonic_start": 488020.4634973,
-          "reference_child_PATH_prefix": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
+          "reference_child_PATH_prefix": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
           "pid": 35404,
           "returncode": 0,
           "ended": "2026-10-03T01:52:30.641613+00:00",
@@ -1353,7 +1353,7 @@
         "pressure": {
           "samples": 67,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-02-30b-ud-q8-mx-pp64-tg128.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-02-30b-ud-q8-mx-pp64-tg128.pressure.jsonl",
             "bytes": 42874,
             "sha256": "1ba2befa2d319d84f409137449d8ced752b541fedb03057bfc51b3a3a3b27780"
           },
@@ -1371,12 +1371,12 @@
           "last_faults": 8355900
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-02-30b-ud-q8-mx-pp64-tg128.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-02-30b-ud-q8-mx-pp64-tg128.stdout",
           "bytes": 88,
           "sha256": "9f1a13d790683dcca8323f452040100bd6663fa1c442514865df45f690788a65"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-02-30b-ud-q8-mx-pp64-tg128.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-02-30b-ud-q8-mx-pp64-tg128.stderr",
           "bytes": 106916,
           "sha256": "cc19093fb66d177070fcba372434edda5db8a7603a97062d6f5154c3c46e3457"
         },
@@ -1488,7 +1488,7 @@
         "pressure": {
           "samples": 18,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-03-30b-ud-q8-candidate-pp247-tg32.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-03-30b-ud-q8-candidate-pp247-tg32.pressure.jsonl",
             "bytes": 11477,
             "sha256": "2a11a9d37df1265ba9b5a343afd9354ffb8b1c41e4ce4cdeb70337931ef644f0"
           },
@@ -1506,12 +1506,12 @@
           "last_faults": 3885778
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-03-30b-ud-q8-candidate-pp247-tg32.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-03-30b-ud-q8-candidate-pp247-tg32.stdout",
           "bytes": 95,
           "sha256": "38e9d312a209058f01153cb40149fd6d2fb0e66b30e4eaa0b6e98d5e62f2957c"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-03-30b-ud-q8-candidate-pp247-tg32.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-03-30b-ud-q8-candidate-pp247-tg32.stderr",
           "bytes": 474,
           "sha256": "d1c524fc8df87e482ea9b75c7adf08209e0721991b862b331058c86f58b2f15d"
         },
@@ -1598,7 +1598,7 @@
         "process": {
           "started": "2026-10-03T01:52:47.893319+00:00",
           "monotonic_start": 488104.1751196,
-          "reference_child_PATH_prefix": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
+          "reference_child_PATH_prefix": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
           "pid": 38424,
           "returncode": 0,
           "ended": "2026-10-03T01:53:36.189997+00:00",
@@ -1681,7 +1681,7 @@
         "pressure": {
           "samples": 48,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-04-30b-ud-q8-mx-pp247-tg32.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-04-30b-ud-q8-mx-pp247-tg32.pressure.jsonl",
             "bytes": 30709,
             "sha256": "11fb824be67b32d5a3add92a4570a6fa48543df757859efaf6c4607e87949bf7"
           },
@@ -1699,12 +1699,12 @@
           "last_faults": 7984703
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-04-30b-ud-q8-mx-pp247-tg32.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-04-30b-ud-q8-mx-pp247-tg32.stdout",
           "bytes": 89,
           "sha256": "7bb533010072888b7e459ba9972af84b327075dd0c3738d3e6e2dfd5546171cf"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-04-30b-ud-q8-mx-pp247-tg32.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-04-30b-ud-q8-mx-pp247-tg32.stderr",
           "bytes": 106916,
           "sha256": "8bc633d873dbbb4995250df41333966854ac3f0ff17514ccd27214de61050373"
         },
@@ -1816,7 +1816,7 @@
         "pressure": {
           "samples": 20,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-05-30b-ud-q8-candidate-pp512-tg32.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-05-30b-ud-q8-candidate-pp512-tg32.pressure.jsonl",
             "bytes": 12772,
             "sha256": "66d9a0b13e9dcb4eb57e9336bea9e0940fef2683d7b83523d89ba2b5bea42217"
           },
@@ -1834,12 +1834,12 @@
           "last_faults": 4051286
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-05-30b-ud-q8-candidate-pp512-tg32.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-05-30b-ud-q8-candidate-pp512-tg32.stdout",
           "bytes": 95,
           "sha256": "af55447ee2c4d93776435c2d271839f411f0fd033a6c0a9c3529ce646c707558"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-05-30b-ud-q8-candidate-pp512-tg32.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-05-30b-ud-q8-candidate-pp512-tg32.stderr",
           "bytes": 474,
           "sha256": "dec54d6f12937b508327c9713c80611d132d93bef27411eb695e17bfd80277b7"
         },
@@ -1926,7 +1926,7 @@
         "process": {
           "started": "2026-10-03T01:53:56.051877+00:00",
           "monotonic_start": 488172.3333693,
-          "reference_child_PATH_prefix": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
+          "reference_child_PATH_prefix": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
           "pid": 42380,
           "returncode": 0,
           "ended": "2026-10-03T01:54:51.614037+00:00",
@@ -2009,7 +2009,7 @@
         "pressure": {
           "samples": 56,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-06-30b-ud-q8-mx-pp512-tg32.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-06-30b-ud-q8-mx-pp512-tg32.pressure.jsonl",
             "bytes": 35815,
             "sha256": "ed604a07e3ee73d6f746d64b02c7562fd9168e0c9701b6c6ddc3846805738458"
           },
@@ -2027,12 +2027,12 @@
           "last_faults": 8639549
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-06-30b-ud-q8-mx-pp512-tg32.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-06-30b-ud-q8-mx-pp512-tg32.stdout",
           "bytes": 89,
           "sha256": "0d6be4adabb85a6625899c97a90a884a431cd705d8c69f9fc0fc69fe7fc0c501"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-06-30b-ud-q8-mx-pp512-tg32.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-06-30b-ud-q8-mx-pp512-tg32.stderr",
           "bytes": 106916,
           "sha256": "d6d4e325a2e77757606bc782b1ab7fc0595fa1d7b7227ada1f95bcac46adfba0"
         },
@@ -2144,7 +2144,7 @@
         "pressure": {
           "samples": 94,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-07-30b-ud-q8-candidate-pp4096-tg128.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-07-30b-ud-q8-candidate-pp4096-tg128.pressure.jsonl",
             "bytes": 60249,
             "sha256": "8b490859a0f9b4d489be48e7c801287853a6354c44a488cb4cc579d63eb59ef5"
           },
@@ -2162,12 +2162,12 @@
           "last_faults": 4404791
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-07-30b-ud-q8-candidate-pp4096-tg128.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-07-30b-ud-q8-candidate-pp4096-tg128.stdout",
           "bytes": 97,
           "sha256": "772bf039cb47eda57c8ec96a2e43891349b769f885a4579f79ab1e2200b9d778"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-07-30b-ud-q8-candidate-pp4096-tg128.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-07-30b-ud-q8-candidate-pp4096-tg128.stderr",
           "bytes": 474,
           "sha256": "d9206f786c4eb6d41b9adc055367df8ce0c29d4aba24342ce4188b64f63368e6"
         },
@@ -2254,7 +2254,7 @@
         "process": {
           "started": "2026-10-03T01:56:26.052199+00:00",
           "monotonic_start": 488322.3343914,
-          "reference_child_PATH_prefix": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
+          "reference_child_PATH_prefix": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
           "pid": 42912,
           "returncode": 0,
           "ended": "2026-10-03T01:59:08.436892+00:00",
@@ -2337,7 +2337,7 @@
         "pressure": {
           "samples": 162,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-08-30b-ud-q8-mx-pp4096-tg128.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-08-30b-ud-q8-mx-pp4096-tg128.pressure.jsonl",
             "bytes": 103721,
             "sha256": "1648ba2ab8b837e79488d7b67fc8918a710f9aaf97f1879497d638ef15c409c0"
           },
@@ -2355,12 +2355,12 @@
           "last_faults": 9126532
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-08-30b-ud-q8-mx-pp4096-tg128.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-08-30b-ud-q8-mx-pp4096-tg128.stdout",
           "bytes": 91,
           "sha256": "c6081ec0d9893b71a3946d3cd58947e6d620480e3bf26c92a4f1c2eab956119e"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-08-30b-ud-q8-mx-pp4096-tg128.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-08-30b-ud-q8-mx-pp4096-tg128.stderr",
           "bytes": 106929,
           "sha256": "ed015b9b68983a820e8359886151a081f0fdf53b4d511b90e535ce392d75a7d2"
         },
@@ -2390,7 +2390,7 @@
         "process": {
           "started": "2026-10-03T01:59:08.455893+00:00",
           "monotonic_start": 488484.7378244,
-          "reference_child_PATH_prefix": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
+          "reference_child_PATH_prefix": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
           "pid": 44128,
           "returncode": 0,
           "ended": "2026-10-03T02:01:38.030996+00:00",
@@ -2473,7 +2473,7 @@
         "pressure": {
           "samples": 149,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-09-30b-ud-q8-mx-pp4096-tg128.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-09-30b-ud-q8-mx-pp4096-tg128.pressure.jsonl",
             "bytes": 95384,
             "sha256": "bc2827a5ec5c7f312d7493575c4ebd99d0664e88dac1cddf21ad28eb1476deb7"
           },
@@ -2491,12 +2491,12 @@
           "last_faults": 8187907
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-09-30b-ud-q8-mx-pp4096-tg128.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-09-30b-ud-q8-mx-pp4096-tg128.stdout",
           "bytes": 91,
           "sha256": "deefcfc36e692d7b38cb3c8e9751a372cc561994da7b75b7d4ff56b08ba3e1f4"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-09-30b-ud-q8-mx-pp4096-tg128.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-09-30b-ud-q8-mx-pp4096-tg128.stderr",
           "bytes": 106928,
           "sha256": "1aa77335d00f910a3c9d2bf866be1a72374540498fccfbf6aed8364d61963482"
         },
@@ -2608,7 +2608,7 @@
         "pressure": {
           "samples": 92,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-10-30b-ud-q8-candidate-pp4096-tg128.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-10-30b-ud-q8-candidate-pp4096-tg128.pressure.jsonl",
             "bytes": 58946,
             "sha256": "ef5f24a27a9858d1b428c68eb7c0f03b57d93b758795e200abe8c9fad79a711e"
           },
@@ -2626,12 +2626,12 @@
           "last_faults": 4404699
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-10-30b-ud-q8-candidate-pp4096-tg128.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-10-30b-ud-q8-candidate-pp4096-tg128.stdout",
           "bytes": 97,
           "sha256": "5438493c4cd4370a74d658c45496578d25f88f800346c47769060214025f1bd2"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-10-30b-ud-q8-candidate-pp4096-tg128.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-10-30b-ud-q8-candidate-pp4096-tg128.stderr",
           "bytes": 474,
           "sha256": "b80318eac4be016212554b87076fc1a24673aac5d4cab527451a64ed81d2870a"
         },
@@ -2718,7 +2718,7 @@
         "process": {
           "started": "2026-10-03T02:03:09.865246+00:00",
           "monotonic_start": 488726.1468488,
-          "reference_child_PATH_prefix": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
+          "reference_child_PATH_prefix": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
           "pid": 30028,
           "returncode": 0,
           "ended": "2026-10-03T02:04:03.068219+00:00",
@@ -2801,7 +2801,7 @@
         "pressure": {
           "samples": 53,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-11-30b-ud-q8-mx-pp512-tg32.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-11-30b-ud-q8-mx-pp512-tg32.pressure.jsonl",
             "bytes": 33911,
             "sha256": "bc4c3018e5c67a0738e41ac2d1c75ddb46ef0d817eba0af1aedcf0c3a07e4e4d"
           },
@@ -2819,12 +2819,12 @@
           "last_faults": 8032751
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-11-30b-ud-q8-mx-pp512-tg32.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-11-30b-ud-q8-mx-pp512-tg32.stdout",
           "bytes": 89,
           "sha256": "e1f4adb8966070ceb446183163cd92d9d1f80b6df35226b4b97e3d25086a1f10"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-11-30b-ud-q8-mx-pp512-tg32.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-11-30b-ud-q8-mx-pp512-tg32.stderr",
           "bytes": 106916,
           "sha256": "60f8b19977ec73f8cac703d3fb6835c696bbe9f90bb99e2854594d87cc31e6b4"
         },
@@ -2936,7 +2936,7 @@
         "pressure": {
           "samples": 20,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-12-30b-ud-q8-candidate-pp512-tg32.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-12-30b-ud-q8-candidate-pp512-tg32.pressure.jsonl",
             "bytes": 12767,
             "sha256": "1cca601677af6206766cba942cd3957676d9af0ec46ce7a0f0e34871774c8661"
           },
@@ -2954,12 +2954,12 @@
           "last_faults": 4051279
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-12-30b-ud-q8-candidate-pp512-tg32.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-12-30b-ud-q8-candidate-pp512-tg32.stdout",
           "bytes": 95,
           "sha256": "8ccaeb6e3874fe09a7ef9b856e84f3a0dd94b43d4a42f5654b6b17534bbbf105"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-12-30b-ud-q8-candidate-pp512-tg32.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-12-30b-ud-q8-candidate-pp512-tg32.stderr",
           "bytes": 474,
           "sha256": "41f96b58f411cb1b63bf7ecbc8259e844b6f08cbf62d3b96244277b31764b952"
         },
@@ -3046,7 +3046,7 @@
         "process": {
           "started": "2026-10-03T02:04:22.573695+00:00",
           "monotonic_start": 488798.8555364,
-          "reference_child_PATH_prefix": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
+          "reference_child_PATH_prefix": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
           "pid": 46396,
           "returncode": 0,
           "ended": "2026-10-03T02:05:21.444979+00:00",
@@ -3129,7 +3129,7 @@
         "pressure": {
           "samples": 59,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-13-30b-ud-q8-mx-pp247-tg32.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-13-30b-ud-q8-mx-pp247-tg32.pressure.jsonl",
             "bytes": 37742,
             "sha256": "990ba6ce01f218164679a66e75cfb230d9a093e260aab6805d85fd8af4fcdb21"
           },
@@ -3147,12 +3147,12 @@
           "last_faults": 9180832
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-13-30b-ud-q8-mx-pp247-tg32.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-13-30b-ud-q8-mx-pp247-tg32.stdout",
           "bytes": 89,
           "sha256": "e25ae8e13374552e531c3484d18d6241c6875d023396fab0ec81f1447da593c0"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-13-30b-ud-q8-mx-pp247-tg32.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-13-30b-ud-q8-mx-pp247-tg32.stderr",
           "bytes": 106916,
           "sha256": "123d9999cfb6232cd60e6c1a8b1c014007c88c7e4f17bdbd3ba8b0dd093e321d"
         },
@@ -3264,7 +3264,7 @@
         "pressure": {
           "samples": 17,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-14-30b-ud-q8-candidate-pp247-tg32.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-14-30b-ud-q8-candidate-pp247-tg32.pressure.jsonl",
             "bytes": 10843,
             "sha256": "d9a15bb58460672647c9ef672f555ed880e39095b05285a37b8612a873d48e3b"
           },
@@ -3282,12 +3282,12 @@
           "last_faults": 3885768
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-14-30b-ud-q8-candidate-pp247-tg32.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-14-30b-ud-q8-candidate-pp247-tg32.stdout",
           "bytes": 95,
           "sha256": "d306e487a53c2ced37446a9ed6cc9e861481a0ed0801021fc481263c681d96a0"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-14-30b-ud-q8-candidate-pp247-tg32.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-14-30b-ud-q8-candidate-pp247-tg32.stderr",
           "bytes": 474,
           "sha256": "921bc390258a9667bd59406ee9c82c6405026d443e5abe93a83c427ec8c82eb2"
         },
@@ -3374,7 +3374,7 @@
         "process": {
           "started": "2026-10-03T02:05:37.699168+00:00",
           "monotonic_start": 488873.9805242,
-          "reference_child_PATH_prefix": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
+          "reference_child_PATH_prefix": "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release",
           "pid": 37416,
           "returncode": 0,
           "ended": "2026-10-03T02:06:37.796208+00:00",
@@ -3457,7 +3457,7 @@
         "pressure": {
           "samples": 60,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-15-30b-ud-q8-mx-pp64-tg128.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-15-30b-ud-q8-mx-pp64-tg128.pressure.jsonl",
             "bytes": 38393,
             "sha256": "f4ca1bfb29b0ffaaffc4ade53c9aa9f175df8e4af51773af7ce510da3d7a8410"
           },
@@ -3475,12 +3475,12 @@
           "last_faults": 7465964
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-15-30b-ud-q8-mx-pp64-tg128.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-15-30b-ud-q8-mx-pp64-tg128.stdout",
           "bytes": 89,
           "sha256": "91e5d583695a9994529f3a0482bb26f345b77fe50bbf601e1a4819a0a23ca6e6"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-15-30b-ud-q8-mx-pp64-tg128.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-15-30b-ud-q8-mx-pp64-tg128.stderr",
           "bytes": 106916,
           "sha256": "2a6290ccd3293ef211a15f16939dc78517ca25f77dacd875ddf1511dcce25388"
         },
@@ -3592,7 +3592,7 @@
         "pressure": {
           "samples": 26,
           "raw": {
-            "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-16-30b-ud-q8-candidate-pp64-tg128.pressure.jsonl",
+            "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-16-30b-ud-q8-candidate-pp64-tg128.pressure.jsonl",
             "bytes": 16617,
             "sha256": "6b5fbf2b2497be806364243d3783ee68c4e7ccbf04ab66259a54510f2c1115bb"
           },
@@ -3610,12 +3610,12 @@
           "last_faults": 3710251
         },
         "raw_stdout": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-16-30b-ud-q8-candidate-pp64-tg128.stdout",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-16-30b-ud-q8-candidate-pp64-tg128.stdout",
           "bytes": 95,
           "sha256": "fa65f8afa203ef4bf0238a91a796e006f9106089174c613187b2251fd52b9399"
         },
         "raw_stderr": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-16-30b-ud-q8-candidate-pp64-tg128.stderr",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing\\call-16-30b-ud-q8-candidate-pp64-tg128.stderr",
           "bytes": 474,
           "sha256": "8258c324a1723168e40e37e47132b64aff759b4b15c91b8b57e7e5b696f42b07"
         },
@@ -4286,23 +4286,23 @@
       "mx": "eefc4e7321c869496146697d63362f073941aed6"
     },
     "candidate": {
-      "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
-      "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
-      "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
-      "tool": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
+      "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
+      "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
+      "exe": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+      "tool": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
       "exe_sha256": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512",
       "tool_sha256": "31a61819f3132f054e26f0b312f5318c5acada93a6a52f952a5ee4fbc6e6361e",
       "version": "llmx 0.1.0+ge98453f9e562",
-      "build_manifest": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
+      "build_manifest": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
       "build_manifest_sha256": "63986d7b58289cf57b2234d48e73dc27d68fc8a288f935fc665a35e9923d38f7"
     },
     "reference": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\mx-cli-bench-placement.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\mx-cli-bench-placement.exe",
       "bytes": 45568,
       "sha256": "f595e3670c29d16f7e94d78ff89f28585b8b32b03bb6f14134d8bf9c0cfcd6f0"
     },
     "model": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
       "bytes": 35989944896,
       "sha256": "25693e28926e2277d9edd0f55d33ddb6fea8f10e344105b02e4bf328f37f1c3a"
     },
@@ -4320,7 +4320,7 @@
     },
     "qualification": {
       "report": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\retained-results.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\retained-results.json",
         "bytes": 49131,
         "sha256": "efa86e847ac4747b72613ac24c0893894119ec945a6b994a19b1ce97b7cef15e"
       },
@@ -4330,7 +4330,7 @@
       "qualification_calls_added_to_timing": 0
     },
     "original_CPU31_failure": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu31-prep\\retained-results.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu31-prep\\retained-results.json",
       "bytes": 29898,
       "sha256": "d4c0610cfdf9643a9fc84b7932a721ad21b10bfd49b63e32726b5d40f4de17ec"
     },
@@ -4344,25 +4344,25 @@
       "reused_qualification_calls": 2,
       "qualification_evidence": {
         "qualification": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-complete.json",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\qualification-complete.json",
           "sha256": "c8cc7123dd0c7394b20739db2f60cd4610f05ccee0c67d3c3c67714df26bf03b"
         },
         "complete": {
-          "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\complete.json",
+          "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\complete.json",
           "sha256": "dd0afc1b3fab510fc89e24e3a62a0588f8cb6d9bac1c8a91ebaf4b987492d63a"
         }
       },
       "monitor_returncode": 0,
       "arms": {
         "candidate": {
-          "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
-          "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
-          "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
-          "tool": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
+          "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\source",
+          "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release",
+          "exe": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+          "tool": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx-model-logits.exe",
           "exe_sha256": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512",
           "tool_sha256": "31a61819f3132f054e26f0b312f5318c5acada93a6a52f952a5ee4fbc6e6361e",
           "version": "llmx 0.1.0+ge98453f9e562",
-          "build_manifest": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
+          "build_manifest": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json",
           "build_manifest_sha256": "63986d7b58289cf57b2234d48e73dc27d68fc8a288f935fc665a35e9923d38f7"
         }
       },
@@ -4496,57 +4496,57 @@
     },
     "pins_still_match": true,
     "pin_checks": {
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json": {
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build-complete.json": {
         "expected": "63986d7b58289cf57b2234d48e73dc27d68fc8a288f935fc665a35e9923d38f7",
         "actual": "63986d7b58289cf57b2234d48e73dc27d68fc8a288f935fc665a35e9923d38f7"
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe": {
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe": {
         "expected": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512",
         "actual": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512"
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\reference-placement.cpp": {
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\reference-placement.cpp": {
         "expected": "e2240e4cc329e95563008bb64a96f879f0c19f84e2aeeb878df2179b3c2ab7f4",
         "actual": "e2240e4cc329e95563008bb64a96f879f0c19f84e2aeeb878df2179b3c2ab7f4"
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\complete.json": {
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\complete.json": {
         "expected": "0ab298992c2b474f0c37e73da31259071d7600a8bc53c580971098b89a6fc775",
         "actual": "0ab298992c2b474f0c37e73da31259071d7600a8bc53c580971098b89a6fc775"
       },
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\mx-cli-bench-placement.exe": {
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\reference-placements-mmap\\windows\\mx-cli-bench-placement.exe": {
         "expected": "f595e3670c29d16f7e94d78ff89f28585b8b32b03bb6f14134d8bf9c0cfcd6f0",
         "actual": "f595e3670c29d16f7e94d78ff89f28585b8b32b03bb6f14134d8bf9c0cfcd6f0"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-base.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-base.dll": {
         "expected": "9abe0397529b77a87a07726a1b3e9e90a1a8e064dd59780df00bd763afc29697",
         "actual": "9abe0397529b77a87a07726a1b3e9e90a1a8e064dd59780df00bd763afc29697"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-cpu.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-cpu.dll": {
         "expected": "199b3dcbdf120a8ce51c4bb092aba9eb77b89c8c9994e1ca547250e75b86b372",
         "actual": "199b3dcbdf120a8ce51c4bb092aba9eb77b89c8c9994e1ca547250e75b86b372"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-vulkan.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml-vulkan.dll": {
         "expected": "1c765c39ac41faf3922e01e4ddfef66d1c15e570f1a20a64e1201d7bb064b534",
         "actual": "1c765c39ac41faf3922e01e4ddfef66d1c15e570f1a20a64e1201d7bb064b534"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\ggml.dll": {
         "expected": "fe24236c80794f84455d56f28dc27e9cf287d4f28afaf3c787cf2ab0710cfc19",
         "actual": "fe24236c80794f84455d56f28dc27e9cf287d4f28afaf3c787cf2ab0710cfc19"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-bench-impl.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-bench-impl.dll": {
         "expected": "6ef57ffb315abe5778af769243f6b1365891afb12c10a13d4cfa6f95d89f5a68",
         "actual": "6ef57ffb315abe5778af769243f6b1365891afb12c10a13d4cfa6f95d89f5a68"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-common.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama-common.dll": {
         "expected": "2cdcbdd433a37a32f6bc2c984a20cd26570a6965fc399f5ee9ccdc572aa84bef",
         "actual": "2cdcbdd433a37a32f6bc2c984a20cd26570a6965fc399f5ee9ccdc572aa84bef"
       },
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama.dll": {
+      "<home>\\AppData\\Local\\Temp\\llmx-mx-vulkan-reference-20260929\\build\\bin\\Release\\llama.dll": {
         "expected": "001ae622f9065841607c29bf10a3e25c17f5306247c5342ba291be2023684c2d",
         "actual": "001ae622f9065841607c29bf10a3e25c17f5306247c5342ba291be2023684c2d"
       }
     },
     "analysis_reuse": {
-      "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\report-retained.py",
+      "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\report-retained.py",
       "sha256": "dad98e7275c9f80a3f63a898f6c83fb2f178b50269a2815d57b02c552c1010e6",
       "functions": [
         "activity",
@@ -4557,7 +4557,7 @@
         "values"
       ]
     },
-    "artifact_root": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing",
+    "artifact_root": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu32-mmap\\timing",
     "artifacts": {
       "call-01-30b-ud-q8-candidate-pp64-tg128.json": {
         "bytes": 896,

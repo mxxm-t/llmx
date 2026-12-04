@@ -66,7 +66,7 @@
       "0000:89:00.0",
       "0000:8c:00.0"
     ],
-    "rig": "11.10.10.13",
+    "rig": "<host>",
     "allocation_id": "boss-free-devices-20261019-0736",
     "rig_clk_tck": 100,
     "reserved_cpus": [
@@ -95,7 +95,7 @@
   "binaries": {
     "llmx": {
       "dtype": "auto",
-      "path": "/zpool1/llmx-xdev-flash-main5665-20261019/build/llmx",
+      "path": "<pool>/llmx-xdev-flash-main5665-20261019/build/llmx",
       "load_mode": "auto",
       "container_path": "/work/current-llmx",
       "lookup_storage": "disk",
@@ -136,7 +136,7 @@
     },
     "same_binary_or_build": "No. This is an in-environment comparison between separate runtimes/builds; binary identities are explicitly pinned.",
     "mx": {
-      "path": "/zpool1/llmx-xdev-flash-20261015/build-qwen4exp/performance/mx-exact-bench",
+      "path": "<pool>/llmx-xdev-flash-20261015/build-qwen4exp/performance/mx-exact-bench",
       "load_mode": "dio",
       "lazy_ple": "on",
       "fit": "off",
@@ -195,7 +195,7 @@
     "detailed_hash_provenance": "Content hashes were verified during preflight. Each benchmark child recorded these same pins plus identical before/after device, inode, size and mtime_ns for all shards. This analysis did not rehash model payloads.",
     "shards": [
       {
-        "path": "/zpool1/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf",
+        "path": "<pool>/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf",
         "sha256": "2dabcbb53ca537a7947bc7d20414fd464eeaf4d66d43021b5b2556cc87544ad2",
         "stat": {
           "device": 38,
@@ -205,7 +205,7 @@
         }
       },
       {
-        "path": "/zpool1/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00002-of-00006.gguf",
+        "path": "<pool>/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00002-of-00006.gguf",
         "sha256": "494ca4ed3dbf97bc28da88af3890b8877b9032f909812d00c0526a9ca5e91d2e",
         "stat": {
           "device": 38,
@@ -215,7 +215,7 @@
         }
       },
       {
-        "path": "/zpool1/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00003-of-00006.gguf",
+        "path": "<pool>/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00003-of-00006.gguf",
         "sha256": "34efd79a80a1ce540a517a5d56171924b66ce1c38b04c904f17ad6d8ef17cf20",
         "stat": {
           "device": 38,
@@ -225,7 +225,7 @@
         }
       },
       {
-        "path": "/zpool1/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00004-of-00006.gguf",
+        "path": "<pool>/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00004-of-00006.gguf",
         "sha256": "bfa634025fabbd2658bf7694bc80b90e571699c768723f844c934c7ef06c691a",
         "stat": {
           "device": 38,
@@ -235,7 +235,7 @@
         }
       },
       {
-        "path": "/zpool1/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00005-of-00006.gguf",
+        "path": "<pool>/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00005-of-00006.gguf",
         "sha256": "232a8f14cc0fa4262e7efe8593774b136fe40909e39c7a020342ddaa27259a97",
         "stat": {
           "device": 38,
@@ -245,7 +245,7 @@
         }
       },
       {
-        "path": "/zpool1/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00006-of-00006.gguf",
+        "path": "<pool>/models/Qwen3.8-Flash-Next/Qwen3.8-Flash-Next-Q8_0-00006-of-00006.gguf",
         "sha256": "538a93bca918064983409a41187ad4c68640f9aced6f29564da8f551bf86d7a5",
         "stat": {
           "device": 38,
@@ -1151,7 +1151,7 @@
     "The 492/512 released correctness result remains below the required 512/512; no release qualification is claimed."
   ],
   "artifacts": {
-    "rig_result_root": "/zpool1/llmx-xdev-flash-main5665-20261019/perf-layer-dio-run-20261019",
+    "rig_result_root": "<pool>/llmx-xdev-flash-main5665-20261019/perf-layer-dio-run-20261019",
     "preparation_plan_sha256": "b7319d1d6f78d7ac4f2b040e64c25c223a08f1b89b1a5bf045f56975d45338ef",
     "local_full_evidence": "build-live-dashboard-final-rig-20261017/flash-perf-dio-20261019/results",
     "analysis_summary_sha256": "ba3ea5ff210c170634b1629a63b4dd52c0e8dad43e737c4682f60e5205f6fde5",

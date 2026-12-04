@@ -3,18 +3,18 @@
   "scope": "Four released file-exact short checks on MI50 Vulkan: TQ1_0 and TQ2_0, each against its independently produced F32-matrix/F32-KV reference and its independently produced F32-matrix/F16-KV reference. No depth, split, performance, default qualification, or HF-generation claim.",
   "status": "passed",
   "receipt": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-e5-short-mi50-prep-20261024\\results\\receipt.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-e5-short-mi50-prep-20261024\\results\\receipt.json",
     "sha256": "14e3340940a120a56258563127dde58937f099a2df9340cf91eaf92708fd339a"
   },
   "plan_pin": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-e5-short-mi50-prep-20261024\\plan.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-e5-short-mi50-prep-20261024\\plan.json",
     "sha256": "8444eaa730e38c05b0e2a1fb66365d715d72c31e9a5fbb81f08df54b6448aab6"
   },
   "candidate": {
-    "binary": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/packed-module-v1/candidate/build/llmx",
+    "binary": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/packed-module-v1/candidate/build/llmx",
     "sha256": "f30572ae4bd3baf95a925cb428c59e4c4373793df8c61746018cf62725bea824",
     "version": "llmx 0.1.0+unknown numerics 2eafd37875f29183",
-    "execution_receipt": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/packed-module-v1/execution.json",
+    "execution_receipt": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/packed-module-v1/execution.json",
     "execution_receipt_sha256": "b066b1faa10e41a1cb056cce615165410b998cc697f43e3d66760acaf5085aab",
     "source_archive_sha256": "4ca007809f249f0d08a994801e35b205623048f72a0685f9dd66354001247e51",
     "source_revision": "026eecfb1451c923f2a0ccfb1b6d845ec5e0b7aa",

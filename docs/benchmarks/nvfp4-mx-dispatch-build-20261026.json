@@ -47,8 +47,8 @@
   "completed": 1792988395.4257543,
   "removed": true,
   "reference_revision": "c4d12e2c0094c9028318bed5bb1a30bb48f8a35b",
-  "reference_build": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/mx-context-warmup-build",
-  "diagnostic_build": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/mx-dispatch-debug/build",
+  "reference_build": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/mx-context-warmup-build",
+  "diagnostic_build": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/mx-dispatch-debug/build",
   "limitations": [
     "No GPU dispatch was executed. MI50 operand/accumulator mode remains unverified.",
     "The diagnostic binary is not the timed performance reference.",

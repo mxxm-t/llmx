@@ -7,12 +7,12 @@
   "disposition": "All captured logit output is byte-identical. Exact source-backed prefix/suffix grammar isolates the generated text; no inference rerun or numerical tolerance change.",
   "binary_pins": {
     "candidate": {
-      "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/build-pair-v1/candidate-build/llmx",
+      "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/build-pair-v1/candidate-build/llmx",
       "sha256": "17a62d9cb9f3f91036c6a9a0737efbe1726344ac72c6212d86b94403eb5b02fe",
       "revision": "4f026d9418cea33ad7def3b847e234c62a881422"
     },
     "main": {
-      "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/build-pair-v1/main-build/llmx",
+      "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/build-pair-v1/main-build/llmx",
       "sha256": "4a0decf0df6c24c89b3b7f40f8cb8d03fd29dc3a53bcd79a603254533e8b1ff1",
       "revision": "8e84e4c4f38262e7792a3b9d4825a7cef25dc254"
     }

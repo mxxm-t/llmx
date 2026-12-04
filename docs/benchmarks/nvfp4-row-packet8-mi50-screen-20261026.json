@@ -91,7 +91,7 @@
       "-e",
       "XDG_CACHE_HOME=/tmp/cache",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/row-packet8-20261026/candidate/build:/build:ro",
+      "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/row-packet8-20261026/candidate/build:/build:ro",
       "--entrypoint",
       "timeout",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
@@ -129,7 +129,7 @@
   },
   "model": {
     "bytes": 578052704,
-    "path": "/zpool1/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+    "path": "<pool>/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
     "sha256": "71a0a29da9481f51d8e301f8ffb67feec1627cd18e92183a1f3918b0a7c35728"
   },
   "device": {
@@ -345,7 +345,7 @@
     "message_id": "36590da51e87",
     "message_utc": "2026-10-26 09:05",
     "read_utc": "2026-10-26 09:11",
-    "finding": "LDEV reports lookup/decode/chunk timing on GPUs4-7 and asks GPU8 to stop until xdev-g8b-GO. Other-GPU activity is already flagged in every retained screen interval. No samples discarded. This is development evidence, not an uncontended or final gate comparison.",
+    "finding": "a developer reports lookup/decode/chunk timing on GPUs4-7 and asks GPU8 to stop until xdev-g8b-GO. Other-GPU activity is already flagged in every retained screen interval. No samples discarded. This is development evidence, not an uncontended or final gate comparison.",
     "screen_utc": [
       "2026-10-26 09:03:57.353",
       "2026-10-26 09:05:21.111"

@@ -1,6 +1,6 @@
 {
   "scope": "Eight clean-source Vulkan depth captures completed. Captures alone do not qualify numerical agreement or a merge.",
-  "rig_root": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/clean-depth-capture-v3/captures/mi50-v3b-20261024",
+  "rig_root": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/clean-depth-capture-v3/captures/mi50-v3b-20261024",
   "candidate": "a0fa25492b3ec9badaa43f8cd489fbb68fe06494",
   "bundle_pins_sha256": "b4038e96c2a9f163bf8dd5f532ac5f68aad1748f2b4a20515735f58ac59a9293",
   "captures": [
@@ -203,7 +203,7 @@
       "default": "44072843502e1ac9e5f3dce75fda233ed65eddd7c980c82a79bc4e7bc62b573b",
       "f32": "0ded1a45838ccc964c288b6bd7bf87ae4d2a290f4a1bac0286727e8e7402d212"
     },
-    "rig_root": "/zpool1/llmx-xdev-quant-20261020/tq-pair-20261024/reciprocal-cache-controls-v1",
+    "rig_root": "<pool>/llmx-xdev-quant-20261020/tq-pair-20261024/reciprocal-cache-controls-v1",
     "run_id": "reciprocal-cache-20261024",
     "build_passed": true,
     "capture_state_at_checkpoint": "all eight completed and removed without OOM",

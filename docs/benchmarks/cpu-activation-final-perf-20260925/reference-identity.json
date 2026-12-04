@@ -8,10 +8,10 @@
     "llama.dll": "fc7fba1e614d4cb53be16aa4b09f8e5cd3093427c6a498888fb6e6d984d51d9f"
   },
   "import_library": {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\mx-build\\src\\Release\\llama.lib",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\mx-build\\src\\Release\\llama.lib",
     "sha256": "9bbc997654a20e066261c7e9b6f2193930037086cd906964246d0749a4d1955b"
   },
-  "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-final-perf-20260925\\mx.exe",
+  "exe": "<home>\\AppData\\Local\\Temp\\llmx-activation-final-perf-20260925\\mx.exe",
   "version": "mx-llama.cpp 5542318e748c harness-f16",
   "sha256": "4d79a333c1c25ffcbc4e7e20ff10de6ff6dd66b8c280b1b9bcfe6c67b6ffe571",
   "scope": "Recompiled common harness; reference libraries are hash-verified artifacts of the pinned clean MSVC19.50 Release AVX2 build, no new timing."

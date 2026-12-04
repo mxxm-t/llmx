@@ -25,7 +25,7 @@
   "schema": "nvfp4-policy-separation-v1",
   "base": "b2ae1c00d318",
   "scope": "Source separation and fresh local build/static checks. No device or merge pass.",
-  "decision": "Coordinator 2026-10-27 06:50, confirmed by F2DEV 06:53",
+  "decision": "Coordinator 2026-10-27 06:50, confirmed by the reviewer 06:53",
   "build": {
     "passed": true,
     "started_unix": 1793084389.3048105,
@@ -34,9 +34,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\separated-policy-cmake",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\separated-policy-cmake",
           "-DLLMX_HAS_BACKEND_VULKAN=ON",
           "-DLLMX_GLSLC=C:/VulkanSDK/1.4.357.0/Bin/glslc.exe",
           "-DLLMX_VULKAN_INCLUDE_DIR=C:/VulkanSDK/1.4.357.0/Include"
@@ -47,7 +47,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\separated-policy-cmake",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\separated-policy-cmake",
           "--config",
           "Release",
           "--parallel",

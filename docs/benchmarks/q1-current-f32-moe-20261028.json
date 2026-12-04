@@ -283,5 +283,5 @@
     "legacy_consumer_results": "The original strict-logit misses and tensor_split consumer signature error remain retained diagnostics. The current approved consumer passes the same raw captures offline; no limits or reference were changed.",
     "identity_note": "The TP2 raw-logit hashes differ from layer2. No bit-identity claim is made across placements."
   },
-  "rig_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-current-f32-moe-v1/out"
+  "rig_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-current-f32-moe-v1/out"
 }

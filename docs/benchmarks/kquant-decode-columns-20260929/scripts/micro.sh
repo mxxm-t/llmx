@@ -1,13 +1,13 @@
 #!/bin/bash
 # micro.sh TAG SMI RENDER MODEL ROUNDS ARM...: on one card, each arm's probe check (bits against the column alone and a digest of the columns alone), then its decode timing,
 # ROUNDS rounds in alternating arm order. An arm is NAME=TREE[:VAR=VALUE,...]. Writes jobs/TAG/NAME-check.txt, NAME-time-R.txt and a CLOCK_MONOTONIC window per run in runs.txt.
-W=/opt/claude-work/llmx-p2-kqcols
+W=<work>/llmx-p2-kqcols
 tag=$1; SMI=$2; RENDER=$3; model=$4; rounds=$5; shift 5
 O=$W/jobs/$tag; mkdir -p $O
 CPUS=${CPUS:-4-7,12-15}
 IMG=llmx-p2-dev:vulkan-ccache
 GROUPS_="--group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3)"
-VOLS="-v $W:$W -v /opt/claude-work/llmx-vulkan-mi50/models:/m:ro -v /opt/claude-work/llmx-p2-perf2/models:/m2:ro"
+VOLS="-v $W:$W -v <work>/llmx-vulkan-mi50/models:/m:ro -v <work>/llmx-p2-perf2/models:/m2:ro"
 case $model in
   q8) M=/m/models--Qwen--Qwen3-8B-GGUF/snapshots/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q8_0.gguf;;
   q4k) M=/m/models--lmstudio-community--Qwen3-8B-GGUF/snapshots/07ebe812301319d9947477e3a94ab8aa587bb3af/Qwen3-8B-Q4_K_M.gguf;;

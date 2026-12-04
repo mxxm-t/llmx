@@ -136,7 +136,7 @@
     "prior_build_result_sha256": "353e8ac2d702b4d784c325b264cdc408377d9c77552f3eb6f29ec2bfbfe94d31",
     "prior_source_pins_sha256": "0a2915a0e661f9b471859c22d6aede6ed7da5b5dd6fbb9a96fbcd97707a30c82",
     "windows_module_receipt": {
-      "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-row-scale-removal-v2\\module-comparison-02.json",
+      "source": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\shared-row-scale-removal-v2\\module-comparison-02.json",
       "sha256": "33d418c74e5cbef88c9722a65018526dbba2eb54176f5be895b35517f313aa6c",
       "source_delta_sha256": "3e488f9b74c97507dc0b0c3cfd72c24fd933c0b7f5b1f58a064ab485bc9b46d4",
       "changed_modules": [

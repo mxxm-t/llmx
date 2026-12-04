@@ -11,12 +11,12 @@
     "exe_sha256": "c95ae8ecf2ab08b10e6df73034fdabf345b3fc568ed526b1f30724d0f575f6f8",
     "version": "llmx 0.1.0+g76423e11809f.dirty",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-X",
       "utf8",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-20260928\\tests\\run_tests.py",
+      "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-20260928\\tests\\run_tests.py",
       "--exe",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\build-windows\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\build-windows\\Release\\llmx.exe",
       "--device",
       "vulkan:0",
       "--require-baseline",
@@ -79,26 +79,26 @@
   },
   "builds": {
     "main": {
-      "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\source-main",
+      "source": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\source-main",
       "commit": "56ac913c78b89dbc08fc93338b5b38c7578a5ef8",
-      "build": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-main",
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-main\\Release\\llmx.exe",
+      "build": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-main",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-main\\Release\\llmx.exe",
       "sha256": "86ea240ff14f27fc37f643cfcf2318914f3f7096bfcd1207159a8c3bf6103995",
       "version": "llmx 0.1.0+g56ac913c78b8"
     },
     "candidate": {
-      "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\source-candidate",
+      "source": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\source-candidate",
       "commit": "3763f08120e36c2345b5fc5f20be4fafb6be35e8",
-      "build": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-candidate",
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-candidate\\Release\\llmx.exe",
+      "build": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-candidate",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-candidate\\Release\\llmx.exe",
       "sha256": "8b3000ac7a71042613d99648ac2dfae2700ef24fd85e17ad3c03be5c4ab0d990",
       "version": "llmx 0.1.0+g3763f08120e3"
     },
     "control": {
-      "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\source-control",
+      "source": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\source-control",
       "commit": "6fda07301d8c13b26d0474fd2303aa81234c3b8f",
-      "build": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-control",
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-control\\Release\\llmx.exe",
+      "build": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-control",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-control\\Release\\llmx.exe",
       "sha256": "e22fbb8c4cf8a2f11f97654fd6d0ab5301ddea0c722df97308fe770b1df63232",
       "version": "llmx 0.1.0+g6fda07301d8c"
     }
@@ -113,19 +113,19 @@
     "candidate": "3763f08120e36c2345b5fc5f20be4fafb6be35e8",
     "arms": {
       "main": {
-        "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\source-main",
+        "source": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\source-main",
         "commit": "56ac913c78b89dbc08fc93338b5b38c7578a5ef8",
-        "build": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-main"
+        "build": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-main"
       },
       "candidate": {
-        "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\source-candidate",
+        "source": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\source-candidate",
         "commit": "3763f08120e36c2345b5fc5f20be4fafb6be35e8",
-        "build": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-candidate"
+        "build": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-candidate"
       },
       "control": {
-        "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\source-control",
+        "source": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\source-control",
         "commit": "6fda07301d8c13b26d0474fd2303aa81234c3b8f",
-        "build": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-control"
+        "build": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-timing-20260928\\build-control"
       }
     },
     "rounds": 2,
@@ -139,18 +139,18 @@
     ],
     "models": [
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
         "expected_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
         "file": "Qwen3-0.6B-Q8_0.gguf"
       },
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
         "expected_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
         "file": "Qwen3-0.6B-Q4_0.gguf"
       },
       {
         "file": "Qwen3-8B-Q8_0.gguf",
-        "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "expected_sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6"
       }
     ],
@@ -705,11 +705,11 @@
   },
   "decision": "No material slowdown in this campaign. CPU apparent gain overlaps layout/control and background variability; no speedup claim. Small GPU movements retained, not a demonstrated material regression. Proceed to exact-head hosted CI. External runtime performance and MI50 are not established here.",
   "archive": {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\type-capability-main-final-20260928.tar.gz",
+    "path": "<home>\\AppData\\Local\\Temp\\type-capability-main-final-20260928.tar.gz",
     "sha256": "21519ea75e07cf0ad5ddf8a83684a8f2da30e52cd8f96b92291d2d875fd1bc30",
     "bytes": 5653945,
     "verified_files": 206,
-    "shared_path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/type-capability-main-final-20260928.tar.gz",
+    "shared_path": "<work>/llmx-p2-x-mxfp4-cpu/type-capability-main-final-20260928.tar.gz",
     "remote_verified_files": 206
   },
   "docs_review": [
@@ -805,7 +805,7 @@
     },
     {
       "path": "docs/benchmarks/backend-audit-20260925/README.md",
-      "sha256": "161f6a46c87e552bcbc2f7589bcde50d053986215740a6610fc29d5b91273c84",
+      "sha256": "146def9e51d70f58fcb1b469fa2235ecc9a3e09c48e64605e17eb7ee20d92ed9",
       "review": "hash-identical; reuses completed capability checkpoint review"
     },
     {
@@ -825,7 +825,7 @@
     },
     {
       "path": "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md",
-      "sha256": "9b8dc6df58ec701f2afbd79232c469abe2c7ac829b5de580f36d4481bbc8612e",
+      "sha256": "903327e0b12cf667917cf7325541e87810ba316a220ab7cac418ab9c1c4c79f2",
       "review": "hash-identical; reuses completed capability checkpoint review"
     },
     {

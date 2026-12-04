@@ -2,7 +2,7 @@
   "scope": "Read-only pinned MX NVFP4 scale and arithmetic source trace; no runtime/build/test changes.",
   "mx_source": {
     "base_revision": "c4d12e2c0094c9028318bed5bb1a30bb48f8a35b",
-    "source_archive": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-rig-main3\\matched-mx\\source.tar.gz",
+    "source_archive": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-rig-main3\\matched-mx\\source.tar.gz",
     "source_archive_sha256": "78cbb63d6dbacc81057fd0cf9c672d159be378adfebaeeb0301478724c98c14f",
     "source_pins_sha256": "f5ee43557b4a36ee7f4697ba8d1c197f27b4d42a911093e77864a036da9fd7df",
     "source_pins_recorded_archive_sha256": "78cbb63d6dbacc81057fd0cf9c672d159be378adfebaeeb0301478724c98c14f",
@@ -16,7 +16,7 @@
     }
   },
   "model": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
     "bytes": 578052704,
     "sha256": "71a0a29da9481f51d8e301f8ffb67feec1627cd18e92183a1f3918b0a7c35728",
     "expected_sha256_from_matched_plan": "71a0a29da9481f51d8e301f8ffb67feec1627cd18e92183a1f3918b0a7c35728",
@@ -149,7 +149,7 @@
   },
   "interpretation": "Mx uses unscaled F16-exact block weights in its scalar subgroup tile and applies the F32 global scale after the dot. Llmx currently folds that global scale into each F32 weight. Moving it changes rounding and extreme-range behavior; this finding does not authorize a new arithmetic contract or numerical allowance.",
   "device_path_evidence": {
-    "file": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\main730-mx-results\\main730-performance-v2\\configured-mx.stderr",
+    "file": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\main730-mx-results\\main730-performance-v2\\configured-mx.stderr",
     "sha256": "8d895a4d3a7a8974be32033a1f6f13301184d3616a4833b257becf8680289ae7",
     "line": "ggml_vulkan: 0 = AMD Instinct MI60 / MI50 (RADV VEGA20) (radv) | uma: 0 | fp16: 1 | bf16: 0 | fp4: 0 | warp size: 64 | shared memory: 65536 | int dot: 1 | matrix cores: none"
   },

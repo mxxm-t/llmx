@@ -12,7 +12,7 @@
       "pci": "0000:c9:00.0"
     },
     "capture_and_viewer": {
-      "capture": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v3-results/run-20261025T215543Z-3101281/raw-rgp/10-c512-sqtt/03-nvfp4-tile-probe_2026.10.25_21.56.21.rgp",
+      "capture": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v3-results/run-20261025T215543Z-3101281/raw-rgp/10-c512-sqtt/03-nvfp4-tile-probe_2026.10.25_21.56.21.rgp",
       "event": 1,
       "dispatch_dimensions": "14x8x1",
       "pipeline_hash": "69929318fdf8b2ae",
@@ -224,7 +224,7 @@
         "run": "operator-profile-v2-results/run-20261025T215427Z-3097528",
         "outcome": "GPU calls ran; docker cp failed while exporting private-/tmp artifacts, so this attempt did not provide an exported profile.",
         "evidence_source": "Root-provided remote run identification; remote receipt is not in this local worktree.",
-        "remote_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v2-results/run-20261025T215427Z-3097528"
+        "remote_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v2-results/run-20261025T215427Z-3097528"
       },
       {
         "version": "v3",
@@ -375,10 +375,10 @@
     "build-nv-profile-retry/prefetch/preparation.json": "f0e2826b0643d251f29cdbeea2c1f07a8fa17fe943e17f22ea01ee48dc8b7904"
   },
   "remote_evidence": {
-    "capture": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v3-results/run-20261025T215543Z-3101281",
-    "decoded": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-analysis-v3/runs/llmx-xdev-nvfp4-rgp-1792965444200340578/session",
-    "operator_screen": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-rhs-prefetch-v1/screen-20261025T221044Z",
-    "model_screen": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-rhs-prefetch-v1/model-screen-v1",
+    "capture": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v3-results/run-20261025T215543Z-3101281",
+    "decoded": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-analysis-v3/runs/llmx-xdev-nvfp4-rgp-1792965444200340578/session",
+    "operator_screen": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-rhs-prefetch-v1/screen-20261025T221044Z",
+    "model_screen": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-rhs-prefetch-v1/model-screen-v1",
     "tile_capture": "raw-rgp/10-c512-sqtt/03-nvfp4-tile-probe_2026.10.25_21.56.21.rgp",
     "row_capture": "raw-rgp/02-c1-sqtt/00-nvfp4-tile-probe_2026.10.25_21.56.03.rgp"
   },

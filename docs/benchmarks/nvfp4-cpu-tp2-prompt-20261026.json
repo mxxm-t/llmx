@@ -28,7 +28,7 @@
     "build_state_sha256": "118863c301ca589963736b274fc5e0d437303270b8fa91904274d0eceb5120e9",
     "runner_sha256": "0c095acf8c6c3a768ef1b875da6d2d9d47886418724ad7d8108662b3e66e48a6",
     "tracked_worktree_status_at_capture_start": [],
-    "binary": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
+    "binary": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
     "binary_sha256": "78f5631c241aa1b3d64d24fc41c6d3573f1affa3dfefb39cbc164f4a755ac091",
     "binary_version": "llmx 0.1.0+unknown numerics 1acbbbcbf924cb48",
     "baseline_sha256": "d326b676feedbbe464220ba6e0c03197362d782f6fc1050bc63b1d1d43cf662f",
@@ -53,13 +53,13 @@
         "variants": [
           {
             "name": "dense-untied",
-            "model": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-untied.gguf",
+            "model": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-untied.gguf",
             "model_sha256": "9da033ba0e7cf1ecd691098418ca13043cc0c5deae6eb7b9dc6d7375adac890f",
             "scaled_repack": false
           },
           {
             "name": "dense-untied-scaled",
-            "model": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-untied-scaled.gguf",
+            "model": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-untied-scaled.gguf",
             "model_sha256": "fdc33a439b087061d26fa5c295ca6d1c835c282b5ac916b6253f19df355a262a",
             "scaled_repack": true
           }
@@ -72,13 +72,13 @@
         "variants": [
           {
             "name": "dense-tied",
-            "model": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-tied.gguf",
+            "model": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-tied.gguf",
             "model_sha256": "389e064a86c763ac06be442b6835f6aeb191067dbfd4eb554edc1e728fecb7ad",
             "scaled_repack": false
           },
           {
             "name": "dense-tied-scaled",
-            "model": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-tied-scaled.gguf",
+            "model": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-tied-scaled.gguf",
             "model_sha256": "1c59c2835a3f310bff9f46554429a36bb312f61b78cfd350fd643f8c447d4c2a",
             "scaled_repack": true
           }
@@ -91,13 +91,13 @@
         "variants": [
           {
             "name": "moe",
-            "model": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\moe.gguf",
+            "model": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\moe.gguf",
             "model_sha256": "fa517f3e358ed04c0ea0fa08663b67c612cab6b1b6547d3b6e630ce376c793bd",
             "scaled_repack": false
           },
           {
             "name": "moe-scaled",
-            "model": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\moe-scaled.gguf",
+            "model": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\moe-scaled.gguf",
             "model_sha256": "7ff2134d1d1f67b331c878f1ef9d927242093206c16b851de493221a9c4fdb03",
             "scaled_repack": true
           }
@@ -108,10 +108,10 @@
       {
         "name": "dense-untied",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-untied.gguf",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\prompt.ids",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-untied",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-untied.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\prompt.ids",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-untied",
           "cpu,cpu",
           "f32",
           "129",
@@ -474,10 +474,10 @@
       {
         "name": "dense-untied-scaled",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-untied-scaled.gguf",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\prompt.ids",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-untied-scaled",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-untied-scaled.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\prompt.ids",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-untied-scaled",
           "cpu,cpu",
           "f32",
           "129",
@@ -840,10 +840,10 @@
       {
         "name": "dense-tied",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-tied.gguf",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\prompt.ids",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-tied",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-tied.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\prompt.ids",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-tied",
           "cpu,cpu",
           "f32",
           "129",
@@ -1206,10 +1206,10 @@
       {
         "name": "dense-tied-scaled",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-tied-scaled.gguf",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\prompt.ids",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-tied-scaled",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-tied-scaled.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\prompt.ids",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\dense-tied-scaled",
           "cpu,cpu",
           "f32",
           "129",
@@ -1572,10 +1572,10 @@
       {
         "name": "moe",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\moe.gguf",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\prompt.ids",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\moe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\moe.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\prompt.ids",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\moe",
           "cpu,cpu",
           "f32",
           "129",
@@ -1938,10 +1938,10 @@
       {
         "name": "moe-scaled",
         "argv": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\moe-scaled.gguf",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\prompt.ids",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\moe-scaled",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\native-model-arms\\candidate\\build\\Release\\llmx-model-logits.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\moe-scaled.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\prompt.ids",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-train-20261026\\build-integration\\cpu-tp2-prompt-capture-v2\\moe-scaled",
           "cpu,cpu",
           "f32",
           "129",

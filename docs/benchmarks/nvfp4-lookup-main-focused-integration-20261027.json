@@ -21,9 +21,9 @@
         "argv": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -39,7 +39,7 @@
         "argv": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build",
           "--config",
           "Release",
           "--parallel",
@@ -60,7 +60,7 @@
         "argv": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build",
           "-C",
           "Release",
           "--output-on-failure",
@@ -78,7 +78,7 @@
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx.exe",
           "--only",
           "docs,dead-code"
         ],
@@ -89,27 +89,27 @@
     "completed_utc": "2026-10-27T00:41:25.591811+00:00",
     "binaries": [
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx-model-weight-scales-test.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx-model-weight-scales-test.exe",
         "sha256": "6fe26e7ea07ea362ea1f21e6bde89d64b7193f0f698df9978e8facf3a7cd8b35"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx-placement-test.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx-placement-test.exe",
         "sha256": "1a661c0ca9e4d142554368abb2f39861d272643967d5999a2a60e48a787da10d"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx-server-passes-test.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx-server-passes-test.exe",
         "sha256": "fa207a636e7a26e61874a31eed3c32fea8554da981ce3cd3d94195783f3a1847"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx-weight-rows-test.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx-weight-rows-test.exe",
         "sha256": "2d4010998e86ce3e2e7160437dbd02e6e1812799af9425c87841b05132611225"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx-weight-scales-test.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx-weight-scales-test.exe",
         "sha256": "59f281b43b690f8ef2ed2bb60577b60f4ca83e08d48d4a8f935e47e6ed65f892"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx.exe",
+        "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\lookup-main-integration-v1\\build\\Release\\llmx.exe",
         "sha256": "22131d98e86d47e8efc026e01932e9f066be3f4ff6e9babaa29b12fedf076e30"
       }
     ],

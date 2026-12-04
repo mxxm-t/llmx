@@ -9,7 +9,7 @@
     "timestamp": 1793663614.1063583,
     "argv": [
       "ssh",
-      "root@11.10.10.13",
+      "root@<host>",
       "docker inspect fd5cafc15fa36af4c728924033db9ac39945b8ce145c53979415aeabb88e327f"
     ],
     "exit": 1,

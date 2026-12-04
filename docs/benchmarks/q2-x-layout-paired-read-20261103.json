@@ -53,7 +53,7 @@
         "sha256": "c5d53de120c467c1cf2d7a38f54147e8964077c58c67d58b1d9de2ae216e5bf0"
       }
     },
-    "source_isa_receipt": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/x-column-layout/revision2/jobs/20261103T020938Z-867811/isa-receipt.json",
+    "source_isa_receipt": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/x-column-layout/revision2/jobs/20261103T020938Z-867811/isa-receipt.json",
     "source_isa_receipt_sha256": "cdcdfc5f556d08960ec87aff146a8815e54ede33e18fb71fd698e7faec73152e",
     "layouts": {
       "128": {
@@ -686,12 +686,12 @@
         "/dev/dri/renderD137",
         "/dev/dri/renderD132",
         "/dev/dri/renderD133",
-        "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk",
-        "/zpool1/models",
-        "/zpool1/llmx-serve/flash-preview-58efd82a7",
-        "/zpool1/llmx-serve/flash-preview-58efd82a7",
-        "/zpool1/models",
-        "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk"
+        "<pool>/llmx-serve/flash-preview-c4121c3d6/disk",
+        "<pool>/models",
+        "<pool>/llmx-serve/flash-preview-58efd82a7",
+        "<pool>/llmx-serve/flash-preview-58efd82a7",
+        "<pool>/models",
+        "<pool>/llmx-serve/flash-preview-c4121c3d6/disk"
       ],
       "errors": []
     }

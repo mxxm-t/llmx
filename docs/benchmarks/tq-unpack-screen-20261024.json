@@ -3,35 +3,35 @@
  "scope": "Frozen private unpack experiment; not promoted runtime, full qualification or a new matched mx result.",
  "source_receipts": {
   "screen-timing/analysis.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\screen-timing\\analysis.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\screen-timing\\analysis.json",
    "sha256": "7dca25730bc14eab0f983b2e9b1296958df19ce93ad99d8296e4f2a9bb0d8fff"
   },
   "screen-timing/receipt.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\screen-timing\\receipt.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\screen-timing\\receipt.json",
    "sha256": "9bc7285805091e7bf4790e47e1eb62c613934e16482cf8ac49c0ca8a22e36380"
   },
   "screen-profile/analysis.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\screen-profile\\analysis.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\screen-profile\\analysis.json",
    "sha256": "7b7dbcef055dfd57e5a38b73c41a38a7646b40fde9722251696e6b62f253a785"
   },
   "screen-profile/receipt.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\screen-profile\\receipt.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\screen-profile\\receipt.json",
    "sha256": "52c9607adc3c7535aa965f12cceebae16ef9b910401b29b76c2c131817ca9171"
   },
   "screen-identity/receipt.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\screen-identity\\receipt.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\screen-identity\\receipt.json",
    "sha256": "9b98d9ddd92c214d9a4b96d261c514f1ae64a42ce9ce134e685fa4e2e0dc8f64"
   },
   "execution.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\execution.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\execution.json",
    "sha256": "c5a8b2fc3aea471a3b57a1333c8b400b683ef5137517774beba9ddaa68359c28"
   },
   "screen-pins.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\screen-pins.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\screen-pins.json",
    "sha256": "cdc0cdf861d4dd803c00e9166ce2fe01cf17e4fc7ebbd4b98e4db69e53de715b"
   },
   "shader-review.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\shader-review.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-unpack-experiment-20261024\\shader-review.json",
    "sha256": "ea135b9073293f9cd34b0c30ff0359214c4369e3812d10a319f659530f9994da"
   }
  },

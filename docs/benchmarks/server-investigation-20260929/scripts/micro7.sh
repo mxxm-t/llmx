@@ -1,7 +1,7 @@
 #!/bin/bash
 # micro7.sh TAG SMI RENDER: probe7's matmul probe on one card for the fifth decode-tile form (Q8_0 only): its bits against the tile, per layer 0 and 3 and the head (check),
 # then an 8B Q8_0 pass's matmuls per column count through the decode path, the tile and the decode-tile forms (time) twice, then timestamped once.
-W=/opt/claude-work/llmx-p2-perf2
+W=<work>/llmx-p2-perf2
 tag=$1; SMI=$2; RENDERS=$3; LANE=s
 O=$W/jobs/$tag
 source $W/lib.sh

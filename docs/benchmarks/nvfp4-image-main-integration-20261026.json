@@ -12,9 +12,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026",
           "-B",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\image-integration-cmake",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\image-integration-cmake",
           "-DLLMX_HAS_BACKEND_VULKAN=ON",
           "-DLLMX_GLSLC=C:/VulkanSDK/1.4.357.0/Bin/glslc.exe",
           "-DLLMX_VULKAN_INCLUDE_DIR=C:/VulkanSDK/1.4.357.0/Include"
@@ -25,7 +25,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\image-integration-cmake",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-mainf61-20261026\\build-integration\\image-integration-cmake",
           "--config",
           "Release",
           "--parallel",
@@ -246,7 +246,7 @@
     "src/quant/types.hpp": "08027df69e9c8d49eb38663f3321ea341c890afb8027caeb24ccfc5fd1afef18",
     "src/server/api.hpp": "4e036ceea980f6441e6e5175dc1e905ef6aef15e3ff546a6f0784e846f585a48",
     "src/server/cache.hpp": "233a8f3dfbec33c5a6b00aa7109ed5db7c7c06a0182db2e9206ec30d6fda590e",
-    "src/server/context_cut.hpp": "bc1aae3cec2e7b90ebda76821b580ba4f9811329bac4ccbaeed52916677827ee",
+    "src/server/context_cut.hpp": "8b62b54941523a9cf31d3c82db477243d002d26472192085a42fd92895855ac6",
     "src/server/disk_index.hpp": "8f8466aead43c66932a3da7115a7612a8286b6e5c7fa46e23368c288001c8ecf",
     "src/server/disk_store.hpp": "e9bf96fad6b1d80fc76ea90dbb5294118aaad81d43cbeb8fc2056a3ee81baeb4",
     "src/server/disk_tier.hpp": "d3e62bebf47b87de5df427efffa16c7c590f9bec7564bd7e07c49ffb023989f9",
@@ -264,7 +264,7 @@
     "tests/baseline.py": "ccb7f9ca7475f8c1d0d1961dd2b53102234169ae7c374353c0a18abf0fd61063",
     "tests/baseline_8b.py": "5458095d73e4a17316d39d0ba546ccad1d7cb300500b4811e99c0a0b7a01e1f3",
     "tests/baseline_layered.py": "7f877f2d91dcf5e007edf47a79a7641fb5d203224d7efdf50881bd0b7c34de41",
-    "tests/baseline_mxfp4.py": "a68df65f6e1e9f99216bf4e59682ef95c2112f85998e5829ab97bcbafb58240e",
+    "tests/baseline_mxfp4.py": "008668989dcde68bd52f448b6095ea3b67981535b4154addb940260ac05d5f62",
     "tests/baseline_qwen35.py": "f99168ad0890173fe5ec437ea575e39675e4fe074df2fc44808ce3c91362b711",
     "tests/block_fixture.py": "9427da66632f7e4806584258b94dc39687d88256a284ab005f8e7d22a1701c41",
     "tests/cache_scenario.cpp": "0ff83022035364d2140337ac1a57d74285e622cfd437228bdaa199a7c79c4d8d",
@@ -1313,9 +1313,9 @@
       {
         "label": "candidate-f32-f32-logits-0",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvw",
           "--top",
           "257",
@@ -1356,9 +1356,9 @@
       {
         "label": "candidate-f32-f32-logits-1",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwx",
           "--top",
           "257",
@@ -1399,9 +1399,9 @@
       {
         "label": "candidate-f32-f32-logits-2",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "--top",
           "257",
@@ -1442,9 +1442,9 @@
       {
         "label": "candidate-f32-f32-nll-3",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "64",
@@ -1485,9 +1485,9 @@
       {
         "label": "candidate-f32-f32-nll-4",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "128",
@@ -1528,9 +1528,9 @@
       {
         "label": "candidate-f32-f16-logits-0",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvw",
           "--top",
           "257",
@@ -1571,9 +1571,9 @@
       {
         "label": "candidate-f32-f16-logits-1",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwx",
           "--top",
           "257",
@@ -1614,9 +1614,9 @@
       {
         "label": "candidate-f32-f16-logits-2",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "--top",
           "257",
@@ -1657,9 +1657,9 @@
       {
         "label": "candidate-f32-f16-nll-3",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "64",
@@ -1700,9 +1700,9 @@
       {
         "label": "candidate-f32-f16-nll-4",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "128",
@@ -1743,9 +1743,9 @@
       {
         "label": "candidate-f32-bf16-logits-0",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvw",
           "--top",
           "257",
@@ -1786,9 +1786,9 @@
       {
         "label": "candidate-f32-bf16-logits-1",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwx",
           "--top",
           "257",
@@ -1829,9 +1829,9 @@
       {
         "label": "candidate-f32-bf16-logits-2",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "--top",
           "257",
@@ -1872,9 +1872,9 @@
       {
         "label": "candidate-f32-bf16-nll-3",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "64",
@@ -1915,9 +1915,9 @@
       {
         "label": "candidate-f32-bf16-nll-4",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f32.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "128",
@@ -1958,9 +1958,9 @@
       {
         "label": "candidate-f16-f32-logits-0",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvw",
           "--top",
           "257",
@@ -2001,9 +2001,9 @@
       {
         "label": "candidate-f16-f32-logits-1",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwx",
           "--top",
           "257",
@@ -2044,9 +2044,9 @@
       {
         "label": "candidate-f16-f32-logits-2",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "--top",
           "257",
@@ -2087,9 +2087,9 @@
       {
         "label": "candidate-f16-f32-nll-3",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "64",
@@ -2130,9 +2130,9 @@
       {
         "label": "candidate-f16-f32-nll-4",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "128",
@@ -2173,9 +2173,9 @@
       {
         "label": "candidate-f16-f16-logits-0",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvw",
           "--top",
           "257",
@@ -2216,9 +2216,9 @@
       {
         "label": "candidate-f16-f16-logits-1",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwx",
           "--top",
           "257",
@@ -2259,9 +2259,9 @@
       {
         "label": "candidate-f16-f16-logits-2",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "--top",
           "257",
@@ -2302,9 +2302,9 @@
       {
         "label": "candidate-f16-f16-nll-3",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "64",
@@ -2345,9 +2345,9 @@
       {
         "label": "candidate-f16-f16-nll-4",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "128",
@@ -2388,9 +2388,9 @@
       {
         "label": "candidate-f16-bf16-logits-0",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvw",
           "--top",
           "257",
@@ -2431,9 +2431,9 @@
       {
         "label": "candidate-f16-bf16-logits-1",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwx",
           "--top",
           "257",
@@ -2474,9 +2474,9 @@
       {
         "label": "candidate-f16-bf16-logits-2",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "--top",
           "257",
@@ -2517,9 +2517,9 @@
       {
         "label": "candidate-f16-bf16-nll-3",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "64",
@@ -2560,9 +2560,9 @@
       {
         "label": "candidate-f16-bf16-nll-4",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/f16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "128",
@@ -2603,9 +2603,9 @@
       {
         "label": "candidate-bf16-f32-logits-0",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvw",
           "--top",
           "257",
@@ -2646,9 +2646,9 @@
       {
         "label": "candidate-bf16-f32-logits-1",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwx",
           "--top",
           "257",
@@ -2689,9 +2689,9 @@
       {
         "label": "candidate-bf16-f32-logits-2",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "--top",
           "257",
@@ -2732,9 +2732,9 @@
       {
         "label": "candidate-bf16-f32-nll-3",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "64",
@@ -2775,9 +2775,9 @@
       {
         "label": "candidate-bf16-f32-nll-4",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "128",
@@ -2818,9 +2818,9 @@
       {
         "label": "candidate-bf16-f16-logits-0",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvw",
           "--top",
           "257",
@@ -2861,9 +2861,9 @@
       {
         "label": "candidate-bf16-f16-logits-1",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwx",
           "--top",
           "257",
@@ -2904,9 +2904,9 @@
       {
         "label": "candidate-bf16-f16-logits-2",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "--top",
           "257",
@@ -2947,9 +2947,9 @@
       {
         "label": "candidate-bf16-f16-nll-3",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "64",
@@ -2990,9 +2990,9 @@
       {
         "label": "candidate-bf16-f16-nll-4",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "128",
@@ -3033,9 +3033,9 @@
       {
         "label": "candidate-bf16-bf16-logits-0",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvw",
           "--top",
           "257",
@@ -3076,9 +3076,9 @@
       {
         "label": "candidate-bf16-bf16-logits-1",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwx",
           "--top",
           "257",
@@ -3119,9 +3119,9 @@
       {
         "label": "candidate-bf16-bf16-logits-2",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "logits",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "--top",
           "257",
@@ -3162,9 +3162,9 @@
       {
         "label": "candidate-bf16-bf16-nll-3",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "64",
@@ -3205,9 +3205,9 @@
       {
         "label": "candidate-bf16-bf16-nll-4",
         "command": [
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/image-integration-cmake/Release/llmx.exe",
           "perplexity",
-          "C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
+          "<home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/common-float-split-v1/wide-hf/bf16.gguf",
           "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxy",
           "-c",
           "128",

@@ -11,9 +11,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-20260928",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-20260928",
           "-B",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\test-first-build",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\test-first-build",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -28,7 +28,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\test-first-build",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\test-first-build",
           "--config",
           "Release",
           "--target",
@@ -41,8 +41,8 @@
       {
         "name": "test",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\test-first-build\\Release\\llmx-model-validation-test.exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-20260928\\tests\\data\\model_refusals.txt"
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\test-first-build\\Release\\llmx-model-validation-test.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-20260928\\tests\\data\\model_refusals.txt"
         ],
         "exit": 1
       }
@@ -59,9 +59,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-20260928",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-20260928",
           "-B",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\build-windows",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\build-windows",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -81,7 +81,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\build-windows",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\build-windows",
           "--config",
           "Release",
           "--parallel",
@@ -97,7 +97,7 @@
         "command": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\build-windows",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\build-windows",
           "-C",
           "Release",
           "--output-on-failure"
@@ -110,12 +110,12 @@
       {
         "name": "suite",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-X",
           "utf8",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-20260928\\tests\\run_tests.py",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-20260928\\tests\\run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\build-windows\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\build-windows\\Release\\llmx.exe",
           "--only",
           "reference-consumer,f32,moe,split,docs,dead-code",
           "--require-tools",
@@ -208,7 +208,7 @@
       "completed": "2026-09-28T10:45:42.851184+00:00"
     },
     "archive": {
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/type-capability-main-linux-20260928.tar.gz",
+      "path": "<work>/llmx-p2-x-mxfp4-cpu/type-capability-main-linux-20260928.tar.gz",
       "sha256": "05fb59842ee511a44d8a0292018949770f97c0ba8b1b46c7d57f5b6b57f6943e",
       "bytes": 12791842,
       "files": {
@@ -304,11 +304,11 @@
         "cell": "cpu-f16",
         "arm": "before",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f16",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f16-0-before.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f16-0-before.bin",
           "cpu"
         ],
         "pid": 3080,
@@ -342,11 +342,11 @@
         "cell": "cpu-f16",
         "arm": "candidate",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f16",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f16-1-candidate.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f16-1-candidate.bin",
           "cpu"
         ],
         "pid": 25728,
@@ -380,11 +380,11 @@
         "cell": "cpu-f16",
         "arm": "candidate",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f16",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f16-2-candidate.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f16-2-candidate.bin",
           "cpu"
         ],
         "pid": 7628,
@@ -418,11 +418,11 @@
         "cell": "cpu-f16",
         "arm": "before",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f16",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f16-3-before.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f16-3-before.bin",
           "cpu"
         ],
         "pid": 28164,
@@ -456,11 +456,11 @@
         "cell": "cpu-f32",
         "arm": "before",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f32",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f32-0-before.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f32-0-before.bin",
           "cpu"
         ],
         "pid": 1976,
@@ -494,11 +494,11 @@
         "cell": "cpu-f32",
         "arm": "candidate",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f32",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f32-1-candidate.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f32-1-candidate.bin",
           "cpu"
         ],
         "pid": 8864,
@@ -532,11 +532,11 @@
         "cell": "cpu-f32",
         "arm": "candidate",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f32",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f32-2-candidate.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f32-2-candidate.bin",
           "cpu"
         ],
         "pid": 26152,
@@ -570,11 +570,11 @@
         "cell": "cpu-f32",
         "arm": "before",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f32",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f32-3-before.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\cpu-f32-3-before.bin",
           "cpu"
         ],
         "pid": 7872,
@@ -608,11 +608,11 @@
         "cell": "vulkan-0-f16",
         "arm": "before",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f16",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f16-0-before.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f16-0-before.bin",
           "vulkan:0"
         ],
         "pid": 28400,
@@ -646,11 +646,11 @@
         "cell": "vulkan-0-f16",
         "arm": "candidate",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f16",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f16-1-candidate.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f16-1-candidate.bin",
           "vulkan:0"
         ],
         "pid": 29332,
@@ -684,11 +684,11 @@
         "cell": "vulkan-0-f16",
         "arm": "candidate",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f16",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f16-2-candidate.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f16-2-candidate.bin",
           "vulkan:0"
         ],
         "pid": 16008,
@@ -722,11 +722,11 @@
         "cell": "vulkan-0-f16",
         "arm": "before",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f16",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f16-3-before.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f16-3-before.bin",
           "vulkan:0"
         ],
         "pid": 24668,
@@ -760,11 +760,11 @@
         "cell": "vulkan-0-f32",
         "arm": "before",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f32",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f32-0-before.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f32-0-before.bin",
           "vulkan:0"
         ],
         "pid": 2144,
@@ -798,11 +798,11 @@
         "cell": "vulkan-0-f32",
         "arm": "candidate",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f32",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f32-1-candidate.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f32-1-candidate.bin",
           "vulkan:0"
         ],
         "pid": 23672,
@@ -836,11 +836,11 @@
         "cell": "vulkan-0-f32",
         "arm": "candidate",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-candidate.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f32",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f32-2-candidate.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f32-2-candidate.bin",
           "vulkan:0"
         ],
         "pid": 7628,
@@ -874,11 +874,11 @@
         "cell": "vulkan-0-f32",
         "arm": "before",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-build\\Release\\identity-before.exe",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-project\\ids.txt",
           "f32",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f32-3-before.bin",
+          "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output\\vulkan-0-f32-3-before.bin",
           "vulkan:0"
         ],
         "pid": 23736,
@@ -936,8 +936,8 @@
     "helper_sha256": "52de91b70573d1a8a4d9928cc7f80565286a7b35d7f7ac39c05193b3d0c733d8",
     "arms": {
       "before": {
-        "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\base-source",
-        "build": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\base-build",
+        "source": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\base-source",
+        "build": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\base-build",
         "library_sha256": "07b2181904af6fc34d17a141b58f6d6300b8c1390d458baf2006d41d48cfeea3",
         "exe_sha256": "b84200ab78ac20a33e70fedd6a1fcad89494836497490f8a3fa4f3f88f659f44",
         "source_files": {
@@ -1022,8 +1022,8 @@
         }
       },
       "candidate": {
-        "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-20260928",
-        "build": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\build-windows",
+        "source": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-20260928",
+        "build": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\build-windows",
         "library_sha256": "3c620de7567a23c5c9930f86ed5e80504b2179737231410982732887a1e76c22",
         "exe_sha256": "535b389be84e3e2a29c3dbf0623f9b2075d93a36c2c2de434351fdd6f3b79584",
         "source_files": {
@@ -1171,7 +1171,7 @@
     "completed": "2026-09-28T10:47:50.416650+00:00"
   },
   "windows_archive": {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\type-capability-main-windows-20260928.tar.gz",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\type-capability-main-windows-20260928.tar.gz",
     "sha256": "2f85a89b3bd213801ecc5a3459488b11bb0937f7c89fa3bab3d81244fb018de3",
     "bytes": 27424606,
     "files": {
@@ -1377,7 +1377,7 @@
       "identity-output/vulkan-0-f32-3-before.stdout": "7827e86ef77032212e8db71f1009255aa75631e5fde69263511e5e056b108266"
     }
   },
-  "raw_arrays": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output",
+  "raw_arrays": "<home>\\AppData\\Local\\Temp\\llmx-type-capability-main-check-20260928\\identity-output",
   "docs_review": [
     {
       "path": "AGENTS.md",
@@ -1471,7 +1471,7 @@
     },
     {
       "path": "docs/benchmarks/backend-audit-20260925/README.md",
-      "sha256": "161f6a46c87e552bcbc2f7589bcde50d053986215740a6610fc29d5b91273c84",
+      "sha256": "146def9e51d70f58fcb1b469fa2235ecc9a3e09c48e64605e17eb7ee20d92ed9",
       "review": "unchanged; reuses completed main review"
     },
     {
@@ -1491,7 +1491,7 @@
     },
     {
       "path": "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md",
-      "sha256": "9b8dc6df58ec701f2afbd79232c469abe2c7ac829b5de580f36d4481bbc8612e",
+      "sha256": "903327e0b12cf667917cf7325541e87810ba316a220ab7cac418ab9c1c4c79f2",
       "review": "unchanged; reuses completed main review"
     },
     {

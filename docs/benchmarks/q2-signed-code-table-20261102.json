@@ -1605,5 +1605,5 @@
     "Broader correctness gates and runtime sources unchanged."
   ],
   "scratch_root": "scratch\\q2-signed-code-table-20261102\\micro",
-  "remote_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-signed-code-table-20261102/micro"
+  "remote_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-signed-code-table-20261102/micro"
 }

@@ -1,6 +1,6 @@
 from pathlib import Path
 import tarfile,subprocess,json,hashlib,os,sys
-art=Path('/mnt/c/Users/Marko/AppData/Local/Temp/llmx-activation-linux-20260925')
+art=Path('<home>/AppData/Local/Temp/llmx-activation-linux-20260925')
 root=Path('/tmp/llmx-activation-linux-20260925')
 root.mkdir(exist_ok=False)
 with tarfile.open(art/'source.tar.gz') as archive:archive.extractall(root,filter='data')

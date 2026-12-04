@@ -57,7 +57,7 @@
     "integrated-depth-default-20261022": {
       "capture_complete": true,
       "runtime_checkpoint": "cf408d0ef archived integrated candidate; llmx 0.1.0+unknown numerics db63f4ba243aad41",
-      "runtime_source": "/zpool1/llmx-xdev-quant-20261020/iq3-s-20261021/integrated-candidate-source-20261022",
+      "runtime_source": "<pool>/llmx-xdev-quant-20261020/iq3-s-20261021/integrated-candidate-source-20261022",
       "probe_sha256": "a68c9d125e8140b406d114a6213c055e623e9038543f5a7b62302162d57c5ed1",
       "input_manifest_sha256": "0793196265ad4e2af0d4674ffc86432ee002d5d985379011d4b33ef09532bdbe",
       "capture_report_sha256": "67feca4611a27bdebe379f70ed979d3e1772e6b232bb126985bb1c70c5b96955",
@@ -71,7 +71,7 @@
     "integrated-depth-f32-20261022": {
       "capture_complete": true,
       "runtime_checkpoint": "cf408d0ef archived integrated candidate; llmx 0.1.0+unknown numerics db63f4ba243aad41",
-      "runtime_source": "/zpool1/llmx-xdev-quant-20261020/iq3-s-20261021/integrated-candidate-source-20261022",
+      "runtime_source": "<pool>/llmx-xdev-quant-20261020/iq3-s-20261021/integrated-candidate-source-20261022",
       "probe_sha256": "5647df681d9e789940cc6e858153eee185825c2461c4f1357b5ae15541a4f62d",
       "input_manifest_sha256": "0793196265ad4e2af0d4674ffc86432ee002d5d985379011d4b33ef09532bdbe",
       "capture_report_sha256": "0c44587a47714105062857f410b8f79406550d1164488545b5489e9d04b0badf",

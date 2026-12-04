@@ -6,26 +6,26 @@
     "source_archive_sha256": "0365d904881e0f8e66326291352293f6ff9e2fd90232b7f48345a333317a6320",
     "build_mode": "Release, Vulkan ON, ROCm OFF",
     "source_manifest_sha256": "07fd24bd538c1fc19eff8bc100c4511f97c72e02d0b6ed94621e9d915d42b74b",
-    "build_receipt": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/logs/candidate-build-receipt.txt",
+    "build_receipt": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/logs/candidate-build-receipt.txt",
     "build_receipt_sha256": "e36081903da23f5e8f1bf66197e92c6097a9c711194c257838a8a0c77fa383ef",
-    "binary": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/build/llmx",
+    "binary": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/build/llmx",
     "binary_sha256": "8e50c737a7a611157913635404e16fab1c6cfb0aaade3d9ab27aaa3a888909a1",
     "version": "llmx 0.1.0+unknown numerics 57f83d79972ae050",
     "backend_library": {
-      "path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/build/libllmx-vulkan.a",
+      "path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/candidate/build/libllmx-vulkan.a",
       "sha256": "1ae161d366a8e183f67f7cdb23cdeb7eab22397d171146f09760f1d1506fa194",
       "linkage": "static"
     }
   },
   "model": {
     "file": "Qwen3-8B-Q2_0-grid-mse.gguf",
-    "source": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-convert-v1/out-convert-v2/Qwen3-8B-Q2_0-grid-mse.gguf",
+    "source": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-convert-v1/out-convert-v2/Qwen3-8B-Q2_0-grid-mse.gguf",
     "bytes": 2310747584,
     "sha256": "3882b2cf5ace23cc984891d9fc697f1c317a06a2f3e68d12e974cbd3de4353c5",
     "conversion_receipt_sha256": "8ee25da96a64ba80845e84ee25f5bbc92105f37c3f2ecb76a0bd2e0bca367a46"
   },
   "mx": {
-    "root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/mx-matched-v1",
+    "root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/mx-matched-v1",
     "pin_owner_plan_sha256": "94f8bd6a6e1a107b715d33185ac52e82e3f5a033a4fb7ee4ba5f376de7617f03",
     "build_receipt_sha256": "efb662d07706f8b9100770d2d1c76ddcbd5a7253fd82083a3a361c3cd02a40f9",
     "harness_source_sha256": "5394469f6393e607d54065ad243802227e5fb4ec1a9e72df406fcb8bf85b8a8c",
@@ -55,12 +55,12 @@
       "/dev/dri/renderD137",
       "/dev/dri/renderD132",
       "/dev/dri/renderD133",
-      "/zpool1/llmx-serve/flash-int-lm3/disk",
-      "/zpool1/models",
-      "/zpool1/llmx-serve/flash-int-lm3",
-      "/zpool1/llmx-serve/flash-int-lm3",
-      "/zpool1/models",
-      "/zpool1/llmx-serve/flash-int-lm3/disk"
+      "<pool>/llmx-serve/flash-int-lm3/disk",
+      "<pool>/models",
+      "<pool>/llmx-serve/flash-int-lm3",
+      "<pool>/llmx-serve/flash-int-lm3",
+      "<pool>/models",
+      "<pool>/llmx-serve/flash-int-lm3/disk"
     ]
   },
   "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
@@ -522,7 +522,7 @@
   "completed": true,
   "container_removed": true,
   "inputs_unchanged": true,
-  "raw_outputs": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/timing-q2-default-vs-mx",
+  "raw_outputs": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-e72-qualification-20261101/timing-q2-default-vs-mx",
   "plan_sha256": "058ead94feeacac4b6406c6db059b8d5273b6a9923192011891dec727d7a58c2",
   "execution_sha256": "9a9f41a36c07bab42b5264d3aeea53922f57529146829b11b616ae58f6b1665b",
   "all_raw_file_hashes_verified": true,

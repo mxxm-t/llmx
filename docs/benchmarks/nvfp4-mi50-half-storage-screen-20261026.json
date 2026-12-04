@@ -782,7 +782,7 @@
     "binary_bytes": 9297264,
     "ended_unix": 1793020115.07691
   },
-  "raw_rig_results": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/half-storage-main7ac-v1/diagnostic-v1/attempt-01",
+  "raw_rig_results": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/half-storage-main7ac-v1/diagnostic-v1/attempt-01",
   "source_patch_sha256": "8abac7a6afc1ff3d5d13d09ca83fbf20e170391477987eac48d050763df8ce57",
   "decision": "Do not adopt: this screen gives no speed benefit. No full-model gate was run for this experiment. Profile the current P128 kernel before another change."
 }

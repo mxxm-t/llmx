@@ -5,10 +5,10 @@
     {
       "label": "main-f32",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-vulkan-dispatch-integration-20261002\\windows-d4db25155861\\build\\Release\\llmx-model-logits.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\cpu-identity\\prompt.ids",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\cpu-identity\\main-f32",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-vulkan-dispatch-integration-20261002\\windows-d4db25155861\\build\\Release\\llmx-model-logits.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\cpu-identity\\prompt.ids",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\cpu-identity\\main-f32",
         "cpu",
         "f32",
         "16",
@@ -140,10 +140,10 @@
     {
       "label": "candidate-f32",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-dev\\Release\\llmx-model-logits.exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\cpu-identity\\prompt.ids",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\cpu-identity\\candidate-f32",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-dev\\Release\\llmx-model-logits.exe",
+        "<home>\\AppData\\Local\\Temp\\Qwen3-0.6B-F32.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\cpu-identity\\prompt.ids",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\cpu-identity\\candidate-f32",
         "cpu",
         "f32",
         "16",
@@ -275,10 +275,10 @@
     {
       "label": "candidate-bf16",
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-dev\\Release\\llmx-model-logits.exe",
-        "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\cpu-identity\\prompt.ids",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\cpu-identity\\candidate-bf16",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-dev\\Release\\llmx-model-logits.exe",
+        "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-BF16.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\cpu-identity\\prompt.ids",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\cpu-identity\\candidate-bf16",
         "cpu",
         "f32",
         "16",

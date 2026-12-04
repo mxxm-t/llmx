@@ -2719,5 +2719,5 @@
     "Packed-value and address proofs are factorized, not a Cartesian sweep of every payload and layout.",
     "Split, released-file depth, final performance and landing checks remain."
   ],
-  "raw_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027"
+  "raw_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027"
 }

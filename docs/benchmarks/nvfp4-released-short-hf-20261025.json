@@ -700,12 +700,12 @@
     }
   ],
   "hashes": {
-    "/zpool1/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf": "71a0a29da9481f51d8e301f8ffb67feec1627cd18e92183a1f3918b0a7c35728",
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/source-57b14db94/build/llmx": "6acfb113b5a9b929544760f6316a203025fcd148a467a61f10b87f2de7a8ed23",
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/source-57b14db94/tests/baseline_qwen35.py": "be3b3554938716d8c05c4d32cd366986a2ad84b714df422b49aee16c41773c80",
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/source-57b14db94/tests/common.py": "a17e58bfc33dfb699c77d722101e3ac69d11cd810fab9ff5bb22c4ed8663d916",
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/hf-reference/goldens-file-exact/baseline_logits.json": "52c85b677bc8bbc84a68983f7e2850898c29330bb73c8298ceb2956927fcc23b",
-    "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/hf-reference/goldens-file-exact/baseline_perplexity.json": "6f619e6b05810478ae15a8980455ccc118d5e3cf179a8472d237013b439a085d"
+    "<pool>/models/Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf": "71a0a29da9481f51d8e301f8ffb67feec1627cd18e92183a1f3918b0a7c35728",
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/source-57b14db94/build/llmx": "6acfb113b5a9b929544760f6316a203025fcd148a467a61f10b87f2de7a8ed23",
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/source-57b14db94/tests/baseline_qwen35.py": "be3b3554938716d8c05c4d32cd366986a2ad84b714df422b49aee16c41773c80",
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/source-57b14db94/tests/common.py": "a17e58bfc33dfb699c77d722101e3ac69d11cd810fab9ff5bb22c4ed8663d916",
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/hf-reference/goldens-file-exact/baseline_logits.json": "52c85b677bc8bbc84a68983f7e2850898c29330bb73c8298ceb2956927fcc23b",
+    "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/hf-reference/goldens-file-exact/baseline_perplexity.json": "6f619e6b05810478ae15a8980455ccc118d5e3cf179a8472d237013b439a085d"
   },
   "driver_sha256": "e8886c2d94ed1ee89ba225ad54e14ddb3199e2583d4cd4baeb200adf7c408fdc",
   "cleanup": "2f3e30a330bab2671c7ca3408aefab79d3d542b6f68ec73f982cdaf92e0b6ca1",

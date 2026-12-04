@@ -909,7 +909,7 @@
   "workflow_sha256": "04f5ce492676366fd15f3af7faa650b97530e28b8b326ad1df2d3d72db4da67e",
   "audit_sha256": "7b82f2bb2c62c6ff7f8a08a92ceffbcedb1a04faaed7fb8a912bdf4df057114c",
   "audit_script_sha256": "be26f4dbac3669fb314bab7d21bc487a8009dcc814d6d6284f9b985075e2ca04",
-  "raw_bundle": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/tree32-existing-q8",
+  "raw_bundle": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/tree32-existing-q8",
   "limitations": [
     "These checks establish unchanged existing-path outputs, not an independent HF correctness gate.",
     "All twelve timing calls and activity observations remain retained. CPU prefill varies widely; no regression pass is claimed from overlapping ranges alone.",

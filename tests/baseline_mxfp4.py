@@ -14,7 +14,7 @@ import common
 
 
 MODEL_SHA256 = "84de98ed82dbcd8ee077731a03806b6861839684916b468569e65e8b26ddce45"
-# BOSS approved 2026-09-27 for this file only; file-exact correctness bounds stay unchanged.
+# The owner approved 2026-09-27 for this file only; file-exact correctness bounds stay unchanged.
 BOUNDS = dict(file="Qwen3-0.6B-MXFP4.gguf", top1_matches=5, top5_overlap=2,
               continuous_nll=0.21, window_nll=0.35)
 FILE_EXACT = Path(__file__).resolve().parent / "data/mxfp4-file-exact"

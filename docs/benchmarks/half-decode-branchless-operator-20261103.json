@@ -41,12 +41,12 @@
         "/dev/dri/renderD137",
         "/dev/dri/renderD132",
         "/dev/dri/renderD133",
-        "/zpool1/llmx-serve/flash-preview-3bf8aff71/disk",
-        "/zpool1/models",
-        "/zpool1/llmx-serve/flash-preview-3bf8aff71",
-        "/zpool1/llmx-serve/flash-preview-3bf8aff71",
-        "/zpool1/models",
-        "/zpool1/llmx-serve/flash-preview-3bf8aff71/disk"
+        "<pool>/llmx-serve/flash-preview-3bf8aff71/disk",
+        "<pool>/models",
+        "<pool>/llmx-serve/flash-preview-3bf8aff71",
+        "<pool>/llmx-serve/flash-preview-3bf8aff71",
+        "<pool>/models",
+        "<pool>/llmx-serve/flash-preview-3bf8aff71/disk"
       ],
       "vendor": "0x1002",
       "vram_used": 10932224
@@ -56,7 +56,7 @@
   },
   "driver": "7ad998b763b899649facdb4e53ac37d666dff372e84184accc0d19508e8c55e1  /usr/lib/x86_64-linux-gnu/libvulkan_radeon.so\nbbd6827e9fe418e9b9740aea57ce6d21fcea03e9876b4b17835c5a9c58f849fc  /usr/lib/x86_64-linux-gnu/libvulkan.so.1\n",
   "receipt_sha256": "4f88921de2190269a614a5ecbbe06c5f9c75b8178a14b939f93decddfa928694",
-  "receipt": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\half-decode-branchless-20261103\\focused-half-v2\\execution.json",
+  "receipt": "<home>\\Desktop\\Projects\\llmx\\scratch\\half-decode-branchless-20261103\\focused-half-v2\\execution.json",
   "limitation": "Focused operator checkpoint only, not HF, long-context or full landing qualification.",
   "predecessor": "v1 failed wrapper compilation because CMake shader definitions were omitted; no GPU test ran. v2 uses complete target metadata."
 }

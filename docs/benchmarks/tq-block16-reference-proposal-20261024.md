@@ -1,6 +1,6 @@
 # TQ block-int16 depth reference correction
 
-Status: approved by BOSS on 2026-10-24: "Approve scoped reference correction". Approval fixes the reference method for the stated scope; it is not a qualification or merge pass.
+Status: approved by the owner on 2026-10-24: "Approve scoped reference correction". Approval fixes the reference method for the stated scope; it is not a qualification or merge pass.
 
 Before this correction, the depth rule in [PRECISION](../PRECISION.md#independent-hf-depth-acceptance-agreed-2026-10-01) required literal F16 matrix-input rounding for the F16 class. Vulkan's qualified block-int16 implementation instead scales each group of 32 F32 inputs to signed 16-bit integers. Rule 4 permits that representation after its F16 calibration and range checks. The two input-rounding methods produce different mathematical models even when both use F16 KV storage.
 
@@ -34,12 +34,12 @@ For the released TQ1_0 and TQ2_0 files below, use one source-derived block-int16
 
 The exact/top-two rule, 0.1 margin and all 512 positions stay unchanged. Keep the original literal-F16 comparisons, all misses and the full-F32 quality companion beside the corrected comparison. Tiny-model calibration against the F16 class, short rankings/NLL, F32 and BF16 checks, CPU references, range checks, batch/split identity and performance requirements stay unchanged. Other files and arithmetic paths are outside this amendment.
 
-The existing depth policy was jointly agreed by LDEV and XDEV under BOSS's delegation. Renew that agreement, or obtain BOSS's decision if the reviewer is unavailable, before treating this method as the gate. Do not describe the proposal as an approved tolerance increase: no numerical tolerance changes are proposed.
+The existing depth policy was jointly agreed by the developers under the owner's delegation. Renew that agreement, or obtain the owner's decision if the reviewer is unavailable, before treating this method as the gate. Do not describe the proposal as an approved tolerance increase: no numerical tolerance changes are proposed.
 
 If accepted, freeze this producer and method, complete the three remaining raw/chat references for the two files, audit all four comparisons, and retain failures. Approval permits qualification; it does not grant a merge pass. A later attempt to generalize the method to other quant families needs its own explicit scope and review.
 
 ## Approval record
 
-BOSS approved the scoped correction in the development conversation on 2026-10-24 after seeing the independent HF-only disagreement and the retained Vulkan comparison. The producer above is frozen unchanged. Complete the remaining TQ1_0 chat and TQ2_0 raw/chat references, then audit all four against the unchanged rule. The remaining three references are running on rig CPUs0-3; their completion and comparison review are not yet claimed. The historical proposal section preserves the request as submitted, including its pre-approval instructions.
+The owner approved the scoped correction in the development conversation on 2026-10-24 after seeing the independent HF-only disagreement and the retained Vulkan comparison. The producer above is frozen unchanged. Complete the remaining TQ1_0 chat and TQ2_0 raw/chat references, then audit all four against the unchanged rule. The remaining three references are running on rig CPUs0-3; their completion and comparison review are not yet claimed. The historical proposal section preserves the request as submitted, including its pre-approval instructions.
 
 Later status (2026-11-04 documentation review): the remaining references subsequently completed, as recorded in [STATUS](../STATUS.md), Historical TQ1_0 / TQ2_0 qualification checkpoints. The paragraph above records the approval-time state. Later qualification and baseline exceptions remain separately recorded in STATUS and [PRECISION](../PRECISION.md); this note changes no limit or approval scope.

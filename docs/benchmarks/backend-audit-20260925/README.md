@@ -2,7 +2,7 @@
 
 Reviewed published commit `e475c3f58c31944f397d96abd7b079fc90f5f082`.
 This is a source audit with focused failure probes, not a new numerical or
-performance gate. LDEV's attention changes and the activation-range candidate
+performance gate. A developer's attention changes and the activation-range candidate
 are separate. No runtime or test-suite source is changed by this checkpoint.
 
 ## Architecture and development rules

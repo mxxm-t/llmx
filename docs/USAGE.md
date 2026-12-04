@@ -759,7 +759,7 @@ For a quick follow-up check, keep one chat process open:
 .\llmx.exe chat "model.gguf" --threads 6 --temp 0 -n 256
 ```
 
-Enter `My name is Marko. Remember it.`, wait for the reply, then enter
+Enter `My name is Ada. Remember it.`, wait for the reply, then enter
 `What is my name?`. Each line continues the same conversation; starting a new
 process starts a new history. Press Ctrl+C to exit.
 

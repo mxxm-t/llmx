@@ -2097,5 +2097,5 @@
     "strict_crossings": 6
   },
   "disposition": "The fixed valid F32 reduction changes later ranking identities and margins, but not the original top-five classification (4/5 in both). It does not establish the native-int8 trajectory or clear its outstanding ranking/NLL failures. Keep native-int8 unpromoted. No more normalization-tree search is planned; default wider-int16 performance remains the landing path.",
-  "raw_evidence": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-hf-norm-control-20261102"
+  "raw_evidence": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-hf-norm-control-20261102"
 }

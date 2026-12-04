@@ -11,7 +11,7 @@
   },
   "exec_session": 20083,
   "exec_exit_code": 0,
-  "scratch": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction",
+  "scratch": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction",
   "machine": {
    "platform": "Windows-10-10.0.19045-SP0",
    "cpu": {
@@ -46,42 +46,42 @@
    },
    "artifacts": {
     "mx": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
+     "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
      "sha256": "6156452d9e6e3cd63e4d184b1e8c57badfee57fece86092d23b0dc9d64f645bf"
     },
     "tokens": {
-     "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+     "path": "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
      "sha256": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59"
     },
     "ggml-base.dll": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-base.dll",
+     "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-base.dll",
      "sha256": "255b1d609643421a5d1dabecb1d0010076235035cbce0516f6c3988115581a08"
     },
     "ggml-cpu.dll": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-cpu.dll",
+     "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-cpu.dll",
      "sha256": "ac7f8ef50edc9d4d729930b669c81ddefdb56dff7e2c0121d559a02a830035d2"
     },
     "ggml.dll": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml.dll",
+     "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml.dll",
      "sha256": "f8c791dc32f4ebfce0e17ba2ebefba02d16c8f7209f74a5f0a87d0d60d69a12c"
     },
     "llama.dll": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llama.dll",
+     "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llama.dll",
      "sha256": "2d007cdf70a8f0f29daf87d04c73eda7975248de6528de82bf0b7e7820f9f775"
     },
     "control": {
-     "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-compare.exe",
+     "path": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-compare.exe",
      "sha256": "a4b0cd3f5fddfa0257bdb244773c9ecd82beefc37a7599f404d26a0d8255be9c"
     },
     "candidate": {
-     "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-compare.exe",
+     "path": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-compare.exe",
      "sha256": "235c0cce5a988aa6e75598830f4bdf0dcb1dd713c29cf7adaf9a9bc4826da132"
     }
    },
    "plan": "One discarded complete warmup round, then nine fixed measured rounds. Three arms per model; cyclic Latin order, reverse cycle each three-round block. Model order alternates by round. Second internal iteration measured; retain every sample. No competing compute. No model timing before exact/native checks pass.",
    "comparator_source": "#include <algorithm>\n#include <chrono>\n#include <charconv>\n#include <cmath>\n#include <fstream>\n#include <iomanip>\n#include <iostream>\n#include <stdexcept>\n#include <string_view>\n#include <vector>\n#ifdef LLMX_COMPARE_REFERENCE\n#include \"llama.h\"\n#else\n#include \"model/arch_qwen.hpp\"\n#endif\nusing Clock = std::chrono::steady_clock;\nint main(int argc, char ** argv) {\n    int threads = 6;\n    if (argc =... [4332 chars]",
-   "build_command": "@echo off\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control\\src\" \"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\compare.cpp\" /F... [1171 chars]",
-   "source_snapshot_manifest": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\source-manifest.json",
+   "build_command": "@echo off\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /I\"<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control\\src\" \"<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\compare.cpp\" /F... [1171 chars]",
+   "source_snapshot_manifest": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\source-manifest.json",
    "source_manifest_sha256": "fc15833d36467fa60c95ae263e7957a9acc3e7c0c9cef3418be2725c5db16308",
    "build_record": [
     {
@@ -90,7 +90,7 @@
       "cmd.exe",
       "/d",
       "/c",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\build-compare.bat"
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\build-compare.bat"
      ],
      "returncode": 0,
      "seconds": 5.03699517250061
@@ -130,12 +130,12 @@
    "pid": 24196,
    "models": {
     "0.6b": {
-     "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+     "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
      "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
      "bytes": 639446688
     },
     "8b": {
-     "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+     "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
      "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
      "bytes": 8709518112
     }
@@ -149,9 +149,9 @@
       "model": "8b",
       "arm": "control",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-compare.exe",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-compare.exe",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
        "--threads",
        "6"
       ],
@@ -193,9 +193,9 @@
       "model": "8b",
       "arm": "candidate",
       "command": [
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-compare.exe",
-       "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-       "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+       "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-compare.exe",
+       "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
        "--threads",
        "6"
       ],
@@ -680,13 +680,13 @@
      "pair": -1,
      "arm": "candidate",
      "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-X",
       "utf8",
       "-c",
       "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
+      "<home>\\Desktop\\Projects\\llmx\\tests",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
      ],
      "returncode": 0,
      "stdout": "perf: matmul 43.23 GFLOPS (0.194 ms), prefill 8201 tok/s, decode 7748 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -696,13 +696,13 @@
      "pair": -1,
      "arm": "control",
      "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-X",
       "utf8",
       "-c",
       "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
+      "<home>\\Desktop\\Projects\\llmx\\tests",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
      ],
      "returncode": 0,
      "stdout": "perf: matmul 42.44 GFLOPS (0.198 ms), prefill 8084 tok/s, decode 7698 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -712,13 +712,13 @@
      "pair": 0,
      "arm": "control",
      "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-X",
       "utf8",
       "-c",
       "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
+      "<home>\\Desktop\\Projects\\llmx\\tests",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
      ],
      "returncode": 0,
      "stdout": "perf: matmul 43.39 GFLOPS (0.193 ms), prefill 7650 tok/s, decode 7494 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -728,13 +728,13 @@
      "pair": 0,
      "arm": "candidate",
      "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-X",
       "utf8",
       "-c",
       "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
+      "<home>\\Desktop\\Projects\\llmx\\tests",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
      ],
      "returncode": 0,
      "stdout": "perf: matmul 43.75 GFLOPS (0.192 ms), prefill 8212 tok/s, decode 7686 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -744,13 +744,13 @@
      "pair": 1,
      "arm": "candidate",
      "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-X",
       "utf8",
       "-c",
       "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
+      "<home>\\Desktop\\Projects\\llmx\\tests",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
      ],
      "returncode": 0,
      "stdout": "perf: matmul 42.29 GFLOPS (0.198 ms), prefill 8023 tok/s, decode 7790 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -760,13 +760,13 @@
      "pair": 1,
      "arm": "control",
      "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-X",
       "utf8",
       "-c",
       "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
+      "<home>\\Desktop\\Projects\\llmx\\tests",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
      ],
      "returncode": 0,
      "stdout": "perf: matmul 43.81 GFLOPS (0.191 ms), prefill 7972 tok/s, decode 7651 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -776,13 +776,13 @@
      "pair": 2,
      "arm": "control",
      "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-X",
       "utf8",
       "-c",
       "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
+      "<home>\\Desktop\\Projects\\llmx\\tests",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-build\\llmx.exe"
      ],
      "returncode": 0,
      "stdout": "perf: matmul 41.95 GFLOPS (0.200 ms), prefill 7966 tok/s, decode 7691 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -792,13 +792,13 @@
      "pair": 2,
      "arm": "candidate",
      "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-X",
       "utf8",
       "-c",
       "import sys;sys.path.insert(0,sys.argv[1]);import common,perf;common.EXE=sys.argv[2];assert perf.run()",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\tests",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
+      "<home>\\Desktop\\Projects\\llmx\\tests",
+      "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-build\\llmx.exe"
      ],
      "returncode": 0,
      "stdout": "perf: matmul 33.87 GFLOPS (0.248 ms), prefill 7856 tok/s, decode 7773 tok/s, rms_norm 0.001 ms, rope 0.000 ms  [ok]\r\n",
@@ -974,47 +974,47 @@
     },
     "model_records": {
      "0.6b": {
-      "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
       "bytes": 639446688
      },
      "8b": {
-      "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+      "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
       "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
       "bytes": 8709518112
      }
     },
     "artifacts": {
      "mx": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llmx-compare-threads.exe",
       "sha256": "6156452d9e6e3cd63e4d184b1e8c57badfee57fece86092d23b0dc9d64f645bf"
      },
      "tokens": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
       "sha256": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59"
      },
      "ggml-base.dll": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-base.dll",
+      "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-base.dll",
       "sha256": "255b1d609643421a5d1dabecb1d0010076235035cbce0516f6c3988115581a08"
      },
      "ggml-cpu.dll": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-cpu.dll",
+      "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml-cpu.dll",
       "sha256": "ac7f8ef50edc9d4d729930b669c81ddefdb56dff7e2c0121d559a02a830035d2"
      },
      "ggml.dll": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml.dll",
+      "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\ggml.dll",
       "sha256": "f8c791dc32f4ebfce0e17ba2ebefba02d16c8f7209f74a5f0a87d0d60d69a12c"
      },
      "llama.dll": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llama.dll",
+      "path": "<home>\\Desktop\\Projects\\llmx-ref\\build\\bin\\Release\\llama.dll",
       "sha256": "2d007cdf70a8f0f29daf87d04c73eda7975248de6528de82bf0b7e7820f9f775"
      },
      "control": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-compare.exe",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\control-compare.exe",
       "sha256": "a4b0cd3f5fddfa0257bdb244773c9ecd82beefc37a7599f404d26a0d8255be9c"
      },
      "candidate": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-compare.exe",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\candidate-compare.exe",
       "sha256": "235c0cce5a988aa6e75598830f4bdf0dcb1dd713c29cf7adaf9a9bc4826da132"
      }
     },
@@ -2047,7 +2047,7 @@
     "scope": "Read-only final rejection-checkpoint review; only this scratch report written. No builds, tests, models, binaries, profiling or timing.",
     "review_method": "All25 tracked Markdown files hashed and checked for ASCII/local links. The23 files unchanged since the full6bafe81 validation-checkpoint review retain that reviewed source/CLI/CI scope. Entire ASSETS/STATUS rejection diff read, active/current/historical claims scanned, and source/tests verified unchanged.",
     "prior_review": {
-     "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\checkpoint-docs-review.json",
+     "path": "<home>\\AppData\\Local\\Temp\\llmx-q8-exact-reduction\\oracle\\checkpoint-docs-review.json",
      "sha256": "b879778300a7d93cc0454ee7e92b325b88f09ee37296947c3cee1a03fc701f6f",
      "checkpoint": "6bafe812356265941cb9e366e613e1fc12c6397a"
     },
@@ -2489,12 +2489,12 @@
      "No default CI/model/CLI/runtime additions or new performance claim; native-loop scheduling inspection is future work and redundant clears remain unproven."
     ],
     "validation_artifact": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\docs\\benchmarks\\q8-exact-reduction-validation-20260920.json",
+     "path": "<home>\\Desktop\\Projects\\llmx\\docs\\benchmarks\\q8-exact-reduction-validation-20260920.json",
      "sha256": "560965ca0877e08578d73df44e7454758bc2f5593c88dc023bbfc680c9fcad64",
      "unchanged": true
     },
     "performance_artifact": {
-     "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\docs\\benchmarks\\q8-exact-reduction-performance-20260920.json",
+     "path": "<home>\\Desktop\\Projects\\llmx\\docs\\benchmarks\\q8-exact-reduction-performance-20260920.json",
      "sha256_before_parent_embeds_review": "a65ed57cee8488e5b3c6d7472bb81f1801c050a6c0d861a3d0302057fd3b1151",
      "ascii": true,
      "embedded_results_match_local": true,

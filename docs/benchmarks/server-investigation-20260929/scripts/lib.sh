@@ -4,7 +4,7 @@
 #   llmx_arm NAME TREE MODEL "LEVELS" "EXTRA" "ENVS": TREE/b/llmx serve --max-seqs 64 --threads 6 EXTRA over every card of the lane (vulkan:0..N-1), one server for all levels; ENVS are VAR=VALUE words, and a trace arm (LLMX_PROBE_TRACE=trace) writes O/NAME.trace.
 #   ref_arm NAME MODEL "LEVELS" "EXTRA" NP: mx-llama.cpp's ROCm llama-server, -ngl 99 -fa 1 -lm dio EXTRA, -sm layer over several cards; NP "users" starts a server per level with -np equal to the users and -c 1152 a slot, a number one server for all levels.
 # Every container runs on CPUS (default 4-7,12-15) with --init and no core files, named llmx-p2-perf2-LANE-NAME[-L][-srv].
-W=/opt/claude-work/llmx-p2-perf2
+W=<work>/llmx-p2-perf2
 CPUS=${CPUS:-4-7,12-15}
 TOOL=$W/main/tools/server_load.py
 IMG=llmx-p2-dev:vulkan-ccache
@@ -15,7 +15,7 @@ DLIST=""; for ((k=0;k<ndev;k++)); do DLIST="$DLIST${DLIST:+,}vulkan:$k"; done
 HIPV=""; for ((k=0;k<ndev;k++)); do HIPV="$HIPV${HIPV:+,}$k"; done
 DARGS=""; for d in ${RENDERS//,/ }; do DARGS="$DARGS --device /dev/dri/renderD$d"; done
 GROUPS_="--group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3)"
-VOLS="-v $W:$W -v /opt/claude-work/llmx-vulkan-mi50/models:/m:ro -v $W/models:/m2:ro"
+VOLS="-v $W:$W -v <work>/llmx-vulkan-mi50/models:/m:ro -v $W/models:/m2:ro"
 
 model_path() {
   case $1 in

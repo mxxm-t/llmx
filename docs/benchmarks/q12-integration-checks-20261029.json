@@ -25,7 +25,7 @@
     "seconds": 67.33413028717041,
     "memory_peak_bytes": 616009728,
     "removed": true,
-    "remote": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/native-mi50-v1/out",
+    "remote": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/native-mi50-v1/out",
     "files": {
       "stdout.log": "5c8e00e76172aa2df3890d94280b43277447b718476b092a5a3bda05b7f26898",
       "low-bits-vulkan.stdout.log": "64fedf4e928aed209a79db16fd0bf6db52fbecbf92f5657899851e91c6ecff7c",
@@ -147,7 +147,7 @@
       }
     ],
     "carried_forward": {
-      "source_bundle": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-full-short-v2/out/cpu",
+      "source_bundle": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-full-short-v2/out/cpu",
       "pinned_local_copy": "prior-cpu",
       "successes": [
         "six logits rankings",
@@ -418,7 +418,7 @@
         "tiny-q2-checkpoint\\model.safetensors": "cdf87090a6d7416019f7a384bf52fb55dae08371e0ab36883b462a3a333988e3"
       }
     },
-    "remote": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/layer-major-cache-v4/out",
+    "remote": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/layer-major-cache-v4/out",
     "limitations": "Tiny cached schedule equivalence only. New 8B raw16K and original-F32 quality companion remain required. Original harness import/cache/rotary failures remain retained."
   },
   "cpu_timeout_diagnostic": {
@@ -473,13 +473,13 @@
       ]
     },
     "binary_sha256": "e8275c5376a51fb4480f12442b6fd5ad4241d6f937f2d7b8091f318e84e394ad",
-    "remote": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/cpu-remaining-profile-v1",
+    "remote": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/cpu-remaining-profile-v1",
     "finding": "Scalar unpack, integer-to-float conversion and scaled stores dominate sampled CPU cycles. No candidate edit or bound change follows this diagnostic. Sampling does not establish individual instruction latency or a comparative speed claim."
   },
   "new_8b_depth_reference": {
     "plan_sha256": "449712ff7c0748c4994bdfeb90dfc732c3f031b2ec4549b2831579e171a97102",
     "payload_sha256": "d2bf130a09c9264594b12634b9aacb95021cdceb2d95b23380896c1e9ad3244e",
-    "remote": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-layer-major-depth-v1/out",
+    "remote": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/own8b-layer-major-depth-v1/out",
     "status": "MI50-selected companion running; F32-quality follows sequentially. No depth comparison completed.",
     "scope": "Raw16895 inputs, prefill512/decode1/head1, 512 scored full-vocabulary rows, unchanged HF and cache owners.",
     "memory_cap_GiB": 15
@@ -523,7 +523,7 @@
           "error": "the interleaved rule on 3 devices at P = 3: stage 0's last slice reads empty",
           "log_sha256": "884f7497a98585e4f3750f242ad28c04ba1fa8b79bbcba58c2ce7f26d5f76505"
         },
-        "disposition": "Open. Source matches main for test/server/model/CPU backend. Serial repeat also fails. Timing diagnosis identifies possible zero elapsed time; RDEV owns the test fix. No assertion waived."
+        "disposition": "Open. Source matches main for test/server/model/CPU backend. Serial repeat also fails. Timing diagnosis identifies possible zero elapsed time; a developer owns the test fix. No assertion waived."
       }
     },
     "qualification": "Fresh Windows build and Radeon native checks passed; CPU scheduler assertion remains unresolved. Linux/final combined checks pending. Prior results remain pinned to their actual source revisions."

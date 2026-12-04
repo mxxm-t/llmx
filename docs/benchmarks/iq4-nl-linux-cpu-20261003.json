@@ -4116,23 +4116,23 @@
   "arms": {
     "base": {
       "head": "e287af4c5c661510d1788a3aa176d9f891f183af",
-      "source": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/base/source",
-      "exe": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/base/build/llmx",
+      "source": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/base/source",
+      "exe": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/base/build/llmx",
       "version": "llmx 0.1.0+ge287af4c5c66",
       "exe_sha256": "32d8adf8d197db32fa1210961c196053ef2cea4ba7d45974fa3a6afa54dd0330",
       "compiler": "c++ (Debian 14.2.0-19) 14.2.0"
     },
     "candidate": {
       "head": "7cd5c12f8ca91d37cf3a1d4839fb70ce169c56c3",
-      "source": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/candidate/source",
-      "exe": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/candidate/build/llmx",
+      "source": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/candidate/source",
+      "exe": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/candidate/build/llmx",
       "version": "llmx 0.1.0+g7cd5c12f8ca9",
       "exe_sha256": "a03942ea4cb886bc6c246d069df46fc1093598ea7a8ec7362072cb2cccf790fb",
       "compiler": "c++ (Debian 14.2.0-19) 14.2.0"
     },
     "mx": {
       "head": "eefc4e7321c869496146697d63362f073941aed6",
-      "exe": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-cpu-reference-20261003/mx-cli-bench-cpu",
+      "exe": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-cpu-reference-20261003/mx-cli-bench-cpu",
       "exe_sha256": "60bd14f4c37c06dd27e634cdd8ec559536ec90d49162c7a9b40ccc5910a95bbe",
       "adapter_source_sha256": "9772ebf0aa8f4cac5d2d2552b467aae339e60a732767ef4325687f1ae0749fe8"
     }
@@ -4140,14 +4140,14 @@
   "models": [
     {
       "label": "0.6B",
-      "host_path": "/zpool1/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
+      "host_path": "<pool>/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
       "container_path": "/models/llmx-xdev-iq4-nl-20261003/Qwen3-0.6B-IQ4_NL.gguf",
       "bytes": 381566656,
       "sha256": "f1b14e28a6de64f21672ddf2c8f24736c389da4c64ebf024b1204f4f43a4fd71"
     },
     {
       "label": "8B",
-      "host_path": "/zpool1/models/llmx-xdev-iq4-nl-20261003/Qwen3-8B-IQ4_NL.gguf",
+      "host_path": "<pool>/models/llmx-xdev-iq4-nl-20261003/Qwen3-8B-IQ4_NL.gguf",
       "container_path": "/models/llmx-xdev-iq4-nl-20261003/Qwen3-8B-IQ4_NL.gguf",
       "bytes": 4793624384,
       "sha256": "07ffccc29bbbf5e11c608d82269bff77a2580ef3a6d60e84707a9f5af6b2e833"
@@ -4334,20 +4334,20 @@
     }
   },
   "file_pins": {
-    "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/base/build/llmx": "32d8adf8d197db32fa1210961c196053ef2cea4ba7d45974fa3a6afa54dd0330",
-    "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/base/complete.json": "2c70dc533023e0d1943464e5b4962322ae296f24ce7e3e68f6582ecea5b763ed",
-    "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/candidate/build/llmx": "a03942ea4cb886bc6c246d069df46fc1093598ea7a8ec7362072cb2cccf790fb",
-    "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/candidate/complete.json": "d114655d6fcb004c44adf18cdeef5933f0d86a122d350637701a23a4c1cea8d8",
-    "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-cpu-reference-20261003/mx-cli-bench-cpu": "60bd14f4c37c06dd27e634cdd8ec559536ec90d49162c7a9b40ccc5910a95bbe",
-    "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-cpu-reference-20261003/wrapper.cpp": "9772ebf0aa8f4cac5d2d2552b467aae339e60a732767ef4325687f1ae0749fe8",
-    "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/libllama.so": "bb0161cc7e5724c8f298beaf8dc3071ee6908b5bb6ebc4ea84e08bd4a81fa7ea",
-    "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/libggml.so": "c2eb52b6c54e2aa103575b6901683695ff56c52e8b655c139b50f617bda1e4b9",
-    "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/libggml-base.so": "1d67e1adc25cd29bdc27adc9f0f59f5aa1818f05a4fff4a8946cc3a85152a8a2",
-    "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/libggml-cpu.so": "f126c752a5bfb79cca90b79d81ef643d6d1b40c76672c870d58c46075c0cfe5f",
-    "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/libggml-vulkan.so": "418a02645e299ff7e5067928daa387fbb0ed77af1937a6894a692035c81a1f00",
-    "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/libllama-common.so": "15ce89f2f4ca62b9e0dd5714cef25dc1f53bc322702190797b238dbddb1c1dfa",
-    "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/timing/monitor.py": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
-    "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/timing/run-timing.py": "c164eeec674ea60fbfd2271dff3cf92f33ba2942d302c4311fe290f2a80815e5"
+    "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/base/build/llmx": "32d8adf8d197db32fa1210961c196053ef2cea4ba7d45974fa3a6afa54dd0330",
+    "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/base/complete.json": "2c70dc533023e0d1943464e5b4962322ae296f24ce7e3e68f6582ecea5b763ed",
+    "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/candidate/build/llmx": "a03942ea4cb886bc6c246d069df46fc1093598ea7a8ec7362072cb2cccf790fb",
+    "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/candidate/complete.json": "d114655d6fcb004c44adf18cdeef5933f0d86a122d350637701a23a4c1cea8d8",
+    "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-cpu-reference-20261003/mx-cli-bench-cpu": "60bd14f4c37c06dd27e634cdd8ec559536ec90d49162c7a9b40ccc5910a95bbe",
+    "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-cpu-reference-20261003/wrapper.cpp": "9772ebf0aa8f4cac5d2d2552b467aae339e60a732767ef4325687f1ae0749fe8",
+    "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/libllama.so": "bb0161cc7e5724c8f298beaf8dc3071ee6908b5bb6ebc4ea84e08bd4a81fa7ea",
+    "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/libggml.so": "c2eb52b6c54e2aa103575b6901683695ff56c52e8b655c139b50f617bda1e4b9",
+    "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/libggml-base.so": "1d67e1adc25cd29bdc27adc9f0f59f5aa1818f05a4fff4a8946cc3a85152a8a2",
+    "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/libggml-cpu.so": "f126c752a5bfb79cca90b79d81ef643d6d1b40c76672c870d58c46075c0cfe5f",
+    "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/libggml-vulkan.so": "418a02645e299ff7e5067928daa387fbb0ed77af1937a6894a692035c81a1f00",
+    "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/libllama-common.so": "15ce89f2f4ca62b9e0dd5714cef25dc1f53bc322702190797b238dbddb1c1dfa",
+    "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/timing/monitor.py": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
+    "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/iq4-nl-cpu-20261003/timing/run-timing.py": "c164eeec674ea60fbfd2271dff3cf92f33ba2942d302c4311fe290f2a80815e5"
   },
   "asset_8b": {
     "repo": "unsloth/Qwen3-8B-GGUF",
@@ -4359,7 +4359,7 @@
     "file_page": "https://huggingface.co/unsloth/Qwen3-8B-GGUF/blob/a6adef130ffb23ddaf1a62fec9dced968c9bc482/Qwen3-8B-IQ4_NL.gguf",
     "actual_bytes": 4793624384,
     "actual_sha256": "07ffccc29bbbf5e11c608d82269bff77a2580ef3a6d60e84707a9f5af6b2e833",
-    "verified_path": "/zpool1/models/llmx-xdev-iq4-nl-20261003/Qwen3-8B-IQ4_NL.gguf",
+    "verified_path": "<pool>/models/llmx-xdev-iq4-nl-20261003/Qwen3-8B-IQ4_NL.gguf",
     "scope": "Speed only; no independent 8B IQ4 HF/quality qualification or hosted fixture registration."
   },
   "windows_experiment": {
@@ -4579,6 +4579,6 @@
     }
   ],
   "activity_auditor": {
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-storage-types-run-20261002\\analyze-timing.py": "d73583a62e068a51061fa97e64e1bb5b9380fef68875c8b846ae5d1754164681"
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-storage-types-run-20261002\\analyze-timing.py": "d73583a62e068a51061fa97e64e1bb5b9380fef68875c8b846ae5d1754164681"
   }
 }

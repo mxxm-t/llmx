@@ -63,7 +63,7 @@
   "capture_report_sha256": "67dcd7dadbd4bb2fb17da918f9893e8237c14b34476e626976f1da681348357b",
   "comparison_execution_sha256": "d72832c7d30dd33fb9487fd3caf265a4d666c7adb3a1eb965e9244c174b8e5b5",
   "comparison_sha256": "188692d88e8585a75ecbf578b7110190f971ab030cece9d659c157d84e4dfea1",
-  "complete_rows": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/cpu-default-compare-s-lane-v1/result-s-raw/comparison.json",
+  "complete_rows": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/cpu-default-compare-s-lane-v1/result-s-raw/comparison.json",
   "capture_and_comparison_exit_zero_removed_non_oom": true,
   "input_pins_unchanged": true,
   "capture_seconds": 1227.12664103508

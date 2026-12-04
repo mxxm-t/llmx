@@ -188,6 +188,6 @@
     "Same pinned F16 model, driver and image; mx source revision unknown but binary/libraries/source-file pinned. llmx minimum reach512 is not its capacity: its default budget reaches full model context subject to fit; actual on-demand backing and peak cache bytes are unknown.",
     "No HF, output identity, layout perturbation or landing gate completed by this screen."
   ],
-  "artifacts": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/half-decode-native-20261103/model-screen-v2",
+  "artifacts": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/half-decode-native-20261103/model-screen-v2",
   "source_base": "19084b489153f1a8882f3759bb7a402f7a77163b"
 }

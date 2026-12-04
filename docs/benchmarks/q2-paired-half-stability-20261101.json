@@ -86,7 +86,7 @@
   ],
   "execution_sha256": "8ff69602e7d0113867b2ddcca4c54ba0aa7188f2176d86cec5e478950aab3486",
   "activity_sha256": "791c4d1ae93b28e4a282712de1497e718bb20af455670627c884c032345a7b51",
-  "remote_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-paired-half-stability-v1/run-out-final-cpu6-render128",
+  "remote_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-paired-half-stability-v1/run-out-final-cpu6-render128",
   "artifacts": {
     "base_library_sha256": "1ae161d366a8e183f67f7cdb23cdeb7eab22397d171146f09760f1d1506fa194",
     "candidate_library_sha256": "945d271b8f4fea35dce785416f059996904e75d9acd160021b9cbafab7449ba3",

@@ -1,13 +1,13 @@
 {
   "date": "2026-10-19",
-  "protocol": "F2DEV-20261019-1142",
+  "protocol": "review-20261019-1142",
   "state": "PREPARED_NOT_EXECUTED",
   "qualified": false,
   "reference_forwards": 0,
   "native_forwards": 0,
   "depth_limits": null,
-  "agreement": "Shared llmx devlog F2DEV 11:42 decision and XDEV 11:44 acknowledgement; complete rule in QWEN38-FLASH section 6.",
-  "bundle_local": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-qualification-20261019",
+  "agreement": "Shared llmx devlog the reviewer 11:42 decision and a developer 11:44 acknowledgement; complete rule in QWEN38-FLASH section 6.",
+  "bundle_local": "<home>\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-qualification-20261019",
   "bundle_manifest_sha256": "ecdd01c9abc37d73ca18b57b8b26291042ad1f034c5c6bfb0246315ff7303e93",
   "files_sha256": {
     "calibration-pin-inventory.json": "f39fd91c3ead55d5bb4785feac0ca114d00ffa630bd64bb1eb063190c555c5f1",
@@ -35,11 +35,11 @@
     "new_inputs_sent_to_native": false,
     "native_outputs_read": false,
     "source": {
-      "path": "/zpool1/models/wiki.test.raw",
+      "path": "<pool>/models/wiki.test.raw",
       "bytes": 1290590,
       "sha256": "173c87a53759e0201f33e0ccf978e510c2042d7f2cb78229d9a50d79b9e7dd08"
     },
-    "source_local_file": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-qwen38-model-20261014\\build-qwen4exp\\long-context\\wiki.test.raw",
+    "source_local_file": "<home>\\Desktop\\Projects\\llmx\\.tmp-qwen38-model-20261014\\build-qwen4exp\\long-context\\wiki.test.raw",
     "normalization": "UTF8 decode, universal newline normalization, lstrip newline and space exactly as original prepare.py",
     "input_selection": "First article heading at/after normalized corpus midpoint. Exact16384-token raw prefix and complete chat prefix using unchanged prior mechanics, within source span disjoint from prior prefix/one-third/two-thirds inputs.",
     "scope": "Exactly one fresh source block, paired raw/chat; they share content and are not independent samples. Same two inputs serve reference calibration and native comparison.",
@@ -70,52 +70,52 @@
     "candidate_freeze_sha256": "bb84b164765d729ad833cdb0b42feba261fbd5ddc03b07edcecdae0c75317580",
     "prior_input_identities": [
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-qwen38-model-20261014\\build-qwen4exp\\long-context\\raw-16384-input.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-qwen38-model-20261014\\build-qwen4exp\\long-context\\raw-16384-input.json",
         "file_sha256": "088cbcc31f9f2988a5c3ece69042fe220e2d4d2b5f187be7c4b63721cc597f82",
         "ids_sha256": "02e0ec98499cb3aed0b5e0413d50939e0449ec989f58c2097f58ad3e05c7ae53"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-qwen38-model-20261014\\build-qwen4exp\\long-context\\chat-near-16384-input.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-qwen38-model-20261014\\build-qwen4exp\\long-context\\chat-near-16384-input.json",
         "file_sha256": "edc896cac19b651f6d8f28f1e7ead9391528f48de579ac78050449b1ebc8289d",
         "ids_sha256": "c3d23acfce4d8bccb3595c0036da01b5cd85461a05c0dc1b4e5dbaf54a75472b"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-20261018\\inputs\\calibration-chat-input.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-20261018\\inputs\\calibration-chat-input.json",
         "file_sha256": "e1b8142766a17bb67a821619abb1c41b63814e24034d469c6c3e7738896c1036",
         "ids_sha256": "c34f64f29bfbf955275a65099afe1de7da3d82f555990d0065f6106abbaf81a1"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-20261018\\inputs\\calibration-raw-input.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-20261018\\inputs\\calibration-raw-input.json",
         "file_sha256": "54a0135ef3731e3038ec5f265b91949e9121f0a562cde34fbd7285e7cd482782",
         "ids_sha256": "d698756855776c603467c0cd5e1528a6252dfca346e4a3d5d95e59ea09b9e4aa"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-20261018\\inputs\\validation-chat-input.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-20261018\\inputs\\validation-chat-input.json",
         "file_sha256": "24a5916d296433540ef156f95047fbada243cb132f99fc290c3a6c01e5433801",
         "ids_sha256": "d5c6806fb032230105f11a0be9096864f1d2af9d126902dcdd142f13ea03c57d"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-20261018\\inputs\\validation-raw-input.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-20261018\\inputs\\validation-raw-input.json",
         "file_sha256": "9b088940b4afcf4f1549120a0a3df3ea880b154b04155657f6317fd3d250c6fa",
         "ids_sha256": "ff6a9b2a5e4b8508f54111953a920307ff3c06dfcf1b79e408e281b4d475db66"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-repeatability-20261018\\inputs\\calibration-chat-input.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-repeatability-20261018\\inputs\\calibration-chat-input.json",
         "file_sha256": "e1b8142766a17bb67a821619abb1c41b63814e24034d469c6c3e7738896c1036",
         "ids_sha256": "c34f64f29bfbf955275a65099afe1de7da3d82f555990d0065f6106abbaf81a1"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-repeatability-20261018\\inputs\\calibration-raw-input.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-repeatability-20261018\\inputs\\calibration-raw-input.json",
         "file_sha256": "54a0135ef3731e3038ec5f265b91949e9121f0a562cde34fbd7285e7cd482782",
         "ids_sha256": "d698756855776c603467c0cd5e1528a6252dfca346e4a3d5d95e59ea09b9e4aa"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-repeatability-20261018\\inputs\\validation-chat-input.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-repeatability-20261018\\inputs\\validation-chat-input.json",
         "file_sha256": "24a5916d296433540ef156f95047fbada243cb132f99fc290c3a6c01e5433801",
         "ids_sha256": "d5c6806fb032230105f11a0be9096864f1d2af9d126902dcdd142f13ea03c57d"
       },
       {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-repeatability-20261018\\inputs\\validation-raw-input.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\build-live-dashboard-final-rig-20261017\\flash-reference-pilot-repeatability-20261018\\inputs\\validation-raw-input.json",
         "file_sha256": "9b088940b4afcf4f1549120a0a3df3ea880b154b04155657f6317fd3d250c6fa",
         "ids_sha256": "ff6a9b2a5e4b8508f54111953a920307ff3c06dfcf1b79e408e281b4d475db66"
       }
@@ -164,7 +164,7 @@
     "policy": "Reference-only four-forward plan; no native exposure before numerical limits frozen; no forward performed by preparation."
   },
   "commands": {
-    "protocol": "F2DEV-20261019-1142",
+    "protocol": "review-20261019-1142",
     "state": "PREPARED_NOT_EXECUTED",
     "preparation_sha256": "ba8e8145ce28c3c44563c9f94aa9cce21d43af270dc13e9f7f2149d067230e0b",
     "reference_forward_count": 4,
@@ -268,8 +268,8 @@
     "mounts": {
       "/pilot": "new immutable bundle readonly",
       "/output": "each unique fresh output directory writable",
-      "/work/llmx": "/zpool1/llmx-xdev-flash-20261015 readonly",
-      "/models/Qwen3.8-Flash-Next": "/zpool1/models/Qwen3.8-Flash-Next readonly"
+      "/work/llmx": "<pool>/llmx-xdev-flash-20261015 readonly",
+      "/models/Qwen3.8-Flash-Next": "<pool>/models/Qwen3.8-Flash-Next readonly"
     },
     "runtime": {
       "cpus": [

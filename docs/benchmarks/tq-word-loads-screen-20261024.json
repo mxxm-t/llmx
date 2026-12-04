@@ -3,39 +3,39 @@
  "scope": "Word-load optimization screen versus retained packed-owner base; not fresh mx or full qualification.",
  "source_receipts": {
   "execution.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\execution.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\execution.json",
    "sha256": "2d862127a5d8ef073b3305e5839a94133dbd3e171dbd6f12d2e4ae4d7f15ae5a"
   },
   "plan.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\plan.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\plan.json",
    "sha256": "89dc98dea98427161e66081d4805a83502fa8294dc13a78cef9676c8e3881f61"
   },
   "source-delta.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\source-delta.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\source-delta.json",
    "sha256": "6fdfba945513e65c5600154ca3c68216b2ba4f2cc9ef161bb0a366924f11d5d9"
   },
   "screen-pins.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\screen-pins.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\screen-pins.json",
    "sha256": "05e185e5ff9a346dcd020d0f69ee569585e093f4db78e79f552544301f09c94b"
   },
   "scalar-verification.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\scalar-verification.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\scalar-verification.json",
    "sha256": "0792d69bfbf062404b4121aae2ed1e5f1b5f4d4f1e68df4fca505a882054088d"
   },
   "screen-identity/receipt.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\screen-identity\\receipt.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\screen-identity\\receipt.json",
    "sha256": "6f11b724a07a528c8a93c31af5d66b14be9655686acd3165613c5c78836d7c1e"
   },
   "screen-timing/receipt.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\screen-timing\\receipt.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\screen-timing\\receipt.json",
    "sha256": "ee50913359a2cc109d3fa9dd878882978c515eb18e8ea1fd0866651d5f07b643"
   },
   "screen-timing/analysis.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\screen-timing\\analysis.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\screen-timing\\analysis.json",
    "sha256": "b086780b2974e1a5bca2d7f456dfcb2c1e703e31b8a41f05a7a9b9abb130b99e"
   },
   "screen-profile/receipt.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\screen-profile\\receipt.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-20261024\\screen-profile\\receipt.json",
    "sha256": "144b2c99b875c343fa2610c13b78572a4a69d670921b4ef5890d9121e2928b9a"
   }
  },
@@ -942,15 +942,15 @@
  "e5_relocation": {
   "receipts": {
    "execution.json": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-module-20261024\\execution.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-module-20261024\\execution.json",
     "sha256": "b066b1faa10e41a1cb056cce615165410b998cc697f43e3d66760acaf5085aab"
    },
    "screen-pins.json": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-module-20261024\\screen-pins.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-module-20261024\\screen-pins.json",
     "sha256": "ca93d18eb3d82ecf01662e9548e7bd3e2db81325ef42ff77128767ab43d5c911"
    },
    "module-comparison.json": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-module-20261024\\module-comparison.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-module-20261024\\module-comparison.json",
     "sha256": "1874fce03620f0f8c6113299e8e20c0ba0217d3765262332570aad4e0900c522"
    }
   },
@@ -969,7 +969,7 @@
   "focused_dead_code": "Root focused rerun passes; initial E4 failure retained.",
   "fresh_matched_benchmark": "M4 running separately; no result claimed.",
   "compiled_audit_receipt": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-module-20261024\\module-audit\\module-audit.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-packed-module-20261024\\module-audit\\module-audit.json",
    "sha256": "267db81e40022975fb4f4b88f53c91a131f6d376cc717154dfbb495b4b2c018b"
   },
   "four_module_structural_checks": [
@@ -1040,8 +1040,8 @@
   ]
  },
  "retained_failed_check": {
-  "review_receipt": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-md-review-20261024.json",
-  "log": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-docs-checks-20261024.log",
+  "review_receipt": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-md-review-20261024.json",
+  "log": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-word-loads-docs-checks-20261024.log",
   "issue": "Optional TQ_WORD guard parsed in scalar-only copy/embed/float-tile shaders; three dead-code findings. No checker waiver added."
  }
 }

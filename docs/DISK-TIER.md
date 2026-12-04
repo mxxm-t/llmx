@@ -222,15 +222,15 @@ Many conversations are used once, and nothing should be kept forever.
 | file system | write, buffered | write, direct | read, buffered | read, direct |
 |---|---:|---:|---:|---:|
 | `/` (rpool, one NVMe SSD, recordsize 128K) | 328 MB/s | 343 MB/s | 2745 MB/s | 1606 MB/s |
-| `/zpool1` (raidz1 of six SATA SSDs, recordsize 1M) | 2053 MB/s | 555 MB/s | 3536 MB/s | 1778 MB/s |
+| `<pool>` (raidz1 of six SATA SSDs, recordsize 1M) | 2053 MB/s | 555 MB/s | 3536 MB/s | 1778 MB/s |
 
 The buffered reads followed the writes within the ARC's size, so they are cache reads; the direct reads are the disks'.
-The buffered write to `/zpool1` includes its final flush and still lands in the ARC first; the NVMe pool's writes are its own sustained rate.
+The buffered write to `<pool>` includes its final flush and still lands in the ARC first; the NVMe pool's writes are its own sustained rate.
 So a 27B conversation of 800 MiB is written in 1.5 to 2.5 s on the writer thread and read in about 0.5 s, and a boundary of 150 MiB in 0.3 to 0.45 s and 0.1 s, against 43 s and about 2 s of recompute.
 
-- **Direct I/O against the page cache.** Reads go around the cache (`FileReader` with `direct`, as the loader's direct mode does): the host tier is the cache, and a page-cache copy would take the host memory the host tier's default already counts on. Writes go around it too where the file system takes direct writes, so a demotion does not grow the page cache or the ARC by the bytes it frees; buffered writes, flushed per entry, are the fallback. On ZFS a direct write was a quarter of a buffered one on `/zpool1` and equal on the NVMe pool, so the write mode is chosen at startup by a short probe in the tier's own directory, and the choice is printed.
+- **Direct I/O against the page cache.** Reads go around the cache (`FileReader` with `direct`, as the loader's direct mode does): the host tier is the cache, and a page-cache copy would take the host memory the host tier's default already counts on. Writes go around it too where the file system takes direct writes, so a demotion does not grow the page cache or the ARC by the bytes it frees; buffered writes, flushed per entry, are the fallback. On ZFS a direct write was a quarter of a buffered one on `<pool>` and equal on the NVMe pool, so the write mode is chosen at startup by a short probe in the tier's own directory, and the choice is printed.
 - **SSD wear.** Writes happen only when the host tier loses an entry, once per entry, never rewriting a renewed one; `/v1/health` counts the bytes written. On the six-user workload the host tier moved about 145 GB a 17-minute run both ways, the disk tier's writes being the part host memory could not keep; a server writing 100 GB an hour writes 2.4 TB a day, which a 600 TBW consumer drive takes in about eight months, so the default stays off, the docs give the arithmetic, and a write budget per hour is a planned option if measurements on production show the need.
-- **Placement.** The root NVMe pool is nearly three quarters full on the MI50 machine and takes about 340 MB/s sustained writes; `/zpool1` writes faster and has more room. Neither is chosen by llmx; the operator gives the directory.
+- **Placement.** The root NVMe pool is nearly three quarters full on the MI50 machine and takes about 340 MB/s sustained writes; `<pool>` writes faster and has more room. Neither is chosen by llmx; the operator gives the directory.
 
 ## Interface
 
@@ -269,7 +269,7 @@ Until the digest and the store's probe finish, the server serves without the dis
 - server tier as for any server change (CTest, the CPU suite, Qwen3-0.6B byte identity, the hosted run), and the device tier if the model side changes;
 - the edited-turn workload against main and the reference server at the default host tier with a disk tier, the edit's and regenerate's p50 and p99, with the disk's bytes written;
 - many conversations coming back: more users than the host tier holds (24 users of twenty turns on Qwen3.8-27B Q8_0), the follow-ups' time to first token, the reads they took from disk and the conversations recomputed, against main and the reference server;
-- the same on `/zpool1` and on the NVMe pool, so the plan's read and write figures are checked against the server's own.
+- the same on `<pool>` and on the NVMe pool, so the plan's read and write figures are checked against the server's own.
 
 ## Order of work
 

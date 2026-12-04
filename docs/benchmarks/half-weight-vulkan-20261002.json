@@ -7,7 +7,7 @@
     "complete": true,
     "at": 1790964822.8764324,
     "binary": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-half-vulkan\\Release\\llmx.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-half-vulkan\\Release\\llmx.exe",
       "sha256": "42de83a9ff9916e15658a72f2ab4dc11a7463da7cbe5119173e01ce22dc5deda",
       "version": "llmx 0.1.0+ga3a810b1aa74.dirty"
     },
@@ -63,10 +63,10 @@
       3,
       16
     ],
-    "proof": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\half-cross-ubatch-cpu.log"
+    "proof": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\half-cross-ubatch-cpu.log"
   },
   "ud_q8_hf": {
-    "binary": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-half-vulkan\\Release\\llmx.exe",
+    "binary": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-half-vulkan\\Release\\llmx.exe",
     "binary_sha256": "3a15735784856444adf81afe601c0a74172865cdf919b569dd098479a62631cf",
     "version": "llmx 0.1.0+ga3a810b1aa74.dirty",
     "fixture": {
@@ -233,7 +233,7 @@
         "headroom": 0.019713904633239725
       }
     ],
-    "full_commands_and_outputs": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\ud-q8-cpu-final\\result.json",
+    "full_commands_and_outputs": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\ud-q8-cpu-final\\result.json",
     "scope_note": "Checked before selection macros moved from f16.glsl to weight consumers; all111 shader modules remain identical and CPU source is unchanged."
   },
   "cpu_initial": {
@@ -243,7 +243,7 @@
       "purpose": "Initial CPU half-weight screen, not the complete feature gate",
       "main_head": "5835886c92250317a69e7139ec7164f13874456d",
       "candidate_head": "a3a810b1aa74c9148f5221c48c04e36444ea57a0",
-      "root": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002",
+      "root": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002",
       "container": "llmx-xdev-vulkan-weight-dispatch-20261002",
       "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "cpu_set": "0-3",
@@ -262,13 +262,13 @@
       "library_path": "/fixtures/mxfp4-vulkan-reference-20260929/build-r2/bin",
       "executables": {
         "main": {
-          "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/base/build/llmx",
+          "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/base/build/llmx",
           "head": "5835886c92250317a69e7139ec7164f13874456d",
           "version": "llmx 0.1.0+g5835886c9225",
           "sha256": "f670b1aa1272abe846626b9d6dde4f627c65c8ffb7366b5e5c0204212171db70"
         },
         "candidate": {
-          "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
+          "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
           "head": "a3a810b1aa74c9148f5221c48c04e36444ea57a0",
           "version": "llmx 0.1.0+ga3a810b1aa74",
           "sha256": "da8e2d7b008615adc7170840bc2cfeaba5f9403e4e83aa0ad23786f2fc5300a7"
@@ -277,8 +277,8 @@
           "path": "/fixtures/dtype-cpu-reference-20261001/mx-cli-bench-cpu",
           "sha256": "c2c3bff9f0181b8f7010bf75816cf083c47901a21a9cc7cb00dd868ce7c5159e",
           "revision": "eefc4e7321c869496146697d63362f073941aed6",
-          "manifest": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/dtype-cpu-reference-20261001/done.json",
-          "reference_root": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
+          "manifest": "<work>/llmx-p2-x-mxfp4-cpu/dtype-cpu-reference-20261001/done.json",
+          "reference_root": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
         }
       },
       "models": {
@@ -370,7 +370,7 @@
           "model": "q8"
         }
       ],
-      "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+      "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
       "monitor_sha256": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
       "activity_flags": {
         "system_idle_below_percent": 25,
@@ -383,8 +383,8 @@
       "analysis": "Report both directional paired pp/tg ratios: candidate BF16/F32, candidate BF16/mx BF16, and candidate/main Q8; medians and all raw rates alongside activity coverage per arm. Larger is faster. A small Q8 difference needs the existing same-owner emitted-code/control rule before classification.",
       "rig_inspection_before_launch": [
         "Confirm parent build complete.json passed and the BF16 transfer is terminal; runner verifies exact heads, binary versions/hashes, matching CXX flags, all model hashes, and reference library hashes before sampling.",
-        "Recheck the pinned CPU wrapper source at /opt/claude-work/llmx-p2-x-mxfp4-cpu/dtype-cpu-reference-20261001/wrapper.cpp against done.json wrapper_sha256 59ff1ce390a2bf059c6f2ea49a0c768dca3f894247fe456263cde3618d614b29; verify CPU device, zero GPU/op/KV offload, token histories, warm-up and 512-context behavior. Runner retains same-container ldd with the explicit library path.",
-        "The native mx Vulkan benchmark is /opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/llama-bench, SHA d1e9fbc78d7150e37b7381be5e76a8e1cb05d7e20d4aead45bb735356daa39a1. It is not used for this matched-token CPU screen; the pinned CPU wrapper uses that build's same reference libraries.",
+        "Recheck the pinned CPU wrapper source at <work>/llmx-p2-x-mxfp4-cpu/dtype-cpu-reference-20261001/wrapper.cpp against done.json wrapper_sha256 59ff1ce390a2bf059c6f2ea49a0c768dca3f894247fe456263cde3618d614b29; verify CPU device, zero GPU/op/KV offload, token histories, warm-up and 512-context behavior. Runner retains same-container ldd with the explicit library path.",
+        "The native mx Vulkan benchmark is <work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/llama-bench, SHA d1e9fbc78d7150e37b7381be5e76a8e1cb05d7e20d4aead45bb735356daa39a1. It is not used for this matched-token CPU screen; the pinned CPU wrapper uses that build's same reference libraries.",
         "Parent confirms resource ownership and no competing owned build/test/transfer. Runner requires the owned container process list clear, CPU0-3 with actual cpu.max quota4, sufficient memory/disk, and retains background activity without excluding contended samples. GPU allocation is inherited but these commands use CPU only."
       ],
       "limitations": [
@@ -597,7 +597,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/00-candidate-bf16.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/00-candidate-bf16.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -606,7 +606,7 @@
           "timeout",
           "--kill-after=10s",
           "300s",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
           "bench",
           "--model",
           "/models/llmx-xdev-half-weights-20261002/Qwen3-0.6B-BF16.gguf",
@@ -663,7 +663,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/01-candidate-f32.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/01-candidate-f32.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -672,7 +672,7 @@
           "timeout",
           "--kill-after=10s",
           "300s",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
           "bench",
           "--model",
           "/models/llmx-xdev-mxfp4-20260928/Qwen3-0.6B-F32.gguf",
@@ -729,7 +729,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/02-mx-bf16.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/02-mx-bf16.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -780,7 +780,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/03-mx-bf16.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/03-mx-bf16.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -831,7 +831,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/04-candidate-f32.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/04-candidate-f32.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -840,7 +840,7 @@
           "timeout",
           "--kill-after=10s",
           "300s",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
           "bench",
           "--model",
           "/models/llmx-xdev-mxfp4-20260928/Qwen3-0.6B-F32.gguf",
@@ -897,7 +897,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/05-candidate-bf16.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/05-candidate-bf16.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -906,7 +906,7 @@
           "timeout",
           "--kill-after=10s",
           "300s",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
           "bench",
           "--model",
           "/models/llmx-xdev-half-weights-20261002/Qwen3-0.6B-BF16.gguf",
@@ -963,7 +963,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/06-main-q8.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/06-main-q8.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -972,7 +972,7 @@
           "timeout",
           "--kill-after=10s",
           "300s",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/base/build/llmx",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/base/build/llmx",
           "bench",
           "--model",
           "/fixtures/fixtures/Qwen3-0.6B-Q8_0.gguf",
@@ -1029,7 +1029,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/07-candidate-q8.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/07-candidate-q8.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -1038,7 +1038,7 @@
           "timeout",
           "--kill-after=10s",
           "300s",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
           "bench",
           "--model",
           "/fixtures/fixtures/Qwen3-0.6B-Q8_0.gguf",
@@ -1095,7 +1095,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/08-candidate-q8.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/08-candidate-q8.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -1104,7 +1104,7 @@
           "timeout",
           "--kill-after=10s",
           "300s",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
           "bench",
           "--model",
           "/fixtures/fixtures/Qwen3-0.6B-Q8_0.gguf",
@@ -1161,7 +1161,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/09-main-q8.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-initial/09-main-q8.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -1170,7 +1170,7 @@
           "timeout",
           "--kill-after=10s",
           "300s",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/base/build/llmx",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/base/build/llmx",
           "bench",
           "--model",
           "/fixtures/fixtures/Qwen3-0.6B-Q8_0.gguf",
@@ -1312,7 +1312,7 @@
       "purpose": "Required 8B CPU BF16 performance cell, following initial 0.6B screen; incomplete whole-feature gate",
       "main_head": "5835886c92250317a69e7139ec7164f13874456d",
       "candidate_head": "a3a810b1aa74c9148f5221c48c04e36444ea57a0",
-      "root": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002",
+      "root": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002",
       "container": "llmx-xdev-vulkan-weight-dispatch-20261002",
       "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "cpu_set": "0-3",
@@ -1332,13 +1332,13 @@
       "library_path": "/fixtures/mxfp4-vulkan-reference-20260929/build-r2/bin",
       "executables": {
         "main": {
-          "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/base/build/llmx",
+          "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/base/build/llmx",
           "head": "5835886c92250317a69e7139ec7164f13874456d",
           "version": "llmx 0.1.0+g5835886c9225",
           "sha256": "f670b1aa1272abe846626b9d6dde4f627c65c8ffb7366b5e5c0204212171db70"
         },
         "candidate": {
-          "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
+          "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
           "head": "a3a810b1aa74c9148f5221c48c04e36444ea57a0",
           "version": "llmx 0.1.0+ga3a810b1aa74",
           "sha256": "da8e2d7b008615adc7170840bc2cfeaba5f9403e4e83aa0ad23786f2fc5300a7"
@@ -1347,8 +1347,8 @@
           "path": "/fixtures/dtype-cpu-reference-20261001/mx-cli-bench-cpu",
           "sha256": "c2c3bff9f0181b8f7010bf75816cf083c47901a21a9cc7cb00dd868ce7c5159e",
           "revision": "eefc4e7321c869496146697d63362f073941aed6",
-          "manifest": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/dtype-cpu-reference-20261001/done.json",
-          "reference_root": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
+          "manifest": "<work>/llmx-p2-x-mxfp4-cpu/dtype-cpu-reference-20261001/done.json",
+          "reference_root": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929"
         }
       },
       "models": {
@@ -1388,7 +1388,7 @@
           "model": "bf16"
         }
       ],
-      "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+      "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
       "monitor_sha256": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf",
       "activity_flags": {
         "system_idle_below_percent": 25,
@@ -1401,8 +1401,8 @@
       "analysis": "Both paired candidate/mx pp512/tg128 ratios and all raw rates, with activity flags, coverage and unknowns. Larger is faster.",
       "rig_inspection_before_launch": [
         "Confirm parent build complete.json passed and the BF16 transfer is terminal; runner verifies exact heads, binary versions/hashes, matching CXX flags, all model hashes, and reference library hashes before sampling.",
-        "Recheck the pinned CPU wrapper source at /opt/claude-work/llmx-p2-x-mxfp4-cpu/dtype-cpu-reference-20261001/wrapper.cpp against done.json wrapper_sha256 59ff1ce390a2bf059c6f2ea49a0c768dca3f894247fe456263cde3618d614b29; verify CPU device, zero GPU/op/KV offload, token histories, warm-up and 512-context behavior. Runner retains same-container ldd with the explicit library path.",
-        "The native mx Vulkan benchmark is /opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/llama-bench, SHA d1e9fbc78d7150e37b7381be5e76a8e1cb05d7e20d4aead45bb735356daa39a1. It is not used for this matched-token CPU screen; the pinned CPU wrapper uses that build's same reference libraries.",
+        "Recheck the pinned CPU wrapper source at <work>/llmx-p2-x-mxfp4-cpu/dtype-cpu-reference-20261001/wrapper.cpp against done.json wrapper_sha256 59ff1ce390a2bf059c6f2ea49a0c768dca3f894247fe456263cde3618d614b29; verify CPU device, zero GPU/op/KV offload, token histories, warm-up and 512-context behavior. Runner retains same-container ldd with the explicit library path.",
+        "The native mx Vulkan benchmark is <work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929/build-r2/bin/llama-bench, SHA d1e9fbc78d7150e37b7381be5e76a8e1cb05d7e20d4aead45bb735356daa39a1. It is not used for this matched-token CPU screen; the pinned CPU wrapper uses that build's same reference libraries.",
         "Parent confirms resource ownership and no competing owned build/test/transfer. Runner requires the owned container process list clear, CPU0-3 with actual cpu.max quota4, sufficient memory/disk, and retains background activity without excluding contended samples. GPU allocation is inherited but these commands use CPU only."
       ],
       "limitations": [
@@ -1512,7 +1512,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-8b/00-candidate-bf16.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-8b/00-candidate-bf16.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -1521,7 +1521,7 @@
           "timeout",
           "--kill-after=10s",
           "1200s",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
           "bench",
           "--model",
           "/models/llmx-xdev-mxfp4-20260927/cache/models--unsloth--Qwen3-8B-GGUF/snapshots/a6adef130ffb23ddaf1a62fec9dced968c9bc482/Qwen3-8B-BF16.gguf",
@@ -1578,7 +1578,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-8b/01-mx-bf16.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-8b/01-mx-bf16.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -1629,7 +1629,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-8b/02-mx-bf16.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-8b/02-mx-bf16.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -1680,7 +1680,7 @@
           "python3",
           "-c",
           "import json, resource, subprocess, sys, time\nstarted = time.time()\nresult = subprocess.run(sys.argv[2:])\nusage = resource.getrusage(resource.RUSAGE_CHILDREN)\nfields = ('ru_utime', 'ru_stime', 'ru_maxrss', 'ru_minflt', 'ru_majflt',\n          'ru_inblock', 'ru_oublock', 'ru_nvcsw', 'ru_nivcsw')\nwith open(sys.argv[1], 'x') as stream:\n    json.dump(dict(start=started, end=time.time(), returncode=result.returncode,\n                   usage={field: getattr(usage, field) for field in fields}), stream)\nsys.exit(result.returncode)\n",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-8b/03-candidate-bf16.usage.json",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/timing-cpu-8b/03-candidate-bf16.usage.json",
           "prlimit",
           "--core=0",
           "taskset",
@@ -1689,7 +1689,7 @@
           "timeout",
           "--kill-after=10s",
           "1200s",
-          "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
+          "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-weights-20261002/candidate/build/llmx",
           "bench",
           "--model",
           "/models/llmx-xdev-mxfp4-20260927/cache/models--unsloth--Qwen3-8B-GGUF/snapshots/a6adef130ffb23ddaf1a62fec9dced968c9bc482/Qwen3-8B-BF16.gguf",
@@ -1806,72 +1806,72 @@
   },
   "artifacts": [
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\vulkan-checks\\cross-batch-audit.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\vulkan-checks\\cross-batch-audit.json",
       "bytes": 2570,
       "sha256": "7311a3c63fb5558c0ee4a5433027c8a77cc086b0819d5d0998d5c6b8888526ed"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\vulkan-checks\\compiled-source-final.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\vulkan-checks\\compiled-source-final.json",
       "bytes": 14810,
       "sha256": "2212e6ba207832f1b8f3e90f4e9a6bf1fc242e2b1b2e59e4571f19cc65fd69e2"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\vulkan-checks\\attempt-4\\shader-comparison.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\vulkan-checks\\attempt-4\\shader-comparison.json",
       "bytes": 21444,
       "sha256": "97fefc096a0c0abf2dce5a3302b5287f86eb8642b299e53a7e7848781e6d9efe"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\vulkan-checks\\macro-fix-identity.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\vulkan-checks\\macro-fix-identity.json",
       "bytes": 313,
       "sha256": "421ecc95018fc69a0a8834e078ccf4c0d595f6aef49b5455aad1191b31761380"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\half-cross-ubatch-cpu.log",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\half-cross-ubatch-cpu.log",
       "bytes": 442,
       "sha256": "fe7c4d6d39bbf0707751b4f9655bb8285ba7bc1e342b4b15ce667fafee8c2a2a"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\ud-q8-cpu-final\\result.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\ud-q8-cpu-final\\result.json",
       "bytes": 30515,
       "sha256": "a831a9783209261efeb504d3c6094af237895d0f75cd48bc2b449f5d704e7269"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\cpu-initial\\analysis.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\cpu-initial\\analysis.json",
       "bytes": 402816,
       "sha256": "07a985cc35bb35a9799921c77abf2b8e6d6eb610433c8c2bbc24751053644679"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\cpu-initial\\report.txt",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\cpu-initial\\report.txt",
       "bytes": 22858,
       "sha256": "238c368d9afa4fbdffc1c512c47faa7bac18ed51d4af969dbc5229eed3479fd4"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\cpu-8b\\analysis.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\cpu-8b\\analysis.json",
       "bytes": 1719492,
       "sha256": "8e635861069646367464b4df303b0e0677745baf7ec323aa72f5270bddc01f63"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\cpu-8b\\report.txt",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\cpu-8b\\report.txt",
       "bytes": 4024,
       "sha256": "0e7c668afb70a7a5685cb1cac61b674b5b2795222519336ca55a90123d383400"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\cpu-8b\\static-comparison.txt",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\cpu-8b\\static-comparison.txt",
       "bytes": 4513,
       "sha256": "b971822d2db43daaa8056000e5c81d7a5d7cd028e289cf4ed3f36a81c0b48fa5"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-reference-initial\\report.md",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-reference-initial\\report.md",
       "bytes": 2727,
       "sha256": "e1fdc1f6ce94145c619a19ccab039bf0df70aa59afa139066e651387fbe025ef"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\docs-checkpoint-review\\review.md",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\docs-checkpoint-review\\review.md",
       "bytes": 3677,
       "sha256": "edc132c8ea9fbf82d6d4d78e4e7e3705e82fa7172a3c9f07c39572e9bb2afd68"
     },
     {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-row-width\\report.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-row-width\\report.json",
       "bytes": 12305,
       "sha256": "d9e356d7fdfee318d279354df40b9470ed53722df0e7a173c85054ffb42b174b"
     }
@@ -1902,17 +1902,17 @@
         "/we4505",
         "/we4101",
         "/we4189",
-        "/IC:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-half-vulkan\\generated",
-        "/IC:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\src",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\gpu-screen-prep\\row_width.cpp",
-        "/FoC:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-row-width\\row_width.obj",
-        "/FeC:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-row-width\\half-row-width.exe",
+        "/I<home>\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-half-vulkan\\generated",
+        "/I<home>\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\src",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\gpu-screen-prep\\row_width.cpp",
+        "/Fo<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-row-width\\row_width.obj",
+        "/Fe<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\windows-row-width\\half-row-width.exe",
         "/link",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-half-vulkan\\Release\\llmx-vulkan.lib"
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-half-vulkan\\Release\\llmx-vulkan.lib"
       ],
-      "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\gpu-screen-prep\\row_width.cpp",
+      "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261002\\gpu-screen-prep\\row_width.cpp",
       "source_sha256": "08356ec334f50a7a0c7851aeff3e66a406467b50cc5edd3d925898f5b610ae06",
-      "library": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-half-vulkan\\Release\\llmx-vulkan.lib",
+      "library": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weights-20261002\\build-half-vulkan\\Release\\llmx-vulkan.lib",
       "library_sha256": "f5e1effc1d0898f8580dec0a08f636b01798e2e4c18800707b1a13099078cff9",
       "config_sha256": "b5de92ffb78768a726a4030c7e5961c582ab1d7876a647f82dff9aa5691583fb",
       "pid": 45144,

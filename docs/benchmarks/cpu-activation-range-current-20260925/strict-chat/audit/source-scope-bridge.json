@@ -5,9 +5,9 @@
   "command": [
     "git",
     "-c",
-    "safe.directory=C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-current-20260925",
+    "safe.directory=<home>/AppData/Local/Temp/llmx-cpu-activation-current-20260925",
     "-C",
-    "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925",
+    "<home>\\AppData\\Local\\Temp\\llmx-cpu-activation-current-20260925",
     "diff",
     "842f453ed22c",
     "356b7457398af98dcff211d611af808f0608e44e",

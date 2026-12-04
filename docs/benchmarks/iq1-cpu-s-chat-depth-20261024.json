@@ -26,7 +26,7 @@
   "reference_report_sha256": "e7f27fd603f337a8e4939203fb730536aceb579a1eb03abfa77ed2731e1791a4",
   "comparison_execution_sha256": "db114a43c47a179990c0ecb663b90d533933093b26a66603840111061522c66b",
   "comparison_sha256": "a980d22b6eca7c771951faa7234c012ff2973e99e59fae6347fb9ae8bc216ab1",
-  "all_position_results": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/comparison-results/iq1-cpu-f32-depth-compare-schat-v3/iq1-s-chat-20261023T234510Z/comparison.json",
+  "all_position_results": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/comparison-results/iq1-cpu-f32-depth-compare-schat-v3/iq1-s-chat-20261023T234510Z/comparison.json",
   "capture_and_comparison_exit_zero_removed_non_oom": true,
   "input_pins_unchanged": true,
   "shared_default_probe_build": {

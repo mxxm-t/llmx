@@ -3,24 +3,24 @@
   "passed": true,
   "source_head": "e287af4c5c661510d1788a3aa176d9f891f183af",
   "runtime_head": "d9e8a393e0b0c363e40b09185f9508f3a0cf884e",
-  "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-checks-20261003\\build\\Release\\llmx.exe",
+  "exe": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-checks-20261003\\build\\Release\\llmx.exe",
   "exe_sha256": "3dc5f097d8ca5dd32c9f957de988e2475c146388f3f4d7d79bcf4256dc9f87df",
   "version": "llmx 0.1.0+gd9c37b072b27.dirty",
   "model": {
-    "path": "C:/Users/Marko/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-IQ4_NL.gguf",
+    "path": "<home>/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-IQ4_NL.gguf",
     "bytes": 381566656,
     "sha256": "f1b14e28a6de64f21672ddf2c8f24736c389da4c64ebf024b1204f4f43a4fd71",
     "revision": "50968a4468ef4233ed78cd7c3de230dd1d61a56b"
   },
   "owner": "tools/server_mix_check.py, assertions and workload unchanged",
   "argv": [
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tools\\server_mix_check.py",
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tools\\server_mix_check.py",
     "--exe",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-checks-20261003\\build\\Release\\llmx.exe",
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-checks-20261003\\build\\Release\\llmx.exe",
     "--model",
-    "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-IQ4_NL.gguf",
+    "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-IQ4_NL.gguf",
     "--text",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\data\\wiki.test.raw",
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\data\\wiki.test.raw",
     "--device",
     "cpu",
     "--cache-type",
@@ -38,7 +38,7 @@
     "--fresh-phases",
     "--logprobs",
     "--ids",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\server-mix\\execution\\phases.json"
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\server-mix\\execution\\phases.json"
   ],
   "appended_child_flags": [
     "--threads",
@@ -312,12 +312,12 @@
     "server_exit_note": "The four server return codes of 1 follow common.stop_server deliberately calling proc.kill() and proc.wait(), as the recorded server-stopped events show after healthy drained phases. They are expected Windows harness termination, not spontaneous server errors. The four CLI children exited 0."
   },
   "source_pins": {
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\server-mix\\run.py": "48bb8a17e3f34a9355816ef0ae0532adce4ec93607348b7a5fb80252a5650503",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tools\\server_mix_check.py": "44449be1dcdd182c2849130a11ed9380d208bdd39503f18137290bfc595ced8a",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\common.py": "01877fcbe5d04c333baf28e4e5e61d2d2caffbfdd5121d1d39430eb3b42d7c1c",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\data\\wiki.test.raw": "4f3e427e4aff23acff917a8a51aeae21bf12832256e26914c8fc250dcef4103c"
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\server-mix\\run.py": "48bb8a17e3f34a9355816ef0ae0532adce4ec93607348b7a5fb80252a5650503",
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tools\\server_mix_check.py": "44449be1dcdd182c2849130a11ed9380d208bdd39503f18137290bfc595ced8a",
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\common.py": "01877fcbe5d04c333baf28e4e5e61d2d2caffbfdd5121d1d39430eb3b42d7c1c",
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-20261003\\tests\\data\\wiki.test.raw": "4f3e427e4aff23acff917a8a51aeae21bf12832256e26914c8fc250dcef4103c"
   },
-  "raw_root": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\server-mix\\execution",
+  "raw_root": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\server-mix\\execution",
   "raw_files": {
     "cli-0.stderr": {
       "bytes": 164,

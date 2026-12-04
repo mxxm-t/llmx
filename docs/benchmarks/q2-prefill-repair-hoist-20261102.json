@@ -1216,12 +1216,12 @@
           "/dev/dri/renderD137",
           "/dev/dri/renderD132",
           "/dev/dri/renderD133",
-          "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk",
-          "/zpool1/models",
-          "/zpool1/llmx-serve/flash-preview-c0ea3f346",
-          "/zpool1/llmx-serve/flash-preview-c0ea3f346",
-          "/zpool1/models",
-          "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk"
+          "<pool>/llmx-serve/flash-preview-c4121c3d6/disk",
+          "<pool>/models",
+          "<pool>/llmx-serve/flash-preview-c0ea3f346",
+          "<pool>/llmx-serve/flash-preview-c0ea3f346",
+          "<pool>/models",
+          "<pool>/llmx-serve/flash-preview-c4121c3d6/disk"
         ],
         "errors": []
       },
@@ -1235,14 +1235,14 @@
       "phase": "read-only actual artifact access check after detachment; no repeat or GPU work",
       "programs": {
         "probe": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-repair-hoist-20261102/experiment/screen/jobs/20261102T175341Z-1557560/build-out/probe",
+          "path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-repair-hoist-20261102/experiment/screen/jobs/20261102T175341Z-1557560/build-out/probe",
           "executable_access": true,
           "mode": "0o755",
           "ELF": true,
           "sha256": "268a60762b399ddd77b8f4c939f269de0f69c2051d144d3c10c693a08a898395"
         },
         "smoke": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-repair-hoist-20261102/experiment/screen/jobs/20261102T175341Z-1557560/build-out/smoke",
+          "path": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-repair-hoist-20261102/experiment/screen/jobs/20261102T175341Z-1557560/build-out/smoke",
           "executable_access": true,
           "mode": "0o755",
           "ELF": true,

@@ -5,7 +5,7 @@
       "command": [
         "cmake",
         "--build",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-cache-cleanup-20260925\\build-final",
+        "<home>\\AppData\\Local\\Temp\\llmx-vulkan-cache-cleanup-20260925\\build-final",
         "--config",
         "Release",
         "--clean-first",
@@ -19,7 +19,7 @@
       "command": [
         "ctest",
         "--test-dir",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-cache-cleanup-20260925\\build-final",
+        "<home>\\AppData\\Local\\Temp\\llmx-vulkan-cache-cleanup-20260925\\build-final",
         "-C",
         "Release",
         "--output-on-failure"
@@ -29,12 +29,12 @@
     {
       "stage": "clean-commit-focused",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
         "-X",
         "utf8",
         "-c",
         "import os,sys;os.environ['LLMX_DEVICE']='vulkan:0';sys.path.insert(0,'tests');import common,version,f32,threads;common.EXE=sys.argv[1];assert all(f() for f in (version.run,f32.run,threads.run))",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-cache-cleanup-20260925\\build-final\\Release\\llmx.exe"
+        "<home>\\AppData\\Local\\Temp\\llmx-vulkan-cache-cleanup-20260925\\build-final\\Release\\llmx.exe"
       ],
       "exit": 0
     }

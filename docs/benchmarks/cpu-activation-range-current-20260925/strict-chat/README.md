@@ -17,7 +17,7 @@ embedded template and default thinking, temperature zero, seed zero and no
 generation cap. Each CPU server uses six threads, ubatch 128, F16 K/V and a
 32,768-token context. No manual stop token or shortened prompt was introduced.
 The plan SHA-256 is
-`7b269b13a140398e97efbab605db555dc9f74177ac1e50aee8cded143c78c170`.
+`f1db11af9dc8745fa9ecfbdd47186c729addf23c5e72695ebda52caaec0a6c8c`.
 
 `runs/` preserves all response, command and server-log files. `results.json`
 and `complete.json` record nine successful calls; the driver exited zero.

@@ -489,7 +489,7 @@
   },
   "bounds_changed": false,
   "container_removed": true,
-  "raw_directory": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/row-eight-hf-v1",
+  "raw_directory": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/row-eight-hf-v1",
   "artifacts": {
     "execution.json": "0f4a3e616fee20ba62cc290ac2c345a8f0f2be1041611cc8d12e22f877a63adb",
     "supervisor.json": "16222f9080699a665999259162aa6e350dfcf0f5545808641464fbda7b5fc92b"

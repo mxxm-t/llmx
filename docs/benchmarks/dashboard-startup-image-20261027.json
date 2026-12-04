@@ -16,7 +16,7 @@
   },
   "deployment": {
     "utc_unix": 1793074070.0256653,
-    "url": "http://11.10.10.13:8182",
+    "url": "http://<host>:8182",
     "container": "llmx-health-dashboard",
     "server_py_sha256": "4cd0bb1d968823e6c59335501220b3d4e856c6ffbf6b0aba970f6ae9a0a1e7a8",
     "served_html_sha256": "c261940fe7b9787e024e8cb808a3569a6671d18d178c94ff81390571fba7eb84",
@@ -25,6 +25,6 @@
     "restart_policy": "unless-stopped",
     "inference_restart_requested": false,
     "history_reset": true,
-    "rollback_directory": "/zpool1/llmx-serve/dashboard-release-8840c594a1bb926a36b8a6c3af07a69f560d94e7"
+    "rollback_directory": "<pool>/llmx-serve/dashboard-release-8840c594a1bb926a36b8a6c3af07a69f560d94e7"
   }
 }

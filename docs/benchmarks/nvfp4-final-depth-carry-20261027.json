@@ -4,13 +4,13 @@
   "depth_revision": "0bc6f22cbd367d740379253cf6d4bb2d29d0930e",
   "frozen_depth": {
     "runtime_revision": "0bc6f22cbd367d740379253cf6d4bb2d29d0930e",
-    "pins_path_rig": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/native-depth-candidate-v3/pins.json",
-    "source_path_rig": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/candidate/source",
-    "build_path_rig": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/candidate/build",
+    "pins_path_rig": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/native-depth-candidate-v3/pins.json",
+    "source_path_rig": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/candidate/source",
+    "build_path_rig": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/candidate/build",
     "source_manifest_sha256": "16d2d564ec9aef131d8305d244eec0b508c9d1408a7d6c22ecfcc3f9506f8a75",
     "llmx_sha256": "9021fe322d52d4d5e811a8af10b3896893283bd7f159f976199aaa46a55cfde0",
     "library_sha256": "133985e754f102b332fd4967ae2be5441e7626365166530a0e4b2907d40fe27b",
-    "build_receipt_path_rig": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/build-result.json",
+    "build_receipt_path_rig": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/input-overlap-main7ac-v1/build-result.json",
     "build_receipt_library_hash_matches_pins": true,
     "generated_nvfp4_modules_rig": {
       "matmul_row_nvfp4.inc": "0951473654a47cf25fb3b60bea28416b57f61ded558f0eb625eadf30fa27097b",

@@ -2297,12 +2297,12 @@
           "/dev/dri/renderD137",
           "/dev/dri/renderD132",
           "/dev/dri/renderD133",
-          "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk",
-          "/zpool1/models",
-          "/zpool1/llmx-serve/flash-preview-c0ea3f346",
-          "/zpool1/llmx-serve/flash-preview-c0ea3f346",
-          "/zpool1/models",
-          "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk"
+          "<pool>/llmx-serve/flash-preview-c4121c3d6/disk",
+          "<pool>/models",
+          "<pool>/llmx-serve/flash-preview-c0ea3f346",
+          "<pool>/llmx-serve/flash-preview-c0ea3f346",
+          "<pool>/models",
+          "<pool>/llmx-serve/flash-preview-c4121c3d6/disk"
         ],
         "errors": []
       },
@@ -2314,7 +2314,7 @@
     "kernel_window_sha256": "ec72fcbbd8d63134dbed944b508f38e2685ae327c8f3c78022dd155734d78e42",
     "coordination_stop": {
       "at": 1793641120.4210055,
-      "reason": "Root coordination: ADEV raw-KFD reset on c3/renderD128; stop GPU use pending COORD clearance",
+      "reason": "Root coordination: A developer raw-KFD reset on c3/renderD128; stop GPU use pending the coordinator clearance",
       "pid": 1524621,
       "actions": [
         {
@@ -2322,7 +2322,7 @@
         }
       ]
     },
-    "incident_context": "Root warned against c3 retries after ADEV queue-only reset. Retry was already terminal before exact-owned stop audit. Bounded journal records kfd_ar PID1520277 faults19:36:41/reset19:36:45 and PID1528449 faults19:39:19, outside our run19:38:19.027-19:38:38.020; no log event inside run. No attribution or discarded samples. No further GPU use.",
+    "incident_context": "Root warned against c3 retries after a developer queue-only reset. Retry was already terminal before exact-owned stop audit. Bounded journal records kfd_ar PID1520277 faults19:36:41/reset19:36:45 and PID1528449 faults19:39:19, outside our run19:38:19.027-19:38:38.020; no log event inside run. No attribution or discarded samples. No further GPU use.",
     "initial_failure": "Attempt1 host compile only: timestamp local shadowed float bit helper, no pipeline/GPU work. Original inputs/FAIL/build log retained. Corrected timestamp local only; numerical shader/SPVs unchanged.",
     "limitations": [
       "Standalone probe descriptor/pipeline plumbing differs from full runtime; no model regression claim.",

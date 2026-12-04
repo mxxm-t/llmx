@@ -5,11 +5,11 @@
   "regression_commit": "50ee47ce2",
   "regression": {
     "before": "A refused 0.8-logit routing turnover set a 1.6 budget instead of the stable sample's 0.04.",
-    "before_log": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\routing-regression-before.log",
+    "before_log": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\routing-regression-before.log",
     "after": "64 reference-generator tests pass; 67 consumer tests pass with four skips, and 10 layered consumer tests pass."
   },
   "reference": {
-    "root": "/zpool1/llmx-xdev-quant-20261020/q5-routing-stable-20261020",
+    "root": "<pool>/llmx-xdev-quant-20261020/q5-routing-stable-20261020",
     "image": "sha256:57cd7c3a7a273101a6485ba99423ee568157882804b1124b4dd04266317710de",
     "python": "3.12.13",
     "torch": "2.5.1+cpu",
@@ -17,11 +17,11 @@
     "numpy": "2.2.6",
     "threads": 1,
     "source_hashes": [
-      "f6827a8b4e6e621ae91f4aab4429adba33c4262c81901a9f94d36c5aeebf857b  /zpool1/llmx-xdev-quant-20261020/q5-routing-stable-20261020/tools/calibrate_dtype.py",
-      "8f776859b270403f37745135c6e99bd87ccef4a6d20b299575e5fa180b564e97  /zpool1/llmx-xdev-quant-20261020/q5-routing-stable-20261020/tools/gen_baseline.py",
-      "2f3f712abafb0fba846e53b49137f3725bc257dd36f3ed477b55bb80e04ece6d  /zpool1/llmx-xdev-quant-20261020/q5-routing-stable-20261020/tests/q5_1.py",
-      "a84f6b6bdc6dc4a2aa80efdc695b43514fd03b2a13c9f33537656191fc887171  /zpool1/llmx-xdev-quant-20261020/q5-routing-stable-20261020/tests/block_fixture.py",
-      "dbe0f1b01d12f992529d7226c2733b0eb9d74ba1ec6aacb1a78228c36dd5e9bf  /zpool1/llmx-xdev-quant-20261020/q5-routing-stable-20261020/tests/data/dtype_budget.json"
+      "f6827a8b4e6e621ae91f4aab4429adba33c4262c81901a9f94d36c5aeebf857b  <pool>/llmx-xdev-quant-20261020/q5-routing-stable-20261020/tools/calibrate_dtype.py",
+      "8f776859b270403f37745135c6e99bd87ccef4a6d20b299575e5fa180b564e97  <pool>/llmx-xdev-quant-20261020/q5-routing-stable-20261020/tools/gen_baseline.py",
+      "2f3f712abafb0fba846e53b49137f3725bc257dd36f3ed477b55bb80e04ece6d  <pool>/llmx-xdev-quant-20261020/q5-routing-stable-20261020/tests/q5_1.py",
+      "a84f6b6bdc6dc4a2aa80efdc695b43514fd03b2a13c9f33537656191fc887171  <pool>/llmx-xdev-quant-20261020/q5-routing-stable-20261020/tests/block_fixture.py",
+      "dbe0f1b01d12f992529d7226c2733b0eb9d74ba1ec6aacb1a78228c36dd5e9bf  <pool>/llmx-xdev-quant-20261020/q5-routing-stable-20261020/tests/data/dtype_budget.json"
     ],
     "log_sha256": "fe185da82065220c5189db55b81bc859aa464d1b4ff9d0d8711669ae4521cc46",
     "calibration": {
@@ -2227,7 +2227,7 @@
   },
   "candidate": {
     "runtime": "Unchanged Q5/half integration runtime tested at 5a99a58bd; test/reference/consumer delta only.",
-    "tool": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-half-main7184-20261020\\build-quant-integration\\Release\\llmx-model-logits.exe",
+    "tool": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-half-main7184-20261020\\build-quant-integration\\Release\\llmx-model-logits.exe",
     "tool_sha256": "4b0653d53fbff489b9258eea54e7ab82f4a556a8413c5ec05bb9b0205f5d102d",
     "cpu": {
       "scope": "F32 execution on one, two and four CPU backends; full rows and 64 greedy steps, not performance.",
@@ -2663,9 +2663,9 @@
     "max_nll_difference": 0.0003534028,
     "nll_diagnostic_bound": 1e-05,
     "passed": false,
-    "rig_log": "/zpool1/llmx-xdev-quant-20261020/q5-integrated-device.log"
+    "rig_log": "<pool>/llmx-xdev-quant-20261020/q5-integrated-device.log"
   },
-  "device_followup": "Prepared MI50 group run stopped at availability guard before container launch; DDEV holds GPUs for H4a. No candidate int8 acceptance yet.",
+  "device_followup": "Prepared MI50 group run stopped at availability guard before container launch; a developer holds GPUs for H4a. No candidate int8 acceptance yet.",
   "open": [
     "MI50 F32/F16/int8 split and window checks",
     "Released-file and long-context HF",

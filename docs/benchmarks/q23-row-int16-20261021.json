@@ -1,7 +1,7 @@
 {
   "scope": "Q2/Q3 packed-int16 decode development checkpoint; not final landing qualification.",
   "base_checkpoint": "4a0eeb0d6fa1ca3f7bd44d2fe518075d66ac081b",
-  "rig_root": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021",
+  "rig_root": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021",
   "implementation": "Descriptor-owned packed rows use existing activation twin and integer dots. Row/tile code packing, half-sums and F32 repair share k23_dot.glsl. Original F32 and BF16 paths retained.",
   "local_runtime_matches_built_manifest": true,
   "root_hf_audit": {
@@ -616,7 +616,7 @@
       {
         "model": "qwen3-q2_k",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q2_K.gguf",
           "bytes": 296238784,
           "sha256": "26d035ea15c4a2853e8d20ffc56a76f6164e17dbb6c9e532c5766700c404519d",
           "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -641,7 +641,7 @@
       {
         "model": "qwen3-q3_k_s",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q3_K_S.gguf",
           "bytes": 323075776,
           "sha256": "1d61e10a443e3e335a979eecde30bab6c2489a1e876632e22e0695178d368b67",
           "repo": "unsloth/Qwen3-0.6B-GGUF",
@@ -666,7 +666,7 @@
       {
         "model": "qwen3-q8_0",
         "model_pin": {
-          "path": "/opt/claude-work/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
+          "path": "<work>/llmx-vulkan-mi50/models/models--Qwen--Qwen3-0.6B-GGUF/snapshots/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf",
           "bytes": 639446688,
           "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
         },
@@ -721,26 +721,26 @@
       "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "executables": {
         "base": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/base/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/base/build/llmx",
           "sha256": "211d371c2fe8368310f4fe0328bfaa7a0650d71ae9d0cefca7845f010a1414d8",
           "version": "llmx 0.1.0+unknown numerics 8ee1151be6bd4c4c"
         },
         "candidate": {
-          "path": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/candidate/build/llmx",
+          "path": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/candidate/build/llmx",
           "sha256": "bdfa2adb6c4ee71481f1a8567365c15bd6ce0b312534525a7566813be740f396",
           "version": "llmx 0.1.0+unknown numerics 65a92e0e99ad0e13"
         }
       },
       "source_arms": {
         "base": {
-          "tree": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/base",
-          "manifest": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/screen2/measurement-sources.json",
+          "tree": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/base",
+          "manifest": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/screen2/measurement-sources.json",
           "revision": "4dc0c3cd7+row-geometry-dae903a20f1b",
           "library_sha256": "c409d8a8ba2997ce54e299042b037c5c4a5356d95c2b8fa12669658e08e0d49f"
         },
         "candidate": {
-          "tree": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/candidate",
-          "manifest": "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/screen2/measurement-sources.json",
+          "tree": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/candidate",
+          "manifest": "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/screen2/measurement-sources.json",
           "revision": "4a0eeb0d6+row-int16-b44770a24f15",
           "library_sha256": "73f6ea8c931eae038683bec5a8fed9a6a5dc19168d2301cd8535def2cae2fe4e"
         }
@@ -785,7 +785,7 @@
         "--label",
         "llmx.timing=llmx-xdev-q23-row-screen",
         "--cidfile",
-        "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/screen/container.cid",
+        "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/screen/container.cid",
         "--network",
         "none",
         "--cpuset-cpus",
@@ -808,15 +808,15 @@
         "-e",
         "XDG_CACHE_HOME=/tmp/llmx-test-cache",
         "-v",
-        "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021:/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021:ro",
+        "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021:<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021:ro",
         "-v",
-        "/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/screen:/zpool1/llmx-xdev-quant-20261020/q23-row-int16-20261021/screen:rw",
+        "<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/screen:<pool>/llmx-xdev-quant-20261020/q23-row-int16-20261021/screen:rw",
         "-v",
-        "/zpool1/models:/zpool1/models:ro",
+        "<pool>/models:<pool>/models:ro",
         "-v",
-        "/opt/claude-work/llmx-vulkan-mi50/models:/opt/claude-work/llmx-vulkan-mi50/models:ro",
+        "<work>/llmx-vulkan-mi50/models:<work>/llmx-vulkan-mi50/models:ro",
         "-v",
-        "/opt/claude-work/llmx-p2-x-mxfp4-cpu:/fixtures:ro",
+        "<work>/llmx-p2-x-mxfp4-cpu:/fixtures:ro",
         "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
         "sleep",
         "infinity"
@@ -1118,7 +1118,7 @@
       },
       {
         "path": "docs/benchmarks/backend-audit-20260925/README.md",
-        "sha256": "161f6a46c87e552bcbc2f7589bcde50d053986215740a6610fc29d5b91273c84"
+        "sha256": "146def9e51d70f58fcb1b469fa2235ecc9a3e09c48e64605e17eb7ee20d92ed9"
       },
       {
         "path": "docs/benchmarks/cpu-activation-final-perf-20260925/README.md",
@@ -1134,7 +1134,7 @@
       },
       {
         "path": "docs/benchmarks/cpu-activation-range-current-20260925/strict-chat/README.md",
-        "sha256": "9b8dc6df58ec701f2afbd79232c469abe2c7ac829b5de580f36d4481bbc8612e"
+        "sha256": "903327e0b12cf667917cf7325541e87810ba316a220ab7cac418ab9c1c4c79f2"
       },
       {
         "path": "docs/benchmarks/cpu-activation-range-perf-20260924/raw-completion/README.md",

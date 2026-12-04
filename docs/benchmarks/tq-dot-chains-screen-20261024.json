@@ -4,35 +4,35 @@
  "scope": "Scratch dot-dependency experiment only; no full qualification or matched mx claim.",
  "source_receipts": {
   "execution.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\execution.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\execution.json",
    "sha256": "2eada0c23d8862e3b9af6aea8ce33f40bede66c5ea0d4fc49584d4bc417564ba"
   },
   "plan.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\plan.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\plan.json",
    "sha256": "81cd77359f8a99f6dacead2fb64606ab926133435ab58846f6b28330d81742e7"
   },
   "source-delta.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\source-delta.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\source-delta.json",
    "sha256": "74532b14b59aeeccfadd8cf89d526f9cfc228144f4254f2b375ac1e9f242ed33"
   },
   "screen-pins.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\screen-pins.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\screen-pins.json",
    "sha256": "81f1c71175c96c004d6563daee72ea6a2e13fcdb1baabdbbe0fed02e35b517fc"
   },
   "screen-identity/receipt.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\screen-identity\\receipt.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\screen-identity\\receipt.json",
    "sha256": "2c563e54a1b9aa013709e2a8d96d1e2dbd55a1845ccb289a9c932eac7e6c1341"
   },
   "screen-timing/receipt.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\screen-timing\\receipt.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\screen-timing\\receipt.json",
    "sha256": "94b48960a5a30f7b1b627b5337f0d46186f161bba540352770cbf11ffe84ec8c"
   },
   "screen-timing/analysis.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\screen-timing\\analysis.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\screen-timing\\analysis.json",
    "sha256": "fd52b6bcc5ff4b245ee7650d33d4f5abd5953c68d481d18a644cb15ad4c74fb0"
   },
   "screen-profile/receipt.json": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\screen-profile\\receipt.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-dot-chains-20261024\\screen-profile\\receipt.json",
    "sha256": "20ac46605dca52dff19e7a5fed95adaa20400c66f50248fdd22ee8f89ead25c2"
   }
  },

@@ -224,7 +224,7 @@
       "container_inspect_sha256": "e3970677c78c60e98039116e636f07c3ff810e00801ac88d1e625ab9b76a78a0",
       "local_summary": "../../../build-live-dashboard-final-rig-20261017/dashboard-rate-rig-build-preparation/main5665/mi50-server-result.json",
       "local_summary_sha256": "7733936238e43913872af3ce45de224d2265692b0ed3c7e11ec9e51d6906202e",
-      "remote_artifacts": "/zpool1/llmx-xdev-dashboard-rate-main5665-20261019/server-validation-main5665/",
+      "remote_artifacts": "<pool>/llmx-xdev-dashboard-rate-main5665-20261019/server-validation-main5665/",
       "local_raw_artifacts": {
         "directory": "../../../build-live-dashboard-final-rig-20261017/dashboard-rate-rig-build-preparation/main5665/mi50-server-raw/",
         "result.json_sha256": "0c17a238a1fa45590ae1387ed918595f4975898c3fc4ed7a61f0e11a69bd5e5b",
@@ -282,11 +282,11 @@
       "prompt_or_response_retained": false
     },
     "cache": {
-      "candidate_path": "/zpool1/llmx-serve/disk-cache-dashboard-rate-5be5ee481b91b3e9dccaa2c540cabd42f63c7085-r2",
+      "candidate_path": "<pool>/llmx-serve/disk-cache-dashboard-rate-5be5ee481b91b3e9dccaa2c540cabd42f63c7085-r2",
       "initially_empty": true,
       "previous_production_cache_untouched": true
     },
-    "release_path": "/zpool1/llmx-serve/dashboard-rate-5be5ee481b91b3e9dccaa2c540cabd42f63c7085-r2",
+    "release_path": "<pool>/llmx-serve/dashboard-rate-5be5ee481b91b3e9dccaa2c540cabd42f63c7085-r2",
     "rollback_containers": [
       {
         "id": "7208a79882553c4f50319c8d75f6f1da48a6b57a91d254e78d6942326d676bed",

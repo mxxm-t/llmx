@@ -4,10 +4,10 @@
     "arms": {
       "after": {
         "commit": "b50af594cfa7f74f53739160372f11f6d5a0dc36",
-        "archive": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/source.tar",
+        "archive": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/source.tar",
         "archive_sha256": "eaca1969d43ad240d961046b838f822b82c420851f8815fe3d0da006b18ba54c",
-        "source": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/src",
-        "build": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/build-all-targets",
+        "source": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/src",
+        "build": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/build-all-targets",
         "hashes": {
           "llmx": "5f282582217c42ef7e69d5792240a12ea798e12f0e0a669bacf86e46bbf46e36",
           "llmx-model-logits": "dcce6893a8770fcbea5a1bd24fb60e1757fc36fff7f356eebf504d9b20c95107",
@@ -22,10 +22,10 @@
       },
       "before": {
         "commit": "2d85bfc12858e5be82a16bc6ac3344e4c2b7a1e3",
-        "archive": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/source.tar",
+        "archive": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/source.tar",
         "archive_sha256": "52ee19b1d5b6ad73280835a6374b1af5167afb7940a6541fd85120c2030bf6e9",
-        "source": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/src",
-        "build": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/build-followup",
+        "source": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/src",
+        "build": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/build-followup",
         "hashes": {
           "llmx": "30c319d1e19e5405fc7073d47ed4a296c7f481393b18f2dea1a8b501740d2dbe",
           "llmx-model-logits": "226ba60372343eb7688ca4511fc17ff821e93f2856a910df11821767408bb8ef",
@@ -56,7 +56,7 @@
     "candidate_all_targets": {
       "source_commit": "b50af594cfa7f74f53739160372f11f6d5a0dc36",
       "source_archive_sha256": "eaca1969d43ad240d961046b838f822b82c420851f8815fe3d0da006b18ba54c",
-      "output": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/build-all-targets",
+      "output": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-candidate-20261018/build-all-targets",
       "started_utc": "2026-10-18T19:23:40.158219+00:00",
       "finished_utc": "2026-10-18T19:42:00.377504+00:00",
       "state": "BUILT",
@@ -75,7 +75,7 @@
     "baseline_queued_targets": {
       "source_commit": "2d85bfc12858e5be82a16bc6ac3344e4c2b7a1e3",
       "source_archive_sha256": "52ee19b1d5b6ad73280835a6374b1af5167afb7940a6541fd85120c2030bf6e9",
-      "output": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/build-followup",
+      "output": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/build-followup",
       "started_utc": "2026-10-18T19:42:00.404324+00:00",
       "finished_utc": "2026-10-18T19:44:24.198730+00:00",
       "state": "BUILT",
@@ -112,8 +112,8 @@
     "timeout_seconds": 1200,
     "network": "none",
     "gpu_devices": [],
-    "work_root": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018",
-    "output_dir": "/zpool1/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/build-followup",
+    "work_root": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018",
+    "output_dir": "<pool>/llmx-xdev-vulkan-ownership-20261018/landing-main2b-baseline-20261018/build-followup",
     "started_utc": "2026-10-18T19:45:10.121096+00:00",
     "preflight": {
       "time_utc": "2026-10-18T19:45:10.272887+00:00",

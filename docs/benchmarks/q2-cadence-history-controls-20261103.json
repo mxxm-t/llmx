@@ -29,7 +29,7 @@
       "path": "scratch/row-cadence-control-admitted-v2/results/AUDIT.json",
       "sha256": "9c46d90d42a553c3966e210771f1ddea602e1a79b6629ec5a1d2791a6fa1eec2"
     },
-    "remote_results": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/row-cadence-control-admitted-v2/results",
+    "remote_results": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/row-cadence-control-admitted-v2/results",
     "limits": [
       "One burst only, lasting about 4.9 ms. This does not establish sustained steady-state clocks.",
       "Burst includes 63 compute write-after-write barriers. Only its final output is checked.",
@@ -244,7 +244,7 @@
       "monitor_exit": 0,
       "postrun_container_absent": true,
       "tui_entry_found": true,
-      "tui_entry": "[XQ2RUN ... DONE re:q2-row-dot-chains @XDEV] focused native J Q2 row integer-chain screen terminal."
+      "tui_entry": "[XQ2RUN ... DONE re:q2-row-dot-chains @a developer] focused native J Q2 row integer-chain screen terminal."
     },
     "timing": {
       "gate": {

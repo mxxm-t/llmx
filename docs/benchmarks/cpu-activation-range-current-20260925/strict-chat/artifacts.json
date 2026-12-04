@@ -1,17 +1,17 @@
 {
   "copied_utc": "2026-09-25T01:56:27.106355+00:00",
-  "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-chat-long-20260925",
+  "source": "<home>\\AppData\\Local\\Temp\\llmx-activation-chat-long-20260925",
   "scope": "Original raw bytes preserved; executable/object files and stale active marker excluded. Original paths in commands are historical provenance.",
   "files": [
     {
       "path": "audit/audit_completed.py",
       "bytes": 9557,
-      "sha256": "a53ea7f5bb5f76e71a39a3e6dbec8035cf890a6f175186ff970c0471734c6091"
+      "sha256": "af78650b8cd3a6411f0c502b12778a9918f0cddca8eec242be8b2113c9650d43"
     },
     {
       "path": "audit/final-9-20260925T015124456253Z.json",
       "bytes": 11203,
-      "sha256": "6bf5aec6144f40d70376177e17e6e70db150d485b50e5f6d7a188994bf3052b4"
+      "sha256": "4830c42e92d9492ffdb983b746aa9f72f40c29965e1c8ba08cf7c1cfa629687b"
     },
     {
       "path": "audit/old-candidate-to-current.diff",
@@ -21,17 +21,17 @@
     {
       "path": "audit/partial-8-20260925T013940558398Z.json",
       "bytes": 10277,
-      "sha256": "b9cad8c34c4d88f2e1cb31d35e79bc832df09c15d1d701661eb79fc8e6e52f05"
+      "sha256": "98e81fa456341fea6de3a91b9fadd444bc07b7e913906a79daf3edf5c46df23a"
     },
     {
       "path": "audit/source-scope-bridge.json",
       "bytes": 1551,
-      "sha256": "ee7aca3f56cb156d7af219981f222d0eab8b4ca82a05e296528b5d48322a9347"
+      "sha256": "67d3cabe3d39fe968b02557502a25fb9bdd89c90d959ec166a80f7d58334dcb2"
     },
     {
       "path": "build-helper.cmd",
       "bytes": 623,
-      "sha256": "862e83c4a7bd4fd8d486d01e3ac00f07e50363960a9192d9a415ca538b89f717"
+      "sha256": "23cedc10f2b3a2306784c47c75e9781cc2a27873d2dd840aacdb7d6c4f2b1cad"
     },
     {
       "path": "build-helper.log",
@@ -51,17 +51,17 @@
     {
       "path": "hf-tokenization.json",
       "bytes": 1176,
-      "sha256": "d907a7827b1de796351c63d5ccaa5eaa613d635e9621d0131cd53d827a63267c"
+      "sha256": "b1c98a817531f6e696f150b42e00e8d10c86dc63bedb7dc1ff68edf80d2f44cc"
     },
     {
       "path": "last-terminal.json",
       "bytes": 1318,
-      "sha256": "3fc407040fe707328469669b7a4406593f36d38db0043fabe3f9d43484b41067"
+      "sha256": "f73a7691f16b99be026722344af651af4a46d0e19cd89d6d049a845ca6b41ea9"
     },
     {
       "path": "plan.json",
       "bytes": 86735,
-      "sha256": "7b269b13a140398e97efbab605db555dc9f74177ac1e50aee8cded143c78c170"
+      "sha256": "f1db11af9dc8745fa9ecfbdd47186c729addf23c5e72695ebda52caaec0a6c8c"
     },
     {
       "path": "preflight.json",
@@ -86,7 +86,7 @@
     {
       "path": "results.json",
       "bytes": 13945,
-      "sha256": "34aa501aa72107ef1814e7f44187ed120954ac88f818b7810b6e2916c3bfc61e"
+      "sha256": "9607610565911a3fceb05b5df92b07d1cd277abb61c1dfa68fbf19b0e25e5ea0"
     },
     {
       "path": "run.log",
@@ -96,12 +96,12 @@
     {
       "path": "run.py",
       "bytes": 6783,
-      "sha256": "5cb8748b20fb8f2f0e2ea001a1715dfbfad89b89c391ba88e2e8d9383a864d64"
+      "sha256": "bcf238e8400bc69038bbaee488deb68d32de39dd046c24e44ae1f813f957a2c1"
     },
     {
       "path": "runs/Qwen3-0.6B-Q4_0.gguf-base.record.json",
       "bytes": 1304,
-      "sha256": "3c50ed1f79a60833b02447936de11f2d18100a8728fbd0cd77257739baa90d3b"
+      "sha256": "244b15f72beca79832500d35f16e135dc9358b49e901452ef2f1e37dd2391515"
     },
     {
       "path": "runs/Qwen3-0.6B-Q4_0.gguf-base.response.json",
@@ -116,7 +116,7 @@
     {
       "path": "runs/Qwen3-0.6B-Q4_0.gguf-candidate.record.json",
       "bytes": 1313,
-      "sha256": "b0f93753f17087fc0ec795471f7e1bd14b099cef97f50a98e3905303c2f01fd7"
+      "sha256": "6f0c909f0958eb2561aa31cfdadf477484fe558510f02507d57a467092d5347f"
     },
     {
       "path": "runs/Qwen3-0.6B-Q4_0.gguf-candidate.response.json",
@@ -131,7 +131,7 @@
     {
       "path": "runs/Qwen3-0.6B-Q4_0.gguf-repeat.record.json",
       "bytes": 1306,
-      "sha256": "ba33cdf42133ea922577e9600ee843405cf1386e2eecd9eeb23247080d7beba4"
+      "sha256": "cfb02d4a1cb2067605a9e68305ecc6be2f7447c134783074a3cefedd5f678bc6"
     },
     {
       "path": "runs/Qwen3-0.6B-Q4_0.gguf-repeat.response.json",
@@ -146,7 +146,7 @@
     {
       "path": "runs/Qwen3-0.6B-Q5_K_M.gguf-base.record.json",
       "bytes": 1308,
-      "sha256": "94a187fd0698161ece9191024e100f50e2bfd56e4035202eee05bf04e3898026"
+      "sha256": "56997bccaf96b710059a0a67cad5820456dd64bed50713aadcb4a2ee6516bd4f"
     },
     {
       "path": "runs/Qwen3-0.6B-Q5_K_M.gguf-base.response.json",
@@ -161,7 +161,7 @@
     {
       "path": "runs/Qwen3-0.6B-Q5_K_M.gguf-candidate.record.json",
       "bytes": 1318,
-      "sha256": "3fc407040fe707328469669b7a4406593f36d38db0043fabe3f9d43484b41067"
+      "sha256": "f73a7691f16b99be026722344af651af4a46d0e19cd89d6d049a845ca6b41ea9"
     },
     {
       "path": "runs/Qwen3-0.6B-Q5_K_M.gguf-candidate.response.json",
@@ -176,7 +176,7 @@
     {
       "path": "runs/Qwen3-0.6B-Q5_K_M.gguf-repeat.record.json",
       "bytes": 1310,
-      "sha256": "8752434ab2378f49fec6f1e9819d7ce977140f6d79224de3f879a7d8c2c521e4"
+      "sha256": "a27aa486904c85b9d428024d40a34f61d98c3c23541120d729f68bbc597cb354"
     },
     {
       "path": "runs/Qwen3-0.6B-Q5_K_M.gguf-repeat.response.json",
@@ -191,7 +191,7 @@
     {
       "path": "runs/Qwen3-0.6B-Q8_0.gguf-base.record.json",
       "bytes": 1300,
-      "sha256": "67f28ab44d388949592256f9fbd90453d540ecd8547aa957988d554bbb22cedf"
+      "sha256": "43c17b32cf03cf27830b7dae5b492678cee585f3114c266fad430031d1a29736"
     },
     {
       "path": "runs/Qwen3-0.6B-Q8_0.gguf-base.response.json",
@@ -206,7 +206,7 @@
     {
       "path": "runs/Qwen3-0.6B-Q8_0.gguf-candidate.record.json",
       "bytes": 1310,
-      "sha256": "64100bd3b4bbbd02dd80ccbdb1cd8bf8b2ba41831f3fe2f889f2d37f876229ee"
+      "sha256": "e681dd7de5f68f23dd1e35122c60ff40ec5f035129172f48eee09254e5681b9c"
     },
     {
       "path": "runs/Qwen3-0.6B-Q8_0.gguf-candidate.response.json",
@@ -221,7 +221,7 @@
     {
       "path": "runs/Qwen3-0.6B-Q8_0.gguf-repeat.record.json",
       "bytes": 1303,
-      "sha256": "bcd6ce920ee070a04bb10c442d76cb3c81ce49c9126156ddb2ca49682b8b3162"
+      "sha256": "1d0548b46bf36ce326b4b79829971f97a149571f084da9138cddecbbb98886f8"
     },
     {
       "path": "runs/Qwen3-0.6B-Q8_0.gguf-repeat.response.json",

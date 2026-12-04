@@ -94,7 +94,7 @@ index 0518d0a5..da323bfa 100644
 +#else
 +#define HTAB_(c, k) uvec2(0u)
 +#endif
-+#define STAGE_COPY(V0, NV) {         uint na_ = (NV) / XV2, nt_ = (NV) / 32u;         for (uint i_ = gl_LocalInvocationIndex; i_ < ncols * SCOL; i_ += 256u) {             uint cc_ = i_ / SCOL, k_ = i_ - cc_ * SCOL, col_ = XCOL(cc_);             if (k_ < na_) sx[i_] = XW2((col_ * p.nin + (V0)) / XV2 + k_);             else if (k_ >= SACT && k_ < SACT + nt_) sx[i_] = floatBitsToUint(xt2[XTAB2 + col_ * (p.nin / 32u) + (V0) / 32u + k_ - SACT]);             else if (STAB != SVALS / 32u && k_ >= SACT + STAB / 2u && k_ < SACT + STAB / 2u + nt_) sx[i_] = HTAB_(col_, (V0) / 32u + k_ - SACT - STAB / 2u);         }         memoryBarrierShared();         barrier(); }
++#define STAGE_COPY(V0, NV) {         uint na_ = (NV) / XV2, nt_ = (NV) / 32u;         for (uint i_ = gl_LocalInvocationIndex; i_ < ncols * SCOL; i_ += 256u) {             uint cc_ = i_ / SCOL, k_ = i_ - cc_ * SCOL, col_ = XCOL(cc_);             if (k_ < na_) sx[i_] = XW2((col_ * p.nin + (V0)) / XV2 + k_);             else if (k_ >= SACT && k_ < SACT + nt_) sx[i_] = floatBitsToUint(xt2[a developer + col_ * (p.nin / 32u) + (V0) / 32u + k_ - SACT]);             else if (STAB != SVALS / 32u && k_ >= SACT + STAB / 2u && k_ < SACT + STAB / 2u + nt_) sx[i_] = HTAB_(col_, (V0) / 32u + k_ - SACT - STAB / 2u);         }         memoryBarrierShared();         barrier(); }
 +    if (STAGE || row < nout) {
  #ifdef LLMX_Q8W
          {

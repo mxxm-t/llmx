@@ -1,7 +1,7 @@
 {
   "scope": "CPU IQ1_M F32/F32-KV raw 16K prompt and 512-position full-F32 HF depth qualification",
-  "capture_remote": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/cpu-eight-f32-v1/results/iq1-m-f32-raw",
-  "comparison_remote": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/comparison-results/cpu-eight-f32-compare-mraw-v1",
+  "capture_remote": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/cpu-eight-f32-v1/results/iq1-m-f32-raw",
+  "comparison_remote": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/comparison-results/cpu-eight-f32-compare-mraw-v1",
   "capture_execution_sha256": "c2338ae059c4674698ed3228d00a6d869fb7c70f90855d00b7c8146b0fed1dd8",
   "comparison_execution_sha256": "2ede2629b768973ee42d58184d148f5cec1138f9180962d0cdd97939c6962ad3",
   "comparison_sha256": "18ba5a0fade8761280b46893012325c98ce704c98f6261a0764f52341bc800d8",

@@ -1,6 +1,6 @@
 {
   "scope": "Incomplete CPU F32 IQ1_M raw depth capture. Resource timeout only; no numerical qualification or pass.",
-  "capture_root": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/cpu-depth-m-lane-v1/results/iq1-m-f32-raw",
+  "capture_root": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/cpu-depth-m-lane-v1/results/iq1-m-f32-raw",
   "passed": false,
   "removed": true,
   "oom_killed": false,

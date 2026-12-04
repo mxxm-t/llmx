@@ -1506,8 +1506,8 @@
       "launch_result_path": "/work/launch-result.json",
       "launch_result_sha256": "9eda8bf867e2c44256726f0dabd2c5b944f03e098a2c7678517ec6ff4188af60"
     },
-    "build_root": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1",
-    "bundle_root": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-35b-v1",
+    "build_root": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1",
+    "bundle_root": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-35b-v1",
     "capture": {
       "cache": "f32",
       "comparison": "Raw full-vocabulary F32 files; exact byte equality only. Complete both captures before comparison when outputs differ.",
@@ -1577,7 +1577,7 @@
       "bytes": 36903140320,
       "container_path": "/model.gguf",
       "file": "Qwen3.6-35B-A3B-Q8_0.gguf",
-      "host_path": "/zpool1/models/Qwen3.6-35B-A3B/Qwen3.6-35B-A3B-Q8_0.gguf",
+      "host_path": "<pool>/models/Qwen3.6-35B-A3B/Qwen3.6-35B-A3B-Q8_0.gguf",
       "sha256": "d1a395809f65a43a13ad119eb4e7acdef1ac6d68120f39902c8ab96e72794a59"
     },
     "prompt": {
@@ -2230,5 +2230,5 @@
   "started_unix": 1793054365.4811435,
   "status": "completed_different_or_incomplete",
   "scope_note": "Routed Q8 model identity diagnostic. Batched and greedy raw logits differ, although all tested top-1 IDs match; per-token decode is exact. This is not an identity pass or a precision allowance.",
-  "remote_artifact_root": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-35b-v1/output/data"
+  "remote_artifact_root": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-35b-v1/output/data"
 }

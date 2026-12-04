@@ -381,7 +381,7 @@ void convincing_rule() {
     require(p.proposer.resting() && !p.lookup[0].resting(), "the proposer's misses rested lookup, or not the proposer");
     require(infer::spec::lookup_first(p, 3, 100, 100, 3, history({run, {20, 21, 22}, run}), out) == 3, "a resting proposer stopped lookup");
 
-    // Lookup's acceptance is kept by the match's length at the draft's start (F2DEV, 2026-10-23): eleven misses of an eight-token match rest that bucket alone, so a match of 32 tokens still drafts.
+    // Lookup's acceptance is kept by the match's length at the draft's start (review, 2026-10-23): eleven misses of an eight-token match rest that bucket alone, so a match of 32 tokens still drafts.
     std::vector<uint32_t> long_run(32);
     for (size_t i = 0; i < long_run.size(); ++i) long_run[i] = 100 + (uint32_t)i;
     infer::spec::Record keyed;

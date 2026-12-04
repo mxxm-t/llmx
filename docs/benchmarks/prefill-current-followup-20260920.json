@@ -34,7 +34,7 @@
     "first_value": {
      "sha256": "b3685414779bee9e84ae57603015cf5cd73a434bcde22cbef48d2fb7a0c4659b",
      "bytes": 2849,
-     "text": "from pathlib import Path\nimport json,hashlib,datetime\nroot=Path(__file__).resolve().parent\nrepo=Path('C:/Users/Marko/Desktop/Projects/llmx-model-validation')\ndef sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()\nfor name in ['supplement-run.json','followup-results/report.json','eight-regression-result.json','eight-regression-results/report.json']:\n    assert json.loads((root/name).read_text... [2849 chars]"
+     "text": "from pathlib import Path\nimport json,hashlib,datetime\nroot=Path(__file__).resolve().parent\nrepo=Path('<home>/Desktop/Projects/llmx-model-validation')\ndef sha(p):return hashlib.sha256(p.read_bytes()).hexdigest()\nfor name in ['supplement-run.json','followup-results/report.json','eight-regression-result.json','eight-regression-results/report.json']:\n    assert json.loads((root/name).read_text... [2849 chars]"
     }
    }
   },

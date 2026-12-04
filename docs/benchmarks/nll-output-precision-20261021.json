@@ -4,7 +4,7 @@
   "test_first_commit": "5caf9eadbc10",
   "red": {
     "base": "8bf47070dae4d51c134e04f5f253ee3a640d3aa8",
-    "baseline_cli": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-integration\\Release\\llmx.exe",
+    "baseline_cli": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-integration\\Release\\llmx.exe",
     "baseline_cli_sha256": "d2c63138c4256d4ad9193268f86e839ed26d037d5560aca299abce60a371bed3",
     "baseline_version": "llmx 0.1.0+g1781a2120f74 numerics 834ee592ffbe8e93",
     "cli_source_identical_to_baseline_tree": true,
@@ -84,7 +84,7 @@
   },
   "linux_landing": {
     "tested_revision": "00537e11455d7437f623cd04e3880fed7ac77020",
-    "rig_root": "/zpool1/llmx-xdev-quant-20261020/nll-output-00537e114",
+    "rig_root": "<pool>/llmx-xdev-quant-20261020/nll-output-00537e114",
     "local_artifacts": "build-nll-evidence/landing",
     "artifact_manifest_sha256": "4b3e45a191bc3d0260b60a1fcce7fdf1862760b0060dac469b560ef1f784c896",
     "artifact_count": 78,
@@ -289,7 +289,7 @@
         "python",
         "tests/run_tests.py",
         "--exe",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nll-output-q50-integration-20261021\\build-nll-integration\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nll-output-q50-integration-20261021\\build-nll-integration\\Release\\llmx.exe",
         "--only",
         "perplexity,docs,dead-code"
       ],

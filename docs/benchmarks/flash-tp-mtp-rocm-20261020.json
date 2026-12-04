@@ -9,7 +9,7 @@
   "mx_provenance_limitation": "Existing build-ck binary and linked libraries pinned; clean source revision is recorded separately from unknown embedded revision; no fresh-build equivalence claim.",
   "config": {
     "reviewed": true,
-    "output": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-auto-ba",
+    "output": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-auto-ba",
     "context": 4608,
     "order": [
       "mx",
@@ -17,14 +17,14 @@
     ],
     "cpuset": "0-7",
     "window_seconds": 600,
-    "server_load": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
+    "server_load": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src/tools/server_load.py",
     "server_load_sha256": "258705f725fa39fd970d2f4eaffdf67fdd545a5ee60be3d1fe0819265a6c80d6",
-    "monitor": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
-    "model_pins": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
-    "sidecar_host_path": "/zpool1/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
+    "monitor": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+    "model_pins": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/round2/model-files.json",
+    "sidecar_host_path": "<pool>/models/Qwen3.8-Flash-Next/mtp-heads/qwen4exp-mtp-head-Q8_0-v2.gguf",
     "sidecar_sha256": "7104778ae9eabd8ee878c01f25b475b986ef3bb4bda057d00a0e553ab66f9bce",
-    "llmx_source": "/zpool1/llmx-xdev-quant-20261020/release-f984840a4/src",
-    "mx_source": "/opt/claude-work",
+    "llmx_source": "<pool>/llmx-xdev-quant-20261020/release-f984840a4/src",
+    "mx_source": "<work>",
     "llmx_binary_sha256": "17ea81fbb7578789b3f56d66f27d65e9c95050d86455fe90297f1c3119a5b57a",
     "mx_binary_relative": "build-ck/bin/llama-server",
     "mx_binary_sha256": "e718294961d667b2ba675789469252668c6b474dff1f9ea10404edaa4fa4d7bc",
@@ -96,22 +96,22 @@
     "review_notes": "Exact build-ck help verified flags. Four natural wikitext slices each4096 tokens, distinct first IDs prevent prefix reuse; both APIs independently verify exact ID hashes and zero reused tokens. Same Q8 sidecar, TP4, F16KV, threads6, ub512, draftmax2, single user. llmx file-backed PLE versus mx FEATURES GPU-sharded PLE recorded as implementation/configuration difference. Embedded mx revision unknown; binary/libs pinned in existing adapter manifest. Inspect MTP counters and logs before claim. Corrected automatic lookup placement/load mode for llmx; initial forced file/direct measurements retained separately. Same-path read-only mx source mount preserves linked library paths. Remaining pause budget bounded after initial470seconds. Complete remaining matched measured requests in MX/llmx order. Existing AB llmx block and MX warmup retained; do not claim two complete interleaved blocks. Reuse is timings.cache_n, not MX final tokens_cached.",
     "prompts": [
       {
-        "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/prompt-0.txt",
+        "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/prompt-0.txt",
         "sha256": "8cf7559f695cbfbb8108560f5d254f8dd911788915a655d296bf91d351e9975d",
         "tokens_sha256": "a8e44a16a448dd01eb5caf53ead926b36ec008368170dae47441376c6fc3bb79"
       },
       {
-        "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/prompt-1.txt",
+        "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/prompt-1.txt",
         "sha256": "d14d133684c4ff2c5a8f74e282baf0ec6fda64f4cccbfeb5e50a9a983fa9d49f",
         "tokens_sha256": "3666f789cefe84e953689e74a9bcd8dd7aeebeda99510c6486517309c9fb2ce3"
       },
       {
-        "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/prompt-2.txt",
+        "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/prompt-2.txt",
         "sha256": "54f32e5eb9aa26740aacdd3a5c3a242c2b4255cf902971df114885c39a10dcda",
         "tokens_sha256": "5a76a6ba084986454e58f3f0ce385810ad4dcc2ff22f3a5f44574fa6c32414a2"
       },
       {
-        "file": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/prompt-3.txt",
+        "file": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-preparation/prompt-3.txt",
         "sha256": "8d0feb288457e2d8cdd197b28e384136ee7af9ca3d53dbe0b6f2e5053acd794f",
         "tokens_sha256": "fa77d2d2ce9fa2046ac7a5e7131da18973f5744c18e9d25fa8a8e1278adad1b6"
       }
@@ -219,15 +219,15 @@
     "mtp-auto-ab automatic llmx complete; mx MTP warmup complete, harness read final tokens_cached4351 instead of reuse timings.cache_n0; all evidence retained",
     "mtp-auto-ba corrected cache check, all planned warmup+3measured requests each arm complete"
   ],
-  "rig_artifacts": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256",
+  "rig_artifacts": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256",
   "retained_summary": {
     "auto_rounds": [
       {
-        "directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-auto-ab",
+        "directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-auto-ab",
         "state_file": "complete.json",
         "complete": true,
         "run_passed": false,
-        "run_error": "Traceback (most recent call last):\n  File \"/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/flash-tp-mtp-run-auto.py\", line 236, in run\n    assert rec['cached_tokens']==0, 'Zero-cache claim failed or counter absent'\n           ^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Zero-cache claim failed or counter absent\n",
+        "run_error": "Traceback (most recent call last):\n  File \"<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/flash-tp-mtp-run-auto.py\", line 236, in run\n    assert rec['cached_tokens']==0, 'Zero-cache claim failed or counter absent'\n           ^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: Zero-cache claim failed or counter absent\n",
         "errors": [],
         "missing_measured_requests": [
           [
@@ -768,7 +768,7 @@
         ]
       },
       {
-        "directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-auto-ba",
+        "directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-auto-ba",
         "state_file": "complete.json",
         "complete": true,
         "run_passed": true,
@@ -1652,11 +1652,11 @@
       }
     },
     "forced_file_direct_diagnostic_separate": {
-      "directory": "/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-final-ab",
+      "directory": "<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/mtp-final-ab",
       "state_file": "complete.json",
       "complete": true,
       "run_passed": false,
-      "run_error": "Traceback (most recent call last):\n  File \"/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/flash-tp-mtp-run.py\", line 173, in run\n    capture(arm+'-version',['docker','exec',cid,'/work/'+('build/llmx' if arm=='llmx' else cfg['mx_binary_relative']),'--version'])\n    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/zpool1/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/flash-tp-mtp-run.py\", line 133, in capture\n    assert r.returncode == 0, tag\n           ^^^^^^^^^^^^^^^^^\nAssertionError: mx-version\n",
+      "run_error": "Traceback (most recent call last):\n  File \"<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/flash-tp-mtp-run.py\", line 173, in run\n    capture(arm+'-version',['docker','exec',cid,'/work/'+('build/llmx' if arm=='llmx' else cfg['mx_binary_relative']),'--version'])\n    ~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<pool>/llmx-xdev-quant-20261020/flash-tp-rocm-p4096-g256/flash-tp-mtp-run.py\", line 133, in capture\n    assert r.returncode == 0, tag\n           ^^^^^^^^^^^^^^^^^\nAssertionError: mx-version\n",
       "errors": [],
       "missing_measured_requests": [
         [

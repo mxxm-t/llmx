@@ -704,7 +704,7 @@
     "overall_passed": false,
     "timing_calls_complete": true,
     "container_removed": true,
-    "original_error": "Traceback (most recent call last):\n  File \"/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/mx-comparison/run-mx-performance.py\", line 391, in main\n    assert re.search(r'\\bn_ctx\\s*=\\s*262144\\b', stderr), 'MX debug witness context differs from timing preflight'\n           ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: MX debug witness context differs from timing preflight\n",
+    "original_error": "Traceback (most recent call last):\n  File \"<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/mx-comparison/run-mx-performance.py\", line 391, in main\n    assert re.search(r'\\bn_ctx\\s*=\\s*262144\\b', stderr), 'MX debug witness context differs from timing preflight'\n           ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: MX debug witness context differs from timing preflight\n",
     "artifacts": {
       "14-llmx.stderr": "391268868520ea6aa62a88848387ac605e6dcc16f7ecc59a44df2b1bb6ef20d2",
       "13-llmx.stdout": "bf35a9ed9fb2929494865a8e6683db407d57f14553417afa74b8467e175d93fc",
@@ -826,8 +826,8 @@
       "/mxdebug/bin/libllama.so.0"
     ],
     "context_log_present": false,
-    "original_error_retained": "Traceback (most recent call last):\n  File \"/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/mx-comparison/run-mx-performance.py\", line 391, in main\n    assert re.search(r'\\bn_ctx\\s*=\\s*262144\\b', stderr), 'MX debug witness context differs from timing preflight'\n           ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: MX debug witness context differs from timing preflight\n",
-    "slot_released": "2026-10-26T07:15:58.139936+00:00 XDEV timing complete; container removed\n"
+    "original_error_retained": "Traceback (most recent call last):\n  File \"<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/main730/mx-comparison/run-mx-performance.py\", line 391, in main\n    assert re.search(r'\\bn_ctx\\s*=\\s*262144\\b', stderr), 'MX debug witness context differs from timing preflight'\n           ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\nAssertionError: MX debug witness context differs from timing preflight\n",
+    "slot_released": "2026-10-26T07:15:58.139936+00:00 a developer timing complete; container removed\n"
   },
   "limitations": [
     "The P128 debug command exited0 but quiet mode emitted no n_ctx line; the post-run assertion failed. Original failure remains; P4096 debug was not run.",

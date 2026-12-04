@@ -25,7 +25,7 @@
   },
   "model": {
     "file": "Boole-1.7B-Q1_0.gguf",
-    "source": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/models/Boole-1.7B-Q1_0.gguf",
+    "source": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/models/Boole-1.7B-Q1_0.gguf",
     "sha256": "3ea624d8d9c06cf2f056384f86c6ab3ced12a4495158bbc98ba19f0acd8b891d"
   },
   "workload": {

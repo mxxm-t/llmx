@@ -1,6 +1,6 @@
 #!/bin/bash
 # fetch.sh: the Qwen3-8B Q6_K (Qwen's own repository, the revision the Q8_0 comes from) and Q4_0 (bartowski's conversion) files, with their SHA-256.
-M=/opt/claude-work/llmx-p2-perf2/models
+M=<work>/llmx-p2-perf2/models
 mkdir -p $M
 cd $M
 curl -sL --retry 5 -o Qwen3-8B-Q6_K.gguf.part https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q6_K.gguf && mv Qwen3-8B-Q6_K.gguf.part Qwen3-8B-Q6_K.gguf

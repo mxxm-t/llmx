@@ -73,9 +73,9 @@
     "limits": "Default token cap and span cap do not establish long-context support, total process RSS guarantee or production throughput."
   },
   "candidate": {
-    "host": "root@11.10.10.13",
+    "host": "root@<host>",
     "container": "llmx-xdev-flash-release-20261015",
-    "checkout": "/zpool1/llmx-xdev-flash-20261015",
+    "checkout": "<pool>/llmx-xdev-flash-20261015",
     "version": "llmx 0.1.0+ge8ce0f43bc9f.dirty numerics d2232f88d758a06d",
     "binary_sha256": "3e3a918085adb74947fec1fa4b5032dad3032bd787c88528061545b8566bc907",
     "source_identity": "Copied feature sources in dirty e8ce0f43bc9f rig checkout; prior sigmoid checkpoint retains exact runtime manifest. Not a clean parent-commit build.",

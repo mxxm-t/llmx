@@ -1,9 +1,9 @@
 #!/bin/bash
 # gate_run.sh KIND RENDER ...: one gate job of the branch in the build image on one card.
-W=/opt/claude-work/llmx-p2-kqcols
+W=<work>/llmx-p2-kqcols
 kind=$1; R=$2; shift 2
 GR="--group-add $(getent group render | cut -d: -f3) --group-add $(getent group video | cut -d: -f3)"
-VOLS="-v $W:$W -v /opt/claude-work/llmx-vulkan-mi50/models:/m:ro -v /opt/claude-work/llmx-p2-perf2/models:/m2:ro"
+VOLS="-v $W:$W -v <work>/llmx-vulkan-mi50/models:/m:ro -v <work>/llmx-p2-perf2/models:/m2:ro"
 M8=/m/models--lmstudio-community--Qwen3-8B-GGUF/snapshots/07ebe812301319d9947477e3a94ab8aa587bb3af
 M06=/m/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b
 mkdir -p $W/jobs/gate

@@ -6,7 +6,7 @@
       "command": [
         "cmake",
         "--build",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-load-lifetime-main-20260925\\build",
+        "<home>\\AppData\\Local\\Temp\\llmx-load-lifetime-main-20260925\\build",
         "--config",
         "Release",
         "--parallel",
@@ -19,7 +19,7 @@
       "command": [
         "ctest",
         "--test-dir",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-load-lifetime-main-20260925\\build",
+        "<home>\\AppData\\Local\\Temp\\llmx-load-lifetime-main-20260925\\build",
         "-C",
         "Release",
         "-R",

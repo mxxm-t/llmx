@@ -4,55 +4,55 @@
  "receipt_policy": "Concise summaries reference retained source receipts by exact path and hash. Original failures, all calls and full activity records remain in those receipts.",
  "source_receipts": {
   "main_build": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-builds-20261024\\main\\result.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-builds-20261024\\main\\result.json",
    "sha256": "895ef774de58cd8f119aad3f667242d83d940da755039d238e5bfbed162e765e"
   },
   "candidate_build": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-builds-20261024\\candidate-retry-v2\\result.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-builds-20261024\\candidate-retry-v2\\result.json",
    "sha256": "532becee5a75dc85b1808fddc7d5417bfe1851f01e96d151141753523e18a1f9"
   },
   "build_review": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-builds-20261024\\root-review.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-builds-20261024\\root-review.json",
    "sha256": "6ef2008a76cf9fd5b53bd9e6081fde2e3daca8aaac135d9f0cde1db4299b3ff0"
   },
   "q8_identity": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-direct-main-vulkan-q8-20261024\\comparison-audit-v2.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-direct-main-vulkan-q8-20261024\\comparison-audit-v2.json",
    "sha256": "34754dc16c6cea40e22767d3385f7c2fb00692733dae3352f3ae99bb34f6b9c9"
   },
   "shader_audit": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-shader-audit-20261024\\report.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-shader-audit-20261024\\report.json",
    "sha256": "ff993ab80d36db998d63776463749d34ac11b4923baaa66ef4cf3efc39c170ea"
   },
   "complete": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-windows-timing-20261024\\results-v1\\complete.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-windows-timing-20261024\\results-v1\\complete.json",
    "sha256": "03026926a68aaca6600079eae6188868759e000d0146c335baf7f5c669efa6f4"
   },
   "paired-rate-summary": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-windows-timing-20261024\\results-v1\\paired-rate-summary.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-windows-timing-20261024\\results-v1\\paired-rate-summary.json",
    "sha256": "d804be917b90e57fa106fd4efe8c5c63f399a0077a41eaca5a8e7dec38695037"
   },
   "activity-summary": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-windows-timing-20261024\\results-v1\\activity-summary.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-windows-timing-20261024\\results-v1\\activity-summary.json",
    "sha256": "9375ab1d10b105db21bc83558141170c9f9731b3ce89d47eda5c315f440c70d1"
   },
   "artifact-hashes": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-windows-timing-20261024\\results-v1\\artifact-hashes.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-windows-timing-20261024\\results-v1\\artifact-hashes.json",
    "sha256": "7e90d61c8fdcd0a1ce8ba3ebb39132cf15ef86b72a7b9dd870bc93596248ab63"
   },
   "runtime-plan": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-windows-timing-20261024\\results-v1\\runtime-plan.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-windows-timing-20261024\\results-v1\\runtime-plan.json",
    "sha256": "fc9ed0749c98328af0406823ccda9ccbd0a59aa76bd45aa8f179a269ee838476"
   },
   "root_timing_review": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-windows-timing-20261024\\root-result-review.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-matched-windows-timing-20261024\\root-result-review.json",
    "sha256": "d913249d38257f8a2efcbd4d750d21479046a1694ad033ba00f3285f62c27777"
   },
   "remaining_identity_aggregate": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-direct-main-remaining-20261024\\aggregate.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-direct-main-remaining-20261024\\aggregate.json",
    "sha256": "070df69ac61fdc59ded22179bc60a804fc78a3d2a030b4fb31c010ba6c6dc08f"
   },
   "omitted_family_carry": {
-   "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-landing-carry-review-20261024\\carry-decision.json",
+   "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-landing-carry-review-20261024\\carry-decision.json",
    "sha256": "b6fe3f35509759d89025db44ba66f25a2b02e3a0f3aabea8f22159a51e9c9c93"
   }
  },
@@ -135,15 +135,15 @@
   "scope": "Single Q8_0 direct-main full original-workload Vulkan identity case. This does not establish the remaining model cases, a full integration gate, or performance.",
   "capture_wrapper_status": "failed_after_capture",
   "capture_wrapper_failure": "The initial postcheck compared path-bearing dictionaries, so different arm output paths caused a false mismatch despite equal bytes. Capture commands themselves all exited 0. This audit compares contents and hashes without paths.",
-  "capture_wrapper_result": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-direct-main-vulkan-q8-20261024\\result.json",
+  "capture_wrapper_result": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq1-direct-main-vulkan-q8-20261024\\result.json",
   "capture_wrapper_result_sha256": "5bf31a06f8eff55be2dd53682ae0d761cc1168caefda71c372be197c665057fb",
   "model": {
-   "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+   "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
    "bytes": 639446688,
    "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
   },
   "prompt": {
-   "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-matched-candidate-20261024\\tests\\data\\baseline_perplexity.json",
+   "source": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-matched-candidate-20261024\\tests\\data\\baseline_perplexity.json",
    "sha256": "7abb40ace0eec077b23baaf3f5e9ab7f89585707514444176a61cd2b6813725c"
   },
   "tokens": 247,

@@ -4,9 +4,9 @@
     "command": [
       "cmake",
       "-S",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-lifetime-main-20260925",
+      "<home>\\AppData\\Local\\Temp\\llmx-vulkan-lifetime-main-20260925",
       "-B",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-lifetime-main-20260925\\build",
+      "<home>\\AppData\\Local\\Temp\\llmx-vulkan-lifetime-main-20260925\\build",
       "-G",
       "Visual Studio 18 2026",
       "-A",
@@ -22,7 +22,7 @@
     "command": [
       "cmake",
       "--build",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-lifetime-main-20260925\\build",
+      "<home>\\AppData\\Local\\Temp\\llmx-vulkan-lifetime-main-20260925\\build",
       "--config",
       "Release",
       "--parallel",
@@ -35,7 +35,7 @@
     "command": [
       "ctest",
       "--test-dir",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-lifetime-main-20260925\\build",
+      "<home>\\AppData\\Local\\Temp\\llmx-vulkan-lifetime-main-20260925\\build",
       "-C",
       "Release",
       "--output-on-failure"
@@ -45,13 +45,13 @@
   {
     "stage": "vulkan-0-hf",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
       "-u",
       "-X",
       "utf8",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-lifetime-main-20260925\\tests\\run_tests.py",
+      "<home>\\AppData\\Local\\Temp\\llmx-vulkan-lifetime-main-20260925\\tests\\run_tests.py",
       "--exe",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-vulkan-lifetime-main-20260925\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-vulkan-lifetime-main-20260925\\build\\Release\\llmx.exe",
       "--no-perf-floor",
       "--require-baseline",
       "--device",

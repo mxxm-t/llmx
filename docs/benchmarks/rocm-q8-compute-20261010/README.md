@@ -138,7 +138,7 @@ VRAM, 10,932,224 bytes, is restored. No own competing build, test or download
 runs during timing. No production process, driver, package or clock is changed.
 All frozen source/binary/assembly hashes pass before and after the work.
 
-Evidence lives at `/zpool1/llmx-xdev-validation/rocm-probe-20261009`, mirrored
+Evidence lives at `<pool>/llmx-xdev-validation/rocm-probe-20261009`, mirrored
 under `.tmp-rocm-probe-20261009` on the workstation: both frozen protocols and
 manifests, build sources/logs/assembly/hashes, stdout/stderr and call records,
 activity and cleanup, profiler CSVs and both performance JSON summaries.

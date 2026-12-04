@@ -78,9 +78,9 @@
       "--ulimit",
       "core=0",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/signed-tile:/probe:ro",
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/signed-tile:/probe:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/signed-tile/prebuilt:/out",
+      "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/signed-tile/prebuilt:/out",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "sleep",
       "infinity"
@@ -2394,12 +2394,12 @@
         "/dev/dri/renderD137",
         "/dev/dri/renderD132",
         "/dev/dri/renderD133",
-        "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk",
-        "/zpool1/models",
-        "/zpool1/llmx-serve/flash-preview-58efd82a7",
-        "/zpool1/llmx-serve/flash-preview-58efd82a7",
-        "/zpool1/models",
-        "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk"
+        "<pool>/llmx-serve/flash-preview-c4121c3d6/disk",
+        "<pool>/models",
+        "<pool>/llmx-serve/flash-preview-58efd82a7",
+        "<pool>/llmx-serve/flash-preview-58efd82a7",
+        "<pool>/models",
+        "<pool>/llmx-serve/flash-preview-c4121c3d6/disk"
       ],
       "errors": []
     }

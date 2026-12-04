@@ -11,8 +11,8 @@
     "candidate_source_map_sha256": "f170585a699e2fce1377e4ac5930b5f17dcce1809019e095fe74ca7870e0c2a4"
   },
   "rig": {
-    "base": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/bf16-raw-v1",
-    "attempt": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/bf16-raw-v1/attempt-20261027T191618Z-545c10c3d4",
+    "base": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/bf16-raw-v1",
+    "attempt": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/bf16-raw-v1/attempt-20261027T191618Z-545c10c3d4",
     "local_results": "build-low-bits-dev/bf16-raw-v1/results/attempt-20261027T191618Z-545c10c3d4",
     "image_sha256": "2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
     "resource_limits": {

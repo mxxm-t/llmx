@@ -5,14 +5,14 @@
   "factorization": {
     "models": [
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
         "expected_sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
         "file": "Qwen3-0.6B-Q8_0.gguf",
         "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
         "bytes": 639446688
       },
       {
-        "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+        "path": "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
         "expected_sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
         "file": "Qwen3-0.6B-Q4_0.gguf",
         "sha256": "33bcc57074ec7b6eada5a90651ee546ec0c2b271002c22baf9f1b2dd1e8f75cb",
@@ -20,7 +20,7 @@
       },
       {
         "file": "Qwen3-8B-Q8_0.gguf",
-        "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
         "expected_sha256": null,
         "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
         "bytes": 8709518112
@@ -28,22 +28,22 @@
     ],
     "arms": {
       "main": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-main\\Release\\llmx.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-main\\Release\\llmx.exe",
         "sha256": "0ffb26540c2680eaa55985534eb6ccac7f69e601733df6a9b43176d1d5f4a171",
         "version": "llmx 0.1.0+unknown"
       },
       "candidate": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
         "sha256": "c34faa44f86bee2f16effc0420564841e632e24217ff2b5e540dc861bb91db33",
         "version": "llmx 0.1.0+unknown"
       },
       "producer": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-producer\\Release\\llmx.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-producer\\Release\\llmx.exe",
         "sha256": "9f63de71b43f8b4a37d474d63ceb3731d7ba0bbd7e8948f2a7486a65b71a3bb4",
         "version": "llmx 0.1.0+unknown"
       },
       "consumer": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-consumer\\Release\\llmx.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-consumer\\Release\\llmx.exe",
         "sha256": "9ec34963cb5c7afca57d8ce2aa895fd11d4b3419c06ece7d530677937cf52d76",
         "version": "llmx 0.1.0+unknown"
       }
@@ -925,9 +925,9 @@
         "command": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\source-batched-scale",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\source-batched-scale",
           "-B",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale",
           "-G",
           "Visual Studio 18 2026",
           "-DLLMX_HAS_BACKEND_VULKAN=ON",
@@ -942,7 +942,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale",
           "--config",
           "Release",
           "--target",
@@ -958,35 +958,35 @@
       {
         "label": "packed-consumer",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx-vulkan-quantization-test.exe"
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx-vulkan-quantization-test.exe"
         ],
         "exit": 0
       },
       {
         "label": "backend-isa",
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx-backend-vulkan-test.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx-backend-vulkan-test.exe",
           "--isa",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-checks\\isa"
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-checks\\isa"
         ],
         "exit": 0
       }
     ],
     "binaries": {
       "llmx": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx.exe",
         "sha256": "3e1c1a749b7c3c13ffa9a0a5535cca83db9bda6886b7d513a88e31b41242df94"
       },
       "raw-model": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
         "sha256": "1a08940c9b2de79dd49fe55cd8607ee50aad6dfa2826da2a9a99ec9a888b3795"
       },
       "llmx-vulkan-quantization-test": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx-vulkan-quantization-test.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx-vulkan-quantization-test.exe",
         "sha256": "9a708f223000db4787b6caafa99edfc02649edbed13dd5ee49aab7cf0e3b6009"
       },
       "llmx-backend-vulkan-test": {
-        "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx-backend-vulkan-test.exe",
+        "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx-backend-vulkan-test.exe",
         "sha256": "d7e5b6d70acdc9867f1898f5245a02f1542925647b8f47935a1a02a4b2dd245d"
       }
     },
@@ -1103,11 +1103,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f16\\0-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f16\\0-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1140,11 +1140,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f16\\1-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f16\\1-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1177,11 +1177,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f16\\2-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f16\\2-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1214,11 +1214,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f16\\3-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f16\\3-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1257,11 +1257,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f32\\0-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f32\\0-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1294,11 +1294,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f32\\1-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f32\\1-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1331,11 +1331,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f32\\2-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f32\\2-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1368,11 +1368,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f32\\3-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q8_0-f32\\3-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1411,11 +1411,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f16\\0-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f16\\0-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1448,11 +1448,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f16\\1-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f16\\1-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1485,11 +1485,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f16\\2-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f16\\2-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1522,11 +1522,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f16\\3-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f16\\3-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1565,11 +1565,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f32\\0-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f32\\0-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1602,11 +1602,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f32\\1-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f32\\1-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1639,11 +1639,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f32\\2-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f32\\2-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1676,11 +1676,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f32\\3-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_0-f32\\3-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1719,11 +1719,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f16\\0-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f16\\0-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1756,11 +1756,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f16\\1-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f16\\1-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1793,11 +1793,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f16\\2-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f16\\2-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1830,11 +1830,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f16\\3-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f16\\3-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1873,11 +1873,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f32\\0-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f32\\0-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1910,11 +1910,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f32\\1-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f32\\1-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1947,11 +1947,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f32\\2-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f32\\2-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -1984,11 +1984,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f32\\3-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q5_K_M-f32\\3-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -2027,11 +2027,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f16\\0-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f16\\0-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -2064,11 +2064,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f16\\1-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f16\\1-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -2101,11 +2101,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f16\\2-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f16\\2-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -2138,11 +2138,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f16",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f16\\3-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f16\\3-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -2181,11 +2181,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f32\\0-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f32\\0-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -2218,11 +2218,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f32\\1-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f32\\1-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -2255,11 +2255,11 @@
           {
             "arm": "batched",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f32\\2-batched.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f32\\2-batched.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -2292,11 +2292,11 @@
           {
             "arm": "main",
             "command": [
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
-              "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\build-main\\Release\\raw-model.exe",
+              "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_K_M.gguf",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-consumer-identity-20260928\\ids.txt",
               "f32",
-              "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f32\\3-main.bin",
+              "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity\\vulkan-0-Q4_K_M-f32\\3-main.bin",
               "vulkan:0"
             ],
             "exit": 0,
@@ -3834,10 +3834,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -3921,10 +3921,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -4008,10 +4008,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -4095,10 +4095,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -4182,10 +4182,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -4271,10 +4271,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -4360,10 +4360,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -4449,10 +4449,10 @@
           "cache": "f16"
         },
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-timing-20260928\\build-candidate\\Release\\llmx.exe",
           "bench",
           "--model",
-          "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+          "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
           "--device",
           "vulkan:0",
           "--cache-type-k",
@@ -4534,7 +4534,7 @@
     "limits": "Device timestamp diagnostics with instrumentation overhead, not unprofiled throughput. Two runs per arm, no independent isolation of producer versus consumer. Full monitoring retained in profiles/monitor.jsonl."
   },
   "archive": {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\activation-cost-review-20260928.tar.gz",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\activation-cost-review-20260928.tar.gz",
     "bytes": 14432250,
     "sha256": "e8546d697719ab7ae2d5ecf163d53b022ffb75ca6a4823f7c45da4d92a6637f8",
     "files": 1001,
@@ -4543,10 +4543,10 @@
   "raw_array_retention": {
     "raw_float_arrays": 32,
     "bytes": 972409600,
-    "location": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity",
+    "location": "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\batched-scale-identity",
     "archive_limit": "Whole-logit raw arrays remain at the recorded local paths; this review archive includes every command, output record and array SHA-256, but does not duplicate the arrays. Timing stdout/stderr and monitoring are included in full."
   },
-  "remote_archive": "/opt/claude-work/llmx-p2-x-mxfp4-vulkan/activation-cost-review-20260928.tar.gz",
+  "remote_archive": "<work>/llmx-p2-x-mxfp4-vulkan/activation-cost-review-20260928.tar.gz",
   "verdict": "Integrate the simpler shared checks for their consistent small-model gain and unchanged tested outputs. Retain the full measured correctness-fix cost; do not claim a material 8B gain, all-backend validation or final merge readiness.",
   "markdown_review": {
     "scope": "All 68 Markdown pages reconciled against the prior complete audit: 66 normalized-text-identical pages reuse it; STATUS and the Vulkan owner page have their complete new differences reviewed against source and evidence. Pending separate corrections remain explicit.",
@@ -5150,12 +5150,12 @@
     "checks": [
       {
         "command": [
-          "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+          "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
           "-X",
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-activation-cost-20260928\\build-batched-scale\\Release\\llmx.exe",
           "--only",
           "docs,dead-code"
         ],

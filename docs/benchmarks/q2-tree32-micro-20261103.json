@@ -60,7 +60,7 @@
   "memory_policy_correction": "Unused peer Docker ceilings are informational, not reservations. Own 2GiB cap plus 2GiB actual headroom, memory pressure check and live watchdog. Old no-run receipts retained.",
   "memory_peak_bytes": 132653056,
   "minimum_available_bytes": 24706093056,
-  "raw_receipt": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\q2-prefill-code-table-20261103\\model-integration-ef\\row-tree-cluster32-actual-memory\\results\\execution.json",
+  "raw_receipt": "<home>\\Desktop\\Projects\\llmx\\scratch\\q2-prefill-code-table-20261103\\model-integration-ef\\row-tree-cluster32-actual-memory\\results\\execution.json",
   "raw_file_hashes": {
     "probe.cpp": "454e57d7b4b81497e73c0384f23ffdfb8a34a23d8e988f8cd2c01cb0ce70f6b0",
     "compile.stderr": "1b3b61f8ca9d0b1aeb89b5db88333e46cd336edcd0a270714142b6bc8c57989a",
@@ -157,7 +157,7 @@
         }
       }
     },
-    "thresholds_source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\scratch\\q2-prefill-code-table-20261103\\model-integration-ef\\model-screen\\model-plan.json",
+    "thresholds_source": "<home>\\Desktop\\Projects\\llmx\\scratch\\q2-prefill-code-table-20261103\\model-integration-ef\\model-screen\\model-plan.json",
     "thresholds": {
       "unrelated_cpu_core_equivalents": 1,
       "disk_bytes_per_second": 104857600,

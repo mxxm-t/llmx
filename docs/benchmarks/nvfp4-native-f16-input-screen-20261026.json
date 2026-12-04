@@ -22,7 +22,7 @@
   "experiments": {
     "v1": {
       "disposition": "Software half packing and widening: rejected after large operator slowdown.",
-      "remote": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v1/screen-20261025T230408Z",
+      "remote": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v1/screen-20261025T230408Z",
       "summary": {
         "128-ordinary": {
           "baseline": {
@@ -1210,13 +1210,13 @@
           "--tmpfs",
           "/tmp:rw,exec,nosuid,nodev,size=512m",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v1/source:/source:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v1/source:/source:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v1/out:/out:rw",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v1/out:/out:rw",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-decoder-prefetch-v1/out/cmake:/baseline:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-decoder-prefetch-v1/out/cmake:/baseline:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v1/probe:/probe:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v1/probe:/probe:ro",
           "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
           "sleep",
           "900"
@@ -1336,7 +1336,7 @@
     },
     "v2": {
       "disposition": "Native unpack with explicit subnormal reconstruction: rejected after remaining large slowdown.",
-      "remote": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v2/screen-20261025T231054Z",
+      "remote": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v2/screen-20261025T231054Z",
       "summary": {
         "128-ordinary": {
           "baseline": {
@@ -2524,13 +2524,13 @@
           "--tmpfs",
           "/tmp:rw,exec,nosuid,nodev,size=512m",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v2/source:/source:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v2/source:/source:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v2/out:/out:rw",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v2/out:/out:rw",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-decoder-prefetch-v1/out/cmake:/baseline:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-decoder-prefetch-v1/out/cmake:/baseline:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v2/probe:/probe:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v2/probe:/probe:ro",
           "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
           "sleep",
           "900"
@@ -2650,7 +2650,7 @@
     },
     "v3": {
       "disposition": "Actual Float16 shared pairs: MI50 passed but Radeon rounding boundary failed; incomplete compiled float controls, not qualified.",
-      "remote": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v3/screen-20261025T231954Z",
+      "remote": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v3/screen-20261025T231954Z",
       "summary": {
         "128-ordinary": {
           "baseline": {
@@ -3838,13 +3838,13 @@
           "--tmpfs",
           "/tmp:rw,exec,nosuid,nodev,size=512m",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v3/source:/source:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v3/source:/source:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v3/out:/out:rw",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v3/out:/out:rw",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-decoder-prefetch-v1/out/cmake:/baseline:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-decoder-prefetch-v1/out/cmake:/baseline:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v3/probe:/probe:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v3/probe:/probe:ro",
           "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
           "sleep",
           "900"
@@ -3963,7 +3963,7 @@
     },
     "v4": {
       "disposition": "Same shader with complete module controls: MI50 and Radeon native checks pass, early timing near baseline. Model gains and final gates remain open.",
-      "remote": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v4/screen-20261025T232817Z",
+      "remote": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v4/screen-20261025T232817Z",
       "summary": {
         "128-ordinary": {
           "baseline": {
@@ -5151,13 +5151,13 @@
           "--tmpfs",
           "/tmp:rw,exec,nosuid,nodev,size=512m",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v4/source:/source:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v4/source:/source:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v4/out:/out:rw",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v4/out:/out:rw",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-decoder-prefetch-v1/out/cmake:/baseline:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-decoder-prefetch-v1/out/cmake:/baseline:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v4/probe:/probe:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/nv-f16-input-v4/probe:/probe:ro",
           "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
           "sleep",
           "900"
@@ -5404,7 +5404,7 @@
     },
     "fix": "Only NVFP4 F16 module creation expands/deduplicates each of the three control modes to16/32/64 and refuses missing modes. Device capability checks cover all requested modes. No double arithmetic added, and no other module rewritten.",
     "verification": "Unchanged shader bytes fail before and pass after the module-creation repair on Radeon. Independently reconstructed repaired SPIR-V passes spirv-val --target-env vulkan1.2 with all nine modes present.",
-    "separate_existing_finding": "The older MXFP4 module also loses source-declared SignedZeroInfNanPreserve64. Reported to F2DEV, unchanged here. Missing metadata alone does not demonstrate a numerical failure.",
+    "separate_existing_finding": "The older MXFP4 module also loses source-declared SignedZeroInfNanPreserve64. Reported to the reviewer, unchanged here. Missing metadata alone does not demonstrate a numerical failure.",
     "specifications": [
       "https://docs.vulkan.org/refpages/latest/refpages/source/RuntimeSpirv.html",
       "https://github.khronos.org/Vulkan-Site/glslext/latest/glslext/ext/GLSL_EXT_spirv_intrinsics.html"

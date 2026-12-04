@@ -2,18 +2,18 @@
   "scope": "Initial paired TQ CPU/Vulkan implementation and operator checkpoint; not merge qualification",
   "base": "15bc88f4252bdc20262bc5330ef56ba9db769500",
   "artifacts": {
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-cpu-stage\\build-cli.log": "0f283f04cc3db21bb34075a62807ece34c69a2e41fedd1e67591993f36ab85b6",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-cpu-stage\\ctest-final.log": "f1a3cf8099f6dffda7cc8e6b1923e21f45174b86d6deb5b7d4d0ce1d82c6fffb",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-cpu-stage\\roundtrip-host.log": "c20eb344a6c93cfe98941aa2c87b4a59255ad40881722bb448ad121341b6e420",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-cpu-stage\\checkpoint-checks.log": "2d630105dc98e0787a0dea7d2b855bf72c04c423c3b12bb3c0194a0d6bcac3ca",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-vulkan-stage\\vulkan-build-final-execution.json": "7351ae1021ccb3af58e03009d6d57f725d291e1d4f93c73e66fa283a35ba698d",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-vulkan-stage\\tq-selector-review.json": "58c6df7bf9103310682e62e4415fb58c60ff03aec2639e012c39943062037710",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-vulkan-stage\\backend-vulkan-device.log": "4365b38e7ad92332cac49c8fc06183ff2ad8067cfa2154b857ba9035e73f09cd",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-vulkan-stage\\backend-vulkan-range-device.log": "25edb93058d9428b495e99a6f8aef9a4d70bd6d4a247afb8d16e55efab430f48",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-vulkan-stage\\Testing\\Temporary\\LastTest.log": "b08a50845b63c71a645b8b247c472c0f6564b2d1da4e694e3b385c73e89705ef"
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-cpu-stage\\build-cli.log": "0f283f04cc3db21bb34075a62807ece34c69a2e41fedd1e67591993f36ab85b6",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-cpu-stage\\ctest-final.log": "f1a3cf8099f6dffda7cc8e6b1923e21f45174b86d6deb5b7d4d0ce1d82c6fffb",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-cpu-stage\\roundtrip-host.log": "c20eb344a6c93cfe98941aa2c87b4a59255ad40881722bb448ad121341b6e420",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-cpu-stage\\checkpoint-checks.log": "2d630105dc98e0787a0dea7d2b855bf72c04c423c3b12bb3c0194a0d6bcac3ca",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-vulkan-stage\\vulkan-build-final-execution.json": "7351ae1021ccb3af58e03009d6d57f725d291e1d4f93c73e66fa283a35ba698d",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-vulkan-stage\\tq-selector-review.json": "58c6df7bf9103310682e62e4415fb58c60ff03aec2639e012c39943062037710",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-vulkan-stage\\backend-vulkan-device.log": "4365b38e7ad92332cac49c8fc06183ff2ad8067cfa2154b857ba9035e73f09cd",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-vulkan-stage\\backend-vulkan-range-device.log": "25edb93058d9428b495e99a6f8aef9a4d70bd6d4a247afb8d16e55efab430f48",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-pair-20261024\\build-tq-vulkan-stage\\Testing\\Temporary\\LastTest.log": "b08a50845b63c71a645b8b247c472c0f6564b2d1da4e694e3b385c73e89705ef"
   },
   "fixture_preparation": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-tiny-fixture-prep-20261024\\fixture-pins.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-tiny-fixture-prep-20261024\\fixture-pins.json",
     "sha256": "a58c5eba6abed5c6b6b069fa0c607dae337a8cca4b05fc342482269e9f67dcf2",
     "cases": 12
   },

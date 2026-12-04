@@ -135,7 +135,7 @@ run on the workstation.
 
 ## Evidence and remaining work
 
-Canonical evidence is `/zpool1/llmx-xdev-validation/rocm-probe-20261009`, with
+Canonical evidence is `<pool>/llmx-xdev-validation/rocm-probe-20261009`, with
 a workstation copy under `.tmp-rocm-probe-20261009`: frozen protocol/plan,
 model-budget.cpp and both build manifests, clean revision IDs and private
 diagnostic patch, model hashes, timing stdout/stderr/call records, activity

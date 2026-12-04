@@ -71,7 +71,7 @@
     "stdout_summary": "Q2-only layer-split result: True"
   },
   "execution": {
-    "rig_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-layer-split-focused-20261101",
+    "rig_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-layer-split-focused-20261101",
     "execution_sha256": "52fd9a08b0a43679ba81a6388780c887d38143bcc1ce99f85564cedb6743f52d",
     "stdout_sha256": "1dd1c8976fe111177fd5decd4ecf091af20e42b4b1651a4620c102f11b33d625",
     "stderr_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",

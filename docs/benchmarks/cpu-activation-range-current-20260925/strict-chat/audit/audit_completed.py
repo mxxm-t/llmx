@@ -2,7 +2,7 @@
 import argparse,datetime,hashlib,json,math,os
 from pathlib import Path
 
-PINNED_PLAN='7b269b13a140398e97efbab605db555dc9f74177ac1e50aee8cded143c78c170'
+PINNED_PLAN='f1db11af9dc8745fa9ecfbdd47186c729addf23c5e72695ebda52caaec0a6c8c'
 ROOT=Path(__file__).resolve().parent.parent
 sha=lambda raw:hashlib.sha256(raw).hexdigest()
 ids_sha=lambda ids:sha(json.dumps(ids,separators=(',',':')).encode('ascii'))

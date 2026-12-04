@@ -92,6 +92,6 @@
   "container_removed": true,
   "execution_sha256": "9173b6df39162c0282b9845879eceb21fe7273e5cae3450c8eb5e833aa3d7e9c",
   "supervisor_sha256": "24d997fb387cea55f5e5d050145743eda73875cf8e00e3569f7fe78fd81ed85d",
-  "raw_directory": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-scale-after-hf-v1",
+  "raw_directory": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-scale-after-hf-v1",
   "decision": "Not qualified: preserve the one NLL failure and all results. Restore Q1 eight-value sign-bit/scaled-weight implementation while continuing the independent Q2 tile improvement. No numerical limit changed. Scale-after-sum can be reconsidered with stronger independent evidence, not treated as automatically lossless."
 }

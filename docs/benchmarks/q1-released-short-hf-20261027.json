@@ -1,13 +1,13 @@
 {
   "scope": "Released Q1 short file-exact HF comparisons only, not16K or full model qualification. Frozen four-value row build.",
-  "reference": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/released-q1-short-v1/out/supervisor.json",
+  "reference": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/released-q1-short-v1/out/supervisor.json",
   "reference_files": {
     "stderr.log": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
     "stdout.log": "99847fe747e44a2f56ff81c3bcffac931427634f216d4ff9dc01b4b4def2d918",
     "goldens/baseline_logits.json": "7ae3b19be20b3203f73b74ebf6b2a6d4dd0b052224b6ab66899298ebb1378d83",
     "goldens/baseline_perplexity.json": "b250fece73ee120e97868d170b8713b49a0cd5b202a2214c908d57391768c846"
   },
-  "consumer_receipt": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/released-q1-consumer-v1/out/supervisor.json",
+  "consumer_receipt": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/released-q1-consumer-v1/out/supervisor.json",
   "consumer_sha256": "6af6319fb1d8506c5867719d82d352031c0786778f50e6d6c1ea26e151ee6819",
   "binary_sha256": "dedef34a6714b2a1e60289a4335195aa47736c79da6c16e4438b5743562b77bf",
   "source_hashes": {
@@ -50,7 +50,7 @@
     "tests/docs_check.py": "f0c5dfd9e6795d30da4ba6e3e2250dafa4fdb9096a732d7ffd139060598409c7",
     "tests/q2_k.py": "025386616b1aa5d8b55b70799d5474706707537444a8184ebbb2a8e9767aaa62",
     "tests/roundtrip.py": "c16cb7ba75f731c73e233244561dd2648d550394edc693a23e1cb45a53df50cc",
-    "tests/baseline_mxfp4.py": "a68df65f6e1e9f99216bf4e59682ef95c2112f85998e5829ab97bcbafb58240e",
+    "tests/baseline_mxfp4.py": "008668989dcde68bd52f448b6095ea3b67981535b4154addb940260ac05d5f62",
     "tests/reference_qwen4exp.py": "0199550dbbbe35cd119b7751e5dbe1a7d6bf4f3449781dbe242589ec22a57ce9",
     "tests/iq3_s.py": "0bbe43a2a6bddb4d250ee7bbf69c036ffc0f476365cba2f52b5d04257ee20495",
     "tests/int8.py": "b567f812966fc9cb630f4b0c57aead0a8d09837c6070b265e84dabdf352eed61",

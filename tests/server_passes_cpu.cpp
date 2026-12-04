@@ -1511,7 +1511,7 @@ void boundary_fork_held(const gguf::GGUFModel& weights, uint32_t vocab) {
 }
 
 // Drafts shared among replies: four replies on a hybrid model whose two marks let two of them draft at once, each prompt ending as it began so lookup finds drafts for all, on one CPU and on two at two passes in flight.
-// Every reply verifies drafts in at least half as many passes as the one that verifies most, a guard for DDEV's uneven replies (28, 28, 14 and 14 tokens a second on Flash-Next 2x2), which this does not reproduce.
+// Every reply verifies drafts in at least half as many passes as the one that verifies most, a guard for uneven replies once measured (28, 28, 14 and 14 tokens a second on Flash-Next 2x2), which this does not reproduce.
 void shared_drafts(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock;
@@ -1810,7 +1810,7 @@ void passes_choice(const gguf::GGUFModel& weights, uint32_t vocab) {
 }
 
 // Four replies decoding together share the passes evenly: on one CPU and on layer splits of two and three slow devices at P = S, S + 1 and 2S, after every retired pass the steps each has taken differ by one at most.
-// DDEV measured four replies at 28, 28, 14 and 14 tokens a second on Flash-Next 2x2; a share that gave its leftover to the same requests every round would show here.
+// A measurement showed four replies at 28, 28, 14 and 14 tokens a second on Flash-Next 2x2; a share that gave its leftover to the same requests every round would show here.
 void equal_replies(const gguf::GGUFModel& weights, uint32_t vocab) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 16 * kBlock;

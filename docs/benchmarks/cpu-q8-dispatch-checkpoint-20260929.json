@@ -6,32 +6,32 @@
   "selected_runtime_sha256_lf": "a5ef3ecae6ac56a59275e826f3847cbc8310eb6ee138c17df0b6558735a7a487",
   "windows_row_build": {
     "artifact": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\build-state.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\build-state.json",
       "sha256": "ea8aa4ba515d5ed2d48ffe98fd7654c5315f51c9ea8f43ab2ed991dd5a9e1d9b"
     },
     "arms": {
       "baseline": {
         "head": "7a1f3644ee5074dbf40a03c18fe32d889b620720",
-        "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-batch-host-20260929\\build-candidate\\Release\\llmx.exe",
+        "exe": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-batch-host-20260929\\build-candidate\\Release\\llmx.exe",
         "sha256": "6e7d0d1f9fa99bf3c6f01063e33bd13ecbae4ccf78559e0c375adfe972b97d34",
         "version": "llmx 0.1.0+g7a1f3644ee50",
-        "tool": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-batch-host-20260929\\build-candidate\\Release\\llmx-model-logits.exe",
+        "tool": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-batch-host-20260929\\build-candidate\\Release\\llmx-model-logits.exe",
         "tool_sha256": "db09c9c407aa6198711454b3b9ddd44fa9ed4dd1d471ad52b7d0c9d7d1240fc4"
       },
       "candidate": {
         "head": "fbef3ccea35821dfbe0970919a670d5ef625fa95",
-        "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\build-candidate\\Release\\llmx.exe",
+        "exe": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\build-candidate\\Release\\llmx.exe",
         "sha256": "9ffd749a31fae4e2b8112e872929e3653ae4cd9c01eda76ec93b7719df74d224",
         "version": "llmx 0.1.0+gfbef3ccea358",
-        "tool": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\build-candidate\\Release\\llmx-model-logits.exe",
+        "tool": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\build-candidate\\Release\\llmx-model-logits.exe",
         "tool_sha256": "e15a8dcc8a32a63d166e56a66f08dc882323af1cd096c3ce85181d3db6631654"
       },
       "layout": {
         "head": "338ce7ad08f8e13aa35a2e1db7b21b81dcc57c10",
-        "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\build-layout\\Release\\llmx.exe",
+        "exe": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\build-layout\\Release\\llmx.exe",
         "sha256": "aa166e2c85a63d8540b681c5a4b8792f4e33f3388e074d93ca9c4551c53449b9",
         "version": "llmx 0.1.0+g338ce7ad08f8",
-        "tool": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\build-layout\\Release\\llmx-model-logits.exe",
+        "tool": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\build-layout\\Release\\llmx-model-logits.exe",
         "tool_sha256": "11124b65f2a7389a3fd7cd0c311f13ba1bd572352d15c9aa9923699bae11ba5b"
       }
     },
@@ -39,12 +39,12 @@
       "passed": 3,
       "total": 3,
       "seconds": 19.56,
-      "log": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\candidate-native.log"
+      "log": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\candidate-native.log"
     }
   },
   "precision_hosted": {
     "artifact": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-final-20260929\\hosted.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-final-20260929\\hosted.json",
       "sha256": "9fc2c67666c1b52df15f0afb0cf8e0b02ff208260a24bc9e24eaa2dc15f4f4eb"
     },
     "result": [
@@ -59,7 +59,7 @@
   },
   "precision_single_sequence": {
     "artifact": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-final-20260929\\validation\\summary.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-final-20260929\\validation\\summary.json",
       "sha256": "c1a8905636bb8915a66f9829fbccc784f6b12935f253c605abdc1cae12993417"
     },
     "result": {
@@ -298,7 +298,7 @@
   },
   "precision_eight_sequences": {
     "artifact": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-final-20260929\\concurrent\\summary.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-final-20260929\\concurrent\\summary.json",
       "sha256": "de546e3ba5f398e76a0f7365a3c55f6758421b903aeb807158adc3197b5d109d"
     },
     "result": {
@@ -537,7 +537,7 @@
   },
   "column_dispatch_windows_06": {
     "artifact": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-batch-host-20260929\\diagnostic\\summary.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-batch-host-20260929\\diagnostic\\summary.json",
       "sha256": "9464b5b94c0bb9a2ad65ea86a726bf62dd6aa3f4e42ba3114066ce0edef8a390"
     },
     "result": {
@@ -649,7 +649,7 @@
   },
   "column_dispatch_windows_8": {
     "artifact": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-batch-host-20260929\\diagnostic-8B\\summary.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-batch-host-20260929\\diagnostic-8B\\summary.json",
       "sha256": "6e3c46cba91c50b71902eaae2fd9ac41daa8cdf9ab242226864c0a703d99e597"
     },
     "result": {
@@ -761,7 +761,7 @@
   },
   "row_dispatch_windows_06": {
     "artifact": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\diagnostic\\summary.json",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-row-host-20260929\\diagnostic\\summary.json",
       "sha256": "444d1eb0bd39ac3b45752294914468ddc9b328255442bcd1f15c549e20a34357"
     },
     "result": {
@@ -872,12 +872,12 @@
     }
   },
   "rig_manifest": {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-q8-dispatch-rig-evidence-20260929.json",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-cpu-q8-dispatch-rig-evidence-20260929.json",
     "sha256": "db9fec1ceacf78abf6f2cc0c156be5fed9688d6b878bbc4d9b1f5d5c329b9f88"
   },
   "rig_results": {
     "row_identity": {
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/cpu-q8-row-batch-experiment-20260929/identity.json",
+      "path": "<work>/llmx-p2-x-mxfp4-cpu/cpu-q8-row-batch-experiment-20260929/identity.json",
       "sha256": "2e6e6bd4e09d856405efe0769824b61a35396fad2077c3082c29c28ecddc04d5",
       "result": {
         "complete": true,
@@ -911,7 +911,7 @@
               "decode": "c3968f4ba875c11effb8836db6b95e325d3e931ceff9225265d23a5c9ed83e0d",
               "greedy": "60520800bde317e28660f0973681055bf67f006dd35c111d23fd936642e0d433"
             },
-            "reference": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/cpu-q8-batch-experiment-20260929/cpu-identity.json",
+            "reference": "<work>/llmx-p2-x-mxfp4-cpu/cpu-q8-batch-experiment-20260929/cpu-identity.json",
             "reference_sha256": "ba3fb4f55930b9587be3fb1ed725887510da719b412e7caefe1bf71b5e5cd03d",
             "identical": true
           },
@@ -941,7 +941,7 @@
               "decode": "2d09b1846cffd989605130a58c3f8cd6a04ace831c87b79fe6795f9e3ba98b22",
               "greedy": "e9b34cb84769229dd5b9900648ef1563178f9bee06adf353de332ed57389c01c"
             },
-            "reference": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/cpu-q8-batch-experiment-20260929/cpu-8b-identity.json",
+            "reference": "<work>/llmx-p2-x-mxfp4-cpu/cpu-q8-batch-experiment-20260929/cpu-8b-identity.json",
             "reference_sha256": "9df05620587563f0d81ef52a052df7a806a7cc6f5edeccb84037c57040a1b0b7",
             "identical": true
           }
@@ -949,7 +949,7 @@
       }
     },
     "row_qwen3_timing": {
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/cpu-q8-row-batch-experiment-20260929/diagnostic/summary.json",
+      "path": "<work>/llmx-p2-x-mxfp4-cpu/cpu-q8-row-batch-experiment-20260929/diagnostic/summary.json",
       "sha256": "926eecd930ab0d054a2c1dde638e6d53ec238654766a7083a111298299b90071",
       "result": {
         "complete": true,
@@ -1026,7 +1026,7 @@
       }
     },
     "row_qwen35_timing": {
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/cpu-q8-row-batch-experiment-20260929/diagnostic-qwen35/summary.json",
+      "path": "<work>/llmx-p2-x-mxfp4-cpu/cpu-q8-row-batch-experiment-20260929/diagnostic-qwen35/summary.json",
       "sha256": "f2660cb3e24d10925a9db8c7a44100faed74022b75ab5ef3edafd5ad7da15cdf",
       "result": {
         "complete": true,
@@ -1107,7 +1107,7 @@
       "passed": 3,
       "total": 3,
       "seconds": 30.54,
-      "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/cpu-q8-row-batch-experiment-20260929/native.log"
+      "path": "<work>/llmx-p2-x-mxfp4-cpu/cpu-q8-row-batch-experiment-20260929/native.log"
     },
     "precision_final": {
       "native": {
@@ -1120,11 +1120,11 @@
       "cpu_hf": "Both f32 and f16 caches pass all six required real-model fixtures, including Qwen3.5 Q8_0 and Q4_K_M",
       "artifacts": {
         "final_build": {
-          "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/cpu-q8-final-20260929/build-state.json",
+          "path": "<work>/llmx-p2-x-mxfp4-cpu/cpu-q8-final-20260929/build-state.json",
           "sha256": "cd4528195718f84bec6b6f2d6f060c013fac7c0fa4aa14f8b8fbb08a12df64e7"
         },
         "final_validation": {
-          "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/cpu-q8-final-20260929/validation/state.json",
+          "path": "<work>/llmx-p2-x-mxfp4-cpu/cpu-q8-final-20260929/validation/state.json",
           "sha256": "da8b40819740ea53c37a99dcf26fa8fc72195c760e939ade5c56eaad77c1498d"
         }
       }

@@ -6234,22 +6234,22 @@
           "arms": {
             "candidate": {
               "bytes": 13156128,
-              "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/candidate/build/llmx",
+              "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/candidate/build/llmx",
               "revision": "5b2d75403c87d8f3036963e4d868668faff1bcce",
               "sha256": "d6ab6f5b6a4ed343c8e00656d2200bdaca16c59aafd198eac03a15b411f158b4",
               "version": "llmx 0.1.0+unknown numerics a3570786a0d68218"
             },
             "main": {
               "bytes": 13016896,
-              "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/main/build/llmx",
+              "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/main/build/llmx",
               "revision": "e46e72e9047ab87488e008494509a4a9129ea5f2",
               "sha256": "22520d43a5237d7eaa7e72aa459fbd762dfaedf7b3a56ba0582e4029d7ba5f28",
               "version": "llmx 0.1.0+unknown numerics 6f8d73e0490b8d22"
             }
           },
-          "build_result_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/build-result.json",
+          "build_result_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/build-result.json",
           "build_result_sha256": "1d6246a2feada990b116a0f12a3ff1b6349dbecf9f869f0f473a45c134bd1d95",
-          "launch_result_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/launch-result.json",
+          "launch_result_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/launch-result.json",
           "launch_result_sha256": "9eda8bf867e2c44256726f0dabd2c5b944f03e098a2c7678517ec6ff4188af60"
         },
         "calls": [
@@ -11148,15 +11148,15 @@
           "--device",
           "/dev/dri/renderD130",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1:/work:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1:/work:ro",
           "-v",
-          "/zpool1/models/llmx-fixtures/Qwen3-0.6B-Q8_0.gguf:/models/Qwen3-0.6B-Q8_0.gguf:ro",
+          "<pool>/models/llmx-fixtures/Qwen3-0.6B-Q8_0.gguf:/models/Qwen3-0.6B-Q8_0.gguf:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q8_0.gguf:/models/Qwen3.5-0.8B-Q8_0.gguf:ro",
+          "<pool>/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q8_0.gguf:/models/Qwen3.5-0.8B-Q8_0.gguf:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/common-float-split-v1/wide-hf-v1/fixture:/wide:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/common-float-split-v1/wide-hf-v1/fixture:/wide:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/image-main-timing-v1/attempt-01:/out:rw",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/image-main-timing-v1/attempt-01:/out:rw",
           "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
           "sleep",
           "infinity"
@@ -11215,7 +11215,7 @@
         },
         "monitor": {
           "interval_seconds": 2,
-          "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+          "path": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
           "sha256": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf"
         },
         "monitor_exit": 0,
@@ -12674,22 +12674,22 @@
           "arms": {
             "candidate": {
               "bytes": 13156128,
-              "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/candidate/build/llmx",
+              "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/candidate/build/llmx",
               "revision": "5b2d75403c87d8f3036963e4d868668faff1bcce",
               "sha256": "d6ab6f5b6a4ed343c8e00656d2200bdaca16c59aafd198eac03a15b411f158b4",
               "version": "llmx 0.1.0+unknown numerics a3570786a0d68218"
             },
             "main": {
               "bytes": 13016896,
-              "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/main/build/llmx",
+              "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/main/build/llmx",
               "revision": "e46e72e9047ab87488e008494509a4a9129ea5f2",
               "sha256": "22520d43a5237d7eaa7e72aa459fbd762dfaedf7b3a56ba0582e4029d7ba5f28",
               "version": "llmx 0.1.0+unknown numerics 6f8d73e0490b8d22"
             }
           },
-          "build_result_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/build-result.json",
+          "build_result_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/build-result.json",
           "build_result_sha256": "1d6246a2feada990b116a0f12a3ff1b6349dbecf9f869f0f473a45c134bd1d95",
-          "launch_result_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/launch-result.json",
+          "launch_result_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1/launch-result.json",
           "launch_result_sha256": "9eda8bf867e2c44256726f0dabd2c5b944f03e098a2c7678517ec6ff4188af60"
         },
         "calls": [
@@ -13458,15 +13458,15 @@
           "--device",
           "/dev/dri/renderD130",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1:/work:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1:/work:ro",
           "-v",
-          "/zpool1/models/llmx-fixtures/Qwen3-0.6B-Q8_0.gguf:/models/Qwen3-0.6B-Q8_0.gguf:ro",
+          "<pool>/models/llmx-fixtures/Qwen3-0.6B-Q8_0.gguf:/models/Qwen3-0.6B-Q8_0.gguf:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q8_0.gguf:/models/Qwen3.5-0.8B-Q8_0.gguf:ro",
+          "<pool>/llmx-xdev-quant-20261020/q5-tile-isolation-b4c381c8d/gate-models/Qwen3.5-0.8B-Q8_0.gguf:/models/Qwen3.5-0.8B-Q8_0.gguf:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/common-float-split-v1/wide-hf-v1/fixture:/wide:ro",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/common-float-split-v1/wide-hf-v1/fixture:/wide:ro",
           "-v",
-          "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/image-main-timing-repeat-v1/attempt-01:/out:rw",
+          "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/image-main-timing-repeat-v1/attempt-01:/out:rw",
           "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
           "sleep",
           "infinity"
@@ -13525,7 +13525,7 @@
         },
         "monitor": {
           "interval_seconds": 2,
-          "path": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
+          "path": "<work>/llmx-p2-x-mxfp4-cpu/monitor_activity.py",
           "sha256": "b47544d9355e16471bc83308a61c02b5b3beb16002dc8b4e9752caca537a55bf"
         },
         "monitor_exit": 0,

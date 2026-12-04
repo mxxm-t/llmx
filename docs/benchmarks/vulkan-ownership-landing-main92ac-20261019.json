@@ -42,7 +42,7 @@
     "run_id": "c34f8b2e1-gpu0-r2-20261019",
     "started_utc": "2026-10-18T22:39:03.429068Z",
     "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
-    "owner": "XDEV/ownership-main92ac-server-resume",
+    "owner": "ownership-main92ac-server-resume",
     "container_name": "llmx-xdev-server-resume-c34f8b2e1-gpu0-r2-20261019",
     "command": "llmx-server-resume-test device",
     "physical_gpu": 0,

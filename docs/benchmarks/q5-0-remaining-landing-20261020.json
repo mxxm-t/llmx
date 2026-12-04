@@ -645,12 +645,12 @@
     "verification": "Root verified current landing input equality; test execution retains exact711b92250 naming."
   },
   "raw_remote_roots": [
-    "/zpool1/llmx-xdev-quant-20261020/q50-remaining-landing-711b92250",
-    "/zpool1/llmx-xdev-quant-20261020/q50-remaining-landing-canonical-711b92250",
-    "/zpool1/llmx-xdev-quant-20261020/q50-mxfp4-prerequisite-continuation-711b92250",
-    "/zpool1/llmx-xdev-quant-20261020/q50-server-tmpfs-continuation-711b92250",
-    "/zpool1/llmx-xdev-quant-20261020/q50-server-disk-continuation-711b92250",
-    "/zpool1/llmx-xdev-quant-20261020/q5-0-a1fc99258/native-f32-control-build"
+    "<pool>/llmx-xdev-quant-20261020/q50-remaining-landing-711b92250",
+    "<pool>/llmx-xdev-quant-20261020/q50-remaining-landing-canonical-711b92250",
+    "<pool>/llmx-xdev-quant-20261020/q50-mxfp4-prerequisite-continuation-711b92250",
+    "<pool>/llmx-xdev-quant-20261020/q50-server-tmpfs-continuation-711b92250",
+    "<pool>/llmx-xdev-quant-20261020/q50-server-disk-continuation-711b92250",
+    "<pool>/llmx-xdev-quant-20261020/q5-0-a1fc99258/native-f32-control-build"
   ],
   "evidence_manifest": {
     "path": "build-quant-resume-20261020/q50-final-landing-evidence/sha256-manifest.json",

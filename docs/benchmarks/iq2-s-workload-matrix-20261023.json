@@ -2586,11 +2586,11 @@
       "-e",
       "LD_LIBRARY_PATH=/ref/build-r2/bin",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/build:/b:ro",
+      "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/build:/b:ro",
       "-v",
-      "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929:/ref:ro",
+      "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929:/ref:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/models/Qwen_Qwen3-0.6B-IQ2_M.gguf:/model.gguf:ro",
+      "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/models/Qwen_Qwen3-0.6B-IQ2_M.gguf:/model.gguf:ro",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "sleep",
       "infinity"
@@ -4090,7 +4090,7 @@
       "11-v4.stderr": "d2ef32b445833adb25e268e763a99565f099ce153bf2535634221615e8b8de5a"
     }
   },
-  "rig_path": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/workload-matrix-v4",
+  "rig_path": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/workload-matrix-v4",
   "source_runtime": "Retained direct-grid-v4; v9/v10 experiments not adopted.",
   "assessment": {
     "decision": "Retain v4 for remaining landing qualification under the existing whole-workload performance-tradeoff rule; no universal or both-phase mx floor pass is claimed.",

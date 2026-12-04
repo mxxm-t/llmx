@@ -773,13 +773,13 @@
       "-e",
       "LD_LIBRARY_PATH=/ref/build-r2/bin",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/build:/before:ro",
+      "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/build:/before:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/two-row-stream-v10/build:/b:ro",
+      "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/two-row-stream-v10/build:/b:ro",
       "-v",
-      "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929:/ref:ro",
+      "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929:/ref:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/models/Qwen_Qwen3-0.6B-IQ2_M.gguf:/model.gguf:ro",
+      "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/models/Qwen_Qwen3-0.6B-IQ2_M.gguf:/model.gguf:ro",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "sleep",
       "infinity"
@@ -1437,6 +1437,6 @@
   },
   "isa_statistics": "quantize_x: Driver pipeline hash=8351069262032586326 SGPRs=32 VGPRs=16 Spilled SGPRs=0 Spilled VGPRs=0 Code size=3128 LDS size=0 Scratch size=0 Subgroups per SIMD=10 Combined inputs=0 Combined outputs=0 Hash=2065379696 Instructions=590 Copies=86 Branches=44 Latency=1577 Inverse Throughput=608 VMEM Clause=3 SMEM Clause=3 Pre-Sched SGPRs=19 Pre-Sched VGPRs=14 VALU=399 SALU=121 VMEM=3 SMEM=3 VOPD=0\nmatmul_row_iq2_s_dot_1col: Driver pipeline hash=8642922624498229693 SGPRs=80 VGPRs=48 Spilled SGPRs=0 Spilled VGPRs=0 Code size=27768 LDS size=0 Scratch size=0 Subgroups per SIMD=5 Combined inputs=0 Combined outputs=0 Hash=3903518431 Instructions=5169 Copies=125 Branches=33 Latency=123037 Inverse Throughput=78665 VMEM Clause=215 SMEM Clause=24 Pre-Sched SGPRs=49 Pre-Sched VGPRs=37 VALU=4118 SALU=219 VMEM=405 SMEM=31 VOPD=0\n",
   "isa_local_path": "build-quant-resume-20261020\\iq2-row-isa-two-row-stream-20261023",
-  "isa_rig_path": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/row-isa-two-row-stream-v10",
+  "isa_rig_path": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/row-isa-two-row-stream-v10",
   "interpretation": "VGPR allocation fell from v9 64 to 48 and static subgroup capacity rose from4 to5, no spills. Decode worsened versus matched v4. Register reduction did not recover performance; static occupancy alone does not explain runtime cost."
 }

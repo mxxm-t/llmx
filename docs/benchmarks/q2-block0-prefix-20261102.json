@@ -321,6 +321,6 @@
     "hf_exact_halfways": 253
   },
   "precision_contract": "PRECISION.md allows either neighbor within float rounding of half a step. Fixed device rules still apply.",
-  "raw_evidence": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-block0-prefix-20261102",
+  "raw_evidence": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-block0-prefix-20261102",
   "remaining": "Released-model ranking/NLL failures and other merge gates remain open. One HF-only first-norm reduction control is proposed, not yet run."
 }

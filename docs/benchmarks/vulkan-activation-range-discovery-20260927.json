@@ -69,7 +69,7 @@
   "public_failed_values": 936,
   "public_oracle": "Raw Q8_0 identity matrix, original float input; error <= 0.50001*max(peak/127,denorm_min) + 3e-7*abs(input)",
   "archive": {
-    "path": "/opt/claude-work/llmx-p2-x-mxfp4-vulkan/vulkan-activation-range-discovery-20260927.tar.gz",
+    "path": "<work>/llmx-p2-x-mxfp4-vulkan/vulkan-activation-range-discovery-20260927.tar.gz",
     "sha256": "3841dfc2ed706ec4b3fb61d0d77cf98bafcc4127a739d6bfbf27b35fefcdd4dd",
     "size": 2350823
   },

@@ -7,7 +7,7 @@
   "screens": {
     "iq2_xxs": {
       "execution_sha256": "6669bdf653b78c2ce2a6b52b5bf3d9572bdee7ad1cd4820dc41c9bb2dcc5aac6",
-      "source_directory": "C:/Users/Marko/Desktop/Projects/llmx/build-quant-resume-20261020/iq2-pair-operators-v1/address-broad-v1-iq2_xxs",
+      "source_directory": "<home>/Desktop/Projects/llmx/build-quant-resume-20261020/iq2-pair-operators-v1/address-broad-v1-iq2_xxs",
       "artifact_hashes": {
         "1-candidate.stdout": "ba8efe757797f4071bcf5ee4ae6b53314d59d93523a54b41d769447c2114d44f",
         "18-mx.stderr": "26c010a87d830c3ecdce9d1c8b191b111aa062d6ca141f2bf8e2dd12b04be5df",
@@ -1902,7 +1902,7 @@
     },
     "iq2_xs": {
       "execution_sha256": "b1236f62b75d7a4de66e442534cd3f5e692ba3c36427f4259ba88f630e6e89d8",
-      "source_directory": "C:/Users/Marko/Desktop/Projects/llmx/build-quant-resume-20261020/iq2-pair-operators-v1/address-broad-v1-iq2_xs",
+      "source_directory": "<home>/Desktop/Projects/llmx/build-quant-resume-20261020/iq2-pair-operators-v1/address-broad-v1-iq2_xs",
       "artifact_hashes": {
         "13-candidate.stderr": "9f2830e305dd9e24500367cf81bc998e01c1c0f55570a1bfc007e4a7fd9535a1",
         "25-candidate.stdout": "1609a69fd666b0bb2395e30a366cc897de4a1c659a43bcfb25a105ff60598bdf",

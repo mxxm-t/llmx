@@ -1,7 +1,7 @@
 {
   "source": "225b9d9d6f3c98521ac3621f02bd640bba3334f9",
   "binary_sha256": "883cc8a0739c9d0c0651b4b1f21119dd73416c89f3c3d737aff3e0c22dbbf7a4",
-  "remote_logs": "/zpool1/llmx-p2-dashboard-landing-20261023/logs",
+  "remote_logs": "<pool>/llmx-p2-dashboard-landing-20261023/logs",
   "logs": {
     "cpu-ctest-v1.log": "fe3e60c838f6d523c1a41b43500f98db88f4f24909ce390df2ead488e95f86d0",
     "hub-transport-diagnostic-v2-exec.log": "9b8dbad2a73a6e521f7b9e544cac47beb5b090e6bb0005811140b704b7ce7b02",

@@ -5,7 +5,7 @@
     "started": "2026-10-24T07:29:24.247050+00:00",
     "feature": "iq1",
     "head": "e054989586b8d0db148f979737f50538cd3e3769",
-    "binary": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq1-d0c-20261024\\build-integration\\Release\\llmx.exe",
+    "binary": "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq1-d0c-20261024\\build-integration\\Release\\llmx.exe",
     "binary_sha256": "0d64e13e1e86d5f771641363de1fd2d3fc4c50d03a11601f4973533a8da37706",
     "version": "llmx 0.1.0+ge8e1dacc817c.dirty numerics 98bf6b691a333807",
     "source_sha256": {

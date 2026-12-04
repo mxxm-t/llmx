@@ -1259,7 +1259,7 @@
           "build-quant-resume-20261020/iq3-s",
           "worktrees/iq3-s-20261021"
         ],
-        "rig_root": "/zpool1/llmx-xdev-quant-20261020/iq3-s-20261021",
+        "rig_root": "<pool>/llmx-xdev-quant-20261020/iq3-s-20261021",
         "rig_search": "find maxdepth5 regular files *wbf16*.txt (metadata only)",
         "matching_files_found": 0,
         "limits": "No matching BF16 weight generic ISA found in these owned retained landing locations. Older IQ3 lookup probes contain float-activation BF16 variants, not BF16-weight tiles; not interchangeable."

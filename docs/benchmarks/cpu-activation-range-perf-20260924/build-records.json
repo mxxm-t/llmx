@@ -4,9 +4,9 @@
     "command": [
       "cmake",
       "-S",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924",
       "-B",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build",
       "-G",
       "Visual Studio 18 2026",
       "-A",
@@ -19,7 +19,7 @@
     "command": [
       "cmake",
       "--build",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build",
       "--config",
       "Release",
       "--target",
@@ -34,7 +34,7 @@
     "command": [
       "cmd",
       "/c",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\build-harness-base.cmd"
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\build-harness-base.cmd"
     ],
     "exit": 0
   },
@@ -43,9 +43,9 @@
     "command": [
       "cmake",
       "-S",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924",
       "-B",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build",
       "-G",
       "Visual Studio 18 2026",
       "-A",
@@ -58,7 +58,7 @@
     "command": [
       "cmake",
       "--build",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build",
       "--config",
       "Release",
       "--target",
@@ -73,7 +73,7 @@
     "command": [
       "cmd",
       "/c",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\build-harness-candidate.cmd"
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\build-harness-candidate.cmd"
     ],
     "exit": 0
   },
@@ -82,9 +82,9 @@
     "command": [
       "cmake",
       "-S",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924",
       "-B",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build",
       "-G",
       "Visual Studio 18 2026",
       "-A",
@@ -97,7 +97,7 @@
     "command": [
       "cmake",
       "--build",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build",
       "--config",
       "Release",
       "--target",
@@ -112,7 +112,7 @@
     "command": [
       "cmd",
       "/c",
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\build-harness-layout.cmd"
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\build-harness-layout.cmd"
     ],
     "exit": 0
   }

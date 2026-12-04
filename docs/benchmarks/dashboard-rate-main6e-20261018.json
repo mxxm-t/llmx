@@ -59,7 +59,7 @@
     "version.txt": "5edc3f257b69f901e97ff38d69bf910ab901fefe8c6dadc055365b3450758ece",
     "vulkan-config.txt": "5a0c9bea1e0f3b82459f750268dc81e9bf98dd1b1073fa1033a5506c01f9a113"
   },
-  "local_evidence_root": "C:/Users/Marko/Desktop/Projects/llmx/build-live-dashboard-final-rig-20261017/dashboard-rate-rig-build-preparation/main6e/collected-build-logs",
+  "local_evidence_root": "<home>/Desktop/Projects/llmx/build-live-dashboard-final-rig-20261017/dashboard-rate-rig-build-preparation/main6e/collected-build-logs",
   "runtime_checks": {
     "native": {
       "result": "PASS",
@@ -91,7 +91,7 @@
         "server-spec.stdout": "3d2d8247a5bafbf2a0ea1dfe8c4f2a8ab9afa9e0a35924119cefc18c6bfc40e3",
         "server-passes-cpu.stderr": "200e3444d5001c1dbf562a6c724467bba98a26bd1201824b0536e97b559da513"
       },
-      "evidence": "C:/Users/Marko/Desktop/Projects/llmx/build-live-dashboard-final-rig-20261017/dashboard-rate-rig-build-preparation/main6e/focused-validation/collected-native"
+      "evidence": "<home>/Desktop/Projects/llmx/build-live-dashboard-final-rig-20261017/dashboard-rate-rig-build-preparation/main6e/focused-validation/collected-native"
     },
     "identity": {
       "result": "PASS",
@@ -127,7 +127,7 @@
         "chat-after.stderr": "979d5ff96e8d8ccef9a9ef484b434b769a112f0602f9b36e5a5a075eb4ec08d5",
         "raw-after.stdout": "bf5779798fffa3e5c83a6bd898245dda22afeb6d0fb459035ab010ea0dc01949"
       },
-      "evidence": "C:/Users/Marko/Desktop/Projects/llmx/build-live-dashboard-final-rig-20261017/dashboard-rate-rig-build-preparation/main6e/focused-validation/collected-identity"
+      "evidence": "<home>/Desktop/Projects/llmx/build-live-dashboard-final-rig-20261017/dashboard-rate-rig-build-preparation/main6e/focused-validation/collected-identity"
     },
     "gpu_server": {
       "result": "PASS",
@@ -144,7 +144,7 @@
       "logs": {
         "run.log": "a093c53709afcaf7da3a3944f82766bef47d5e3b86265dc12d2ef5c8ed1ae68e"
       },
-      "evidence": "C:/Users/Marko/Desktop/Projects/llmx/build-live-dashboard-final-rig-20261017/dashboard-rate-rig-build-preparation/main6e/focused-validation/collected-gpu-server"
+      "evidence": "<home>/Desktop/Projects/llmx/build-live-dashboard-final-rig-20261017/dashboard-rate-rig-build-preparation/main6e/focused-validation/collected-gpu-server"
     }
   },
   "documentation": {

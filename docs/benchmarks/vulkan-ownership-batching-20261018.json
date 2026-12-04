@@ -38,7 +38,7 @@
   "evidence": {
     "local_result": "build-live-dashboard-final-rig-20261017/ownership-batching-linux-build-result.json",
     "local_result_sha256": "2587d287326914faded1b7d2b419c36129d0a1b871c415176e75260c5b3a2829",
-    "remote_build_log": "/zpool1/llmx-xdev-vulkan-ownership-20261018/batching-e2c3f372/evidence/build.log",
+    "remote_build_log": "<pool>/llmx-xdev-vulkan-ownership-20261018/batching-e2c3f372/evidence/build.log",
     "remote_build_log_sha256": "7c299b33fecdc99acaa39734e55598334f05ac357f74835b0de229b1452dc30d",
     "start_record_sha256": "79c7bbadebb3a5c21f3172f21d2914ec5adc38d9423edad457025290b22dbd31"
   },
@@ -419,7 +419,7 @@
       "host_mem_available_bytes": 8702877696,
       "host_disk_available_bytes": 407605608448,
       "container_id": "e0f40e0cab21e3c222856589290b18fac309ebe31975f85da6f228e2f412b3ef",
-      "owner_label": "XDEV/ownership-batching",
+      "owner_label": "ownership-batching",
       "cleanup": {
         "stop_exit_code": 0,
         "remove_exit_code": 0,
@@ -639,7 +639,7 @@
     },
     "matrix_run": {
       "scope": "Identity-only comparison between the fixed and batching tools; not a performance run or released Flash qualification.",
-      "remote_root": "/zpool1/llmx-xdev-vulkan-ownership-20261018/identity-batching-e2c3f372-20261018/identity",
+      "remote_root": "<pool>/llmx-xdev-vulkan-ownership-20261018/identity-batching-e2c3f372-20261018/identity",
       "source_heads": {
         "fixed": "235dbedeb216d689f747973520f9f585e4cef3e5",
         "batching": "e2c3f372283088217bbe86e9d746e35c7e00c74d"
@@ -711,7 +711,7 @@
       "binary_sha256": "115c4f86ae6b9a27cbdcb3a8a6735b71e233779ee99c85079581d9e1fa5653ef",
       "version": "llmx 0.1.0+g63db195976dd numerics 6003827c2db486b3",
       "machine": "CPUs 12/13, 4 GiB memory and swap, no GPU devices or network",
-      "remote_evidence_root": "/zpool1/llmx-xdev-vulkan-ownership-20261018/layout64",
+      "remote_evidence_root": "<pool>/llmx-xdev-vulkan-ownership-20261018/layout64",
       "build_container_id": "c8f4b30dd102a72a0ccb0f78ac947adff0396d1628327f34b782e5fbe671eb67",
       "container_absent_after_cleanup": true
     },

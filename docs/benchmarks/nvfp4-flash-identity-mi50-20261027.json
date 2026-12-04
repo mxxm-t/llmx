@@ -2,7 +2,7 @@
   "schema": "nvfp4-flash-identity-mi50-v1",
   "passed": false,
   "status": "Complete captures, failed exact identity. No limits changed.",
-  "remote_root": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-flash-identity-v3",
+  "remote_root": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/routed-flash-identity-v3",
   "execution_sha256": "62dc92d880da356ed9379e62b3252b0155d250115b62aedd427d937fbd565997",
   "plan_sha256": "e4c0283bebc7adc04c9460523304dbff3d494b4f783d0231e00de3b828829ef0",
   "arms": {

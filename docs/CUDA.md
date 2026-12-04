@@ -101,7 +101,7 @@ Every kernel form within 8 times the best pick's time is also timed at halved bl
 NVLink and NVSwitch take transport 1 unchanged and the form timing picks per size; a context reaches at most eight peers, so an all-peer group is at most nine cards on every NVIDIA card, and host writes are the fast transport past that.
 Hopper's asynchronous copies do not enter the collective.
 A bridgeless GeForce pair refuses peer access, so a session on one proves transports 2 and 3 only, and peer writes on CUDA wait for the NVLink session.
-On two RTX 3090s without a bridge (2026-11-16, gitea cuda/step6-split 9f254dd5) the join took pulls from 81920 floats a sum and the host-written wrap or chain below, and held 80 MiB of pinned host memory for Qwen3.6-27B's largest sums.
+On two RTX 3090s without a bridge (2026-11-16, the mirror cuda/step6-split 9f254dd5) the join took pulls from 81920 floats a sum and the host-written wrap or chain below, and held 80 MiB of pinned host memory for Qwen3.6-27B's largest sums.
 There host writes did not make a group of two beat the layer split: on Qwen3.6-27B Q4_K_M at int8 the group read 485.9 against 535.6 tok/s at pp512 and 14.0 against 21.9 at tg128, about 128 sums a token at 0.17 ms each.
 Layer-split handoffs use the shared counters in coherent host memory with the driver's stream wait and write calls, and need no peer access.
 
@@ -195,7 +195,7 @@ ROCm does not build the tensor-core body (`GPU_IMMA8`), so MI300X's int8 tile st
 ## BF16 prompt tile
 
 CUDA advertises f16, f32 and int8, so a BF16 file runs in the F16 class: exact weights, activations rounded to binary16, F32 sums.
-Without a tile its prompts took the exact F32 rows (`exact_rows`, no tensor cores): Qwen3-0.6B pp512 and pp2048 TTFT were 172 and 754 ms on one RTX 3090 against vLLM's 38 and 72 (CUDA104, 2026-11-21).
+Without a tile its prompts took the exact F32 rows (`exact_rows`, no tensor cores): Qwen3-0.6B pp512 and pp2048 TTFT were 172 and 754 ms on one RTX 3090 against vLLM's 38 and 72 (2026-11-21).
 `bf16_tile` (`kernels/int16.gpu`, kernel `llmx_bf16_tile`) runs those prompts on TF32 tensor cores (`mma_tf32`, m16n8k8, `port.h`): a BF16 weight widens to TF32 exactly and a binary16 activation does too, so the instruction reads exactly the class's inputs.
 Converting the weights to binary16 instead would lose BF16's range below 2^-17 and above 65504, and BF16 inputs would be the BF16 class, which CUDA does not advertise.
 Each 8-value group's product starts from zero and is added to the F32 sum in k order, so a row's bits depend on nin alone, as on the F16 tile; decode columns of a call keep the exact rows (`half_product`).
@@ -218,7 +218,7 @@ Where a product's 16-output groups reach the device's compute units, `bf16_cols<
 Narrower products, whose warps would leave SMs without one, take `bf16_cols_wide<NT>` (`_cols2_wide`, `_cols4_wide`): a block of 16 warps takes 16 outputs, its warps the groups in turn, and adds their products to the sums in k order behind a barrier, so an output has the same bits on either build.
 The wide build takes a call of up to six projections of one X (`TileCall`), each starting on its own block, so a group call of decode rows at 9 to 16 rows (q, k and v, or gate and up) is one launch where the wide build is faster: under one 16-output block a compute unit, or 3 to 5 blocks a compute unit at 9 to 16 rows (3 to 4 for one projection, as the warp build's shared-memory ring leaves it 3 blocks an SM and the wide build wins only the start of its second wave), where an RTX 3090 timed q|k|v at 17.0 us against 23.0 for three calls and gate|up at 21.1 against 26.2 (docs/DEVICE-TUNING.md, Session S171 microbenchmarks and profile).
 `cuda-sass` requires LDGSTS, LDSM and HMMA in `_cols2` and `_cols4`, and HMMA in the wide builds.
-On one RTX 3090 at 16 rows the products of Qwen3-0.6B's shapes measured 8.84 us at 2048 outputs by 1024 inputs, 7.23 at 1024 by 1024, 10.71 at 1024 by 2048, 12.78 at 3072 by 1024 and 15.07 at 1024 by 3072 (CUDA168, S164).
+On one RTX 3090 at 16 rows the products of Qwen3-0.6B's shapes measured 8.84 us at 2048 outputs by 1024 inputs, 7.23 at 1024 by 1024, 10.71 at 1024 by 2048, 12.78 at 3072 by 1024 and 15.07 at 1024 by 3072 (S164).
 A call of one row takes it too, so one sequence's decode steps have the bits it has among several, and the head's columns take it as its prompt rows take the tile.
 Its calibration record and bound are in docs/PRECISION.md (BF16 group sums of the CUDA BF16 tile).
 Only targets from sm_80 have the instructions, so `GPU_FLOAT_MMA` is 0 for older targets and under HIP and their modules lack the tile, which the backend then leaves unloaded: BF16 prompts on Turing and Volta and on AMD keep the exact rows, and `--dtype bf16` falls back to F32 there.

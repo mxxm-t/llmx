@@ -2,7 +2,7 @@
   "date": "2026-10-24",
   "scope": "Cache-only 247-token batched diagnosis, not full default, per-token, windowed, depth or quant qualification. No limits changed.",
   "audit_receipt": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hf-short-kv-control-prep-v1\\run-40086709967\\control-audit.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hf-short-kv-control-prep-v1\\run-40086709967\\control-audit.json",
     "sha256": "de5c99a679a27ab8bb44b836f60f000f1f8d0ff307e6694806f097eea4fbd233"
   },
   "run": 40086709967,
@@ -32,7 +32,7 @@
       "ci_status": "failed",
       "ci_error": "KeyError('reference_revision')",
       "control_receipt": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hf-short-kv-control-prep-v1\\run-40086709967\\tq-kv-control-tq1-0\\tq1-0\\tq1-0-file-exact\\kv-storage-control.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hf-short-kv-control-prep-v1\\run-40086709967\\tq-kv-control-tq1-0\\tq1-0\\tq1-0-file-exact\\kv-storage-control.json",
         "sha256": "3ab2c18c5f8f6a3c641b02af606824ad4189c744b4298f1fb179b802a8020e65"
       },
       "source": {
@@ -100,7 +100,7 @@
       "ci_status": "failed",
       "ci_error": "KeyError('reference_revision')",
       "control_receipt": {
-        "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hf-short-kv-control-prep-v1\\run-40086709967\\tq-kv-control-tq2-0\\tq2-0\\tq2-0-file-exact\\kv-storage-control.json",
+        "path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-hf-short-kv-control-prep-v1\\run-40086709967\\tq-kv-control-tq2-0\\tq2-0\\tq2-0-file-exact\\kv-storage-control.json",
         "sha256": "ee340b8eb17779c7886a1cb9e38dbb741f168e3125bae2267569a186c84bac15"
       },
       "source": {

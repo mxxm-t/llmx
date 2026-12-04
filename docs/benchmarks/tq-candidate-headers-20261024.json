@@ -43,7 +43,7 @@
         }
       ],
       "payload_qualification": "Downloaded with llmx pull --parallel 4, independently SHA256 verified, CPU CLI info passed. Runtime/HF checks pending.",
-      "local_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-model-cache\\models--Majipa--Qwen3-0.6B-GGUF-Quantized\\snapshots\\6df0b3e98df0fd81c85f3eb94215c1aa50470b53\\Qwen3-0.6B-TQ1_0.gguf",
+      "local_path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-model-cache\\models--Majipa--Qwen3-0.6B-GGUF-Quantized\\snapshots\\6df0b3e98df0fd81c85f3eb94215c1aa50470b53\\Qwen3-0.6B-TQ1_0.gguf",
       "verified_payload_sha256": "e505d615403d960c79f3a970912c61e41bf32f33e0ec29060fe265fbabdc9812"
     },
     {
@@ -85,11 +85,11 @@
         }
       ],
       "payload_qualification": "Downloaded with llmx pull --parallel 4, independently SHA256 verified, CPU CLI info passed. Runtime/HF checks pending.",
-      "local_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-model-cache\\models--Majipa--Qwen3-0.6B-GGUF-Quantized\\snapshots\\6df0b3e98df0fd81c85f3eb94215c1aa50470b53\\Qwen3-0.6B-TQ2_0.gguf",
+      "local_path": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-model-cache\\models--Majipa--Qwen3-0.6B-GGUF-Quantized\\snapshots\\6df0b3e98df0fd81c85f3eb94215c1aa50470b53\\Qwen3-0.6B-TQ2_0.gguf",
       "verified_payload_sha256": "047d7f218e106cbd421c21e6f2a81b188cf6f47bcc1044e5cc0be5d194ac3f0a"
     }
   ],
-  "raw_archive": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-model-header-inventory-20261024\\inventory.json",
+  "raw_archive": "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\tq-model-header-inventory-20261024\\inventory.json",
   "raw_bytes": 135025,
   "raw_sha256": "49df312fa90d3705c62a13afdbe9af75514e6e29b866b6ce3fdfca95bc3fcfe8"
 }

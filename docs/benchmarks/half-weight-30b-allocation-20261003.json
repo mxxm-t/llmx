@@ -5,10 +5,10 @@
   "performance_claim": false,
   "source_head": "e98453f9e5627f055e79ab7f702e5096ff6bd712",
   "argv": [
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe",
     "bench",
     "--model",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
     "--device",
     "vulkan:0",
     "--threads",
@@ -33,7 +33,7 @@
     "31"
   ],
   "model": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
+    "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-fixture-20261002\\models\\Qwen3-30B-A3B-UD-Q8_K_XL.gguf",
     "bytes": 35989944896,
     "sha256": "25693e28926e2277d9edd0f55d33ddb6fea8f10e344105b02e4bf328f37f1c3a"
   },
@@ -126,15 +126,15 @@
     "raw_sha256": "5150e69aea1b1ebc5014e175c7656bcd8c565cedb1cccb215fc654c42beee415"
   },
   "unchanged_artifacts": {
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe": {
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-regression-20261003\\candidate-e98453f9\\build\\Release\\llmx.exe": {
       "expected": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512",
       "actual": "fac4a98ccdc7946f4eecb59c467a741ddc91825df175b4060bf15fad85dfd512"
     },
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-allocation-diagnostic\\vk_layer_settings.txt": {
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-allocation-diagnostic\\vk_layer_settings.txt": {
       "expected": "2ecf51bc72ed80c815eb62c3b09b5502038fca321074e5b9e7c442d870a76bf6",
       "actual": "2ecf51bc72ed80c815eb62c3b09b5502038fca321074e5b9e7c442d870a76bf6"
     },
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu31-prep\\memory.py": {
+    "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-perf-20261003\\windows-30b-cpu31-prep\\memory.py": {
       "expected": "86a690ceb5e4064975041c9ce81d5a6276c652a3f0fd547bf20067e16fd8756f",
       "actual": "86a690ceb5e4064975041c9ce81d5a6276c652a3f0fd547bf20067e16fd8756f"
     },

@@ -2,8 +2,8 @@
 # laneH.sh: the stage balance of the two-MI50 layer split (rocm-smi GPU[0] and GPU[1]), llmx main at 16, 32 and 64 users with the layers moved toward stage 0,
 # which the traces show idle while stage 1 runs the head and, in Q4_K_M, the heavier Q6_K layers; interleaved with the equal split: equal, moved, moved further, equal.
 LANE=${LANE:-h}; SMI=${SMI:-"0 1"}; RENDERS=${RENDERS:-136,137}
-O=/opt/claude-work/llmx-p2-perf2/jobs/lane-$LANE
-source /opt/claude-work/llmx-p2-perf2/lib.sh
+O=<work>/llmx-p2-perf2/jobs/lane-$LANE
+source <work>/llmx-p2-perf2/lib.sh
 clocks_high
 HI="16 32 64"
 llmx_arm q8-eq main q8 "$HI" "" ""

@@ -289,7 +289,7 @@
     "All three ordinary-before, SQTT and ordinary-after calls passed the exact-output oracle. Captured timing is not compared as a speed result.",
     "Raw activity and capture output are retained. The analyzer used CPU 2 with no GPU device."
   ],
-  "raw_rig_path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-train-20261026/combined-main7ac-20261026/current-p128-sqtt-v2",
+  "raw_rig_path": "<pool>/llmx-xdev-quant-20261020/nvfp4-train-20261026/combined-main7ac-20261026/current-p128-sqtt-v2",
   "capture_container_removed": true,
   "analyzer_removed": true
 }

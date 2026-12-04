@@ -772,13 +772,13 @@
       "-e",
       "LD_LIBRARY_PATH=/ref/build-r2/bin",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/build:/before:ro",
+      "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/direct-grid-v4/build:/before:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/two-row-v9/build:/b:ro",
+      "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/two-row-v9/build:/b:ro",
       "-v",
-      "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929:/ref:ro",
+      "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-vulkan-reference-20260929:/ref:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/models/Qwen_Qwen3-0.6B-IQ2_M.gguf:/model.gguf:ro",
+      "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/models/Qwen_Qwen3-0.6B-IQ2_M.gguf:/model.gguf:ro",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "sleep",
       "infinity"
@@ -1437,6 +1437,6 @@
   },
   "isa_statistics": "quantize_x: Driver pipeline hash=8351069262032586326 SGPRs=32 VGPRs=16 Spilled SGPRs=0 Spilled VGPRs=0 Code size=3128 LDS size=0 Scratch size=0 Subgroups per SIMD=10 Combined inputs=0 Combined outputs=0 Hash=2065379696 Instructions=590 Copies=86 Branches=44 Latency=1577 Inverse Throughput=608 VMEM Clause=3 SMEM Clause=3 Pre-Sched SGPRs=19 Pre-Sched VGPRs=14 VALU=399 SALU=121 VMEM=3 SMEM=3 VOPD=0\nmatmul_row_iq2_s_dot_1col: Driver pipeline hash=15230898703929536031 SGPRs=80 VGPRs=64 Spilled SGPRs=0 Spilled VGPRs=0 Code size=27644 LDS size=0 Scratch size=0 Subgroups per SIMD=4 Combined inputs=0 Combined outputs=0 Hash=4134820102 Instructions=5146 Copies=119 Branches=33 Latency=109723 Inverse Throughput=78713 VMEM Clause=189 SMEM Clause=25 Pre-Sched SGPRs=49 Pre-Sched VGPRs=51 VALU=4120 SALU=211 VMEM=405 SMEM=31 VOPD=0\n",
   "isa_local_path": "build-quant-resume-20261020\\iq2-row-isa-two-row-20261023",
-  "isa_rig_path": "/zpool1/llmx-xdev-quant-20261020/iq2-s-20261023/row-isa-two-row-v9",
+  "isa_rig_path": "<pool>/llmx-xdev-quant-20261020/iq2-s-20261023/row-isa-two-row-v9",
   "interpretation": "Actual static VGPR allocation rises 48 to 64 and reported subgroup capacity falls 5 to 4, with no spills. This supports register pressure as a concern; it does not measure achieved occupancy or establish sole causation of the model timing difference."
 }

@@ -3,16 +3,16 @@
   "scope": "Released Qwen3-8B Q2_0 short file-exact logits and PPL on MI50 Vulkan; no chat or 16K claim",
   "checkpoint": "595116cad",
   "candidate": {
-    "binary": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/tree32-native-build/results/build-J/llmx",
+    "binary": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/tree32-native-build/results/build-J/llmx",
     "sha256": "95b6fddb8e767ecfb7a67a47c4acd7eeeceff550615ee9e19c8ae90dcf20b70a",
     "version": "llmx 0.1.0+unknown numerics cd781581f6a20c9b",
     "build_receipt_sha256": "6a9ac7ee72183a69e2befa02e9121aee01dba32eda57b985fef6cb521376df08",
     "build_plan_sha256": "742d51526a5320c01a6888ec7a027e60bd40242e8dc930a638f9efdccdc30133",
-    "build_receipt": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/tree32-file-exact-short/candidate-build-receipt.json",
-    "build_plan": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/tree32-file-exact-short/candidate-build-plan.json"
+    "build_receipt": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/tree32-file-exact-short/candidate-build-receipt.json",
+    "build_plan": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/tree32-file-exact-short/candidate-build-plan.json"
   },
   "source": {
-    "root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/tree32-native-build/results/source-J",
+    "root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/tree32-native-build/results/source-J",
     "archive_sha256": "e73ac81bd1ebd49ca87e5be49d5bbceb86ab154d8da515bca775d22f11097afe",
     "source_manifest_sha256": "c29931d68be0dd87dff77a299120381a4132f2100c05478cf34626b34dfdc0aa",
     "consumer_pins": {
@@ -30,7 +30,7 @@
   },
   "model": {
     "file": "Qwen3-8B-Q2_0-grid-mse.gguf",
-    "source": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-convert-v1/out-convert-v2/Qwen3-8B-Q2_0-grid-mse.gguf",
+    "source": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-convert-v1/out-convert-v2/Qwen3-8B-Q2_0-grid-mse.gguf",
     "sha256": "3882b2cf5ace23cc984891d9fc697f1c317a06a2f3e68d12e974cbd3de4353c5",
     "bytes": 2310747584
   },

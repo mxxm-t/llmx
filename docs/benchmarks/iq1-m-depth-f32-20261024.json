@@ -108,7 +108,7 @@
     }
   },
   "source_and_binary_pins": {
-    "capture_runtime_source": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1/source",
+    "capture_runtime_source": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1/source",
     "capture_runtime_checkpoint": "integrated-v1/recovery-v1/build",
     "capture_runtime_cli_sha256": "166c219585c2025d9dd4c6e586f572394ef0a5834f465034b373c2969602119e",
     "capture_runtime_vulkan_library_sha256": "4558721999a083e7ca2c3029ed30160c5c3dd13cfef59172bd7038d754bd720f",
@@ -170,7 +170,7 @@
     "comparison_sha256": "6e5892739cfbbafc91d1238d75883cfd9ed83ce1e7f464438805960021924277",
     "execution_sha256": "f13fbf29dc46daba59279ba357ee1748181677f7def89296f459ed5ef968cb5d",
     "container_log_sha256": "dd90e2ac721e9ce77dc9909e554f8c90543c24706e4d34d0c2bf586be419cdf6",
-    "remote_output": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/comparison-results/iq1-f32-depth-compare-m-v1/m-only-20261023T215908Z",
+    "remote_output": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/comparison-results/iq1-f32-depth-compare-m-v1/m-only-20261023T215908Z",
     "passed": true,
     "exit": 0,
     "removed": true,

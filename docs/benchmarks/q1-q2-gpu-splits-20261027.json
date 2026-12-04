@@ -4571,8 +4571,8 @@
       "9": 1
     }
   },
-  "raw_rig_attempt": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/gpu-split-v1/attempt-v3",
-  "raw_rig_output": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/gpu-split-v1/attempt-v3/out",
+  "raw_rig_attempt": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/gpu-split-v1/attempt-v3",
+  "raw_rig_output": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/gpu-split-v1/attempt-v3/out",
   "report_source_worktree": "/opt/q1-q2/source",
   "source_hash_check": {
     "tests/block_fixture.py": {

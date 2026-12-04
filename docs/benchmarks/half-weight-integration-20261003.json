@@ -35,7 +35,7 @@
   },
   "reports": {
     "windows": {
-      "report_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\complete.json",
+      "report_path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\complete.json",
       "report_sha256": "42bfce57135403c52dc6028bf1627c99bd8e4a7f49e29c12036de58c41805b02",
       "result": {
         "pid": 45404,
@@ -46,11 +46,11 @@
           {
             "name": "configure",
             "argv": [
-              "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\site-packages\\cmake\\data\\bin\\cmake.exe",
+              "<home>\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\site-packages\\cmake\\data\\bin\\cmake.exe",
               "-S",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\source",
+              "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\source",
               "-B",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build",
+              "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build",
               "-G",
               "Visual Studio 18 2026",
               "-DLLMX_HAS_BACKEND_VULKAN=ON",
@@ -65,9 +65,9 @@
           {
             "name": "build",
             "argv": [
-              "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\site-packages\\cmake\\data\\bin\\cmake.exe",
+              "<home>\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\site-packages\\cmake\\data\\bin\\cmake.exe",
               "--build",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build",
+              "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build",
               "--config",
               "Release",
               "--parallel",
@@ -81,9 +81,9 @@
           {
             "name": "native-cpu",
             "argv": [
-              "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\site-packages\\cmake\\data\\bin\\ctest.exe",
+              "<home>\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\site-packages\\cmake\\data\\bin\\ctest.exe",
               "--test-dir",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build",
+              "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build",
               "-C",
               "Release",
               "--output-on-failure",
@@ -100,9 +100,9 @@
           {
             "name": "native-vulkan",
             "argv": [
-              "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\site-packages\\cmake\\data\\bin\\ctest.exe",
+              "<home>\\AppData\\Local\\Programs\\Python\\Python312\\Lib\\site-packages\\cmake\\data\\bin\\ctest.exe",
               "--test-dir",
-              "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build",
+              "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build",
               "-C",
               "Release",
               "--output-on-failure",
@@ -120,19 +120,19 @@
         "tree": "02c9f438d4f25daf3481d072833b00732851fa67",
         "version": "llmx 0.1.0+gb0b303fb9262",
         "artifacts": {
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build\\Release\\llmx.exe": {
+          "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build\\Release\\llmx.exe": {
             "sha256": "14aa74993cd02888831b0ca11b75d73ee2f44433084d9a888895eae6024c7a29",
             "bytes": 4433408
           },
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build\\Release\\llmx-model-logits.exe": {
+          "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build\\Release\\llmx-model-logits.exe": {
             "sha256": "b72b4c921e6dc7073c29432ab773138566a1879b60b44e110cd53263dc565df8",
             "bytes": 3755520
           },
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build\\Release\\llmx-vulkan.lib": {
+          "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build\\Release\\llmx-vulkan.lib": {
             "sha256": "24895a184dcaa0b378993ada0801f0ecc61e76ff5eeaf05d1e1a5f7a9d846708",
             "bytes": 4735154
           },
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build\\generated\\config.hpp": {
+          "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\windows\\build\\generated\\config.hpp": {
             "sha256": "b5de92ffb78768a726a4030c7e5961c582ab1d7876a647f82dff9aa5691583fb",
             "bytes": 605
           }
@@ -150,7 +150,7 @@
       }
     },
     "linux": {
-      "report_path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\linux\\complete.json",
+      "report_path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\linux\\complete.json",
       "report_sha256": "1d684c6024c33bbd9e8b6caf25911939287f8acaf305469ac7edf0c00cefe9a2",
       "result": {
         "pid": 454547,
@@ -164,8 +164,8 @@
               "clone",
               "--no-hardlinks",
               "--no-checkout",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/source",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source"
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-main-f22367c6/source",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source"
             ],
             "started": 1790994277.2261312,
             "pid": 454619,
@@ -177,10 +177,10 @@
             "command": [
               "git",
               "-C",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
               "bundle",
               "verify",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/head.bundle"
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/head.bundle"
             ],
             "started": 1790994277.5911129,
             "pid": 454651,
@@ -192,9 +192,9 @@
             "command": [
               "git",
               "-C",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
               "fetch",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/head.bundle",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/head.bundle",
               "HEAD"
             ],
             "started": 1790994277.599185,
@@ -207,7 +207,7 @@
             "command": [
               "git",
               "-C",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
               "config",
               "core.autocrlf",
               "false"
@@ -222,7 +222,7 @@
             "command": [
               "git",
               "-C",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
               "checkout",
               "--detach",
               "b0b303fb926254e9112d7c0bf992ddfd7bedd707"
@@ -237,7 +237,7 @@
             "command": [
               "git",
               "-C",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
               "diff",
               "--no-ext-diff",
               "--exit-code",
@@ -254,7 +254,7 @@
               "docker",
               "exec",
               "--workdir",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
               "llmx-xdev-vulkan-weight-dispatch-20261002",
               "prlimit",
               "--core=0:0",
@@ -264,9 +264,9 @@
               "180",
               "cmake",
               "-S",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
               "-B",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build",
               "-DCMAKE_BUILD_TYPE=Release",
               "-DLLMX_HAS_BACKEND_VULKAN=ON"
             ],
@@ -281,7 +281,7 @@
               "docker",
               "exec",
               "--workdir",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
               "llmx-xdev-vulkan-weight-dispatch-20261002",
               "prlimit",
               "--core=0:0",
@@ -291,7 +291,7 @@
               "1800",
               "cmake",
               "--build",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build",
               "--parallel",
               "4"
             ],
@@ -306,7 +306,7 @@
               "docker",
               "exec",
               "--workdir",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
               "llmx-xdev-vulkan-weight-dispatch-20261002",
               "prlimit",
               "--core=0:0",
@@ -316,7 +316,7 @@
               "1800",
               "ctest",
               "--test-dir",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build",
               "--parallel",
               "2",
               "--output-on-failure"
@@ -331,7 +331,7 @@
             "command": [
               "git",
               "-C",
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/source",
               "diff",
               "--no-ext-diff",
               "--exit-code",
@@ -349,10 +349,10 @@
           "image": "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
           "config": {
             "Binds": [
-              "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002:/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002",
-              "/zpool1/models:/models:ro",
-              "/zpool1/llmx-xdev-validation/storage-types-20261002/deps:/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/deps:ro",
-              "/opt/claude-work/llmx-p2-x-mxfp4-cpu:/fixtures:ro"
+              "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002:<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002",
+              "<pool>/models:/models:ro",
+              "<pool>/llmx-xdev-validation/storage-types-20261002/deps:<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/deps:ro",
+              "<work>/llmx-p2-x-mxfp4-cpu:/fixtures:ro"
             ],
             "ContainerIDFile": "",
             "LogConfig": {
@@ -459,12 +459,12 @@
             "Init": true
           },
           "processes": "PID                 STAT                COMMAND\n3617039             Ss                  docker-init\n3617053             S                   sleep",
-          "disk": "Filesystem        Size  Used Avail Use% Mounted on\nrpool/ROOT/pve-1  835G  620G  215G  75% /\nzpool1            3.5T  3.4T   95G  98% /zpool1",
+          "disk": "Filesystem        Size  Used Avail Use% Mounted on\nrpool/ROOT/pve-1  835G  620G  215G  75% /\n<pool>            3.5T  3.4T   95G  98% <pool>",
           "vram_bytes": 10932224,
           "host_memory": "MemTotal:       65707356 kB\nMemFree:        19115644 kB\nMemAvailable:   20813544 kB\nBuffers:               0 kB\nCached:          2499652 kB\nSwapCached:            0 kB\nActive:          3173952 kB\nInactive:        1905500 kB\nActive(anon):    1339924 kB\nInactive(anon):  1392388 kB\nActive(file):    1834028 kB\nInactive(file):   513112 kB\nUnevictable:           0 kB\nMlocked:               0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\nZswap:                 0 kB\nZswapped:              0 kB\nDirty:               860 kB\nWriteback:             0 kB\nAnonPages:       2579424 kB\nMapped:           153488 kB\nShmem:            152672 kB\nKReclaimable:     461256 kB\nSlab:            1198728 kB\nSReclaimable:     461256 kB\nSUnreclaim:       737472 kB\nKernelStack:       23080 kB\nPageTables:        45392 kB\nSecPageTables:      2792 kB\nNFS_Unstable:          0 kB\nBounce:                0 kB\nWritebackTmp:          0 kB\nCommitLimit:    32853676 kB\nCommitted_AS:    8798060 kB\nVmallocTotal:   34359738367 kB\nVmallocUsed:     2054176 kB\nVmallocChunk:          0 kB\nPercpu:            31232 kB\nHardwareCorrupted:     0 kB\nAnonHugePages:         0 kB\nShmemHugePages:        0 kB\nShmemPmdMapped:        0 kB\nFileHugePages:         0 kB\nFilePmdMapped:         0 kB\nCmaTotal:              0 kB\nCmaFree:               0 kB\nUnaccepted:            0 kB\nBalloon:               0 kB\nHugePages_Total:       0\nHugePages_Free:        0\nHugePages_Rsvd:        0\nHugePages_Surp:        0\nHugepagesize:       2048 kB\nHugetlb:               0 kB\nDirectMap4k:     4918724 kB\nDirectMap2M:    58906624 kB\nDirectMap1G:     4194304 kB\n",
           "cgroup_cpu_max": "400000 100000"
         },
-        "start_entry": "\n**[XDEV 2026-10-03 05:24 STATUS re:half-scheduler-integration] START: clean half-weight scheduler integration build and native tests**\n\nParent-pinned clean integration of main b7a6d235, preserving checkpoint faac3915; bundled over cached main f223 objects and checked out once with LF settings. Build all native targets and production tools, then full CTest on MI50 PCI03:00/renderD136. Same Release/Vulkan image2787625, CPU0-3/quota4/32GiB/4workers. Compare all117 inherited compiled SPIR-V modules to e984. No Python suite, model matrix or timing. Evidence: /zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003.\n",
+        "start_entry": "\n**[a developer 2026-10-03 05:24 STATUS re:half-scheduler-integration] START: clean half-weight scheduler integration build and native tests**\n\nParent-pinned clean integration of main b7a6d235, preserving checkpoint faac3915; bundled over cached main f223 objects and checked out once with LF settings. Build all native targets and production tools, then full CTest on MI50 PCI03:00/renderD136. Same Release/Vulkan image2787625, CPU0-3/quota4/32GiB/4workers. Compare all117 inherited compiled SPIR-V modules to e984. No Python suite, model matrix or timing. Evidence: <pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003.\n",
         "source_tree": "02c9f438d4f25daf3481d072833b00732851fa67",
         "canonical_git_blob_manifest_sha256": "651189b88734ae551396a81cc3b62340c94a30ad98911aab2c485a8a8305560a",
         "bundle_sha256": "d7bde46c9b007398a792f7c334f36ca8a1a27357813bae0fb0933d3978560f4e",
@@ -472,37 +472,37 @@
         "cmake": "cmake version 3.31.6\n\nCMake suite maintained and supported by Kitware (kitware.com/cmake).",
         "binaries": {
           "llmx": {
-            "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx",
+            "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx",
             "bytes": 4957576,
             "sha256": "6151318aa81aefe3a29644a38c317b495a956b3e6c7134f1f84bbeee0bec3a86"
           },
           "llmx-model-logits": {
-            "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx-model-logits",
+            "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx-model-logits",
             "bytes": 4172096,
             "sha256": "eb2c3c4e4a56f58c8b49e50daece68af726aa7c12762945f042539048d5d7135"
           },
           "llmx-split-check": {
-            "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx-split-check",
+            "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx-split-check",
             "bytes": 4266488,
             "sha256": "5c922fd8ad846032a675937625fdefd0f725336a895edeaf8bbdb4bc3cedf22f"
           },
           "llmx-decode-probe": {
-            "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx-decode-probe",
+            "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx-decode-probe",
             "bytes": 4191800,
             "sha256": "1ee2625783e932b7811b0eaca7211c4426ec66e91303e40e79d240139c2f17e6"
           },
           "llmx-cpu-f32-check": {
-            "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx-cpu-f32-check",
+            "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx-cpu-f32-check",
             "bytes": 1163632,
             "sha256": "bcb5eec703a1fa3fc4b6171de70cc8b3f3f0be79cb9e3e9bd8daf4a8373fec54"
           },
           "llmx-backend-vulkan-test": {
-            "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx-backend-vulkan-test",
+            "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx-backend-vulkan-test",
             "bytes": 3897344,
             "sha256": "74a439f8f24febcb57a5f7eaf3b97b5307e5a99efff27e9fbd8d65f8e16b1443"
           },
           "llmx-half-weights-test": {
-            "path": "/zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx-half-weights-test",
+            "path": "<pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003/build/llmx-half-weights-test",
             "bytes": 393736,
             "sha256": "ee11e3300e0e6c02946a9daa36c7527b5c8eb45ddc3d0e27a144a44169e2909c"
           }
@@ -526,12 +526,12 @@
         "terminal_processes": "PID                 STAT                COMMAND\n3617039             Ss                  docker-init\n3617053             S                   sleep",
         "allocation_retained_for_parent_handoff": true,
         "gpu_released": true,
-        "end_entry": "\n**[XDEV 2026-10-03 05:30 RESULT re:half-scheduler-integration] END: clean half-weight integration native gate PASS**\n\nSupervisor 454547 terminal. Exact head, source/binary hashes, compiled shader identity and full native results retained. No full Python repeat, model matrix or timing. Container retained for parent handoff. Evidence: /zpool1/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003.\n"
+        "end_entry": "\n**[a developer 2026-10-03 05:30 RESULT re:half-scheduler-integration] END: clean half-weight integration native gate PASS**\n\nSupervisor 454547 terminal. Exact head, source/binary hashes, compiled shader identity and full native results retained. No full Python repeat, model matrix or timing. Container retained for parent handoff. Evidence: <pool>/llmx-xdev-validation/vulkan-weight-dispatch-20261002/half-integrated-b7a6d235-20261003.\n"
       }
     }
   },
   "source_checks": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\integrated-docs-check.log",
+    "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\integrated-docs-check.log",
     "sha256": "682d1346dab54aa8298c748600ac3741b6867a97872852636f1bf87317f388e0",
     "encoding": "utf-16",
     "text": "dead-code: 7 findings (unused 1, test-only 5, shader 1) against the list; 18 planted faults; 6.9 s  [ok]\r\ndocs: 13 findings (line-pin 11, command 1, src-page 1) against the list; 16 planted faults; 4.6 s  [ok]\r\n\r\n  dead-code  PASS\r\n  docs       PASS\r\n"
@@ -585,7 +585,7 @@
     "Hosted CI remains required on the final commit. The 30B numerical release hold is unchanged."
   ],
   "final_checkpoint_source_checks": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\final-docs-check.log",
+    "path": "<home>\\Desktop\\Projects\\llmx\\.tmp-half-weight-integration-20261003\\final-docs-check.log",
     "sha256": "d49949af888e257f45e9f57edb25be81c0badce621c0b895c81018c94a390449",
     "text": "dead-code: 7 findings (unused 1, test-only 5, shader 1) against the list; 18 planted faults; 6.3 s  [ok]\r\ndocs: 13 findings (line-pin 11, command 1, src-page 1) against the list; 16 planted faults; 4.3 s  [ok]\r\n\r\n  dead-code  PASS\r\n  docs       PASS\r\n"
   }

@@ -75,8 +75,8 @@ Tradeoffs and limits:
 
 Evidence:
 
-- Invalid attempt: /zpool1/llmx-xdev-validation/dtype-main0bf-20261002/model-screen-reporter-control-v6
-- Invalid resource proof: /zpool1/llmx-xdev-validation/dtype-main0bf-20261002/perf-prepared-v6/container-build-limits.json
-- Corrected live cgroup/memory preflight: /zpool1/llmx-xdev-validation/dtype-main0bf-20261002/perf-prepared-v6/prelaunch-corrected.json
-- Full valid samples, activity and source/binary identity: /zpool1/llmx-xdev-validation/dtype-main0bf-20261002/model-screen-reporter-control-v6-corrected
+- Invalid attempt: <pool>/llmx-xdev-validation/dtype-main0bf-20261002/model-screen-reporter-control-v6
+- Invalid resource proof: <pool>/llmx-xdev-validation/dtype-main0bf-20261002/perf-prepared-v6/container-build-limits.json
+- Corrected live cgroup/memory preflight: <pool>/llmx-xdev-validation/dtype-main0bf-20261002/perf-prepared-v6/prelaunch-corrected.json
+- Full valid samples, activity and source/binary identity: <pool>/llmx-xdev-validation/dtype-main0bf-20261002/model-screen-reporter-control-v6-corrected
 - Source archive SHA256: e66d21c7cdbdc6fc332dca878d4fcc8a48aab7f06a57d63ca36c7a61ec6fbf4f

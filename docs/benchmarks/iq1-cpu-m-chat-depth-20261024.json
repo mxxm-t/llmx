@@ -1,7 +1,7 @@
 {
   "scope": "CPU IQ1_M F32/F32-KV chat 16K prompt and512-position independent full-F32 HF depth qualification",
-  "capture_remote": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/cpu-eight-f32-v1/results/iq1-m-f32-chat",
-  "comparison_remote": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/comparison-results/cpu-eight-f32-compare-mchat-v1",
+  "capture_remote": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/cpu-eight-f32-v1/results/iq1-m-f32-chat",
+  "comparison_remote": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/comparison-results/cpu-eight-f32-compare-mchat-v1",
   "capture_execution_sha256": "bdc73cc8b940983ded739425281472b056d9157609f925f398d36c85018242e2",
   "comparison_execution_sha256": "bf6de844ec50addf2aff6e4b89b9d90481860311d2f634b2f88505e8805928f4",
   "comparison_sha256": "01c20de1798430e4f569447ebe64830692ecf5e7ae4e9a4f0ffbd962fbc837ab",

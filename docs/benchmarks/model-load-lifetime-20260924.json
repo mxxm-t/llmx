@@ -7,7 +7,7 @@
       "command": [
         "ctest",
         "--test-dir",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-load-lifetime-fix-20260924\\build",
+        "<home>\\AppData\\Local\\Temp\\llmx-load-lifetime-fix-20260924\\build",
         "-C",
         "Release",
         "--output-on-failure"
@@ -17,13 +17,13 @@
     {
       "name": "vulkan-final",
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
         "-u",
         "-X",
         "utf8",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-load-lifetime-fix-20260924\\tests\\run_tests.py",
+        "<home>\\AppData\\Local\\Temp\\llmx-load-lifetime-fix-20260924\\tests\\run_tests.py",
         "--exe",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-load-lifetime-fix-20260924\\build\\Release\\llmx.exe",
+        "<home>\\AppData\\Local\\Temp\\llmx-load-lifetime-fix-20260924\\build\\Release\\llmx.exe",
         "--no-perf-floor",
         "--require-baseline",
         "--device",
@@ -70,11 +70,11 @@
   },
   "raw_logs": {
     "native-final.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-loader-lifetime-review-20260924\\native-final.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-loader-lifetime-review-20260924\\native-final.log",
       "sha256": "a7a1ba958329c105548c700948ffb55b78aca91f8c24ede79cf546360037f94e"
     },
     "vulkan-final.log": {
-      "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-loader-lifetime-review-20260924\\vulkan-final.log",
+      "path": "<home>\\AppData\\Local\\Temp\\llmx-loader-lifetime-review-20260924\\vulkan-final.log",
       "sha256": "5ef7c27418ffb56954befa6bc3222c7b4e54df54be808584598cdfc7594102ee"
     }
   },

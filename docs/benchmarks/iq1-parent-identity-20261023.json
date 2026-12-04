@@ -387,7 +387,7 @@
       "container_exit": 1,
       "removed": true,
       "oom_killed": false,
-      "remote_output_path": "/zpool1/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1/parent-identity-prep-v1/identity-cpu-v1",
+      "remote_output_path": "<pool>/llmx-xdev-quant-20261020/iq1-pair-20261023/integrated-v1/parent-identity-prep-v1/identity-cpu-v1",
       "retained_local_artifacts": {
         "execution_path": "build-quant-resume-20261020/iq1-parent-identity-prep-v2/original-v1/execution.json",
         "execution_sha256": "f21e8af64209468ec2d38793df26972bd482239e4c84f9b619591c5e76fbcb15",

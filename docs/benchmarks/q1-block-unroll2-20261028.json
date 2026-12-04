@@ -8,7 +8,7 @@
     "build-low-bits-dev/q1-block-unroll2-matched-v1/execution.json": "9b88a8471e8c0a77e69f7c07f90ad69cbdc44034c771aa19e74ba57406923bc9",
     "build-low-bits-dev/q1-block-unroll2-matched-v1/summary.json": "21f0393fd409e09a417ef53fe4d4d0976d0084e035e3e38b416954e38d3c41f1"
   },
-  "rig_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027",
+  "rig_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027",
   "source_pins": {
     "build.bat": "045f14047bf1ba3d1c40157e3771e210c8a7c8f220378c0ab9b9a15b9f9e9216",
     "CMakeLists.txt": "5624e38d76ed8eebf24e0a677c659fbce963c7f39342bf23841fe12124837de4",
@@ -150,7 +150,7 @@
     "tests/shard.cpp": "c157b81cf962c8e329fd254cac57e8d7be9554481bf13440959096e0f22ba2d6",
     "tests/reference_qwen4exp.py": "0199550dbbbe35cd119b7751e5dbe1a7d6bf4f3449781dbe242589ec22a57ce9",
     "tests/image.py": "9beffcb923fcbea578c52402e3d3b6a021b132f5ee6013cdc2dc4f7ba4cbb2c0",
-    "tests/baseline_mxfp4.py": "a68df65f6e1e9f99216bf4e59682ef95c2112f85998e5829ab97bcbafb58240e",
+    "tests/baseline_mxfp4.py": "008668989dcde68bd52f448b6095ea3b67981535b4154addb940260ac05d5f62",
     "tests/kv_cache.cpp": "4a717985b24c927438a1e8214e2038d46a7739d8b59b7be537ca9f5e868e7f67",
     "tests/prefill_scope.cpp": "9ed6713ebb698df054327ab9ccef599854f66304f7da0de9d4bc0f0d8f9a796a",
     "tests/q3_k.py": "9edb5e04802e3069032375e33590510bab18facea77e66c0da170859f9015d8e",
@@ -752,7 +752,7 @@
     "src/server/disk_tier.hpp": "73478bde8c54209a5dfe03b3e38d51d61ab5458ba0e2cdb2bcfe363bef099995",
     "src/server/disk_store.hpp": "e9bf96fad6b1d80fc76ea90dbb5294118aaad81d43cbeb8fc2056a3ee81baeb4",
     "src/server/api.hpp": "567155900ac270c301bb7efb9f9f0d9e46824fac24b4a0c58db362ae4aac60f2",
-    "src/server/context_cut.hpp": "bc1aae3cec2e7b90ebda76821b580ba4f9811329bac4ccbaeed52916677827ee",
+    "src/server/context_cut.hpp": "8b62b54941523a9cf31d3c82db477243d002d26472192085a42fd92895855ac6",
     "src/server/disk_index.hpp": "8f8466aead43c66932a3da7115a7612a8286b6e5c7fa46e23368c288001c8ecf",
     "src/server/policy.hpp": "b7ca18c0f09897e3e1836f26879a22f0543095f0d15e74e5669e8dd6dca8a896",
     "src/server/cache.hpp": "a28d7e0a1b86566140d16c4c57b8d16dbb502ea0c0895c5e722a3da82d0915dc",

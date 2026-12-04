@@ -12,7 +12,7 @@
         "-S",
         ".",
         "-B",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-vulkan-ownership-landing-20261018\\build-landing-vulkan-win",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-vulkan-ownership-landing-20261018\\build-landing-vulkan-win",
         "-G",
         "Visual Studio 18 2026",
         "-A",
@@ -30,7 +30,7 @@
       "argv": [
         "cmake",
         "--build",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-vulkan-ownership-landing-20261018\\build-landing-vulkan-win",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-vulkan-ownership-landing-20261018\\build-landing-vulkan-win",
         "--config",
         "Release",
         "--target",
@@ -48,7 +48,7 @@
       "argv": [
         "ctest",
         "--test-dir",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-vulkan-ownership-landing-20261018\\build-landing-vulkan-win",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-vulkan-ownership-landing-20261018\\build-landing-vulkan-win",
         "-C",
         "Release",
         "-R",
@@ -62,7 +62,7 @@
     {
       "name": "version",
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-vulkan-ownership-landing-20261018\\build-landing-vulkan-win\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-vulkan-ownership-landing-20261018\\build-landing-vulkan-win\\Release\\llmx.exe",
         "--version"
       ],
       "exit_code": 0,

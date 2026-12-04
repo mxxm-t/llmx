@@ -688,12 +688,12 @@
           "/dev/dri/renderD137",
           "/dev/dri/renderD132",
           "/dev/dri/renderD133",
-          "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk",
-          "/zpool1/models",
-          "/zpool1/llmx-serve/flash-preview-c0ea3f346",
-          "/zpool1/llmx-serve/flash-preview-c0ea3f346",
-          "/zpool1/models",
-          "/zpool1/llmx-serve/flash-preview-c4121c3d6/disk"
+          "<pool>/llmx-serve/flash-preview-c4121c3d6/disk",
+          "<pool>/models",
+          "<pool>/llmx-serve/flash-preview-c0ea3f346",
+          "<pool>/llmx-serve/flash-preview-c0ea3f346",
+          "<pool>/models",
+          "<pool>/llmx-serve/flash-preview-c4121c3d6/disk"
         ],
         "errors": []
       },

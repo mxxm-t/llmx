@@ -271,5 +271,5 @@
   },
   "full_result_sha256": "6e624540ebdfe7842bae117e7699820764c9d7c3a23f7597c433b542a14bf896",
   "raw_local": "scratch/q2-prefill-code-table-20261103/model-integration-ef/row-soa-cache/results",
-  "raw_remote": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/row-soa-cache/results"
+  "raw_remote": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-code-table-20261103/model-integration-ef/row-soa-cache/results"
 }

@@ -24,9 +24,9 @@
     "pid": 33412,
     "arms": {
       "candidate": {
-        "source": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930",
+        "source": "<home>\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930",
         "head": "2ee59c32ddfd58fc6a0c92b312110fa8782736d0",
-        "exe": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930\\build\\Release\\llmx.exe",
+        "exe": "<home>\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930\\build\\Release\\llmx.exe",
         "version": "llmx 0.1.0+g2ee59c32ddfd",
         "sha256": "045cefcbfeff7aa7299710ea8acffc06cd9be85ee9f6630a298122b5e293c481"
       }
@@ -37,9 +37,9 @@
         "args": [
           "cmake",
           "-S",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930",
           "-B",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930\\build",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930\\build",
           "-G",
           "Visual Studio 18 2026",
           "-A",
@@ -47,7 +47,7 @@
           "-DLLMX_HAS_BACKEND_VULKAN=ON",
           "-DBUILD_TESTING=ON"
         ],
-        "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930",
+        "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930",
         "started": "2026-09-30T03:31:28.682107+00:00",
         "pid": 31272,
         "exit": 0
@@ -57,13 +57,13 @@
         "args": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930\\build",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930\\build",
           "--config",
           "Release",
           "--parallel",
           "2"
         ],
-        "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930",
+        "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930",
         "started": "2026-09-30T03:31:32.625746+00:00",
         "pid": 26136,
         "exit": 0
@@ -73,12 +73,12 @@
         "args": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930\\build",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930\\build",
           "-C",
           "Release",
           "--output-on-failure"
         ],
-        "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930",
+        "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930",
         "started": "2026-09-30T03:32:52.081619+00:00",
         "pid": 30632,
         "exit": 0
@@ -91,13 +91,13 @@
           "utf8",
           "tests/run_tests.py",
           "--exe",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930\\build\\Release\\llmx.exe",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930\\build\\Release\\llmx.exe",
           "--require-tools",
           "--no-perf-floor",
           "--only",
           "dead-code,docs,device-reference,mxfp4"
         ],
-        "cwd": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930",
+        "cwd": "<home>\\AppData\\Local\\Temp\\llmx-cpu-speed-integration-20260930",
         "started": "2026-09-30T03:34:11.321468+00:00",
         "pid": 11332,
         "exit": 0
@@ -119,8 +119,8 @@
           "--single-branch",
           "--branch",
           "integrate/mxfp4-cpu-main",
-          "http://11.10.10.12:3000/admin/llmx.git",
-          "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-speed-linux-20260930/candidate/source"
+          "http://<host>:3000/admin/llmx.git",
+          "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-speed-linux-20260930/candidate/source"
         ],
         "started": "2026-09-30T04:00:58.513123+00:00",
         "pid": 369471,
@@ -226,8 +226,8 @@
       "candidate": {
         "head": "d81ed428c41bd6464170e18499860d1653eddde2",
         "version": "llmx 0.1.0+gd81ed428c41b",
-        "source": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-speed-linux-20260930/candidate/source",
-        "build": "/opt/claude-work/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-speed-linux-20260930/candidate/build",
+        "source": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-speed-linux-20260930/candidate/source",
+        "build": "<work>/llmx-p2-x-mxfp4-cpu/mxfp4-cpu-speed-linux-20260930/candidate/build",
         "sha256": "53293e4dbef7ec90988fb9d81ebef487e7aa16097ef19165dc7df3db4f4ca66e"
       }
     },
@@ -2738,7 +2738,7 @@
     "hosted_run": 36665074026,
     "started": "2026-09-30T04:19:14.208788+00:00",
     "remotes": {
-      "gitea": "d81ed428c41bd6464170e18499860d1653eddde2",
+      "the mirror": "d81ed428c41bd6464170e18499860d1653eddde2",
       "github": "d81ed428c41bd6464170e18499860d1653eddde2"
     }
   },

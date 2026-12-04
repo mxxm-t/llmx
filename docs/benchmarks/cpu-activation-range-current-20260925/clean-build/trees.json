@@ -5,9 +5,9 @@
     "candidate": "356b7457398af98dcff211d611af808f0608e44e"
   },
   "trees": {
-    "base": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-final-perf-base-20260925",
-    "layout": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-final-perf-layout-20260925",
-    "candidate": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-final-perf-candidate-20260925"
+    "base": "<home>\\AppData\\Local\\Temp\\llmx-activation-final-perf-base-20260925",
+    "layout": "<home>\\AppData\\Local\\Temp\\llmx-activation-final-perf-layout-20260925",
+    "candidate": "<home>\\AppData\\Local\\Temp\\llmx-activation-final-perf-candidate-20260925"
   },
   "candidate": "validated source checkpoint; clean build pending",
   "scope": "Build preparation only, no timing while correctness is active. Earlier e475/91/c156 tree preparation remains unchanged and was never timed."

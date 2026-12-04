@@ -1,6 +1,6 @@
 {
  "note": "Raw payload moved out of the repository; the numbers and structure are kept here.",
- "raw_archive": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-evidence\\repo-slim-20260921\\cpu-decode-caller-cost-20260920.json",
+ "raw_archive": "<home>\\Desktop\\Projects\\llmx-evidence\\repo-slim-20260921\\cpu-decode-caller-cost-20260920.json",
  "raw_bytes": 14291034,
  "raw_sha256": "21783abe051c64ec60aea45a440b26d8b8f55c9400bba1845758bf1cb99235d9",
  "summary": {
@@ -12,9 +12,9 @@
   "plan": {
    "source_checkpoint": "4be2872f3c7043c8fb6fc3c947b3e46e3bf85a01",
    "runtime_base": "bf122fd00440366a704b81c36d4d7c8884384e2b",
-   "model": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+   "model": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
    "model_sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
-   "tokens": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+   "tokens": "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
    "tokens_sha256": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59",
    "threads": 6,
    "ubatch": 128,
@@ -51,7 +51,7 @@
    "discarded_outer_triplet": -1,
    "measured_triplets": 3,
    "decision": "No optimization selected on timing alone. Report region spread, timer calibration and paired total perturbation. Do not subtract signed plain/probed drift as timer cost or claim CPU samples establish memory stalls. If residual region magnitude is not distinguishable from perturbation, stop outside-kernel direction without an implementation claim.",
-   "historical_vector": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-current-8b-worker-spans\\timing\\pair-1-plain.f32",
+   "historical_vector": "<home>\\AppData\\Local\\Temp\\llmx-current-8b-worker-spans\\timing\\pair-1-plain.f32",
    "historical_vector_sha256": "7c33695172a713a3ac6c62905a720e91c88b7905ddbd78fa46af1694b5239707",
    "caller_events": 37152,
    "caller_scope": "Measured decode only. Legacy worker probes remain active for measured prefill and decode in both probed arms. Warmup probes inactive; warmup and measured full vectors/timings retained.",
@@ -749,9 +749,9 @@
     ]
    ],
    "symbol_environment": {
-    "_NT_SYMBOL_PATH": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-decode-caller-cost\\native-sampling",
-    "_NT_ALT_SYMBOL_PATH": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-decode-caller-cost\\native-sampling",
-    "_NT_SYMCACHE_PATH": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-decode-caller-cost\\native-sampling\\symcache"
+    "_NT_SYMBOL_PATH": "<home>\\AppData\\Local\\Temp\\llmx-cpu-decode-caller-cost\\native-sampling",
+    "_NT_ALT_SYMBOL_PATH": "<home>\\AppData\\Local\\Temp\\llmx-cpu-decode-caller-cost\\native-sampling",
+    "_NT_SYMCACHE_PATH": "<home>\\AppData\\Local\\Temp\\llmx-cpu-decode-caller-cost\\native-sampling\\symcache"
    },
    "files": {
     "build.bat": {

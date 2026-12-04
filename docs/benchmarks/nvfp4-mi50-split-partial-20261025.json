@@ -1,7 +1,7 @@
 {
   "scope": "Partial MI50 TP2 auto HF qualification; timeout retained, no full gate pass",
   "revision": "4f026d9418cea33ad7def3b847e234c62a881422",
-  "run": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/correctness-v2",
+  "run": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main3-qualification/correctness-v2",
   "original_fixtures": {
     "full_logit_checks": 150,
     "nll_checks": 12,

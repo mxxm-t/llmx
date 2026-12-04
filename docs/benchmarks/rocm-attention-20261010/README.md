@@ -180,7 +180,7 @@ exit status, container removal and exact starting VRAM restoration are checked.
 All owned runs are terminal and their reservations released.
 
 The private artifact root on the rig is
-`/zpool1/llmx-xdev-validation/rocm-probe-20261009`, mirrored in the workstation's
+`<pool>/llmx-xdev-validation/rocm-probe-20261009`, mirrored in the workstation's
 `.tmp-rocm-probe-20261009`. The immutable `attention-evidence-20261010.tar.gz`
 contains 1279 files, 5966089 bytes, SHA256
 `b673f653723dd86286c7012d7a7b5c75233a13d889724ea4acfcb71d4b1b3103`.

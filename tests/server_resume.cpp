@@ -1987,7 +1987,7 @@ void host_tier(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32
         if (threads) {
             // Copies on the stages' threads: a promotion is made and a failed one is the history gone, read again from the start (Scheduler::history_failed), so only the replies and that the copies ran are held here.
             require(!host || fault == HostFault::write_back || stats.host_hits >= 1, arm + ": nothing was promoted from host memory");
-            // A follow-up comes right after its conversation's write-back, whose copy lands late, and is promoted only once that copy has, so the scheduler's thread waits for none (F2DEV's ruling of 2026-10-30).
+            // A follow-up comes right after its conversation's write-back, whose copy lands late, and is promoted only once that copy has, so the scheduler's thread waits for none (a review ruling of 2026-10-30).
             require(fault != HostFault::none || stats.stage_waits == 0, arm + ": the scheduler's thread waited " + std::to_string(stats.stage_waits) + " times for work on a stage's thread");
             continue;
         }
@@ -2604,7 +2604,7 @@ void cut_ranked_out(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab)
     }
 }
 
-// A finished donor keeps the whole blocks its next turn's ids share with it (F2DEV and XDEV, 2026-10-20 08:29): one request of 600 prompt and 200 generated tokens, its donor seven blocks.
+// A finished donor keeps the whole blocks its next turn's ids share with it (design review, 2026-10-20 08:29): one request of 600 prompt and 200 generated tokens, its donor seven blocks.
 // A next turn without the reply's reasoning keeps the prompt's four, one with the reply all seven, a token changed at 300 two, and none given (a raw continuation) seven.
 void trims_finished_donor(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     enum class Next { stripped, kept, changed, none };
@@ -2665,7 +2665,7 @@ void trims_finished_donor(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     }
 }
 
-// A paused request's donor is not trimmed by its next turn's ids (F2DEV and XDEV, 2026-10-20 08:29): take_back's three requests, the paused one given whole ids that share none of its blocks while it waits.
+// A paused request's donor is not trimmed by its next turn's ids (design review, 2026-10-20 08:29): take_back's three requests, the paused one given whole ids that share none of its blocks while it waits.
 // It still takes its donor back whole, recomputing nothing, and every reply is its reply alone.
 void keeps_paused_donor(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     const std::string what = "a paused request given its next turn's ids";
@@ -2748,7 +2748,7 @@ struct WriteHold {
     }
 };
 
-// A turn-end write in flight when its donor is trimmed (F2DEV, 2026-10-22): one request of 600 prompt and 200 generated tokens, its donor of seven blocks beyond a host tier a byte short of a slab, the next turn's ids the prompt's four blocks.
+// A turn-end write in flight when its donor is trimmed (2026-10-22): one request of 600 prompt and 200 generated tokens, its donor of seven blocks beyond a host tier a byte short of a slab, the next turn's ids the prompt's four blocks.
 // With the donor's whole write held at the store across the trim, it stops and the prefix is written again, so no file holds the rows let go; a write whole before the trim stays.
 void trim_stops_write(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
     for (const bool in_flight : {true, false}) {
@@ -6295,7 +6295,7 @@ int main(int argc, char** argv) {
                 host_tier(weights, tok, vocab, devices, 0, HostFault::none, "donors in host memory on " + std::to_string(devices) + " CPU" + (devices > 1 ? "s" : ""));
             host_tier(weights, tok, vocab, 1, 0, HostFault::write_back, "donors in host memory, a write-back failing");
             host_tier(weights, tok, vocab, 1, 0, HostFault::promotion, "donors in host memory, a promotion failing");
-            // The copies on the stages' threads of a split over two devices: a promotion failing there is the history gone, read again from the start (F2DEV's ruling of 2026-10-29).
+            // The copies on the stages' threads of a split over two devices: a promotion failing there is the history gone, read again from the start (a review ruling of 2026-10-29).
             host_tier(weights, tok, vocab, 2, 0, HostFault::none, "donors in host memory on two devices' threads", 1, true);
             host_tier(weights, tok, vocab, 2, 0, HostFault::write_back, "donors in host memory on two devices' threads, a write-back failing", 1, true);
             host_tier(weights, tok, vocab, 2, 0, HostFault::promotion, "donors in host memory on two devices' threads, a promotion failing", 1, true);

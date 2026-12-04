@@ -4,10 +4,10 @@
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -90,17 +90,17 @@
         "19968:firefox.exe": 1.6199472161631132
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q8_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q8_0-base.monitor.jsonl"
   },
   {
     "round": 0,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -176,17 +176,17 @@
         "3600:Taskmgr.exe": 1.561980016802524
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q8_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q8_0-candidate.monitor.jsonl"
   },
   {
     "round": 0,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -260,17 +260,17 @@
         "10344:Code.exe": 1.614409730401574
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q8_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q8_0-layout.monitor.jsonl"
   },
   {
     "round": 0,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -347,17 +347,17 @@
         "19968:firefox.exe": 1.5616921366875878
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q4_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q4_0-base.monitor.jsonl"
   },
   {
     "round": 0,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -426,17 +426,17 @@
         "33232:firefox.exe": 1.5683104332932887
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q4_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q4_0-candidate.monitor.jsonl"
   },
   {
     "round": 0,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -512,17 +512,17 @@
         "23260:claude.exe": 1.5654196642143523
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q4_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q4_0-layout.monitor.jsonl"
   },
   {
     "round": 0,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -594,17 +594,17 @@
         "3600:Taskmgr.exe": 1.581561293073512
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q5_K_M-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q5_K_M-base.monitor.jsonl"
   },
   {
     "round": 0,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -679,17 +679,17 @@
         "19968:firefox.exe": 1.563544760646492
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q5_K_M-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q5_K_M-candidate.monitor.jsonl"
   },
   {
     "round": 0,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -761,17 +761,17 @@
         "2364:SteelSeriesEngine.exe": 1.5786631426187472
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q5_K_M-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-0.6B-Q5_K_M-layout.monitor.jsonl"
   },
   {
     "round": 0,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -868,17 +868,17 @@
         "27960:OneDrive.Sync.Service.exe": 1.5838862659477533
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-8B-Q8_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-8B-Q8_0-base.monitor.jsonl"
   },
   {
     "round": 0,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -981,17 +981,17 @@
         "38312:cpptools.exe": 1.5624818752541327
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-8B-Q8_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-8B-Q8_0-candidate.monitor.jsonl"
   },
   {
     "round": 0,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -1085,17 +1085,17 @@
         "10308:Code.exe": 1.5645799525804718
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-8B-Q8_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r0-Qwen3-8B-Q8_0-layout.monitor.jsonl"
   },
   {
     "round": 1,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -1172,17 +1172,17 @@
         "15548:firefox.exe": 1.560238901731069
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q4_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q4_0-candidate.monitor.jsonl"
   },
   {
     "round": 1,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -1262,17 +1262,17 @@
         "41652:PhoneExperienceHost.exe": 28.22643451358996
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q4_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q4_0-layout.monitor.jsonl"
   },
   {
     "round": 1,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -1344,17 +1344,17 @@
         "2364:SteelSeriesEngine.exe": 1.562222393149301
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q4_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q4_0-base.monitor.jsonl"
   },
   {
     "round": 1,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -1429,17 +1429,17 @@
         "3600:Taskmgr.exe": 3.1440067785488517
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q5_K_M-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q5_K_M-candidate.monitor.jsonl"
   },
   {
     "round": 1,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -1519,17 +1519,17 @@
         "19968:firefox.exe": 1.561214183930862
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q5_K_M-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q5_K_M-layout.monitor.jsonl"
   },
   {
     "round": 1,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -1605,17 +1605,17 @@
         "5760:firefox.exe": 1.5617876686747554
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q5_K_M-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q5_K_M-base.monitor.jsonl"
   },
   {
     "round": 1,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -1713,17 +1713,17 @@
         "37040:firefox.exe": 3.192691770289511
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-8B-Q8_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-8B-Q8_0-candidate.monitor.jsonl"
   },
   {
     "round": 1,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -1813,17 +1813,17 @@
         "40352:firefox.exe": 1.564758102397584
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-8B-Q8_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-8B-Q8_0-layout.monitor.jsonl"
   },
   {
     "round": 1,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -1919,17 +1919,17 @@
         "32828:firefox.exe": 1.6064292536604663
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-8B-Q8_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-8B-Q8_0-base.monitor.jsonl"
   },
   {
     "round": 1,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -2012,17 +2012,17 @@
         "32828:firefox.exe": 1.5635600937156213
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q8_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q8_0-candidate.monitor.jsonl"
   },
   {
     "round": 1,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -2098,17 +2098,17 @@
         "22932:JagexLauncher.exe": 1.5639851603285375
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q8_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q8_0-layout.monitor.jsonl"
   },
   {
     "round": 1,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -2183,17 +2183,17 @@
         "29276:conhost.exe": 1.5630897537965776
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q8_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r1-Qwen3-0.6B-Q8_0-base.monitor.jsonl"
   },
   {
     "round": 2,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -2270,17 +2270,17 @@
         "27764:firefox.exe": 1.567909444404099
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q5_K_M-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q5_K_M-layout.monitor.jsonl"
   },
   {
     "round": 2,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -2349,17 +2349,17 @@
         "26124:firefox.exe": 1.5836239599982338
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q5_K_M-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q5_K_M-base.monitor.jsonl"
   },
   {
     "round": 2,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -2433,17 +2433,17 @@
         "5760:firefox.exe": 3.1245659977519313
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q5_K_M-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q5_K_M-candidate.monitor.jsonl"
   },
   {
     "round": 2,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -2542,17 +2542,17 @@
         "4420:JagexLauncher.exe": 1.5623448591563927
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-8B-Q8_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-8B-Q8_0-layout.monitor.jsonl"
   },
   {
     "round": 2,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -2655,17 +2655,17 @@
         "40672:python.exe": 1.5545045612542117
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-8B-Q8_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-8B-Q8_0-base.monitor.jsonl"
   },
   {
     "round": 2,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -2769,17 +2769,17 @@
         "15548:firefox.exe": 1.5621155633422381
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-8B-Q8_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-8B-Q8_0-candidate.monitor.jsonl"
   },
   {
     "round": 2,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -2853,17 +2853,17 @@
         "19968:firefox.exe": 1.5615927146324262
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q8_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q8_0-layout.monitor.jsonl"
   },
   {
     "round": 2,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -2950,17 +2950,17 @@
         "24348:claude.exe": 3.131360105455579
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q8_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q8_0-base.monitor.jsonl"
   },
   {
     "round": 2,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -3042,17 +3042,17 @@
         "32648:Code.exe": 1.5630412812231256
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q8_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q8_0-candidate.monitor.jsonl"
   },
   {
     "round": 2,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -3128,17 +3128,17 @@
         "19968:firefox.exe": 1.5637580433678688
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q4_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q4_0-layout.monitor.jsonl"
   },
   {
     "round": 2,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -3218,17 +3218,17 @@
         "15548:firefox.exe": 1.5640433980333026
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q4_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q4_0-base.monitor.jsonl"
   },
   {
     "round": 2,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -3301,17 +3301,17 @@
         "4208:JagexLauncher.exe": 3.133170682531797
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q4_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r2-Qwen3-0.6B-Q4_0-candidate.monitor.jsonl"
   },
   {
     "round": 3,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -3411,17 +3411,17 @@
         "31128:firefox.exe": 1.5987989719831142
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-8B-Q8_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-8B-Q8_0-layout.monitor.jsonl"
   },
   {
     "round": 3,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -3534,17 +3534,17 @@
         "22560:RazerAppEngine.exe": 1.5575847298845806
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-8B-Q8_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-8B-Q8_0-candidate.monitor.jsonl"
   },
   {
     "round": 3,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -3646,17 +3646,17 @@
         "4208:JagexLauncher.exe": 1.580379145342263
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-8B-Q8_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-8B-Q8_0-base.monitor.jsonl"
   },
   {
     "round": 3,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -3732,17 +3732,17 @@
         "32828:firefox.exe": 1.563025645523991
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q8_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q8_0-layout.monitor.jsonl"
   },
   {
     "round": 3,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -3822,17 +3822,17 @@
         "9608:firefox.exe": 4.698801086390467
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q8_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q8_0-candidate.monitor.jsonl"
   },
   {
     "round": 3,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -3909,17 +3909,17 @@
         "19712:firefox.exe": 1.608106379348458
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q8_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q8_0-base.monitor.jsonl"
   },
   {
     "round": 3,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -3993,17 +3993,17 @@
         "24348:claude.exe": 1.5618277892919241
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q4_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q4_0-layout.monitor.jsonl"
   },
   {
     "round": 3,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -4074,17 +4074,17 @@
         "3600:Taskmgr.exe": 1.5619901664371016
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q4_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q4_0-candidate.monitor.jsonl"
   },
   {
     "round": 3,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -4156,17 +4156,17 @@
         "33232:firefox.exe": 1.571195783061459
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q4_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q4_0-base.monitor.jsonl"
   },
   {
     "round": 3,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -4237,17 +4237,17 @@
         "23260:claude.exe": 1.561887115556568
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q5_K_M-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q5_K_M-layout.monitor.jsonl"
   },
   {
     "round": 3,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -4323,17 +4323,17 @@
         "24348:claude.exe": 1.5634698203427695
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q5_K_M-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q5_K_M-candidate.monitor.jsonl"
   },
   {
     "round": 3,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -4407,17 +4407,17 @@
         "23260:claude.exe": 1.5634238271666987
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q5_K_M-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r3-Qwen3-0.6B-Q5_K_M-base.monitor.jsonl"
   },
   {
     "round": 4,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -4496,17 +4496,17 @@
         "24348:claude.exe": 1.5723585307706802
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q8_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q8_0-base.monitor.jsonl"
   },
   {
     "round": 4,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -4582,17 +4582,17 @@
         "29276:conhost.exe": 3.1951811964886696
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q8_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q8_0-layout.monitor.jsonl"
   },
   {
     "round": 4,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -4665,17 +4665,17 @@
         "33232:firefox.exe": 3.2043407589381476
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q8_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q8_0-candidate.monitor.jsonl"
   },
   {
     "round": 4,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -4746,17 +4746,17 @@
         "26124:firefox.exe": 1.567824331360961
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q4_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q4_0-base.monitor.jsonl"
   },
   {
     "round": 4,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -4836,17 +4836,17 @@
         "23936:firefox.exe": 1.5602678807565873
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q4_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q4_0-layout.monitor.jsonl"
   },
   {
     "round": 4,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -4924,17 +4924,17 @@
         "27764:firefox.exe": 1.5619551899725848
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q4_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q4_0-candidate.monitor.jsonl"
   },
   {
     "round": 4,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -5013,17 +5013,17 @@
         "7960:ssh.exe": 1.5635608760324229
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q5_K_M-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q5_K_M-base.monitor.jsonl"
   },
   {
     "round": 4,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -5101,17 +5101,17 @@
         "3600:Taskmgr.exe": 1.5797828241074172
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q5_K_M-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q5_K_M-layout.monitor.jsonl"
   },
   {
     "round": 4,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -5182,17 +5182,17 @@
         "15548:firefox.exe": 1.5622364507045228
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q5_K_M-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-0.6B-Q5_K_M-candidate.monitor.jsonl"
   },
   {
     "round": 4,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -5293,17 +5293,17 @@
         "15548:firefox.exe": 1.5510587700926992
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-8B-Q8_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-8B-Q8_0-base.monitor.jsonl"
   },
   {
     "round": 4,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -5399,17 +5399,17 @@
         "23540:Code.exe": 1.5641675589857371
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-8B-Q8_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-8B-Q8_0-layout.monitor.jsonl"
   },
   {
     "round": 4,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -5507,17 +5507,17 @@
         "23540:Code.exe": 3.125944035008766
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-8B-Q8_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r4-Qwen3-8B-Q8_0-candidate.monitor.jsonl"
   },
   {
     "round": 5,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -5594,17 +5594,17 @@
         "5760:firefox.exe": 4.68668451695898
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q4_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q4_0-candidate.monitor.jsonl"
   },
   {
     "round": 5,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -5677,17 +5677,17 @@
         "29276:conhost.exe": 1.5619358288467409
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q4_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q4_0-base.monitor.jsonl"
   },
   {
     "round": 5,
     "model": "Qwen3-0.6B-Q4_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q4_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -5759,17 +5759,17 @@
         "32828:firefox.exe": 1.5611822061523308
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q4_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q4_0-layout.monitor.jsonl"
   },
   {
     "round": 5,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -5842,17 +5842,17 @@
         "19968:firefox.exe": 1.562174286636218
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q5_K_M-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q5_K_M-candidate.monitor.jsonl"
   },
   {
     "round": 5,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -5923,17 +5923,17 @@
         "23816:codex.exe": 1.5624664069892984
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q5_K_M-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q5_K_M-base.monitor.jsonl"
   },
   {
     "round": 5,
     "model": "Qwen3-0.6B-Q5_K_M.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--unsloth--Qwen3-0.6B-GGUF\\snapshots\\50968a4468ef4233ed78cd7c3de230dd1d61a56b\\Qwen3-0.6B-Q5_K_M.gguf",
       "--threads",
       "6",
       "--device",
@@ -6001,17 +6001,17 @@
         "9608:firefox.exe": 4.689415156993234
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q5_K_M-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q5_K_M-layout.monitor.jsonl"
   },
   {
     "round": 5,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -6107,17 +6107,17 @@
         "7960:ssh.exe": 3.1012050737596972
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-8B-Q8_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-8B-Q8_0-candidate.monitor.jsonl"
   },
   {
     "round": 5,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -6212,17 +6212,17 @@
         "9240:RazerAppEngine.exe": 1.5718000263972953
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-8B-Q8_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-8B-Q8_0-base.monitor.jsonl"
   },
   {
     "round": 5,
     "model": "Qwen3-8B-Q8_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:/Users/Marko/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
+      "<home>/.lmstudio/models/Qwen/Qwen3-8B-GGUF/Qwen3-8B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -6325,17 +6325,17 @@
         "27960:OneDrive.Sync.Service.exe": 1.611055106503123
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-8B-Q8_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-8B-Q8_0-layout.monitor.jsonl"
   },
   {
     "round": 5,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "candidate",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-candidate-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -6410,17 +6410,17 @@
         "20576:python.exe": 1.5621043189636685
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q8_0-candidate.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q8_0-candidate.monitor.jsonl"
   },
   {
     "round": 5,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "base",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-base-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -6497,17 +6497,17 @@
         "2364:SteelSeriesEngine.exe": 1.5626101640368049
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q8_0-base.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q8_0-base.monitor.jsonl"
   },
   {
     "round": 5,
     "model": "Qwen3-0.6B-Q8_0.gguf",
     "arm": "layout",
     "command": [
-      "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
+      "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-layout-20260924\\build\\Release\\llmx.exe",
       "bench",
       "--model",
-      "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "--threads",
       "6",
       "--device",
@@ -6592,6 +6592,6 @@
         "23788:firefox.exe": 1.5638708891917268
       }
     },
-    "monitor_file": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q8_0-layout.monitor.jsonl"
+    "monitor_file": "<home>\\AppData\\Local\\Temp\\llmx-activation-perf-20260924\\cli-matrix\\r5-Qwen3-0.6B-Q8_0-layout.monitor.jsonl"
   }
 ]

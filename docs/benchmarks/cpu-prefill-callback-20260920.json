@@ -1,6 +1,6 @@
 {
  "note": "Raw payload moved out of the repository; the numbers and structure are kept here.",
- "raw_archive": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-evidence\\repo-slim-20260921\\cpu-prefill-callback-20260920.json",
+ "raw_archive": "<home>\\Desktop\\Projects\\llmx-evidence\\repo-slim-20260921\\cpu-prefill-callback-20260920.json",
  "raw_bytes": 5158527,
  "raw_sha256": "4c5d7b666b11530b8a4daf1987a902255bced8201cc298cd1d1d29b1d7e684b1",
  "summary": {
@@ -25,17 +25,17 @@
      "kv": "F32",
      "pp_tokens": 215,
      "tg_tokens": 32,
-     "tokens": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+     "tokens": "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
      "tokens_sha256": "c20c52dde29e91550f51290e22a5a18d591fb98f1630397b38253ebf22d26c59",
      "models": [
       {
        "name": "0.6b",
-       "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+       "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
        "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
       },
       {
        "name": "8b",
-       "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+       "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
        "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6"
       }
      ],
@@ -89,10 +89,10 @@
        "model": "8b",
        "arm": "prefill",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-prefill-callback\\callback-prototype.exe",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-prefill-callback\\timing-primary\\8b-pair-1-prefill.f32",
+        "<home>\\AppData\\Local\\Temp\\llmx-cpu-prefill-callback\\callback-prototype.exe",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-cpu-prefill-callback\\timing-primary\\8b-pair-1-prefill.f32",
         "prefill",
         "primary"
        ],
@@ -127,10 +127,10 @@
        "model": "8b",
        "arm": "scheduler",
        "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-prefill-callback\\callback-prototype.exe",
-        "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
-        "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-prefill-callback\\timing-primary\\8b-pair4-scheduler.f32",
+        "<home>\\AppData\\Local\\Temp\\llmx-cpu-prefill-callback\\callback-prototype.exe",
+        "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+        "<home>\\AppData\\Local\\Temp\\llmx-external-perf\\eight-pairs\\tokens.txt",
+        "<home>\\AppData\\Local\\Temp\\llmx-cpu-prefill-callback\\timing-primary\\8b-pair4-scheduler.f32",
         "scheduler",
         "primary"
        ],
@@ -164,13 +164,13 @@
     "models": [
      {
       "name": "0.6b",
-      "path": "C:\\Users\\Marko\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
+      "path": "<home>\\.cache\\huggingface\\hub\\models--Qwen--Qwen3-0.6B-GGUF\\snapshots\\23749fefcc72300e3a2ad315e1317431b06b590a\\Qwen3-0.6B-Q8_0.gguf",
       "sha256": "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031",
       "bytes": 639446688
      },
      {
       "name": "8b",
-      "path": "C:\\Users\\Marko\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
+      "path": "<home>\\.lmstudio\\models\\Qwen\\Qwen3-8B-GGUF\\Qwen3-8B-Q8_0.gguf",
       "sha256": "408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6",
       "bytes": 8709518112
      }
@@ -445,7 +445,7 @@
      "bytes": 633,
      "sha256": "3d31544537cb985fd8b25ca92dd44b04cd576835d4639f9be3785ef8c9ce983c",
      "encoding": "utf-8",
-     "content": "@echo off\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /DLLMX_CALLBACK_PRODUCTION=1 /I\"C:/Users/Marko/AppData/Local/Temp/llmx-cpu-prefill-callback/production-src\" \"C:/Users/Marko/AppData/Local/Temp/llmx-... [633 chars]"
+     "content": "@echo off\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\nif errorlevel 1 exit /b 1\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /DLLMX_CALLBACK_PRODUCTION=1 /I\"<home>/AppData/Local/Temp/llmx-cpu-prefill-callback/production-src\" \"<home>/AppData/Local/Temp/llmx-... [633 chars]"
     },
     "last": {
      "path": "review/checkpoint-docs-review.json",

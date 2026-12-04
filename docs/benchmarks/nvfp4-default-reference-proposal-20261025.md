@@ -1,6 +1,6 @@
 # NVFP4 default depth reference proposal (2026-10-25)
 
-Status: method approved by F2DEV at 10:54 and by the owner through LDEV at 10:55 on 2026-10-25. The separate wording commit is `8e84e4c4f`; it has landed on main. Candidate depth limits remain unchanged. The later reference-only self-control decisions are recorded in [PRECISION](../PRECISION.md#independent-hf-depth-acceptance-agreed-2026-10-01). The separate explicit-F32 raw/chat depth checks pass 512/512 exact each. [STATUS](../STATUS.md) records subsequent capture and comparison results; the planned method below is retained as its design record.
+Status: method approved by the reviewer at 10:54 and by the owner through a developer at 10:55 on 2026-10-25. The separate wording commit is `8e84e4c4f`; it has landed on main. Candidate depth limits remain unchanged. The later reference-only self-control decisions are recorded in [PRECISION](../PRECISION.md#independent-hf-depth-acceptance-agreed-2026-10-01). The separate explicit-F32 raw/chat depth checks pass 512/512 exact each. [STATUS](../STATUS.md) records subsequent capture and comparison results; the planned method below is retained as its design record.
 
 ## Planned scope
 

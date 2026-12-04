@@ -1,6 +1,6 @@
 from pathlib import Path
 import subprocess,json,hashlib
-base=Path('/mnt/c/Users/Marko/AppData/Local/Temp')
+base=Path('<home>/AppData/Local/Temp')
 r=base/'llmx-vulkan-cache-cleanup-20260925';a=base/'llmx-vulkan-cache-cleanup-final-evidence-20260925'
 exe=a/'linux-vulkan-lifetime'
 cmd=['g++','-std=c++17','-O3','-DNDEBUG','-mavx2','-mfma','-mf16c','-Wall','-Wextra','-I'+str(r/'src'),'-I'+str(r/'build-final/generated'),'-I/mnt/c/VulkanSDK/1.4.357.0/Include',str(r/'tests/vulkan_buffer.cpp'),'-o',str(exe),'-pthread','-ldl']

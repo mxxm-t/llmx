@@ -3,7 +3,7 @@
   "base": "53a7e81e2945391b3440fc562909b123316915b8",
   "source_commit": "c9309c3da205c268c906057c01299fde67bccef5",
   "scope": "Focused development checks and diagnosis; not merge qualification.",
-  "rig_root": "/zpool1/llmx-xdev-quant-20261020",
+  "rig_root": "<pool>/llmx-xdev-quant-20261020",
   "source_directory": "q5-c9309c3da",
   "source_archive_sha256": "a5bd49316bcb7b4ac0415747c8f3e8d89de107fb7615f0b04a0e986f3d6e6df3",
   "build_image_sha256": "2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
@@ -107,7 +107,7 @@
   },
   "released_file_smoke": {
     "passed": true,
-    "file": "/zpool1/models/Qwen3.6-27B/Qwen3.6-27B-Q5_1.gguf",
+    "file": "<pool>/models/Qwen3.6-27B/Qwen3.6-27B-Q5_1.gguf",
     "sha256": "3aa39422e2dc6bebf232a9a3e875586b7d0ba847dce1214884773fb7a846caf6",
     "architecture": "qwen35",
     "tensors": 851,

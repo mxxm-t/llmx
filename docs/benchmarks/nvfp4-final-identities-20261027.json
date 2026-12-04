@@ -4,9 +4,9 @@
   "candidate": "2570b4e1166e07ca340e310b2ebef434e201152e",
   "candidate_tree": "27afb093295b7cf3806a658f13bc79a6003f74b6",
   "build_receipts": {
-    "destination_rig": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/separated-linux-startup-v1",
-    "build_result_path_rig": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/separated-linux-startup-v1/build-result.json",
-    "launch_result_path_rig": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/separated-linux-startup-v1/launch-result.json",
+    "destination_rig": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/separated-linux-startup-v1",
+    "build_result_path_rig": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/separated-linux-startup-v1/build-result.json",
+    "launch_result_path_rig": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/separated-linux-startup-v1/launch-result.json",
     "build_result_container_path": "/work/build-result.json",
     "launch_result_container_path": "/work/launch-result.json",
     "build_result_sha256": "69e950fa892d3551f948716448243a395445e703da405ca6d4ed8789bd9bebe6",
@@ -297,7 +297,7 @@
     "final-cpu-identity-v2/output/execution.json": "c5a0357665c8de953eeeeeb1805c45a345a9225cd1087308fdf31562e248fa60"
   },
   "cleanup": "All three controllers verified their owned test containers removed after terminal workers.",
-  "activity_disclosure": "DDEV reported an overlapping ISA run on physical GPU 9 during the final other-model identity window. These byte comparisons are correctness evidence, not timing measurements.",
+  "activity_disclosure": "a developer reported an overlapping ISA run on physical GPU 9 during the final other-model identity window. These byte comparisons are correctness evidence, not timing measurements.",
   "hosted": {
     "id": 40499953777,
     "url": "https://github.com/mxxm-t/llmx/actions/runs/40499953777",

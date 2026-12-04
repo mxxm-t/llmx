@@ -5,7 +5,7 @@
     {
       "name": "backend-vulkan",
       "argv": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\build-half-c\\Release\\llmx-backend-vulkan-test.exe"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\build-half-c\\Release\\llmx-backend-vulkan-test.exe"
       ],
       "started": 1793728554.5971487,
       "timeout_seconds": 600,
@@ -16,12 +16,12 @@
     {
       "name": "half-cpu",
       "argv": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
         "-X",
         "utf8",
         "tests/run_tests.py",
         "--exe",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\build-half-c\\Release\\llmx.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\build-half-c\\Release\\llmx.exe",
         "--only",
         "half-weights",
         "--device",
@@ -36,11 +36,11 @@
     }
   ],
   "inputs": {
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\build-half-c\\Release\\llmx.exe": "15f459e57441f5591f04ec1e1fa68b926bc670eaf044dc0a038b943e6dff9a40",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\build-half-c\\Release\\llmx-backend-vulkan-test.exe": "7b18fdb7cef67cd5c7b0b4a345f147a44058c0b69b904564d0b9fa26fbbb7eba",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\build-half-c\\Release\\llmx-model-logits.exe": "56a2a0b2bb550ffc073e41f0cc3bee974cc060a239f47efb3fc8e3bf8e9c0621",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\src\\backends\\vulkan\\shaders\\f16.glsl": "6e3788809a018505d46ac1a813e6ae60a56b92ed6dafde1edbd8b2211df76a4d",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\tests\\backend_vulkan.cpp": "fa0c06541175937032ee6a95be5082d45637a6f17850501b28ce55182c35e694"
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\build-half-c\\Release\\llmx.exe": "15f459e57441f5591f04ec1e1fa68b926bc670eaf044dc0a038b943e6dff9a40",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\build-half-c\\Release\\llmx-backend-vulkan-test.exe": "7b18fdb7cef67cd5c7b0b4a345f147a44058c0b69b904564d0b9fa26fbbb7eba",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\build-half-c\\Release\\llmx-model-logits.exe": "56a2a0b2bb550ffc073e41f0cc3bee974cc060a239f47efb3fc8e3bf8e9c0621",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\src\\backends\\vulkan\\shaders\\f16.glsl": "6e3788809a018505d46ac1a813e6ae60a56b92ed6dafde1edbd8b2211df76a4d",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\half-decode-20261103\\tests\\backend_vulkan.cpp": "fa0c06541175937032ee6a95be5082d45637a6f17850501b28ce55182c35e694"
   },
   "finished": 1793728750.5483935,
   "gpu_half": {

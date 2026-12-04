@@ -10,96 +10,96 @@
    "_elided_list": {
     "count": 139,
     "first": {
-     "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\activity-tests.json",
+     "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\activity-tests.json",
      "sha256": "33b31f3a42a640057d56f4027e934393617c1463d4d2b35e381d39b6f017ee4d",
      "bytes": 3347,
      "encoding": "utf-8",
      "text": "{\r\n  \"status\": \"pass\",\r\n  \"checks\": [\r\n    {\r\n      \"name\": \"quiet valid measured interval\",\r\n      \"status\": \"pass\",\r\n      \"flags\": []\r\n    },\r\n    {\r\n      \"name\": \"PID reused must not be excluded\",\r\n      \"status\": \"pass\",\r\n      \"flags\": [\r\n        \"unrelated CPU exceeds one logical CPU\",\r\n        \"unrelated CPU sustained above 25 percent of one CPU\"\r\n      ]\r\n    },\r\n    {\r\n      \"name\": \"su... [3347 chars]"
     },
     "last": {
-     "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-reassessment\\linux-validation-new\\result.json",
+     "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-reassessment\\linux-validation-new\\result.json",
      "sha256": "fa7c0de55e235414f11927a645bda70d1ca26e39be534f33837311868bba3ba3",
      "bytes": 17145,
      "encoding": "utf-8",
-     "text": "{\n  \"status\": \"pass\",\n  \"runner_pid\": 267,\n  \"source\": \"/mnt/c/Users/Marko/AppData/Local/Temp/llmx-prefill-reassessment/candidate-enabled\",\n  \"build\": \"/root/llmx-work/prefill-reassessment-build\",\n  \"started\": \"2026-09-20T05:33:33.191231+00:00\",\n  \"commands\": [\n    {\n      \"name\": \"configure\",\n      \"command\": [\n        \"cmake\",\n        \"-S\",\n        \"/mnt/c/Users/Marko/AppData/Local/Temp/llmx-pre... [17145 chars]"
+     "text": "{\n  \"status\": \"pass\",\n  \"runner_pid\": 267,\n  \"source\": \"<home>/AppData/Local/Temp/llmx-prefill-reassessment/candidate-enabled\",\n  \"build\": \"/root/llmx-work/prefill-reassessment-build\",\n  \"started\": \"2026-09-20T05:33:33.191231+00:00\",\n  \"commands\": [\n    {\n      \"name\": \"configure\",\n      \"command\": [\n        \"cmake\",\n        \"-S\",\n        \"<home>/AppData/Local/Temp/llmx-pre... [17145 chars]"
     }
    }
   },
   "local_binary_and_activity_records": [
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\comparison\\r00-large-primary-a0\\activity.jsonl",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\comparison\\r00-large-primary-a0\\activity.jsonl",
     "sha256": "be59cf9fbc51ef39fe1173766d9a966d47152c5fd585f1d5a7839346505646ff",
     "bytes": 1289175,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\0.6b-followup1-prefill.f32",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\0.6b-followup1-prefill.f32",
     "sha256": "f7da308ec71a32d42b7d1e715d76bc461e01bf6ee30aa0521554b146175b5136",
     "bytes": 607744,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\0.6b-followup1-production.f32",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\0.6b-followup1-production.f32",
     "sha256": "f7da308ec71a32d42b7d1e715d76bc461e01bf6ee30aa0521554b146175b5136",
     "bytes": 607744,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\0.6b-followup9-prefill.f32",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\0.6b-followup9-prefill.f32",
     "sha256": "782574ac81fdb2d78b8bab791683285b8080f3ea4fa1454e36ae574a36a8d275",
     "bytes": 607744,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\0.6b-followup9-production.f32",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\0.6b-followup9-production.f32",
     "sha256": "782574ac81fdb2d78b8bab791683285b8080f3ea4fa1454e36ae574a36a8d275",
     "bytes": 607744,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\0.6b-primary-prefill.f32",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\0.6b-primary-prefill.f32",
     "sha256": "782574ac81fdb2d78b8bab791683285b8080f3ea4fa1454e36ae574a36a8d275",
     "bytes": 607744,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\0.6b-primary-production.f32",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\0.6b-primary-production.f32",
     "sha256": "782574ac81fdb2d78b8bab791683285b8080f3ea4fa1454e36ae574a36a8d275",
     "bytes": 607744,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\8b-followup1-prefill.f32",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\8b-followup1-prefill.f32",
     "sha256": "031d4901c5b9b92a8d5b368954a7319d0236625d274af9546374e766a08722d1",
     "bytes": 607744,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\8b-followup1-production.f32",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\8b-followup1-production.f32",
     "sha256": "031d4901c5b9b92a8d5b368954a7319d0236625d274af9546374e766a08722d1",
     "bytes": 607744,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\8b-followup9-prefill.f32",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\8b-followup9-prefill.f32",
     "sha256": "7c33695172a713a3ac6c62905a720e91c88b7905ddbd78fa46af1694b5239707",
     "bytes": 607744,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\8b-followup9-production.f32",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\8b-followup9-production.f32",
     "sha256": "7c33695172a713a3ac6c62905a720e91c88b7905ddbd78fa46af1694b5239707",
     "bytes": 607744,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\8b-primary-prefill.f32",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\8b-primary-prefill.f32",
     "sha256": "7c33695172a713a3ac6c62905a720e91c88b7905ddbd78fa46af1694b5239707",
     "bytes": 607744,
     "retained_locally": true
    },
    {
-    "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\8b-primary-production.f32",
+    "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\followup-results\\8b-primary-production.f32",
     "sha256": "7c33695172a713a3ac6c62905a720e91c88b7905ddbd78fa46af1694b5239707",
     "bytes": 607744,
     "retained_locally": true
@@ -114,7 +114,7 @@
    "The archived run.py uses an exclusive hardcoded comparison directory. Preserve it and the deferred run; a future execution needs a fresh output path and recorded runner identity."
   ],
   "final_review": {
-   "path": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-prefill-performance\\review-checkpoint.json",
+   "path": "<home>\\AppData\\Local\\Temp\\llmx-prefill-performance\\review-checkpoint.json",
    "sha256": "1c2e0f6a4d067f408f99a8e6aed8a53aa49b2631eea63401437c4bdf647fcce5",
    "bytes": 8835,
    "encoding": "utf-8",

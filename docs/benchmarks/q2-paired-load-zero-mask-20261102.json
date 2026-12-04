@@ -161,7 +161,7 @@
       "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     }
   },
-  "raw_evidence": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-paired-load-zero-mask-20261102/jobs/20261102T144942Z-988780",
+  "raw_evidence": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-paired-load-zero-mask-20261102/jobs/20261102T144942Z-988780",
   "limitations": [
     "Divisible synthetic shape does not execute invalid output-row tails.",
     "Activation preparation is excluded from GPU timestamps.",

@@ -1730,62 +1730,62 @@
       ],
       "arrays_verified": [
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-00/cpu-main/capture.batched.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-00/cpu-main/capture.batched.bin",
           "bytes": 150112768,
           "sha256": "609a050068fddd72e9a400779f92e4d5d959d195297e5f494cdbb8e5c554bff3"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-00/cpu-main/capture.decode.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-00/cpu-main/capture.decode.bin",
           "bytes": 150112768,
           "sha256": "c3968f4ba875c11effb8836db6b95e325d3e931ceff9225265d23a5c9ed83e0d"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-00/cpu-main/capture.greedy.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-00/cpu-main/capture.greedy.bin",
           "bytes": 38895616,
           "sha256": "60520800bde317e28660f0973681055bf67f006dd35c111d23fd936642e0d433"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-00/cpu-candidate/capture.batched.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-00/cpu-candidate/capture.batched.bin",
           "bytes": 150112768,
           "sha256": "609a050068fddd72e9a400779f92e4d5d959d195297e5f494cdbb8e5c554bff3"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-00/cpu-candidate/capture.decode.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-00/cpu-candidate/capture.decode.bin",
           "bytes": 150112768,
           "sha256": "c3968f4ba875c11effb8836db6b95e325d3e931ceff9225265d23a5c9ed83e0d"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-00/cpu-candidate/capture.greedy.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-00/cpu-candidate/capture.greedy.bin",
           "bytes": 38895616,
           "sha256": "60520800bde317e28660f0973681055bf67f006dd35c111d23fd936642e0d433"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-01/cpu-main/capture.batched.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-01/cpu-main/capture.batched.bin",
           "bytes": 241367040,
           "sha256": "71e7d8d8a66a30170451ddd2c7534bf7c98f1c0331b5ac0d530d0ceb07ad98d6"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-01/cpu-main/capture.decode.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-01/cpu-main/capture.decode.bin",
           "bytes": 241367040,
           "sha256": "9c57a113738528f2c319c4800ef6a2f2de912a292568ceb27e389da5e4866595"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-01/cpu-main/capture.greedy.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-01/cpu-main/capture.greedy.bin",
           "bytes": 63569920,
           "sha256": "c9ef75e5b6c4ec8a30b3fe16c5da7d152bc9114d610c59552361017d8d5c99c1"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-01/cpu-candidate/capture.batched.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-01/cpu-candidate/capture.batched.bin",
           "bytes": 241367040,
           "sha256": "71e7d8d8a66a30170451ddd2c7534bf7c98f1c0331b5ac0d530d0ceb07ad98d6"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-01/cpu-candidate/capture.decode.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-01/cpu-candidate/capture.decode.bin",
           "bytes": 241367040,
           "sha256": "9c57a113738528f2c319c4800ef6a2f2de912a292568ceb27e389da5e4866595"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-01/cpu-candidate/capture.greedy.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/cpu-20261026-v1-cpu/output/model-01/cpu-candidate/capture.greedy.bin",
           "bytes": 63569920,
           "sha256": "c9ef75e5b6c4ec8a30b3fe16c5da7d152bc9114d610c59552361017d8d5c99c1"
         }
@@ -3551,62 +3551,62 @@
       ],
       "arrays_verified": [
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-00/vulkan-0-main/capture.batched.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-00/vulkan-0-main/capture.batched.bin",
           "bytes": 150112768,
           "sha256": "366c8efef60a62be716ee913f3cd9a39cc6041624db116999a3bc3b5b0bb13e9"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-00/vulkan-0-main/capture.decode.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-00/vulkan-0-main/capture.decode.bin",
           "bytes": 150112768,
           "sha256": "51ca7b4cb034d09f6dba5dda396dc75332fc88d1b02325be099841f5a5ae177b"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-00/vulkan-0-main/capture.greedy.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-00/vulkan-0-main/capture.greedy.bin",
           "bytes": 38895616,
           "sha256": "8e76e71490c4ea67bb84e976103912b5c038a59eff9184ce84d670be8e9ca95e"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-00/vulkan-0-candidate/capture.batched.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-00/vulkan-0-candidate/capture.batched.bin",
           "bytes": 150112768,
           "sha256": "366c8efef60a62be716ee913f3cd9a39cc6041624db116999a3bc3b5b0bb13e9"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-00/vulkan-0-candidate/capture.decode.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-00/vulkan-0-candidate/capture.decode.bin",
           "bytes": 150112768,
           "sha256": "51ca7b4cb034d09f6dba5dda396dc75332fc88d1b02325be099841f5a5ae177b"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-00/vulkan-0-candidate/capture.greedy.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-00/vulkan-0-candidate/capture.greedy.bin",
           "bytes": 38895616,
           "sha256": "8e76e71490c4ea67bb84e976103912b5c038a59eff9184ce84d670be8e9ca95e"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-01/vulkan-0-main/capture.batched.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-01/vulkan-0-main/capture.batched.bin",
           "bytes": 241367040,
           "sha256": "4c758ac1eba4f0abb825f6bebd5e299402a6914016659dc3940b561fbfa36671"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-01/vulkan-0-main/capture.decode.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-01/vulkan-0-main/capture.decode.bin",
           "bytes": 241367040,
           "sha256": "e42400ebcdf95434bf262d18ce642296b0e76717b5dbd475d12ea4503a4b4297"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-01/vulkan-0-main/capture.greedy.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-01/vulkan-0-main/capture.greedy.bin",
           "bytes": 63569920,
           "sha256": "3d7301db346dadc5331e475c968db6ff501589234dc7602e15b6c5e62bf6982b"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-01/vulkan-0-candidate/capture.batched.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-01/vulkan-0-candidate/capture.batched.bin",
           "bytes": 241367040,
           "sha256": "4c758ac1eba4f0abb825f6bebd5e299402a6914016659dc3940b561fbfa36671"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-01/vulkan-0-candidate/capture.decode.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-01/vulkan-0-candidate/capture.decode.bin",
           "bytes": 241367040,
           "sha256": "e42400ebcdf95434bf262d18ce642296b0e76717b5dbd475d12ea4503a4b4297"
         },
         {
-          "path": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-01/vulkan-0-candidate/capture.greedy.bin",
+          "path": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-common-b9-v1/existing-common-b9-v1/gpu-20261026-v1-vulkan-0/output/model-01/vulkan-0-candidate/capture.greedy.bin",
           "bytes": 63569920,
           "sha256": "3d7301db346dadc5331e475c968db6ff501589234dc7602e15b6c5e62bf6982b"
         }

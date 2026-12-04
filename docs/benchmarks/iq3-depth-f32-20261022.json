@@ -41,7 +41,7 @@
         "execution_json_sha256": "264f9edcc3451bf90c961d1807ce5899e4b2728bb1a18fc6d8a949f777534dea"
       },
       "comparison_json_sha256": "5ce176cb9de000b43d573dd7e00a63b40481a046301f2eeb7491251530194f14",
-      "runtime_source": "/zpool1/llmx-xdev-quant-20261020/iq3-s-20261021/packed2-source-20261022",
+      "runtime_source": "<pool>/llmx-xdev-quant-20261020/iq3-s-20261021/packed2-source-20261022",
       "probe_sha256": "63a8830abf31656e18dfb42ab671c72dd74536b11bc084f2f9c1f6230b248c65",
       "reference_report_sha256": "2197a9f5100cc5de0197ec26401fa05b1aafc59410fb71d049d2259f4f2d18e6",
       "capture_report_sha256": "c265b9eb9d4a594e9cea4f5fd4cd36ff3968a1ead6577931b6299337c7efadb0",
@@ -105,7 +105,7 @@
         "execution_json_sha256": "0a7f8099fd542e74a3481093de62f73db916143124921bd91ef45e2a53d68629"
       },
       "comparison_json_sha256": "5c76ff547d3dbca66e9073facb7dba15f28ea5cbc9eb5149af62e88dd227147f",
-      "runtime_source": "/zpool1/llmx-xdev-quant-20261020/iq3-s-20261021/packed2-source-20261022",
+      "runtime_source": "<pool>/llmx-xdev-quant-20261020/iq3-s-20261021/packed2-source-20261022",
       "probe_sha256": "23754cc423f966882cd6d1bb07765d2fb6294062a4b51a5d81f2007795ea1ab5",
       "reference_report_sha256": "2197a9f5100cc5de0197ec26401fa05b1aafc59410fb71d049d2259f4f2d18e6",
       "capture_report_sha256": "27c2f99cc8b035150a13b1268ee735e7b11b225f2dde424f27c987160f9d1337",

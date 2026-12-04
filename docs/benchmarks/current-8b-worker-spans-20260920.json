@@ -1,6 +1,6 @@
 {
  "note": "Raw payload moved out of the repository; the numbers and structure are kept here.",
- "raw_archive": "C:\\Users\\Marko\\Desktop\\Projects\\llmx-evidence\\repo-slim-20260921\\current-8b-worker-spans-20260920.json",
+ "raw_archive": "<home>\\Desktop\\Projects\\llmx-evidence\\repo-slim-20260921\\current-8b-worker-spans-20260920.json",
  "raw_bytes": 1786437,
  "raw_sha256": "7a1d659f7964de213f5c696d0451bf8917263f70c1fd43ca5ba1148b11d10cec",
  "summary": {
@@ -43,15 +43,15 @@
    },
    "build.bat": {
     "sha256": "b70ee24785c8123370bce6fee78b0f10dfddb956046b6686af0aee72d7dbf6aa",
-    "text": "@echo off\r\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /W4 /DLLMX_SPANS=0 /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-current-8b-worker-spans\\plain\\current\\src\" /I\"C:\\Users\\Marko\\AppData\\Local\\Temp\\llm... [1637 chars]"
+    "text": "@echo off\r\nset \"PATH=C:\\Program Files (x86)\\Microsoft Visual Studio\\Installer;%PATH%\"\r\ncall \"C:/Program Files/Microsoft Visual Studio/18/Community/VC/Auxiliary/Build/vcvars64.bat\" >nul\r\nif errorlevel 1 exit /b 1\r\ncl /nologo /std:c++17 /O2 /arch:AVX2 /EHsc /W4 /DLLMX_SPANS=0 /I\"<home>\\AppData\\Local\\Temp\\llmx-current-8b-worker-spans\\plain\\current\\src\" /I\"<home>\\AppData\\Local\\Temp\\llm... [1637 chars]"
    },
    "build.json": {
     "sha256": "fa33fceed0e3126c8aab813a07cd6b410b6888660283aaacf7ea9d1fed6d1aa6",
-    "text": "{\r\n  \"command\": [\r\n    \"cmd.exe\",\r\n    \"/d\",\r\n    \"/c\",\r\n    \"C:\\\\Users\\\\Marko\\\\AppData\\\\Local\\\\Temp\\\\llmx-current-8b-worker-spans\\\\build.bat\"\r\n  ],\r\n  \"returncode\": 0,\r\n  \"seconds\": 4.884667873382568\r\n}\r\n"
+    "text": "{\r\n  \"command\": [\r\n    \"cmd.exe\",\r\n    \"/d\",\r\n    \"/c\",\r\n    \"<home>\\\\AppData\\\\Local\\\\Temp\\\\llmx-current-8b-worker-spans\\\\build.bat\"\r\n  ],\r\n  \"returncode\": 0,\r\n  \"seconds\": 4.884667873382568\r\n}\r\n"
    },
    "build.stdout": {
     "sha256": "c825b9c9ed3af91e1842458caedcd1a5f17d0d5a55f43c0ca3394f469f0c1fa5",
-    "text": "spans.cpp\r\nspans.cpp\r\nC:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-current-8b-worker-spans\\worker_spans.hpp(11): warning C4324: 'worker_probe::Participant': structure was padded due to alignment specifier\r\nC:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-current-8b-worker-spans\\worker_spans.hpp(12): warning C4324: 'worker_probe::Record': structure was padded due to alignment specifier\r\nfault.cpp\r\nC:\\Users\\Marko\\A... [735 chars]"
+    "text": "spans.cpp\r\nspans.cpp\r\n<home>\\AppData\\Local\\Temp\\llmx-current-8b-worker-spans\\worker_spans.hpp(11): warning C4324: 'worker_probe::Participant': structure was padded due to alignment specifier\r\n<home>\\AppData\\Local\\Temp\\llmx-current-8b-worker-spans\\worker_spans.hpp(12): warning C4324: 'worker_probe::Record': structure was padded due to alignment specifier\r\nfault.cpp\r\n<home>\\A... [735 chars]"
    },
    "build.stderr": {
     "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -59,7 +59,7 @@
    },
    "fault.json": {
     "sha256": "91d460ce5c776456eb5ca68237dda4174ee088622a4b1b48e4a5960f076b2968",
-    "text": "{\r\n  \"command\": [\r\n    \"C:\\\\Users\\\\Marko\\\\AppData\\\\Local\\\\Temp\\\\llmx-current-8b-worker-spans\\\\fault.exe\"\r\n  ],\r\n  \"returncode\": 0\r\n}\r\n"
+    "text": "{\r\n  \"command\": [\r\n    \"<home>\\\\AppData\\\\Local\\\\Temp\\\\llmx-current-8b-worker-spans\\\\fault.exe\"\r\n  ],\r\n  \"returncode\": 0\r\n}\r\n"
    },
    "fault.stdout": {
     "sha256": "9665ae2c5a5226a8a479f05216fa2f52a5a9d17f7c9b957f79c58cdd55de8d6e",
@@ -75,7 +75,7 @@
    },
    "plan.json": {
     "sha256": "6ecb16b809b6dd4448cfe3fe81b57580843f741440730343619763f0ad34833d",
-    "text": "{\r\n  \"source_checkpoint\": \"4670449aa068f72300107cda884b8575e4a81a59\",\r\n  \"runtime_base\": \"bf122fd00440366a704b81c36d4d7c8884384e2b\",\r\n  \"model\": \"C:\\\\Users\\\\Marko\\\\.lmstudio\\\\models\\\\Qwen\\\\Qwen3-8B-GGUF\\\\Qwen3-8B-Q8_0.gguf\",\r\n  \"model_sha256\": \"408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6\",\r\n  \"tokens\": \"C:\\\\Users\\\\Marko\\\\AppData\\\\Local\\\\Temp\\\\llmx-external-perf\\\\eight-pairs\\\\t... [1262 chars]"
+    "text": "{\r\n  \"source_checkpoint\": \"4670449aa068f72300107cda884b8575e4a81a59\",\r\n  \"runtime_base\": \"bf122fd00440366a704b81c36d4d7c8884384e2b\",\r\n  \"model\": \"<home>\\\\.lmstudio\\\\models\\\\Qwen\\\\Qwen3-8B-GGUF\\\\Qwen3-8B-Q8_0.gguf\",\r\n  \"model_sha256\": \"408b955510e196121c1c375201744783b5c9a43c7956d73fc78df54c66e883d6\",\r\n  \"tokens\": \"<home>\\\\AppData\\\\Local\\\\Temp\\\\llmx-external-perf\\\\eight-pairs\\\\t... [1262 chars]"
    },
    "run.py": {
     "sha256": "855e9cf8ae470af88e14d2f24067171cc2df7db94e449df4263f427621fb93e8",
@@ -91,7 +91,7 @@
    },
    "timing/results.json": {
     "sha256": "ec48c0e441cad2ea472e22f363192652065328c6d8312c81803567d08b5abcc1",
-    "text": "{\r\n  \"status\": \"pass\",\r\n  \"pid\": 29408,\r\n  \"started\": \"2026-09-20T00:12:21.345752+00:00\",\r\n  \"plan\": {\r\n    \"source_checkpoint\": \"4670449aa068f72300107cda884b8575e4a81a59\",\r\n    \"runtime_base\": \"bf122fd00440366a704b81c36d4d7c8884384e2b\",\r\n    \"model\": \"C:\\\\Users\\\\Marko\\\\.lmstudio\\\\models\\\\Qwen\\\\Qwen3-8B-GGUF\\\\Qwen3-8B-Q8_0.gguf\",\r\n    \"model_sha256\": \"408b955510e196121c1c375201744783b5c9a43c7956d7... [11687 chars]"
+    "text": "{\r\n  \"status\": \"pass\",\r\n  \"pid\": 29408,\r\n  \"started\": \"2026-09-20T00:12:21.345752+00:00\",\r\n  \"plan\": {\r\n    \"source_checkpoint\": \"4670449aa068f72300107cda884b8575e4a81a59\",\r\n    \"runtime_base\": \"bf122fd00440366a704b81c36d4d7c8884384e2b\",\r\n    \"model\": \"<home>\\\\.lmstudio\\\\models\\\\Qwen\\\\Qwen3-8B-GGUF\\\\Qwen3-8B-Q8_0.gguf\",\r\n    \"model_sha256\": \"408b955510e196121c1c375201744783b5c9a43c7956d7... [11687 chars]"
    },
    "review/preflight-review.json": {
     "sha256": "780c512e33fc031c1c986b7e17e113636d83206fd9efcf9a3f06b0a04ddd01d3",

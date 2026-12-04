@@ -489,12 +489,12 @@
     "focused-native.log": {
       "sha256": "158d9c8eab235d6032697d74f9aaac222f2f0ebf90a0a42046affa2b89886bae",
       "exit_code": 0,
-      "output": "Test project C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/cmake\r\n    Start 12: load-progress\r\n1/5 Test #12: load-progress ....................   Passed    2.58 sec\r\n    Start 59: placement\r\n2/5 Test #59: placement ........................   Passed   62.89 sec\r\n    Start 71: weight-rows\r\n3/5 Test #71: weight-rows ......................   Passed    0.08 sec\r\n    Start 92: model-weight-scales\r\n4/5 Test #92: model-weight-scales ..............   Passed    0.17 sec\r\n    Start 94: nvfp4\r\n5/5 Test #94: nvfp4 ............................   Passed    0.07 sec\r\n\r\n100% tests passed, 0 tests failed out of 5\r\n\r\nTotal Test time (real) =  65.91 sec\r\n"
+      "output": "Test project <home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/cmake\r\n    Start 12: load-progress\r\n1/5 Test #12: load-progress ....................   Passed    2.58 sec\r\n    Start 59: placement\r\n2/5 Test #59: placement ........................   Passed   62.89 sec\r\n    Start 71: weight-rows\r\n3/5 Test #71: weight-rows ......................   Passed    0.08 sec\r\n    Start 92: model-weight-scales\r\n4/5 Test #92: model-weight-scales ..............   Passed    0.17 sec\r\n    Start 94: nvfp4\r\n5/5 Test #94: nvfp4 ............................   Passed    0.07 sec\r\n\r\n100% tests passed, 0 tests failed out of 5\r\n\r\nTotal Test time (real) =  65.91 sec\r\n"
     },
     "nvfp4-vulkan.log": {
       "sha256": "1383a7deb7f45109030795625c315a2bf596499d6946d9912fa4412fb1a2304b",
       "exit_code": 0,
-      "output": "Test project C:/Users/Marko/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/cmake\r\n    Start 93: nvfp4-vulkan\r\n1/1 Test #93: nvfp4-vulkan .....................   Passed    4.84 sec\r\n\r\n100% tests passed, 0 tests failed out of 1\r\n\r\nTotal Test time (real) =   4.85 sec\r\n"
+      "output": "Test project <home>/Desktop/Projects/llmx/worktrees/nvfp4-mainf61-20261026/build-integration/cmake\r\n    Start 93: nvfp4-vulkan\r\n1/1 Test #93: nvfp4-vulkan .....................   Passed    4.84 sec\r\n\r\n100% tests passed, 0 tests failed out of 1\r\n\r\nTotal Test time (real) =   4.85 sec\r\n"
     },
     "loader-fixture.log": {
       "sha256": "ec83387d7d78874b3fbf0c60a14c53c30a9560d423780316da324f8b74774ebf",

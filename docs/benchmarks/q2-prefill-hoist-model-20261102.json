@@ -2,12 +2,12 @@
   "scope": "Exploratory same-device ABBA model screen, not a correctness or merge gate",
   "model": {
     "file": "Qwen3-8B-Q2_0-grid-mse.gguf",
-    "source": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-convert-v1/out-convert-v2/Qwen3-8B-Q2_0-grid-mse.gguf",
+    "source": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-8b-convert-v1/out-convert-v2/Qwen3-8B-Q2_0-grid-mse.gguf",
     "sha256": "3882b2cf5ace23cc984891d9fc697f1c317a06a2f3e68d12e974cbd3de4353c5",
     "bytes": 2310747584
   },
   "receipt_sha256": "f06519180a0350047bb5ec70cb3fc03ee0f2b2bc1f984b2e6e2fe7cb218aac4c",
-  "receipt_rig": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-repair-hoist-20261102/model/model-run-out/execution.json",
+  "receipt_rig": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q2-prefill-repair-hoist-20261102/model/model-run-out/execution.json",
   "plan_sha256": "adedb317824ff369c8bba0c9c10851fc8871fd9f4dd27a13ec5fa77bd4d1238a",
   "arms": {
     "baseline": {

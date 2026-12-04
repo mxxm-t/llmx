@@ -30,7 +30,7 @@
       "exit": 0,
       "seconds": 12.107530117034912,
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\pacing-staircase-review-20261021\\build-staircase-green\\Release\\llmx-server-passes-cpu-test.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\pacing-staircase-review-20261021\\build-staircase-green\\Release\\llmx-server-passes-cpu-test.exe",
         "staircase-diagnostic"
       ],
       "binary_sha256": "b06d9723fae84c6a54c31206dd8af954f4c7fd5508ff422eb09d1b49dc01edd0",
@@ -41,7 +41,7 @@
       "exit": 0,
       "seconds": 18.164663791656494,
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\pacing-staircase-review-20261021\\build-staircase-green\\Release\\llmx-server-passes-cpu-test.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\pacing-staircase-review-20261021\\build-staircase-green\\Release\\llmx-server-passes-cpu-test.exe",
         "staircase-late"
       ],
       "binary_sha256": "b06d9723fae84c6a54c31206dd8af954f4c7fd5508ff422eb09d1b49dc01edd0",
@@ -52,7 +52,7 @@
       "exit": 0,
       "seconds": 5.91031289100647,
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\pacing-staircase-review-20261021\\build-staircase-green\\Release\\llmx-server-passes-test.exe"
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\pacing-staircase-review-20261021\\build-staircase-green\\Release\\llmx-server-passes-test.exe"
       ],
       "binary_sha256": "f619a458d028883f539c449af5c1fc269e58969e8028f404b261312ae47b8f83",
       "log_sha256": "4bd99b17a008adf295f0948754f5d248ffe7cb58289a1807f999e4ec5e05423c"
@@ -62,7 +62,7 @@
     "exit": 0,
     "seconds": 12.058680057525635,
     "command": [
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\pacing-staircase-review-20261021\\build-staircase-green\\Release\\llmx-server-passes-cpu-test.exe",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\pacing-staircase-review-20261021\\build-staircase-green\\Release\\llmx-server-passes-cpu-test.exe",
       "staircase"
     ],
     "binary_sha256": "5e3cf32c06b09a329d29e21bbc449bcac0f1eb346154ececc1652ecdacc7e791",
@@ -186,7 +186,7 @@
     "seconds": 289.70843482017517,
     "timeout_seconds": 600,
     "command": [
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\pacing-staircase-review-20261021\\build-staircase-green\\Release\\llmx-server-passes-cpu-test.exe"
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\pacing-staircase-review-20261021\\build-staircase-green\\Release\\llmx-server-passes-cpu-test.exe"
     ],
     "binary_sha256": "0cad98f138ab3c82c8cca42a3a541cb0517c5f6350f2c959ef2bd80f762a82eb",
     "log_sha256": "b270c4b8c4b8e3bac451c774a6f1cc4cd7a7fe4a9d2f8afecbbf9c1037e07047",
@@ -198,7 +198,7 @@
     "original_docs": "FAIL: three-sentence touched comment block; raw log preserved",
     "docs_final": "PASS: zero findings,21 planted faults",
     "cli": {
-      "cli": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-integration\\Release\\llmx.exe",
+      "cli": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q5-0-20261020\\build-q5-0-integration\\Release\\llmx.exe",
       "sha256": "d2c63138c4256d4ad9193268f86e839ed26d037d5560aca299abce60a371bed3",
       "version": "llmx 0.1.0+g1781a2120f74 numerics 834ee592ffbe8e93",
       "cli_owner_identical": true,

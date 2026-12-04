@@ -236,7 +236,7 @@
         "command": [
           "cmake",
           "--build",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-interface-main-20260925\\build",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-interface-main-20260925\\build",
           "--config",
           "Release",
           "--clean-first",
@@ -250,7 +250,7 @@
         "command": [
           "ctest",
           "--test-dir",
-          "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-interface-main-20260925\\build",
+          "<home>\\AppData\\Local\\Temp\\llmx-cpu-interface-main-20260925\\build",
           "-C",
           "Release",
           "--output-on-failure"
@@ -270,15 +270,15 @@
     },
     "reason": "Previous incremental invocation skipped newer headers under TEMP. This forced clean rebuild compiles the final source; full native and focused HF/version checks repeat."
   },
-  "artifacts": "C:\\Users\\Marko\\AppData\\Local\\Temp\\llmx-cpu-interface-main-evidence-20260925",
+  "artifacts": "<home>\\AppData\\Local\\Temp\\llmx-cpu-interface-main-evidence-20260925",
   "saved_logs": {
     "native.log": {
       "saved": "native.txt",
-      "sha256": "9d135b11c382e75544698b1263c5122eedfbd530ab1bdd26a6cc94228aabf8c3"
+      "sha256": "120af26ebea6e93ac278ce31a11617472b205bf5f72c399ac88ecc94c3ee1122"
     },
     "native-forced.log": {
       "saved": "native-forced.txt",
-      "sha256": "e0d51228a702708ecd4cba87ebffcfbfd7f78f3c1a9b9888c408950b16505f27"
+      "sha256": "c1f02f526dd9391acde5f2d6fb232f86bd553f717fad7dc2939467917fa6cded"
     },
     "cpu-hf.log": {
       "saved": "cpu-hf.txt",
@@ -307,8 +307,8 @@
     "native-details.log": "9c1ac9d0d2ca4842299746ee10af099c842e3c483d68bd9d20f6c6776e425fb3",
     "native-final.log": "5b51a39408f4b3564afe81d20d1072267cb1c57fb389c988ceaa09c1b7dc8fff",
     "native-forced-details.log": "43fd4d4b544f33a7195c836edad045320bbe432f2aa5c16b3e6a5f0432b998c8",
-    "native-forced.log": "e0d51228a702708ecd4cba87ebffcfbfd7f78f3c1a9b9888c408950b16505f27",
-    "native.log": "9d135b11c382e75544698b1263c5122eedfbd530ab1bdd26a6cc94228aabf8c3",
+    "native-forced.log": "c1f02f526dd9391acde5f2d6fb232f86bd553f717fad7dc2939467917fa6cded",
+    "native.log": "120af26ebea6e93ac278ce31a11617472b205bf5f72c399ac88ecc94c3ee1122",
     "plan.json": "22b73a7fe9a243bc38900cde1b1201435aced6f2f463442e2776d7186b5b7b94",
     "run.py": "9faa72b391616e9a18b9a2859bb33e1b4d620e949e55b74d5a3e1d31dfa93a01",
     "source-review.json": "dee18222ef14b872b88913a7184149fb0650f29b23826c4cb80418f6cdf495f5",

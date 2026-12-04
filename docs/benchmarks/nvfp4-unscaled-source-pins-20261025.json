@@ -25,13 +25,13 @@
   },
   "binaries": {
     "cpu": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-cpu\\Release\\llmx.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-cpu\\Release\\llmx.exe",
       "sha256": "540453b216dab2737af6555ecebbbc2cd4366a8381edd358feb171a6c2a5a0fc",
       "version": "llmx 0.1.0+g55a115a0515a.dirty numerics 4db901dc01e440e2",
       "hf_f32_log_sha256": "cf4f94e432945eadc6f13ed9a3375a88578aece87257a89c312617f2db98dad1"
     },
     "vulkan": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-vulkan\\Release\\llmx.exe",
+      "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-vulkan\\Release\\llmx.exe",
       "sha256": "36ff1db263373d85baf26770498b6f2be6043af493bd572c01048d09012c5446",
       "version": "llmx 0.1.0+g55a115a0515a.dirty numerics 87f3c14728c3524e",
       "hf_f32_log_sha256": "5569c29040b27c1b12de4fe76bdff25fd47296f6c86876bf704413c6536631a5"

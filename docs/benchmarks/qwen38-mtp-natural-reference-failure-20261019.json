@@ -240,7 +240,7 @@
   "native_observation_preparation": {
     "utc": "2026-10-19T12:30:39.593462+00:00",
     "state": "STAGED_NOT_EXECUTED",
-    "root": "/zpool1/llmx-xdev-flash-restore-20261019/natural-native-20261019",
+    "root": "<pool>/llmx-xdev-flash-restore-20261019/natural-native-20261019",
     "seal_sha256": "5a9b1c7951fb6f5bb082e5a14a2518ffbddd714487730db14b3f9a8164a0a59c",
     "launcher_sha256": "82da6851bf7c27fce648cdcf8387e75c7ffc99577c0ea4d0963f94fe37e20fac",
     "bundle_files_verified": 25,

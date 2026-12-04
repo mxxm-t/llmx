@@ -1,8 +1,8 @@
 {
   "scope": "Profiling harness failure before any GPU probe execution; no numerical or performance result",
-  "attempt": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v1-results/run-20261025T213255Z-3018470",
+  "attempt": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v1-results/run-20261025T213255Z-3018470",
   "execution_sha256": "fecf29c6760cd0691432fa77e4e50c76adaf9aa9bf7cf4871482f01400271453",
-  "error": "Traceback (most recent call last):\n  File \"/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v1/run-operator-profile.py\", line 296, in main\n    out_text, err_text, log = exec_call(tag, command,\n                              ~~~~~~~~~^^^^^^^^^^^^^^\n        timeout=plan[\"bounds\"][\"per_sqtt_call_timeout_seconds\"] if phase == \"sqtt\"\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        else plan[\"bounds\"][\"per_probe_call_timeout_seconds\"], env=env)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v1/run-operator-profile.py\", line 244, in exec_call\n    return host_call(tag, argv + [cid] + command, timeout=timeout, check=check)\n  File \"/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v1/run-operator-profile.py\", line 186, in host_call\n    raise RuntimeError(\"%s failed/timed out; see %s and %s\" % (tag, sp.name, ep.name))\nRuntimeError: 00-c1-plain-before failed/timed out; see 017-00-c1-plain-before.stdout and 017-00-c1-plain-before.stderr\n",
+  "error": "Traceback (most recent call last):\n  File \"<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v1/run-operator-profile.py\", line 296, in main\n    out_text, err_text, log = exec_call(tag, command,\n                              ~~~~~~~~~^^^^^^^^^^^^^^\n        timeout=plan[\"bounds\"][\"per_sqtt_call_timeout_seconds\"] if phase == \"sqtt\"\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n        else plan[\"bounds\"][\"per_probe_call_timeout_seconds\"], env=env)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v1/run-operator-profile.py\", line 244, in exec_call\n    return host_call(tag, argv + [cid] + command, timeout=timeout, check=check)\n  File \"<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-profile-v1/run-operator-profile.py\", line 186, in host_call\n    raise RuntimeError(\"%s failed/timed out; see %s and %s\" % (tag, sp.name, ep.name))\nRuntimeError: 00-c1-plain-before failed/timed out; see 017-00-c1-plain-before.stdout and 017-00-c1-plain-before.stderr\n",
   "failed_call": {
     "index": 17,
     "tag": "00-c1-plain-before",
@@ -51,7 +51,7 @@
   "v2_launch": "Not started: current launch guard rejected CPU3 overlap with gate6-run; coordinator slot requested.",
   "analysis_preparation": {
     "scope": "Prepared only; no capture exists from failed attempt and no analyzer was launched",
-    "directory": "/zpool1/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-analysis-v2",
+    "directory": "<pool>/llmx-xdev-quant-20261020/nvfp4-20261025/main4-qualification/operator-analysis-v2",
     "checks": [
       "capture resides in resolved v2 results directory",
       "completed passing execution receipt and confirmed container removal",

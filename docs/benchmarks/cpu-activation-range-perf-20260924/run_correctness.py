@@ -12,7 +12,7 @@ from pathlib import Path
 
 art = Path(__file__).parent
 plan = json.loads((art / 'plan.json').read_text())
-repo = Path(r'C:/Users/Marko/AppData/Local/Temp/llmx-cpu-activation-range-20260924')
+repo = Path(r'<home>/AppData/Local/Temp/llmx-cpu-activation-range-20260924')
 trees = {arm: art.parent / f'llmx-activation-perf-{arm}-20260924' for arm in ['base', 'candidate', 'layout']}
 out = art / 'correctness'
 

@@ -3264,5 +3264,5 @@
     "local_native": "backend-vulkan and vulkan-quantization PASS,2/2,53.40s",
     "status": "MI50 isolated-path timing and nativeint8 validation pending"
   },
-  "raw_artifacts": "/zpool1/llmx-xdev-quant-20261020/q5-existing-path-screen"
+  "raw_artifacts": "<pool>/llmx-xdev-quant-20261020/q5-existing-path-screen"
 }

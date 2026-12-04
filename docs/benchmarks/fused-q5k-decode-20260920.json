@@ -22,11 +22,11 @@
     },
     "arms": {
       "base": {
-        "exe": "C:/Users/Marko/AppData/Local/Temp/llmx-q5k/base.exe",
+        "exe": "<home>/AppData/Local/Temp/llmx-q5k/base.exe",
         "sha256": "28c43e5c1ff737004149e0bbabbf83ebf637f995fba30392c80eb39937d6f268"
       },
       "cand": {
-        "exe": "C:/Users/Marko/AppData/Local/Temp/llmx-q5k/cand.exe",
+        "exe": "<home>/AppData/Local/Temp/llmx-q5k/cand.exe",
         "sha256": "18bf08c793713d69c6366909e9ecbdff376714953ccc8e7e340d8ba9077999dd"
       }
     },
@@ -35,10 +35,10 @@
     "limits": "One model and one prompt. Host load is recorded, not controlled. This runner covers only the regression half of the bar, baseline against candidate. The external mx-llama.cpp floor is a separate matched comparison and is NOT run here; a step that passes this runner still has to clear that floor.",
     "max_tokens": 32,
     "measured_rounds": 15,
-    "model": "C:/Users/Marko/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q5_K_M.gguf",
+    "model": "<home>/.cache/huggingface/hub/models--unsloth--Qwen3-0.6B-GGUF/snapshots/50968a4468ef4233ed78cd7c3de230dd1d61a56b/Qwen3-0.6B-Q5_K_M.gguf",
     "model_sha256": "03c6e2127d155b89c21a512954010486b1e00e1a9eebdfad650d03b53ab4c74a",
     "order": "arms alternate within a round; order reverses on odd rounds",
-    "prompt": "C:/Users/Marko/AppData/Local/Temp/llmx-q5k/prompt.txt",
+    "prompt": "<home>/AppData/Local/Temp/llmx-q5k/prompt.txt",
     "prompt_sha256": "d1c26639d70e7fbc79ff93c15897d2fab6ba4f9d18af737f89b806d5e0effad7",
     "threads": 6,
     "warmup_rounds": 1
@@ -367,7 +367,7 @@
   "limits": "One model, quant, prompt and thread count. Prefill takes the batched path, which dequantizes each row once and reuses it across the batch, so the fused dot cannot help there and does not: the fused dot only fires at nbatch == 1. That makes prefill an accidental control here - identical code measured -0.93% mean and -0.64% median, which puts this setup's noise floor near 1% and is worth remembering when reading small effects. Does not establish the external mx floor.",
   "correction": {
     "date": "2026-09-20",
-    "by": "XDEV recomputation of all 15 pairs",
+    "by": "a developer recomputation of all 15 pairs",
     "was": {
       "base_mean_tok_s": 8.96,
       "cand_mean_tok_s": 13.33

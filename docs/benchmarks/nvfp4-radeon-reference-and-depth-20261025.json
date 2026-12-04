@@ -474,25 +474,25 @@
     "mx": {
       "revision": "c4d12e2c0094c9028318bed5bb1a30bb48f8a35b",
       "archive_sha256": "057e0720b5edfb49fa7a1bca482c9c3ada58a98d05db325a0bb6aad75ac3d2bd",
-      "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\bmxnvr\\bin\\Release\\llama-bench.exe",
+      "exe": "<home>\\Desktop\\Projects\\llmx\\bmxnvr\\bin\\Release\\llama-bench.exe",
       "exe_sha256": "7b5ad12c054c29bb710bb7315431ca73eb274195a96f379cda3bc52fff932fd9",
       "version": "0.6.0-dev (build 0, commit unknown)",
-      "completion_receipt": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-mx-local-witness\\nondebug-preparation\\completion.json",
+      "completion_receipt": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-mx-local-witness\\nondebug-preparation\\completion.json",
       "completion_sha256": "dc0799680d8693a67c922cca77686ec0b5d0ff811e87626cf587cc281b52a20d",
       "debug": false
     },
     "llmx": {
       "revision": "dbfef2d36d799373cfff44f8771129f5204c629b",
       "archive_sha256": "bb8fefdaa0111e3917fb4d3aad29902ab4cc3f449a35f22d9159d9534198c3bc",
-      "exe": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\bllnvr\\Release\\llmx.exe",
+      "exe": "<home>\\Desktop\\Projects\\llmx\\bllnvr\\Release\\llmx.exe",
       "exe_sha256": "4c316b802b49b66a2b34ecc07aec528f70239359c1d8cdcfac7756a374394282",
       "version": "llmx 0.1.0+unknown numerics 9475af25d170898f",
-      "execution_receipt": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-archive-screen\\execution.json",
+      "execution_receipt": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-archive-screen\\execution.json",
       "execution_sha256": "beae7a89e12d5ec20245bfd76f18ab74c229b002b39161a9c9ad5780bdd43e69"
     },
     "compilers": {
       "mx": {
-        "cmake_metadata": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\bmxnvr\\CMakeFiles\\4.3.1\\CMakeCXXCompiler.cmake",
+        "cmake_metadata": "<home>\\Desktop\\Projects\\llmx\\bmxnvr\\CMakeFiles\\4.3.1\\CMakeCXXCompiler.cmake",
         "cmake_metadata_sha256": "265b5199e868a8bec1db656b918f8d90ff303859996616b8161b6dd478d46d3a",
         "compiler_path": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.50.35717\\bin\\Hostx64\\x64\\cl.exe",
         "compiler_sha256": "194ddf4aafcb74452218a982309a97de30e0adb33edf4af02904ee107213e782",
@@ -500,7 +500,7 @@
         "linker_sha256": "c988acb4ec7ef964ae4d4e414b693a6a3782dd85f1e200100b3f896db6b1a202"
       },
       "llmx": {
-        "cmake_metadata": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\bllnvr\\CMakeFiles\\4.3.1\\CMakeCXXCompiler.cmake",
+        "cmake_metadata": "<home>\\Desktop\\Projects\\llmx\\bllnvr\\CMakeFiles\\4.3.1\\CMakeCXXCompiler.cmake",
         "cmake_metadata_sha256": "265b5199e868a8bec1db656b918f8d90ff303859996616b8161b6dd478d46d3a",
         "compiler_path": "C:\\Program Files\\Microsoft Visual Studio\\18\\Community\\VC\\Tools\\MSVC\\14.50.35717\\bin\\Hostx64\\x64\\cl.exe",
         "compiler_sha256": "194ddf4aafcb74452218a982309a97de30e0adb33edf4af02904ee107213e782",
@@ -509,14 +509,14 @@
       }
     },
     "tools": {
-      "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\Scripts\\cmake.EXE": "a2eff6b48d8e5a28c8f3070d2cec80c2563fe4f0ea10ba7ec420d37ae39b2ec2",
+      "<home>\\AppData\\Local\\Programs\\Python\\Python312\\Scripts\\cmake.EXE": "a2eff6b48d8e5a28c8f3070d2cec80c2563fe4f0ea10ba7ec420d37ae39b2ec2",
       "C:\\VulkanSDK\\1.4.357.0\\Bin\\glslc.exe": "f8c97ee2c8bfcd31da87b602622c6e742389f98a83693b504cf538de4c75d3fa"
     },
     "source_guards": "Both archive source trees unchanged before/after builds; mx also independently matches all 3783 tar members. llmx is freshly exported from the exact recorded commit.",
     "version_query_note": "llama-bench enumerates backend devices before --version parsing. Only metadata ran; no model, dispatch or benchmark workload. PowerShell wrapped normal stderr as NativeCommandError; the process exit was zero."
   },
   "performance_receipt": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-archive-screen\\reference-screen-v1\\completion.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-archive-screen\\reference-screen-v1\\completion.json",
     "sha256": "516ac016ede661520c557182fa7139e245ad22dcd5f005bf41db573fb70ac4c3"
   },
   "capture": {
@@ -536,9 +536,9 @@
         "started": 1792894945.059441,
         "status": "captured",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\build\\Release\\nvfp4-depth-capture.exe",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\raw.json",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\build\\Release\\nvfp4-depth-capture.exe",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\raw.json",
           "vulkan:0"
         ],
         "pid": 50576,
@@ -562,9 +562,9 @@
         "started": 1792894967.132432,
         "status": "captured",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\build\\Release\\nvfp4-depth-capture.exe",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\chat.json",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\build\\Release\\nvfp4-depth-capture.exe",
+          "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\nvfp4-local-model\\Qwen3.5-0.8B-NVFP4-MTP-GGUF.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\chat.json",
           "vulkan:0"
         ],
         "pid": 41920,
@@ -584,26 +584,26 @@
       }
     ],
     "before": {
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\capture.cpp": "29f0519cd668601ccc2c29c328d953fcc00c11277c7d70ddcc5154e34cedaef1",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\CMakeLists.txt": "f9db70cc9b0afe41e86c097c9585673c0fd0f6201bdaae28bfe63ed8bb1bd3a5",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\fixture-pins.json": "ea2f515279212f92153ec1396575042c5ab9dab2f9ecbeca210b97029efa60da",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\raw.json": "816ae49eb6ca4dc7b42e4ea5ef56dcff1b229e802602d236d739c787ac0c461c",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\chat.json": "ea3387f76ebb91fc1603e07c9f521773389dae1d3345ead5acb3e757a8b79440",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\bllnvr\\Release\\llmx-vulkan.lib": "369e499f8582e1cfdc24a07f7a17a277b1ce1dd3d77da299e98ae2dfa3ce6d0f",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\bllnvr\\generated\\config.hpp": "475f1af77251431a7388c28cf42ab29e7a0b6537a982d6117b1838d0fa810e07",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\bllnvr\\generated\\llmx-build-info.hpp": "2ad4f91fa884304368c1dc9b60620e05938d1c2263d0a832f1954430020762da",
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-archive-screen\\execution.json": "beae7a89e12d5ec20245bfd76f18ab74c229b002b39161a9c9ad5780bdd43e69"
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\capture.cpp": "29f0519cd668601ccc2c29c328d953fcc00c11277c7d70ddcc5154e34cedaef1",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\CMakeLists.txt": "f9db70cc9b0afe41e86c097c9585673c0fd0f6201bdaae28bfe63ed8bb1bd3a5",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\fixture-pins.json": "ea2f515279212f92153ec1396575042c5ab9dab2f9ecbeca210b97029efa60da",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\raw.json": "816ae49eb6ca4dc7b42e4ea5ef56dcff1b229e802602d236d739c787ac0c461c",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\chat.json": "ea3387f76ebb91fc1603e07c9f521773389dae1d3345ead5acb3e757a8b79440",
+      "<home>\\Desktop\\Projects\\llmx\\bllnvr\\Release\\llmx-vulkan.lib": "369e499f8582e1cfdc24a07f7a17a277b1ce1dd3d77da299e98ae2dfa3ce6d0f",
+      "<home>\\Desktop\\Projects\\llmx\\bllnvr\\generated\\config.hpp": "475f1af77251431a7388c28cf42ab29e7a0b6537a982d6117b1838d0fa810e07",
+      "<home>\\Desktop\\Projects\\llmx\\bllnvr\\generated\\llmx-build-info.hpp": "2ad4f91fa884304368c1dc9b60620e05938d1c2263d0a832f1954430020762da",
+      "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-archive-screen\\execution.json": "beae7a89e12d5ec20245bfd76f18ab74c229b002b39161a9c9ad5780bdd43e69"
     },
     "initial_available_bytes": 3286962176,
     "monitor": {
       "pid": 42040,
       "command": [
-        "C:\\Users\\Marko\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\tools\\monitor_windows.py",
+        "<home>\\AppData\\Local\\Programs\\Python\\Python312\\python.exe",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\tools\\monitor_windows.py",
         "--output",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\captures-f32-v1\\activity.jsonl",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\captures-f32-v1\\activity.jsonl",
         "--stop-file",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\captures-f32-v1\\monitor.stop",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\captures-f32-v1\\monitor.stop",
         "--seconds",
         "750",
         "--interval",
@@ -613,11 +613,11 @@
     "monitor_exit": 0
   },
   "capture_receipt": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\captures-f32-v1\\execution.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\captures-f32-v1\\execution.json",
     "sha256": "b03d19895733ef93e56b98c88343c53f2581036655947e2b9f169f6396c3dcdb"
   },
   "capture_build_receipt": {
-    "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\build-receipt.json",
+    "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\candidate\\build-receipt.json",
     "sha256": "0f9163f5e4656380f11676c2a63d230d457704970ef7fce246230b0f59180d4e"
   },
   "hf_reference_job": {
@@ -702,7 +702,7 @@
       }
     ],
     "all_positions_receipt": {
-      "path": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\f32-depth-comparison.json",
+      "path": "<home>\\Desktop\\Projects\\llmx\\worktrees\\nvfp4-20261025\\build-nvfp4-depth-reference\\f32-depth-comparison.json",
       "sha256": "90637f8b21ad342dde1a1e9e4db0934e595a0a895358e238e6282b11a279bfd9"
     }
   },

@@ -6,8 +6,8 @@
     "main": {
       "head": "bd05390a3f46179d9f657857d49987f8a7bf2e10",
       "tree": "8308c5da4c6a0edf53c0bf5acb4fdb38a027334e",
-      "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\release-main-bd053\\windows\\main\\source",
-      "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\release-main-bd053\\windows\\main\\build",
+      "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\release-main-bd053\\windows\\main\\source",
+      "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\release-main-bd053\\windows\\main\\build",
       "version": "llmx 0.1.0+gbd05390a3f46",
       "binaries": {
         "llmx-model-logits.exe": {
@@ -23,8 +23,8 @@
     "candidate": {
       "head": "9d65d77750b11657f7bb37bf37b936cd6a637559",
       "tree": "8f1cfe4f3683121dd47d8a7f9e385a02acf50e5c",
-      "source": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\release-main-bd053\\windows\\candidate\\source",
-      "build": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\release-main-bd053\\windows\\candidate\\build",
+      "source": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\release-main-bd053\\windows\\candidate\\source",
+      "build": "<home>\\Desktop\\Projects\\llmx\\.tmp-iq4-nl-evidence-20261003\\release-main-bd053\\windows\\candidate\\build",
       "version": "llmx 0.1.0+g9d65d77750b1",
       "binaries": {
         "llmx-model-logits.exe": {

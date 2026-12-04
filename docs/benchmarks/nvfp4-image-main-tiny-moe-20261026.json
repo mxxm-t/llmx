@@ -44,7 +44,7 @@
       "bundled_launch_result": "receipts/launch-result.json",
       "launch_result_local": "build-integration/linux-image-integration-v1/verified-results/launch-result.json",
       "launch_result_sha256": "9eda8bf867e2c44256726f0dabd2c5b944f03e098a2c7678517ec6ff4188af60",
-      "remote_root": "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1"
+      "remote_root": "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1"
     },
     "capture": {
       "cache_k": "f32",
@@ -365,11 +365,11 @@
       "--device",
       "/dev/dri/renderD130",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1:/work:ro",
+      "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/linux-image-integration-v1:/work:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/tiny-moe-identity-v1:/bundle:ro",
+      "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/tiny-moe-identity-v1:/bundle:ro",
       "-v",
-      "/zpool1/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/tiny-moe-identity-v1/output:/out:rw",
+      "<pool>/llmx-xdev-quant-20261020/nvfp4-mainf61-20261026/tiny-moe-identity-v1/output:/out:rw",
       "sha256:2787625f463391c440798579bac0d012c77fdfa949d086d036cdbd77f0b8d600",
       "sleep",
       "infinity"

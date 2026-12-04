@@ -5,7 +5,7 @@
     "started": "2026-10-24T07:29:30.382715+00:00",
     "feature": "tq",
     "head": "e1900eea4d3e5b56ee96edeb47b15740c01af542",
-    "binary": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-integration\\Release\\llmx.exe",
+    "binary": "<home>\\Desktop\\Projects\\llmx\\worktrees\\tq-d0c-20261024\\build-integration\\Release\\llmx.exe",
     "binary_sha256": "7a1bbcb3a94bf1bf5341efd8cc2aecaab8072fa1bd23d9b0ccd16c1305bbbd8b",
     "version": "llmx 0.1.0+gc1cea7360c25.dirty numerics 92fcef24750c8730",
     "source_sha256": {

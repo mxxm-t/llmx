@@ -3,9 +3,9 @@
   "passed": true,
   "scope": "Required generic backend ISA check on Radeon; specialized IQ2 operator/HF evidence remains separate. No performance claim.",
   "command": [
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\iq2-s-20261023\\build-iq2-vulkan\\Release\\llmx-backend-vulkan-test.exe",
+    "<home>\\Desktop\\Projects\\llmx\\worktrees\\iq2-s-20261023\\build-iq2-vulkan\\Release\\llmx-backend-vulkan-test.exe",
     "--isa",
-    "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq2-radeon-backend-isa-v2-20261023\\isa"
+    "<home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq2-radeon-backend-isa-v2-20261023\\isa"
   ],
   "timeout_seconds": 900,
   "before": {
@@ -761,7 +761,7 @@
     "backend-vulkan: 82944 exact Q5_1 embedding values passed",
     "backend-vulkan: 18432 exact Q5_0 embedding values passed",
     "backend-vulkan: 96 matrix-path witnesses match arithmetic",
-    "backend-vulkan: 113 kernel representations written to C:\\Users\\Marko\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq2-radeon-backend-isa-v2-20261023\\isa",
+    "backend-vulkan: 113 kernel representations written to <home>\\Desktop\\Projects\\llmx\\build-quant-resume-20261020\\iq2-radeon-backend-isa-v2-20261023\\isa",
     "backend-vulkan: row kernel builds against their one-column build's float multiplies and adds: 23 the same, 0 those and whole columns, 0 pairs of two-row builds whole columns apart, 0 Q8_0 decode builds those their shape and forms give, 0 their kinds only; 11 grouped builds the same as their wide build"
   ],
   "end": 1792716354.040789,

@@ -108,5 +108,5 @@
   ],
   "interpretation": "Native checks pass but timing did not demonstrate a benefit. Runtime trial removed, 54-call HF replay not run.",
   "build_sha256": "6f402a6d31ffa122894fe9313cf614b2edce19a804941d22cccdce04c47b5dcf",
-  "raw_root": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027"
+  "raw_root": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027"
 }

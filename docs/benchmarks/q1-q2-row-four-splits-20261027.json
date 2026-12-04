@@ -423,9 +423,9 @@
       "/dev/dri/renderD133",
       "/dev/dri/renderD136",
       "/dev/dri/renderD137",
-      "/zpool1/llmx-serve/flash-5673d3c25",
-      "/zpool1/llmx-serve/flash-5673d3c25/disk",
-      "/zpool1/models"
+      "<pool>/llmx-serve/flash-5673d3c25",
+      "<pool>/llmx-serve/flash-5673d3c25/disk",
+      "<pool>/models"
     ],
     "production_container": "15f8ce3ce85dd2ba30fd82118d17cedfab2dfc25e2d0fdc28a69300857b826b7"
   },
@@ -27826,7 +27826,7 @@
     "results/TP2-bf16-q2-0-dense-untied-t4-c16.stderr": "dc755153fb40d78fbc85c533398288c7fb18e57cce988c63afbd4ff9f98d9e89",
     "results/136-layer2-f32-q2-0-moe-t4-u1.stderr": "6cfb673006bbe258aad8c2892e8bdfed58a7a7d6d0f263ddfb6ea121f0787798"
   },
-  "rig_directory": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/row-four-splits-v1",
+  "rig_directory": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/row-four-splits-v1",
   "limits": [
     "F32 and BF16 layer2/TP2 plus BF16 single GPU, six fixtures, threads4, ubatches1/16, F32 KV.",
     "Existing approved fixture-specific F32 logit limits and frozen BF16 budgets. No limits changed.",

@@ -2,7 +2,7 @@
   "scope": "Open tiny-HF qualification. Q2 ordinary passes; Q1 numerical failures remain, no limit changes.",
   "generation": {
     "command": [
-      "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-hf-moe-file-exact-evidence-20261003\\.reference-venv\\Scripts\\python.exe",
+      "<home>\\Desktop\\Projects\\llmx\\.tmp-hf-moe-file-exact-evidence-20261003\\.reference-venv\\Scripts\\python.exe",
       "-X",
       "utf8",
       "-u",
@@ -509,7 +509,7 @@
   "stopped_generation": [
     {
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-hf-moe-file-exact-evidence-20261003\\.reference-venv\\Scripts\\python.exe",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-hf-moe-file-exact-evidence-20261003\\.reference-venv\\Scripts\\python.exe",
         "-X",
         "utf8",
         "-u",
@@ -661,7 +661,7 @@
     },
     {
       "command": [
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\.tmp-hf-moe-file-exact-evidence-20261003\\.reference-venv\\Scripts\\python.exe",
+        "<home>\\Desktop\\Projects\\llmx\\.tmp-hf-moe-file-exact-evidence-20261003\\.reference-venv\\Scripts\\python.exe",
         "-X",
         "utf8",
         "-u",
@@ -934,7 +934,7 @@
         "decoded_output": "tokens: 13\n253 19.073849\n49 7.736089\n70 7.705863\n163 7.360919\n110 6.412654\n107 6.164455\n152 6.121225\n57 6.023268\n164 5.914852\n91 5.364102\n238 5.241548\n80 5.051094\n149 4.899940\n13 4.476033\n170 4.396099\n154 4.357635\n63 4.247983\n211 4.201518\n39 3.977394\n224 3.973566\n21 3.959555\n232 3.953042\n206 3.924703\n72 3.720668\n191 3.636781\n186 3.538067\n188 3.376868\n169 3.327093\n143 3.307143\n42 3.241146\n248 3.175273\n12 3.167468\n54 2.845153\n139 2.708091\n71 2.529515\n104 2.360124\n256 2.252703\n17 2.209288\n88 2.188976\n50 2.187037\n221 2.144568\n123 2.094277\n4 2.089060\n193 2.082079\n95 2.079197\n36 1.995426\n207 1.700821\n153 1.650500\n158 1.616219\n247 1.599195\n179 1.516013\n2 1.492902\n205 1.476615\n223 1.442754\n102 1.420021\n82 1.275061\n187 1.185458\n37 1.165771\n117 1.165051\n105 1.159016\n87 1.119915\n118 1.109819\n64 1.075101\n113 0.935342\n159 0.918293\n75 0.867279\n100 0.840363\n252 0.804692\n246 0.788030\n94 0.771627\n243 0.715882\n115 0.700784\n210 0.692553\n217 0.690280\n220 0.645522\n156 0.568172\n131 0.509687\n194 0.473398\n128 0.456627\n22 0.433885\n89 0.417692\n236 0.370146\n58 0.366554\n8 0.362421\n240 0.354437\n62 0.347431\n5 0.340673\n212 0.339069\n121 0.335742\n218 0.334728\n60 0.330574\n168 0.326426\n109 0.307905\n177 0.262812\n138 0.261065\n79 0.259226\n19 0.255080\n182 0.235196\n216 0.233577\n93 0.233046\n148 0.219409\n55 0.217032\n160 0.192215\n35 0.178128\n38 0.160761\n52 0.146545\n111 0.145445\n137 0.137266\n33 0.130600\n235 0.128591\n69 0.125643\n6 0.122672\n47 0.116661\n180 0.113166\n165 0.107070\n255 0.096837\n174 0.089115\n162 0.082094\n99 0.071173\n1 0.067001\n181 0.065920\n146 0.065272\n155 0.056591\n241 0.023676\n167 0.022420\n172 0.022212\n11 0.014055\n20 -0.011599\n145 -0.026805\n178 -0.030268\n226 -0.033641\n219 -0.041013\n227 -0.046935\n254 -0.053562\n61 -0.063116\n7 -0.074002\n122 -0.080080\n40 -0.081987\n46 -0.085720\n141 -0.092240\n147 -0.099982\n108 -0.101322\n202 -0.111199\n135 -0.121704\n23 -0.131826\n45 -0.142355\n214 -0.144354\n59 -0.155378\n192 -0.159425\n150 -0.173118\n86 -0.173536\n14 -0.178847\n237 -0.183772\n234 -0.186550\n112 -0.189134\n44 -0.190267\n31 -0.200930\n133 -0.235499\n90 -0.246390\n124 -0.248429\n53 -0.252576\n29 -0.292966\n183 -0.315035\n203 -0.318171\n225 -0.322636\n185 -0.329652\n132 -0.336324\n126 -0.353503\n43 -0.356481\n176 -0.361108\n68 -0.366888\n41 -0.379929\n119 -0.386780\n251 -0.401459\n208 -0.414570\n140 -0.423796\n201 -0.439256\n48 -0.440550\n136 -0.456393\n125 -0.473432\n233 -0.484844\n73 -0.487182\n106 -0.496618\n130 -0.500235\n26 -0.545080\n213 -0.545793\n242 -0.637045\n195 -0.645178\n98 -0.699890\n161 -0.732826\n173 -0.778329\n197 -0.781817\n189 -0.794680\n114 -0.796148\n103 -0.799469\n32 -0.801221\n67 -0.824788\n171 -0.831926\n249 -0.864300\n92 -0.901377\n198 -0.924072\n204 -0.984671\n24 -1.021443\n190 -1.026196\n96 -1.076878\n25 -1.122148\n151 -1.165066\n209 -1.200666\n230 -1.289377\n78 -1.299651\n157 -1.403071\n116 -1.443219\n27 -1.493515\n0 -1.546086\n245 -1.604241\n228 -1.610721\n144 -1.640545\n74 -1.654906\n9 -1.749588\n76 -1.792682\n30 -1.832470\n28 -1.838955\n175 -1.947606\n239 -2.086496\n66 -2.096632\n15 -2.159692\n250 -2.197056\n51 -2.478466\n77 -2.593214\n184 -2.671776\n196 -2.719251\n16 -2.869112\n166 -3.305278\n84 -3.319881\n200 -3.730204\n215 -4.135791\n231 -4.287092\n97 -4.568470\n142 -4.638716\n18 -4.731851\n222 -4.848185\n10 -5.195008\n3 -5.422637\n83 -5.504576\n199 -5.831853\n65 -5.848901\n229 -5.971780\n127 -6.464580\n34 -6.470870\n56 -6.474283\n101 -6.848188\n129 -6.854459\n85 -7.713884\n81 -7.829372\n134 -8.764458\n120 -8.770298\n244 -9.707786\n",
         "decoded_command": [
           "logits",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\dense-untied-f32.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\dense-untied-f32.gguf",
           "abcdefghijklm",
           "--top",
           "257",
@@ -959,7 +959,7 @@
         "decoded_output": "tokens: 2\n146 11.959021\n155 8.438744\n200 7.227319\n91 6.781705\n139 6.766936\n20 6.587904\n217 6.040648\n106 5.790012\n236 5.750509\n220 5.578198\n127 5.281664\n224 4.609858\n247 4.285609\n255 4.222439\n225 4.218365\n110 4.131015\n42 3.869156\n166 3.780386\n154 3.765258\n97 3.728158\n229 3.251850\n174 3.225608\n115 3.103119\n46 3.014667\n90 2.990484\n93 2.964661\n21 2.917701\n208 2.912857\n10 2.821695\n147 2.706781\n164 2.679327\n176 2.628038\n161 2.627740\n181 2.610643\n81 2.516135\n114 2.460402\n188 2.458102\n170 2.324632\n107 2.234163\n201 2.231379\n252 2.206178\n58 2.180868\n88 2.178382\n186 2.166663\n65 2.154202\n69 2.107773\n104 2.096544\n52 2.022379\n87 1.973516\n80 1.972265\n237 1.888106\n51 1.883806\n54 1.843706\n116 1.828638\n8 1.748939\n57 1.740601\n12 1.731405\n32 1.631556\n98 1.543451\n76 1.539665\n189 1.472311\n152 1.333735\n175 1.329661\n3 1.262753\n19 1.204491\n96 1.179840\n193 1.110995\n142 1.097769\n205 1.088732\n163 1.084666\n17 1.071140\n179 1.018259\n5 0.920473\n27 0.831590\n53 0.822544\n202 0.801190\n40 0.783615\n22 0.777053\n135 0.763103\n124 0.735639\n33 0.709058\n227 0.707936\n196 0.690917\n148 0.637389\n83 0.621208\n210 0.609100\n36 0.563899\n24 0.553333\n28 0.541751\n38 0.541090\n56 0.537784\n246 0.482584\n191 0.408322\n129 0.407571\n199 0.397749\n67 0.397204\n249 0.364198\n34 0.358990\n158 0.336052\n187 0.327390\n137 0.322355\n198 0.316172\n133 0.314095\n14 0.312076\n55 0.308330\n122 0.294572\n4 0.277112\n167 0.264049\n72 0.258256\n26 0.216822\n1 0.214113\n219 0.212392\n74 0.203066\n78 0.192084\n213 0.188646\n138 0.173968\n150 0.172609\n204 0.172199\n159 0.166656\n79 0.156002\n253 0.149482\n47 0.140647\n100 0.138916\n29 0.133994\n89 0.131523\n15 0.092721\n256 0.076303\n209 0.068951\n195 0.066064\n168 0.063307\n177 0.061355\n73 0.060544\n49 0.058149\n192 0.057095\n132 0.056009\n16 0.045074\n214 0.037996\n113 0.037728\n242 0.033671\n238 0.029704\n243 0.015697\n111 0.015144\n234 0.000832\n254 0.000032\n157 -0.000016\n0 -0.002065\n128 -0.005001\n118 -0.013739\n131 -0.014539\n184 -0.022929\n99 -0.031500\n151 -0.033922\n183 -0.036797\n153 -0.037932\n50 -0.040505\n84 -0.061525\n144 -0.065903\n206 -0.067387\n37 -0.069650\n120 -0.087216\n160 -0.088683\n140 -0.110245\n197 -0.110893\n250 -0.111671\n18 -0.133300\n165 -0.138928\n143 -0.170112\n222 -0.175957\n221 -0.182751\n13 -0.226966\n248 -0.244178\n180 -0.253287\n64 -0.260799\n231 -0.285648\n123 -0.299196\n215 -0.304049\n233 -0.369918\n203 -0.383179\n59 -0.385939\n60 -0.397330\n239 -0.400984\n85 -0.427777\n216 -0.433265\n156 -0.438850\n11 -0.494630\n126 -0.522744\n119 -0.528305\n103 -0.531951\n75 -0.552735\n223 -0.568839\n207 -0.570937\n121 -0.590809\n241 -0.640463\n108 -0.708186\n25 -0.728766\n211 -0.734652\n149 -0.743409\n235 -0.751285\n244 -0.771393\n62 -0.778578\n77 -0.788890\n45 -0.812391\n39 -0.814963\n190 -0.851724\n117 -0.889022\n112 -0.895708\n194 -0.899066\n82 -1.017739\n162 -1.066417\n101 -1.118857\n66 -1.199106\n63 -1.281920\n86 -1.315495\n6 -1.328569\n212 -1.356727\n251 -1.360145\n92 -1.374007\n130 -1.420289\n61 -1.549338\n71 -1.572917\n41 -1.589146\n68 -1.596643\n105 -1.627390\n228 -1.644954\n48 -1.766517\n2 -1.805452\n173 -1.820830\n9 -1.864499\n226 -1.889498\n169 -1.895500\n30 -2.047673\n31 -2.074501\n178 -2.121494\n134 -2.132742\n245 -2.300137\n232 -2.405298\n185 -2.439693\n136 -2.561128\n44 -3.437623\n7 -3.456004\n182 -3.596096\n172 -3.638245\n102 -3.669379\n43 -3.770962\n145 -3.794365\n70 -3.873661\n230 -3.902906\n95 -4.161070\n125 -4.239275\n109 -4.479457\n141 -5.049573\n94 -5.152376\n171 -5.751695\n23 -6.050508\n218 -6.120341\n240 -6.578499\n35 -7.870228\n",
         "decoded_command": [
           "logits",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\dense-tied-f32.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\dense-tied-f32.gguf",
           "ab",
           "--top",
           "257",
@@ -974,7 +974,7 @@
     "main_cpu": {
       "command": [
         "logits",
-        "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\dense-untied-f32.gguf",
+        "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\dense-untied-f32.gguf",
         "abcdefghijklm",
         "--top",
         "257",
@@ -996,12 +996,12 @@
     "capture_sha256": "63ac5711e7db87539c19acdf62f770b982276404b1c62d541ddfb08c38e26ab1",
     "runs": [
       {
-        "model": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\tied-context96.gguf",
+        "model": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\tied-context96.gguf",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-vulkan\\Release\\llmx-model-logits.exe",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\tied-context96.gguf",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\ids.txt",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\tied-context96",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-vulkan\\Release\\llmx-model-logits.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\tied-context96.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\ids.txt",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\tied-context96",
           "vulkan:0",
           "f32",
           "1",
@@ -1369,12 +1369,12 @@
         }
       },
       {
-        "model": "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\tied-context96-f32.gguf",
+        "model": "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\tied-context96-f32.gguf",
         "command": [
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-vulkan\\Release\\llmx-model-logits.exe",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\tied-context96-f32.gguf",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\ids.txt",
-          "C:\\Users\\Marko\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\tied-context96-f32",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-vulkan\\Release\\llmx-model-logits.exe",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\tied-context96-f32.gguf",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\ids.txt",
+          "<home>\\Desktop\\Projects\\llmx\\worktrees\\q1-q2-weights-20261027\\build-low-bits-dev\\q1-tiny-f32-control\\tied-context96-f32",
           "vulkan:0",
           "f32",
           "1",

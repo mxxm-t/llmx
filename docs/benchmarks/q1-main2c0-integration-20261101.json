@@ -855,7 +855,7 @@
   },
   "artifacts": {
     "local": "..\\..\\scratch\\q1-main2c0-20261101",
-    "rig": "/zpool1/llmx-xdev-quant-20261020/q1-q2-20261027/q1-main2c0-20261101",
+    "rig": "<pool>/llmx-xdev-quant-20261020/q1-q2-20261027/q1-main2c0-20261101",
     "sha256": {
       "main-receipt.json": "2cdf4def27a0323a17395d03a0f1afbb8727488a20287b975dca23100161f06e",
       "candidate-receipt.json": "26d073eab2d8929daa8dead4b793fa86f4506bde8f24628c048e17070001999f",

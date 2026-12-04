@@ -884,7 +884,7 @@ public:
     // Else each run of one input is a group of that input, until the rest of the group is one launch.
     void matmul_group(std::initializer_list<Projection> projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) override {
         const Items all{projections.begin(), projections.size()};
-        if (exact_group(all, X, nin, nbatch)) return;
+        if (exact_group(all, X, nin, nbatch, runs, dtype)) return;
         if (!own_inputs(projections)) return project_group(all, X, nin, nbatch, runs, dtype);
         for (size_t i = 0; i < all.n;) {
             if (inputs_list({all.first + i, all.n - i}, X, nin, nbatch, runs, dtype)) return;
@@ -897,10 +897,12 @@ public:
     }
     static bool same_input(CSlice a, CSlice b) { return a.buffer == b.buffer && a.offset == b.offset; }
     // Two to six F32 projections of one row, each of X or its own input, take one launch of the one-row product, each output the bits of its own call.
-    bool exact_group(Items projections, CSlice X, size_t nin, size_t nbatch) {
+    // A prompt's one-row tail joins only where none of its projections takes a prompt tile (prompt_tile).
+    bool exact_group(Items projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) {
         bool exact = projections.size() > 1 && projections.size() <= 6 && nin && nbatch == 1;
         for (const Projection& p : projections)
-            exact = exact && p.weight.data.buffer && p.weight.type == quant::GGML_TYPE_F32 && p.rows && !as_gpu<Api>(*p.out.buffer).host_ptr() && input_of(p, X).buffer;
+            exact = exact && p.weight.data.buffer && p.weight.type == quant::GGML_TYPE_F32 && p.rows && !as_gpu<Api>(*p.out.buffer).host_ptr() && input_of(p, X).buffer &&
+                    prompt_tile(*type_kernels(p.weight.type), p.weight, bytes(p.weight.data), f32(input_of(p, X)), nin, nbatch, runs, dtype) == kKernels;
         if (!exact) return false;
         ExactGroup g{};
         size_t n = 0, most = 0;
@@ -958,7 +960,7 @@ public:
             const bool fits = p->weight.data.buffer && p->weight.type == projections.begin()->weight.type && !integer(p->weight, dtype) && !p->weight.scales.buffer && p->rows && p->out.buffer &&
                               !as_gpu<Api>(*p->out.buffer).host_ptr() && !overlaps(CSlice(p->out), size_mul(p->rows, nbatch), X, size_mul(nin, nbatch));
             columns = columns && fits && all_columns(*kinds, p->weight, f32(X), nin, nbatch, runs, dtype);
-            brain = brain && fits && prompt_tile(*kinds, p->weight, bytes(p->weight.data), f32(X), nin, nbatch, dtype) == kBF16TileBF16;
+            brain = brain && fits && prompt_tile(*kinds, p->weight, bytes(p->weight.data), f32(X), nin, nbatch, runs, dtype) == kBF16TileBF16;
             for (auto q = projections.begin(); (columns || brain) && q != p; ++q)
                 if (overlaps(CSlice(p->out), size_mul(p->rows, nbatch), CSlice(q->out), size_mul(q->rows, nbatch))) columns = brain = false;
         }
@@ -1260,13 +1262,13 @@ public:
     };
     static_assert(sizeof(GateStep) == 112 && sizeof(GateSteps) == 376 && offsetof(GateSteps, normed) == 368, "GateSteps is the kernel's layout");
     static constexpr size_t kGateRank = 64, kGateCols = 144;   // kernels/f32.gpu, kGateRank and 16 groups of kGatePasses
-    // Items with down steps at one row as one launch of llmx_normed_gate_mix (kernels/f32.gpu): F32 down, forget and gain weights of rank kGateRank and widths of 256 to 2304 in steps of 256.
+    // Items with down steps at one generated row as one launch of llmx_normed_gate_mix (kernels/f32.gpu): F32 down, forget and gain weights of rank kGateRank and widths of 256 to 2304 in steps of 256.
     // Blocks of an item meet at grid barriers, so the grid is as many blocks as the compute units hold at one each; with norms the outputs lie one after another and keep one twin (docs/src/backends-gpu.md).
     bool gate_steps(std::initializer_list<GateMixItem> items, size_t rows, size_t width, RowRuns runs, float eps) {
         const size_t n = items.size(), packed = width;
         const GateMixItem* it = items.begin();
         const size_t cu = std::max(1u, dev_.caps.compute_units), B = 32 * n <= cu ? 32 : 16;
-        if (rows != 1 || !n || n > 3 || dev_.caps.subgroup_size != 64 || width % kThreads || width / kThreads > kNormHeldSteps || width / 16 > kGateCols || B * n > cu ||
+        if (rows != 1 || !generated_rows(rows, runs) || !n || n > 3 || dev_.caps.subgroup_size != 64 || width % kThreads || width / kThreads > kNormHeldSteps || width / 16 > kGateCols || B * n > cu ||
             !std::isfinite(eps) || eps <= 0.0f)
             return false;
         const bool normed = it[0].norm.buffer != nullptr;
@@ -4160,7 +4162,8 @@ public:
 
     bool fused_step(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
         if (!rows) return false;
-        for (size_t i = 0; rows > 1 && i < runs.n; ++i)
+        // A prompt's rows, a one-row tail among them, take the base's products, whose tiles the step does not give.
+        for (size_t i = 0; i < runs.n; ++i)
             if (runs.runs[i].extent != 1) return false;
         if (dtype != Dtype::int8 || dev_.caps.subgroup_size != 64 || !m.shared || !m.shared->row_gate.weight.data.buffer) return false;
         const MoeShared& s = *m.shared;
@@ -5012,7 +5015,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         float* y = f32(Y);
         unsigned long long ni = nin, no = nout;
         int add = accumulate;
-        const Kernel tile = prompt_tile(kinds, weight, w, x, nin, nbatch, dtype);
+        const Kernel tile = prompt_tile(kinds, weight, w, x, nin, nbatch, runs, dtype);
         if (tile != kKernels) return half_product(kinds, tile, weight, w, x, y, nin, nout, nbatch, add, runs, !as_gpu<Api>(*X.buffer).host_ptr());
         if (on_columns(kinds, nbatch, nin)) {
             const Proj one[1] = {{w, y, nout}};
@@ -5034,12 +5037,12 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         // Every product here reads F32 activations, whatever dtype was asked for.
         record_matrix_path(MatrixPath::f32);
     }
-    // The tile a call's prompt rows take outside the F32 class, on whole steps of 32 values (half_product), or kKernels where they take none.
+    // The tile a call's prompt rows take outside the F32 class, on whole steps of 32 values (half_product), however few share the call, or kKernels where they take none, as generated rows do.
     // That is the BF16 tile at bf16, the half tile at f16 and int8, else the type's wide tile on F32 inputs whose weight asks for it (WeightView::wide).
-    Kernel prompt_tile(const TypeKernels& kinds, const WeightView& weight, const uint8_t* w, const float* x, size_t nin, size_t nbatch, Dtype dtype) const {
-        // At bf16 one row takes the decode columns' kernel too, so a row's bits never depend on how many rows its call has.
+    Kernel prompt_tile(const TypeKernels& kinds, const WeightView& weight, const uint8_t* w, const float* x, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) const {
+        // At bf16 one row takes the decode columns' kernel too, so a row's bits never depend on how many rows its call has; a prompt's one-row tail takes its run's tile.
         const bool one = nbatch == 1 && dtype == Dtype::bf16 && kinds.brain == kBF16TileBF16 && kernels_[kBF16Cols1];
-        if ((nbatch < 2 && !one) || dtype == Dtype::f32 || nin % 32 || ((uintptr_t)w | (uintptr_t)x) % 16) return kKernels;
+        if ((nbatch < 2 && generated_rows(nbatch, runs) && !one) || dtype == Dtype::f32 || nin % 32 || ((uintptr_t)w | (uintptr_t)x) % 16) return kKernels;
         const Kernel tile = dtype == Dtype::bf16 ? kinds.brain : kinds.half;
         if (tile != kKernels && kernels_[tile]) return tile;
         return weight.wide && kinds.wide != kKernels && kernels_[kinds.wide] ? kinds.wide : kKernels;
@@ -5049,7 +5052,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     bool on_columns(const TypeKernels& kinds, size_t rows, size_t nin) const { return kinds.cols != kKernels && dev_.profile.exact_on_columns(rows) && nin < (size_t(1) << 31); }
     // Whether every row of an exact call takes the column builds, as product and half_product choose: decode columns past any tile but the BF16 tile, whose bits they take, or rows of a call that takes none.
     bool all_columns(const TypeKernels& kinds, const WeightView& weight, const float* x, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) const {
-        const Kernel tile = prompt_tile(kinds, weight, bytes(weight.data), x, nin, nbatch, dtype);
+        const Kernel tile = prompt_tile(kinds, weight, bytes(weight.data), x, nin, nbatch, runs, dtype);
         return on_columns(kinds, nbatch, nin) && (tile == kKernels || (generated_rows(nbatch, runs) && !(tile == kBF16TileBF16 && kernels_[kBF16Cols1])));
     }
     // A call's prompt runs on the type's half tile, which rounds the activations to binary16 and sums in F32, or its wide tile on F32 inputs, and its decode columns on the exact product, so a column keeps its bits in any call.

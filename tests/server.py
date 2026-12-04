@@ -1019,7 +1019,10 @@ def check_tool_calls(directory):
             for case in t["cases"]:
                 if not case.get("tools") or any("tool_calls" in m for m in case["messages"]) or not case["generate"]:
                     continue
-                status, got = srv.post("/v1/tokenize", {"messages": case["messages"], "tools": case["tools"]})
+                body = {"messages": case["messages"], "tools": case["tools"]}
+                if "vars" in case:
+                    body["chat_template_kwargs"] = case["vars"]
+                status, got = srv.post("/v1/tokenize", body)
                 if "expected" not in case:
                     assert status == 400, (t["name"], case["name"], got)
                     continue

@@ -90,7 +90,7 @@ def parts(*items):
 
 
 # Conversations every real template renders: the legacy twelve, a reply raw and split as a client may send it back, tool turns, tools and calls, content as parts, ones the Qwen 3.5 templates refuse, and text that tests escaping.
-# Each is (name, messages, add_generation_prompt), with the tools passed as a fourth item where there are any.
+# Each is (name, messages, add_generation_prompt), with the tools passed as a fourth item where there are any, and the template variables a client sets as a fifth.
 TEMPLATE_CASES = legacy_cases() + [
     ("user-only", [m("user", "Hello there.")], True),
     ("reply-raw", [m("system", SYSTEM), m("user", "Remember violet."), m("assistant", REPLY), m("user", "What color?")], True),
@@ -116,6 +116,15 @@ TEMPLATE_CASES = legacy_cases() + [
     ("unicode", [m("system", ""), m("user", "Gr\u00fc\u00dfe \u2013 \u4f60\u597d \U0001f642 \"q\" \\ <t> & 'a'\ttab")], True),
     ("whitespace", [m("user", "  padded  \n\n"), m("assistant", "\n\n<think>\n  spaced  \n</think>\n\n  reply  \n"), m("user", "next")], True),
     ("two-thinks", [m("user", "q"), m("assistant", "<think>a</think>b</think>c"), m("user", "r")], True),
+    ("vars-thinking-off", [m("user", "Hi.")], True, None, {"enable_thinking": False}),
+    ("vars-thinking-on", [m("user", "Hi.")], True, None, {"enable_thinking": True}),
+    ("vars-effort-low", [m("system", SYSTEM), m("user", "Remember violet."), m("assistant", *split_turn(REPLY)), m("user", "What color?")],
+     True, None, {"reasoning_effort": "low"}),
+    ("vars-effort-xhigh-tools", [m("system", SYSTEM), m("user", "Weather?")], True, TOOLS, {"reasoning_effort": "xhigh"}),
+    ("vars-effort-off", [m("user", "Hi.")], True, None, {"reasoning_effort": "off"}),
+    ("vars-thinking-on-effort-off", [m("user", "Hi.")], True, None, {"enable_thinking": True, "reasoning_effort": "off"}),
+    ("vars-preserve-off", [m("user", "Remember violet."), m("assistant", *split_turn(REPLY)), m("user", "What color?"),
+                           m("assistant", *split_turn(REPLY)), m("user", "Again?")], True, None, {"preserve_thinking": False}),
 ]
 
 # Conversations as an OpenAI client sends them to the server's chat routes: calls with their arguments as JSON text, content null beside calls, tool results naming their call.
@@ -152,6 +161,15 @@ SERVER_CASES = [
     ("client-call-not-object", [m("user", "Weather?"), client_turn(None, client_call("call_1", "get_weather", "not json"),
                                                                     client_call("call_2", "get_weather", "[1, 2]"), client_call("call_3", "noop", "")),
                                 tool_result("?", "call_1"), tool_result("?", "call_2"), tool_result("?", "call_3")], True),
+    ("client-results-reordered", [m("user", "Weather in three cities?"),
+                                  client_turn(None, client_call("call_1", "get_weather", "{\"city\": \"Paris\"}"),
+                                              client_call("call_2", "get_weather", "{\"city\": \"Oslo\"}"),
+                                              client_call("call_3", "get_weather", "{\"city\": \"Rome\"}")),
+                                  tool_result("warm", "call_3"), tool_result("mild", "call_1"), tool_result("hot", "call_3"),
+                                  tool_result("cold", "call_2"), m("user", "Thanks.")], True),
+    ("client-results-unknown", [m("user", "Weather?"), client_turn(None, client_call("call_1", "get_weather", "{\"city\": \"Paris\"}"),
+                                                                    client_call("call_2", "noop", "{}")),
+                                tool_result("ok", "call_2"), tool_result("?", "call_9"), tool_result("mild", "call_1")], True),
 ]
 
 
@@ -325,6 +343,15 @@ FEATURES = [
     ("cond-undefined", "{% set a = 1 %}\n{{ a }}\n{{ (\na if false).x }}"),
     ("recursion", "{% macro down(n) %}{% if n > 0 %}{{ down(n - 1) }}{% endif %}{% endmacro %}{{ down(20) }}ok"
                   "{% if messages|length == 4 %}{{ down(100000) }}{% endif %}"),
+    ("sort", "{{ [3, 1, 2]|sort }}{{ [2.5, 1, true, 0]|sort }}{{ [3, 1, 2]|sort(reverse=true) }}{{ [1, 3, 2]|sort(true) }}"
+             "|{{ ['b', 'A', 'a', 'B']|sort }}{{ ['b', 'A', 'a', 'B']|sort(case_sensitive=true) }}{{ ['b', 'A']|sort(false, true) }}"
+             "|{{ messages|sort(attribute='role')|map(attribute='content')|join(',') }}"
+             "|{{ messages|sort(attribute='role,content', reverse=true)|map(attribute='content')|join(',') }}"
+             "|{{ [{'a': {'b': 2}}, {'a': {'b': 1}}]|sort(attribute='a.b') }}{{ [[1, 'z'], [0, 'y']]|sort(attribute='1') }}"
+             "|{{ 'cba'|sort }}{{ {'b': 1, 'a': 2}|sort }}{{ [('b', 1), ('a', 1), ('a', 0)]|sort }}{{ nothing|sort }}"
+             "{{ [[2], [1]]|sort(attribute=0) }}"),
+    ("sort-mixed", "{{ [1, 'a']|sort }}"),
+    ("sort-undefined", "{{ [{'a': 1}, {}]|sort(attribute='a') }}"),
 ]
 
 # Templates llmx refuses, with why; transformers compiles some of them, and the fixture records which.
@@ -407,22 +434,25 @@ def gguf_templates(path):
     return found
 
 
-def attempt(render, template, messages, generate, tools=None):
+def attempt(render, template, messages, generate, tools=None, variables=None):
     """The render as a fixture records it: {"expected": text}, or the error it raises."""
     try:
-        return {"expected": render(template, messages, generate, tools)}
+        return {"expected": render(template, messages, generate, tools, variables)}
     except Exception as e:
         return {"error_type": type(e).__name__, "error": str(e)}
 
 
 def render_all(render, template, cases):
-    """Each (name, messages, generate[, tools]) as transformers renders it, or the error it raises."""
+    """Each (name, messages, generate[, tools[, variables]]) as transformers renders it, or the error it raises."""
     out = []
-    for name, messages, generate, *tools in cases:
+    for name, messages, generate, *rest in cases:
+        tools, variables = (rest + [None, None])[:2]
         case = {"name": name, "messages": messages, "generate": generate}
-        if tools:
-            case["tools"] = tools[0]
-        case.update(attempt(render, template, messages, generate, *tools))
+        if tools is not None:
+            case["tools"] = tools
+        if variables is not None:
+            case["vars"] = variables
+        case.update(attempt(render, template, messages, generate, tools, variables))
         out.append(case)
     return out
 
@@ -544,9 +574,9 @@ def reference():
     if found != REFERENCE:
         sys.exit("the chat fixtures are rendered with %s; this environment has %s" % (REFERENCE, found))
 
-    def render(template, messages, generate, tools=None):
+    def render(template, messages, generate, tools=None, variables=None):
         return render_jinja_template(conversations=[messages], tools=tools, chat_template=template, add_generation_prompt=generate,
-                                     bos_token=BOS, eos_token=EOS)[0][0]
+                                     bos_token=BOS, eos_token=EOS, **(variables or {}))[0][0]
 
     def compiles(template):
         try:

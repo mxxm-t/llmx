@@ -44,13 +44,17 @@ bool plain(const jmini::Value& list) {
 }
 
 // A case's render: through chat::Message where it holds the messages, and otherwise, with tools or tool calls or content parts, from the fixture's JSON into the variables chat::context sets.
+// The template variables a client sets, such as enable_thinking, come with the case where it names them.
 std::string render_case(const chat::ChatFormat& format, const jmini::Value& c) {
     const jmini::Value& messages = field(c, "messages");
     const bool generate = field(c, "generate").b;
     const auto* tools = c.get("tools");
-    if (!tools && plain(messages)) return format.render(messages_of(messages), generate);
+    std::vector<chat::TemplateVar> vars;
+    if (const auto* given = c.get("vars"))
+        for (const auto& kv : given->obj) vars.emplace_back(kv.first, chat::template_value(kv.second));
+    if (!tools && plain(messages)) return format.render(messages_of(messages), generate, vars);
     format.require();
-    Value context = chat::context({}, generate, format.bos, format.eos);
+    Value context = chat::context({}, generate, format.bos, format.eos, vars);
     context.obj->set("messages", chat::template_value(messages));
     if (tools) context.obj->set("tools", chat::template_value(*tools));
     return format.program->render(context);

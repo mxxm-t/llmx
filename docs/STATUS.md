@@ -32,6 +32,17 @@ R9700 pair, Qwen3-8B Q8_0, f16, tg128 / pp512 in tok/s, head against main: one c
 
 Main and head ran twice a cell and the control once, interleaved on the same cards; the two prompt cells below main lie inside their controls' swing, and the six-card Flash-Next cell ran on a loaded host (main's first prompt round and the control's decode spread widely), with the head above main in both rounds. The docs and dead-code components pass on this record's tree; the hosted run is taken at this record head, and the stack lands by fast-forward of main to it.
 
+## Qwen4 decode graph runs (2026-12-04, branch perf/qwen4-runs on main 19cffe5df; lands as two commits, the failing test and then the fix)
+
+**What lands.** An embedding of more than 8 ids no longer makes a GPU submission a prompt once a product or step names its rows, so a decode row that gathers several ids (Qwen4's 16 hashed heads and 4 streams a row, DeepSeek-V4.1's streams) keeps its graph runs (docs/src/backends-gpu.md, Runs); the same kernels launch with the same arguments.
+**Failing test first.** `gpu-core` on main's code: "embedding of 16 ids and a product over 1 row: 0 runs, 0 built"; it passes with the fix.
+**Measured on the branch (ROCm, MI50, int8, Qwen4-35B-A3B Q4_K_M, two cards at tensor width 2).** `bench --verbose` tg128 runs launched/built per repetition: main 0/0, fix 6080/66 then 6080/0; Qwen3-8B Q8_0 on one card 736/0 on both.
+Greedy generate of a 314-token prompt, 256 tokens, `--lookup-storage device`: 70.97 tok/s on main, 81.42 with the fix (+14.7%, three runs each), prompt flat, token ids identical; tw1 over two cards +1.6%, Qwen3-8B flat.
+**Gates at the head (MI50, ROCm 7.2.1).** CPU CTest 94/94, suite `docs` and `dead-code` PASS; Qwen3-0.6B Q8_0 ids and logits byte identical to main on the CPU and `rocm:0` at f32 and f16 (22 cells).
+ROCm CTest 107/107, suite `--device rocm:0` 54 PASS and 1 SKIP; Qwen4-35B-A3B over two cards logits and ids identical to main at tw2 int8 and f16 (`--lookup-storage file`) and tw1 int8 (`--lookup-storage device`); CUDA build and CTest 12/12.
+**Serve (tw2 int8, `--lookup-storage file`, `--kv-tokens 8192`, streamed chat of 256 tokens, arms main, fix, main, fix).** c1 decode 66.4 tok/s a request on main, 77.8 with the fix (+17%); c4 aggregate 191.1 against 200.9 in the first round of four and 172.4 against 180.3 in the second (+5%); TTFT level, texts identical across arms.
+**Left.** A DeepSeek-V4.1 decode check on the real model, owed to a nine-card window; only the suite's synthetic `deepseek4` component on `rocm:0` covers it here.
+
 ## Landing qwen4-mtp (2026-12-04, 2 commits on main fe0fa19cc, lands by fast-forward)
 
 **What lands.** The qwen4exp MTP drafter keeps no row for a sequence's first token, as HF's block does: its views start at position 1 (`KVView::first`, `ModelPlan::draft_first`) and its compressed groups count from there on the CPU, the GPU core and Vulkan (Qwen4 and Qwen4-MoE (`qwen4exp`), below); target layers keep their views and groups.

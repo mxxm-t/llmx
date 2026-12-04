@@ -643,7 +643,7 @@ public:
         }
         compute_last_ = t;
         graves_->recorded();
-        opened_ = started_ = asked_ = waited_ = wide_ = false;
+        opened_ = started_ = asked_ = waited_ = wide_ = ids_ = rows_ = false;
         for (Ring* r : {&args_, &stage_}) r->tag(t);
         return t;
     }
@@ -1099,7 +1099,7 @@ public:
         const TypeKernels& kinds = check_weight(weight, nin, "embedding", 1);
         check_grid(weight, nin, nrows, 1);
         if (!count) return;
-        widen(count);
+        gathered(count);
         if (nrows > UINT32_MAX) throw std::runtime_error(Api::prefix + "an embedding of more rows than 32-bit ids name");
         span(*weight.data.buffer, weight.data.offset * sizeof(float), quant::row_bytes(weight.type, nin, nrows));
         gather(kinds.embed, dst, bytes(weight.data), nin, (const unsigned*)pass_arg(ids, count * sizeof(uint32_t)), count, nrows, &kinds, &weight);
@@ -1109,7 +1109,7 @@ public:
         const TypeKernels& kinds = check_weight(weight, nin, "embedding", 1);
         check_grid(weight, nin, nrows, 1);
         if (!count) return;
-        widen(count);
+        gathered(count);
         if (nrows > UINT32_MAX) throw std::runtime_error(Api::prefix + "an embedding of more rows than 32-bit ids name");
         if (!ids.buffer) throw std::runtime_error(Api::prefix + "operand without storage");
         span(*weight.data.buffer, weight.data.offset * sizeof(float), quant::row_bytes(weight.type, nin, nrows));
@@ -6434,12 +6434,16 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         return false;
     }
     // Whether this submission launches its kernels in graph runs: a decode submission of a backend that does not time each kernel.
-    bool runs_on() const { return Api::kRunGraphs && !timing_ && !wide_; }
+    bool runs_on() const { return Api::kRunGraphs && !timing_ && !wide(); }
     // A call of more rows than a decode step holds makes the submission a prompt's, which launches no runs.
     static constexpr size_t kRunRows = 8;
     void widen(size_t rows) {
         wide_ |= rows > kRunRows;
+        rows_ = true;
     }
+    // An embedding's ids are several a row where a model keeps streams or hashed heads, so more of them than kRunRows make the submission a prompt's only until a product or step names its rows.
+    void gathered(size_t ids) { ids_ |= ids > kRunRows; }
+    bool wide() const { return wide_ || (ids_ && !rows_); }
     // A peer in the group's flush keeps its pending take for its own next launch, which may fold it (llmx_hc_entry), unless the take is a whole sum, which goes with its peers'.
     void flush_own(bool own = true) {
         if (own || (pending_ && pending_->take && pending_->take->whole)) materialize();
@@ -6489,7 +6493,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                 }
                 // A timing backend times each kernel, so its kernels launch one at a time.
                 if constexpr (Api::kRunGraphs) {
-                    if (op.kind == Held::kernel && !op.alone && !timing_ && !wide_) {
+                    if (op.kind == Held::kernel && !op.alone && !timing_ && !wide()) {
                         size_t end = i + 1;
                         while (end < ops.size() && ops[end].kind == Held::kernel && !ops[end].alone) ++end;
                         if (end - i >= kMinRun) {
@@ -6739,6 +6743,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     bool beside_asked_ = false;   // asked_ of the main submission open across a beside window
     bool asked_ = false;   // the open submission asked at kFirstChunk held whether its device had nothing running
     bool wide_ = false;   // the open submission holds a product or step of more than one row, which launches no runs (docs/src/backends-gpu.md, Runs)
+    bool ids_ = false, rows_ = false;   // an embedding gathered more ids than kRunRows; a product or step named the submission's rows (wide)
     const std::vector<GpuBackend<Api>*>* group_ = nullptr;   // the members of the collective whose sum this member last held, in order (flush)
     bool sum_held_ = false;   // a sum's kernels are held here and not yet issued
     bool group_flush_ = false;   // the group's flush is issuing the members' operations

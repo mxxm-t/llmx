@@ -1,5 +1,37 @@
 # llmx - Development Status
 
+## Landing stack land-20261204 (2026-12-04, 20 commits on main 19cffe5df, lands by fast-forward)
+
+**What lands.** Stacks 4 and 5: ROCm decode and prompt kernels (one-row delta step, Q8 stream projections grouped on a decode row, narrow Q8 decode projections, small Q4_K and Q8_0 expert groups, `llmx_kv_write` a thread an element, code prefetch in the Inkling conv and mix kernels), prompt chunks of 2560 rows over tensor groups of four or more MI50s, a chunk's one-row tail taking its run's tile on ROCm and CUDA, Inkling-2-Mini NVFP4 expert windows and mixer twins, and on Vulkan the routing edge rows, fma() per-row decode attention and the two-card hold on AMD Windows drivers.
+The twelve branch blocks these commits carried are deleted; their measurements stay in the commit messages and docs/DEVICE-TUNING.md, and CHANGELOG.md carries their lines under Unreleased.
+
+**Identity against main (head 808cf6506, whose code is 96b20be99, main 19cffe5df, MI50s).** Greedy ids and logits the same as main in ids1, ids2, ids4 and the Vulkan ids; Flash-Next UD-Q4_K_XL on four cards at f16: logits 22/22, generate 5/5, the 2154-token prompt 3/3 the same.
+Flash-Next Q8_0 on six cards at f16 differs only on its 17449-token prompt (generated token 21: 16313 against 220).
+The head without 98c4f3cd4 gives main's output on that prompt (2/2 the same), and main against a copy of itself gives 2/2 the same, so main is deterministic and 98c4f3cd4, the one-row tail tile, is the cause.
+Flash-Next Q8_0 at 16k against the canonical chunk-64 HF arm (docs/benchmarks/qwen38-q8-depth-20261019; `logits --then-ids` of the HF records' 16384 tokens, last 513 rows, six MI50s, f16), exact / tie (HF top-1 gap at most 0.1, native takes HF's second) / miss: raw head 505/5/2 and main 505/5/2, chat head 457/8/47 and main 457/8/47, no miss of the head's that main lacks; PASS under the frozen rule.
+The head's and main's outputs are byte identical there, so that check reaches the wide-call path and not the one-row tail; 98c4f3cd4 gives the tail row the bits a wider call gives it, which `backend-rocm` holds bit for bit, so the tail now carries the numerics this check holds to HF.
+
+**Numerics of 1240b2403 (Vulkan per-row decode attention as fma()).** Suite `baseline` on the Radeon VII (`vulkan:0`): max top-10 logit error 0.33026 head against 0.33199 main, top-1 6/6 and top-5 6/6 on both; NLL deltas head/main: c0 batched 0.001262/0.001262 (bound 0.010), per-token 0.001144/0.001111; c64x4 per-token 0.006675/0.006682 (bound 0.020); c64x2 per-token 0.002322/0.002256; c123 per-token 0.012312/0.012322 (bound 0.020, headroom 1.62x).
+Long context, Qwen3-0.6B Q8_0 against file-exact F32 HF at positions 16383-16894 on the Radeon VII: 16 of 16 cells pass (per-token and batched, raw 1-4 and chat 1-4), no miss on the head, the head's top-1 equal to main's in every row, max abs logit difference to main 0.0452.
+
+**Gates.** ROCm CTest 107/107 with repeats of `backend-rocm` and `gpu-core` on four MI50s; Vulkan CTest, the suite on `vulkan:0` and `server-spec`/`server-spec-vulkan` 3/3 on both arms; the ROCm suite, `rocm-pair`, `rocm-width2` and the CPU suite (55 components; `baseline-ppl` Qwen3-0.6B Q8_0 NLL delta 0.012396 against 0.020) pass but for one `docs` finding, a private name in a branch block of docs/STATUS.md, which this record deletes.
+`q3-k`, `low-bits` and `nvfp4` fail the same way on main 19cffe5df and the head, so they are main's.
+Radeon VII (Windows, Vulkan Release): CTest 124/124 (one skip); Qwen3-0.6B generate, lookup and the 2158-token generate the same as main; logits differ by at most 0.0024 from 1240b2403; Qwen3-8B logits run out of device memory on both arms.
+R9700 pair, Qwen3-8B Q8_0, f16, tg128 / pp512 in tok/s, head against main: one card 72.05 / 1063.05 against 71.83 / 1050.10; two cards 66.83 / 1009.24 against 13.50 / 1101.36; the head's greedy ids the same on one and two cards.
+
+**Timing** (MI50, ROCm, `bench --p 2048 --n 512 --r 3`, medians, main against the head, with a control build of main):
+
+| cell | pp2048 main | pp2048 head | tg512 main | tg512 head | control pp / tg |
+|---|---|---|---|---|---|
+| Inkling-2-Mini int8, width 2 | 2512.7 | 2512.6 (+0.00%) | 92.82 | 98.79 (+6.44%) | -0.07% / -0.16% |
+| Qwen3.8-27B int8, width 2 | 834.8 | 831.6 (-0.39%) | 49.06 | 49.75 (+1.41%) | -0.26% / -0.08% |
+| Qwen3.8-27B int8, width 4 | 1421.5 | 1420.0 (-0.10%) | 79.16 | 80.05 (+1.13%) | -0.04% / -0.29% |
+| Inkling-2-Mini int8, width 4 | 3364.5 | 3364.8 (+0.01%) | 87.37 | 92.18 (+5.51%) | +0.07% / +0.34% |
+| Flash-Next UD-Q4_K_XL f16, four cards, layer split | 2393.1 | 2389.9 (-0.13%) | 59.29 | 59.40 (+0.18%) | +0.85% / -0.24% |
+| Flash-Next Q8_0 f16, six cards, layer split | 2253.4 | 2303.3 (+2.25%) | 39.02 | 42.58 (+9.14%) | +4.08% / -13.75% |
+
+Main and head ran twice a cell and the control once, interleaved on the same cards; the two prompt cells below main lie inside their controls' swing, and the six-card Flash-Next cell ran on a loaded host (main's first prompt round and the control's decode spread widely), with the head above main in both rounds. The docs and dead-code components pass on this record's tree; the hosted run is taken at this record head, and the stack lands by fast-forward of main to it.
+
 ## Landing qwen4-mtp (2026-12-04, 2 commits on main fe0fa19cc, lands by fast-forward)
 
 **What lands.** The qwen4exp MTP drafter keeps no row for a sequence's first token, as HF's block does: its views start at position 1 (`KVView::first`, `ModelPlan::draft_first`) and its compressed groups count from there on the CPU, the GPU core and Vulkan (Qwen4 and Qwen4-MoE (`qwen4exp`), below); target layers keep their views and groups.
@@ -50,80 +82,6 @@ The device rows carry from the branch's recorded runs, kernels unchanged since (
 ## Recovered Flash Q8 depth references (2026-12-03)
 
 The [archive manifest](benchmarks/qwen38-q8-depth-20261019/manifest.json) identifies the four regenerated HF outputs for the released Q8_0 model. Each file reproduces its original full-file SHA-256 when its recorded October peak RSS is restored. The raw and chat comparisons reproduce every published ranking count and NLL measure in the [Flash depth limits](QWEN38-FLASH.md), using 512 scored positions per input. The original reference calculation reproduces all three qualification limits without reading native outputs. The native model checks are tracked separately.
-## ROCm one-row delta step (2026-12-03, branch products/delta-step-row on main 451750ca8)
-- **Goal:** the Qwen3.8-27B decode step of the linear-attention layers, one row a view at 128-wide heads, runs faster on MI50 with `llmx_delta_step`'s bits.
-- **Done:** `llmx_delta_step_row` (kernels/f32.gpu, wave64 targets only) splits the step over the block's four waves: the q and k conv and norm on waves 0 and 1, the alpha and beta products on waves 2 and 3, the gated norm on wave 0, two barriers; the carried q and k rows are counted per wave on two counters a (view, K head), and on gfx906 the state loads and stores are nontemporal (docs/src/backends-gpu.md, delta_step).
-  `delta_row` in the backend chooses it for one-row views at kd = vd = 128 on 64-lane waves within `kDeltaCounters`; every other step and every target without it run `llmx_delta_step`, its twin.
-  `twin_checks::delta_step_row_bits` (backend-rocm) holds it to the twin's bits and launches; `rocm-isa` holds its counter, fences, barriers, state accesses and registers on gfx906 and gfx942 with 18 planted faults (docs/TESTS.md).
-- **In model:** Qwen3.8-27B Q8_0, `--dtype int8`, MI50 ROCm, main 451750ca8 against the branch in one job on the same cards, tg128 (four rounds each, medians): tensor width 4 79.68 to 80.80 tok/s (+1.4%), width 2 49.11 to 49.34 tok/s (+0.5%); greedy ids of two prompts the same at widths 2 and 4.
-- **Per-shape bench:** the kernel's own text in a harness at the 27B shards, main's `llmx_delta_step` against the branch in one job on one MI50, 48 layer launches a cell in graphs, cold (flushed) and warm, forms 2 and 3, 1 to 8 views, pad medians of three seeds; every cell gains and none overlaps.
-  Tensor width 4 (K 4, V 12 heads): -20.2 to -29.0% over 16 cells, cold form 2 one view 16.56 to 12.76 us, 8 views 41.33 to 29.80 us.
-  Tensor width 2 (K 8, V 24 heads): -23.3 to -27.7% over 16 cells, cold form 2 one view 18.00 to 13.71 us, 8 views 79.43 to 58.40 us; bits equal in every seed.
-- **Compiled code (gfx906, ROCm 7.2.1):** `llmx_delta_step_row` holds the designed form: 16 state `global_load_dwordx4` and 16 `global_store_dwordx4` all `glc slc` (nontemporal), 2 `s_barrier`, one `global_atomic_add ... glc` between two `buffer_wbinvl1_vol` fences, 149 VGPRs and 65 SGPRs with no spills or scratch.
-  `llmx_delta_step`, unchanged in source from main, has 7 barriers, no nontemporal state access, 186 VGPRs and 92 SGPRs; the row kernel has 128 branches to its 184, 107 LDS operations to 176 and 163 waits to 182.
-- **Gates:** 090c85185 built for gfx906 and gfx942 in the ROCm 7.2.1 image: rocm-isa 1 of 1; backend-rocm PASS on one MI50, delta_step_row_bits 160 cases with 160 llmx_delta_step_row launches; the suite's dead-code and docs on the amended head, whose delta over 090c85185 is docs only (this block and docs/DEVICE-TUNING.md).
-- **Left:** measure nontemporal state accesses on gfx942 before giving it that form; a one-row step for other head widths.
-- **Gotchas:** the second fence, on the last wave alone, is the acquire half of the count and stays: the source and destination slots may be one, so the last wave must not overwrite carried rows before the other waves' reads are released; on gfx942 the compiler writes it as `buffer_wbl2` then `buffer_inv sc1` with no wait between, and no load follows.
-## Inkling-2-Mini NVFP4 expert windows and mixer twins (2026-12-03, branch fix/inkling-nvfp4-expert-scales on main 451750ca8; lands as two commits, the failing test and then the fix)
-
-- **Goal:** Inkling-2-Mini-UD-Q4_K_XL loads on one ROCm or CUDA device, where those backends refused a routed row window over NVFP4 experts with a factor an expert, and gives finite logits at a tensor width of 2 at f16 and int8, where it gave NaN from its first full-attention layer.
-- **Done:** `window` keeps a projection's or an expert's factor, which scales whole matrices, and refuses only the F8_E4M3 grid, whose scales follow rows. In `project_group`'s loop of one product a projection, rel and gate read a twin laid out for another plane (the twin's start under this call's map, not the plane's blocks of the kept twin q's product found); every integer product now finds its kept twin itself, and the `twin` parameter of `product` and `product_twin` and the `build` parameter of `twin_of` are gone.
-- **Gates measured** (gfx906-only ROCm builds on pve1, MI50s): `backend-rocm` fails 5 checks on the test commit (the NVFP4 window, and rel and gate of the mixed group at f16 and int8) and passes in full on the fix. Inkling-2-Mini-UD-Q4_K_XL, 58-token prose prompt, `logits --per-token` at width 2: every row finite at f32, f16 and int8; the last row is token 371 at 27.639858 (f32), 27.639809 (f16) and 27.599634 (int8); f16 has every top-1 id of f32 with a largest logit difference of 0.0005, int8 differs in 1 of 58 top-1 ids with a largest difference of 2.04, against 2 of 58 and 2.36 for int8 on one card; 32 greedy tokens at int8 are f32's.
-- **Timing** (`bench --p 16 --n 128`, width 2, two MI50s, interleaved): tg128 at int8 reads main 83.23 / 82.77 / 83.24 / 78.03 / 81.43 tok/s against the fix 30.87 / 30.85 / 30.86 / 30.82 / 29.87; at f32, which the change does not reach, main 25.35 / 25.60 against the fix 25.44. Main's int8 figure is not a speed of the model: its NaN routes every token to the same experts, and `--profile` gives `llmx_routed_nvfp4` 21.1 ms of decode on main at int8 against 98.7 ms on main at f32 and 102.5 ms on the fix at int8, so the fix restores the routed traffic rather than slowing a kernel.
-- **Left:** the hosted run and the landing gates at the stack's head.
-- **Gotchas:** `llmx_routed_nvfp4` is the F32 routed kernel at every dtype and takes 53 to 61% of Inkling-2-Mini-UD-Q4_K_XL's decode at width 2; an integer NVFP4 routed path is the next speed step there.
-## Inkling conv and mix code prefetch (2026-12-03, branch products/conv-code-prefetch on main 451750ca8)
-- **Goal:** Inkling-2-Mini int8 decode on two and four MI50s stops waiting on the cold code of its ring convolution and query mix kernels.
-- **Done:** `llmx_conv_ring_mix4`, `llmx_conv_ring_sum` and `llmx_query_mix4` read their whole code into L2 at entry, a 64-byte line a thread, bounded by an empty hidden function right after each kernel (`GPU_CODE_PREFETCH_TO`, `GPU_CODE_STOP` in `kernels/port.h`, docs/src/backends-gpu.md, `depthwise_conv_mix`); `rocm-isa` holds each bound to the symbol end on gfx906, gfx942 and gfx1151 with planted faults.
-- **Measured:** Inkling-2-Mini Q8_0 int8, ROCm, MI50, bench --p 512 --n 128, 8 rotated processes an arm, medians, prediction and rule frozen first: tg128 at tensor width 2 96.61 (main, two builds 96.56 and 96.66) to 102.75 tok/s (+6.4%), with mix4 alone 99.82 and mix4 with its prefetch off 96.50; at width 4 92.38 (92.44, 92.31) to 97.49 (+5.5%), mix4 alone 95.25, off 92.20; pp512 within the controls at both widths (1937 to 1944, 2467 to 2467).
-  Text the same as main at both widths.
-  Launches per decode token on each card at width 2, from a rocprofv3 kernel trace of 32 tokens: `llmx_conv_ring_mix4` 42, `llmx_conv_ring_sum` 53, `llmx_query_mix4` 24.
-- **Compiled code:** gfx906 llmx_conv_ring_mix4: 47884 to 49028 bytes, 66 to 67 VGPRs, scalar spills 82 to 104, private segment 104 to 72 bytes, no scratch instructions in either; the loops keep main's lane spills within 2 each, and the added reloads sit in straight code a wave runs once, where a three-deep loop of main is straight in the branch with per-use reloads and the same arithmetic.
-  gfx942: scalar spills 106 to 102, VGPRs 81 both; gfx1151: no spills in either, VGPRs 67 both.
-- **Gates:** rocm-isa on the all-target ROCm build, cuda-sass on the CUDA build, the Vulkan build, dead-code and docs.
-- **Left:** landing.
-- **Gotchas:** the label form (`GPU_CODE_PREFETCH`) covered only 63 percent of mix4 on gfx906, since the compiler does not place the last statement last; Inkling-2-Mini-UD-Q4_K_XL int8 at width 2 prints a run of one token on main as well, which this change does not touch.
-
-## Two-card Vulkan hold on AMD Windows drivers (2026-12-03, fix/vulkan-two-card-hold on main 451750ca8)
-
-**Goal.** Two-card Vulkan decode on the R9700 pair dropped to 12-15 tok/s on some loads, where a card's hold probe passed by chance and the hold then ran to its bound at every submission.
-**Done.** The probe needs three passes within six trials, and the backend remembers a hold released within a tenth of its bound of its queueing; the next hold on that card is then refused once, with one line saying the driver keeps no more holds between submissions (`docs/src/backends-vulkan.md`).
-**Left.** Nothing; the fix lands by fast-forward.
-**Test.** A hand check, as no hosted runner has two R9700 cards. Qwen3-8B, tg128 in tok/s, three rounds, greedy ids identical in every arm:
-
-| cell | main | fix |
-|---|---|---|
-| R9700, Q8_0, 1 card | 72.18 / 71.98 / 71.78 | 72.10 / 71.96 / 71.86 |
-| R9700, Q8_0, 2 cards | 11.96 / 14.07 / 14.50 | 67.89 / 67.86 / 67.26 |
-| R9700, Q4_K_M, 1 card | 108.21 / 108.21 / 107.72 | 107.75 / 108.29 / 108.06 |
-| R9700, Q4_K_M, 2 cards | 14.91 / 89.37 / 14.21 | 89.20 / 89.21 / 90.29 |
-| MI50 RADV, Q8_0, 2 cards | 77.67 / 77.76 / 77.78 | 77.75 / 77.65 / 77.75 |
-| MI50 RADV, Q8_0, 1 card | 77.10 / 77.49 / 77.67 | 77.75 / 77.80 / 77.70 |
-| Radeon VII, Q8_0, vulkan:0 | 16.12 / 16.51 / 16.51 | 16.12 / 16.52 / 16.45 |
-| Radeon VII, Q8_0, vulkan:0,cpu | 16.10 / 16.52 / 16.46 | 16.53 / 16.53 / 16.51 |
-
-Across 40 two-card loads on the R9700 pair the probe passed by chance 3 times and no load was slow; the runtime check fired once and the run held full speed.
-On the MI50 the hold is kept and the runtime check never fired; on the Radeon VII the hold is kept, the check never fired, the lifetime test passes in both builds and prompt speed is level (141.5 to 142.5 tok/s).
-The docs and dead-code components pass.
-
-## A prompt's one-row tail takes its run's tile (2026-11-28 to 2026-12-04, branch fix/tile-batch-invariance on main 451750ca8)
-
-- **Goal:** on ROCm and CUDA a product's path follows each prompt's run extent (`RowRuns`), never how many rows share the call, so a chunk's one-row tail of a long prompt has the bits its row has in a wider call.
-- **Done:** `prompt_tile` (`backend_core.hpp`) takes the call's runs and gives no tile only to generated rows (`generated_rows`), where it gave none to every one-row call; `all_columns` reads it alone. `exact_group` takes a one-row group only where no projection takes a prompt tile, and `fused_step` refuses any prompt run, a one-row one included (its old `rows > 1` guard). `gate_steps` takes generated rows alone, so a prompt's one-row tail of `tanh_gate_mix` with down steps takes its run's downs, products and mix (`mix_tile`) rather than `llmx_normed_gate_mix`.
-  A one-token prompt onto a history is a prompt row too, so it now takes the tile its run would take, by design; generated rows keep the decode paths.
-- **Test:** `tile_edges` (F16 and BF16 at f16), `bf16_class` (BF16 tile at bf16) and `wide_tile` (F32 wide) in `tests/twin_checks.hpp`, and `f32_group_bits`, the fused-step check and `normed_gate_mix_steps`' tail of wide F32 forget and gain in `tests/backend_rocm.cpp`: a one-row call of a prompt run takes the tile, or the base's ops, with its row's bits in the wider call; the gate mix tail runs at extents 2, 8, 9 and 64, both sides of `DeviceProfile::prompt_rows_below`, at f16 and int8. The test commit fails on main. On Qwen3-0.6B at F16 (the HF BF16 weights cast to F16), one MI50, `--dtype f16`, 201 ids at `--ubatch 200`, main's one-row tail books `f32` beside `f16` in `matrix-paths:` and its full-vocabulary logits differ from that row at `--ubatch 512`; the fix books `f16` alone and its tail row's logits equal the one-chunk run's byte for byte. On one MI50 on main 451750ca8, `llmx-backend-rocm-test` fails 331 one-row tail checks at the test commit (195 in `types`) and no other, and passes every check at the fix, the existing `normed_gate_mix_steps` case with its one `llmx_normed_gate_mix` launch included.
-- **Gates on 451750ca8 (2026-12-04):** byte identity against main SAME on MI50 for Qwen3-0.6B Q8_0 at f16 and int8, Qwen3-8B Q8_0 int8, and Qwen3.8-27B Q8_0 and Inkling-2-Mini Q8_0 int8 at `--tensor-width 2`, logits, generation and 2048- and 16384-token prompts. The gfx906 ROCm code objects are byte-equal to main's (a host-only change). ROCm CTest on four MI50s passes 107 of 107 (server-resume-device skips; the gfx906-only build's rocm-isa skips gfx942 and gfx1151, owed at the stack head's full-target build); CUDA CTest (cuda-sass) passes.
-- **Left:** the stack gates (CPU CTest and suite, the timing round on Inkling-2-Mini d0 at tw2 and tw4, the hosted run).
-  It merges with `inkport13/tile64` without a conflict; if both land in one stack it goes on top of it.
-  Stack 3's PR 684 (`inkport1/bf16-wide-tile`) changes the same `prompt_tile` line to take `RowRuns`; whichever lands second keeps the other's signature and puts its gate beside it.
-## llmx_kv_write a thread an element (2026-12-04, branch inkport12/kv-write on main 451750ca8)
-
-- **Goal:** the GPU KV write keeps every lane busy: a block of 256 threads a (row, head) left three quarters of a 64-wide head's block idle.
-- **Done:** `llmx_kv_write` (`kernels/f32.gpu`) takes a thread an element of the call's rows by heads by width in blocks of 256, launched from `backend_core.hpp`; the cache holds the same bits. Qwen3 decode does not reach it (its write is fused in `llmx_norm_rope_kv`); Inkling-2-Mini and the 27B do.
-- **Compiled (gfx906, main to branch):** VGPR 13 to 11, SGPR 27 to 28, workgroup bound 1024 to 256, 167 to 155 instructions, global loads 2 to 4, waits 8 to 7, no spills or scratch; every other kernel row is unchanged.
-- **Gates on 451750ca8 (2026-12-04):** byte identity against main SAME on MI50 for Qwen3-0.6B Q8_0 at f16 and int8, Qwen3-8B Q8_0 int8, and Qwen3.8-27B Q8_0 and Inkling-2-Mini Q8_0 int8 at `--tensor-width 2`, logits, generation and 2048- and 16384-token prompts. ROCm CTest on four MI50s passes 107 of 107 (server-resume-device skips; the gfx906-only build's rocm-isa skips gfx942 and gfx1151, owed at the stack head's full-target build); CUDA CTest (cuda-sass) passes. Timing on one MI50, three rotated rounds, int8: Qwen3-0.6B Q8_0 pp2048 11468-11539 against main 11456-11508 tok/s and tg512 449.9-453.6 against 451.9-453.2 (main against main within 0.3%); Qwen3-8B Q8_0 pp2048 1281-1300 against 1280-1289, tg512 swings 78-88 in every arm (not measurable). Neither model reaches the kernel, so these only show nothing else moved.
-- **Timing (2026-12-04, MI50 int8, one rotated hold a cell, 3 rounds, branch / main / main again):** no measurable gain; Inkling-2-Mini tg512 at tw2 93.9-94.2 / 92.9-94.1 / 91.6-94.2 and at tw4 86.6-88.2 / 84.1-88.1 / 88.0-88.3 tok/s, Qwen3.8-27B at tw2 48.7-48.9 / 48.5-48.8 / 48.7-48.9 and at tw4 77.9-78.9 / 78.1-79.2 / 78.9-79.2, pp2048 within the main band in every cell. It lands as a bit-equal cleanup (`docs/DEVICE-TUNING.md`, Patterns that failed).
-- **Left:** the stack gates (CPU CTest and suite, the hosted run).
 
 ## Landing stack land-20261203-cuda (2026-12-03, 6 commits on main 427b75c0d, lands by fast-forward)
 
@@ -201,121 +159,6 @@ Inkling-2-Mini is a control the stack does not reach; its width-4 pp512 cell spr
 Qwen3-0.6B launches neither changed kernel, and its control reads -0.12% / -0.17% against main, so its cells are level.
 CHANGELOG.md's two lines stand: the prompt line's about 2% is below the +3.2% measured here at depth 16384, and the delta step line's up to 1% matches +0.51% to +1.00% in decode.
 The stack lands by fast-forward of main to this record.
-## ROCm Q8_0 routed prompt groups on gfx906 (in progress)
-
-- **Goal.** Avoid four-entry dot work for a partly filled group of Q8_0 prompt entries on the 16-bit activation path.
-- **Done.** With released Flash Q8 weights and two router captures, the single-entry loop was faster in 17 of 17 matched code placements for both gate/up and down. All four cells matched every output byte and 552 independently decoded samples. The published Q8 file uses Q8_0 in all 144 expert projections. The mixed Q4 file has five Q8_0 expert down tensors in 48 layers. In the P256 profiles the thin kernel accounts for 26.56% of sampled prefill device time across six cards on Q8 and 1.07% across four cards on mixed Q4.
-- **Compiled and tested.** The product's gfx906 dot kernel matched the timed 3824-byte body. The native test and product modules had identical code and addresses for all 828 kernels, identical descriptors and identical bytes for all 835 data objects. The native MoE run printed PASS, but its shared one-row fixture wrote index 5 of a four-entry vector. Its result has been withdrawn. On gfx906, gfx90a and gfx1100 the three plain builds each kept all 762 kernel bodies and entry addresses identical to the research baseline.
-- **Product timings.** With 16 live entries, gate/up and down took 7.47% and 6.32% less time. On a captured routing table they took 6.94% and 3.58% less time. The three-entry gate and four-entry down cases took 0.22% and 0.94% more time.
-- **Hardware counters.** On the captured table both builds launched the same number of waves and vector memory reads. The candidate issued 24% fewer vector ALU instructions and 31% fewer LDS instructions in each projection. [Operator timings and counter values](benchmarks/mi50-q8-live-entries-20261203.json).
-- **Entry checks.** The Qwen3-0.6B Q8_0 runs matched main on CPU and MI50 in both generation lines and all 22 logit lines with the pinned binaries.
-- **Model timing.** Released Flash Q8 on six MI50s in layer split, without a drafter, measured 908.43 and 915.36 tok/s for baseline and candidate prefill (+0.76%), and 38.27 and 38.62 tok/s for decode (+0.91%). The profile reached the thin kernel on all six cards. The host moved both runs onto shared CPUs. These rates are diagnostic.
-- **MI50 recheck.** The native MoE test passed on gfx906 with the corrected fixture from PR 798 and the Q8 change applied to main `451750ca8` (tested tree `688417ddd`). The 3824-byte dot kernel and its dispatch descriptor match in the corrected test, the current product build and the candidate used for the six-card model timing. The descriptor comparison resolves its entry address before comparing the remaining fields. The timing baseline has a distinct 6392-byte kernel.
-- **Main 451750ca8 entry.** Clean candidate `eb74b2c6a` matched `451750ca8` on all 2 generation lines and 22 logit lines of Qwen3-0.6B Q8_0 on both CPU and MI50. The routed MoE test above covers the path that the dense model skips. On gfx906, 638 of 828 dot kernel bodies match byte for byte. Another 189 differ only in addresses of unchanged data. Only the thin kernel changes its computation and dispatch settings. This holds for both the timed pair and the pair built on `451750ca8`. On Qwen4 main `85958f18c`, the complete backend source tree matches the tested candidate. The ROCm build files and MoE test inputs are also unchanged. The model code changed, so the earlier measurements describe the earlier binaries.
-- **Time attribution.** The six-card P256 diagnostic sampled 6913 prefill dispatches in each arm. Summed device time went from 635.48 to 630.05 ms. The changed thin kernel went from 166.51 to 159.10 ms, while the largest remaining kernel, the dense Q8 tile, went from 173.47 to 173.42 ms. Device times on different cards overlap.
-- **Stage timing.** Each of the six ranks had one gap of at least 1 ms between timed prompt operations. Those six intervals accounted for 93.56% of the baseline gap time and 93.61% of the candidate gap time. Each was 75.55 to 83.42 ms. The host trace counted all 33 inter-stage receives as direct device transfers. The profile does not locate the gaps on a common timeline.
-- **Current main.** The private preparation on `173720432` retains the branch's complete backend tree and native MoE test. The released Q8 file has 512 experts, uses the qwen35 tokenizer and omits the output gate key. The routed model selects sigmoid before and after the main change.
-- **Fixed-lane model timing.** On six MI50s with the local Q8 shards, P256 rose from 903.17 to 914.40 tok/s (+1.24%) and G64 from 41.01 to 41.78 tok/s (+1.88%). Both orders improved in both phases. All four processes used the same layer placement, effective CPUs and graph counts.
-- **Left.** Request the official stack landing with PR 798's corrected routed fixture and run the applicable checks on the selected head.
-- **Gotchas.** This is the routed thin kernel only. Prompt tokens per second and the result on other GPU architectures do not follow from these operator samples.
-
-## MI50 Q4_K routed prompt tile (in progress)
-
-- Goal: avoid computing empty columns for one- and two-entry expert groups
-  while retaining the released block-int16 sums and one set of shared arrays.
-- Done: the MI50 narrow tile uses the same shared storage for groups of one,
-  two and three to sixteen entries. On six routing tables from Flash Q4, the
-  compiled candidate took 395/763/658 us vs 435/934/855 at 64 tokens and
-  493/1118/795 us vs 546/1305/1016 at 128. All outputs matched the released
-  kernel bit for bit and 960 independent scalar checks passed. The other
-  eight sampled symbols retained their instructions. Across 17 kernel
-  addresses the slowest candidate still beat the fastest baseline by 8.56 to
-  22.66 percent on the six tables. The focused ROCm MoE test passed. Across
-  the two complete MI50 modules, the only other instruction words to differ
-  were 322 relocated addresses in 189 kernels. Each still refers to the same
-  bytes in the same quant table. Their kernel descriptors retain their
-  original resource settings. The narrow Q4_K, mid Q4_K and narrow Q5_K
-  instruction listings also match main on all 18 plain ROCm targets and
-  eight CUDA targets checked. On the full Flash Q4 model over four MI50s,
-  P256 rose from 800.81 to 827.29 tokens/s. The two paired gains were
-  3.31 and 3.30 percent. G8 measured 44.87 and 44.95 tokens/s, with
-  opposite signs in the two pairs. On the same cards and token sequences,
-  mx ROCm measured 320.45 and 32.11 tokens/s with its layer planner and a
-  warmed lookup table. [Measurements](benchmarks/mi50-q4k-narrow-20261202.json).
-- Left: finish entry checks and the applicable landing checks.
-- Gotchas: these are kernel microseconds. A Q4_K file need not use Q4_K in
-  every expert layer. Measure complete prompts and decode separately.
-
-## Flash hyper-connection decode projections
-
-- **Goal:** Share the normalized input of the Q8_0 down and injection
-  projections on a single decode row.
-- **Done:** On MI50, five pairs of 10240-by-320 and 10240-by-4 projections
-  matched bit for bit when grouped. The stock kernel took 32.77 us as two
-  launches and 17.78 us as one over 48 interleaved rounds per arm. The
-  runtime now uses its grouped product on this path. At the released
-  widths, the down and injection outputs matched the separate products
-  bit for bit on the Windows CPU and Radeon VII Vulkan backends.
-  A full stream-mix microbenchmark using main's ROCm backend included
-  normalization, activation preparation, all three projections and the
-  final mix. Separate/grouped took 63.83/48.86 us per mix (48 interleaved
-  pairs on MI50). All 14420 down, injection and mixed output words matched
-  across five weight sets. Dispatch counts showed three/two Q8 products.
-  The integrated MI50 ROCm graph test passed 441 checks and recorded one
-  10240-input Q8 launch writing both the 320 down rows and the 4 inject rows.
-  On the released Q8 with six MI50s, default F16 and no drafter, three
-  repeats of P256/G64 measured 907.98/38.06 tok/s on fa41d1bcd and
-  904.08/40.94 with grouping (-0.43% prefill, +7.57% decode). The decode
-  profile recorded exactly 1024 fewer operations on each of the six devices.
-  The Qwen3-0.6B CPU and MI50 entry checks matched the two main generation
-  lines and all 22 printed logit lines.
-- **Left:** Record the matched mx ROCm timing and complete the landing checks.
-- **Gotchas:** The released Q4 file stores the injection matrix in F32.
-  The Q8 file stores it in Q8_0. Only the projection-pair benchmark starts
-  with prepared activations. The full stream-mix measurement includes preparation.
-
-## MI50 Q8_0 one-column products (in progress)
-
-- Goal: reduce decode time for short input or output dimensions in the
-  existing block-int16 row kernels. Flash Q4 and Q8 each store the stream
-  expansion and contraction matrices as Q8_0 at 320 by 10240 and its transpose.
-- Done: on one MI50 the expansion took 17.79 us per launch in a graph of
-  five matrices. Loading four output rows ahead took 15.50 us. For the
-  contraction, one output row per wave took 17.84 us against 20.43 us.
-  At 17 instruction addresses the four-row expansion won at 8176, 10240
-  and 16384 outputs. Thirty shape, projection and add cases covered
-  numerical results, row tails and output guards. The one-row contraction
-  matched 260 independent scalar checks and all outputs of the stock
-  kernel over 30 additional cases. A 20-cell sweep from one output to
-  320 and from 4096 to 65536 inputs reduced median latency by 10.3% to
-  16.1%, including the released Q8 injection shape of 10240 by 4. Two further sweeps
-  covered 72 shape cells. The runtime candidate uses four rows per wave
-  when the short input fits in one pass and there are at least 32 waves
-  per compute unit. At 4096 or more inputs and up to eight output rows
-  per compute unit it gives each output its own wave.
-  The integrated ROCm build passed the MoE test on MI50. At six threshold
-  edges the expected kernel ran and the common output rows matched bit for bit.
-  On the released Q4_K_XL model, four MI50s in layer split, F16, no drafter,
-  interleaved main/candidate/candidate/main at P256/G64 gave 39.84/41.17
-  tok/s mean decode (+4.00% and +2.66% by pair). Prefill was 798.60/801.14
-  tok/s. All four devices ran both new row kernels in each candidate arm.
-  Load time and host activity varied across arms. Each rate covers three
-  warm repetitions and excludes loading ([per-arm results](benchmarks/mi50-q8-stream-rows-20261203.json)).
-  On the same four cards and CPU lane, mx ROCm measured 377.60 tok/s
-  prefill and 39.43 tok/s decode with the same token IDs. Its host cap was
-  38 GiB with PLE prefaulting enabled, versus 12 GiB for llmx with file lookup.
-  The Qwen3-0.6B CPU and MI50 entry checks matched the two main generation
-  lines and all 22 printed logit lines.
-  On the six-card released Flash Q8 at P256/G64, main and candidate
-  measured 907.98/906.62 tok/s prefill and 38.06/39.39 tok/s decode.
-  Both new kernels ran on every card. The matched mx ROCm run measured
-  481.64 tok/s prefill and 39.397 tok/s decode. All arms used on-demand
-  lookup and three measured repetitions, with an 18 GiB host cap for mx
-  and 12 GiB for llmx. The decode difference from mx is within the
-  observed run variation ([six-card results](benchmarks/mi50-q8-rows-six-20261203.json)).
-- Left: run the shared landing checks at the stacked head.
-- Gotchas: at 8176 output rows a two-row load-ahead kernel lost at all 17
-  addresses. The four-device result above applies to the mixed Q4_K_XL file.
 
 ## Landing stack land-20261202 (2026-12-02, 4 commits on main 2d6f8790b, lands by fast-forward)
 
@@ -477,19 +320,6 @@ Main with unused code added, which changes no executed instruction of decode, re
 Most of the loss therefore fits code placement; that the rest is placement too is not proven, and no build that avoids the loss has been found.
 **Not run:** the ROCm suite at width 2 and 4 on this head (with a third change stacked on top, width 2 read 38 pass, 15 skip and the deepseek4 failure main shares, and width 4 ran tensor-split and server only), the CUDA kernels on a card (compiled, SASS only), gfx942, gfx1151 and gfx1201 cards, and file-exact 16k HF for the 27B, Inkling, the 14B and the 35B.
 
-## Routing edges on the R9700 (2026-12-02, branch fix/r9700-route-edges on main fa41d1bcd; lands as two commits, the failing test and then the fix)
-- **Goal:** Vulkan MoE routing gives a row with a NaN score, or an infinite largest score, the invalid id with weight 0 on every device, as the CPU does.
-- **Done:** on the Radeon AI PRO R9700 under the AMD Vulkan driver, `check_route_edges` failed on main: row 0 (a NaN score) picked expert 0 with a NaN weight. The routing modules declare no SignedZeroInfNanPreserve, so the driver may fold `isnan`, `isinf` and NaN or infinity arithmetic; `moe_route.glsl` now finds such a row by bit tests on the scores and writes 0 for a -inf score below a finite largest, on every device. `llmx-backend-vulkan-test --routing` runs the routing checks alone, so a device whose earlier checks fail still reaches them.
-- **Measured:** on both R9700 cards `--routing` fails at the test commit (row 0 pick 0 id 0 weight -nan) and passes with the fix (8 edge rows, 117876 picks against the CPU).
-On an MI50 the fix passes `--routing` and the full `llmx-backend-vulkan-test`, and `tools/landing_gate.py ids` of Qwen3.6-35B-A3B Q4_K_M at f16 on `vulkan:0` is the same as main's in every kind (logits 22/22 lines, generate 2/2, lookup 9/9).
-On the Radeon VII the fix passes the full `llmx-backend-vulkan-test`, `check_dspine` included, and `--routing` (8 edge rows, 117876 picks).
-With `check_route_edges` holding two more rows, one all -inf and one +inf beside a -inf, `--routing` at the test commit fails on R9700 card 0700 at row 0 (the check stops at its first failing row, so whether the new rows fail alone on main is not shown) and passes with the fix, 8 edge cases and 117876 picks; on the Radeon VII and an MI50 it passes at both commits, those drivers keeping NaN and infinity.
-The greedy ids of Qwen3-0.6B Q8_0 at f16 (`tools/landing_gate.py ids`) are the same as main's on the CPU and on an MI50 at `vulkan:0`.
-On both R9700 cards greedy ids of Qwen3.6-35B-A3B Q4_K_M at f16, two prompts of 64 tokens, are the same as main's.
-R9700 timing on that model at f16, six rotated rounds of main, a second main binary and the fix, medians over the six rounds: pp512 1401.53 main, 1399.46 main copy, 1400.51 fix tok/s (-0.07%), tg128 178.70, 179.45, 178.97 tok/s (+0.15%); the fix sits inside the main-against-main spread (-0.15% and +0.42%), so no loss.
-- **Left:** nothing for this change; the full run on the R9700 still fails `check_dspine` on main, a separate fault.
-- **Test:** no hosted runner has a Vulkan device; `llmx-backend-vulkan-test --routing` on an R9700 is the check that fails without the fix, and the full test on an MI50 and the Radeon VII holds the other devices.
-
 ## Prompt attention tiles stage halves on wave64 (2026-11-29, branch perf/attention-tile-halves on perf/prefill-attn-depth)
 - **Goal:** the prompt tiles over an f16 cache stop widening K and V to floats in shared memory, so 27B prompts at depth 16384 lose less to attention.
 - **Done:** `attention_tile<DIM, REL, HALVES>` (`kernels/f32.gpu`): HALVES stages the halves in LDS, widens them in the products (`tile_values`, `v_fma_mix_f32` on gfx9) and loads the next tile's raw words a tile ahead; entries `llmx_attention_tile_h` and `llmx_attention_tile256_h` exist on wave64 alone, the backend takes them for an f16 cache where the module has them (`backend_core.hpp`). gfx906: 82 VGPRs and 0 B at 128 wide, 128 VGPRs and 108 B at 256 (the f32 staging 132 B). The plain tiles and `llmx_attention_rel_tile` keep 3b11cb028's gfx906 ISA (label numbers aside); gfx942, wave32 targets and CUDA keep its registers for them. `attention_tiles::check` and `check_long` require the `_h` launch on gfx9 and the same bits as an f32 cache of the same values, subnormal halves and negative zeros included.
@@ -505,15 +335,6 @@ R9700 timing on that model at f16, six rotated rounds of main, a second main bin
 - **Gates:** the top five logits of the last 32 positions after a 16k-token prompt are main 2c9c29872's on Qwen3.8-27B Q8_0 and Inkling-2-Mini Q8_0 at tw2 and tw4 and on Qwen3-14B Q8_0 at tw1, raw and chat, --dtype int8, ROCm on MI50 (with perf/attention-tile-halves on top); `llmx-backend-rocm-test` and the ROCm suite pass.
 - **Left:** the 256-wide tile's remaining 132 bytes of scratch, and its occupancy of two.
 - **Gotchas:** the bound alone changes wave32 and CUDA code (gfx1100 tile256 158 VGPRs at occupancy 9 to 250 at 5; CUDA tile128 85-99 registers to 80 with 12-16 bytes of spill), so it applies on wave64 only; the unroll without a bound is no faster on gfx906.
-
-## Prompt chunk of a group of four (2026-12-04, branch feat/q27-wide-ubatch on main 451750ca8; lands as two commits, the failing test first)
-- **Goal:** a command that names no `--ubatch` reads its prompt over a tensor group of four MI50s in 2560-row passes rather than 2048, where the fit holds the whole request at 2560, and falls back to 2048 before 512 where it does not.
-- **Done:** `Backend::prompt_rows(width)`; `DeviceProfile::prompt_rows_wide` (2560 in the MI50 HIP row, taken at a width of four or more); `plan_placement` asks at the request's width and passes the backends' own chunk to `fitted_kv` as `narrower`; `placement`'s `group_chunk_fitted` holds the width, the layer split and the step down to the narrower chunk.
-- **Measured (main 451750ca8 with `--ubatch`, 27B Q8_0 int8, ROCm, four MI50s, pp10240 as 5x2048 or 4x2560, ABBABAAB, 4 runs an arm, medians in tok/s):** depth 0 1298.20 (spread 0.55) at 2048 against 1310.01 at 2560 (+0.91%); depth 16384 955.80 (spread 24.66) against 1002.19 (+4.85%). Two MI50s at depth 16384 tied, 483.18 against 483.66, so a group of two keeps 2048.
-- **Measured at the branch default (872b9be1d against main 451750ca8, one job on four MI50s, pp10240 medians in tok/s, main / branch / main with `--ubatch 2560`):** 27B tw4 depth 0 1313.56 / 1324.74 / 1323.98 (+0.85%, main against main 0.08%); depth 16384 950.81 / 999.06 / 994.97 (+5.1%, main against main 1.1%); 27B tw2 depth 0 752.2 / 751.9, a tie at 2048; Inkling-2-Mini Q8_0 tw4 depth 0 2536.7 / 2609.8 (+2.9%), depth 16384 2028.8 / 2065.8 (+1.8%). The branch matches main at 2560, so the gain is the chunk.
-- **Checked:** `placement` passes (1287 checks), docs and dead-code pass, 0.6B ids equal to main; the 16k raw and chat sequences at tw4 against file-exact HF have no misses at f16 (512/0/0) or int8 (505/7/0, 508/4/0), equal to main, with the branch reading 2560-row passes and its rows byte-equal to main at 2048 and 2560.
-- **Left:** the landing stack's gates; 3072 and 4096 not measured.
-- **Gotchas:** the landing timing set's pp2048 cells fit in one pass at either chunk, so only longer prompts see the change.
 
 ## R9700 tile crossover row (2026-11-29, branch tune/r9700-tile-from on main 2c9c29872)
 

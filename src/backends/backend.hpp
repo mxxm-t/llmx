@@ -458,7 +458,14 @@ struct KVView {
     bool causal = true;
     // A row at position p attends only positions above p - window, 0 for all, a sliding window (Op::attention_window, docs/SPECULATIVE.md, section 11); a non-causal row still sees the view's later rows.
     size_t window = 0;
+    // The positions at the view's start that hold no row: no row attends them, and a pooled layer's groups count from here (Op::attention_first, pooled_groups).
+    size_t first = 0;
 };
+
+// The complete groups of `c` positions among a view's first `n`, counted from its first held position (KVView::first).
+inline size_t pooled_groups(size_t n, const KVView& v, size_t c) { return n > v.first ? (n - v.first) / c : 0; }
+// The slot of group g's pooled row, the slot of c positions its last position falls in, so the row's block is one the view holds.
+inline size_t pooled_slot(size_t g, const KVView& v, size_t c) { return (v.first + (g + 1) * c - 1) / c; }
 
 // Extra terms of a causal attention's scores by query row and head: a relative bias, rel by table, and a per-head sink (docs/src/backends-backend.md, AttentionTerms).
 struct AttentionTerms {
@@ -623,7 +630,7 @@ enum class Op : uint8_t { causal_conv_silu, gated_delta_rule, gated_rms_norm, no
                           sparse_attention_sink, topk_rows, candidate_blocks, compress_pool, indexer_scores, model_format_qdq, model_format_pack, pool_write,
                           sqrt_softplus_routing, silu_mul_clamp, rope_forms, sigmoid_routing, glu_quick_gelu, raw_index_scores, sparse_attention_blocks, attention_window,
                           unit_rows, sigmoid_gate_rows, matmul_at_ids, chain_pick, tap_weighted_rows,
-                          l2_clip, query_mix, tanh_gate_mix, depthwise_conv_ring, attention_rel_sink, glu_softcap, softcap, expert_window, copy_rows };
+                          l2_clip, query_mix, tanh_gate_mix, depthwise_conv_ring, attention_rel_sink, glu_softcap, softcap, expert_window, copy_rows, attention_first };
 inline const char* op_name(Op op) {
     switch (op) {
         case Op::causal_conv_silu: return "causal_conv_silu";
@@ -676,6 +683,7 @@ inline const char* op_name(Op op) {
         case Op::softcap: return "softcap";
         case Op::expert_window: return "expert_window";
         case Op::copy_rows: return "copy_rows";
+        case Op::attention_first: return "attention_first";
         case Op::attention_window: return "attention_window";
         case Op::unit_rows: return "unit_rows";
         case Op::sigmoid_gate_rows: return "sigmoid_gate_rows";

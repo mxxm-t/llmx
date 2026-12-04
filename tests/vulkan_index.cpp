@@ -17,7 +17,7 @@ struct VulkanIndexTest {
         std::vector<uint32_t> out(rows * stride, 0x5eed5eedu);
         const auto o = b.adopt(out.data(), out.size() * sizeof(uint32_t));
         const std::vector<uint32_t> table = {1u, 0u, 0u, uint32_t(rows), hist, 0u, 0u};
-        b.select_rows(b.bind(CSlice{s.get(), 0}), b.bind(CSlice{o.get(), 0}), table, 0, 0, rows, groups, compression, budget, stride, wide);
+        b.select_rows(b.bind(CSlice{s.get(), 0}), b.bind(CSlice{o.get(), 0}), table, 0, 0, rows, groups, compression, budget, stride, wide, 0);
         b.read(*o, 0, out.data(), out.size() * sizeof(uint32_t));
         return out;
     }
@@ -32,7 +32,7 @@ struct VulkanIndexTest {
         std::vector<uint32_t> table = {1u, 0u, 0u, uint32_t(rows), hist, 0u, uint32_t(groups)};
         for (size_t g = 0; g < groups; ++g) table.push_back(uint32_t(g));
         b.score_rows(b.bind(CSlice{qb.get(), 0}), b.bind(CSlice{kb.get(), 0}), VulkanBackend::PlaneShape{compression, dim, 0}, b.bind(CSlice{o.get(), 0}), table, 0, 0,
-                     rows, groups, heads, dim, compression, 1.0f / std::sqrt(float(dim)));
+                     rows, groups, heads, dim, compression, 1.0f / std::sqrt(float(dim)), 0);
         b.read(*o, 0, out.data(), out.size() * sizeof(float));
         return out;
     }

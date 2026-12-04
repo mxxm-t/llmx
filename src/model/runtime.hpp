@@ -287,7 +287,7 @@ struct Pass {
     bool image_rows = false;                           // some row is an image's, so each row holds the plan's three position streams (ModelPlan::image_streams)
     std::vector<uint32_t> image_marks;                 // under ModelPlan::text_position_images, per row 1 where it holds the image id, empty where no row does (Step::image_marks)
     std::vector<std::pair<size_t, size_t>> image_runs; // the runs of those rows, (first, count)
-    std::vector<std::pair<size_t, std::vector<uint32_t>>> group_pos;   // where a history holds an image, per group size of a pooled layer, the positions of the groups each entry completes
+    std::vector<std::pair<std::pair<size_t, size_t>, std::vector<uint32_t>>> group_pos;   // where a history holds an image, per group size and first held position of a pooled layer, the positions of the groups each entry completes
     std::vector<uint32_t> previous_tokens;             // the token-history layer's preceding IDs, a fixed-width row per entry
     std::vector<std::vector<backend::KVView>> views;   // per storage, per entry
     std::vector<std::vector<backend::StateView>> states;   // per device, per entry, on a device whose layers keep a state
@@ -427,6 +427,7 @@ struct ExecContext {
     std::vector<backend::RowRun> part_runs;    // a streamed layer's group of entries, rebased
     std::vector<backend::Ticket> tickets;      // per device
     std::vector<backend::CSlice> carry;        // per entry, the row an embedded drafter's first context row reads (DraftRowsStep::carry)
+    std::vector<backend::KVView> draft_views;       // per entry, a drafter's context views where they start past the history's first position (ModelPlan::draft_first)
     std::vector<backend::StateView> draft_states;   // per entry, a drafter's stage apart's views over its device's storage (Model::draft_context)
     // On a tensor split (Placement::width): per device, a group's collective on its first member, for the rows the arenas hold, and each member of the head's group its slice of the logits rows, which the first member gathers into logits_buf.
     std::vector<std::unique_ptr<backend::Collective>> collectives;
@@ -2214,7 +2215,7 @@ private:
     void state_views(Step& s, const Pass& p, size_t dev, int l) const;
     void stream_rows(const Step& s) const;
     void positions(const Sequence& s, size_t first, size_t n, bool streams, uint32_t* out) const;
-    void group_positions(const Sequence& s, size_t first, size_t n, size_t c, std::vector<uint32_t>& out) const;
+    void group_positions(const Sequence& s, size_t first, size_t n, size_t c, size_t skip, std::vector<uint32_t>& out) const;
     std::vector<Sequence::Media> carried(const Sequence& s, size_t length) const;
     void drop_media(Sequence& s, size_t length, const Defer* defer = nullptr) noexcept;
     void release_media(Sequence& s);

@@ -68,7 +68,7 @@ struct VulkanLifetimeTest {
     }
     static void select_wide(VulkanBackend& b, CSlice scores, CSlice ids, const std::vector<uint32_t>& table, size_t groups, uint32_t compression,
                             uint32_t budget, uint32_t stride) {
-        b.select_rows(b.bind(scores), b.bind(ids), table, 0, 0, 1, groups, compression, budget, stride, true);
+        b.select_rows(b.bind(scores), b.bind(ids), table, 0, 0, 1, groups, compression, budget, stride, true, 0);
     }
     static BufferPtr dictionary(VulkanBackend& b, uint32_t type) {
         const auto view = b.lookup_grid(type, {});

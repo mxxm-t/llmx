@@ -741,6 +741,9 @@ public:
         blocks::shard_vocab(d.roles, output, p.vocab);
         d.ops.push_back({Part::draft, backend::Op::argmax_rows});
         d.ops.push_back({Part::draft, backend::Op::embed_ids});
+        // HF's MTP block keeps no row for a sequence's first token, so its attention and its compressed groups start at position 1.
+        d.ops.push_back({Part::draft, backend::Op::attention_first});
+        p.draft_first = 1;
         p.draft_h = p.slots.size();
         p.draft_x = p.draft_h + 3;
         p.slots.insert(p.slots.end(), {size_t(R), 2 * size_t(R), 2 * size_t(R), size_t(R), size_t(E)});

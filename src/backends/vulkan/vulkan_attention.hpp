@@ -140,11 +140,12 @@ inline void VulkanBackend::attention(CSlice Q, size_t layer, const KVView* views
     const bool full = !placed.front().view->causal;
     const VulkanKVStorage& sides = storage_of(placed.front().view->storage);
     const bool f32_sides = sides.k_type() == KVType::f32 && sides.v_type() == KVType::f32;
-    bool windowed = false;
+    bool windowed = false, firsts = false;
     for (const Placed& pv : placed) {
         if (!pv.view->nq) throw std::runtime_error("vulkan: invalid attention dimensions");
         if (pv.view->causal == full) throw std::runtime_error("vulkan: causal and non-causal views in one attention call");
         windowed = windowed || pv.view->window;
+        firsts = firsts || pv.view->first;
     }
     // A non-causal call is windowed in every view or none, so a view's build does not follow the batch beside it.
     for (const Placed& pv : placed)
@@ -155,7 +156,7 @@ inline void VulkanBackend::attention(CSlice Q, size_t layer, const KVView* views
     if (floats_from(Q) < rows * qstride || floats_from(out) < rows * qstride)
         throw std::runtime_error("vulkan: attention rows outside their allocation");
     // Non-causal views of heads 64 or 72 wide, a vision encoder's, take the flash kernel: a tile of 64 query rows shares each staged tile of keys (shaders/attention_flash.comp).
-    if (full && !windowed && f32_sides && (head_dim == 64 || head_dim == 72)) {
+    if (full && !windowed && !firsts && f32_sides && (head_dim == 64 || head_dim == 72)) {
         ViewTable t = view_table(layer, placed, false);
         VulkanKVStorage& s = *t.storage;
         check_storage(s, layer, n_head_kv, head_dim);
@@ -182,7 +183,7 @@ inline void VulkanBackend::attention(CSlice Q, size_t layer, const KVView* views
     std::vector<Placed> wide, narrow;
     for (const Placed& pv : placed) {
         const size_t extent = pv.view->extent ? pv.view->extent : pv.view->nq;
-        (!full && !pv.view->window && extent >= dev_->profile.attention_tile_rows && (head_dim == 128 || head_dim == 256) ? wide : narrow).push_back(pv);
+        (!full && !pv.view->window && !pv.view->first && extent >= dev_->profile.attention_tile_rows && (head_dim == 128 || head_dim == 256) ? wide : narrow).push_back(pv);
     }
     if (!wide.empty()) {
         // With every view here and the integer-dot tile reading the output next, the output's twin written beside it (shaders/attention_tile.comp).
@@ -205,23 +206,24 @@ inline void VulkanBackend::attention(CSlice Q, size_t layer, const KVView* views
         // The choice follows the view alone, so a row takes the same grouping beside any batch; a non-causal view takes one head a workgroup, attention_full having no grouped form.
         const size_t group = (size_t)(n_head / n_head_kv);
         const uint32_t hg = full ? 1u : group % 4 == 0 ? 4u : group % 3 == 0 ? 3u : group % 2 == 0 ? 2u : 1u;
-        // A view whose window starts a row past position 0, and every non-causal view over a window, takes the window builds, one head a workgroup, a dispatch for each window; its other views run the builds they ran before.
+        // A view whose window starts past position 0, a non-causal view over a window and a view with positions it holds no row for (KVView::first) take the window builds.
+        // Those run one head a workgroup, a dispatch for each window and first; other views run the builds they ran before.
         std::vector<Placed> sets[2];
-        std::map<size_t, std::vector<Placed>> windows;
+        std::map<std::pair<size_t, size_t>, std::vector<Placed>> windows;
         size_t unwindowed = 0;
         for (const Placed& pv : narrow) {
             const size_t end = size_add(pv.view->length, pv.view->nq);
-            if (pv.view->window && (end > pv.view->window || full)) windows[pv.view->window].push_back(pv);
-            else if (full && !f32_sides) {
-                windows[UINT32_MAX].push_back(pv);
-                unwindowed = size_add(unwindowed, size_mul(pv.view->nq * (size_t)n_head, size_mul(2 * (size_t)head_dim, end)));
+            if (pv.view->window && (end > pv.view->window || full || pv.view->first)) windows[{pv.view->window, pv.view->first}].push_back(pv);
+            else if (pv.view->first || (full && !f32_sides)) {
+                windows[{UINT32_MAX, pv.view->first}].push_back(pv);
+                if (full) unwindowed = size_add(unwindowed, size_mul(pv.view->nq * (size_t)n_head, size_mul(2 * (size_t)head_dim, end)));
             } else sets[hg > 1 && end >= dev_->profile.attention_group_from ? 1 : 0].push_back(pv);
         }
         // The window builds run uncut, so a vision encoder's long prompt over f16 sides is refused rather than left to outrun a job's time limit.
         if (unwindowed > kFullRowProducts) throw std::runtime_error("vulkan: non-causal attention this long over f16 sides; run with --cache-type-k f32 --cache-type-v f32");
         for (int grouped = 0; grouped < 2; ++grouped)
             if (!sets[grouped].empty()) narrow_attention(Q, layer, sets[grouped], out, n_head, n_head_kv, head_dim, grouped ? hg : 1u, xq, quant, rows);
-        for (const auto& [window, set] : windows) narrow_attention(Q, layer, set, out, n_head, n_head_kv, head_dim, 1u, xq, quant, rows, window);
+        for (const auto& [key, set] : windows) narrow_attention(Q, layer, set, out, n_head, n_head_kv, head_dim, 1u, xq, quant, rows, key.first, key.second);
         if (quant) keep_twin(slot, bind(out), n, 0);
     }
 }
@@ -229,7 +231,7 @@ inline void VulkanBackend::attention(CSlice Q, size_t layer, const KVView* views
 // The per-row kernel over views taken `hg` query heads a workgroup: splits chosen from each row's history length, doubling the chunk until the profile's split limit fits, and a merge when a row splits.
 // A row computes identically beside longer rows, whose extra splits are empty for it; `rows` is the call's, whose twin `xq` holds where `quant`.
 inline void VulkanBackend::narrow_attention(CSlice Q, size_t layer, const std::vector<Placed>& views, Slice out, int n_head, int n_head_kv, int head_dim, uint32_t hg,
-                                            VkDescriptorBufferInfo xq, bool quant, size_t rows, size_t window) {
+                                            VkDescriptorBufferInfo xq, bool quant, size_t rows, size_t window, size_t first) {
     ViewTable t = view_table(layer, views, false);
     VulkanKVStorage& s = *t.storage;
     // A non-causal call over a window runs the window builds, its rows read through the block's last row (`open`).
@@ -250,10 +252,10 @@ inline void VulkanBackend::narrow_attention(CSlice Q, size_t layer, const std::v
     if (scratch_floats && (!scratch_ || scratch_->size() < scratch_floats * sizeof(float)))
         grow(scratch_, scratch_floats * sizeof(float));
     // The full build's `wg0` and every causal build's `xrows`, past the sparse builds' constants, which these builds do not have.
-    // The window builds' `open` follows, past what the other builds declare, which the fixed push range allows.
-    struct { uint32_t rows, n_head, n_head_kv, dim, bt; float scale; uint32_t nsplit, chunk, quant, max_parts, hg, wg0, xrows, open; }
+    // The window builds' `open` and `first` follow, past what the other builds declare, which the fixed push range allows.
+    struct { uint32_t rows, n_head, n_head_kv, dim, bt; float scale; uint32_t nsplit, chunk, quant, max_parts, hg, wg0, xrows, open, first; }
         pc{u32(t.rows), (uint32_t)n_head, (uint32_t)n_head_kv, (uint32_t)head_dim, u32(kVkBlockTokens),
-           1.0f / std::sqrt((float)head_dim), u32(nsplit), u32(chunk), quant ? 1u : 0u, u32(split_max), hg, 0u, u32(rows), open ? 1u : 0u};
+           1.0f / std::sqrt((float)head_dim), u32(nsplit), u32(chunk), quant ? 1u : 0u, u32(split_max), hg, 0u, u32(rows), open ? 1u : 0u, u32(first)};
     const VkDescriptorBufferInfo scratch = scratch_
         ? VkDescriptorBufferInfo{scratch_->handle(), 0, VK_WHOLE_SIZE} : bind(out);
     // Heads 128 wide take the kernel whose 16 lanes read a token's row in one load each, several tokens a subgroup, and heads 256 wide its build of 32 lanes a token (shaders/attention_vec.comp).
@@ -465,15 +467,15 @@ inline void VulkanBackend::select_kv(CSlice query, size_t layer, const KVView* v
     const PlaneShape plane{u32(kVkBlockTokens), u32(storage.auxiliary_block_bytes(layer) / sizeof(float)), u32(storage.auxiliary_rows_bytes(layer) / sizeof(float))};
     size_t at = 0;
     for (size_t vi = 0; vi < n_views; ++vi) {
-        const size_t count = (views[vi].length + views[vi].nq) / index.compression;
+        const size_t count = pooled_groups(size_add(views[vi].length, views[vi].nq), views[vi], index.compression);
         const size_t at_view = at;
-        at += (count - views[vi].length / index.compression) * positions.streams.count;
+        at += (count - pooled_groups(views[vi].length, views[vi], index.compression)) * positions.streams.count;
         if (!views[vi].nq) continue;
         pool_view(ab, plane, wb, cb, sb, table.words, u32(vi), views[vi], index, positions, at_view);
         for (size_t row = 0; row < views[vi].nq; row += 16) {
             const size_t rows = std::min<size_t>(16, views[vi].nq - row);
-            score_rows(qb, ab, plane, scores, table.words, u32(vi), row, rows, count, heads, dim, compression, 1.0f / std::sqrt(float(index.dim)));
-            select_rows(scores, ob, table.words, u32(vi), row, rows, count, compression, budget, output_stride, count >= dev_->profile.select_wide_from);
+            score_rows(qb, ab, plane, scores, table.words, u32(vi), row, rows, count, heads, dim, compression, 1.0f / std::sqrt(float(index.dim)), u32(views[vi].first));
+            select_rows(scores, ob, table.words, u32(vi), row, rows, count, compression, budget, output_stride, count >= dev_->profile.select_wide_from, u32(views[vi].first));
         }
     }
 }
@@ -663,13 +665,13 @@ inline void VulkanBackend::pool_kv(size_t layer, const KVView* views, size_t n_v
     const auto ab = bind(CSlice{auxiliary.get(), 0}), wb = bind(key_norm), cb = bind(cos), sb = bind(sin);
     for (size_t vi = 0, at = 0; vi < n_views; ++vi) {
         pool_view(ab, plane, wb, cb, sb, table.words, u32(vi), views[vi], index, positions, at);
-        at += ((views[vi].length + views[vi].nq) / index.compression - views[vi].length / index.compression) * positions.streams.count;
+        at += (pooled_groups(size_add(views[vi].length, views[vi].nq), views[vi], index.compression) - pooled_groups(views[vi].length, views[vi], index.compression)) * positions.streams.count;
     }
 }
 
 inline void VulkanBackend::pool_view(VkDescriptorBufferInfo aux, PlaneShape plane, VkDescriptorBufferInfo key_norm, VkDescriptorBufferInfo cos, VkDescriptorBufferInfo sin,
                                      const std::vector<uint32_t>& table, uint32_t view, const KVView& v, const IndexArgs& index, const GroupPositions& positions, size_t at) {
-    const size_t done = v.length / index.compression, count = (v.length + v.nq) / index.compression;
+    const size_t done = pooled_groups(v.length, v, index.compression), count = pooled_groups(size_add(v.length, v.nq), v, index.compression);
     if (count <= done) return;
     const size_t limit = dev_->props.limits.maxComputeWorkGroupCount[0], half = index.rope_dim / 2;
     const uint32_t streams = positions.pos ? u32(positions.streams.count) : 0u;
@@ -677,8 +679,8 @@ inline void VulkanBackend::pool_view(VkDescriptorBufferInfo aux, PlaneShape plan
     const uint32_t none = 0;
     std::vector<uint32_t> of(half, 0);
     for (size_t i = 0; streams > 1 && i < half; ++i) of[i] = positions.streams.of[i];
-    struct { uint32_t view, first, dim, half, compression, bt, block_floats, rows_floats; float eps; uint32_t streams, base; }
-        pc{view, 0, u32(index.dim), u32(half), u32(index.compression), plane.bt, plane.block_floats, plane.rows_floats, index.eps, streams, u32(done)};
+    struct { uint32_t view, first, dim, half, compression, bt, block_floats, rows_floats; float eps; uint32_t streams, base, skip; }
+        pc{view, 0, u32(index.dim), u32(half), u32(index.compression), plane.bt, plane.block_floats, plane.rows_floats, index.eps, streams, u32(done), u32(v.first)};
     for (size_t first = done; first < count; first += limit) {
         pc.first = u32(first);
         dispatch(K_KV_INDEX_POOL,
@@ -691,11 +693,11 @@ inline void VulkanBackend::pool_view(VkDescriptorBufferInfo aux, PlaneShape plan
 }
 
 inline void VulkanBackend::score_rows(VkDescriptorBufferInfo query, VkDescriptorBufferInfo pooled, PlaneShape plane, VkDescriptorBufferInfo scores, const std::vector<uint32_t>& table,
-                                      uint32_t view, size_t row, size_t rows, size_t groups, uint32_t heads, uint32_t dim, uint32_t compression, float scale) {
+                                      uint32_t view, size_t row, size_t rows, size_t groups, uint32_t heads, uint32_t dim, uint32_t compression, float scale, uint32_t skip) {
     const size_t limit = dev_->props.limits.maxComputeWorkGroupCount[0];
     const size_t tiles = (groups + kScoreTile - 1) / kScoreTile;
-    struct { uint32_t view, row, first, groups, heads, dim, compression; float scale; uint32_t rows, bt, block_floats, rows_floats; }
-        sc{view, u32(row), 0, u32(groups), heads, dim, compression, scale, u32(rows), plane.bt, plane.block_floats, plane.rows_floats};
+    struct { uint32_t view, row, first, groups, heads, dim, compression; float scale; uint32_t rows, bt, block_floats, rows_floats, skip; }
+        sc{view, u32(row), 0, u32(groups), heads, dim, compression, scale, u32(rows), plane.bt, plane.block_floats, plane.rows_floats, skip};
     for (size_t first = 0; first < tiles; first += limit) {
         sc.first = u32(first);
         dispatch(K_KV_INDEX_SCORES_TILE, {query, pooled, scores, args(table.data(), table.size() * sizeof(uint32_t))}, &sc, sizeof(sc), u32(std::min(tiles - first, limit)),
@@ -705,9 +707,9 @@ inline void VulkanBackend::score_rows(VkDescriptorBufferInfo query, VkDescriptor
 }
 
 inline void VulkanBackend::select_rows(VkDescriptorBufferInfo scores, VkDescriptorBufferInfo ids, const std::vector<uint32_t>& table, uint32_t view, size_t row, size_t rows,
-                                       size_t groups, uint32_t compression, uint32_t budget, uint32_t stride, bool wide) {
+                                       size_t groups, uint32_t compression, uint32_t budget, uint32_t stride, bool wide, uint32_t skip) {
     if (!wide) {
-        const uint32_t tc[] = {view, u32(row), u32(groups), compression, budget, stride};
+        const uint32_t tc[] = {view, u32(row), u32(groups), compression, budget, stride, skip};
         dispatch(K_KV_INDEX_SELECT, {scores, ids, args(table.data(), table.size() * sizeof(uint32_t))}, tc, sizeof(tc), u32(rows));
         if (unordered_) barrier(open());
         return;
@@ -724,7 +726,7 @@ inline void VulkanBackend::select_rows(VkDescriptorBufferInfo scores, VkDescript
         barrier(cmd);
     }
     const VkDescriptorBufferInfo state = bind(CSlice{select_state_.get(), 0});
-    struct { uint32_t view, row, groups, compression, budget, stride, stage, slices; } pc{view, u32(row), u32(groups), compression, budget, stride, 0, u32(slices)};
+    struct { uint32_t view, row, groups, compression, budget, stride, stage, slices, skip; } pc{view, u32(row), u32(groups), compression, budget, stride, 0, u32(slices), skip};
     for (uint32_t s = 0; s < 5; ++s) {
         pc.stage = s;
         dispatch(K_KV_INDEX_SELECT_WIDE, {scores, ids, args(table.data(), table.size() * sizeof(uint32_t)), state}, &pc, sizeof(pc), u32(slices), u32(rows));

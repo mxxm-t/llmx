@@ -486,12 +486,12 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     for (size_t e = 0; e < n_entries; ++e) images = images || !entries[e].seq->media_.empty();
     const bool image_streams = image_rows && !plan_.image_streams.empty();
     if (images && !plan_.image_streams.empty()) {
-        const auto pool = [&](const LayerPlan& l) {
-            if (l.kv_pool && std::none_of(p.group_pos.begin(), p.group_pos.end(), [&](const auto& g) { return g.first == l.kv_pool; }))
-                p.group_pos.push_back({l.kv_pool, {}});
+        const auto pool = [&](const LayerPlan& l, size_t first) {
+            const std::pair<size_t, size_t> key{l.kv_pool, first};
+            if (l.kv_pool && std::none_of(p.group_pos.begin(), p.group_pos.end(), [&](const auto& g) { return g.first == key; })) p.group_pos.push_back({key, {}});
         };
-        for (const LayerPlan& l : plan_.layers) pool(l);
-        if (plan_.drafter && keeps_kv(*plan_.drafter)) pool(*plan_.drafter);
+        for (const LayerPlan& l : plan_.layers) pool(l, 0);
+        if (plan_.drafter && keeps_kv(*plan_.drafter)) pool(*plan_.drafter, plan_.draft_first);
     }
     p.pos.resize(image_streams ? backend::size_mul(rows, 3) : rows);
     p.pick.resize(want);
@@ -513,7 +513,7 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
         for (size_t b = 0; b < en.n; ++b) p.ids[r + b] = en.ids[b];
         positions(*en.seq, len, en.n, image_streams, p.pos.data() + r * (image_streams ? 3 : 1));
         // A pooled layer's groups these rows complete turn at their first rows' positions, which may lie in the history below the pass.
-        for (auto& [c, gp] : p.group_pos) group_positions(*en.seq, len, en.n, c, gp);
+        for (auto& [key, gp] : p.group_pos) group_positions(*en.seq, len, en.n, key.first, key.second, gp);
         const size_t extent = en.extent ? en.extent : en.n;
         p.runs[e] = backend::RowRun{r + en.n, extent};
         // The head reads one row per entry as a generated token's, or every row of a scored text as its prompt's.
@@ -1456,6 +1456,11 @@ inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
         step.phase = phase;
         if (keeps_kv(*plan_.drafter)) {
             step.views = p.views[(size_t)dev.storage_index * width_ + m].data();
+            if (plan_.draft_first) {
+                ctx.draft_views.assign(step.views, step.views + n);
+                for (backend::KVView& v : ctx.draft_views) v.first = plan_.draft_first;
+                step.views = ctx.draft_views.data();
+            }
             step.kv_layer = drafter_kv_;
         }
         if (keeps_slot(*plan_.drafter) && drafter_state_[d] != SIZE_MAX) {
@@ -1469,8 +1474,8 @@ inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
         }
         step.pos = p.pos.data();
         if (p.image_rows && !plan_.image_streams.empty()) step.streams = backend::RopeStreams{3, plan_.image_streams.data()};
-        for (const auto& [c, gp] : p.group_pos)
-            if (c == plan_.drafter->kv_pool) step.group_pos = backend::GroupPositions{gp.data(), {3, plan_.image_streams.data()}};
+        for (const auto& [key, gp] : p.group_pos)
+            if (key == std::pair<size_t, size_t>{plan_.drafter->kv_pool, plan_.draft_first}) step.group_pos = backend::GroupPositions{gp.data(), {3, plan_.image_streams.data()}};
         arch_->draft_rows(step);
     };
     // A paired drafter's stages read the target layers themselves, so its context rows stay on the head (ModelPlan::draft_pairs).
@@ -1909,8 +1914,8 @@ inline Step Model::mixer_part(ExecContext& ctx, const Pass& p, size_t dev, int l
     if (keeps_slot(layer)) state_views(s, p, dev, l);
     s.pos = p.pos.data();
     if (p.image_rows && !plan_.image_streams.empty()) s.streams = backend::RopeStreams{3, plan_.image_streams.data()};
-    for (const auto& [c, gp] : p.group_pos)
-        if (c == layer.kv_pool) s.group_pos = backend::GroupPositions{gp.data(), {3, plan_.image_streams.data()}};
+    for (const auto& [key, gp] : p.group_pos)
+        if (key == std::pair<size_t, size_t>{layer.kv_pool, 0}) s.group_pos = backend::GroupPositions{gp.data(), {3, plan_.image_streams.data()}};
     if (layer.lookup && home_[(size_t)l][layer.lookup->role].row_source) {
         const ExecContext::Scratch& sc = scratch(ctx, p, dev);
         s.lookup = &sc.lookups[size_t(l)].view;

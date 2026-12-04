@@ -103,8 +103,7 @@ struct Oracle {
         const double a = x[0], b = x[1], cs = std::cos(double(position)), sn = std::sin(double(position));
         x[0] = a * cs - b * sn; x[1] = a * sn + b * cs;
     }
-    // A row's key turns at its index, or at the position given where a history holds an image.
-    void cache(const Vec& mixed) { cache(mixed, keys.size()); }
+    // A row's key turns at the position given.
     void cache(const Vec& mixed, size_t position) {
         Vec k = norm("blk.2.attn_k_norm", product("blk.2.attn_k", mixed), E);
         rotate(k, position); keys.push_back(k); at.push_back(position);
@@ -148,7 +147,6 @@ struct Oracle {
         for (size_t i = 0; i < E; ++i) out[i] += gate * shared[i];
         return out;
     }
-    Vec draft(uint32_t token, Vec& hidden) { return draft(token, hidden, keys.size()); }
     Vec draft(uint32_t token, Vec& hidden, size_t position) {
         Vec x = input(token, hidden), injection, mixed = mix("blk.2.hc_attn", x, &injection);
         cache(mixed, position);
@@ -518,14 +516,15 @@ ImageGaps image_drafts(int compression, const ImageCase& c, size_t* with = nullp
     const auto hidden = fixture.observed->hidden;
     fixture.observed->capture = false;
     if (with) *with = calls->with, *without = calls->without;
-    Oracle oracle(fixture), plain(fixture), drafted_plain(fixture); Vec previous(R);
-    plain.plain_from = 0, plain.plain_to = c.rows;
-    drafted_plain.plain_from = c.rows;
-    for (size_t i = 0; i < ids.size(); ++i) {
-        const Vec mixed = oracle.mix("blk.2.hc_attn", oracle.input(ids[i], previous));
+    // The oracles hold HF's rows, from the history's second, so their indices are the history's less one.
+    Oracle oracle(fixture), plain(fixture), drafted_plain(fixture);
+    plain.plain_from = 0, plain.plain_to = c.rows - 1;
+    drafted_plain.plain_from = c.rows - 1;
+    for (size_t i = 1; i < ids.size(); ++i) {
+        const Vec mixed = oracle.mix("blk.2.hc_attn", oracle.input(ids[i], hidden[i - 1]));
         oracle.cache(mixed, at[i]); plain.cache(mixed, at[i]); drafted_plain.cache(mixed, at[i]);
-        previous = hidden[i];
     }
+    Vec previous = hidden[ids.size() - 1];
     std::vector<uint32_t> drafted; m.draft(s, c.token, 2, drafted);
     require(drafted.size() == 2, "two-step chain after an image");
     uint32_t token = c.token;
@@ -607,17 +606,15 @@ void run(bool split, int compression, const std::string& device) {
     for (size_t i = 0; i < target.size(); ++i) target_error = std::max(target_error, std::fabs(double(target[i]) - reference_target[i]));
     require(target_error < 2e-5, "selected backend target agrees with CPU fixture");
     same(target, feed(*plain, without, prompt, prompt.size()), "loaded MTP changes no target logit");
-    Oracle oracle(fixture); Vec previous(R);
-    for (size_t i = 0; i < prompt.size(); ++i) {
-        oracle.cache(oracle.mix("blk.2.hc_attn", oracle.input(prompt[i], previous)));
-        previous = hidden[i];
-    }
+    Oracle oracle(fixture);
+    for (size_t i = 1; i < prompt.size(); ++i) oracle.cache(oracle.mix("blk.2.hc_attn", oracle.input(prompt[i], hidden[i - 1])), i);
+    Vec previous = hidden[prompt.size() - 1];
     std::vector<uint32_t> ids; loaded->draft(sequence, 2, 2, ids);
     require(ids.size() == 2, "two-step chain");
     uint32_t token = 2;
     double worst = 0;
     for (size_t step = 0; step < 2; ++step) {
-        const Vec expected = oracle.draft(token, previous);
+        const Vec expected = oracle.draft(token, previous, prompt.size() + step);
         for (size_t i = 0; i < V; ++i) worst = std::max(worst, std::fabs(expected[i] - loaded->draft_logits(step)[i]));
         const uint32_t pick = uint32_t(std::max_element(expected.begin(), expected.end()) - expected.begin());
         require(ids[step] == pick, "independent oracle draft id"); token = pick;
@@ -724,8 +721,8 @@ int main(int argc, char** argv) {
         for (int compression : {0, 2, 4}) for (size_t length : {12, 13}) hf_rows(compression, length, device);
         qwen35_pairing();
         routed_steps();
-        image_rows_rope(0, {2, 2, 2, 7, 11, 5});
-        image_rows_rope(2, {2, 2, 2, 7, 11, 5});
+        image_rows_rope(0, {2, 2, 2, 7, 11, 7});
+        image_rows_rope(2, {2, 2, 2, 7, 11, 7});
         image_rows_rope(2, {2, 2, 2, 8, 5, 6});
         streamed_host_history(device);
         if (group_devices.empty()) {

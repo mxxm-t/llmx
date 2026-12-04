@@ -4,7 +4,7 @@
 // The indexer's scores (score_rows in vulkan_backend.cpp): a workgroup scores 64 groups for up to ROWS query rows, four lanes a group, each row's heads in turn.
 // Each dot is a tree of steps k = 128 to 1 over 256 slots, +0 past the width, nothing contracted: lane s adds its slots s + 4m for steps 128 to 4, its neighbours' for 2 and 1.
 layout(local_size_x = 256) in;
-layout(push_constant) uniform P { uint view; uint row; uint first; uint groups; uint heads; uint dim; uint compression; float scale; uint rows; uint bt; uint block_floats; uint rows_floats; } p;
+layout(push_constant) uniform P { uint view; uint row; uint first; uint groups; uint heads; uint dim; uint compression; float scale; uint rows; uint bt; uint block_floats; uint rows_floats; uint skip; } p;
 layout(set = 0, binding = 0) readonly buffer Q { float q[]; };
 layout(set = 0, binding = 1) readonly buffer K { float aux[]; };
 layout(set = 0, binding = 2) writeonly buffer O { float scores[]; };
@@ -17,9 +17,10 @@ shared vec4 qs[ROWS][HEADS][64];
 void main() {
     uint lid = gl_LocalInvocationID.x, s = lid & 3u, g = (p.first + gl_WorkGroupID.x) * 64u + lid / 4u;
     uint r0 = gl_WorkGroupID.y * ROWS, nr = min(ROWS, p.rows - r0);
-    // The groups the last of these rows sees; an earlier row writes only its own.
-    bool live = g < (view_hist(p.view) + p.row + r0 + nr) / p.compression;
-    uint key = live ? pooled_row(p.view, g, p.compression, p.bt, p.block_floats, p.rows_floats, p.dim) : 0u;
+    // The groups the last of these rows sees, counted from `skip` (KVView::first); an earlier row writes only its own.
+    uint last = view_hist(p.view) + p.row + r0 + nr;
+    bool live = last > p.skip && g < (last - p.skip) / p.compression;
+    uint key = live ? pooled_row(p.view, (p.skip + g * p.compression + p.compression - 1u) / p.compression, p.compression, p.bt, p.block_floats, p.rows_floats, p.dim) : 0u;
     bool hi = p.dim > 128u;
     float k[64];
     [[unroll]] for (uint m = 0u; m < 64u; ++m) k[m] = live && s + 4u * m < p.dim ? aux[key + s + 4u * m] : 0.0;
@@ -70,6 +71,7 @@ void main() {
     [[unroll]] for (uint r = 0u; r < ROWS; ++r) {
         if (r >= nr) break;
         precise float scaled = score[r] * p.scale;
-        if (g < (view_hist(p.view) + p.row + r0 + r + 1u) / p.compression) scores[(r0 + r) * p.groups + g] = scaled;
+        uint visible = view_hist(p.view) + p.row + r0 + r + 1u;
+        if (visible > p.skip && g < (visible - p.skip) / p.compression) scores[(r0 + r) * p.groups + g] = scaled;
     }
 }

@@ -2,7 +2,7 @@
 // kv_index_select.comp's selection over slices of 1024 groups (select_rows): histograms of 11, 11 and 10 bits of the scores, a count of each slice's taken groups, their emission.
 // Scores order by their raw F32 bits, NaN above +inf and -0 above every positive score, equal bits go to the earlier group, and no score past a row's groups is read.
 layout(local_size_x = 256) in;
-layout(push_constant) uniform P { uint view; uint row; uint groups; uint compression; uint budget; uint stride; uint stage; uint slices; } p;
+layout(push_constant) uniform P { uint view; uint row; uint groups; uint compression; uint budget; uint stride; uint stage; uint slices; uint skip; } p;
 layout(set = 0, binding = 0) readonly buffer S { float scores[]; };
 layout(set = 0, binding = 1) writeonly buffer O { uint ids[]; };
 layout(set = 0, binding = 2) readonly buffer T { uint tab[]; };
@@ -59,7 +59,7 @@ void pick(uint st, uint k, uint lid) {
 void main() {
     uint slice = gl_WorkGroupID.x, r = gl_WorkGroupID.y, lid = gl_LocalInvocationID.x;
     uint visible = view_hist(p.view) + p.row + r + 1u;
-    uint count = visible / p.compression, take = min(count, p.budget / p.compression);
+    uint count = visible > p.skip ? (visible - p.skip) / p.compression : 0u, take = min(count, p.budget / p.compression);
     uint base = (view_row0(p.view) + p.row + r) * p.stride;
     uint st = r * ROW_WORDS;
     bool all = count == take;
@@ -90,9 +90,9 @@ void main() {
         uint pre = found_prefix, left = found_rank;
         if (slice == 0u) {
             if (lid == 0u) { state[st + PREFIX] = pre; state[st + RANK] = left; }
-            uint tail = visible % p.compression;
+            uint from = p.skip + count * p.compression, tail = visible > from ? visible - from : 0u;
             for (uint i = take * p.compression + lid; i < p.stride; i += 256u)
-                ids[base + i] = i < take * p.compression + tail ? count * p.compression + (i - take * p.compression) : 0xffffffffu;
+                ids[base + i] = i < take * p.compression + tail ? from + (i - take * p.compression) : 0xffffffffu;
         }
         if (lid == 0u) { greater_n = 0u; equal_n = 0u; }
         barrier();
@@ -138,7 +138,7 @@ void main() {
         bool selected = i < end && (all || bits > pre || (bits == pre && equal_before <= left + 1u));
         if (selected) {
             uint slot = emitted + scan[lid].x + allowed - 1u;
-            for (uint t = 0u; t < p.compression; ++t) ids[base + slot * p.compression + t] = i * p.compression + t;
+            for (uint t = 0u; t < p.compression; ++t) ids[base + slot * p.compression + t] = p.skip + i * p.compression + t;
         }
         barrier();
         if (lid == 0u) {

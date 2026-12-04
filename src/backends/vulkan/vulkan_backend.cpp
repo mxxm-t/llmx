@@ -1150,7 +1150,7 @@ public:
             case Op::rope_streams: case Op::attention_full: case Op::hc_coeffs: case Op::hc_collapse_norm: case Op::hc_expand: case Op::sparse_attention_sink:
             case Op::topk_rows: case Op::candidate_blocks: case Op::compress_pool: case Op::indexer_scores: case Op::pool_write: case Op::sqrt_softplus_routing: case Op::sigmoid_routing:
             case Op::silu_mul_clamp: case Op::rope_forms: case Op::glu_quick_gelu: case Op::raw_index_scores: case Op::sparse_attention_blocks: case Op::attention_window:
-            case Op::chain_pick: case Op::tap_weighted_rows:
+            case Op::chain_pick: case Op::tap_weighted_rows: case Op::attention_first:
             case Op::l2_clip: case Op::query_mix: case Op::tanh_gate_mix: case Op::depthwise_conv_ring: case Op::attention_rel_sink:
             case Op::glu_softcap: case Op::softcap: case Op::expert_window: case Op::copy_rows: return true;
             default: return false;
@@ -2922,11 +2922,11 @@ public:
                    const std::vector<uint32_t>& table, uint32_t view, const KVView& v, const IndexArgs& index, const GroupPositions& positions = {}, size_t at = 0);
     // The scores of `rows` rows from `row` on against every complete group they see, a row of `groups` apart, kScoreTile groups and kScoreRows rows a workgroup (shaders/kv_index_scores_tile.comp).
     void score_rows(VkDescriptorBufferInfo query, VkDescriptorBufferInfo pooled, PlaneShape plane, VkDescriptorBufferInfo scores, const std::vector<uint32_t>& table,
-                    uint32_t view, size_t row, size_t rows, size_t groups, uint32_t heads, uint32_t dim, uint32_t compression, float scale);
+                    uint32_t view, size_t row, size_t rows, size_t groups, uint32_t heads, uint32_t dim, uint32_t compression, float scale, uint32_t skip);
     // The groups a selection takes for `rows` rows (at most kSelectRows) from `row` on, their scores a row of `groups` apart (shaders/kv_index_select.comp).
     // `wide` spreads it over slices of kSelectSlice groups (shaders/kv_index_select_wide.comp): three histograms of 11, 11 and 10 bits, a count and an emission, five dispatches giving the same ids.
     void select_rows(VkDescriptorBufferInfo scores, VkDescriptorBufferInfo ids, const std::vector<uint32_t>& table, uint32_t view, size_t row, size_t rows,
-                     size_t groups, uint32_t compression, uint32_t budget, uint32_t stride, bool wide);
+                     size_t groups, uint32_t compression, uint32_t budget, uint32_t stride, bool wide, uint32_t skip);
     // The table the batched cache kernels read (shaders/views.glsl) for a subset of a batch's views.
     // Every view is checked against the storage by BlockKVStorage::check_view, which backs the blocks a writing op's rows land in and requires a reading op's written.
     struct ViewTable {
@@ -2944,9 +2944,9 @@ public:
     };
     PooledPlane pooled_plane(size_t layer, const KVView* views, size_t n_views, size_t dim, bool writing, const char* op);
     // The per-row attention over the narrow views taken `hg` query heads a workgroup, with its merge; `rows` is the call's, whose twin `xq` holds where `quant`.
-    // `window` nonzero runs the window builds over views whose window starts a row past position 0 (KVView::window).
+    // `window` nonzero runs the window builds over views whose window starts a row past position 0 (KVView::window), from position `first` on (KVView::first).
     void narrow_attention(CSlice Q, size_t layer, const std::vector<Placed>& views, Slice out, int n_head, int n_head_kv, int head_dim, uint32_t hg,
-                          VkDescriptorBufferInfo xq, bool quant, size_t rows, size_t window = 0);
+                          VkDescriptorBufferInfo xq, bool quant, size_t rows, size_t window = 0, size_t first = 0);
     // The tiled prompt attention over the wide views, split over history at depth (shaders/attention_tile.comp).
     void wide_attention(CSlice Q, size_t layer, const std::vector<Placed>& views, Slice out, int n_head, int n_head_kv, int head_dim,
                         VkDescriptorBufferInfo xq, bool quant, uint32_t major, size_t rows);

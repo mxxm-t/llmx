@@ -270,6 +270,7 @@ A partial speculative rejection reruns only the accepted rows' two convolutions 
 QSA index rows are truncated with K/V, so rejected rows cannot affect later selection.
 
 MTP drafts through the existing drafter hooks: an embedded block after the layers is planned by `Architecture::plan_drafter`, and a sidecar file is paired with the target through the registry entry's `normalize_drafter`, which adapts the observed sidecar headers to the block-only contract after tokenizer equality (MTP development checkpoint, below).
+As in HF, the block keeps no row for a sequence's first token, its row i pairing hidden state i with token i + 1 at position i + 1, so its views start at position 1 and its compressed groups count from there (`ModelPlan::draft_first`, `KVView::first`); the CPU backend, the GPU core and Vulkan read such views (`Op::attention_first`).
 
 Residual width, per-part hidden width and tensor-group shard width are distinct: the residual row holds four streams (`ModelPlan::residual`), and the fit counts the four-stream activations and boundary transfers.
 Indexer heads and the shared lookup result are declared once, and reductions and top-k are global where the math requires it.

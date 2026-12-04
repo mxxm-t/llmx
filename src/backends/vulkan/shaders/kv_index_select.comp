@@ -1,7 +1,8 @@
 #version 450
 // Eight radix passes find the kth nonnegative F32 score; a chronological scan resolves equal scores toward earlier groups and emits the selected tokens plus the causal tail.
+// Groups count from position `skip` (KVView::first).
 layout(local_size_x = 256) in;
-layout(push_constant) uniform P { uint view; uint row; uint groups; uint compression; uint budget; uint stride; } p;
+layout(push_constant) uniform P { uint view; uint row; uint groups; uint compression; uint budget; uint stride; uint skip; } p;
 layout(set = 0, binding = 0) readonly buffer S { float scores[]; };
 layout(set = 0, binding = 1) writeonly buffer O { uint ids[]; };
 layout(set = 0, binding = 2) readonly buffer T { uint tab[]; };
@@ -12,7 +13,7 @@ shared uvec2 scan[256];
 void main() {
     uint row = gl_WorkGroupID.x, lid = gl_LocalInvocationID.x;
     uint visible = view_hist(p.view) + p.row + row + 1u;
-    uint count = visible / p.compression, take = min(count, p.budget / p.compression);
+    uint count = visible > p.skip ? (visible - p.skip) / p.compression : 0u, take = min(count, p.budget / p.compression);
     uint base = (view_row0(p.view) + p.row + row) * p.stride;
     for (uint i = lid; i < p.stride; i += 256u) ids[base + i] = 0xffffffffu;
     if (lid == 0u) { prefix = 0u; mask = 0u; rank = take > 0u ? take - 1u : 0u; emitted = 0u; equals = 0u; }
@@ -54,7 +55,7 @@ void main() {
         bool selected = i < count && (all || bits > prefix || (bits == prefix && equal_before <= rank + 1u));
         if (selected) {
             uint slot = emitted + scan[lid].x + allowed - 1u;
-            for (uint t = 0u; t < p.compression; ++t) ids[base + slot * p.compression + t] = i * p.compression + t;
+            for (uint t = 0u; t < p.compression; ++t) ids[base + slot * p.compression + t] = p.skip + i * p.compression + t;
         }
         barrier();
         if (lid == 0u) {
@@ -63,6 +64,6 @@ void main() {
         }
         barrier();
     }
-    uint tail = visible % p.compression;
-    for (uint t = lid; t < tail; t += 256u) ids[base + take * p.compression + t] = count * p.compression + t;
+    uint from = p.skip + count * p.compression, tail = visible > from ? visible - from : 0u;
+    for (uint t = lid; t < tail; t += 256u) ids[base + take * p.compression + t] = from + t;
 }

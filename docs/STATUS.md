@@ -1,5 +1,18 @@
 # llmx - Development Status
 
+## Landing qwen4-mtp (2026-12-04, 2 commits on main fe0fa19cc, lands by fast-forward)
+
+**What lands.** The qwen4exp MTP drafter keeps no row for a sequence's first token, as HF's block does: its views start at position 1 (`KVView::first`, `ModelPlan::draft_first`) and its compressed groups count from there on the CPU, the GPU core and Vulkan (Qwen4 and Qwen4-MoE (`qwen4exp`), below); target layers keep their views and groups.
+
+**Failing test first, CPU build of the test commit.** `llmx-qwen4exp-mtp-test` fails its `hf_rows` case on main's code: "MTP logits against HF's rows after 12 rows at ratio 0 max_abs=0.005628" against a bound of 2e-5.
+**Gates on the branch before the rebase (head cf15b02a2 on main bcebb8724).** One MI50, ROCm build: CTest `qwen4exp|kv-selection|sparse-attention|kv-auxiliary|server-spec|arch-qwen35` 14/14, `qwen4exp-mtp-rocm` within 2e-5 of HF's rows at 12 and 13 rows and ratios 0, 2 and 4; suite `--device rocm:0` `reference-consumer`, `device-reference`, `qwen35` and `drafters`: PASS.
+Vulkan build on the same card: CTest 18/18 with `vulkan-index`, `vulkan-lifetime`, `vulkan-buffer` and `qwen4exp-mtp-vulkan`; the same four suite components on `vulkan:0`: PASS.
+Qwen3-0.6B Q8_0 greedy ids and logits at f32 and f16 byte identical to main on the CPU, `rocm:0` and `vulkan:0`.
+CUDA build and its CTest 4/4 (`gpu-core`, `gpu-port`, `cuda-sass`, `cuda-driver`).
+Timing, Qwen4-35B-A3B Q4_K_M over two MI50s with ROCm, tg128: 69.98 tok/s against main's 70.16 at depth 0 (-0.26%, inside the spread) and 63.24 against 63.33 at depth 16384; the `kv_index_scores` profile is equal.
+**At this head.** The rebase onto fe0fa19cc had no conflict; main's delta is the chat renderer's `sort` filter, docs and the docs check, none an input of the checks above, so they carry forward. ROCm and Vulkan builds of the rebased code commit, full CTest on one MI50: ROCm 107/107 (one skip, `server-resume-device`), Vulkan 123/123; suite `docs` and `dead-code`: PASS.
+An earlier ROCm run of the code commit on another MI50 failed 16 Q8_0 decode bit-identity checks in `backend-rocm`; this head passes them on this card, as does main's, so the failure is taken as specific to that card.
+
 ## Landing record-placeholders (2026-12-04, 1 commit on main 4def0ba8f, lands by fast-forward)
 
 Records and docs use placeholders for machine-specific paths and names, and the docs check holds them; record hash pins follow the changed contents; source and test changes are comment lines only.

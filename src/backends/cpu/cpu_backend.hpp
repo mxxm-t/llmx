@@ -1095,7 +1095,7 @@ public:
                 float* scores = attention_scores_.data() + (size_t)h * sequence;
                 for (int b = 0; b < nbatch; ++b) {
                     const size_t own = view.length + (size_t)b + 1, end = view.causal ? own : sequence;
-                    const size_t begin = view.window && own > view.window ? own - view.window : 0;
+                    const size_t begin = std::max(view.first, view.window && own > view.window ? own - view.window : 0);
                     const float* q = Q + (size_t)b * q_stride + (size_t)h * hd;
                     float max_score = -std::numeric_limits<float>::infinity();
                     for (size_t t0 = begin - begin % bt; t0 < end; t0 += bt) {
@@ -1339,10 +1339,10 @@ public:
     void pool_view(CpuKVStorage& storage, size_t layer, const KVView& view, const IndexArgs& args, const float* gamma, const float* cosine, const float* sine,
                    const uint32_t* pos = nullptr, RopeStreams streams = {}) {
         const size_t half = args.rope_dim / 2;
-        const size_t groups = size_add(view.length, view.nq) / args.compression;
-        for (size_t group = view.length / args.compression; group < groups; ++group) {
-            const size_t first_token = size_mul(group, args.compression);
-            float* pooled = storage.pooled_row(layer, view, group);
+        const size_t c = args.compression, from = pooled_groups(view.length, view, c), groups = pooled_groups(size_add(view.length, view.nq), view, c);
+        for (size_t group = from; group < groups; ++group) {
+            const size_t first_token = view.first + size_mul(group, c);
+            float* pooled = storage.pooled_row(layer, view, pooled_slot(group, view, c));
             std::fill(pooled, pooled + args.dim, 0.0f);
             for (size_t token = first_token; token < first_token + args.compression; ++token) {
                 const float* raw = storage.auxiliary_row(layer, view, token);
@@ -1356,7 +1356,7 @@ public:
             const float inv_norm = 1.0f / std::sqrt(squares / (float)args.dim + args.eps);
             for (size_t d = 0; d < args.dim; ++d) pooled[d] = (pooled[d] * inv_norm) * gamma[d];
 
-            const uint32_t* gp = pos ? pos + (group - view.length / args.compression) * streams.count : nullptr;
+            const uint32_t* gp = pos ? pos + (group - from) * streams.count : nullptr;
             for (size_t i = 0; i < half; ++i) {
                 const size_t row = gp ? gp[streams.count > 1 ? streams.of[i] : 0] : first_token;
                 const float c = cosine[row * half + i], s = sine[row * half + i];
@@ -1373,7 +1373,8 @@ public:
         if (!at.pos) return offsets;
         if (!at.streams.count || (at.streams.count > 1 && !at.streams.of)) throw std::runtime_error("backend: invalid group position streams");
         for (size_t vi = 1; vi < n_views; ++vi)
-            offsets[vi] = offsets[vi - 1] + ((views[vi - 1].length + views[vi - 1].nq) / compression - views[vi - 1].length / compression) * at.streams.count;
+            offsets[vi] = offsets[vi - 1] + (pooled_groups(views[vi - 1].length + views[vi - 1].nq, views[vi - 1], compression) -
+                                            pooled_groups(views[vi - 1].length, views[vi - 1], compression)) * at.streams.count;
         return offsets;
     }
 
@@ -1429,7 +1430,7 @@ public:
             plan.visible = size_add(view.length, view.nq);
             if (plan.visible > UINT32_MAX)
                 throw std::runtime_error("backend: index token position exceeds 32 bits");
-            plan.groups = plan.visible / args.compression;
+            plan.groups = pooled_groups(plan.visible, view, args.compression);
             plan.storage->check_view(view, layer, false);
             if (plan.storage->heads(layer) == 0 || plan.storage->dim(layer) == 0 ||
                 plan.storage->auxiliary_width(layer) != args.dim)
@@ -1491,14 +1492,14 @@ public:
         const std::vector<size_t> offsets = group_offsets(views, n_views, args.compression, positions);
         for (ViewPlan& plan : plans) {
             const KVView& view = *plan.view;
-            const auto pooled_row = [&](size_t group) { return plan.storage->pooled_row(layer, view, group); };
+            const auto pooled_row = [&](size_t group) { return plan.storage->pooled_row(layer, view, pooled_slot(group, view, args.compression)); };
             pool_view(*plan.storage, layer, view, args, gamma, cosine, sine, positions.pos ? positions.pos + offsets[size_t(&plan - plans.data())] : nullptr,
                       positions.streams);
 
             for (size_t query_row = 0; query_row < view.nq; ++query_row) {
                 const size_t visible = view.length + query_row + 1;
-                const size_t groups = visible / args.compression;
-                const size_t tail = visible % args.compression;
+                const size_t groups = pooled_groups(visible, view, args.compression);
+                const size_t tail_start = view.first + groups * args.compression, tail = visible > tail_start ? visible - tail_start : 0;
                 const size_t n_selected = std::min(group_budget, groups);
                 const float* q = query + (plan.first_row + query_row) * row_width;
                 for (size_t group = 0; group < groups; ++group) {
@@ -1525,13 +1526,12 @@ public:
 
                 size_t out = (plan.first_row + query_row) * output_width;
                 for (size_t i = 0; i < n_selected; ++i) {
-                    const size_t first = selected[i] * args.compression;
+                    const size_t first = view.first + selected[i] * args.compression;
                     for (size_t d = 0; d < args.compression; ++d) {
                         const uint32_t token = (uint32_t)(first + d);
                         std::memcpy(output + out++, &token, sizeof(token));
                     }
                 }
-                const size_t tail_start = groups * args.compression;
                 for (size_t d = 0; d < tail; ++d) {
                     const uint32_t token = (uint32_t)(tail_start + d);
                     std::memcpy(output + out++, &token, sizeof(token));

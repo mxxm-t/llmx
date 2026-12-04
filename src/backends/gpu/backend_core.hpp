@@ -547,7 +547,7 @@ public:
                op == Op::attention_full || op == Op::glu_quick_gelu || op == Op::raw_index_scores || op == Op::sparse_attention_blocks || op == Op::attention_window ||
                op == Op::unit_rows || op == Op::sigmoid_gate_rows || op == Op::matmul_at_ids || op == Op::chain_pick ||
                op == Op::copy_rows || op == Op::softcap || op == Op::glu_softcap || op == Op::expert_window || op == Op::l2_clip ||
-               op == Op::query_mix || op == Op::tanh_gate_mix || op == Op::depthwise_conv_ring || op == Op::attention_rel_sink || op == Op::tap_weighted_rows;
+               op == Op::query_mix || op == Op::tanh_gate_mix || op == Op::depthwise_conv_ring || op == Op::attention_rel_sink || op == Op::tap_weighted_rows || op == Op::attention_first;
     }
     // A generated token is a class; a prompt's extent is classed by the tiles it reaches, product, routed and attention (docs/src/backends-gpu.md, batch invariance).
     size_t row_class(size_t extent) const override {
@@ -3508,7 +3508,7 @@ public:
     // Rows of causal views below the tile rows, heads 256 wide, one rope stream and each gate beside its q head in raw, take a launch a row in row order once the call holds one row or a row reaches gated_shared_from.
     // The rule reads a row's own history, so a row has the same bits alone and beside others; views that take the tiles and every other call take the base's four calls.
     void gated_attention_layer(const GatedLayer& in, size_t layer, const KVView* views, size_t n_views, Slice out, int n_head, int n_head_kv, int head_dim, const OutputGate& g) override {
-        const auto by_row = [&](const KVView& v) { return v.causal && !v.window && (v.extent ? v.extent : v.nq) < dev_.profile.attention_tile_rows; };
+        const auto by_row = [&](const KVView& v) { return v.causal && !v.window && !v.first && (v.extent ? v.extent : v.nq) < dev_.profile.attention_tile_rows; };
         const bool shape = n_views && views && head_dim == 256 && in.streams.count == 1 && in.rope_dim && in.rope_dim % 2 == 0 && in.rope_dim <= (size_t)head_dim && in.pos && in.q_w.buffer &&
                            in.k_w.buffer && n_head > 0 && n_head_kv > 0 && n_head % n_head_kv == 0 && g.gate.buffer == in.raw.buffer && g.gate.offset == in.raw.offset + (size_t)head_dim &&
                            g.stride == 2 * (size_t)n_head * (size_t)head_dim && g.head_stride == 2 * (size_t)head_dim;
@@ -3631,15 +3631,15 @@ public:
             const int32_t first = (int32_t)table.size();
             table.insert(table.end(), view.blocks, view.blocks + used);
             const size_t extent = view.extent ? view.extent : view.nq;
-            const bool tiled = !terms && view.causal && !view.window && extent >= tile_rows && (head_dim == 128 || head_dim == 256) && view.nq;
+            const bool tiled = !terms && view.causal && !view.window && !view.first && extent >= tile_rows && (head_dim == 128 || head_dim == 256) && view.nq;
             if (tiled) {
                 wide.insert(wide.end(), {row0, (int32_t)view.nq, (int32_t)view.length, first, tiles});
                 tiles += (int32_t)((view.nq + 31) / 32);
             }
-            // A windowed row's end is its span, the positions from its start, set by its own, through its own or a non-causal view's last (CpuBackend::attention).
+            // A windowed row's end is its span, the positions from its start, the later of its window's start and the view's first held position, through its own or a non-causal view's last (CpuBackend::attention).
             for (size_t b = 0; b < view.nq; ++b) {
                 if (!tiled) narrow_rows.push_back((int32_t)firsts.size());
-                const size_t own = view.length + b + 1, end = view.causal ? own : view.length + view.nq, begin = view.window && own > view.window ? own - view.window : 0;
+                const size_t own = view.length + b + 1, end = view.causal ? own : view.length + view.nq, begin = std::max(view.first, view.window && own > view.window ? own - view.window : 0);
                 firsts.push_back(first);
                 ends.push_back(tiled ? 0 : (int32_t)(end - begin));
                 starts.push_back((int32_t)begin);
@@ -3897,7 +3897,7 @@ public:
         // The wide form's state for the call's most slices, made before the first launch and zeroed as it is made (alloc); each call's emission clears its histograms.
         size_t most_slices = 0;
         for (size_t vi = 0; vi < n_views; ++vi) {
-            const size_t count = (views[vi].length + views[vi].nq) / index.compression;
+            const size_t count = pooled_groups(views[vi].length + views[vi].nq, views[vi], index.compression);
             if (views[vi].nq && count >= dev_.profile.select_wide_from) most_slices = std::max(most_slices, (count + kSelectSlice - 1) / kSelectSlice);
         }
         const size_t state_bytes = select_state_bytes(most_slices);
@@ -3907,15 +3907,15 @@ public:
             const KVView& v = views[vi];
             if (!v.nq) continue;
             pool_view(c, v, vi, index);
-            const size_t count = (v.length + v.nq) / index.compression;
+            const size_t count = pooled_groups(v.length + v.nq, v, index.compression);
             const bool wide = count >= dev_.profile.select_wide_from;
-            unsigned groups = u32(count), slices = u32((count + kSelectSlice - 1) / kSelectSlice);
+            unsigned groups = u32(count), skip = u32(v.first), slices = u32((count + kSelectSlice - 1) / kSelectSlice);
             const int* blocks = c.blocks + c.first[vi];
             // A row that sees at most `whole` tokens takes every group, so its ids are its visible positions in order, all such rows from one launch.
             const size_t whole = size_mul(index.budget / index.compression + 1, index.compression) - 1;
-            const size_t taken = whole > v.length ? std::min(v.nq, whole - v.length) : 0;
+            const size_t taken = whole + v.first > v.length ? std::min(v.nq, whole + v.first - v.length) : 0;
             if (taken) {
-                const Args args(out + c.row0[vi] * stride, u32(v.length), ostride);
+                const Args args(out + c.row0[vi] * stride, u32(v.length), ostride, skip);
                 launch(kKvIndexAll, u32(taken), 1, args);
             }
             for (size_t row = taken; row < v.nq; row += kSelectRows) {
@@ -3924,16 +3924,16 @@ public:
                 unsigned* o = out + (c.row0[vi] + row) * stride;
                 unsigned hist = u32(v.length + row);
                 if (count) {
-                    const Args sargs(qr, aux, sc, blocks, hist, groups, heads, dim, compression, bt, block_floats, rows_floats, scale);
+                    const Args sargs(qr, aux, sc, blocks, hist, groups, heads, dim, compression, bt, block_floats, rows_floats, scale, skip);
                     launch(kKvIndexScores, u32((count + 7) / 8), (unsigned)rows, sargs);
                 }
                 if (!wide) {
-                    const Args args(sc, o, hist, groups, compression, budget, ostride);
+                    const Args args(sc, o, hist, groups, compression, budget, ostride, skip);
                     launch(kKvIndexSelect, (unsigned)rows, 1, args);
                     continue;
                 }
                 for (unsigned stage = 0; stage < 5; ++stage) {
-                    const Args args(sc, o, state, hist, groups, compression, budget, ostride, stage, slices);
+                    const Args args(sc, o, state, hist, groups, compression, budget, ostride, stage, slices, skip);
                     launch(kKvIndexSelectWide, slices, (unsigned)rows, args);
                 }
             }
@@ -4555,6 +4555,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         unsigned long long block_floats = 0;
         unsigned rows_floats = 0;
     };
+    // The groups a view's rows complete, counted from its first held position (pooled_groups).
+    static size_t new_groups(const KVView& v, size_t c) { return pooled_groups(size_add(v.length, v.nq), v, c) - pooled_groups(v.length, v, c); }
     IndexCall index_call(size_t layer, const KVView* views, size_t n_views, const IndexArgs& index, CSlice key_norm, CSlice cos, CSlice sin, const GroupPositions& positions,
                          bool selecting) {
         if (!views) throw std::runtime_error(Api::prefix + "index op without views");
@@ -4572,7 +4574,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             u32(visible);
             c.first.push_back(table.size());
             c.row0.push_back(c.rows);
-            c.gpos_at.push_back(vi ? c.gpos_at.back() + ((views[vi - 1].length + views[vi - 1].nq) / index.compression - views[vi - 1].length / index.compression) * positions.streams.count : 0);
+            c.gpos_at.push_back(vi ? c.gpos_at.back() + new_groups(views[vi - 1], index.compression) * positions.streams.count : 0);
             table.insert(table.end(), views[vi].blocks, views[vi].blocks + used);
             c.rows = size_add(c.rows, views[vi].nq);
             c.longest = std::max(c.longest, visible);
@@ -4595,8 +4597,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         c.rows_floats = u32(c.s->auxiliary_rows_bytes(layer) / sizeof(float));
         c.blocks = (const int*)pass_arg(table.data(), table.size() * sizeof(int32_t));
         if (positions.pos) {
-            const size_t n = c.gpos_at.back() + ((views[n_views - 1].length + views[n_views - 1].nq) / index.compression - views[n_views - 1].length / index.compression) *
-                                                    positions.streams.count;
+            const size_t n = c.gpos_at.back() + new_groups(views[n_views - 1], index.compression) * positions.streams.count;
             c.streams = u32(positions.streams.count);
             c.gpos = (const unsigned*)pass_arg(positions.pos, n * sizeof(uint32_t));
             if (c.streams > 1) c.of = (const unsigned char*)pass_arg(positions.streams.of, index.rope_dim / 2);
@@ -4671,18 +4672,18 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     }
     // The groups view vi's rows complete, pooled into their rows of the auxiliary blocks (kernels/f32.gpu, llmx_kv_index_pool).
     void pool_view(const IndexCall& c, const KVView& v, size_t vi, const IndexArgs& index) {
-        const size_t done = v.length / index.compression, count = (v.length + v.nq) / index.compression;
+        const size_t done = pooled_groups(v.length, v, index.compression), count = pooled_groups(size_add(v.length, v.nq), v, index.compression);
         if (count <= done) return;
         float* aux = c.aux;
         const float *w = c.w, *cs = c.cs, *sn = c.sn;
         const int* blocks = c.blocks + c.first[vi];
         const unsigned* gpos = c.gpos ? c.gpos + c.gpos_at[vi] : nullptr;
         const unsigned char* of = c.of;
-        unsigned first = u32(done), base = u32(done), dim = u32(index.dim), half = u32(index.rope_dim / 2), compression = u32(index.compression), bt = (unsigned)kBlockTokens;
+        unsigned first = u32(done), base = u32(done), skip = u32(v.first), dim = u32(index.dim), half = u32(index.rope_dim / 2), compression = u32(index.compression), bt = (unsigned)kBlockTokens;
         unsigned rows_floats = c.rows_floats, streams = c.streams;
         unsigned long long block_floats = c.block_floats;
         float eps = index.eps;
-        const Args args(aux, w, cs, sn, blocks, gpos, of, first, base, dim, half, compression, bt, block_floats, rows_floats, eps, streams);
+        const Args args(aux, w, cs, sn, blocks, gpos, of, first, base, dim, half, compression, bt, block_floats, rows_floats, eps, streams, skip);
         launch(kKvIndexPool, u32(count - done), 1, args);
     }
     static constexpr size_t kSelectRows = 16, kSelectSlice = 1024, kSelectRowWords = 5122;   // a selection's rows at most and the wide form's slice and state a row (kernels/f32.gpu)

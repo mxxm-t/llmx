@@ -5686,13 +5686,13 @@ extern "C" __global__ void llmx_moe_group(const unsigned* ids, unsigned* tab, un
 // The indexer (backend.hpp, select_kv and pool_kv), Vulkan's design (kv_index_pool.comp, kv_index_scores_tile.comp, kv_index_select.comp and kv_index_select_wide.comp at 424ea29f3) with the CPU's order where one value is formed.
 // A view's auxiliary blocks hold, each of block_floats, its tokens' raw rows (rows_floats) and then a pooled row a complete group.
 
-// A block a complete group first + blockIdx.x: its raw rows summed in token order times 1 / compression, block_sum's RMS norm against w, the first 2 * half values rotated at the group's position, into its pooled row.
-// With `streams` positions a group (GroupPositions) a pair turns at the one its stream names, counted from group `base`, else at the group's first token.
+// A block a complete group first + blockIdx.x from position `skip` (KVView::first): its raw rows summed times 1 / compression, RMS-normed against w, the first 2 * half values rotated at the group's position, into its pooled row.
+// With `streams` positions a group (GroupPositions) a pair turns at the one its stream names, counted from group `base`, else at the group's first token; the row sits in the slot its last token falls in (pooled_slot).
 extern "C" __global__ void llmx_kv_index_pool(float* aux, const float* w, const float* cs, const float* sn, const int* blocks, const unsigned* gpos, const unsigned char* of,
                                               unsigned first, unsigned base, unsigned dim, unsigned half, unsigned compression, unsigned bt, unsigned long long block_floats,
-                                              unsigned rows_floats, float eps, unsigned streams) {
+                                              unsigned rows_floats, float eps, unsigned streams, unsigned skip) {
     __shared__ float lds[kThreads], vals[kThreads];
-    const unsigned g = first + blockIdx.x, t = threadIdx.x, start = g * compression;
+    const unsigned g = first + blockIdx.x, t = threadIdx.x, start = skip + g * compression, slot = (start + compression - 1u) / compression * compression;
     float v = 0.0f;
     if (t < dim) {
         for (unsigned i = 0; i < compression; ++i) {
@@ -5714,16 +5714,16 @@ extern "C" __global__ void llmx_kv_index_pool(float* aux, const float* w, const 
         const float c = cs[ri], s = sn[ri], a = vals[i], b = vals[i + half];
         out = t < half ? a * c - b * s : b * c + a * s;
     }
-    aux[(unsigned long long)blocks[start / bt] * block_floats + rows_floats + (unsigned long long)((start % bt) / compression) * dim + t] = out;
+    aux[(unsigned long long)blocks[slot / bt] * block_floats + rows_floats + (unsigned long long)((slot % bt) / compression) * dim + t] = out;
 }
 
 // A block scores eight groups of one tile for one query row, 32 lanes a group, each head's dot in slot order then a butterfly, a NaN dot kept as the CPU keeps it.
-// Row r sees (hist + r + 1) / compression groups, its scores a row of `stride` apart.
+// Row r sees the groups of its hist + r + 1 positions counted from `skip`, its scores a row of `stride` apart.
 extern "C" __global__ void llmx_kv_index_scores(const float* q, const float* aux, float* scores, const int* blocks, unsigned hist, unsigned stride, unsigned heads, unsigned dim,
-                                                unsigned compression, unsigned bt, unsigned long long block_floats, unsigned rows_floats, float scale) {
-    const unsigned r = blockIdx.y, lane = threadIdx.x & 31u, g = blockIdx.x * 8u + (threadIdx.x >> 5);
-    if (g >= (hist + r + 1u) / compression) return;
-    const unsigned t0 = g * compression;
+                                                unsigned compression, unsigned bt, unsigned long long block_floats, unsigned rows_floats, float scale, unsigned skip) {
+    const unsigned r = blockIdx.y, lane = threadIdx.x & 31u, g = blockIdx.x * 8u + (threadIdx.x >> 5), visible = hist + r + 1u;
+    if (visible <= skip || g >= (visible - skip) / compression) return;
+    const unsigned t0 = (skip + g * compression + compression - 1u) / compression * compression;
     const float* key = aux + (unsigned long long)blocks[t0 / bt] * block_floats + rows_floats + (unsigned long long)((t0 % bt) / compression) * dim;
     const float* qr = q + (unsigned long long)r * heads * dim;
     float k[8];
@@ -5758,8 +5758,8 @@ __device__ void scan2(unsigned& a, unsigned& b, unsigned* sa, unsigned* sb) {
 }
 
 // Groups [first, end) of a row's scores in chronological order, those above `pre` and the earliest equal ones, `left + 1` in all, emitted after `emitted` groups with `equals` equal ones seen before.
-// Scores order by their raw F32 bits, and with `all` every group is taken.
-__device__ void emit_groups(const float* sc, unsigned* out, unsigned first, unsigned end, unsigned pre, unsigned left, bool all, unsigned compression, unsigned& emitted,
+// Scores order by their raw F32 bits, and with `all` every group is taken; group i's ids start at skip + i * compression.
+__device__ void emit_groups(const float* sc, unsigned* out, unsigned first, unsigned end, unsigned pre, unsigned left, bool all, unsigned compression, unsigned skip, unsigned& emitted,
                             unsigned& equals, unsigned* sa, unsigned* sb) {
     for (unsigned start = first; start < end; start += kThreads) {
         const unsigned i = start + threadIdx.x, bits = i < end ? __float_as_uint(sc[i]) : 0u;
@@ -5768,7 +5768,7 @@ __device__ void emit_groups(const float* sc, unsigned* out, unsigned first, unsi
         const unsigned room = left + 1u - min(equals, left + 1u), allowed = min(b, room);
         if (i < end && (all || bits > pre || (bits == pre && equals + b <= left + 1u))) {
             const unsigned slot = emitted + a + allowed - 1u;
-            for (unsigned t = 0; t < compression; ++t) out[slot * compression + t] = i * compression + t;
+            for (unsigned t = 0; t < compression; ++t) out[slot * compression + t] = skip + i * compression + t;
         }
         emitted += sa[kThreads - 1] + min(sb[kThreads - 1], room);
         equals += sb[kThreads - 1];
@@ -5777,10 +5777,12 @@ __device__ void emit_groups(const float* sc, unsigned* out, unsigned first, unsi
 }
 
 // A block a row: eight 4-bit radix passes find the take-th largest score's bits, then the groups go out in order, the causal tail after them and UINT32_MAX to `stride`.
-extern "C" __global__ void llmx_kv_index_select(const float* scores, unsigned* ids, unsigned hist, unsigned groups, unsigned compression, unsigned budget, unsigned stride) {
+extern "C" __global__ void llmx_kv_index_select(const float* scores, unsigned* ids, unsigned hist, unsigned groups, unsigned compression, unsigned budget, unsigned stride,
+                                                unsigned skip) {
     __shared__ unsigned bins[16], sa[kThreads], sb[kThreads];
     __shared__ unsigned prefix, mask, rank;
-    const unsigned r = blockIdx.x, lid = threadIdx.x, visible = hist + r + 1u, count = visible / compression, take = min(count, budget / compression);
+    const unsigned r = blockIdx.x, lid = threadIdx.x, visible = hist + r + 1u, count = visible > skip ? (visible - skip) / compression : 0u, take = min(count, budget / compression);
+    const unsigned from = skip + count * compression;
     const float* sc = scores + (unsigned long long)r * groups;
     unsigned* out = ids + (unsigned long long)r * stride;
     for (unsigned i = lid; i < stride; i += kThreads) out[i] = 0xffffffffu;
@@ -5813,15 +5815,15 @@ extern "C" __global__ void llmx_kv_index_select(const float* scores, unsigned* i
         }
     }
     unsigned emitted = 0, equals = 0;
-    emit_groups(sc, out, 0, count, prefix, rank, count == take, compression, emitted, equals, sa, sb);
-    for (unsigned t = lid; t < visible % compression; t += kThreads) out[take * compression + t] = count * compression + t;
+    emit_groups(sc, out, 0, count, prefix, rank, count == take, compression, skip, emitted, equals, sa, sb);
+    for (unsigned t = lid; from + t < visible; t += kThreads) out[take * compression + t] = from + t;
 }
 
-// A block a row that takes every group it sees: llmx_kv_index_select's ids for such a row, its visible positions in order and UINT32_MAX to `stride`.
-extern "C" __global__ void llmx_kv_index_all(unsigned* ids, unsigned hist, unsigned stride) {
+// A block a row that takes every group it sees: llmx_kv_index_select's ids for such a row, its visible positions from `skip` in order and UINT32_MAX to `stride`.
+extern "C" __global__ void llmx_kv_index_all(unsigned* ids, unsigned hist, unsigned stride, unsigned skip) {
     const unsigned r = blockIdx.x, visible = hist + r + 1u;
     unsigned* out = ids + (unsigned long long)r * stride;
-    for (unsigned i = threadIdx.x; i < stride; i += kThreads) out[i] = i < visible ? i : 0xffffffffu;
+    for (unsigned i = threadIdx.x; i < stride; i += kThreads) out[i] = skip + i < visible ? skip + i : 0xffffffffu;
 }
 
 // llmx_kv_index_select over slices of 1024 groups, a block a (slice, row) of at most 16 rows and five launches by `stage`: histograms of 11, 11 and 10 bits into `state`, each slice's greater and equal counts, their emission.
@@ -5869,10 +5871,11 @@ __device__ void select_pick(const unsigned* state, unsigned k, unsigned* bins, u
 }
 
 extern "C" __global__ void llmx_kv_index_select_wide(const float* scores, unsigned* ids, unsigned* state, unsigned hist, unsigned groups, unsigned compression, unsigned budget,
-                                                     unsigned stride, unsigned stage, unsigned slices) {
+                                                     unsigned stride, unsigned stage, unsigned slices, unsigned skip) {
     __shared__ unsigned bins[2048], sa[2 * kThreads];
     __shared__ unsigned greater_n, equal_n;
-    const unsigned slice = blockIdx.x, r = blockIdx.y, lid = threadIdx.x, visible = hist + r + 1u, count = visible / compression, take = min(count, budget / compression);
+    const unsigned slice = blockIdx.x, r = blockIdx.y, lid = threadIdx.x, visible = hist + r + 1u, count = visible > skip ? (visible - skip) / compression : 0u;
+    const unsigned take = min(count, budget / compression);
     const float* sc = scores + (unsigned long long)r * groups;
     unsigned* out = ids + (unsigned long long)r * stride;
     unsigned* st = state + r * kSelectRowWords;
@@ -5905,9 +5908,9 @@ extern "C" __global__ void llmx_kv_index_select_wide(const float* scores, unsign
                 st[kSelectPrefix] = prefix;
                 st[kSelectRank] = rank;
             }
-            const unsigned tail = visible % compression;
+            const unsigned from = skip + count * compression, tail = visible > from ? visible - from : 0u;
             for (unsigned i = take * compression + lid; i < stride; i += kThreads)
-                out[i] = i < take * compression + tail ? count * compression + (i - take * compression) : 0xffffffffu;
+                out[i] = i < take * compression + tail ? from + (i - take * compression) : 0xffffffffu;
         }
         if (lid == 0) {
             greater_n = 0u;
@@ -5946,7 +5949,7 @@ extern "C" __global__ void llmx_kv_index_select_wide(const float* scores, unsign
     unsigned emitted = sa[0] + min(sa[kThreads], left + 1u), equals = sa[kThreads];
     __syncthreads();
     for (unsigned i = slice * kThreads + lid; i < kSelectPrefix; i += slices * kThreads) st[i] = 0u;
-    emit_groups(sc, out, first, end, pre, left, all, compression, emitted, equals, sa, sa + kThreads);
+    emit_groups(sc, out, first, end, pre, left, all, compression, skip, emitted, equals, sa, sa + kThreads);
 }
 
 // The id of each row's largest logit, ties to the lowest (Backend::argmax_rows), or `n` where a slice saw a NaN or an infinity or the largest is -inf; the id `skip` is passed over, `n` for none.

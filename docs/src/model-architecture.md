@@ -117,7 +117,7 @@ never sees devices, placements, stages or caches beyond what a call hands it.
   draft step's token ids, the rows before them where it carries a row (gathered by `prev_rows`
   where they are rows of the carried rows), the drafted ids, its output
   rows after the drafter's final norm and its logits, `ids` drafts a sequence (`draft_block`, 1 for none), draft j of sequence i at position `pos[i * ids + j]` in row j * `stride` + i, the output rows being the next call's `prev`, and with `lookup` whether part 0 reads the embedding table itself, only reads it on the table's device, or takes the rows that crossed from there.
-  The cache views of both are the drafter's KV layers' (`kv_layer` the first of `draft_kv_layers`) or state layer's; a drafter that reads a window sets `ModelPlan::draft_window`, which the chain sets as `KVView::window` on the views it attends through, as it sets `draft_causal` as `KVView::causal`, and declares `Op::attention_window`.
+  The cache views of both are the drafter's KV layers' (`kv_layer` the first of `draft_kv_layers`) or state layer's; a drafter that reads a window sets `ModelPlan::draft_window`, which the chain sets as `KVView::window` on the views it attends through, as it sets `draft_causal` as `KVView::causal`, and declares `Op::attention_window`; one that keeps no rows for a history's first positions sets `ModelPlan::draft_first`, which its draft and context views carry as `KVView::first` and its pooled groups' positions count from, and declares `Op::attention_first`.
   An external table lookup adds `lookup`, a borrowed `PreparedLookup`: packed
   unique rows in `data`, their count in `rows`, and ordered request IDs remapped
   into that table in `ids`. The runtime prepares it before recording the graph;

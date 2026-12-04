@@ -1548,6 +1548,7 @@ inline std::unique_ptr<Model::Chain> Model::draft_begin(const DraftAsk* asks, si
                     v.extent = A;
                     v.window = plan_.draft_window;
                     v.causal = plan_.draft_causal;
+                    v.first = plan_.draft_first;
                 }
                 // A paired drafter's stage st reads the history's target layer as it stands on the stage's device: its KV at its length, prepared for the block, and the slot that layer's stage left.
                 for (size_t st = 0; st < pairs; ++st) {
@@ -1571,7 +1572,7 @@ inline std::unique_ptr<Model::Chain> Model::draft_begin(const DraftAsk* asks, si
                             backend::StateView{devices_[draft_devices_[k] + g]->states.get(), c->carried[p], s.state_.slot(), length[p] + m * B, B};
                 // A drafted token is text, at its index less what the history's images saved.
                 positions(s, length[p] + m * B, A, false, &c->pos[(m * R + p) * A]);
-                if (!c->group_at.empty()) group_positions(s, length[p] + m * B, A, pool, c->group_pos);
+                if (!c->group_at.empty()) group_positions(s, length[p] + m * B, A, pool, plan_.draft_first, c->group_pos);
             }
         }
     } catch (...) {
@@ -1855,11 +1856,12 @@ inline void Model::positions(const Sequence& s, size_t first, size_t n, bool str
     }
 }
 
-// The three positions of each group of `c` rows that rows [first, first + n) complete, at the group's first row, appended to `out` (backend::GroupPositions).
-inline void Model::group_positions(const Sequence& s, size_t first, size_t n, size_t c, std::vector<uint32_t>& out) const {
-    for (size_t g = first / c; g < (first + n) / c; ++g) {
+// The three positions of each group of `c` rows from position `skip` that rows [first, first + n) complete, at the group's first row, appended to `out` (backend::GroupPositions).
+inline void Model::group_positions(const Sequence& s, size_t first, size_t n, size_t c, size_t skip, std::vector<uint32_t>& out) const {
+    const auto completed = [&](size_t k) { return k > skip ? (k - skip) / c : 0; };
+    for (size_t g = completed(first); g < completed(first + n); ++g) {
         out.resize(out.size() + 3);
-        positions(s, g * c, 1, true, out.data() + out.size() - 3);
+        positions(s, skip + g * c, 1, true, out.data() + out.size() - 3);
     }
 }
 

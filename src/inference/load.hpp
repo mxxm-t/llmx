@@ -85,7 +85,7 @@ struct LoadedModel {
     std::vector<backend::BackendPtr> backends;  // the backends the caller gave, which a draft model beside the model shares
     LoadTimes times;
     std::vector<std::shared_ptr<core::HostPages>> host;   // direct copies, shared with any immutable table that reads them
-    std::vector<float> widened;     // a directory's 16-bit vectors as F32 (inference/directory.hpp), which a host reads in place
+    std::vector<float> widened;     // 16-bit norms and tables and a directory's 16-bit vectors as F32 (detail::widened_on_load), which a host reads in place
     std::map<size_t, core::HostPages> made;   // a directory's repacked tensors a host reads in place (format/hf_quant.hpp), by tensor, each at least tensor_bytes long
     std::unique_ptr<Model> model;
 
@@ -206,6 +206,25 @@ inline std::string gib(size_t bytes) {
     char text[32];
     std::snprintf(text, sizeof text, "%.2f GiB", double(bytes) / double(size_t(1) << 30));
     return text;
+}
+
+// The tensors a norm or a table role of `plan` reads, the roles that take F32 only (model/architecture.hpp, role_fits).
+inline std::vector<char> f32_role_tensors(const ModelPlan& plan, size_t tensors) {
+    std::vector<char> read(tensors, 0);
+    const auto mark = [&](const std::vector<Role>& roles) {
+        for (const Role& role : roles)
+            if (role.tensor && (role.kind == RoleKind::norm || role.kind == RoleKind::table)) read[*role.tensor] = 1;
+    };
+    mark(plan.pass);
+    for (const LayerPlan& layer : plan.layers) mark(layer.roles);
+    if (plan.drafter) mark(plan.drafter->roles);
+    return read;
+}
+
+// Whether tensor `t` is widened exactly to F32 on load: a 16-bit float that a norm or a table reads (`f32_role`), or any 16-bit vector of a directory, as the converter stores them.
+inline bool widened_on_load(const gguf::TensorInfo& t, bool f32_role, bool directory) {
+    const bool half = t.type == quant::GGML_TYPE_BF16 || t.type == quant::GGML_TYPE_F16;
+    return half && (f32_role || (directory && t.ne.size() == 1));
 }
 
 // Read the pages of `tensors` in, reporting their bytes to `progress`.
@@ -427,7 +446,7 @@ inline void stream(const std::vector<Piece>& pieces, const std::vector<std::shar
 // Finish a header-only load after its architecture has read the metadata.
 inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> loaded, ModelWeights weights,
                                                 std::vector<backend::BackendPtr> backends, const PlacementRequest& request,
-                                                const ModelOptions& options, const LoadReport& report, LoadMode mode, bool widen) {
+                                                const ModelOptions& options, const LoadReport& report, LoadMode mode, bool directory) {
     gguf::GGUFModel& file = loaded->file;
     loaded->times.mode = mode;
     std::vector<size_t> every(file.tensors.size());
@@ -471,18 +490,22 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
             throw std::runtime_error("loading: short file read");
         }
     };
-    // A directory's 16-bit vectors are widened to F32, exactly, into the loader's buffer, as the converter stores them; they are adopted at once and never streamed or warmed.
+    // 16-bit norms and tables, and a directory's 16-bit vectors, are widened to F32, exactly, into the loader's buffer before the architecture is planned on their types; they are adopted at once and never streamed or warmed.
     std::vector<char> resident(file.tensors.size(), 0);
-    if (widen) {
+    {
+        const std::vector<char> f32_role = f32_role_tensors(plan_model(weights, request.drafter), file.tensors.size());
+        std::vector<char> widened(file.tensors.size(), 0);
         size_t floats = 0;
-        for (size_t i : every)
-            if (widened_on_load(file.tensors[i])) floats += size_t(file.tensors[i].n_elements());
+        for (size_t i : every) {
+            widened[i] = widened_on_load(file.tensors[i], f32_role[i], directory);
+            if (widened[i]) floats += size_t(file.tensors[i].n_elements());
+        }
         loaded->widened.resize(floats);
         std::vector<uint16_t> half;
         size_t at = 0;
         for (size_t i : every) {
             const gguf::TensorInfo& info = file.tensors[i];
-            if (!widened_on_load(info)) continue;
+            if (!widened[i]) continue;
             const size_t n = size_t(info.n_elements());
             half.resize(n);
             read_span(i, reinterpret_cast<uint8_t*>(half.data()));
@@ -580,7 +603,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         for (const Role& role : layer.roles) {
             if (role.kind != RoleKind::source || !role.tensor) continue;
             const size_t i = *role.tensor;
-            if (resident[i]) throw std::runtime_error("loading: a widened vector is a source role: " + file.tensors[i].name);
+            if (resident[i]) throw std::runtime_error("loading: a widened tensor is a source role: " + file.tensors[i].name);
             if (composite[i]) throw std::runtime_error("loading: a repacked tensor is a source role: " + file.tensors[i].name);
             if (external[i]) continue;
             sources.emplace_back(file.span(i).bytes);

@@ -89,6 +89,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Fixed
 
 - `serve` without `--kv-tokens` places lookup tables on the devices before sizing the KV pool, which keeps at least 8192 tokens ([serve](docs/USAGE.md)).
+- GGUFs with norms or tables in BF16 or F16, such as ggml-org's Qwen4, load ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - Qwen4-MoE files without a gate key take the released model's sigmoid gate ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - Qwen4-MoE PLE hashes that wrap int64 now match HF instead of refusing ([math](docs/QWEN38-FLASH.md#13-reference-math-that-must-remain-exact)).
 - Expert routing on the Radeon AI PRO R9700 gives a row with a NaN or infinite score no experts, not expert 0 ([Vulkan backend](docs/src/backends-vulkan.md)).

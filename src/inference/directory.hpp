@@ -15,7 +15,7 @@
 #include "tokenizer/hf_tokenizer.hpp"
 
 // A Hugging Face model directory read as the GGUF file its converter writes would read: the tensors under the architecture's names, its metadata and its tokenizer keys.
-// The tensors keep the directory's types; the loader widens 16-bit vectors to F32, as the converter stores them (inference/load.hpp).
+// The tensors keep the directory's types; the loader widens 16-bit vectors to F32, as the converter stores them (`detail::widened_on_load`, inference/load.hpp).
 
 namespace infer {
 
@@ -63,11 +63,6 @@ inline std::vector<std::string> directory_metadata_files(const std::string& dir)
         if (std::filesystem::exists(p)) files.push_back(p.u8string());
     }
     return files;
-}
-
-// Whether a directory's tensor `t` is widened to F32 on load: a vector of 16-bit floats.
-inline bool widened_on_load(const gguf::TensorInfo& t) {
-    return t.ne.size() == 1 && (t.type == quant::GGML_TYPE_BF16 || t.type == quant::GGML_TYPE_F16);
 }
 
 } // namespace infer

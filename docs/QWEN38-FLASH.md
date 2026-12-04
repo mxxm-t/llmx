@@ -94,6 +94,7 @@ The two roles of a merged pair read their rows of the one tensor in place; a fil
 `tokenizer.ggml.pre` `qwen4` is the `qwen35` split with ignore_merges: a piece the vocabulary holds whole is that token before BPE.
 As in HF, only the second and third entries of `rope.dimension_sections` place rotary pairs and the first stream takes the rest, so the sections need not sum to half the rotary width; a full-rotary file with HF's default sections `[11, 11, 10]` loads.
 The indexer's head count and width come from the metadata, 16 heads of 256 on the dense default.
+A file may store a norm or a convolution table, such as `ple_conv1d`, in BF16 or F16, as ggml-org's Qwen4-35B-A3B conversion stores `ple_conv1d` in BF16; the loader widens it exactly to F32, so it runs with the values an F32 file holds ([load](src/inference-load.md)).
 
 Names and stored shapes below use GGUF order (input dimensions first).
 The standard embedding, output, attention, GDN and MoE weights use the existing Qwen mappings.

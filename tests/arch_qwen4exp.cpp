@@ -222,7 +222,7 @@ void text(gguf::GGUFModel& m, const std::string& key, const std::string& s) {
     m.kv.push_back({key, v});
 }
 
-// Every Qwen4 variant is a qwen4exp file; without the gate key, dense and Qwen4-tokenizer files take silu and the rest sigmoid.
+// Every Qwen4 variant is a qwen4exp file; without the gate key, dense files take silu and routed ones sigmoid, said on stderr for Qwen4 files.
 void qwen4_variants() {
     require(read(tiny()).gate == backend::NormGate::sigmoid && read(tiny()).n_ff == 0 && read(tiny()).expert_norm && !read(tiny()).gate_default,
             "a routed file without the keys keeps the sigmoid gate and normed experts, silently");
@@ -231,7 +231,9 @@ void qwen4_variants() {
     require(read(exp_silu).gate == backend::NormGate::silu, "a silu gate key is honoured");
     gguf::GGUFModel routed_qwen4 = qwen4(false);
     text(routed_qwen4, "tokenizer.ggml.pre", "qwen4");
-    require(read(routed_qwen4).gate == backend::NormGate::silu, "a routed file with the qwen4 tokenizer defaults to silu");
+    require(read(routed_qwen4).gate == backend::NormGate::sigmoid && read(routed_qwen4).gate_default &&
+                std::string(read(routed_qwen4).gate_default).rfind("sigmoid", 0) == 0,
+            "a routed file with the qwen4 tokenizer defaults to sigmoid, as the released Qwen4-MoE config names it, and says so");
     gguf::GGUFModel routed_qwen35 = qwen4(false);
     text(routed_qwen35, "tokenizer.ggml.pre", "qwen35");
     require(read(routed_qwen35).gate == backend::NormGate::sigmoid, "a routed file with another tokenizer defaults to sigmoid");

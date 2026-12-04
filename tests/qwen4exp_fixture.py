@@ -1131,7 +1131,7 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
     def _check_qwen4_family(self, variant, dense, merged=False, defaults=False, shexp_column=False):
         """Write a Qwen4 reference's GGUF and hold llmx's logits of every prompt and greedy continuation to HF's.
 
-        merged merges the paired projections, shexp_column writes the shared expert gate as [E, 1], and defaults drops the gate and expert-norm keys and names the qwen4 tokenizer."""
+        merged merges the paired projections, shexp_column writes the shared expert gate as [E, 1], and defaults drops the gate and expert-norm keys, names the qwen4 tokenizer and also runs at the default precision."""
         reference = Path(__file__).resolve().parent / "data" / ("%s_reference.json" % variant)
         document = json.loads(reference.read_text(encoding="utf-8"))
         config = document["config"]
@@ -1167,18 +1167,20 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
             qwen4exp.write_gguf(model, metadata, tensors)
             empty = Path(directory) / "empty.txt"
             empty.write_text("", encoding="utf-8")
-            for case in document["cases"]:
-                with self.subTest(case=case["name"]):
+            f32 = ["--dtype", "f32", "--cache-type-k", "f32", "--cache-type-v", "f32"]
+            precisions = (f32, []) if defaults else (f32,)
+            for case, precision in [(case, precision) for case in document["cases"] for precision in precisions]:
+                with self.subTest(case=case["name"], precision=precision[1] if precision else "default"):
                     sequence = case["sequence_ids"]
                     ids = Path(directory) / "ids.txt"
                     ids.write_text(" ".join(str(token) for token in sequence), encoding="utf-8")
                     result = common.run_process(["logits", str(model), "--file", str(empty), "--then-ids", str(ids),
-                                                 "--last", str(len(sequence)), "--top", str(vocab), "--dtype", "f32",
-                                                 "--cache-type-k", "f32", "--cache-type-v", "f32"], text=True, timeout=120)
+                                                 "--last", str(len(sequence)), "--top", str(vocab)] + precision, text=True, timeout=120)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                     self.assertEqual(defaults, "names no qwen4exp.ssm.output_gate_activation" in result.stderr, result.stderr)
                     if defaults:
-                        self.assertIn("the GDN output gate is silu", result.stderr)
+                        self.assertIn("the GDN output gate is %s" % ("silu" if dense else "sigmoid"), result.stderr)
+                    bound = common.F32_HF_LOGIT_BOUND if precision else common.hf_execution(result.stderr)["logit"]
                     rows = {}
                     for line in result.stdout.splitlines():
                         fields = line.split()
@@ -1189,7 +1191,9 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
                     worst = max(abs(rows[first + position][token] - expected)
                                 for position, row in enumerate(case["sequence_logits"])
                                 for token, expected in enumerate(row))
-                    self.assertLess(worst, common.F32_HF_LOGIT_BOUND, "%s %s logits" % (arch, case["name"]))
+                    self.assertLess(worst, bound, "%s %s logits" % (arch, case["name"]))
+                    if not precision:
+                        continue
                     prompt = len(case["input_ids"])
                     greedy = [max(rows[position], key=rows[position].get) for position in range(prompt - 1, len(sequence) - 1)]
                     self.assertEqual(greedy, case["greedy_tokens"], "%s %s greedy tokens" % (arch, case["name"]))
@@ -1210,9 +1214,9 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
         self._check_qwen4_family("qwen4long", True)
 
     def test_qwen4_default_gate_and_norm_match_hf(self):
-        """Without the gate and expert-norm keys a dense file and a routed one naming the qwen4 tokenizer take silu and normalized expert weights."""
+        """Without the gate and expert-norm keys a dense file takes silu, a routed one naming the qwen4 tokenizer the sigmoid of the released Qwen4-MoE config, and both normalized expert weights."""
         self._check_qwen4_family("qwen4", True, defaults=True)
-        self._check_qwen4_family("qwen4moe", False, merged=True, defaults=True)
+        self._check_qwen4_family("qwen4moesigmoid", False, merged=True, defaults=True)
 
     def test_qwen4moe_split_shared_expert_gate_column_matches_hf(self):
         self._check_qwen4_family("qwen4moe", False, shexp_column=True)

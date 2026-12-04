@@ -159,6 +159,9 @@ FAMILIES.update({
     "qwen4split": _dense_variant("qwen4split", intermediate_size=16, **_SPLIT),
     "qwen4moesplit": dict(FAMILIES["qwen4moe"], config=dict(_INDEXED, shared_expert_intermediate_size=8, **_SPLIT),
                           files=("qwen4moesplit_reference.json", "qwen4moesplit_config.json", "qwen4moesplit_weights.safetensors")),
+    # The released Qwen4-35B-A3B config names the sigmoid gate, which a routed file without the gate key takes.
+    "qwen4moesigmoid": dict(FAMILIES["qwen4moe"], config=dict(_INDEXED, output_gate_type="sigmoid"),
+                            files=("qwen4moesigmoid_reference.json", "qwen4moesigmoid_config.json", "qwen4moesigmoid_weights.safetensors")),
 })
 
 

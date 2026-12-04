@@ -602,7 +602,10 @@ class PinnedHFQwen4(unittest.TestCase):
                 file_reference.FileReference([path], document["config"])
             metadata["tokenizer.ggml.pre"] = (qwen4exp.STRING, "qwen4")
             qwen4exp.write_gguf(path, metadata, tensors)
-            self.assertEqual(file_reference.FileReference([path], document["config"], max_tokens=32, max_decoded_bytes=1 << 20).variant, "qwen4moe")
+            with self.assertRaisesRegex(ValueError, "HF gate silu disagrees with the GGUF default gate"):
+                file_reference.FileReference([path], document["config"])
+            sigmoid = json.loads((Path(__file__).resolve().parent / "data" / "qwen4moesigmoid_reference.json").read_text(encoding="utf-8"))
+            self.assertEqual(file_reference.FileReference([path], sigmoid["config"], max_tokens=32, max_decoded_bytes=1 << 20).variant, "qwen4moe")
 
 
 if __name__ == "__main__":

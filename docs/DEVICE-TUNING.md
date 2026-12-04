@@ -957,6 +957,35 @@ On RADV the products scale worse than 1/w (0.59 and 0.67 at width 2 from the two
 - 35B-A3B gave empty files on RADV and the Next-shaped and 122B files "matrix outside its allocation" on the R9700: the shared expert's weights were freed when their cell was built, while `MoeShared` kept their raw buffer pointers (a backtrace under rocgdb on the CPU backend stopped in `CpuBackend::mat` from `moe_step`). They are now kept beside the cells.
 - The 122B 512-row cells then ran out of the R9700's memory: the activation slots were sized by the experts used twice over (26 GB for 16 slots); they now hold one pick's rows per expert used, the shared expert's past them and the picks' down outputs.
 
+## Q8_0 routed prompt groups on MI50 (2026-12-03)
+
+The 16-bit activation kernel visits each live expert entry separately. With the released Flash Q8 weights and two router captures, this reduced kernel time in all 68 comparisons across 17 instruction addresses. One captured table gave the following results on the compiled product kernel.
+
+| Projection | Time reduction | Fewer vector ALU instructions | Fewer shared-memory instructions |
+| --- | ---: | ---: | ---: |
+| Gate/up | 6.94% | 23.95% | 30.84% |
+| Down | 3.58% | 23.81% | 30.65% |
+
+Wave and vector memory-read instruction counts matched main. Neither build spilled. The synthetic three-entry gate case took 0.22% longer and the four-entry down case took 0.94% longer. The thin kernel held 26.56% of summed sampled prefill device time on six cards for Flash Q8 and 1.07% on four for mixed Q4. The model and split matter when estimating the benefit. The [operator record](benchmarks/mi50-q8-live-entries-20261203.json) gives the main and candidate times and each hardware counter.
+
+On the released Flash Q8 model, all six ranks ran the thin kernel.
+
+| Six MI50s, layer split | Main | Single-entry loop | mx ROCm |
+| --- | ---: | ---: | ---: |
+| P256, tok/s | 908.43 | 915.36 | 481.64 |
+| G64, tok/s | 38.27 | 38.62 | 39.40 |
+
+Each llmx arm ran once with three warm repetitions. The earlier mx measurement used the same devices, CPU lane, token IDs and layer split. The host memory cap was 12 GiB for llmx and 18 GiB for mx. All runs used on-demand lookup storage and disabled drafting.
+
+A separate unprofiled comparison ran the local Q8 shards on six MI50s. Both arms used U256, F16 activations and KV, the same layers and a verified host CPU mask. The two pairs ran in opposite orders, with four timed repetitions per process.
+
+| Workload, tok/s | Baseline A | Candidate A | Candidate B | Baseline B | Mean change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| P256 | 899.58 | 912.59 | 916.21 | 906.75 | +1.24% |
+| G64 | 41.18 | 41.51 | 42.05 | 40.84 | +1.88% |
+
+Background compilers were active throughout, and mean host I/O wait over each invocation ranged from 9.72% to 25.38%. Every planned sample is included. This comparison timed llmx only. The earlier mx rates above belong to the separate profiled comparison.
+
 ## Speed coverage matrix
 
 Speed work on one cell, such as 27B Q8_0 decode on four MI50s under ROCm, says nothing about the other quants, shapes, backends and GPUs, and a slow cell there stays unseen until someone looks.

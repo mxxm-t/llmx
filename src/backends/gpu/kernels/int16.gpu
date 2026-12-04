@@ -1116,7 +1116,7 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
 // A thread reads its own row's blocks into registers a block ahead; the entries' twin blocks are staged in shared memory kThinChunk blocks at a time and read by every lane at one address.
 constexpr int kThinChunk = 8;
 __device__ void q8_0_thin(const TileCall& c, const short* q, const float* dx, const TileGroups& tg) {
-    constexpr int N = kNarrowRows, KC = kThinChunk, NQ = N / 4;
+    constexpr int N = kNarrowRows, KC = kThinChunk;
     const int t = threadIdx.x, lane = t % kTileOut;
     const unsigned tile = blockIdx.x * (kThreads / kTileOut) + t / kTileOut;
     const unsigned long long gi = tg.first + blockIdx.y;
@@ -1131,7 +1131,9 @@ __device__ void q8_0_thin(const TileCall& c, const short* q, const float* dx, co
     const unsigned char* wb = c.w[pi] + tg.tab[4 * gi] * tg.stride[pi] + (ok ? o : 0) * blocks * kQ8;
     const unsigned rs = GPU_WORD_ALIGN ? (unsigned)((unsigned long long)wb >> 1) & 1u : 0u;
     const unsigned* wrow = (const unsigned*)(wb - 2 * rs);
+#if !(defined(__gfx906__) && defined(LLMX_DOT16))
     const int nq = (int)((nrows + 3) / 4);
+#endif
     __shared__ __attribute__((aligned(16))) int xw[KC][16][N];
     __shared__ __attribute__((aligned(16))) float xd[KC][N];
     // Thread t stages entry t / 16, block (t % 16) / 2 of the chunk, its words 8 * (t % 2) on.
@@ -1188,8 +1190,19 @@ __device__ void q8_0_thin(const TileCall& c, const short* q, const float* dx, co
                     aw[2 * i + h] = (int)((unsigned)(unsigned short)(short)(signed char)(pair & 0xff) | ((unsigned)(unsigned short)(short)(signed char)(pair >> 8) << 16));
                 }
             }
+#if defined(__gfx906__) && defined(LLMX_DOT16)
 #pragma unroll
-            for (int qd = 0; qd < NQ; ++qd) {
+            for (int j = 0; j < N; ++j) {
+                if (j >= (int)nrows) break;
+                int value = 0;
+#pragma unroll
+                for (int w = 0; w < 16; ++w)
+                    value = word_dot(aw[w], xw[kk][w][j], value, short());
+                acc[j] = fmaf(wd * xd[kk][j], (float)value, acc[j]);
+            }
+#else
+#pragma unroll
+            for (int qd = 0; qd < N / 4; ++qd) {
                 if (qd >= nq) break;
                 int s0 = 0, s1 = 0, s2 = 0, s3 = 0;
 #pragma unroll
@@ -1206,6 +1219,7 @@ __device__ void q8_0_thin(const TileCall& c, const short* q, const float* dx, co
                 acc[4 * qd + 2] = fmaf(wd * s4.z, (float)s2, acc[4 * qd + 2]);
                 acc[4 * qd + 3] = fmaf(wd * s4.w, (float)s3, acc[4 * qd + 3]);
             }
+#endif
 #pragma unroll
             for (int i = 0; i < 9; ++i) d[i] = n[i];
         }

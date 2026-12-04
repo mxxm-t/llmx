@@ -844,6 +844,11 @@ beside the weights, a pass's activations, a recurrent state for each of the
 `--max-seqs` requests, the state checkpoints and an embedded drafter with its
 first mark; on the CPU, or over devices among which one's free memory is the
 host's or unknown, it is the model's context, and the start line says why.
+A model with lookup tables places them first, under `auto` or `device`
+storage: each table goes to the devices where it fits beside a pool of the
+model's context or 8192 tokens, whichever is fewer, else to its file, and
+the pool then takes what the tables leave; the `lookup table` load line
+names that floor.
 Either budget is also held so that no one KV buffer passes the largest
 allocation a device states, such as a Vulkan driver's `maxMemoryAllocationSize`.
 The default follows the free memory at start, so a server beside other work

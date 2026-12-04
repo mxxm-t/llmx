@@ -395,6 +395,9 @@ struct LookupCandidate {
 // The tokens whose distinct rows a table's hot-row store holds at most: where LRU met the unbounded hit rate on the measured row trace (docs/CACHE-PLAN.md, section 9).
 inline constexpr size_t kRowStoreTokens = 1500000;
 
+// The KV tokens a server's automatic budget keeps at least where it places lookup tables first (PlacementRequest::kv_auto): a table on the devices that leaves fewer goes to its file.
+inline constexpr size_t kLookupKvFloor = 8192;
+
 // One host budget split between the lookup tables' hot rows and a server's evicted prefixes (docs/CACHE-PLAN.md, section 9).
 struct HostShares {
     size_t rows = 0, donors = 0;
@@ -538,7 +541,7 @@ struct PlannedModel {
     std::vector<backend::BackendPtr> backends;
     Placement placement;
     std::vector<LookupStorage> lookups;
-    std::vector<std::string> lookup_why;   // per table, why automatic storage took the default chunk or the file; empty where it took neither
+    std::vector<std::string> lookup_why;   // per table, why automatic storage took the default chunk or the file, or the KV floor it was placed beside before an automatic budget
     std::string plan;
     DtypePlan dtype;
     size_t checkpoint_kv_tokens = 0;
@@ -1166,11 +1169,31 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // The fitted budget's reading of the devices is the one the split places its layers by, so both see the same settled memory.
     std::vector<DeviceBudget> budgets;
     const size_t asked = kv_tokens(plan, options);
+    // An automatic budget would fill the memory a table on the devices takes, so the tables are chosen first beside a budget of the floor, and the budget then fills what they leave (below).
+    bool tables_first = request.kv_auto && !candidates.empty() && request.lookup_storage != LookupStorage::file;
+    const ModelOptions unfitted = options;
+    const int unfitted_chunk = preferred;
     // A plain split defers the fit's wait for level memory to its own check below; lookup choices and experts on the host keep the wait.
     bool deferred = candidates.empty() && !adds_host_for_experts(backends, request);
-    options = fitted_kv(bounded ? *bounded : weights, plan, backends, request, options, &placed.checkpoint_kv_tokens, &budgets,
-                        &placed.kv_kept_context, host_experts, resident ? &*resident : nullptr, host_room, preferred ? &preferred : nullptr,
-                        deferred ? &deferred : nullptr, narrower);
+    const auto fit_kv = [&](const PlacementRequest& r, const ModelOptions& o) {
+        return fitted_kv(bounded ? *bounded : weights, plan, backends, r, o, &placed.checkpoint_kv_tokens, &budgets, &placed.kv_kept_context, host_experts,
+                         resident ? &*resident : nullptr, host_room, preferred ? &preferred : nullptr, deferred ? &deferred : nullptr, narrower);
+    };
+    if (tables_first) {
+        PlacementRequest floor_request = request;
+        floor_request.kv_auto = false;
+        ModelOptions at_floor = options;
+        at_floor.kv_tokens = std::max(at_floor.kv_tokens, std::min(plan.context_length, kLookupKvFloor));
+        // A floor that refuses, as drafting beside it may where the automatic budget would only take fewer tokens, leaves the tables to the budget's remainder as before.
+        try {
+            options = fit_kv(floor_request, at_floor);
+        } catch (const std::runtime_error&) {
+            tables_first = false;
+            placed.kv_kept_context.clear();
+            preferred = unfitted_chunk;
+        }
+    }
+    if (!tables_first) options = fit_kv(request, unfitted);
     if (prefers) request.ubatch = preferred;
     placed.ubatch = request.ubatch;
     placed.kv_cut = kv_tokens(plan, options) < asked;
@@ -1276,7 +1299,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                     }
                     request.ubatch = preferred_chunk;
                 }
-                placed.lookup_why[i] = why;
+                placed.lookup_why[i] = tables_first ? "beside the automatic KV floor of " + std::to_string(kv_tokens(plan, options)) + " tokens: " + why : why;
                 split_rows(i, false);
                 placed.lookups[i] = LookupStorage::file;
                 if (!fits()) throw std::logic_error("placement: an unchanged bounded lookup fit failed");
@@ -1294,6 +1317,37 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         for (size_t i = 0; i < candidates.size(); ++i)
             if (placed.lookups[i] == LookupStorage::device) candidates[i].file->hold(0);
             else split_rows(i, false);
+        // The automatic budget then fills what the chosen tables leave; the floor stands where it cannot be fitted again.
+        if (tables_first) {
+            ModelWeights chosen = *bounded;
+            for (size_t i = 0; i < candidates.size(); ++i)
+                chosen.tensors[candidates[i].tensor].row_source = placed.lookups[i] == LookupStorage::device ? nullptr : candidates[i].file;
+            const ModelOptions floored = options;
+            const std::vector<DeviceBudget> floor_read = budgets;
+            const size_t floor_checkpoints = placed.checkpoint_kv_tokens;
+            const std::string floor_context = placed.kv_kept_context;
+            const int floor_chunk = preferred;
+            try {
+                options = fitted_kv(chosen, plan, backends, request, unfitted, &placed.checkpoint_kv_tokens, &budgets, &placed.kv_kept_context, host_experts,
+                                    nullptr, host_room, preferred ? &preferred : nullptr);
+                // The fit reads the options as given before the dtype was resolved, so the resolved dtypes carry over.
+                options.dtype = floored.dtype;
+                options.device_dtypes = floored.device_dtypes;
+                if (kv_tokens(plan, options) < kv_tokens(plan, floored) || !fits()) throw std::runtime_error("the filled budget does not hold the chosen tables");
+            } catch (const std::runtime_error&) {
+                options = floored;
+                budgets = floor_read;
+                placed.checkpoint_kv_tokens = floor_checkpoints;
+                placed.kv_kept_context = floor_context;
+                preferred = floor_chunk;
+                if (!fits()) throw std::logic_error("placement: an unchanged lookup fit at the KV floor failed");
+            }
+            placed.kv_cut = kv_tokens(plan, options) < asked;
+            if (placed.lookup_why.size() != candidates.size()) placed.lookup_why.assign(candidates.size(), {});
+            for (size_t i = 0; i < candidates.size(); ++i)
+                if (placed.lookups[i] == LookupStorage::device && placed.lookup_why[i].empty())
+                    placed.lookup_why[i] = "placed before the automatic KV budget, beside a floor of " + std::to_string(kv_tokens(plan, floored)) + " tokens";
+        }
     }
     const bool experts_host = adds_host_for_experts(backends, request);
     if (backends.size() > 1 || !request.shares.empty()) {

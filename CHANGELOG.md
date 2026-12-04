@@ -10,6 +10,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- `llmx pull` resumes an interrupted download, splits its slowest range across idle streams and shows live progress ([pull](docs/USAGE.md#llmx-pull)).
 - Qwen4 and Qwen4-MoE models run as `qwen4exp`, from files with their projection pairs split or merged ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - `serve` and `chat` run on Qwen4 files: the chat renderer takes Jinja's `sort` filter ([chat renderer](docs/src/inference-chat.md)).
 - An experimental Windows ROCm zip runs llmx on the AMD driver's HIP runtime ([build](docs/BUILD.md#the-rocm-backend-on-windows)).

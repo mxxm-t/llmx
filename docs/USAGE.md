@@ -123,14 +123,15 @@ A repository without `config.json`, `tokenizer.json` or `tokenizer_config.json`,
 | `--revision <ref>` | Branch, tag or full commit SHA; default `main`. Metadata resolves it to a SHA before downloading. |
 | `--file <name>` | Exact repository-relative file when several models match the quant. Selecting any shard downloads the entire set. |
 | `--cache-dir <path>` | Cache root; default `<home>/.cache/llmx`. |
-| `--parallel N` | Maximum streams per file, from 1 to 16; default 4. Large files use concurrent byte ranges. |
+| `--parallel N` | Maximum streams per file, from 1 to 16; default 4. Files of 8 MiB and more download as byte-range chunks over these streams. |
 
 Quant matching is case insensitive and uses the filename's quant suffix.
-Ambiguous matches and incomplete shard sets fail with an error. Files smaller
-than 16 MiB use one stream; larger files use up to N streams with at least
-8 MiB per stream. A server must honor ranges with exact HTTP 206 responses;
-an ignored or mismatched range fails, rather than assembling incorrect bytes.
-Use `--parallel 1` if the server does not support ranges.
+Ambiguous matches and incomplete shard sets fail with an error.
+Files smaller than 8 MiB take one plain request.
+A larger file is cut into chunks of at most 64 MiB, and at least 8 MiB where that gives up to 16 chunks, and its streams take the chunks from one queue.
+The chunks depend on the file size alone, never on `--parallel`.
+Once the queue is empty, a stream with nothing left to take splits the largest range still downloading, if at least 2 MiB of it is left: it takes the second half from that offset, and the stream that held it stops at the split, so the end of a file does not wait on one slow connection.
+A server must honor ranges with exact HTTP 206 responses; an ignored or mismatched range fails, rather than assembling incorrect bytes.
 
 The cache layout is
 `<cache>/models--<owner>--<repo>/snapshots/<commit-sha>/<repository-file>`.
@@ -141,13 +142,28 @@ complete verified replacement is available. There is no offline mode.
 
 Up to five attempts retry transient network/HTTP failures, including HTTP 429,
 with bounded backoff and numeric Retry-After delays up to 60 seconds. Longer
-server waits fail with an instruction to retry later, rather than retry early. Failed attempts
-restart their stream; partial transfers are not resumed across invocations.
-Range parts are assembled and hashed in bounded memory before atomic per-file
-publication. Temporary disk use can approach twice a file's size. Temporary
-files are removed on ordinary failure; a forcibly terminated process may leave
-its `.pull-*` directory for manual removal. Simultaneous pulls use separate
-temporary directories. Completed shards remain reusable if a later shard fails.
+server waits fail with an instruction to retry later, rather than retry early.
+A retried chunk continues from the bytes it already holds.
+
+An interrupted pull resumes.
+The pieces of a file of 8 MiB or more, each a file named by the offset it starts at, are kept in `<cache>/.partial/<sha256>` when a pull fails, is stopped with Ctrl+C or is killed.
+Running the same pull again, with any `--parallel`, prints `Resuming <file>: <size> of <size> present, N streams` and downloads only the missing bytes.
+The joined file is checked against the published SHA256 before it is published; if it fails, the folder is removed and the error says to run the pull again, which then starts that file afresh.
+The folder is removed when its file is published.
+Two pulls of the same file at once share that folder; do not run them.
+
+While a file downloads, a terminal shows one status line rewritten in place about once a second:
+`<file> 1.23 GB of 4.56 GB (27.0%), 85.3 MB/s, ETA 0:39, 4 of 4 streams, 0.50 GB resumed`, the speed taken over the last 5 seconds.
+When standard error is not a terminal, as in a log file, the same line is printed on its own line every 10 seconds.
+A finished file prints `Downloaded <file>: <size> in m:ss, <rate> average`, the average counting only the bytes fetched by this run, and the bytes resumed where there were any.
+Progress goes to standard error; standard output holds only the downloaded path.
+
+The pieces are joined and hashed in bounded memory before atomic per-file publication, each piece removed once joined, so disk use stays near the file's size plus one piece.
+Temporary metadata and small files are removed on ordinary failure.
+A killed pull may leave its `.pull-*` directory in the cache; the next pull removes every such directory whose run has ended.
+An llmx older than this one keeps no lock in its `.pull-*` directory, so a pull that starts while an older llmx is still pulling into the same cache can remove that run's directory under it, failing the older run; do not mix versions on one cache at once.
+A stream stopped at a split ends when curl notices it; on a server that has stalled that can take up to 60 seconds, curl's own limit for a stalled transfer.
+Completed shards remain reusable if a later shard fails.
 
 All GGUF commands accept the first `-00001-of-0000N.gguf` shard and discover
 the siblings beside it. Loading validates all shard metadata and tensor extents,

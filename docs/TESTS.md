@@ -434,8 +434,8 @@ payloads and the shard each tensor's span names (a zero-sized tensor that ends
 a shard included), inconsistent metadata,
 duplicate tensor names, truncation before reading, a size that changes between reading and
 mapping, aggregate progress and Unicode file paths. `hub-manifest`, `hub-pull` and `hub-transport` are offline tests of
-variant selection, safetensors directory selection (on the recorded sibling list of Qwen/Qwen3-0.6B at c1899de and refusals by name)/hash vectors, concurrent range assembly/cache repair, a directory pull into one snapshot and
-native curl child lifetime/response handling. Real transfers are separate
+variant selection, safetensors directory selection (on the recorded sibling list of Qwen/Qwen3-0.6B at c1899de and refusals by name)/hash vectors, concurrent range assembly/cache repair, a directory pull into one snapshot, an interrupted pull resumed with another `--parallel` (only the missing bytes fetched, resumed bytes counted once, a stale or corrupt resume folder discarded), a slow range split by an idle stream and a split piece completed by a rerun, ended runs' `.pull-*` directories removed while a live one stays, the progress printer on and off a terminal, and
+native curl child lifetime/response handling, an appended range and its cut-back on refusal and a transfer stopped at its cut included. Real transfers are separate
 integration checks. The Python `shards` component compares sharded synthetic
 logits and NLL against the independent HF fixture.
 

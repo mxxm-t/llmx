@@ -2,6 +2,7 @@
 #include <atomic>
 #include <chrono>
 #include <climits>
+#include <csignal>
 #include <cstdlib>
 #include <fstream>
 #include <future>
@@ -76,7 +77,7 @@ static int fake(int argc, char** argv) {
     if (scenario == "early") return 7;
     if (scenario == "auth" && authorization != "Authorization: Bearer secret_\"\\$&") return 95;
     if (scenario == "quote\"\\$&{}[]" && url != "https://example.test/quote\"\\$&{}[]") return 96;
-    if (!requested_range.empty() && requested_range != "3-6") return 97;
+    if (!requested_range.empty() && requested_range != (scenario == "cut" ? "0-8388607" : "3-6")) return 97;
 #ifdef _WIN32
     _setmode(_fileno(stdout), _O_BINARY);
     _setmode(_fileno(stderr), _O_BINARY);
@@ -106,7 +107,21 @@ static int fake(int argc, char** argv) {
         if (scenario == "retry-duplicate") headers = "{\"retry-after\":[\"7\",\"9\"]}";
     }
     if (scenario == "noise") std::cerr << std::string(300000, 'x');
+    // A cut transfer: the parent closes the body pipe early, and like curl the fake still writes its status and exits 23.
+    if (scenario == "cut") {
+#ifndef _WIN32
+        std::signal(SIGPIPE, SIG_IGN);
+#endif
+        body.resize(8 << 20);
+        for (size_t i = 0; i < body.size(); ++i) body[i] = char(i % 251);
+        headers = "{\"content-range\":[\"bytes 0-8388607/8388608\"]}";
+    }
     std::cout.write(body.data(), std::streamsize(body.size()));
+    std::cout.flush();
+    if (scenario == "cut" && !std::cout) {
+        std::cerr << "\nLLMX_RESPONSE\n" << status << "\n" << headers << "\nLLMX_END\n";
+        return 23;
+    }
     if (scenario == "nomarker") return 0;
     if (scenario == "500") std::cerr << "secret_\"\\$& https://secret.invalid/signed?token=x\n";
     const char* nl = scenario == "crlf" ? "\r\n" : "\n";
@@ -193,6 +208,30 @@ int main(int argc, char** argv) {
         reject("early"); reject("nomarker"); reject("auth", 4);
         const hub::ByteRange range{3,4,10};
         require(get("range", 100, range).bytes == 4 && read(out) == "DATA", "range failed");
+        // An appended range adds its bytes after those the file holds and counts them as they arrive; a refused one cuts the file back and takes its count back.
+        {
+            std::atomic<uint64_t> counter{0};
+            write(out, "ABC");
+            const auto appended = hub::transport_detail::download_with(child, "https://example.test/range", "", out, 100, range, true, &counter);
+            require(appended.bytes == 4 && read(out) == "ABCDATA" && counter == 4, "appended range failed");
+            write(out, "ABC");
+            counter = 0;
+            bool refused = false;
+            try { hub::transport_detail::download_with(child, "https://example.test/wrong", "", out, 100, range, true, &counter); }
+            catch (const hub::TransportError&) { refused = true; }
+            require(refused && read(out) == "ABC" && counter == 0, "a refused appended range kept its bytes");
+        }
+        // A cut transfer writes only the bytes below the cut's end, closes curl's body pipe, and its exit 23 with a valid status is accepted.
+        {
+            hub::Cut cut;
+            cut.end = 1000;
+            std::atomic<uint64_t> counter{0};
+            const hub::ByteRange whole{0, 8 << 20, 8 << 20};
+            const auto stopped = hub::transport_detail::download_with(child, "https://example.test/cut", "", out, 0, whole, false, &counter, &cut);
+            std::string expected(1000, '\0');
+            for (size_t i = 0; i < expected.size(); ++i) expected[i] = char(i % 251);
+            require(stopped.bytes == 1000 && counter == 1000 && read(out) == expected && cut.position == 1000, "a cut transfer wrote past its end");
+        }
         require(reject("ignored", 100, range) == 200, "ignored range status missing");
         for (const auto* name : {"missing", "wrong", "total", "duplicate", "short", "extra"})
             reject(name, 100, range);

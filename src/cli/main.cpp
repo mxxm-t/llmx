@@ -338,13 +338,15 @@ void no_second_text(const std::string& a) {
     if (a == "--file" || a == "-f") throw UsageError(a + " goes right after the model, in place of the text");
 }
 
-bool show_progress(const ExecOptions& exec) {
+bool stderr_terminal() {
 #if defined(_WIN32)
-    return exec.verbose || _isatty(_fileno(stderr));
+    return _isatty(_fileno(stderr));
 #else
-    return exec.verbose || isatty(fileno(stderr));
+    return isatty(fileno(stderr));
 #endif
 }
+
+bool show_progress(const ExecOptions& exec) { return exec.verbose || stderr_terminal(); }
 
 infer::ModelOptions model_options(const ExecOptions& exec) {
     infer::ModelOptions o;
@@ -2074,7 +2076,7 @@ int main(int argc, char** argv) {
             }
             // A colon asks for a GGUF quant, which an empty one does not name.
             if (colon != std::string::npos) hub::validate_quant(options.quant);
-            const auto path = hub::pull(options, [](const std::string& message) { std::cerr << message << '\n'; });
+            const auto path = hub::pull(options, hub::PullPrinter(std::cerr, stderr_terminal()));
             std::cout << path.u8string() << '\n';
             return 0;
         }

@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <climits>
 #include <cstdio>
@@ -11,6 +12,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 #include "core/json.hpp"
 #ifdef _WIN32
@@ -31,6 +33,18 @@ extern char** environ;
 namespace hub {
 
 struct ByteRange { uint64_t offset, length, total; };
+// A ranged transfer's end, which pull may move down while it runs, never below `position`, the first byte the transfer has not yet claimed.
+struct Cut {
+    std::mutex mutex;
+    uint64_t position = 0, end = 0;
+    // Claims up to `count` bytes below the end for the transfer to write, and gives how many.
+    uint64_t claim(uint64_t count) {
+        std::lock_guard<std::mutex> lock(mutex);
+        const uint64_t taken = std::min(count, end > position ? end - position : 0);
+        position += taken;
+        return taken;
+    }
+};
 struct Response { int status; uint64_t bytes; };
 struct TransportError : std::runtime_error {
     int status, curl_code;
@@ -68,8 +82,10 @@ template<class S> inline bool secret_environment(const S& entry) {
            name == "SSLKEYLOGFILE";
 }
 
-struct ProcessResult { int code; std::string error, output; };
+struct ProcessResult { int code; std::string error, output; uint64_t body = 0; bool stopped = false; };
 struct FileClose { void operator()(FILE* file) const { if (file) std::fclose(file); } };
+// Drains curl's status beside the body; declared before the child, whose destructor ends curl, so the join cannot wait on it.
+struct Drain { std::thread thread; ~Drain() { if (thread.joinable()) thread.join(); } };
 inline std::mutex launch_mutex;
 constexpr size_t CONFIG_LIMIT = 4096;
 constexpr size_t STDERR_LIMIT = 65536;
@@ -135,9 +151,12 @@ inline void above_stdio(Fd& fd) {
 inline std::filesystem::path curl_path() { return "curl"; }
 #endif
 
+// The body arrives through a pipe and the parent writes it, appending where asked, so `received` counts bytes as they arrive.
+// With a cut the parent writes only what it claims and, at the cut's end, closes the pipe, which ends curl with its status still written (`stopped`).
 inline ProcessResult process(const std::filesystem::path& executable,
                              const std::string& config,
-                             const std::filesystem::path* destination, bool version = false) {
+                             const std::filesystem::path* destination, bool version = false,
+                             bool append = false, std::atomic<uint64_t>* received = nullptr, Cut* cut = nullptr) {
     if (config.size() > CONFIG_LIMIT) throw TransportError("curl request exceeds 4096 bytes");
     ProcessResult result{};
     result.error.reserve(STDERR_LIMIT + 4096);
@@ -145,23 +164,31 @@ inline ProcessResult process(const std::filesystem::path& executable,
     std::unique_lock<std::mutex> lock(launch_mutex);
 #ifdef _WIN32
     FILE* opened = nullptr;
-    if (destination) _wfopen_s(&opened, destination->c_str(), L"w+b");
+    if (destination) _wfopen_s(&opened, destination->c_str(), append ? L"ab" : L"wb");
     std::unique_ptr<FILE, FileClose> output(opened);
 #else
     std::unique_ptr<FILE, FileClose> output(destination ?
-        std::fopen(destination->c_str(), "w+b") : nullptr);
+        std::fopen(destination->c_str(), append ? "ab" : "wb") : nullptr);
 #endif
     if (destination && !output) throw TransportError("cannot open partial download file");
+    auto store = [&](const char* data, size_t count) {
+        const size_t taken = cut ? size_t(cut->claim(count)) : count;
+        if (std::fwrite(data, 1, taken, output.get()) != taken) throw TransportError("cannot write partial download file");
+        result.body += taken;
+        if (received) *received += taken;
+        result.stopped = taken < count;
+        return !result.stopped;
+    };
+    bool status_failed = false;
 #ifdef _WIN32
     SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES), nullptr, TRUE};
-    Handle input_read, input_write, error_read, error_write, output_child;
+    Handle input_read, input_write, error_read, error_write, body_read, body_write;
     if (!CreatePipe(&input_read.value, &input_write.value, &security, 8192) ||
         !CreatePipe(&error_read.value, &error_write.value, &security, 8192) ||
+        (output && !CreatePipe(&body_read.value, &body_write.value, &security, 1 << 20)) ||
         !SetHandleInformation(error_read.value, HANDLE_FLAG_INHERIT, 0) ||
         !SetHandleInformation(input_write.value, HANDLE_FLAG_INHERIT, 0) ||
-        !DuplicateHandle(GetCurrentProcess(), version ? error_write.value : reinterpret_cast<HANDLE>(
-            _get_osfhandle(_fileno(output.get()))), GetCurrentProcess(),
-            &output_child.value, 0, TRUE, DUPLICATE_SAME_ACCESS))
+        (output && !SetHandleInformation(body_read.value, HANDLE_FLAG_INHERIT, 0)))
         throw TransportError("cannot prepare curl pipes");
     DWORD written = 0;
     if (!WriteFile(input_write.value, config.data(), DWORD(config.size()), &written, nullptr) ||
@@ -184,19 +211,21 @@ inline ProcessResult process(const std::filesystem::path& executable,
     if (!InitializeProcThreadAttributeList(attributes, 1, 0, &bytes))
         throw TransportError("cannot initialize curl handle inheritance");
     struct Attributes { PPROC_THREAD_ATTRIBUTE_LIST p; ~Attributes() { DeleteProcThreadAttributeList(p); } } attr_guard{attributes};
-    HANDLE handles[]{input_read.value, output_child.value, error_write.value};
+    HANDLE handles[]{input_read.value, error_write.value, body_write.value};
     if (!UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
-                                   handles, sizeof(handles), nullptr, nullptr))
+                                   handles, (output ? 3 : 2) * sizeof(HANDLE), nullptr, nullptr))
         throw TransportError("cannot restrict curl handle inheritance");
     STARTUPINFOEXW start{};
     start.StartupInfo.cb = sizeof(start);
     start.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
     start.StartupInfo.hStdInput = input_read.value;
-    start.StartupInfo.hStdOutput = output_child.value;
+    start.StartupInfo.hStdOutput = output ? body_write.value : error_write.value;
     start.StartupInfo.hStdError = error_write.value;
     start.lpAttributeList = attributes;
     std::wstring command = L"\"" + executable.wstring() +
         (version ? L"\" -q --version" : L"\" -q --config -");
+    // Drains curl's status beside the body; declared before the child, whose destructor ends curl so the join cannot wait on it.
+    Drain drain;
     Child child;
     PROCESS_INFORMATION info{};
     if (!CreateProcessW(executable.c_str(), command.data(), nullptr, nullptr, TRUE,
@@ -205,20 +234,31 @@ inline ProcessResult process(const std::filesystem::path& executable,
         throw TransportError("cannot launch curl; install an up-to-date system curl");
     child.process.value = info.hProcess;
     Handle thread(info.hThread);
-    input_read.reset(); error_write.reset(); output_child.reset();
+    input_read.reset(); error_write.reset(); body_write.reset();
     lock.unlock();
-    char buffer[4096];
-    for (;;) {
-        DWORD count = 0;
-        if (!ReadFile(error_read.value, buffer, sizeof(buffer), &count, nullptr)) {
-            if (GetLastError() != ERROR_BROKEN_PIPE) throw TransportError("cannot read curl status");
-            break;
+    // Reads a pipe into `sink` to its end or until the sink refuses more; false on a read error.
+    auto drain_pipe = [](HANDLE pipe, char* buffer, size_t size, const auto& sink) {
+        for (;;) {
+            DWORD count = 0;
+            if (!ReadFile(pipe, buffer, DWORD(size), &count, nullptr)) return GetLastError() == ERROR_BROKEN_PIPE;
+            if (!count || !sink(buffer, size_t(count))) return true;
         }
-        if (!count) break;
-        result.error.append(buffer, count);
-        if (result.error.size() > STDERR_LIMIT)
-            result.error.erase(0, result.error.size() - STDERR_LIMIT);
+    };
+    drain.thread = std::thread([&] {
+        char buffer[4096];
+        status_failed = !drain_pipe(error_read.value, buffer, sizeof(buffer), [&](const char* data, size_t count) {
+            result.error.append(data, count);
+            if (result.error.size() > STDERR_LIMIT) result.error.erase(0, result.error.size() - STDERR_LIMIT);
+            return true;
+        });
+    });
+    if (output) {
+        std::vector<char> buffer(1 << 20);
+        if (!drain_pipe(body_read.value, buffer.data(), buffer.size(), store)) throw TransportError("cannot read curl body");
+        body_read.reset();
     }
+    drain.thread.join();
+    if (status_failed) throw TransportError("cannot read curl status");
     DWORD code = 0;
     if (WaitForSingleObject(child.process.value, INFINITE) != WAIT_OBJECT_0 ||
         !GetExitCodeProcess(child.process.value, &code))
@@ -226,14 +266,13 @@ inline ProcessResult process(const std::filesystem::path& executable,
     child.done = true;
     result.code = code <= INT_MAX ? int(code) : -1;
 #else
-    Fd output_child;
-    if (output) {
-        cloexec(fileno(output.get()));
-        output_child.value = fcntl(fileno(output.get()), F_DUPFD_CLOEXEC, 3);
-        if (output_child.value < 0) throw TransportError("cannot prepare curl output");
-    }
-    Fd input_read, input_write, error_read, error_write;
+    Fd input_read, input_write, error_read, error_write, body_read, body_write;
     int ends[2];
+    if (output) {
+        if (pipe(ends) != 0) throw TransportError("cannot prepare curl body pipe");
+        body_read.value = ends[0]; body_write.value = ends[1];
+        above_stdio(body_read); above_stdio(body_write);
+    }
     if (pipe(ends) != 0) throw TransportError("cannot prepare curl input pipe");
     input_read.value = ends[0]; input_write.value = ends[1];
     above_stdio(input_read); above_stdio(input_write);
@@ -263,24 +302,40 @@ inline ProcessResult process(const std::filesystem::path& executable,
     if (posix_spawn_file_actions_init(&actions)) throw TransportError("cannot prepare curl spawn");
     struct Actions { posix_spawn_file_actions_t* p; ~Actions() { posix_spawn_file_actions_destroy(p); } } action_guard{&actions};
     if (posix_spawn_file_actions_adddup2(&actions, input_read.value, STDIN_FILENO) ||
-        posix_spawn_file_actions_adddup2(&actions, version ? error_write.value : output_child.value, STDOUT_FILENO) ||
+        posix_spawn_file_actions_adddup2(&actions, output ? body_write.value : error_write.value, STDOUT_FILENO) ||
         posix_spawn_file_actions_adddup2(&actions, error_write.value, STDERR_FILENO))
         throw TransportError("cannot prepare curl standard streams");
+    // Drains curl's status beside the body; declared before the child, whose destructor ends curl so the join cannot wait on it.
+    Drain drain;
     Child child;
     const int spawned = posix_spawnp(&child.pid, command.c_str(), &actions, nullptr, argv, env.data());
     if (spawned) { child.pid = -1; throw TransportError("cannot launch curl; install curl 8.4 or newer"); }
-    input_read.reset(); error_write.reset(); output_child.reset();
+    input_read.reset(); error_write.reset(); body_write.reset();
     lock.unlock();
-    char buffer[4096];
-    for (;;) {
-        const ssize_t count = read(error_read.value, buffer, sizeof(buffer));
-        if (count < 0 && errno == EINTR) continue;
-        if (count < 0) throw TransportError("cannot read curl status");
-        if (!count) break;
-        result.error.append(buffer, size_t(count));
-        if (result.error.size() > STDERR_LIMIT)
-            result.error.erase(0, result.error.size() - STDERR_LIMIT);
+    // Reads a pipe into `sink` to its end or until the sink refuses more; false on a read error.
+    auto drain_pipe = [](int pipe, char* buffer, size_t size, const auto& sink) {
+        for (;;) {
+            const ssize_t count = read(pipe, buffer, size);
+            if (count < 0 && errno == EINTR) continue;
+            if (count < 0) return false;
+            if (!count || !sink(buffer, size_t(count))) return true;
+        }
+    };
+    drain.thread = std::thread([&] {
+        char buffer[4096];
+        status_failed = !drain_pipe(error_read.value, buffer, sizeof(buffer), [&](const char* data, size_t count) {
+            result.error.append(data, count);
+            if (result.error.size() > STDERR_LIMIT) result.error.erase(0, result.error.size() - STDERR_LIMIT);
+            return true;
+        });
+    });
+    if (output) {
+        std::vector<char> buffer(1 << 20);
+        if (!drain_pipe(body_read.value, buffer.data(), buffer.size(), store)) throw TransportError("cannot read curl body");
+        body_read.reset();
     }
+    drain.thread.join();
+    if (status_failed) throw TransportError("cannot read curl status");
     int status = 0;
     pid_t waited;
     do { waited = waitpid(child.pid, &status, 0); } while (waited < 0 && errno == EINTR);
@@ -307,7 +362,8 @@ inline void check_version(const std::filesystem::path& executable) {
 inline Response download_with(const std::filesystem::path& executable,
                              const std::string& url, const std::string& token,
                              const std::filesystem::path& partial, uint64_t max_bytes,
-                             std::optional<ByteRange> range) {
+                             std::optional<ByteRange> range, bool append = false,
+                             std::atomic<uint64_t>* received = nullptr, Cut* cut = nullptr) {
     clean_text(url); clean_text(token);
     if (url.compare(0, 8, "https://") != 0) throw TransportError("download URL must use HTTPS");
     const size_t host_end = url.find_first_of("/?#", 8);
@@ -318,6 +374,7 @@ inline Response download_with(const std::filesystem::path& executable,
                   range->length > range->total - range->offset))
         throw TransportError("invalid byte range");
     if (range && (!max_bytes || range->length < max_bytes)) max_bytes = range->length;
+    if ((append || cut) && !range) throw TransportError("an appended or cut download needs a byte range");
     std::string config = "silent\nshow-error\nfail\nlocation\ngloboff\n"
         "proto = \"=https\"\nproto-redir = \"=https\"\nmax-redirs = 5\n"
         "connect-timeout = 30\nspeed-limit = 1\nspeed-time = 60\n";
@@ -329,7 +386,9 @@ inline Response download_with(const std::filesystem::path& executable,
     config += "write-out = " + config_string("%{stderr}\nLLMX_RESPONSE\n%{http_code}\n%{header_json}\nLLMX_END\n") + '\n';
     if (config.size() > CONFIG_LIMIT) throw TransportError("curl request exceeds 4096 bytes");
     check_version(executable);
-    auto result = process(executable, config, &partial);
+    std::error_code ec;
+    const uint64_t kept = append && std::filesystem::exists(partial, ec) ? uint64_t(std::filesystem::file_size(partial)) : 0;
+    auto result = process(executable, config, &partial, false, append, received, cut);
     // Windows curl writes its status stream in text mode, independently of the binary body.
     size_t normalized = 0;
     for (size_t i = 0; i < result.error.size(); ++i) {
@@ -364,35 +423,45 @@ inline Response download_with(const std::filesystem::path& executable,
                 for (char c : text) retry = unsigned(std::min<uint64_t>(UINT_MAX, retry * uint64_t(10) + unsigned(c - '0')));
         }
     }
-    if (result.code) throw TransportError("curl transfer failed (exit " + std::to_string(result.code) +
-        ", HTTP " + std::to_string(status) + ")", status, result.code, retry);
-    if (status != (range ? 206 : 200)) throw TransportError(range && status == 200 ?
-        "server ignored byte range (HTTP 200)" : "unexpected HTTP status " + std::to_string(status), status, 0, retry);
-    if (!header_object.isObject()) throw TransportError("invalid curl response headers", status);
-    if (range) {
-        bool valid = false;
-        {
-            const auto* values = header_object.get("content-range");
-            const std::string expected = "bytes " + std::to_string(range->offset) + "-" +
-                std::to_string(range->offset + range->length - 1) + "/" + std::to_string(range->total);
-            valid = values && values->isArray() && values->arr.size() == 1 &&
-                values->arr[0].isString() && values->arr[0].str == expected;
-        }
-        if (!valid) throw TransportError("invalid Content-Range response", status);
+    bool range_valid = false;
+    if (range && status == 206) {
+        const auto* values = header_object.get("content-range");
+        const std::string expected = "bytes " + std::to_string(range->offset) + "-" +
+            std::to_string(range->offset + range->length - 1) + "/" + std::to_string(range->total);
+        range_valid = values && values->isArray() && values->arr.size() == 1 &&
+            values->arr[0].isString() && values->arr[0].str == expected;
     }
-    std::error_code ec;
+    // A ranged file keeps the bytes of a failed transfer only where the server answered the asked range, so a resumed chunk never holds another range's bytes.
+    auto refuse = [&](const TransportError& error, bool keep = false) {
+        if (range && !keep) {
+            std::error_code ignored;
+            std::filesystem::resize_file(partial, kept, ignored);
+            if (received) *received -= result.body;
+        }
+        throw error;
+    };
+    if (result.code && !result.stopped) refuse(TransportError("curl transfer failed (exit " + std::to_string(result.code) +
+        ", HTTP " + std::to_string(status) + ")", status, result.code, retry), range_valid);
+    if (status != (range ? 206 : 200)) refuse(TransportError(range && status == 200 ?
+        "server ignored byte range (HTTP 200)" : "unexpected HTTP status " + std::to_string(status), status, 0, retry));
+    if (!header_object.isObject()) refuse(TransportError("invalid curl response headers", status));
+    if (range && !range_valid) refuse(TransportError("invalid Content-Range response", status));
     const auto size = std::filesystem::file_size(partial, ec);
-    if (ec) throw TransportError("cannot inspect partial download size", status);
-    if ((max_bytes && size > max_bytes) || (range && size != range->length))
-        throw TransportError("download byte count does not match request", status);
-    return {status, uint64_t(size)};
+    if (ec) refuse(TransportError("cannot inspect partial download size", status));
+    // A transfer stopped at its cut holds fewer bytes than it asked for, the rest being another transfer's.
+    if (size != kept + result.body || (max_bytes && result.body > max_bytes) ||
+        (range && (result.stopped ? result.body >= range->length : result.body != range->length)))
+        refuse(TransportError("download byte count does not match request", status));
+    return {status, result.body};
 }
 } // namespace transport_detail
 
+// Downloads into `partial`, or with `append` adds a byte range to the bytes it holds; `received` counts body bytes as they arrive, and a `cut` ends the range where pull moves it.
 inline Response download(const std::string& url, const std::string& token,
                          const std::filesystem::path& partial, uint64_t max_bytes = 0,
-                         std::optional<ByteRange> range = std::nullopt) {
+                         std::optional<ByteRange> range = std::nullopt, bool append = false,
+                         std::atomic<uint64_t>* received = nullptr, Cut* cut = nullptr) {
     return transport_detail::download_with(transport_detail::curl_path(), url, token,
-                                            partial, max_bytes, range);
+                                            partial, max_bytes, range, append, received, cut);
 }
 } // namespace hub

@@ -1557,6 +1557,29 @@ void lookup_storage_planned() {
     const auto hosted = infer::plan_placement(weights, {device}, request, options, candidates);
     require(hosted.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::file} && hosted.options.kv_tokens == resident.architecture.context_length,
             "automatic lookup storage cut KV rather than reading a table that does not fit from its file");
+    // A tensor group whose members cannot each hold the table but can each hold a share keeps it on the devices, split by rows (Model::group_lookup).
+    {
+        device->room = size_t(14) << 20;
+        const auto alone = infer::plan_placement(weights, {device}, request, options, candidates);
+        require(alone.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::file}, "a device short of the whole lookup table kept it");
+        std::vector<backend::BackendPtr> members;
+        for (int i = 0; i < 2; ++i) {
+            auto member = std::make_shared<PlanningDevice>();
+            member->room = size_t(14) << 20;
+            member->copying = true;
+            member->set_threads(1);
+            members.push_back(member);
+        }
+        infer::PlacementRequest group = request;
+        group.names = {"a", "b"};
+        group.width = 2;
+        const auto split = infer::plan_placement(weights, members, group, options, candidates);
+        bool rows = false;
+        for (const infer::Role& role : split.architecture.layers[0].roles) rows = rows || (role.tensor == tensor && role.shard.axis == infer::Axis::rows);
+        require(split.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && rows,
+                "a tensor group whose members each hold a share of a lookup table did not keep it on the devices split by rows");
+        device->room = size_t(8) << 20;
+    }
     request.lookup_storage = infer::LookupStorage::file;
     auto from_file = infer::plan_placement(weights, {device}, request, options, candidates);
     require(from_file.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::file} &&

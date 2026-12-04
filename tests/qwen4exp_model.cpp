@@ -1388,13 +1388,92 @@ void image_checks(const infer::ModelWeights& weights) {
 
 } // namespace
 
+// A group whose lookup table is split by rows on a layer after the first is checked bit for bit against a whole copy on each member, then a pass cut in two against the pass recorded whole (docs/TENSOR-SPLIT.md, 4.4).
+// Returns false, having printed the skip, where the device group cuts no pass.
+bool split_lookup_cut_checks(const std::string& gguf_path, const std::string& device) {
+    gguf::GGUFModel file = gguf::read_gguf(gguf_path);
+    gguf::map_payload(file);
+    for (auto& [key, value] : file.kv)
+        if (key == "qwen4exp.context_length") value.u = 1024;
+    PaddedSharedWeights wide = pad_shared_expert_for_tensor_group(views(file), file);
+    infer::ModelPlan plan = infer::plan_model(wide.weights);
+    size_t layer = plan.layers.size();
+    for (size_t l = 0; l < plan.layers.size(); ++l)
+        if (plan.layers[l].lookup) {
+            layer = l;
+            for (infer::Role& role : plan.layers[l].roles)
+                if (role.id == plan.layers[l].lookup->role) {
+                    infer::ShardSection rows{role.out, 1, 1, "lookup rows"};
+                    rows.uneven = true;
+                    role.shard = infer::Shard{infer::Axis::rows, {rows}};
+                }
+        }
+    if (layer != 2) throw std::runtime_error("split lookup fixture expected its lookup table at layer 2");
+    const auto group = [&](std::shared_ptr<size_t>* sends, std::shared_ptr<size_t>* below) {
+        if (device != "cpu") return tensor_group_backends(device);
+        auto first = std::make_shared<BesideCpu>(), second = std::make_shared<BesideCpu>();
+        first->set_threads(1);
+        second->set_threads(1);
+        if (sends) *sends = first->sends;
+        if (below) *below = first->below;
+        return std::vector<backend::BackendPtr>{first, second};
+    };
+    // A device group cuts the pass, at row 128 of its 300, only where both parts' sums copy beside its work (Model::cut_row); one that records it whole never sums the table's rows between lanes.
+    const size_t n = 300;
+    if (device != "cpu") {
+        const auto probe = tensor_group_backends(device);
+        const size_t sw = infer::sum_width(plan);
+        const auto sum = probe[0]->join({probe[0].get(), probe[1].get()}, n, sw);
+        if (!sum || !sum->copies_beside((n - 128) * sw) || !sum->copies_beside(128 * sw)) {
+            std::cout << "SKIP: split lookup: the device group " << device << " copies no sum beside its work, so it cuts no pass; on RADV run with RADV_PERFTEST=transfer_queue\n";
+            return false;
+        }
+    }
+    for (backend::Dtype dtype : {backend::Dtype::f32, backend::Dtype::f16}) {
+        infer::ModelOptions options = model_options(2, 2);
+        options.dtype = dtype;
+        const std::string label = std::string("split lookup at layer 2, ") + backend::dtype_name(dtype);
+        std::shared_ptr<size_t> sends, below;
+        infer::Model split(wide.weights, plan, group(&sends, &below), tensor_placement(), options);
+        infer::Model copy(wide.weights, group(nullptr, nullptr), tensor_placement(), options);
+        const size_t V = split.n_vocab();
+        std::vector<uint32_t> prompt(n);
+        for (size_t i = 0; i < n; ++i) prompt[i] = uint32_t((i * 2654435761u >> 9) % V);
+        const auto run = [&](infer::Model& model) {
+            infer::Sequence seq = model.make_sequence();
+            infer::ExecContext x;
+            infer::BatchEntry e{&seq, prompt.data(), n, true};
+            e.every_logits = true;
+            model.forward(x, &e, 1);
+            std::vector<float> out = logits(x, 0, n, V);
+            model.reset(seq);
+            return out;
+        };
+        const std::vector<float> got = run(split);
+        if (sends && !*sends) throw std::runtime_error(label + ": the group cut no pass");
+        const std::vector<float> whole = run(copy);
+        for (size_t i = 0; i < got.size(); ++i)
+            if (std::memcmp(&got[i], &whole[i], sizeof(float)))
+                throw std::runtime_error(label + ": a cut pass of 300 rows differs from a whole copy on each member at row " + std::to_string(i / V) +
+                                         " (" + std::to_string(got[i]) + " vs " + std::to_string(whole[i]) + ")");
+        check_cut_passes(split, below);
+        std::cout << label << ": a cut pass gives the bits of a whole copy\n";
+    }
+    return true;
+}
+
 int main(int argc, char** argv) {
     try {
-        const char* usage = "usage: qwen4exp-model-test --gguf FILE --reference FILE [--device cpu|vulkan:N[,vulkan:M]] [--tensor-width 2]";
+        const char* usage = "usage: qwen4exp-model-test --gguf FILE --reference FILE [--device cpu|vulkan:N[,vulkan:M]] [--tensor-width 2]; qwen4exp-model-test --gguf FILE --split-lookup [--device A,B]";
         std::string gguf_path, reference_path, device = "cpu";
         size_t tensor_width = 1;
+        bool split_lookup = false;
         for (int i = 1; i < argc; ++i) {
             const std::string arg = argv[i];
+            if (arg == "--split-lookup") {
+                split_lookup = true;
+                continue;
+            }
             if ((arg == "--gguf" || arg == "--reference" || arg == "--device" ||
                  arg == "--tensor-width") && i + 1 < argc) {
                 const std::string value = argv[++i];
@@ -1407,6 +1486,9 @@ int main(int argc, char** argv) {
                     tensor_width = size_t(value[0] - '0');
                 }
             } else throw std::runtime_error(usage);
+        }
+        if (split_lookup && !gguf_path.empty()) {
+            return split_lookup_cut_checks(gguf_path, device) ? 0 : 77;
         }
         if (gguf_path.empty() || reference_path.empty())
             throw std::runtime_error(usage);

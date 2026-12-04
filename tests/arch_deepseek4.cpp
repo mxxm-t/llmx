@@ -1098,7 +1098,8 @@ void named() {
 }
 
 // `stages` groups of two CPUs whose sums copy beside the work (BesideCpu, tests/cut_passes.hpp), so a group cuts its prompt passes as a device group does, the layers cut evenly between the stages.
-std::unique_ptr<infer::Model> beside_groups(const infer::ModelWeights& w, size_t L, size_t stages, std::vector<std::shared_ptr<BesideCpu>>& cpus) {
+std::unique_ptr<infer::Model> beside_groups(const infer::ModelWeights& w, size_t L, size_t stages, std::vector<std::shared_ptr<BesideCpu>>& cpus,
+                                           const infer::ModelPlan* plan = nullptr, backend::Dtype dtype = backend::Dtype::f32) {
     std::vector<backend::BackendPtr> backends;
     for (size_t d = 0; d < 2 * stages; ++d) {
         cpus.push_back(std::make_shared<BesideCpu>());
@@ -1111,10 +1112,63 @@ std::unique_ptr<infer::Model> beside_groups(const infer::ModelWeights& w, size_t
     placement.output_device = placement.mixer_device.back();
     placement.width = 2;
     infer::ModelOptions options;
-    options.dtype = backend::Dtype::f32;
+    options.dtype = dtype;
     options.state_slots = 2;
     options.checkpoint_slots = 2;
+    if (plan) return std::make_unique<infer::Model>(w, *plan, std::move(backends), placement, options);
     return std::make_unique<infer::Model>(w, std::move(backends), placement, options);
+}
+
+// A group of two CPUs whose Engram tables at layers 1 and 4 are split by rows (Model::group_lookup) gives a whole copy's bits on a cut pass of 256 rows and the decode steps after it.
+// A token reads 6 rows of 32 floats and the group sums the residual's 256, so a pass's rows fit one of the sum's chunks; qwen4exp-model --split-lookup holds the chunk edges.
+void split_engram(const infer::ModelWeights& w, size_t L) {
+    infer::ModelPlan plan = infer::plan_model(w);
+    const size_t per_token = (golden["engram_max_ngram_size"] - 1) * golden["engram_n_heads"], nin = golden["engram_head_dim"];
+    require(per_token * nin <= infer::sum_width(plan), "a pass's Engram rows fit one of the group's sum chunks");
+    size_t split = 0;
+    for (infer::LayerPlan& layer : plan.layers)
+        if (layer.lookup)
+            for (infer::Role& role : layer.roles)
+                if (role.id == layer.lookup->role) {
+                    infer::ShardSection rows{role.out, 1, 1, "lookup rows"};
+                    rows.uneven = true;
+                    role.shard = infer::Shard{infer::Axis::rows, {rows}};
+                    ++split;
+                }
+    require(split == golden.engram_layers.size(), "each Engram layer's table is split by rows");
+    const size_t V = size_t(golden["vocab_size"]), n = 256;
+    std::vector<uint32_t> ids(n + 3);
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = uint32_t((i * 2654435761u >> 9) % V);
+    for (backend::Dtype dtype : {backend::Dtype::f32, backend::Dtype::f16, backend::Dtype::int8}) {
+        const std::string label = std::string("an Engram table split by rows, ") + backend::dtype_name(dtype);
+        std::vector<std::shared_ptr<BesideCpu>> a, b;
+        auto split_model = beside_groups(w, L, 1, a, &plan, dtype);
+        auto copy = beside_groups(w, L, 1, b, nullptr, dtype);
+        const auto run = [&](infer::Model& model) {
+            std::vector<float> out;
+            infer::Sequence seq = model.make_sequence();
+            infer::ExecContext x;
+            infer::BatchEntry e{&seq, ids.data(), n, true};
+            e.every_logits = true;
+            model.forward(x, &e, 1);
+            for (size_t r = 0; r < n; ++r) out.insert(out.end(), x.logits(r), x.logits(r) + V);
+            for (size_t t = 0; t < 3; ++t) {
+                const infer::BatchEntry d{&seq, &ids[n + t], 1, true};
+                model.forward(x, &d, 1);
+                out.insert(out.end(), x.logits(0), x.logits(0) + V);
+            }
+            model.reset(seq);
+            return out;
+        };
+        const std::vector<float> got = run(*split_model), want = run(*copy);
+        require(*a[0]->sends > 0, label + ": the group cut the pass");
+        for (size_t i = 0; i < got.size(); ++i)
+            if (std::memcmp(&got[i], &want[i], sizeof(float)))
+                throw std::runtime_error(label + ": logits row " + std::to_string(i / V) + " differs from a whole copy on each member (" + std::to_string(got[i]) + " vs " +
+                                         std::to_string(want[i]) + ")");
+        check_cut_passes(*split_model, a[0]->below, 256);
+        require(true, label + ": a cut pass and 3 decode steps give a whole copy's bits");
+    }
 }
 
 // A pass of 256 rows over two stages, the second paced a layer a call as the server records it beside replies.
@@ -1172,6 +1226,7 @@ void cut_passes(const std::string& path) {
     check_cut_passes(*staged, two[0]->below, 256);
     require(*two[0]->sends == 0 && *two[2]->sends == 0, "a stage whose group cannot cut keeps every stage of the pass whole");
     paced_cut(*staged, *two[0], *two[2], L - L / 2);
+    split_engram(w, L);
     std::cout << "arch-deepseek4: a pass cut in two parts gives the whole pass's logits, KV and state bytes and decode on a group of two CPUs, from no history, after 37 tokens, "
                  "on a fork's first pass across the window ring's wrap, over two stages of which only the first can cut, recorded whole, and over two stages the second paced a layer a call\n";
 }

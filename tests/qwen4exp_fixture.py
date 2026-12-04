@@ -259,6 +259,24 @@ def _assert_inverse_source(test, config, state, metadata, tensors):
             test.assertEqual(restored[name], source_values, name)
 
 
+def split_lookup_fixture(document):
+    """The reference model with its lookup table moved to layer 2: a linear layer without it, the sparse layer, then the linear layer that has it."""
+    state = qwen4exp.state_from_document(document)
+    out = {}
+    for name, value in state.items():
+        if name.startswith("model.layers.1."):
+            out[name] = value
+        elif name.startswith("model.layers.0."):
+            out["model.layers.2." + name[len("model.layers.0."):]] = value
+            if ".ple." not in name:
+                out[name] = value
+        else:
+            out[name] = value
+    config = dict(document["config"], num_hidden_layers=3,
+                  layer_types=["linear_attention", "qwen_sparse_attention", "linear_attention"], ple_layer_ids=[3])
+    return config, out
+
+
 def _canonical_reference_hash(state):
     digest = hashlib.sha256()
     integer_suffixes = ("layer_multipliers", "ngram_heads_offsets", "ngram_heads_vocab_sizes")
@@ -595,6 +613,28 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
 
             group = [str(tool), "--gguf", str(model), "--reference", str(reference), "--tensor-width", "2"]
             result = subprocess.run(group, capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_native_split_lookup_cut_pass(self):
+        tool = Path(common.EXE).parent / ("llmx-qwen4exp-model-test.exe" if os.name == "nt" else "llmx-qwen4exp-model-test")
+        if not tool.is_file():
+            if self.require_native:
+                self.fail("llmx-qwen4exp-model-test is required beside --exe")
+            self.skipTest("llmx-qwen4exp-model-test is not beside --exe")
+        reference = Path(__file__).resolve().parent / "data" / "qwen4exp_reference.json"
+        config, state = split_lookup_fixture(json.loads(reference.read_text(encoding="utf-8")))
+        with tempfile.TemporaryDirectory(prefix="qwen4exp_split_lookup_") as directory:
+            model = Path(directory) / "split_lookup.gguf"
+            qwen4exp.write_qwen4exp(model, config, state)
+            command = [str(tool), "--gguf", str(model), "--split-lookup"]
+            # A device pair from the suite's list, else the CPU twice.
+            devices = os.environ.get("LLMX_DEVICE", "").split(",")
+            if len(devices) == 2:
+                command += ["--device", ",".join(devices)]
+            result = subprocess.run(command, capture_output=True, text=True, timeout=300)
+            # 77: a device group that cuts no pass, a skip that names why rather than a pass uncut.
+            if result.returncode == 77:
+                self.skipTest(result.stdout.strip())
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_native_server_lookup_storage(self):

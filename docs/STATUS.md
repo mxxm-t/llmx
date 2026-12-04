@@ -78,6 +78,9 @@ CUDA build and its CTest 4/4 (`gpu-core`, `gpu-port`, `cuda-sass`, `cuda-driver`
 Timing, Qwen4-35B-A3B Q4_K_M over two MI50s with ROCm, tg128: 69.98 tok/s against main's 70.16 at depth 0 (-0.26%, inside the spread) and 63.24 against 63.33 at depth 16384; the `kv_index_scores` profile is equal.
 **At this head.** The rebase onto fe0fa19cc had no conflict; main's delta is the chat renderer's `sort` filter, docs and the docs check, none an input of the checks above, so they carry forward. ROCm and Vulkan builds of the rebased code commit, full CTest on one MI50: ROCm 107/107 (one skip, `server-resume-device`), Vulkan 123/123; suite `docs` and `dead-code`: PASS.
 An earlier ROCm run of the code commit on another MI50 failed 16 Q8_0 decode bit-identity checks in `backend-rocm`; this head passes them on this card, as does main's, so the failure is taken as specific to that card.
+## Benchmark profiling documentation (2026-12-04)
+
+The benchmark guide explains how to measure ROCm throughput with graph replay and how to check the replay counters. The docs and dead-code checks passed. This documentation change lands by fast-forward.
 
 ## Landing record-placeholders (2026-12-04, 1 commit on main 4def0ba8f, lands by fast-forward)
 

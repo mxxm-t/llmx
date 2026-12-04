@@ -1305,6 +1305,8 @@ A model whose rings hold fewer rows of headroom times draft counts up to that he
 decode run after the timed runs, each reported on its own as the device
 time each kernel spent (`profile pp`, then `profile tg` or
 `profile batched tg`, which starts after its sequences' prompts).
+On ROCm, `--profile` disables graph replay for the entire benchmark, including the timed repetitions.
+To measure normal throughput, run without `--profile`. Add `--verbose` to see how many graphs each repetition launched and built.
 The output head's products are timed apart from the layers', under their kernel's name with ` head` after it.
 With `--drafter` it first runs one more round of the draft timing and gives each count's chain and verify the same way (`profile draft chain K`, `profile verify K`), so a draft row's read of the head and a verify's cost by kernel are measured rather than inferred.
 It takes Vulkan, ROCm and CUDA devices and is refused where a listed device is the CPU; with several, a layer split or a tensor group, each section is printed for each device (`profile tg, device vulkan:1`).

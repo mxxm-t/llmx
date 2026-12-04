@@ -1,5 +1,7 @@
 # llmx
 
+**Qwen4 is supported:** Qwen4-35B-A3B runs on Vulkan and ROCm, and GGUF files made for llmx are on Hugging Face at [mxxm-t/Qwen4-35B-A3B-GGUF](https://huggingface.co/mxxm-t/Qwen4-35B-A3B-GGUF) (Q4_K_M, Q8_0 and BF16): `llmx pull mxxm-t/Qwen4-35B-A3B-GGUF:Q4_K_M`.
+
 [![CI](https://github.com/mxxm-t/llmx/actions/workflows/ci.yml/badge.svg)](https://github.com/mxxm-t/llmx/actions/workflows/ci.yml)
 
 llmx runs large language models on your own machine: on the CPU, on AMD and NVIDIA GPUs through Vulkan, and on AMD GPUs through ROCm on Linux and, experimentally, Windows; NVIDIA GPUs through CUDA are in development.

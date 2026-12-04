@@ -794,6 +794,17 @@ int main() {
             const auto embedded = core.take_runs();
             require(embedded.first == 0 && embedded.second == 0, "a submission opened by an embedding of 9 rows launches no runs and builds none: " + std::to_string(embedded.first) + " runs, " +
                                                                      std::to_string(embedded.second) + " built");
+            // An embedding's ids are not its pass's rows: a decode row gathers several where a model keeps streams or hashed heads a row, and the product after it names the rows.
+            const uint32_t many[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+            for (int k = 0; k < 4; ++k) {
+                b.embed(Slice{x.get(), 0}, wv, 64, 64, many, 16);
+                b.matmul(wv, CSlice{y.get(), 0}, Slice{x.get(), 0}, 64, 8, 1, {}, Dtype::f32);
+                for (int j = 0; j < 30; ++j) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
+                b.wait(b.submit());
+            }
+            const auto streams = core.take_runs();
+            require(streams.first > 0 && streams.second > 0, "a submission of an embedding of 16 ids and a product over 1 row launches and builds its runs: " + std::to_string(streams.first) + " runs, " +
+                                                                 std::to_string(streams.second) + " built");
         }
         // A kernel whose arguments follow the decode position (a top-k over the pooled groups seen so far) launches alone, so the runs either side of it repeat from pass to pass.
         auto decode = [&](size_t visible) {

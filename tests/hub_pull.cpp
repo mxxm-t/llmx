@@ -3,6 +3,7 @@
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
+#include <tuple>
 
 static void require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
@@ -55,6 +56,101 @@ static void directory_pull(const std::filesystem::path& root) {
     require(hub::pull_detail::pull(options, {}, fetch) == snapshot && fetched.empty(), "a cached directory was fetched again");
     options.filename = "model.safetensors";
     rejects([&] { hub::pull_detail::pull(options, {}, fetch); });
+}
+
+// An interrupted pull keeps its chunks in <cache>/.partial/<digest>: a rerun with another --parallel requests only the bytes it lacks, counts the resumed bytes once and gives the exact file.
+// A resume folder recorded for another size, or one whose joined bytes fail the digest, is discarded and the file downloads fresh.
+static void resume_pull(const std::filesystem::path& root) {
+    const uint64_t size = 5 * 8 * 1024 * 1024 + 7;
+    auto byte = [](uint64_t at) { return char((at * 7 + 3) % 253); };
+    std::string buffer(65536, '\0');
+    core::Sha sha(true);
+    for (uint64_t at = 0; at < size;) {
+        const size_t n = size_t(std::min<uint64_t>(buffer.size(), size - at));
+        for (size_t i = 0; i < n; ++i) buffer[i] = byte(at + i);
+        sha.update(buffer.data(), n); at += n;
+    }
+    const std::string digest = sha.hex(), revision(40, 'b');
+    const std::string metadata = "{\"sha\":\"" + revision + "\",\"siblings\":[{\"rfilename\":\"model-Q8_0.gguf\",\"size\":" +
+        std::to_string(size) + ",\"lfs\":{\"size\":" + std::to_string(size) + ",\"sha256\":\"" + digest + "\"}}]}";
+    uint64_t die_at = 0;
+    std::atomic<uint64_t> written{0};
+    std::atomic<unsigned> requests{0};
+    // The fake transport writes the asked bytes, appending where asked to, feeds the byte counter as they arrive, and drops the connection at die_at.
+    auto fetch = [&](const std::string& url, const std::string&, const std::filesystem::path& partial, uint64_t,
+                     std::optional<hub::ByteRange> range, auto... sink) -> hub::Response {
+        if (url.find("/api/models/") != std::string::npos) { write(partial, metadata); return {200, uint64_t(metadata.size())}; }
+        ++requests;
+        bool append = false;
+        std::atomic<uint64_t>* received = nullptr;
+        if constexpr (sizeof...(sink) == 2) std::tie(append, received) = std::tuple(sink...);
+        const uint64_t offset = range ? range->offset : 0, length = range ? range->length : size;
+        const bool dies = die_at > offset && die_at < offset + length;
+        std::ofstream output(partial, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+        std::string bytes(65536, '\0');
+        for (uint64_t at = offset, end = dies ? die_at : offset + length; at < end;) {
+            const size_t n = size_t(std::min<uint64_t>(bytes.size(), end - at));
+            for (size_t i = 0; i < n; ++i) bytes[i] = byte(at + i);
+            output.write(bytes.data(), std::streamsize(n)); output.flush();
+            written += n; if (received) *received += n;
+            at += n;
+        }
+        output.close();
+        if (dies) throw hub::TransportError("dropped connection fixture", 403, 22);
+        return {range ? 206 : 200, length};
+    };
+    std::vector<std::string> lines;
+    bool finished = false;
+    uint64_t done = 0, resumed = 0;
+    auto progress = [&](const std::string& line, const auto*... status) {
+        lines.push_back(line);
+        auto take = [&](const auto* s) { if (s && s->finished) { finished = true; done = s->done; resumed = s->resumed; } };
+        (take(status), ...);
+        (void)take;
+    };
+    hub::PullOptions options;
+    options.repo = "test/resume"; options.quant = "Q8_0";
+    options.cache = root / "resume-cache";
+    std::filesystem::create_directories(options.cache);
+    const auto folder = std::filesystem::canonical(options.cache) / ".partial" / digest;
+    const hub::File file{"model-Q8_0.gguf", size, digest, true};
+
+    options.parallel = 2; die_at = 3 * 8 * 1024 * 1024 + 1000;
+    rejects([&] { hub::pull_detail::pull(options, progress, fetch); });
+    const uint64_t first = written;
+    require(first > 0 && first < size && std::filesystem::exists(folder), "an interrupted pull kept no resume folder");
+    options.parallel = 3; die_at = 0; written = 0; requests = 0; lines.clear(); finished = false;
+    const auto downloaded = hub::pull_detail::pull(options, progress, fetch);
+    require(first + written == size, "a rerun requested bytes the interrupted pull already held");
+    require(requests >= 2, "a rerun did not spread the missing chunks over its streams");
+    require(hub::pull_detail::verified(downloaded, file), "a resumed file is not byte-exact");
+    require(finished && done == size && resumed == first, "the byte counter did not reach the size with resumed bytes counted once");
+    bool announced = false;
+    for (const auto& line : lines) announced |= line.rfind("Resuming model-Q8_0.gguf: ", 0) == 0;
+    require(announced, "a resumed download did not say what it resumed");
+    require(!std::filesystem::exists(folder), "a published file left its resume folder");
+
+    std::filesystem::remove(downloaded);
+    std::filesystem::create_directories(folder);
+    write(folder / "record", digest + " 1 1\n");
+    write(folder / "0.part", "stale");
+    written = 0;
+    hub::pull_detail::pull(options, {}, fetch);
+    require(written == size && hub::pull_detail::verified(downloaded, file) && !std::filesystem::exists(folder), "a resume folder of another size was kept");
+
+    std::filesystem::remove(downloaded);
+    options.parallel = 2; die_at = 3 * 8 * 1024 * 1024 + 1000;
+    rejects([&] { hub::pull_detail::pull(options, {}, fetch); });
+    {
+        std::fstream changed(folder / "0.part", std::ios::in | std::ios::out | std::ios::binary);
+        changed.put('X');
+    }
+    die_at = 0;
+    rejects([&] { hub::pull_detail::pull(options, {}, fetch); });
+    require(!std::filesystem::exists(folder) && !std::filesystem::exists(downloaded), "a resume folder that failed the digest was kept or published");
+    written = 0;
+    hub::pull_detail::pull(options, {}, fetch);
+    require(written == size && hub::pull_detail::verified(downloaded, file), "a pull after a discarded resume folder failed");
 }
 
 int main(int argc, char** argv) {
@@ -169,7 +265,8 @@ int main(int argc, char** argv) {
         rejects([&] { hub::pull_detail::request(long_wait, "https://example.test/model", "", git_file, 3); });
         require(refused_requests == 1, "retried before long server delay");
         directory_pull(fixture.path);
-        std::cout << "hub: four overlapping ranges, exact assembly, cache repair, failure cleanup, serial retry, Git digest and a safetensors directory pass\n";
+        resume_pull(fixture.path);
+        std::cout << "hub: four overlapping ranges, exact assembly, cache repair, failure cleanup, serial retry, Git digest, a safetensors directory and a resumed pull pass\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

@@ -227,6 +227,8 @@ public:
     void sum_in_place(size_t rows, size_t width) override {
         const size_t n = size_mul(rows, width);
         if (n > size_mul(rows_, width_)) throw std::logic_error("backend: a sum past the rows its collective was made for");
+        // A lane's sum stages in the same partials, so none is made in one call between its send and finish.
+        if (sent_[0] >= 0 || sent_[1] >= 0) throw std::logic_error("backend: a sum made in one call while a lane's sum is sent and not finished");
         aborted();
         if (n && n <= tagged_limit_ && epoch_ < 0x7fff0000u) {
             close_behind();

@@ -1017,9 +1017,7 @@ private:
         if (s.lookup) {
             if (!s.lookup->data.buffer || !s.lookup->rows || (count && !s.lookup->ids))
                 throw std::runtime_error("inference: Qwen4Exp prepared lookup is incomplete");
-            auto weight = table.operand();
-            weight.data = s.lookup->data;
-            s.b.embed(s.slot(ple_embeddings), weight, table.nin, s.lookup->rows, s.lookup->ids, count);
+            s.b.embed(s.slot(ple_embeddings), s.lookup->operand(table.operand()), table.nin, s.lookup->rows, s.lookup->ids, count);
         } else {
             lookup_ids(s);
             s.b.embed(s.slot(ple_embeddings), table.operand(), table.nin, table.nout, s.indices, count);

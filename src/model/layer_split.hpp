@@ -28,6 +28,7 @@ struct Matrix {
 // An externally-backed lookup's bounded per-pass storage. Its table bytes stay in the source; only requested rows and lookup scratch are fitted.
 struct LookupMemory {
     size_t rows_per_token = 0, row_bytes = 0, io_bytes = 0;
+    bool device_only = false;   // a group's split table: summed F32 rows staged on each member, no host rows (Model::group_lookup)
 };
 
 // A media encoder opened beside a model on the device that holds its embedding (docs/VISION.md, section 3): its weights, its buffers at its bound and the widths of its passes, each priced as the device prices a pass.
@@ -284,7 +285,8 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         // The table's own host bytes, its store and its read windows, are counted once (WeightRows::host_bytes) with the context's ids, and the rows read for a pass and their ids once a pass in flight (Pass::lookups).
         const size_t ids = backend::size_mul(backend::size_mul(rows, lookup.rows_per_token), sizeof(uint32_t));
         lookup_host[l] = backend::size_add(ids, page_bytes(lookup.io_bytes));
-        lookup_pass[l] = backend::size_add(host_capacity(rows), ids);
+        // A split table keeps its ids, each member's local ids and their order on the host, and no rows.
+        lookup_pass[l] = lookup.device_only ? backend::size_mul(ids, 2) : backend::size_add(host_capacity(rows), ids);
     }
     // cached[d][i]: the cache of layers [0, i) on device d, each of a layer's buffers as the device allocates it.
     std::vector<std::vector<size_t>> cached(N, std::vector<size_t>(L + 1, 0));

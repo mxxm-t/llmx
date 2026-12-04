@@ -476,9 +476,7 @@ private:
         if (s.lookup) {
             if (!s.lookup->data.buffer || !s.lookup->rows || (count && !s.lookup->ids))
                 throw std::runtime_error("inference: the DeepSeek-V4.1 Engram's prepared lookup is incomplete");
-            backend::WeightView rows = table.operand();
-            rows.data = s.lookup->data;
-            s.b.embed(s.slot(engram_rows), rows, table.nin, s.lookup->rows, s.lookup->ids, count);
+            s.b.embed(s.slot(engram_rows), s.lookup->operand(table.operand()), table.nin, s.lookup->rows, s.lookup->ids, count);
         } else {
             lookup_ids(s);
             s.b.embed(s.slot(engram_rows), table.operand(), table.nin, table.nout, s.indices, count);

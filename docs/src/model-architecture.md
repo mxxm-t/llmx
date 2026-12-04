@@ -122,6 +122,9 @@ never sees devices, placements, stages or caches beyond what a call hands it.
   unique rows in `data`, their count in `rows`, and ordered request IDs remapped
   into that table in `ids`. The runtime prepares it before recording the graph;
   the architecture gathers it through the existing backend embedding op.
+  Where a tensor group splits the table by rows, `f32` is set: `data` holds
+  the F32 rows the members summed, the IDs in order, and `operand` gives the
+  view the gather reads.
 - `Architecture`: the interface an architecture implements, immutable once
   read from a file, so models built from one set of weights share it.
   - `plan(index)`: the plan of a file's tensors, looked up through the

@@ -401,6 +401,7 @@ struct ExecContext {
     struct Scratch {
         struct LookupScratch {
             std::vector<uint32_t> ids;
+            std::vector<uint32_t> local, order;   // a split table's ids into this member's share, and 0 to count - 1 (Model::group_lookup)
             backend::BufferPtr data;
             PreparedLookup view;
         };
@@ -2148,6 +2149,8 @@ private:
     void start_lookups(ExecContext& ctx, Pass& p, size_t rows);
     void start_lookup(ExecContext& ctx, Pass& p, size_t group, int l);
     void finish_lookup(ExecContext& ctx, const Pass& p, size_t group, size_t width, int l);
+    const Role* split_lookup(size_t l) const;
+    void group_lookup(ExecContext& ctx, Pass& p, size_t g, backend::Collective& sum, int l);
     void single_record(ExecContext& ctx, Pass& p, size_t s, size_t layers);
     void group_prepare(Pass& p, size_t s);
     void group_record(ExecContext& ctx, Pass& p, size_t s, size_t layers);

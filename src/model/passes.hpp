@@ -898,6 +898,63 @@ inline void Model::finish_lookup(ExecContext& ctx, const Pass& p, size_t group, 
     }
 }
 
+// Layer l's lookup role where a tensor group holds its table on the devices split by rows, else null.
+inline const Role* Model::split_lookup(size_t l) const {
+    const auto& lookup = plan_.layers[l].lookup;
+    if (width_ == 1 || !lookup || home_[l][lookup->role].row_source) return nullptr;
+    for (const Role& role : plan_.layers[l].roles)
+        if (role.id == lookup->role) return role.shard.axis == Axis::rows ? &role : nullptr;
+    return nullptr;
+}
+
+// A split table's rows on group g: each member gathers the ids it holds and zero rows for the others, so the f32 sum is every row's values, a negative zero summed to +0.
+// The sum, in chunks its partials hold, is copied into each member's lookup buffer, which the layer then reads as F32 rows in order.
+inline void Model::group_lookup(ExecContext& ctx, Pass& p, size_t g, backend::Collective& sum, int l) {
+    const Role* role = split_lookup(size_t(l));
+    if (!role) return;
+    const size_t W = width_, L = size_t(l), count = backend::size_mul(p.rows, plan_.layers[L].lookup->rows);
+    auto& global = scratch(ctx, p, g).lookups[L].ids;
+    Step ids = mixer_part(ctx, p, g, l);
+    ids.indices = global.data();
+    ids.indices_size = global.size();
+    arch_->lookup_ids(ids);
+    size_t nin = 0;
+    for (size_t m = 0; m < W; ++m) {
+        const std::vector<shard::Span> own = shard::spans(*role, W, m);
+        if (own.size() != 1) throw std::logic_error("inference: a split lookup's member holds one run of rows");
+        const uint64_t first = own[0].begin, rows = own[0].count;
+        const Weight& table = mixer_part(ctx, p, g + m, l).w[role->id];
+        if (table.nout != rows) throw std::logic_error("inference: a split lookup's share does not match its rows");
+        nin = table.nin;
+        auto& t = scratch(ctx, p, g + m).lookups[L];
+        t.view = {};
+        for (size_t i = 0; i < count; ++i) t.local[i] = global[i] >= first && global[i] - first < rows ? uint32_t(global[i] - first) : uint32_t(rows);
+    }
+    const size_t chunk = backend::size_mul(ctx.collective_rows, sum_width(plan_)) / nin;
+    if (!chunk) throw std::logic_error("inference: a lookup row wider than its group's sum");
+    for (size_t at = 0; at < count; at += chunk) {
+        const size_t n = std::min(chunk, count - at);
+        for (size_t m = 0; m < W; ++m) {
+            Step step = mixer_part(ctx, p, g + m, l);
+            const Weight& table = step.w[role->id];
+            step.b.embed(sum.partial(m), table.operand(), nin, table.nout, scratch(ctx, p, g + m).lookups[L].local.data() + at, n);
+        }
+        const auto from = std::chrono::steady_clock::now();
+        sum.sum_in_place(n, nin);
+        p.sum_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count();
+        const size_t bytes = backend::size_mul(backend::size_mul(n, nin), sizeof(float));
+        for (size_t m = 0; m < W; ++m) {
+            const backend::Slice partial = sum.partial(m);
+            auto& t = scratch(ctx, p, g + m).lookups[L];
+            devices_[g + m]->b->copy(*t.data, backend::size_mul(at, nin * sizeof(float)), *partial.buffer, partial.offset * sizeof(float), bytes);
+        }
+    }
+    for (size_t m = 0; m < W; ++m) {
+        auto& t = scratch(ctx, p, g + m).lookups[L];
+        t.view = {{t.data.get(), 0}, t.order.data(), count, true};
+    }
+}
+
 // A stage of one device on its devices, through its submissions: it touches the pass, the devices the stage records on and their tickets, and no history or pool.
 inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t layers) {
     const Stage& st = stages_[s];
@@ -1138,6 +1195,7 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
     };
     for (int l = p.layer; l < end; l++) {
         finish_lookup(ctx, p, g, W, l);
+        group_lookup(ctx, p, g, sum, l);
         for (size_t m = 0; m < W; ++m) {
             Step step = mixer_part(ctx, p, g + m, l);
             step.width = W;
@@ -1332,6 +1390,12 @@ inline void Model::cut_record(ExecContext& ctx, Pass& p, size_t s, size_t cut, i
     try {
         for (int l = p.layer; l < end; l++) {
             finish_lookup(ctx, p, g, W, l);
+            // A split table's rows are summed in one call in the partials both lanes stage, so the previous layer's lanes finish first.
+            if (split_lookup(size_t(l))) {
+                finish(0);
+                finish(1);
+            }
+            group_lookup(ctx, p, g, sum, l);
             const LayerPlan& layer = plan_.layers[(size_t)l];
             for (int phase = 0; phase < 2; ++phase)
                 for (size_t h = 0; h < 2; ++h) {
@@ -1628,13 +1692,19 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
             const auto& lookup = plan_.layers[l].lookup;
             if (!lookup || size_t(place_.mixer_device[l]) != device - device % width_) continue;
             const auto& source = home_[l][lookup->role].row_source;
-            if (!source) continue;
+            const Role* split = split_lookup(l);
+            if (!source && !split) continue;
             const size_t count = mul(n, lookup->rows);
             if (count > UINT32_MAX) throw std::length_error("inference: lookup staging exceeds row ID range");
             if (result.empty()) result.resize(plan_.layers.size());
             auto& target = result[l];
             if (device % width_ == 0) target.ids.resize(count);
-            target.data = devices_[device]->b->alloc(mul(count, source->row_bytes()));
+            if (split) {
+                target.local.resize(count);
+                target.order.resize(count);
+                for (size_t i = 0; i < count; ++i) target.order[i] = uint32_t(i);
+            }
+            target.data = devices_[device]->b->alloc(mul(count, split ? mul(split->in, sizeof(float)) : source->row_bytes()));
         }
         return result;
     };
@@ -1916,7 +1986,7 @@ inline Step Model::mixer_part(ExecContext& ctx, const Pass& p, size_t dev, int l
     if (p.image_rows && !plan_.image_streams.empty()) s.streams = backend::RopeStreams{3, plan_.image_streams.data()};
     for (const auto& [key, gp] : p.group_pos)
         if (key == std::pair<size_t, size_t>{layer.kv_pool, 0}) s.group_pos = backend::GroupPositions{gp.data(), {3, plan_.image_streams.data()}};
-    if (layer.lookup && home_[(size_t)l][layer.lookup->role].row_source) {
+    if (layer.lookup && (home_[(size_t)l][layer.lookup->role].row_source || split_lookup(size_t(l)))) {
         const ExecContext::Scratch& sc = scratch(ctx, p, dev);
         s.lookup = &sc.lookups[size_t(l)].view;
     }

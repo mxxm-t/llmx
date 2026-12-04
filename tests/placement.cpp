@@ -1578,6 +1578,20 @@ void lookup_storage_planned() {
         for (const infer::Role& role : split.architecture.layers[0].roles) rows = rows || (role.tensor == tensor && role.shard.axis == infer::Axis::rows);
         require(split.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && rows,
                 "a tensor group whose members each hold a share of a lookup table did not keep it on the devices split by rows");
+        // Members that each hold the whole table keep a copy each, which reads its rows with no sum.
+        std::vector<backend::BackendPtr> roomy;
+        for (int i = 0; i < 2; ++i) {
+            auto member = std::make_shared<PlanningDevice>();
+            member->room = size_t(64) << 20;
+            member->copying = true;
+            member->set_threads(1);
+            roomy.push_back(member);
+        }
+        const auto whole = infer::plan_placement(weights, roomy, group, options, candidates);
+        bool copied = false;
+        for (const infer::Role& role : whole.architecture.layers[0].roles) copied = copied || (role.tensor == tensor && role.shard.axis == infer::Axis::none);
+        require(whole.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && copied,
+                "a tensor group whose members each hold a whole lookup table did not keep a copy on each");
         device->room = size_t(8) << 20;
     }
     request.lookup_storage = infer::LookupStorage::file;

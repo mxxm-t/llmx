@@ -561,6 +561,12 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     for (size_t n = 0; n < lookups.size(); ++n) {
         const size_t i = lookups[n].tensor;
         TensorView& t = weights.tensors[i];
+        bool split = false;
+        for (const LayerPlan& layer : placement->architecture.layers)
+            for (const Role& role : layer.roles) split = split || (role.tensor == i && role.shard.axis == Axis::rows);
+        const std::string why = n < placement->lookup_why.size() && !placement->lookup_why[n].empty() ? " (" + placement->lookup_why[n] + ")" : "";
+        std::fprintf(stderr, "lookup table %s: %s%s\n", file.tensors[i].name.c_str(),
+                     placement->lookups[n] == LookupStorage::file ? "file" : split ? "device, rows split over the tensor group" : "device", why.c_str());
         if (placement->lookups[n] == LookupStorage::device) continue;
         external[i] = 1;
         // In every mode the rows are read through the table's readers from the file's reader, direct under direct and buffered otherwise, never from a mapping.

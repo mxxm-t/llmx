@@ -26,6 +26,7 @@ The cut gives the whole pass's bits, which `tests/cut_passes.hpp` holds on CPU a
 
 A layer with a device expert cache (`ExpertCache`, `Placement::expert_slots`) runs its feed-forward block on its mixer's device in `single_record`, never crossing to the host: the step pulls its missing experts into the slots through the device's ring and runs its entries in rounds of what the slots hold ([expert_ring](backends-expert_ring.md)).
 `single_record` and `group_record` start every lookup of their stage before recording the layer operations and finish each before its layer's mixers, so the layers before it record and run while the rows are read.
+`split_lookup` names a layer's lookup role where a tensor group holds its table on the devices split by rows; `group_lookup`, called beside `finish_lookup` in `group_record` and `cut_record`, computes the ids once on the host, gives each member the ids it holds as local rows and the rest as its share's row count, embeds them into the group sum's partials, which write zero rows for the ids a member does not hold, sums them in F32 in chunks the partials hold and copies the sum into each member's lookup rows, which the layer reads as F32 rows in order (`PreparedLookup::f32`).
 The architecture's `lookup_ids`
 fills dedicated IDs from the pass and its preceding-token snapshots;
 [WeightRows](model-weight_rows.md) reads packed unique rows and returns their

@@ -94,6 +94,8 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
                     fp.lookups[l] = LookupMemory{layer.lookup->rows, source.row_source->row_bytes(), source.row_source->host_bytes()};
                     const size_t scales = weight_scale_count(weights, *lookup_role->tensor);
                     if (scales) fp.layers[l].push_back({quant::GGML_TYPE_F32, scales, 1, scales * sizeof(float), false});
+                } else if (lookup_role->shard.axis == Axis::rows) {
+                    fp.lookups[l] = LookupMemory{layer.lookup->rows, backend::size_mul(lookup_role->in, sizeof(float)), 0, true};
                 }
             }
         }
@@ -536,6 +538,7 @@ struct PlannedModel {
     std::vector<backend::BackendPtr> backends;
     Placement placement;
     std::vector<LookupStorage> lookups;
+    std::vector<std::string> lookup_why;   // per table, why automatic storage took the default chunk or the file; empty where it took neither
     std::string plan;
     DtypePlan dtype;
     size_t checkpoint_kv_tokens = 0;
@@ -1036,6 +1039,15 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     if (request.expert_cache && request.stream_from) throw std::runtime_error("--expert-cache: not with --moe-stream-from; the cache already runs a prompt's experts on the device");
     ModelPlan plan = plan_model(weights, request.drafter);
     settle_cache(plan, options);
+    // A tensor group's lookup tables start split by rows, each member a share; the lookup choice below keeps a whole copy on each member where that fits.
+    if (request.width > 1)
+        for (LayerPlan& layer : plan.layers)
+            for (Role& role : layer.roles)
+                if (layer.lookup && role.id == layer.lookup->role && role.shard.axis == Axis::none) {
+                    ShardSection rows{role.out, 1, 1, "lookup rows"};
+                    rows.uneven = true;
+                    role.shard = {Axis::rows, {rows}};
+                }
     std::optional<ModelWeights> bounded;
     if (!candidates.empty()) {
         bounded = weights;
@@ -1052,7 +1064,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             for (const Role& role : layer.roles)
                 if (role.tensor == candidate.tensor) {
                     if (!layer.lookup || !layer.lookup->rows || layer.lookup->role != role.id || role.kind != RoleKind::gather || role.part != Part::mixer ||
-                        role.stream != Stream::none || role.shard.axis != Axis::none || role.in != candidate.file->columns() || role.out != candidate.file->rows())
+                        role.stream != Stream::none || (role.shard.axis != Axis::none && role.shard.axis != Axis::rows) || role.in != candidate.file->columns() || role.out != candidate.file->rows())
                         throw std::runtime_error("placement: candidate is not a declared lookup tensor: " + tensor.name);
                     declared = true;
                 }
@@ -1177,7 +1189,18 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // All choices use the baseline fit's KV budget and the same reading of free memory; a table read from its file costs only its row staging.
     std::optional<LayerSplit> selected;
     if (!candidates.empty()) {
-        const ModelPlan held = adds_host_for_experts(backends, request) ? device_held_plan(plan, request) : plan;
+        ModelPlan held = adds_host_for_experts(backends, request) ? device_held_plan(plan, request) : plan;
+        // A group's table on the devices is a whole copy on each member where that fits, else split by rows (Model::group_lookup).
+        const auto split_rows = [&](size_t i, bool split) {
+            for (ModelPlan* each : {&plan, &held, &placed.architecture})
+                for (LayerPlan& layer : each->layers)
+                    for (Role& role : layer.roles)
+                        if (layer.lookup && role.id == layer.lookup->role && role.tensor == candidates[i].tensor) {
+                            ShardSection rows{role.out, 1, 1, "lookup rows"};
+                            rows.uneven = true;
+                            role.shard = split ? Shard{Axis::rows, {rows}} : Shard{};
+                        }
+        };
         const auto lookup_footprint = [&] {
             ModelWeights choice = *bounded;
             for (size_t i = 0; i < candidates.size(); ++i)
@@ -1198,6 +1221,14 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 why = e.what();
                 return false;
             }
+        };
+        const auto on_devices = [&](size_t i) {
+            if (request.width > 1) {
+                split_rows(i, false);
+                if (fits()) return true;
+                split_rows(i, true);
+            }
+            return fits();
         };
         // A host whose budget has no room for the tables' hot rows reads every row from the file, holding none; where the fit fails without them too, they were not why, and the tables keep them.
         const auto without_rows = [&] {
@@ -1229,21 +1260,40 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             throw std::runtime_error("placement: lookup storage " + std::string(lookup_storage_name(request.lookup_storage)) +
                                      " does not fit beside the KV budget of " + std::to_string(kv_tokens(plan, options)) + " tokens (" + why + ")");
         if (request.lookup_storage == LookupStorage::automatic) {
+            placed.lookup_why.assign(candidates.size(), {});
             for (size_t i = 0; i < candidates.size(); ++i) {
                 placed.lookups[i] = LookupStorage::device;
-                if (fits()) continue;
+                if (on_devices(i)) continue;
+                // A preferred chunk gives way to the default before a table goes to its file, since the device read outruns the larger chunk.
+                if (prefers && request.ubatch > int(kDefaultUbatch)) {
+                    const int preferred_chunk = request.ubatch;
+                    const std::string at_preferred = why;
+                    request.ubatch = 0;
+                    if (on_devices(i)) {
+                        placed.ubatch = 0;
+                        placed.lookup_why[i] = "at the default chunk of " + std::to_string(kDefaultUbatch) + " rows, not " + std::to_string(preferred_chunk) + ": " + at_preferred;
+                        continue;
+                    }
+                    request.ubatch = preferred_chunk;
+                }
+                placed.lookup_why[i] = why;
+                split_rows(i, false);
                 placed.lookups[i] = LookupStorage::file;
                 if (!fits()) throw std::logic_error("placement: an unchanged bounded lookup fit failed");
             }
         } else {
             placed.lookups.assign(candidates.size(), request.lookup_storage);
-            if (!fits() && !without_rows())
+            bool held_all = true;
+            if (request.lookup_storage == LookupStorage::device)
+                for (size_t i = 0; i < candidates.size(); ++i) held_all = on_devices(i) && held_all;
+            if (!held_all || (!fits() && !without_rows()))
                 throw std::runtime_error("placement: lookup storage " + std::string(lookup_storage_name(request.lookup_storage)) +
                                          " does not fit beside the KV budget of " + std::to_string(kv_tokens(plan, options)) + " tokens (" + why + ")");
         }
         // A table on the devices reads nothing from its file, so it holds no rows in host memory.
         for (size_t i = 0; i < candidates.size(); ++i)
             if (placed.lookups[i] == LookupStorage::device) candidates[i].file->hold(0);
+            else split_rows(i, false);
     }
     const bool experts_host = adds_host_for_experts(backends, request);
     if (backends.size() > 1 || !request.shares.empty()) {

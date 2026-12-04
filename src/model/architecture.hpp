@@ -339,10 +339,18 @@ inline size_t recur_floats(const ModelPlan& plan, const LayerPlan& layer) {
 }
 
 // Packed unique table rows prepared before the graph, with ordered request IDs remapped into those rows.
+// A tensor group's split table prepares F32 rows its members summed (Model::group_lookup), ids 0 to rows - 1 in order.
 struct PreparedLookup {
     backend::CSlice data;
     const uint32_t* ids = nullptr;
     size_t rows = 0;
+    bool f32 = false;
+    // The table's operand reading these rows.
+    backend::WeightView operand(backend::WeightView table) const {
+        table.data = data;
+        if (f32) table = {quant::GGML_TYPE_F32, data};
+        return table;
+    }
 };
 
 // A routed step's picks as a pass made them, for a reference that follows them where it cannot order the experts itself (tools/route_probe.cpp).

@@ -592,7 +592,7 @@ The reference config sets `output_gate_type` to `sigmoid`, the architecture's ou
 
 `tests/reference_qwen4exp.py`, in `reference-generator`, checks the dependency and source refusals, the refusal of nonfinite logits, incomplete staging and the fixture's coverage of sparse selection, a partial block, the longest convolution tap and end-of-text boundaries, without importing Torch.
 `tests/qwen4exp.py` maps the state to a tiny F32 GGUF without Torch or safetensors, and `tests/qwen4exp_fixture.py`, in `reference-consumer`, checks that mapper's inverse transforms and decodes every tensor independently.
-The Qwen4 variants' pinned HF references are `tests/data/qwen4_reference.json`, `qwen4moe_reference.json`, `qwen4tied_reference.json`, `qwen4sigmoid_reference.json`, `qwen4long_reference.json` and the split-shaped `qwen4split_reference.json` and `qwen4moesplit_reference.json`.
+The Qwen4 variants' pinned HF references are `tests/data/qwen4_reference.json`, `qwen4moe_reference.json`, `qwen4tied_reference.json`, `qwen4sigmoid_reference.json`, `qwen4moesigmoid_reference.json` (the routed fixture with the released model's sigmoid gate), `qwen4long_reference.json` and the split-shaped `qwen4split_reference.json` and `qwen4moesplit_reference.json`.
 The native checks that read the fixture are listed in [AGENTS](../AGENTS.md), Tests.
 
 A persistence case uses the same weights with `max_position_embeddings` raised to 512 for that case only: independent HF eager forwards of a 257-token prefix and the full 269-token input give the rows a restarted server is held to.

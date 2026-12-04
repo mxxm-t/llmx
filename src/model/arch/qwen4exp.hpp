@@ -27,7 +27,7 @@ struct Config {
     int n_ff = 0;  // the dense SwiGLU width, 0 on a routed model
     bool expert_norm = true;
     backend::NormGate gate = backend::NormGate::sigmoid;  // the GDN output norm's gate (ssm.output_gate_activation)
-    const char* gate_default = nullptr;  // why a file naming no gate takes silu, which the load says on stderr; the sigmoid default of Qwen3.8-Flash-Next files is silent
+    const char* gate_default = nullptr;  // the default gate of a Qwen4 file naming none and why, which the load says on stderr; Qwen3.8-Flash-Next files take the sigmoid silently
     int n_head = 0, n_head_kv = 0, head_dim = 0, rope_dim = 0, context_length = 0;
     float rope_theta = 10000000.0f, rms_eps = 1e-6f;
     rope::Policy rope_policy;  // the rope the model runs (model/rope.hpp), from the file and the command line
@@ -218,17 +218,19 @@ inline void check_config(const Config& c) {
         throw std::runtime_error("inference: QSA indexer cache exceeds allocation limit");
 }
 
-// Without ssm.output_gate_activation the gate is silu for a dense file or a routed one with the qwen4 tokenizer (HF's Qwen4 and Qwen4-MoE default), else sigmoid (Qwen4-Exp), and expert_weights_norm defaults to true (HF's norm_topk_prob).
-// These defaults are provisional and are re-checked against the released config.json.
+// Without ssm.output_gate_activation a dense file gates with silu (HF's default) and a routed one with sigmoid, as the released Qwen4-35B-A3B names it; expert_weights_norm defaults to true.
+// The dense default is provisional until a dense Qwen4 config is released (docs/QWEN38-FLASH.md, 1.4 Qwen4 files).
 inline void read_gate_and_norm(const gguf::GGUFModel& m, const std::string& p, Config& c) {
     if (c.n_ff == 0) c.expert_norm = metadata::boolean(m, p + "expert_weights_norm", true);
     const gguf::MetaValue* pre = m.find("tokenizer.ggml.pre");
     const bool qwen4_tokenizer = pre && pre->vtype == gguf::V_STRING && pre->s == "qwen4";
     const gguf::MetaValue* act = m.find(p + "ssm.output_gate_activation");
     if (!act) {
-        c.gate = c.n_ff > 0 || qwen4_tokenizer ? backend::NormGate::silu : backend::NormGate::sigmoid;
-        if (c.gate == backend::NormGate::silu)
-            c.gate_default = c.n_ff > 0 ? "silu, as for a dense model" : "silu, as for a routed model with the qwen4 tokenizer";
+        c.gate = c.n_ff > 0 ? backend::NormGate::silu : backend::NormGate::sigmoid;
+        if (c.n_ff > 0)
+            c.gate_default = "silu, as for a dense model";
+        else if (qwen4_tokenizer)
+            c.gate_default = "sigmoid, as the released Qwen4-MoE config names it for a routed model with the qwen4 tokenizer";
     } else if (act->vtype == gguf::V_STRING && act->s == "silu") {
         c.gate = backend::NormGate::silu;
     } else if (act->vtype == gguf::V_STRING && act->s == "sigmoid") {

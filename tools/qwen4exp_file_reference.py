@@ -186,9 +186,9 @@ class FileReference:
         else:
             ffn = {"expert_count": c.num_experts, "expert_used_count": c.num_experts_per_tok,
                    "expert_feed_forward_length": c.moe_intermediate_size, "expert_shared_feed_forward_length": c.shared_expert_intermediate_size}
-        # A file naming no gate takes the loader's default: silu when dense or naming the qwen4 tokenizer.
+        # A file naming no gate takes the loader's default: silu when dense, else sigmoid.
         if self.source.value(P + "ssm.output_gate_activation") is None:
-            if gate != ("silu" if dense or self.source.value("tokenizer.ggml.pre") == "qwen4" else "sigmoid"):
+            if gate != ("silu" if dense else "sigmoid"):
                 raise ValueError("HF gate %s disagrees with the GGUF default gate" % gate)
         elif variant != "qwen4exp":
             ffn["ssm.output_gate_activation"] = gate

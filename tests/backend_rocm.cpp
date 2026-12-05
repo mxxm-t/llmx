@@ -1575,8 +1575,8 @@ void attention(Backend& g, Backend& c) {
         }
 }
 
-// moe_step of one generated row in the int8 class: on a 64-lane device with the dot module, three launches (llmx_moe_step_*) whose every output is the bits of the base's ops (Backend::moe_step).
-// Flash-Next's shape and a narrower h, other expert and pick counts, at both routed widths and all four type pairs; the router sends every pick to the first `few` experts, so only theirs are filled.
+// moe_step of one generated row in the int8 and f16 classes: on a 64-lane device with the dot module, three launches (llmx_moe_step_*) whose every output is the bits of the base's ops (Backend::moe_step).
+// Flash-Next's shape and narrower ones, other expert and pick counts, Q8_0 shared experts and K-quant shared experts of the routed types; the router sends every pick to the first `few` experts, so only theirs are filled.
 
 // The fused gate+up ("up") or down ("down") a routed type takes (kernels/int16.gpu, LLMX_STEP_UP_CN and LLMX_STEP_DOWN_CN).
 std::string step_name(const char* part, uint32_t type) {
@@ -1632,111 +1632,124 @@ void moe_step_bits(Backend& g) {
         if (flash) widths.push_back(544);
         for (const size_t ff : widths)
             for (const uint32_t gt : {quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_Q8_0})
-                for (const uint32_t dt : {quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0}) {
-                    if (ff == 544 && gt != quant::GGML_TYPE_Q4_K) continue;
-                    // A down's rows hold whole blocks of its type, so a K-type down has no row of 320 or 640 values in any file.
-                    if (ff % quant::storage_type(dt)->block_size) continue;
-                    // The gates beyond Q4_K and Q5_K with one down each, which bounds the test's time.
-                    if (gt != quant::GGML_TYPE_Q4_K && gt != quant::GGML_TYPE_Q5_K && dt != quant::GGML_TYPE_Q6_K) continue;
-                    const std::string at = std::to_string(nin) + " wide, " + std::to_string(k) + " of " + std::to_string(ne) + " experts, " + quant::storage_type(gt)->name +
-                                           " gate and up, " + quant::storage_type(dt)->name + " down, ff " + std::to_string(ff);
-                    const BufferPtr wg = stack(gt, nin, ff, 173), wu = stack(gt, nin, ff, 174), wd = stack(dt, ff, nin, 175);
-                    const std::vector<uint8_t> sg = q8_matrix(nin, ff, 176), su = q8_matrix(nin, ff, 177), sd = q8_matrix(ff, nin, 178);
-                    auto sgb = g.adopt(sg.data(), sg.size()), sub = g.adopt(su.data(), su.size()), sdb = g.adopt(sd.data(), sd.size());
-                    struct Out {
-                        BufferPtr scores, ids, weights, gate, up, act, sgate, sup, sact, rg, y;
-                        std::vector<RowRun> scratch;
-                    };
-                    const auto outs = [&] {
-                        return Out{g.alloc(ne * 4), g.alloc(k * 4), g.alloc(k * 4), g.alloc(k * ff * 4), g.alloc(k * ff * 4), g.alloc(k * ff * 4), g.alloc(ff * 4),
-                                   g.alloc(ff * 4), g.alloc(ff * 4), g.alloc(4), g.alloc(nin * 4), {}};
-                    };
-                    // The base's outputs, then the step's with h's twin kept, with it not kept, and with h in host memory.
-                    Out o[4] = {outs(), outs(), outs(), outs()};
-                    MoeShared sh[4];
-                    MoeStep st[4];
-                    for (int a = 0; a < 4; ++a) {
-                        sh[a] = MoeShared{Projection{{quant::GGML_TYPE_Q8_0, {sgb.get(), 0}}, {o[a].sgate.get(), 0}, ff},
-                                          Projection{{quant::GGML_TYPE_Q8_0, {sub.get(), 0}}, {o[a].sup.get(), 0}, ff}, {quant::GGML_TYPE_Q8_0, {sdb.get(), 0}}, {o[a].sact.get(), 0},
-                                          Projection{{quant::GGML_TYPE_F32, {gb.get(), 0}}, {o[a].rg.get(), 0}, 1}};
-                        st[a] = MoeStep{Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {o[a].scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {o[a].ids.get(), 0},
-                                        {o[a].weights.get(), 0}, Projection{{gt, {wg.get(), 0}}, {o[a].gate.get(), 0}, ff}, Projection{{gt, {wu.get(), 0}}, {o[a].up.get(), 0}, ff},
-                                        {dt, {wd.get(), 0}}, {o[a].act.get(), 0}, &sh[a], zb.get(), &o[a].scratch};
-                    }
-                    // A prompt's one-row tail is a prompt row, which the fused step does not give, so it runs the base's ops; the host arm below writes o[3] again.
-                    const RowRun tail[1] = {{1, 64}};
-                    rocm_take_launches(g);
-                    g.moe_step(st[3], {hb.get(), 0}, {o[3].y.get(), 0}, nin, 1, {tail, 1}, Dtype::int8);
-                    require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a prompt's one-row tail runs the base's ops, " + at);
-                    const RowRun decode[1] = {{1, 1}};
-                    rocm_take_launches(g);
-                    g.Backend::moe_step(st[0], {hb.get(), 0}, {o[0].y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
-                    const auto base = rocm_take_launches(g);
-                    g.moe_step(st[1], {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
-                    const auto step = one_chain(rocm_take_launches(g));
-                    // A write forgets every kept twin, so the route launch makes h's.
-                    g.write(*hb, 0, h.data(), nin * 4);
-                    rocm_take_launches(g);
-                    g.moe_step(st[2], {hb.get(), 0}, {o[2].y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
-                    const auto unkept = rocm_take_launches(g);
-                    g.moe_step(st[3], {hhost.get(), 0}, {o[3].y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
-                    const auto host = rocm_take_launches(g);
-                    // A walk GLU launch forms the act without keeping the gate and up products, so the base's act then leaves them unwritten.
-                    bool glued = false;
-                    for (const auto& [name, n] : base) glued = glued || (name.size() > 4 && name.compare(name.size() - 4, 4, "_glu") == 0);
-                    size_t base_steps = 0, twins = 0;
-                    for (const auto& [name, n] : base) base_steps += name.rfind("llmx_moe_step", 0) == 0 ? n : 0;
-                    for (const auto& [name, n] : unkept) twins += name.rfind("llmx_twin", 0) == 0 ? n : 0;
-                    require(base_steps == 0, "the base's moe_step launches no fused kernel, " + at);
-                    const std::string up = step_name("up", gt), down = step_name("down", dt);
-                    // An odd block count (544) runs the base's ops.
-                    if (fused && ff != 544) {
-                        require(step.size() == 3 && step.count("llmx_moe_step_route") && (step.count(up) || step.count(up + "_w")) && step.count(down), "moe_step is the three fused launches, " + at);
-                        require(unkept.size() == 3 && unkept.count("llmx_moe_step_route") && twins == 0, "with h's twin not kept the route launch makes it, " + at);
-                    } else {
-                        require(!step.count("llmx_moe_step_route") && !unkept.count("llmx_moe_step_route"), "a step the fused kernels do not hold runs the base's ops, " + at);
-                    }
-                    require(!host.count("llmx_moe_step_route"), "a step of h in host memory runs the base's ops, " + at);
-                    const std::vector<float> ids = read(g, *o[0].ids, k);
-                    bool picked = true;
-                    for (float v : ids) {
-                        uint32_t u;
-                        std::memcpy(&u, &v, 4);
-                        picked = picked && u < few;
-                    }
-                    require(picked, "the router picks among the filled experts, " + at);
-                    for (int a = 1; a < 4; ++a) {
-                        const std::string of = std::string(a == 1 ? "" : a == 2 ? "h's twin not kept, " : "h in host memory, ") + at;
-                        require(same(ids, read(g, *o[a].ids, k)), "the step's picks are the base's, " + of);
-                        require(same(read(g, *o[0].weights, k), read(g, *o[a].weights, k)), "the step's weights are the base's, " + of);
-                        require(same(read(g, *o[0].scores, ne), read(g, *o[a].scores, ne)), "the step's router scores are the base's, " + of);
-                        require(same(read(g, *o[0].rg, 1), read(g, *o[a].rg, 1)), "the step's row gate is the base's, " + of);
-                        require(glued || (same(read(g, *o[0].gate, k * ff), read(g, *o[a].gate, k * ff)) && same(read(g, *o[0].up, k * ff), read(g, *o[a].up, k * ff))),
-                                "the step's routed gate and up are the base's, " + of);
-                        require(same(read(g, *o[0].act, k * ff), read(g, *o[a].act, k * ff)), "the step's routed act is the base's, " + of);
-                        require(same(read(g, *o[0].sact, ff), read(g, *o[a].sact, ff)), "the step's shared act is the base's, " + of);
-                        require(same(read(g, *o[0].y, nin), read(g, *o[a].y, nin)), "the step's output is the base's, " + of);
-                    }
-                    // A step the fused kernels do not compute, a clamped SiLU or another score, runs the base's ops, which ROCm implements, and launches no fused kernel.
-                    MoeStep clamped = st[1], scored = st[1];
-                    clamped.glu.limit = 7.0f;
-                    scored.rule = backend::RouteRule::sqrt_softplus({}, 1.0f, true);
-                    rocm_take_launches(g);
-                    g.moe_step(clamped, {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
-                    require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a clamped moe_step runs the base's ops, " + at);
-                    g.moe_step(scored, {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
-                    require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a sqrt_softplus moe_step runs the base's ops, " + at);
-                    // A per-row bias (a -vl file's image rows) runs the base's ops, so no fused route reads one bias for every row.
-                    std::vector<float> bias(ne);
-                    for (size_t e = 0; e < ne; ++e) bias[e] = 0.01f * float(e % 7);
-                    const BufferPtr bb = g.alloc(ne * 4);
-                    g.write(*bb, 0, bias.data(), ne * 4);
-                    MoeStep strided = st[1];
-                    strided.rule = backend::RouteRule::sqrt_softplus({bb.get(), 0}, 1.0f, true);
-                    strided.rule.bias_stride = ne;
-                    g.moe_step(strided, {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
-                    require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a moe_step with a per-row bias runs the base's ops, " + at);
-                }
+                for (const uint32_t dt : {quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_K})
+                    for (const bool typed_shared : {false, true})
+                        for (const Dtype dtype : {Dtype::int8, Dtype::f16}) {
+                            if (ff == 544 && gt != quant::GGML_TYPE_Q4_K) continue;
+                            // A down's rows hold whole blocks of its type, so a K-type down has no row of 320 or 640 values in any file.
+                            if (ff % quant::storage_type(dt)->block_size) continue;
+                            // The gates beyond Q4_K and Q5_K with one down each, which bounds the test's time.
+                            if (gt != quant::GGML_TYPE_Q4_K && gt != quant::GGML_TYPE_Q5_K && dt != quant::GGML_TYPE_Q6_K) continue;
+                            // A shared expert of the routed types, Qwen4's K-quant layers, at both classes; Q8_0's at f16 once, which runs the base's ops.
+                            const auto k_type = [](uint32_t t) { return t == quant::GGML_TYPE_Q4_K || t == quant::GGML_TYPE_Q5_K || t == quant::GGML_TYPE_Q6_K; };
+                            if (typed_shared ? !(k_type(gt) && k_type(dt)) : dtype == Dtype::f16 && gt != quant::GGML_TYPE_Q4_K) continue;
+                            if (dt == quant::GGML_TYPE_Q4_K && gt != quant::GGML_TYPE_Q4_K) continue;
+                            const std::string at = std::to_string(nin) + " wide, " + std::to_string(k) + " of " + std::to_string(ne) + " experts, " + quant::storage_type(gt)->name +
+                                                   " gate and up, " + quant::storage_type(dt)->name + " down, ff " + std::to_string(ff) +
+                                                   (typed_shared ? ", shared of the routed types" : ", Q8_0 shared") + (dtype == Dtype::f16 ? ", f16" : ", int8");
+                            const BufferPtr wg = stack(gt, nin, ff, 173), wu = stack(gt, nin, ff, 174), wd = stack(dt, ff, nin, 175);
+                            const uint32_t sgt = typed_shared ? gt : quant::GGML_TYPE_Q8_0, sdt = typed_shared ? dt : quant::GGML_TYPE_Q8_0;
+                            const std::vector<uint8_t> sg = typed_shared ? typed_matrix(gt, nin, ff, 176) : q8_matrix(nin, ff, 176), su = typed_shared ? typed_matrix(gt, nin, ff, 177) : q8_matrix(nin, ff, 177),
+                                                       sd = typed_shared ? typed_matrix(dt, ff, nin, 178) : q8_matrix(ff, nin, 178);
+                            auto sgb = g.adopt(sg.data(), sg.size()), sub = g.adopt(su.data(), su.size()), sdb = g.adopt(sd.data(), sd.size());
+                            struct Out {
+                                BufferPtr scores, ids, weights, gate, up, act, sgate, sup, sact, rg, y;
+                                std::vector<RowRun> scratch;
+                            };
+                            const auto outs = [&] {
+                                return Out{g.alloc(ne * 4), g.alloc(k * 4), g.alloc(k * 4), g.alloc(k * ff * 4), g.alloc(k * ff * 4), g.alloc(k * ff * 4), g.alloc(ff * 4),
+                                           g.alloc(ff * 4), g.alloc(ff * 4), g.alloc(4), g.alloc(nin * 4), {}};
+                            };
+                            // The base's outputs, then the step's with h's twin kept, with it not kept, and with h in host memory.
+                            Out o[4] = {outs(), outs(), outs(), outs()};
+                            MoeShared sh[4];
+                            MoeStep st[4];
+                            for (int a = 0; a < 4; ++a) {
+                                sh[a] = MoeShared{Projection{{sgt, {sgb.get(), 0}}, {o[a].sgate.get(), 0}, ff},
+                                                  Projection{{sgt, {sub.get(), 0}}, {o[a].sup.get(), 0}, ff}, {sdt, {sdb.get(), 0}}, {o[a].sact.get(), 0},
+                                                  Projection{{quant::GGML_TYPE_F32, {gb.get(), 0}}, {o[a].rg.get(), 0}, 1}};
+                                st[a] = MoeStep{Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {o[a].scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {o[a].ids.get(), 0},
+                                                {o[a].weights.get(), 0}, Projection{{gt, {wg.get(), 0}}, {o[a].gate.get(), 0}, ff}, Projection{{gt, {wu.get(), 0}}, {o[a].up.get(), 0}, ff},
+                                                {dt, {wd.get(), 0}}, {o[a].act.get(), 0}, &sh[a], zb.get(), &o[a].scratch};
+                            }
+                            // A prompt's one-row tail is a prompt row, which the fused step does not give, so it runs the base's ops; the host arm below writes o[3] again.
+                            const RowRun tail[1] = {{1, 64}};
+                            rocm_take_launches(g);
+                            g.moe_step(st[3], {hb.get(), 0}, {o[3].y.get(), 0}, nin, 1, {tail, 1}, dtype);
+                            require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a prompt's one-row tail runs the base's ops, " + at);
+                            const RowRun decode[1] = {{1, 1}};
+                            rocm_take_launches(g);
+                            g.Backend::moe_step(st[0], {hb.get(), 0}, {o[0].y.get(), 0}, nin, 1, {decode, 1}, dtype);
+                            const auto base = rocm_take_launches(g);
+                            g.moe_step(st[1], {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, dtype);
+                            const auto step = one_chain(rocm_take_launches(g));
+                            // A write forgets every kept twin, so the route launch makes h's.
+                            g.write(*hb, 0, h.data(), nin * 4);
+                            rocm_take_launches(g);
+                            g.moe_step(st[2], {hb.get(), 0}, {o[2].y.get(), 0}, nin, 1, {decode, 1}, dtype);
+                            const auto unkept = rocm_take_launches(g);
+                            g.moe_step(st[3], {hhost.get(), 0}, {o[3].y.get(), 0}, nin, 1, {decode, 1}, dtype);
+                            const auto host = rocm_take_launches(g);
+                            // A walk GLU launch forms the act without keeping the gate and up products, so the base's act then leaves them unwritten.
+                            bool glued = false;
+                            for (const auto& [name, n] : base) glued = glued || (name.size() > 4 && name.compare(name.size() - 4, 4, "_glu") == 0);
+                            size_t base_steps = 0, twins = 0;
+                            for (const auto& [name, n] : base) base_steps += name.rfind("llmx_moe_step", 0) == 0 ? n : 0;
+                            for (const auto& [name, n] : unkept) twins += name.rfind("llmx_twin", 0) == 0 ? n : 0;
+                            require(base_steps == 0, "the base's moe_step launches no fused kernel, " + at);
+                            // The f16 class's builds carry the int16 twin's suffix.
+                            // A Q4_K or Q6_K down of one-block rows (ff 256) with a typed shared expert at int8 takes the thread-a-row build, llmx_moe_step_down1_<type>.
+                            const bool rows1 = dtype == Dtype::int8 && typed_shared && ff == 256 && k <= 8 && (dt == quant::GGML_TYPE_Q4_K || dt == quant::GGML_TYPE_Q6_K);
+                            const std::string up = step_name("up", gt) + (dtype == Dtype::f16 ? "16" : ""),
+                                              down = rows1 ? step_name("down1", dt) : step_name("down", dt) + (dtype == Dtype::f16 ? "16" : "");
+                            // An odd block count (544) runs the base's ops, and so does a Q8_0 shared expert at f16, whose half-block rows have no int16 form.
+                            if (fused && ff != 544 && (dtype == Dtype::int8 || typed_shared)) {
+                                require(step.size() == 3 && step.count("llmx_moe_step_route") && (step.count(up) || step.count(up + "_w")) && step.count(down), "moe_step is the three fused launches, " + at);
+                                require(unkept.size() == 3 && unkept.count("llmx_moe_step_route") && twins == 0, "with h's twin not kept the route launch makes it, " + at);
+                            } else {
+                                require(!step.count("llmx_moe_step_route") && !unkept.count("llmx_moe_step_route"), "a step the fused kernels do not hold runs the base's ops, " + at);
+                            }
+                            require(!host.count("llmx_moe_step_route"), "a step of h in host memory runs the base's ops, " + at);
+                            const std::vector<float> ids = read(g, *o[0].ids, k);
+                            bool picked = true;
+                            for (float v : ids) {
+                                uint32_t u;
+                                std::memcpy(&u, &v, 4);
+                                picked = picked && u < few;
+                            }
+                            require(picked, "the router picks among the filled experts, " + at);
+                            for (int a = 1; a < 4; ++a) {
+                                const std::string of = std::string(a == 1 ? "" : a == 2 ? "h's twin not kept, " : "h in host memory, ") + at;
+                                require(same(ids, read(g, *o[a].ids, k)), "the step's picks are the base's, " + of);
+                                require(same(read(g, *o[0].weights, k), read(g, *o[a].weights, k)), "the step's weights are the base's, " + of);
+                                require(same(read(g, *o[0].scores, ne), read(g, *o[a].scores, ne)), "the step's router scores are the base's, " + of);
+                                require(same(read(g, *o[0].rg, 1), read(g, *o[a].rg, 1)), "the step's row gate is the base's, " + of);
+                                require(glued || (same(read(g, *o[0].gate, k * ff), read(g, *o[a].gate, k * ff)) && same(read(g, *o[0].up, k * ff), read(g, *o[a].up, k * ff))),
+                                        "the step's routed gate and up are the base's, " + of);
+                                require(same(read(g, *o[0].act, k * ff), read(g, *o[a].act, k * ff)), "the step's routed act is the base's, " + of);
+                                require(same(read(g, *o[0].sact, ff), read(g, *o[a].sact, ff)), "the step's shared act is the base's, " + of);
+                                require(same(read(g, *o[0].y, nin), read(g, *o[a].y, nin)), "the step's output is the base's, " + of);
+                            }
+                            // A step the fused kernels do not compute, a clamped SiLU or another score, runs the base's ops, which ROCm implements, and launches no fused kernel.
+                            MoeStep clamped = st[1], scored = st[1];
+                            clamped.glu.limit = 7.0f;
+                            scored.rule = backend::RouteRule::sqrt_softplus({}, 1.0f, true);
+                            rocm_take_launches(g);
+                            g.moe_step(clamped, {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, dtype);
+                            require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a clamped moe_step runs the base's ops, " + at);
+                            g.moe_step(scored, {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, dtype);
+                            require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a sqrt_softplus moe_step runs the base's ops, " + at);
+                            // A per-row bias (a -vl file's image rows) runs the base's ops, so no fused route reads one bias for every row.
+                            std::vector<float> bias(ne);
+                            for (size_t e = 0; e < ne; ++e) bias[e] = 0.01f * float(e % 7);
+                            const BufferPtr bb = g.alloc(ne * 4);
+                            g.write(*bb, 0, bias.data(), ne * 4);
+                            MoeStep strided = st[1];
+                            strided.rule = backend::RouteRule::sqrt_softplus({bb.get(), 0}, 1.0f, true);
+                            strided.rule.bias_stride = ne;
+                            g.moe_step(strided, {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, dtype);
+                            require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a moe_step with a per-row bias runs the base's ops, " + at);
+                        }
     }
 }
 
@@ -2403,21 +2416,78 @@ void walk_half8_combine_bits(Backend& g) {
         }
 }
 
+// A generated row's inject_streams held as the pending join, then a Q4_K hyper_mix of Qwen4's shape (4 x 2048, low 256), is one llmx_hc_join_q4_k launch (16 at f16).
+// Its streams, out, normed streams, low rows and inject gates are the bits of the same calls with the inject issued first by a submission, which take llmx_hc_mix_q4_k.
+void hc_join_bits(Backend& g) {
+    if (rocm_device(used[0]).caps.subgroup_size != 64) {
+        std::cout << "backend-rocm: llmx_hc_join skipped, waves of " << rocm_device(used[0]).caps.subgroup_size << " lanes run the chain\n";
+        return;
+    }
+    const size_t H = 4, E = 2048, L = 256, R = H * E;
+    const std::vector<uint8_t> down = typed_matrix(quant::GGML_TYPE_Q4_K, R, L, 181), up = typed_matrix(quant::GGML_TYPE_Q4_K, L, R, 182);
+    const std::vector<float> nw = row_classes::values(R, 183), inj = row_classes::values(H * R, 184), xs = row_classes::values(R, 185), blk = row_classes::values(E, 186),
+                             gin = row_classes::values(H, 187);
+    auto db = g.adopt(down.data(), down.size()), ub = g.adopt(up.data(), up.size()), wb = g.adopt(nw.data(), nw.size() * 4), ib = g.adopt(inj.data(), inj.size() * 4);
+    for (const Dtype dt : {Dtype::int8, Dtype::f16})
+        for (const bool with_inj : {true, false}) {
+            const std::string at = std::string(dt == Dtype::f16 ? "f16" : "int8") + (with_inj ? " with inject gates" : "");
+            struct Run {
+                std::vector<float> x, out, normed, low, injg;
+                std::map<std::string, size_t> ran;
+            };
+            const auto run = [&](bool issued) {
+                auto xb = g.alloc(R * 4), bb = g.alloc(E * 4), gb = g.alloc(H * 4), out = g.alloc(E * 4), normed = g.alloc(R * 4), low = g.alloc(L * 4), gates = g.alloc(R * 4),
+                     injg = g.alloc(H * 4);
+                g.write(*xb, 0, xs.data(), R * 4);
+                g.write(*bb, 0, blk.data(), E * 4);
+                g.write(*gb, 0, gin.data(), H * 4);
+                g.sync();
+                const Backend::HyperMix m{{wb.get(), 0}, {quant::GGML_TYPE_Q4_K, {db.get(), 0}}, {quant::GGML_TYPE_Q4_K, {ub.get(), 0}},
+                                          with_inj ? WeightView{quant::GGML_TYPE_F32, {ib.get(), 0}} : WeightView{}, {normed.get(), 0}, {low.get(), 0}, {gates.get(), 0}, {injg.get(), 0}};
+                const RowRun decode[1] = {{1, 1}};
+                rocm_take_launches(g);
+                g.inject_streams({xb.get(), 0}, {bb.get(), 0}, {gb.get(), 0}, 1, H, E);
+                if (issued) g.wait(g.submit());
+                g.hyper_mix({out.get(), 0}, {xb.get(), 0}, m, 1, H, E, L, 1e-6f, {decode, 1}, dt);
+                g.sync();
+                Run r{read(g, *xb, R), read(g, *out, E), read(g, *normed, R), read(g, *low, L), read(g, *injg, H), {}};
+                r.ran = rocm_take_launches(g);
+                return r;
+            };
+            const Run joined = run(false), issued = run(true);
+            const std::string join = std::string("llmx_hc_join_q4_k") + (dt == Dtype::f16 ? "16" : ""), mix = std::string("llmx_hc_mix_q4_k") + (dt == Dtype::f16 ? "16" : "");
+            require(joined.ran.count(join) && joined.ran.at(join) == 1 && !joined.ran.count(mix), "a held inject and a Q4_K mix of 4 x 2048 low 256 are one " + join + " launch, " + at);
+            require(!issued.ran.count(join) && issued.ran.count(mix), "a Q4_K mix after its inject was issued is one " + mix + " launch, " + at);
+            require(same(joined.x, issued.x) && same(joined.out, issued.out) && same(joined.normed, issued.normed) && same(joined.low, issued.low) &&
+                        (!with_inj || same(joined.injg, issued.injg)),
+                    "the joined mix gives the streams, out, normed streams, low rows and inject gates of the inject issued first, " + at);
+        }
+    std::cout << "backend-rocm: a held inject and a Q4_K mix are one llmx_hc_join_q4_k launch at int8 and f16 with the bits of the inject issued first\n";
+}
+
 // The hyper-connection mix's launches (llmx_hc_mix and its column builds) against the chain of ops they replace (Backend::hyper_mix's own steps), bit for bit, over 1 to 16 generated rows (backend-rocm, `twins`).
 // Each column of a launch of several is also the one-column launch's, so verify rows mix as decode rows; with `other`, another device's backend is made current before each fused call, as a layer split's earlier stage leaves it.
 void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
     struct Shape {
         size_t streams, dim, low;
         bool inject;
+        uint32_t type = quant::GGML_TYPE_Q8_0;
+        Dtype dt = Dtype::int8;
     };
     // Widths of a multiple of 1280 mix under the entry rule (hc_entry_rows), so the widest shapes here sit just beside it.
-    const Shape shapes[] = {{4, 2304, 320, true}, {4, 2304, 320, false}, {2, 512, 64, true}, {2, 256, 64, true}};
+    // Q4_K down and up rows, Qwen4's mixes at 4 x 2048 and low 256 among them, take the same launches with the row kernels' bits (k_rows at the row's cluster).
+    const Shape shapes[] = {{4, 2304, 320, true}, {4, 2304, 320, false}, {2, 512, 64, true}, {2, 256, 64, true},
+                            {4, 2048, 256, true, quant::GGML_TYPE_Q4_K}, {4, 2048, 256, false, quant::GGML_TYPE_Q4_K}, {2, 512, 256, true, quant::GGML_TYPE_Q4_K},
+                            {4, 2048, 256, true, quant::GGML_TYPE_Q4_K, Dtype::f16}, {4, 2048, 256, false, quant::GGML_TYPE_Q4_K, Dtype::f16},
+                            {2, 512, 256, true, quant::GGML_TYPE_Q4_K, Dtype::f16}};
     // The fused mix runs on a 64-lane wave alone (hyper_mix's fit); other waves run the chain, which every call here must then launch.
     const bool fuses = rocm_device(used[other ? 1 : 0]).caps.subgroup_size == 64;
     for (const Shape& sh : shapes)
         for (size_t rows : {1, 2, 3, 4, 5, 8, 9, 13, 16}) {
             const size_t width = sh.streams * sh.dim, nout = 64;
-            const std::vector<uint8_t> down = q8_matrix(width, sh.low, 151), up = q8_matrix(sh.low, width, 152), head = q8_matrix(sh.dim, nout, 153);
+            const bool q8 = sh.type == quant::GGML_TYPE_Q8_0;
+            const std::vector<uint8_t> down = q8 ? q8_matrix(width, sh.low, 151) : typed_matrix(sh.type, width, sh.low, 151),
+                                       up = q8 ? q8_matrix(sh.low, width, 152) : typed_matrix(sh.type, sh.low, width, 152), head = q8_matrix(sh.dim, nout, 153);
             const std::vector<float> x = row_classes::values(rows * width, 154), w = row_classes::values(width, 155), inj = row_classes::values(sh.streams * width, 156);
             auto db = g.adopt(down.data(), down.size()), ub = g.adopt(up.data(), up.size()), hb = g.adopt(head.data(), head.size());
             auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), ib = g.adopt(inj.data(), inj.size() * 4);
@@ -2432,37 +2502,41 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             Slots s[3] = {slots(), slots(), slots()};
             const RowRun generated[1] = {{rows, 1}}, decode[1] = {{1, 1}};
             const auto mix = [&](Slots& o, size_t r) {
-                return Backend::HyperMix{{wb.get(), 0}, {quant::GGML_TYPE_Q8_0, {db.get(), 0}}, {quant::GGML_TYPE_Q8_0, {ub.get(), 0}},
+                return Backend::HyperMix{{wb.get(), 0}, {sh.type, {db.get(), 0}}, {sh.type, {ub.get(), 0}},
                                          sh.inject ? WeightView{quant::GGML_TYPE_F32, {ib.get(), 0}} : WeightView{}, {o.normed.get(), r * width}, {o.low.get(), r * sh.low},
                                          {o.gates.get(), r * width}, {o.injg.get(), r * sh.streams}};
             };
             // A product in the 8-bit class first, so the producers write their twins.
-            g.matmul(hv, {xb.get(), 0}, {s[0].y.get(), 0}, sh.dim, nout, 1, {}, Dtype::int8);
+            g.matmul(hv, {xb.get(), 0}, {s[0].y.get(), 0}, sh.dim, nout, 1, {}, sh.dt);
             rocm_take_launches(g);
-            g.Backend::hyper_mix({s[0].out.get(), 0}, {xb.get(), 0}, mix(s[0], 0), rows, sh.streams, sh.dim, sh.low, 1e-6f, {generated, 1}, Dtype::int8);
-            g.matmul(hv, {s[0].out.get(), 0}, {s[0].y.get(), 0}, sh.dim, nout, rows, {generated, 1}, Dtype::int8);
+            g.Backend::hyper_mix({s[0].out.get(), 0}, {xb.get(), 0}, mix(s[0], 0), rows, sh.streams, sh.dim, sh.low, 1e-6f, {generated, 1}, sh.dt);
+            g.matmul(hv, {s[0].out.get(), 0}, {s[0].y.get(), 0}, sh.dim, nout, rows, {generated, 1}, sh.dt);
             const size_t chain_fused = rocm_take_launches(g).count("llmx_hc_mix");
             if (other) (void)other->alloc(4);
-            g.hyper_mix({s[1].out.get(), 0}, {xb.get(), 0}, mix(s[1], 0), rows, sh.streams, sh.dim, sh.low, 1e-6f, {generated, 1}, Dtype::int8);
+            g.hyper_mix({s[1].out.get(), 0}, {xb.get(), 0}, mix(s[1], 0), rows, sh.streams, sh.dim, sh.low, 1e-6f, {generated, 1}, sh.dt);
             const auto fused = rocm_take_launches(g);
-            g.matmul(hv, {s[1].out.get(), 0}, {s[1].y.get(), 0}, sh.dim, nout, rows, {generated, 1}, Dtype::int8);
+            g.matmul(hv, {s[1].out.get(), 0}, {s[1].y.get(), 0}, sh.dim, nout, rows, {generated, 1}, sh.dt);
             size_t twins = 0;
             for (const auto& [k, v] : rocm_take_launches(g))
                 if (k.rfind("llmx_twin", 0) == 0) twins += v;
             // Each column alone, as a decode row.
-            for (size_t r = 0; r < rows; ++r) g.hyper_mix({s[2].out.get(), r * sh.dim}, {xb.get(), r * width}, mix(s[2], r), 1, sh.streams, sh.dim, sh.low, 1e-6f, {decode, 1}, Dtype::int8);
+            for (size_t r = 0; r < rows; ++r) g.hyper_mix({s[2].out.get(), r * sh.dim}, {xb.get(), r * width}, mix(s[2], r), 1, sh.streams, sh.dim, sh.low, 1e-6f, {decode, 1}, sh.dt);
             const auto alone = rocm_take_launches(g);
             size_t launches = 0, wanted = 0;
             for (const auto& [k, v] : fused) launches += k.rfind("llmx_hc_mix", 0) == 0 ? v : 0;
             for (size_t left = rows; left; left -= std::min<size_t>(left, 8)) ++wanted;
-            const std::string at = std::to_string(sh.streams) + "x" + std::to_string(sh.dim) + " low " + std::to_string(sh.low) + (sh.inject ? " with inject gates" : "") + ", " +
+            const std::string at = std::string(quant::storage_type(sh.type)->name) + (sh.dt == Dtype::f16 ? " f16 " : " ") + std::to_string(sh.streams) + "x" + std::to_string(sh.dim) + " low " + std::to_string(sh.low) + (sh.inject ? " with inject gates" : "") + ", " +
                                    std::to_string(rows) + " rows";
             require(chain_fused == 0, "the hyper mix's chain launches no llmx_hc_mix, " + at);
-            const size_t wide = fused.count("llmx_hc_mix8") ? fused.at("llmx_hc_mix8") : 0;
+            // A type's builds: llmx_hc_mix and llmx_hc_mix8 for Q8_0, the type's name after them for a K type (llmx_hc_mix_q4_k).
+            std::string suffix = q8 ? "" : "_" + std::string(quant::storage_type(sh.type)->name) + (sh.dt == Dtype::f16 ? "16" : "");
+            for (char& ch : suffix) ch = (char)std::tolower((unsigned char)ch);
+            const std::string one = "llmx_hc_mix" + suffix, eight = "llmx_hc_mix8" + suffix;
+            const size_t wide = fused.count(eight) ? fused.at(eight) : 0;
             if (!fuses) require(launches == 0 && !alone.count("llmx_hc_mix") && !alone.count("llmx_hc_mix8"), "the hyper mix off a 64-lane wave launches no llmx_hc_mix, " + at);
-            if (fuses) require(launches == wanted && wide == rows / 8 + (rows % 8 > 1) && (rows > 1 || fused.count("llmx_hc_mix")), "the hyper mix is llmx_hc_mix8 launches of 8 columns at most and llmx_hc_mix for one, " + at);
+            if (fuses) require(launches == wanted && wide == rows / 8 + (rows % 8 > 1) && (rows > 1 || fused.count(one)), "the hyper mix is llmx_hc_mix8 launches of 8 columns at most and llmx_hc_mix for one, " + at);
             for (const auto& [k, v] : fused) require(!fuses || k.rfind("llmx_hc_mix", 0) == 0, "the fused hyper mix launches " + k + ", " + at);
-            require(!fuses || (alone.size() == 1 && alone.count("llmx_hc_mix") && alone.at("llmx_hc_mix") == rows), "a column alone is one llmx_hc_mix launch, " + at);
+            require(!fuses || (alone.size() == 1 && alone.count(one) && alone.at(one) == rows), "a column alone is one llmx_hc_mix launch, " + at);
             require(twins == 0, "a product of the fused mix's output reads its kept twin, " + at);
             for (int k = 1; k < 3; ++k) {
                 const std::string of = (k == 1 ? "the fused mix's " : "a column alone's ") + std::string("%s are the chain's, ") + at;
@@ -6897,6 +6971,7 @@ int main(int argc, char** argv) {
             }
             hyper_mix_bits(*g);
             if (rocm_devices(2).size() == 2) hyper_mix_bits(*rocm_backend(1), g.get());
+            hc_join_bits(*g);
             moe_step_bits(*g);
             moe_rows_bits(*g);
             std::cout << (failures ? "backend-rocm twins: FAIL\n" : "backend-rocm twins: PASS\n");
@@ -6965,6 +7040,7 @@ int main(int argc, char** argv) {
         twin_checks::stream_twins(*g, Dtype::int8, rocm_take_launches, require);
         hyper_mix_bits(*g);
         if (rocm_devices(2).size() == 2) hyper_mix_bits(*rocm_backend(1), g.get());
+        hc_join_bits(*g);
         moe_step_bits(*g);
         twin_checks::delta_step_bits(*g, rocm_device(used[0]).caps, rocm_take_launches, require);
         moe_rows_bits(*g);

@@ -109,6 +109,25 @@ R9700 pair, Qwen3-8B Q8_0, f16, tg128 / pp512 in tok/s, head against main: one c
 | Flash-Next Q8_0 f16, six cards, layer split | 2253.4 | 2303.3 (+2.25%) | 39.02 | 42.58 (+9.14%) | +4.08% / -13.75% |
 
 Main and head ran twice a cell and the control once, interleaved on the same cards; the two prompt cells below main lie inside their controls' swing, and the six-card Flash-Next cell ran on a loaded host (main's first prompt round and the control's decode spread widely), with the head above main in both rounds. The docs and dead-code components pass on this record's tree; the hosted run is taken at this record head, and the stack lands by fast-forward of main to it.
+## Routed MoE stores and combine (2026-12-05, branch perf/qwen4-moe-down-r on main ddcd2ba33)
+
+**Goal:** Qwen4-MoE prompt passes on ROCm spend less in the routed gate/up stores and the routed down combine.
+**Done:** the routed tile and mid kernels write a routed entry's four adjacent outputs with one 16-byte store when the call has one part, does not add, has a multiple of four outputs and an aligned output (bits unchanged; non-routed kernels identical instructions on gfx906). `llmx_moe_combine4` sums a routed down four outputs a thread with 16-byte loads and stores where widths and alignment allow, `llmx_moe_combine` otherwise, same bits. Tests: `moe_checks::Moe::combine4` (backend-rocm and backend-cuda), `experts_tile` shifted-output bits and a required one-part f16 witness. Measured, Qwen4-35B-A3B Q4_K_M, two MI50s, width 2, int8, lookup on device, bench pp2048 medians: base 9fa14291e 3041.7, A1 3109.9 tok/s (+2.2%, m6, 6 rounds); m9 second round base 3013.8, A1 3091.0 tok/s; A1+A2 vs base: A1+A2 (0b16fa2c9) vs base, m10 on one card pair interleaved K P P K P K: bench pp2048 medians 3042.5 against 3131.8 tok/s (+2.9%); generate prompt tok/s p3 1936.1/1962.3, p15 2999.0/3071.5, p40 2326.5/2324.8, decode unchanged (83.4/83.7, 83.6/83.5, 76.4/76.3); serve with `--host-cache-bytes 0`, means of six rounds, prompt tok/s c1 p1503 1930.7/1967.8, c1 p2048 1991.4/2037.8, c4 p1503 765.6/809.9, c4 p2048 794.5/843.3, decode c1 83.1/82.7 and 76.0/76.6, c4 25.4/25.0 and 24.4/23.9 (medians 24.9/24.9 and 23.9/23.9); logits p3/p15/p40 identical to base (md5 55e52ebd, faff99e9, 73e3d064) and generated text identical on all three.
+**Done (stream narrow):** Q4_K and Q6_K run their 8-bit routed groups of 9 to 16 entries inside the 8-row stream launch, each group in the build of its range (`TwinKernels::stream_narrow`, `kStreamNarrow`), so `llmx_<type>_routed_stream16_8` is not launched for them; other types keep the separate launch. Bits unchanged; the stream kernels of the `int16dot` module are the same instructions as the research arm on gfx906. Test: `moe_checks` requires Q4_K/Q6_K int8 groups to take `routed_stream8` and no `routed_stream16_8`. Measured (research arm on 9fa14291e, Qwen4-35B-A3B Q4_K_M int8 tw2 2 MI50): bench pp1660 and pp2048 +2.6 to 2.8%, logits md5 unchanged.
+**Checked at the head (2026-12-06):** rebased onto ddcd2ba33 with no code conflict (the delta from d7ce56a24 is Vulkan hold code and docs, outside the ROCm build); CTest `backend-rocm` passes on the head build (`llmx 0.2.1+g446660718426`, same source); suite `docs` and `dead-code` pass on the rebased tree. Generated ids, Qwen4-35B-A3B Q4_K_M, two MI50s, width 2, int8, lookup on device, temperature 0, 64 tokens, prompts p15, p40 and p3: main d7ce56a24 and the head are equal on all three (md5 434e6db5, 3ee4c822, 3f3bbc80).
+Timing, same model and placement, three rotated rounds per arm on one card pair and timing cores, host load 49 to 81 throughout (contention monitor kept); bench in tok/s, serve with `--host-cache-bytes 0` on p2048 (prompt and decode tok/s, c4 aggregate tok/s):
+
+| cell | main d7ce56a24 r0 / r1 / r2 | head r0 / r1 / r2 | medians |
+|---|---|---|---|
+| bench pp512 | 1887.1 / 1888.8 / 1204.9 | 1968.3 / 1945.4 / 1973.6 | 1887.1 -> 1968.3 (+4.3%) |
+| bench pp2048 | 2417.4 / 2414.8 / 2414.9 | 2471.3 / 2460.5 / 2471.9 | 2414.9 -> 2471.3 (+2.3%) |
+| serve c1 prompt | 1669 / 1669 / 1669 | 1715 / 1715 / 1715 | +2.8% |
+| serve c1 decode | 80.48 / 80.79 / 78.59 | 80.56 / 79.95 / 80.64 | equal |
+| serve c4 aggregate | 17.25 / 17.30 / 17.33 | 17.83 / 17.95 / 17.89 | +3.4% |
+
+Main's r2 pp512 holds one 973 tok/s slice under load 80; it is kept, and the median does not use it. The head is slower in no cell, and the branch lands by fast-forward.
+**Left:** CUDA was compiled only (`llmx-backend-cuda-test` at 9aa39ffcd, rc 0), not run; the f16 witness ran 20 of 20 calls at 9aa39ffcd on one MI50.
+**Gotchas:** stacks with the group-layout change D2 by +0.3% (A1 3090.7, D2+A1 3100.1 tok/s); the CUDA int8 tile runs `k_mma`, which has no 16-byte store, so the witness counts the f16 class.
 
 ## Landing qwen4-mtp (2026-12-04, 2 commits on main fe0fa19cc, lands by fast-forward)
 

@@ -3156,7 +3156,19 @@ LLMX_KVEC {
     }
     unsigned long long before = 0;
     for (unsigned p = 0; p < pi; ++p) before += c.nout[p];
-    for (int j = 0; j < TJ; ++j)
+    // A routed entry's four outputs are adjacent (out_at), so one 16-byte store writes them when its row is 16-byte aligned; the values are the scalar path's.
+    const bool quad_store = ROUTED && TO == 4 && c.parts == 1 && !c.add && nout % 4 == 0 && ((unsigned long long)c.y[pi] & 15) == 0;
+    for (int j = 0; j < TJ; ++j) {
+        if constexpr (ROUTED && TO == 4) {
+            // oo is a multiple of 4: o0 is one of OUTS, and out_at(0) is tr * 4 outside the quads build.
+            static_assert(OUTS % 4 == 0 && !QUADS, "a quad store needs 4-aligned output tiles");
+            if (quad_store) {
+                const unsigned long long oo = o0 + out_at(0), bb = b0 + row_at(j);
+                if (oo >= nout || bb >= nrows) continue;
+                *(float4*)(c.y[pi] + ent[bb] * nout + oo) = make_float4(k_out<KT>(acc[0][j], c.f[pi]), k_out<KT>(acc[1][j], c.f[pi]), k_out<KT>(acc[2][j], c.f[pi]), k_out<KT>(acc[3][j], c.f[pi]));
+                continue;
+            }
+        }
         for (int i = 0; i < TO; ++i) {
             const unsigned long long oo = o0 + out_at(i), bb = b0 + row_at(j);
             if (oo >= nout || bb >= nrows) continue;
@@ -3167,6 +3179,7 @@ LLMX_KVEC {
                 *y = c.add ? *y + k_out<KT>(acc[i][j], c.f[pi]) : k_out<KT>(acc[i][j], c.f[pi]);
             }
         }
+    }
 }
 
 #if GPU_IMMA8
@@ -4098,8 +4111,13 @@ extern "C" __global__ void LLMX_WAVES_BOUNDS(kThreads, 3) llmx_q8_0_routed_tile8
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed_thin16(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const short* q, const float* dx) { q8_0_thin(c, q, dx, g); }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed_mid16(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const short* q, const float* dx) { q8_0_tile<short, 4, true, kMidRows>(c, q, dx, g); }
 // The routed prompt stream of a type's 8-bit twin, the groups of up to kStreamRows entries (routed_stream).
+// Q4_K's and Q6_K's also run the groups of kStreamRows + 1 to kNarrowRows in the same launch, each group in the build of its range (TwinKernels::stream_narrow).
+template <typename KT> constexpr bool kStreamNarrow = __is_same(KT, rq::Q4_K) || __is_same(KT, rq::Q6_K);
 #define LLMX_STREAM(name, KT) \
-    extern "C" __global__ void __launch_bounds__(kStreamLanes) name(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx) { routed_stream<KT>(c, g, q, dx); }
+    extern "C" __global__ void __launch_bounds__(kStreamLanes) name(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx) { \
+        routed_stream<KT>(c, g, q, dx); \
+        if constexpr (kStreamNarrow<KT>) routed_stream<KT, kStreamRows, kNarrowRows>(c, g, q, dx); \
+    }
 // Q8_0's 8-bit stream takes every group of up to kNarrowRows entries, in place of a stream to kStreamRows beside a narrow tile (docs/DEVICE-TUNING.md).
 extern "C" __global__ void __launch_bounds__(kStreamLanes) llmx_q8_0_routed_stream16(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const signed char* q, const float* dx) { routed_stream<rq::Q8_0, 0, kNarrowRows>(c, g, q, dx); }
 

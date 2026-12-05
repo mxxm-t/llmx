@@ -5621,6 +5621,41 @@ extern "C" __global__ void llmx_moe_combine(float* y, const float* part, const f
         }
     y[i] = y0[r * y0_stride + o] + s;
 }
+// llmx_moe_combine with four adjacent outputs a thread in 16-byte loads and stores, for n % 4 == 0, rows * k * n < 2^32 and 16-byte aligned y, y0 and part (combine_parts).
+// Each output keeps llmx_moe_combine's expressions and order; a slot without an expert is never used, its zero product selected away.
+extern "C" __global__ void llmx_moe_combine4(float* y, const float* part, const float* weights, const unsigned* ids, unsigned long long rows, unsigned long long n, unsigned k,
+                                             const float* y0, unsigned long long y0_stride) {
+    const unsigned nn = (unsigned)n, q = blockIdx.x * kThreads + threadIdx.x;
+    if ((unsigned long long)q * 4 >= rows * n) return;
+    const unsigned r = q * 4 / nn, o = q * 4 - r * nn;
+    float4 s = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    unsigned j = 0;
+    // Eight slots at a time, every load issued before the first sum.
+    for (; j + 8 <= k; j += 8) {
+        unsigned id[8];
+        float w[8];
+        float4 p[8];
+#pragma unroll
+        for (unsigned u = 0; u < 8; ++u) id[u] = ids[r * k + j + u], w[u] = weights[r * k + j + u];
+#pragma unroll
+        for (unsigned u = 0; u < 8; ++u) p[u] = id[u] != kNoExpert ? *(const float4*)(part + (r * k + j + u) * nn + o) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+#pragma unroll
+        for (unsigned u = 0; u < 8; ++u)
+            if (id[u] != kNoExpert) {
+                const float4 product = make_float4(w[u] * p[u].x, w[u] * p[u].y, w[u] * p[u].z, w[u] * p[u].w);
+                s = j + u == 0 ? product : make_float4(s.x + product.x, s.y + product.y, s.z + product.z, s.w + product.w);
+            }
+    }
+    for (; j < k; ++j)
+        if (ids[r * k + j] != kNoExpert) {
+            const float w = weights[r * k + j];
+            const float4 p = *(const float4*)(part + (r * k + j) * nn + o);
+            const float4 product = make_float4(w * p.x, w * p.y, w * p.z, w * p.w);
+            s = j == 0 ? product : make_float4(s.x + product.x, s.y + product.y, s.z + product.z, s.w + product.w);
+        }
+    const float4 b = *(const float4*)(y0 + (unsigned long long)r * y0_stride + o);
+    *(float4*)(y + (unsigned long long)q * 4) = make_float4(b.x + s.x, b.y + s.y, b.z + s.z, b.w + s.w);
+}
 
 // A grouped routed call's groups in the Vulkan grouping, a block an expert, the layout of `tab` in docs/src/backends-gpu.md, Kernel notes.
 // The grouping orders the work only: an entry's outputs are its one-column product in any group.

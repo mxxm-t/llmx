@@ -369,12 +369,30 @@ public:
             idled_ = false;
         }
     }
-    // With nothing to do the host tier's slabs are taken ahead, so a copy made later allocates none (grow_host); whether a step was taken.
+    // With nothing to do the host tier's slabs are taken ahead, so a copy made later allocates none (grow_host), made by run_growth once the lock is released; whether a step was taken.
     // A step waits for the last one's slabs to land on the stages' threads (growing_), so a request arriving meets one step there, not the whole tier, and the loop looks again a millisecond on (next_disk_bound).
     bool grow_ahead() {
         if (!host_growing_ || !jobs_.empty() || !follows_.empty() || !growing_.empty()) return false;
         host_growing_ = grow_host();
         return true;
+    }
+    // The step's slab work handed to the stages' threads, or run here where a stage has none (Scheduler::defer_item); by the scheduler's thread with its lock released, so a request arriving is not held behind the slabs.
+    // Run here for longer than kGrowSlow a kHostGrow slabs, the growth pauses for kHostQuiet, said on stderr.
+    void run_growth() {
+        std::vector<infer::Model::StageItem> items = std::move(growth_);
+        const size_t slabs = growth_slabs_;
+        growth_.clear();
+        growth_slabs_ = 0;
+        if (items.empty()) return;
+        const Clock::time_point began = Clock::now();
+        for (infer::Model::StageItem& it : items) defer_(std::move(it));
+        const Clock::time_point now = Clock::now();
+        if (now - began <= kGrowSlow * (long long)std::max<size_t>(1, (slabs + kHostGrow - 1) / kHostGrow)) return;
+        std::lock_guard<std::mutex> lk(m_);
+        grow_after_ = now + kHostQuiet;
+        host_growing_ = false;
+        std::fprintf(stderr, "server: idle host memory growth paused for %lld s, a step of %zu slabs took %.0f ms\n", (long long)kHostQuiet.count(), slabs,
+                     std::chrono::duration<double, std::milli>(now - began).count());
     }
     // The ids a conversation's next turn begins with, for a job to read (Scheduler::follow); under the lock.
     void follow(const std::shared_ptr<Request>& r, std::vector<uint32_t> ids, bool whole) { follows_.push_back(Follow{r, std::move(ids), whole}); }
@@ -1628,6 +1646,9 @@ private:
     // How long after idle slabs went back the pool takes none ahead: a host short again a second later means something else is taking memory, and slabs taken in between only go back again.
     static constexpr std::chrono::seconds kHostQuiet{30};
     Clock::time_point host_quiet_{};      // when idle growth may start again after the last give-back, under the lock
+    // A step's slabs made on the scheduler's thread slower than this a kHostGrow of them pause the growth (run_growth): the host is short or compacting its memory, and a request would wait behind the next step.
+    static constexpr std::chrono::milliseconds kGrowSlow{250};
+    Clock::time_point grow_after_{};      // when idle growth may start again after a slow step, under the lock
     size_t host_run_bytes_ = 0;           // the bytes given back since a run of give-backs began, said once it has ended
     Clock::time_point host_run_since_{};
     size_t host_alive_ = 0, host_yielded_ = 0;   // the pool's slabs alive at the last look and the bytes given back since the start, under the lock
@@ -1712,6 +1733,8 @@ private:
     };
     std::vector<Held> held_;
     std::vector<infer::HostHistory> growing_;   // the scheduler thread's, the idle growth's probes whose slabs are still being made on the stages' threads
+    std::vector<infer::Model::StageItem> growth_;   // the scheduler thread's, the step's slab work not yet handed on, which run_growth hands on once the lock is released
+    size_t growth_slabs_ = 0;                       // the scheduler thread's, the fresh slabs that work makes
     bool promotion_waits_ = false;   // a promotion this round waited for its copy to retire on the devices, so the round looks again soon (next_disk_bound)
     bool copy_waits_ = false;        // a disk write this round waited for its copy to host memory to land, so the round looks again soon (next_disk_bound)
     bool copy_asked_ = false;        // a write flush_one asked for waits for its copy, so the idle writes are not done
@@ -1764,7 +1787,8 @@ inline bool Cache::grow_host() {
             probes.emplace_back();
             std::vector<size_t> deferred;
             model_.alloc_host(n, probes.back(), host_cap_ + parked_held(), true, 0, true, defer_ ? &deferred : nullptr, defer_ ? &defer_ : nullptr);
-            if (defer_) model_.grow_slabs(probes.back(), deferred, defer_);
+            if (defer_) model_.grow_slabs(probes.back(), deferred, [this](infer::Model::StageItem it) { growth_.push_back(std::move(it)); });
+            for (const size_t k : deferred) growth_slabs_ += k;
             room -= std::min(room, probes.back().held);
         }
     } catch (const std::exception&) {}
@@ -1798,7 +1822,7 @@ inline void Cache::host_pressure() {
                      std::chrono::duration<double>(host_quiet_ - kHostQuiet - host_run_since_).count());
         host_run_bytes_ = 0;
     }
-    host_growing_ = !freed && now >= host_quiet_;
+    host_growing_ = !freed && now >= host_quiet_ && now >= grow_after_;
 }
 
 // A resumed request's own donor, the one its pause left, when nothing has evicted it; donors_.size() when there is none.

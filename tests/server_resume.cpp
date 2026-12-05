@@ -5558,6 +5558,8 @@ void host_growth_one_step(const gguf::GGUFModel& weights) {
                                    " was still to be made, against that step alone");
         steps += took ? 1 : 0;
         require(steps <= tier, what + ": more steps than the tier's slabs");
+        require(held.empty(), what + ": a step's slab work was handed on under the lock");
+        cache.run_growth();
         std::vector<infer::Model::StageItem> run = std::move(held);
         held.clear();
         for (infer::Model::StageItem& it : run) it.run();

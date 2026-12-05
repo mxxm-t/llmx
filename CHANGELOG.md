@@ -88,6 +88,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 
+- An idle `serve` no longer holds its lock while it takes host cache memory ahead, which kept new requests waiting up to 42 s ([server](docs/src/server.md)).
 - `serve` without `--kv-tokens` places lookup tables on the devices before sizing the KV pool, which keeps at least 8192 tokens ([serve](docs/USAGE.md)).
 - GGUFs with norms or tables in BF16 or F16, such as ggml-org's Qwen4, load ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - Qwen4-MoE files without a gate key take the released model's sigmoid gate ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).

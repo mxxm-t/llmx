@@ -682,8 +682,18 @@ public:
     void run() {
         if (stage_ms) record_.priced = stage_ms;
         std::vector<std::shared_ptr<Request>> active;   // in order of first admission
+        // Destroyed after the lock below, also where its block is left by the stop or a throw: the idle growth's slabs are made outside the lock (Cache::run_growth).
+        struct Growth {
+            Cache& cache;
+            ~Growth() {
+                try {
+                    cache.run_growth();
+                } catch (...) {}
+            }
+        };
         for (;;) {
             {
+                const Growth growth{cache_};
                 std::unique_lock<std::mutex> lk(m_);
                 cache_.note_room(active);
                 if (live_requested_ || (live_.total && !active_count_.load() && queue_.empty() && paused_.empty())) snapshot_requests(active);

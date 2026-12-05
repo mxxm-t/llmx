@@ -9,7 +9,21 @@
 **Gates on the loader fix (head 4a9e1956b on main ac896a6a7, ROCm and CPU builds; main's delta to dfbdc10b8 is Markdown only, so they carry forward).** CTest CPU 94/94 (one listed skip) and ROCm 107/107 (`server-resume-device` skips; the gate tool also lists `rocm-isa`'s gfx942 and gfx1151 skips, which this gfx906-only build does not hold). Suite on the CPU and on `rocm:0`: 54 components pass each; `docs` failed on this branch's long CHANGELOG line, now one line. Qwen3-0.6B Q8_0 ids and logits identical to main on the CPU (f32, auto) and on `rocm:0` (f16, int8, 2k and 16k prompts); Qwen4-35B-A3B Q4_K_M logits, generate and a 2k prompt identical to main over two MI50s at tensor width 2, int8 and f16, and on the CPU.
 ggml-org's Qwen4-35B-A3B Q8_0 over two MI50s at tensor width 2: loads (45.63 GiB read direct) and generates, 70.37 tok/s f16 and 117.45 tok/s int8 with its MTP Q8_0 sidecar; main refuses the file. No GPU fault in the kernel log. Against the test rig's own Q8_0 conversion, greedy 256 tokens on three prompts: one identical, two diverge early with coherent text; the files differ (ggml-org stores `per_layer_token_embd` as IQ4_NL and 133 tensors in BF16), so this is a coherence check, not identity.
 
-**At this head.** The two branches stack without conflict; ROCm and CPU builds of code head 5da105d9d: CTest CPU 94/94 and ROCm 107/107 on an MI50 (the same skips as above); suite `docs` and `dead-code` pass at this record head. The hosted run is taken at this record head, and main is fast-forwarded to it.
+**At this head.** The two branches stack without conflict; ROCm and CPU builds of code head 5da105d9d: CTest CPU 94/94 and ROCm 107/107 on an MI50 (the same skips as above); suite `docs` and `dead-code` pass at this record head. The hosted run is taken at this record head, c4f8128ee; the timing paragraph below follows it as Markdown only, and main is fast-forwarded to the commit that adds it.
+
+**Timing** (two MI50s, ROCm, tensor width 2, `--dtype int8`, Qwen4-35B-A3B Q4_K_M; gfx906-only builds of main ac896a6a7, `llmx 0.2.1+gac896a6a7494`, and of the loader head 4a9e1956b, `llmx 0.2.1+g4a9e1956bae5`, made the same way from archived trees; per cell a warm-up, then main, head, a control build of main, head, main on the same cards; tok/s per round).
+The bench cell runs `bench --p 2048 --n 512 --r 3`; the generate cell runs `generate` of 256 tokens on the real 269-token prompt with lookup rows on the device and the model's page cache dropped.
+The generate cell's first take gave its cards back before its first timed run because the timing cores were busy, and its retry is the one below.
+
+| cell | main 1 / 2 | head 1 / 2 | control |
+|---|---|---|---|
+| bench pp2048 | 2408.21 / 2433.61 | 2434.00 / 2431.93 | 2429.99 |
+| bench tg512 | 84.68 / 85.19 | 84.94 / 85.30 | 84.69 |
+| generate pp, 269 tokens | 1405.37 / 1403.74 | 1356.35 / 1404.50 | 1403.20 |
+| generate tg, 256 tokens | 82.87 / 82.73 | 82.58 / 81.47 | 82.49 |
+
+No real loss: the head's first generate pp round and its second generate tg round are single-run swings, each matched by the head's other round, and the bench's 512-token tg is equal to main or better.
+The change touches the loader and the server's admission path, not the decode kernels.
 
 ## Landing stack land-20261205 (2026-12-05, 10 commits on main d708f9b9b, lands by fast-forward)
 

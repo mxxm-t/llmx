@@ -351,6 +351,7 @@ struct Moe {
     // T - 1 rows take the row builds, and the two extents are different row classes.
     void experts_tile(Backend& g, Backend& c) {
         const size_t n_expert = 16, k = 4, ff[2] = {256, 200}, most = 2 * 128;   // twice the widest tile extent of tile_from_at
+        size_t quad_calls = 0, quad_one_part = 0;
         const std::vector<std::pair<uint32_t, size_t>> kinds = {{quant::GGML_TYPE_Q8_0, 2560}, {quant::GGML_TYPE_Q8_0, 2080}, {quant::GGML_TYPE_Q4_K, 2560}, {quant::GGML_TYPE_Q5_K, 2560},
                                                                 {quant::GGML_TYPE_Q6_K, 2560}, {quant::GGML_TYPE_Q4_0, 2560}, {quant::GGML_TYPE_Q4_1, 2560}, {quant::GGML_TYPE_Q5_0, 2560}, {quant::GGML_TYPE_Q5_1, 2560}, {quant::GGML_TYPE_IQ4_NL, 2560}, {quant::GGML_TYPE_MXFP4, 2560},
                                                                 {quant::GGML_TYPE_Q4_0, 2080}, {quant::GGML_TYPE_IQ4_XS, 2560}, {quant::GGML_TYPE_IQ2_XXS, 2560}, {quant::GGML_TYPE_IQ2_XS, 2560}, {quant::GGML_TYPE_IQ2_S, 2560},
@@ -377,7 +378,7 @@ struct Moe {
             auto xb = g.adopt(x.data(), x.size() * 4), tb = g.adopt(wts.data(), wts.size() * 4);
             for (Dtype dt : {Dtype::f16, Dtype::int8}) {
                 const std::string at = name + " " + std::to_string(nin) + ", " + dtype_name(dt);
-                const std::string tile = "llmx_" + tname + "_routed_tile" + (dt == Dtype::int8 ? "8" : "16"), narrow = "llmx_" + tname + (dt == Dtype::int8 ? (tname == "q8_0" ? "_routed_stream16" : "_routed_stream16_8") : (tname == "q8_0" ? "_routed_thin16" : "_routed_narrow16"));
+                const std::string tile = "llmx_" + tname + "_routed_tile" + (dt == Dtype::int8 ? "8" : "16"), narrow = "llmx_" + tname + (dt == Dtype::int8 ? (tname == "q8_0" ? "_routed_stream16" : tname == "q4_k" || tname == "q6_k" ? "_routed_stream8" : "_routed_stream16_8") : (tname == "q8_0" ? "_routed_thin16" : "_routed_narrow16"));
                 for (bool down : {false, true}) {
                     const size_t from = tile_from_at(type, dt, down);
                     require(g.row_class(from - 1) != g.row_class(from), at + (down ? ", down" : ", gate and up") + ": extents " + std::to_string(from - 1) + " and " + std::to_string(from) + " are different row classes");
@@ -395,23 +396,31 @@ struct Moe {
                     require(tile_groups_cover(idv, half_rows, k, n_expert), at + ": the calls at extents " + std::to_string(rows) + " and " + std::to_string(half_rows) + " hold groups of both builds, of 1, 7, 15, 16 and 17 entries wide at twice the extent");
                     auto ib = g.adopt(idv.data(), idv.size() * 4);
                     // A call over rows [first, first + count) as one prompt of that extent, or with `decode` generated rows ahead of the prompt, into outputs filled with 7.
-                    const auto call = [&](size_t first, size_t count, size_t decode, std::string& ran) {
+                    const auto call = [&](size_t first, size_t count, size_t decode, std::string& ran, size_t shift = 0) {
                         std::vector<RowRun> runs;
                         for (size_t r = 0; r < decode; ++r) runs.push_back({r + 1, 1});
                         if (count > decode) runs.push_back({count, count - decode});
-                        const std::vector<float> fill(count * k * 256, 7.0f);
-                        auto ga = g.adopt(fill.data(), count * k * ff[0] * 4), gu = g.adopt(fill.data(), count * k * ff[1] * 4);
+                        const std::vector<float> fill(count * k * 256 + 4, 7.0f);
+                        auto ga = g.adopt(fill.data(), (count * k * ff[0] + shift) * 4), gu = g.adopt(fill.data(), (count * k * ff[1] + shift) * 4);
                         const Backend::Routing routing{{ib.get(), first * k}, {tb.get(), first * k}, k, n_expert};
                         launches(g);
-                        g.matmul_experts({Projection{{type, {wb[0].get(), 0}}, {ga.get(), 0}, ff[0]}, Projection{{type, {wb[1].get(), 0}}, {gu.get(), 0}, ff[1]}}, {xb.get(), first * nin}, nin, count, routing,
-                                         RowRuns{runs.data(), runs.size()}, dt);
+                        g.matmul_experts({Projection{{type, {wb[0].get(), 0}}, {ga.get(), shift}, ff[0]}, Projection{{type, {wb[1].get(), 0}}, {gu.get(), shift}, ff[1]}}, {xb.get(), first * nin}, nin, count,
+                                         routing, RowRuns{runs.data(), runs.size()}, dt);
                         ran.clear();
                         for (const auto& [kn, v] : launches(g)) ran += (ran.empty() ? "" : "+") + kn;
-                        return std::array<std::vector<float>, 2>{read(g, *ga, count * k * ff[0]), read(g, *gu, count * k * ff[1])};
+                        return std::array<std::vector<float>, 2>{read(g, *ga, count * k * ff[0], shift), read(g, *gu, count * k * ff[1], shift)};
                     };
                     std::string ran;
                     const auto whole = call(0, rows, 0, ran);
                     require(tiled_alone(ran), at + ": a " + std::to_string(rows) + "-row prompt takes the grouping, " + tile + " and " + narrow + " alone, ran " + ran);
+                    // The 16-bit class of the types other than Q8_0 runs the vector tile body on every build, whose aligned rows in one part, no llmx_tile_reduce, take the 16-byte stores (kernels/int16.gpu, quad_store).
+                    if (type != quant::GGML_TYPE_Q8_0 && dt == Dtype::f16) {
+                        ++quad_calls;
+                        if (ran.find("llmx_tile_reduce") == std::string::npos) ++quad_one_part;
+                    }
+                    // Outputs one float on keep the routed tile's scalar stores.
+                    const auto shifted = call(0, rows, 0, ran, 1);
+                    require(same(shifted[0], whole[0]) && same(shifted[1], whole[1]), at + ": outputs one float on give the aligned outputs' bits, ran " + ran);
                     call(0, from - 1, 0, ran);
                     require(ran.find("routed_tile") == std::string::npos, at + ": a " + std::to_string(from - 1) + "-row prompt takes the row builds, ran " + ran);
                     call(0, from, 0, ran);
@@ -510,6 +519,8 @@ struct Moe {
                 }
             }
         }
+        std::printf("moe: experts_tile's aligned f16 gate and up ran in one part, the routed tile's 16-byte stores, in %zu of %zu calls\n", quad_one_part, quad_calls);
+        require(quad_one_part > 0, "experts_tile: an aligned f16 gate and up call runs the routed tile in one part, the 16-byte stores");
     }
 
     // The routed builds by group: experts of 1 to 33 entries each side of every build's range and every narrow quad, an empty expert between, every type in f16 and int8.
@@ -556,9 +567,9 @@ struct Moe {
                 };
                 std::string ran;
                 const std::vector<float> all = call(ids, ran);
-                const bool narrow = dt == Dtype::int8 && type != quant::GGML_TYPE_Q8_0, streams = dt == Dtype::int8 && type == quant::GGML_TYPE_MXFP4;
+                const bool narrow = dt == Dtype::int8 && type != quant::GGML_TYPE_Q8_0 && type != quant::GGML_TYPE_Q4_K && type != quant::GGML_TYPE_Q6_K, streams = dt == Dtype::int8 && type == quant::GGML_TYPE_MXFP4;
                 const bool q8 = type == quant::GGML_TYPE_Q8_0;
-                require(ran.find(narrow ? "_routed_stream16_8" : q8 ? (dt == Dtype::f16 ? "_routed_thin" : "_routed_stream16") : "_routed_narrow") != std::string::npos && ran.find("_routed_tile") != std::string::npos && (ran.find(q8 ? "_routed_stream16" : "_routed_stream8") != std::string::npos) == (dt == Dtype::int8),
+                require((dt == Dtype::int8 && !q8 && !narrow && type != quant::GGML_TYPE_MXFP4 ? ran.find("_routed_stream16_8") == std::string::npos : ran.find(narrow ? "_routed_stream16_8" : q8 ? (dt == Dtype::f16 ? "_routed_thin" : "_routed_stream16") : "_routed_narrow") != std::string::npos) && ran.find("_routed_tile") != std::string::npos && (ran.find(q8 ? "_routed_stream16" : "_routed_stream8") != std::string::npos) == (dt == Dtype::int8),
                         at + ": a " + std::to_string(rows) + "-row prompt takes the routed tile and the narrow build, the stream in int8 only, ran " + ran);
                 require(type == quant::GGML_TYPE_Q8_0 || (ran.find(streams ? "_routed_stream32_8" : "_routed_mid") != std::string::npos && (ran.find("_routed_thin") != std::string::npos) == (dt == Dtype::f16 && type == quant::GGML_TYPE_MXFP4)),
                         at + ": a K-type's groups of 17 to 32 entries take its mid build, and MXFP4's of up to 8 its thin build in f16, ran " + ran);
@@ -602,8 +613,9 @@ struct Moe {
                 const auto expect = [&](size_t n) -> std::string {
                     const bool narrow = dt == Dtype::int8 && ktype, streams = dt == Dtype::int8 && type == quant::GGML_TYPE_MXFP4;
                     const bool q8f16 = type == quant::GGML_TYPE_Q8_0 && dt == Dtype::f16, q8i8 = type == quant::GGML_TYPE_Q8_0 && dt == Dtype::int8;
-                    // Q8_0's 8-bit stream takes every group of up to 16 entries, as it has no 8-bit narrow tile.
-                    return q8i8 && n <= 16 ? "stream16" : n <= 8 ? (dt == Dtype::int8 ? "stream8" : type == quant::GGML_TYPE_MXFP4 || q8f16 ? "thin" : "narrow") : n <= 16 ? (narrow ? "stream16" : q8f16 ? "thin" : "narrow") : n <= 32 && (ktype || q8f16) ? (streams ? "stream32" : "mid") : "tile";
+                    // Q8_0's 8-bit stream takes every group of up to 16 entries, as it has no 8-bit narrow tile; Q4_K's and Q6_K's 8-row stream launch runs their groups of 9 to 16 too.
+                    const bool stream_narrow = dt == Dtype::int8 && (type == quant::GGML_TYPE_Q4_K || type == quant::GGML_TYPE_Q6_K);
+                    return q8i8 && n <= 16 ? "stream16" : n <= 8 ? (dt == Dtype::int8 ? "stream8" : type == quant::GGML_TYPE_MXFP4 || q8f16 ? "thin" : "narrow") : n <= 16 ? (stream_narrow ? "stream8" : narrow ? "stream16" : q8f16 ? "thin" : "narrow") : n <= 32 && (ktype || q8f16) ? (streams ? "stream32" : "mid") : "tile";
                 };
                 const auto call = [&](const std::string& only) {
                     const std::vector<uint32_t> fill(rows * ff, sentinel);
@@ -678,6 +690,58 @@ struct Moe {
                             ok = ok && !std::memcmp((const void*)&sum, &got[r * nout + o], 4);
                         }
                     require(ok, std::string(quant::storage_type(type)->name) + " routed down of " + std::to_string(rows) + " rows, " + dtype_name(dt) + ": Y plus the slots in order, bit for bit");
+                }
+            }
+        }
+    }
+
+    // llmx_moe_combine4 against llmx_moe_combine, bit for bit: five prompt rows of eight Q8_0 entries, every slot set and slots 0 and 5 of each row empty, into y and from a zero row.
+    // The empty slots' parts hold NaN from an earlier call; 2304 outputs into a 16-byte aligned y take the four-wide build, the same y one float on and 2302 outputs take the scalar one.
+    void combine4(Backend& g) {
+        const auto count = [&](const std::map<std::string, size_t>& m, const std::string& name) { return m.count(name) ? m.at(name) : size_t(0); };
+        const size_t n_expert = 16, k = 8, nin = 1088, rows = 5;
+        const RowRun run[1] = {{rows, rows}};
+        std::vector<float> wk(rows * k);
+        for (size_t i = 0; i < wk.size(); ++i) wk[i] = 0.31f - 0.07f * float(i % 9) + 0.013f * float(i / 9);
+        const std::vector<float> xk = row_classes::values(rows * k * nin, 960), nan(rows * k * nin, std::nanf(""));
+        auto wkb = g.adopt(wk.data(), wk.size() * 4), xkb = g.adopt(xk.data(), xk.size() * 4), nanb = g.adopt(nan.data(), nan.size() * 4);
+        std::vector<uint32_t> all(rows * k);
+        for (size_t i = 0; i < all.size(); ++i) all[i] = uint32_t((i * 5 + i / k + 3) % n_expert);
+        auto allb = g.adopt(all.data(), all.size() * 4);
+        for (const size_t ff : {size_t(2304), size_t(2302)}) {
+            const std::vector<uint8_t> e = q8_matrix(nin, n_expert * ff, uint32_t(nin + ff));
+            auto ea = g.adopt(e.data(), e.size());
+            const std::vector<float> zero(ff, 0.0f), ybase = row_classes::values(rows * ff, 961);
+            auto zb = g.adopt(zero.data(), zero.size() * 4);
+            for (const bool empty : {false, true}) {
+                std::vector<uint32_t> ids = all;
+                if (empty)
+                    for (size_t r = 0; r < rows; ++r) ids[r * k] = ids[r * k + 5] = Backend::kNoExpert;
+                auto idb = g.adopt(ids.data(), ids.size() * 4);
+                for (const bool into : {false, true}) {
+                    std::vector<float> got[2];
+                    for (const size_t shift : {size_t(0), size_t(1)}) {
+                        const std::string of = std::to_string(ff) + " outputs" + (shift ? " one float on" : "") + (empty ? ", slots 0 and 5 empty" : "") + (into ? ", into y" : "");
+                        auto yd = g.alloc((rows * ff + 4) * 4);
+                        g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {ea.get(), 0}}, {nanb.get(), 0}, {yd.get(), 0}, nin, ff, rows, {{allb.get(), 0}, {wkb.get(), 0}, k, n_expert}, {run, 1}, Dtype::f16,
+                                             zb.get());
+                        bool planted = true;
+                        for (const float v : read(g, *yd, rows * ff)) planted = planted && std::isnan(v);
+                        require(planted, "a routed down of NaN rows leaves NaN in every part before " + of);
+                        g.write(*yd, shift * 4, ybase.data(), rows * ff * 4);
+                        launches(g);
+                        g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {ea.get(), 0}}, {xkb.get(), 0}, {yd.get(), shift}, nin, ff, rows, {{idb.get(), 0}, {wkb.get(), 0}, k, n_expert}, {run, 1}, Dtype::f16,
+                                             into ? nullptr : zb.get());
+                        const auto l = launches(g);
+                        const bool four = ff % 4 == 0 && shift == 0;
+                        require(count(l, "llmx_moe_combine4") == (four ? 1u : 0u) && count(l, "llmx_moe_combine") == (four ? 0u : 1u),
+                                std::string("a routed down of ") + of + " takes " + (four ? "llmx_moe_combine4" : "llmx_moe_combine"));
+                        got[shift] = read(g, *yd, rows * ff, shift);
+                        bool finite = true;
+                        for (const float v : got[shift]) finite = finite && std::isfinite(v);
+                        require(finite, "a routed down of " + of + " reads no empty slot's part");
+                    }
+                    require(same(got[0], got[1]), "llmx_moe_combine4 gives llmx_moe_combine's bits, " + std::to_string(ff) + " outputs" + (empty ? ", slots 0 and 5 empty" : "") + (into ? ", into y" : ""));
                 }
             }
         }

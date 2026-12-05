@@ -109,6 +109,7 @@ struct VulkanLifetimeTest {
     }
     static uint64_t hold_last(VulkanBackend& b) { return b.hold_.last; }
     static bool hold_refused(VulkanBackend& b) { return b.hold_.refused; }
+    static const char* hold_read(VulkanBackend& b) { return b.hold_.load ? "volatile load" : "atomic"; }
     // Every submission retired, nothing open and no wait left for a next submission.
     static bool idle(VulkanBackend& b) {
         VkSemaphoreWaitInfo wi{};
@@ -397,7 +398,7 @@ int hold_timing_checks(int device) {
     std::cout << "hold timing: " << backend::VulkanLifetimeTest::device(b)->caps.device << ", uncached host memory " << backend::VulkanLifetimeTest::device(b)->uncached_memory << "\n";
     // A device whose shaders read its clock keeps its hold: a refused hold queues none, and the timings below would pass with no hold at all.
     const bool kept = !backend::VulkanLifetimeTest::hold_refused(b);
-    std::cout << "hold kept by a device whose shaders read its clock: " << kept << (kept ? " PASS\n" : " FAIL\n");
+    std::cout << "hold kept by a device whose shaders read its clock: " << kept << ", release read with " << backend::VulkanLifetimeTest::hold_read(b) << (kept ? " PASS\n" : " FAIL\n");
     if (!kept) return 1;
     int failures = 0;
     std::vector<double> release, plain;
@@ -445,6 +446,9 @@ int hold_timing_checks(int device) {
         std::cout << "hold never released: ended " << ended << " after " << took << " ms" << (ok ? " PASS\n" : " FAIL\n");
         if (!ok) ++failures;
     }
+    const bool still = !backend::VulkanLifetimeTest::hold_refused(b);
+    std::cout << "hold still kept at the end: " << still << ", release read with " << backend::VulkanLifetimeTest::hold_read(b) << (still ? " PASS\n" : " FAIL\n");
+    if (!still) ++failures;
     b.hold_between_submissions(false);
     return failures;
 }

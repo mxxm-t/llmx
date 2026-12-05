@@ -1468,7 +1468,17 @@ public:
         }
         if (!hold_.timeline) {
             hold_setup();
-            if (!hold_seen()) {
+            // A volatile load first, since the atomic missed the host's release on the R9700, then an atomic where the load misses it (docs/src/backends-vulkan.md).
+            // A probe that throws leaves the device refusing, so no later call holds unprobed.
+            bool seen = false;
+            try {
+                hold_.load = true;
+                seen = hold_seen() || (hold_.load = false, hold_seen());
+            } catch (...) {
+                hold_.refused = true;
+                throw;
+            }
+            if (!seen) {
                 std::fprintf(stderr, "vulkan: %s keeps no hold between submissions, a hold not seeing its release\n", dev_->caps.device.c_str());
                 hold_.refused = true;
                 return;
@@ -1644,7 +1654,7 @@ public:
         if (open_ && chunk_) flush();
     }
 
-    // Every hold queued so far ends: the release counter takes the last hold's sequence, which the spinning hold reads with an atomic.
+    // Every hold queued so far ends: the release counter takes the last hold's sequence, which the spinning hold reads with a volatile load or an atomic.
     void hold_release() {
         if (!hold_.pending) return;
         hold_released();
@@ -1658,12 +1668,17 @@ public:
     }
 
     // A submission of the hold's kernel in the next slot, its wait, recording and call the submitter's where there is one, after the work handed over before it.
-    // A hold its bound ended though released promptly shows a device missing releases while spinning, which hold_seen can pass by chance, so the device keeps no more holds.
+    // A hold its bound ended though released promptly shows a device missing releases while spinning, which hold_seen can pass by chance, so the device turns to the other read or keeps no more holds.
     void hold_queue() {
         const uint32_t bounded = reinterpret_cast<const std::atomic<uint32_t>*>(hold_.word->mapped())[1].load(std::memory_order_relaxed);
         if (bounded != hold_.bounded) {
             hold_.bounded = bounded;
-            if (hold_.prompt[bounded % kHoldsKept] == bounded) {
+            // A load that missed a release gives way to the atomic, which setup did not try, and the holds already queued with the load do not count against it.
+            if (hold_.prompt[bounded % kHoldsKept] == bounded && hold_.load) {
+                std::fprintf(stderr, "vulkan: %s reads the hold's release with an atomic from now on, a released hold running to its bound\n", dev_->caps.device.c_str());
+                hold_.load = false;
+                hold_.last_load = hold_.seq;
+            } else if (hold_.prompt[bounded % kHoldsKept] == bounded && uint32_t(hold_.last_load - bounded) >= kHolds) {
                 std::fprintf(stderr, "vulkan: %s keeps no more holds between submissions, a released hold running to its bound\n", dev_->caps.device.c_str());
                 hold_.refused = true;
                 hold_.on = false;
@@ -1674,7 +1689,7 @@ public:
         const Kernel& k = kernel(K_HOLD, 0);
         const uint64_t value = hold_.last + 1;
         const uint32_t seq = hold_.seq + 1;
-        auto queue_hold = [this, i, value, seq, pipeline = k.pipeline, layout = k.layout] {
+        auto queue_hold = [this, i, value, seq, timed = hold_.load ? 3u : 1u, pipeline = k.pipeline, layout = k.layout] {
             // The slot's last hold queued, read where the calls are made, so a hold given up after a failure is not waited for.
             const uint64_t before = hold_.queued[i];
             if (before) {
@@ -1698,7 +1713,7 @@ public:
             w.descriptorCount = 1;
             w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
             w.pBufferInfo = &released;
-            const uint32_t pc[3] = {seq, hold_.ticks, 1};
+            const uint32_t pc[3] = {seq, hold_.ticks, timed};
             dev_->fn.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
             dev_->fn.vkCmdPushDescriptorSetKHR(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &w);
             dev_->fn.vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
@@ -3205,6 +3220,8 @@ private:
     struct {
         bool on = false;                        // some holder remains
         bool refused = false;                   // the device keeps no hold, without a device clock or a hold seeing its release, and said so
+        bool load = false;                      // the hold reads the release with a volatile load, which saw it at setup (hold_seen), else with an atomic
+        uint32_t last_load = 0;                 // the last hold queued with the load, when a missed release turned the device to the atomic; the kHolds holds up to it do not count against the atomic
         size_t holders = 0;
         VkCommandBuffer cmds[kHolds] = {};
         VkCommandPool pool = VK_NULL_HANDLE;    // the holds' own, apart from the ring's

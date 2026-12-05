@@ -154,9 +154,12 @@ The first three come before the class; the others define members the class decla
   where it offers one (VK_AMD_device_coherent_memory's device-uncached host
   memory, `Device::uncached_memory`); the next submission's `prepare` writes
   the last hold's sequence there before it submits, and the hold, reading it
-  with an atomic, ends within a fraction of a millisecond; where the device
-  offers no such type, as RADV on an MI50, host memory the CPU does not
-  cache serves, and the atomic sees the write there too. The hold given
+  with a volatile load or an atomic, ends within a fraction of a millisecond;
+  where the device offers no such type, host memory the CPU does not cache
+  serves. Each read misses the host's write on some
+  driver (`shaders/hold.comp`), so setup probes the load first and the
+  atomic where the load misses (`hold_seen`), and the device keeps the read
+  that saw its release (`hold_.load`). The hold given
   back is followed by a submission, at whose start the release is seen at
   once, where the atomic alone took up to 3 ms on an MI50. The
   backend's own flushes (a chunk, an upload, a read, `sync`) release a pending
@@ -182,9 +185,13 @@ The first three come before the class; the others define members the class decla
   probe of twelve, so `hold_queue` also reads the bound word before each
   hold: a hold that ran to its bound although its release came within 10 ms
   of its queueing (`hold_released` remembers the last 16 such holds) missed
-  a release a working device sees within a few milliseconds, and the device
-  keeps no more holds and says so once. A wrong pass then costs one bounded
-  wait; a hold its bound ends while the host is idle was released late and
+  a release a working device sees within a few milliseconds: a device on the
+  load turns to the atomic, the holds already queued with the load not
+  counting against it (at most the 4 slots' holds are in flight, so those
+  within 4 of the last load hold are passed over), and one on the atomic
+  keeps no more holds; each says so once. A probe that throws leaves the
+  device refusing holds. A wrong pass then costs one bounded wait on the
+  atomic and up to two on the load; a hold its bound ends while the host is idle was released late and
   counts for nothing. The 100 ms are counted in
   the clock's ticks at the timestamp period, the drivers feeding both from
   one reference clock. The hold's command buffers, timeline, release counter
@@ -657,16 +664,21 @@ From the comment at line 2:
 ### `src/backends/vulkan/shaders/hold.comp`
 
 A held queue's wait between submissions: one invocation reads the release
-counter with `atomicAdd(released, 0)` until it reaches the hold's sequence
+counter, with a volatile load where the push constant's bit 1 is set and
+with `atomicAdd(released, 0)` otherwise, each in a loop of its own and the
+load through a second, volatile declaration of the same binding, until it reaches the hold's sequence
 (compared as a signed difference, so the counter may wrap), or until the
 low word of `clockRealtime2x32EXT` has advanced the push constant's ticks
-from the first read. A plain load did not do: on the Radeon VII under the
-AMD proprietary driver a `coherent volatile` load, scalar or vector, never
-saw the host's write even in device-uncached memory, every hold running to
-its bound, while the atomic saw it within 0.3 ms; on an MI50 under RADV a
-load saw it only once the next submission's start invalidated the L2, and
-the atomic within 0.1 ms with or without one.
-Where the third push constant is set, as for the backend's own holds but not the expert ring's, a hold its release ends writes the ticks it had spun to the word after `bounded`, which `hold_seen` reads.
+from the first read. Neither read does everywhere: on the Radeon VII under the
+AMD Windows driver the load never sees the host's write even in
+device-uncached memory, so setup takes the atomic, which `--hold` times at
+p50 0.15 ms and p99 0.49 ms per release; on two R9700 cards under the same
+driver the atomic missed the release, the hold was refused and decode ran
+at the idle clock, while the load sees it at p50 0.15 to 0.16 ms and p99
+0.30 to 0.34 ms; on two MI50s under RADV in the image of `docker/Dockerfile`,
+with device-uncached memory, setup takes the load, at p50 0.06 ms and p99
+0.12 to 0.17 ms.
+Where the third push constant's bit 0 is set, as for the backend's own holds but not the expert ring's, which keeps the atomic, a hold its release ends writes the ticks it had spun to the word after `bounded`, which `hold_seen` reads.
 
 ### `src/backends/vulkan/shaders/flag_push.comp`
 

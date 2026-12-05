@@ -103,6 +103,32 @@ CUDA build and its CTest 4/4 (`gpu-core`, `gpu-port`, `cuda-sass`, `cuda-driver`
 Timing, Qwen4-35B-A3B Q4_K_M over two MI50s with ROCm, tg128: 69.98 tok/s against main's 70.16 at depth 0 (-0.26%, inside the spread) and 63.24 against 63.33 at depth 16384; the `kv_index_scores` profile is equal.
 **At this head.** The rebase onto fe0fa19cc had no conflict; main's delta is the chat renderer's `sort` filter, docs and the docs check, none an input of the checks above, so they carry forward. ROCm and Vulkan builds of the rebased code commit, full CTest on one MI50: ROCm 107/107 (one skip, `server-resume-device`), Vulkan 123/123; suite `docs` and `dead-code`: PASS.
 An earlier ROCm run of the code commit on another MI50 failed 16 Q8_0 decode bit-identity checks in `backend-rocm`; this head passes them on this card, as does main's, so the failure is taken as specific to that card.
+## Two-card Vulkan hold read by a volatile load (2026-12-05, branch fix/vulkan-hold-plain-load on main d7ce56a24; lands as two commits, the failing test and then the fix, by fast-forward)
+
+- **Goal:** on two R9700 cards under the AMD Windows driver the hold's atomic poll missed the host's release, setup refused the hold and decode ran at the idle clock (8B Q4_K_M 80.7 tok/s on two cards against 108 on one).
+- **Done:** `hold.comp` reads the release with a volatile load or the atomic, each in its own loop; setup probes the load first and the atomic where the load misses it (`hold_.load`), and a load that misses a release at run time turns to the atomic; the expert ring keeps the atomic. `vulkan-lifetime` requires a device whose shaders read its clock to keep its hold, and `llmx-vulkan-lifetime-test --hold [DEVICE]` runs the timing cases alone on one device.
+  The test fails on main's code on both R9700 cards (hold refused) and passes with the fix on each, reading with the load; the Radeon VII takes the atomic and passes, as main does; two MI50s under RADV take the load and pass. Release latencies are in docs/src/backends-vulkan.md (`shaders/hold.comp`).
+- **Gates at this head** (both arms built from detached worktrees at their commits, main `0.2.1+gdfbdc10b805a`, branch `0.2.1+g66c97af07281`):
+  Radeon VII, Windows, `vulkan:0`: CTest 124/124 (`format-output-link` skipped); Qwen3-0.6B Q8_0 and Qwen3.5-0.8B Q4_K_M at auto, int8 and f32, logits, per-token logits and greedy generate, 18 of 18 cells byte identical to main; `--hold` passes with the atomic, release p50 0.148 ms and p99 0.276 ms against a 1.65 ms bound.
+  Two MI50s under RADV: greedy ids byte identical to main for Qwen3-0.6B Q8_0 on one card and Qwen3-8B Q4_K_M and Qwen3.6-35B-A3B Q4_K_M on two, 3 prompts each; CTest 123/123; the suite with `--device vulkan:0` passes every component but `docs`, whose CHANGELOG entry was over its length and is shortened in this head, and `baseline`, which skips without its model.
+  CPU: greedy ids byte identical to main for Qwen3-0.6B Q8_0 and Qwen3-8B Q4_K_M, 3 prompts each. Suite `dead-code` and `docs`: PASS.
+- **Timing, R9700, Windows, AMD driver** (`bench --p 512 --n 128`, tok/s, mean of two interleaved rounds, four for two-card 8B Q4_K_M; host load is not recordable on that machine):
+
+  | Model | Cards | pp512 main | pp512 branch | tg128 main | tg128 branch |
+  |---|---|---|---|---|---|
+  | Qwen3-8B Q4_K_M | 1 | 960.4 | 957.6 (-0.3%) | 108.25 | 108.27 (+0.0%) |
+  | Qwen3-8B Q8_0 | 1 | 1044.2 | 1042.3 (-0.2%) | 71.80 | 71.62 (-0.3%) |
+  | Qwen4-35B-A3B Q4_K_M | 1 | 1404.1 | 1403.6 (-0.0%) | 179.76 | 178.71 (-0.6%) |
+  | Qwen3-8B Q4_K_M | 2 | 1104.9 | 1090.3 (-1.3%) | 80.18 | 106.98 (+33.4%) |
+  | Qwen3-8B Q8_0 | 2 | 1051.9 | 1078.8 (+2.6%) | 66.47 | 71.06 (+6.9%) |
+  | Qwen4-35B-A3B Q4_K_M | 2 | 1250.5 | 1327.3 (+6.1%) | 119.94 | 170.66 (+42.3%) |
+
+  Two-card 8B Q4_K_M prompt rates fall in two bands in both arms, about 970 to 1000 and 1145 to 1195 tok/s (main 971.65, 1153.05, 1148.95, 1146.07; branch 999.90, 987.55, 1180.68, 1193.05); the one-card cells differ by less than the spread between rounds.
+- **Rebased on main d7ce56a24** (landing stack land-20261205b, loader, server and Markdown; no Vulkan, test or shader input of this branch), with CHANGELOG.md the only conflict, both lines kept. Rebuilt and rerun at code head a7b700690 (`0.2.1+ga7b700690a8c`) on that stack's record c4f8128ee, whose delta to d7ce56a24 is docs/STATUS.md only: CTest on the Radeon VII, Windows, Vulkan build 124/124 (`format-output-link` skipped); CPU CTest 94/94 and ROCm CTest 107/107 on an MI50 (`server-resume-device` skips; the gate tool lists `rocm-isa`'s gfx942 and gfx1151 skips, which this gfx906-only build does not hold); suite `docs` and `dead-code` pass. The byte identity, the MI50 suite, the `--hold` runs and the R9700 timing above carry forward, as main's delta changes none of their Vulkan paths; the hosted run is taken at this head.
+- **Left:** none on the branch; it lands by fast-forward. No hosted runner has a Vulkan device, so the R9700, Radeon VII and MI50 `--hold` runs are the hand check of this change.
+  Follow-ups: a forced-path test of the run-time switch from the load to the atomic; the expert ring's hold on an R9700 MoE ring case; a prompt stamp taken in prepare while the store waits for the submitter, which a long submitter lag could read as a missed release (on main too).
+- **Gotchas:** the read that sees the host's write differs by driver (the load on R9700 and RADV, the atomic on the Radeon VII), so neither is assumed and setup probes both.
+
 ## Flash-Next prefill on four MI50s (2026-12-03)
 
 **Goal.** Identify which parts of paired prefill on the released Q4 file warrant a runtime change.

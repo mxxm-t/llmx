@@ -5,13 +5,19 @@
 layout(local_size_x = 1) in;
 layout(push_constant) uniform P { uint seq; uint ticks; uint timed; } p;
 layout(set = 0, binding = 0) coherent buffer R { uint released; uint bounded; uint spun; };
+// The same counter, read with a plain load each round.
+layout(set = 0, binding = 0) volatile coherent buffer L { uint released; } l;
 void main() {
-    // The counter is read with an atomic, since a plain load answered from a cache never sees the host's write (docs/src/backends-vulkan.md); a hold its bound ends records its sequence.
-    // Where `timed`, a hold its release ends records the ticks it had spun before its last read, 0 for a release it saw at once (hold_seen).
+    // `timed` bit 1 reads the counter with a volatile load, else with an atomic, as each misses the host's write on some driver (docs/src/backends-vulkan.md); a hold its bound ends records its sequence.
+    // Where `timed` bit 0 is set, a hold its release ends records the ticks it had spun before its last read, 0 for a release it saw at once (hold_seen).
     const uint start = clockRealtime2x32EXT().x;
     uint ran = 0u;
     bool waiting = true;
-    while ((waiting = int(atomicAdd(released, 0u) - p.seq) < 0) && (ran = clockRealtime2x32EXT().x - start) < p.ticks) {}
+    if ((p.timed & 2u) != 0u) {
+        while ((waiting = int(l.released - p.seq) < 0) && (ran = clockRealtime2x32EXT().x - start) < p.ticks) {}
+    } else {
+        while ((waiting = int(atomicAdd(released, 0u) - p.seq) < 0) && (ran = clockRealtime2x32EXT().x - start) < p.ticks) {}
+    }
     if (waiting) atomicExchange(bounded, p.seq);
-    else if (p.timed != 0u) atomicExchange(spun, ran);
+    else if ((p.timed & 1u) != 0u) atomicExchange(spun, ran);
 }

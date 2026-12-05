@@ -108,6 +108,7 @@ struct VulkanLifetimeTest {
         return b.dev_->fn.vkWaitSemaphores(b.dev_->device, &wi, ns) == VK_SUCCESS;
     }
     static uint64_t hold_last(VulkanBackend& b) { return b.hold_.last; }
+    static bool hold_refused(VulkanBackend& b) { return b.hold_.refused; }
     // Every submission retired, nothing open and no wait left for a next submission.
     static bool idle(VulkanBackend& b) {
         VkSemaphoreWaitInfo wi{};
@@ -382,8 +383,8 @@ int dictionary_checks() {
 
 // A hold (Backend::hold_between_submissions) ends within 4 times a plain submit-to-retire's 99th percentile, 1 to 25 ms, once the next submission releases it or it is given back, and by the device's clock within 50 to 400 ms if never.
 // A release the spinning hold does not see shows as a hold that runs to its bound, which also slows the plain submits, so the 25 ms cap keeps it failing; a misread clock rate shows as one that ends at 10 ms or at a second.
-int hold_timing_checks() {
-    auto base = backend::make_vulkan_backend(0);
+int hold_timing_checks(int device) {
+    auto base = backend::make_vulkan_backend(device);
     auto& b = dynamic_cast<backend::VulkanBackend&>(*base);
     if (!backend::VulkanLifetimeTest::device_clock(b)) {
         std::cout << "hold timing skipped, the device's shaders read no device clock\n";
@@ -393,7 +394,11 @@ int hold_timing_checks() {
     const auto ms_since = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
     const auto at = [](const std::vector<double>& v, size_t i) { return v.empty() ? 0.0 : v[std::min(i, v.size() - 1)]; };
     b.hold_between_submissions(true);
-    std::cout << "hold timing: uncached host memory " << backend::VulkanLifetimeTest::device(b)->uncached_memory << "\n";
+    std::cout << "hold timing: " << backend::VulkanLifetimeTest::device(b)->caps.device << ", uncached host memory " << backend::VulkanLifetimeTest::device(b)->uncached_memory << "\n";
+    // A device whose shaders read its clock keeps its hold: a refused hold queues none, and the timings below would pass with no hold at all.
+    const bool kept = !backend::VulkanLifetimeTest::hold_refused(b);
+    std::cout << "hold kept by a device whose shaders read its clock: " << kept << (kept ? " PASS\n" : " FAIL\n");
+    if (!kept) return 1;
     int failures = 0;
     std::vector<double> release, plain;
     for (int i = 0; i < 1000; ++i) {
@@ -2799,11 +2804,13 @@ int main(int argc, char** argv) {
         if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--float-controls") return float_control_checks(argc == 3 ? argv[2] : nullptr) ? 1 : 0;
         if (argc == 2 && std::string(argv[1]) == "--float-controls-device") return created_float_control_checks() ? 1 : 0;
         if (argc == 2 && std::string(argv[1]) == "--collective") return collective_checks() ? 1 : 0;
+        // `--hold [DEVICE]`: the hold timing checks alone, on Vulkan device DEVICE, 0 when not given.
+        if ((argc == 2 || argc == 3) && std::string(argv[1]) == "--hold") return hold_timing_checks(argc == 3 ? std::atoi(argv[2]) : 0) ? 1 : 0;
         // `--scratch [FILE [DEVICE]]`: a fitted model's passes grow no device memory past what its fit priced and its backend keeps, on FILE too when given.
         if (argc >= 2 && argc <= 4 && std::string(argv[1]) == "--scratch") return scratch_checks(argc > 2 ? argv[2] : "", argc > 3 ? std::atoi(argv[3]) : 0) ? 1 : 0;
         if (argc == 2 && std::string(argv[1]) == "--queue") {
             const int failures = queue_checks() + queue_plan_device_checks() + dictionary_checks() + kernel_checks() + query_checks(false) + query_checks(true) + padded_refresh_checks() +
-                                 loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_timing_checks() + collective_checks() + lent_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks();
+                                 loader_weight_checks() + scratch_copy_checks() + hold_checks() + hold_timing_checks(0) + collective_checks() + lent_checks() + wait_beside_recording() + args_slot_checks() + unordered_checks() + tile_split_cap_checks() + tile_split_deep_checks();
             return failures ? 1 : 0;
         }
         if (argc != 1) return 2;

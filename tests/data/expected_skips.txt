@@ -4,7 +4,7 @@
 # The suite.
 cpu,rocm,rocm-int8,rocm-width2 | always | reference-generator | Windows short-path aliases | a Windows file system feature
 cpu,rocm,rocm-int8 | always | reference-consumer | width-two server group needs two configured devices | one device
-rocm-width2 | always | reference-consumer | shared expert of 7 rows does not split at tensor width 2 | the group test pads it to 8
+rocm-width2 | always | reference-consumer | tensor width 2 does not divide the fixture's shared_expert_intermediate_size | the qwen4exp reference's shared expert has 7 rows; the group test pads it to 8
 cpu,rocm,rocm-int8 | always | inkling2 | SKIP the cut pass - it needs two GPU devices configured | rocm-pair runs it
 cpu,rocm,rocm-int8,rocm-width2 | always | baseline | baseline-ppl\[Qwen3-0\.6B-Q4_0\.gguf\]: SKIP - fixture model not on disk | LLMX_BASELINE_GGUF names the Q8_0; the hosted HF job requires them all
 cpu,rocm,rocm-int8,rocm-width2 | always | baseline | baseline-ppl\[Qwen3-0\.6B-Q5_K_M\.gguf\]: SKIP - fixture model not on disk | LLMX_BASELINE_GGUF names the Q8_0; the hosted HF job requires them all

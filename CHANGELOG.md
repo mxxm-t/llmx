@@ -29,6 +29,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - Qwen4-35B-A3B Q4_K_M decodes about 36% faster on two MI50s, and Qwen3.6-35B-A3B Q4_K_M about 23% ([GPU kernels](docs/src/backends-gpu.md)).
+- Qwen4-35B-A3B Q4_K_M prompts read 2 to 4.5% faster at int8 on two MI50s over ROCm, with wider routed expert stores ([kernel](docs/src/backends-gpu.md)).
 - Long prompts over four MI50s read in larger passes by default, about 1 to 5% faster ([placement](docs/src/model-place.md)).
 - Inkling-2-Mini decodes about 6% faster on two MI50s (96.6 to 102.8 tok/s) and 5% on four ([kernel](docs/src/backends-gpu.md)).
 - On gfx906, the ROCm dot kernel for small Q8_0 expert groups skips padded prompt entries ([GPU kernels](docs/src/backends-gpu.md)).

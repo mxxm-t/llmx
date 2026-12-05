@@ -239,7 +239,9 @@ public:
         bool convs = std::all_of(members_.begin(), members_.end(), [](const GpuBackend<Api>* b) { return b->conv_sums_; });
         for (size_t i = 0; convs && i < members_.size(); ++i)
             for (size_t j = 0; convs && j < i; ++j) convs = members_[i]->dev_.index != members_[j]->dev_.index;
-        summed(own, n, true, rows == 1 && width % GpuBackend<Api>::kEntryGroup == 0 && mixes ? Fold::entry : convs ? Fold::whole : Fold::none);
+        // A width the entry's groups divide, or the one every member's fused K mix joins (GpuBackend::join_dim_).
+        const bool joins = std::all_of(members_.begin(), members_.end(), [&](const GpuBackend<Api>* b) { return b->join_dim_ == width; });
+        summed(own, n, true, rows == 1 && (width % GpuBackend<Api>::kEntryGroup == 0 || joins) && mixes ? Fold::entry : convs ? Fold::whole : Fold::none);
         for (size_t m = 0; m < members_.size(); ++m) members_[m]->summed_out_ = GpuBackend<Api>::f32(own[m]);
     }
 

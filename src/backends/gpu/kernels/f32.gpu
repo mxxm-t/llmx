@@ -6155,10 +6155,11 @@ struct MfRoute {
     float* weights;
     unsigned n_expert, k;
     int normalize;
+    unsigned wide;   // h's twin at int16 (the f16 class) rather than int8
     unsigned* counter;
     unsigned rows;
 };
-static_assert(offsetof(MfRoute, gw) == 40 && offsetof(MfRoute, ids) == 80 && offsetof(MfRoute, n_expert) == 96 && offsetof(MfRoute, counter) == 112 && offsetof(MfRoute, rows) == 120 &&
+static_assert(offsetof(MfRoute, gw) == 40 && offsetof(MfRoute, wide) == 108 && offsetof(MfRoute, ids) == 80 && offsetof(MfRoute, n_expert) == 96 && offsetof(MfRoute, counter) == 112 && offsetof(MfRoute, rows) == 120 &&
                   sizeof(MfRoute) == 128,
               "host packs MfRoute by these offsets");
 
@@ -6176,7 +6177,8 @@ __device__ inline void step_route(const MfRoute& a) {
     for (unsigned long long tb = (unsigned long long)b * 8 + threadIdx.x / 32; tb < a.hblocks; tb += (unsigned long long)gridDim.x * 8) {
         const int lane = threadIdx.x % 32;
         const float v = a.x[tb * 32 + lane];
-        (void)twin_value<signed char, 127>(v, block_amax(v), a.hq + tb * 32 + lane, a.hd + tb, lane);
+        if (a.wide) (void)twin_value<short, 32767>(v, block_amax(v), (short*)a.hq + tb * 32 + lane, a.hd + tb, lane);
+        else (void)twin_value<signed char, 127>(v, block_amax(v), a.hq + tb * 32 + lane, a.hd + tb, lane);
     }
     __threadfence();
     __syncthreads();

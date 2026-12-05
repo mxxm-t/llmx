@@ -4490,12 +4490,14 @@ struct HalfLoads {
         }
     }
 };
+// The twin's largest code: 127 for the int8 class, 32767 for the f16 class's int16 twin.
+template <typename QT> struct TwinMax { static constexpr int value = sizeof(QT) == 2 ? 32767 : 127; };
 struct HcMix {
-    const float* x;              // the row's streams * dim residual values
+    const float* x;             // the row's streams * dim residual values
     const float* norm_w;
-    const unsigned char* down;   // Q8_0, low rows of streams * dim
+    const unsigned char* down;   // Q8_0 or the build's K type, low rows of streams * dim
     const float* inj;            // F32, streams rows of streams * dim, or null
-    const unsigned char* up;     // Q8_0, streams * dim rows of low
+    const unsigned char* up;     // the down rows' type, streams * dim rows of low
     float* normed;
     signed char* nq;             // the normed streams' twin, in the launch's scratch
     float* nd;
@@ -4509,7 +4511,95 @@ struct HcMix {
     unsigned* bar;               // the barrier counter and the exit counter, zero between launches
     unsigned streams, dim, lowr, cols;   // a launch's columns, each row of x, normed, low, gates and out a column's
     float eps, scale;
+    unsigned dcl, ucl;           // a K type's down and up row clusters (backend_core.hpp row_cluster); 0 for Q8_0
 };
+// A K-quant row on 16 lanes with the row kernels' bits at cluster cl (lane_row), its chain count read from cl as step_chains does.
+template <typename KT, typename QT>
+__device__ inline __attribute__((always_inline)) float hc_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld);
+// The same row and bits on a team of TL lanes with one chain a lane, for a cluster of at most TL: every lane of the cluster reads, where hc_row's 16 lanes hold a wider cluster's chains in turn.
+template <typename KT, typename QT, int TL>
+__device__ inline __attribute__((always_inline)) float hc_team_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld, const typename KRaw<KT>::Lane* pre = nullptr);
+// A lane unit's twin words and scales as lane_unit reads them, held apart from its products so a phase issues every load before its first product.
+template <typename KT, typename QT, typename L> struct LaneTwin {
+    static constexpr int NW = sizeof(QT) == 2 ? L::values / 2 : L::values / 4;
+    int xw[L::segments][NW];
+    float xd[L::segments];
+    __device__ void load(unsigned u, unsigned t, const int4* lq, const float* ld) {
+        static_assert(NW % 4 == 0, "a lane's twin words come as int4 loads");
+        const unsigned kb = u / L::lanes;
+#pragma unroll
+        for (int s = 0; s < L::segments; ++s) {
+            const unsigned xb = kb * (KT::values / 32) + L::xblock(t, s);
+            const int* qc = (const int*)lq + xb * 8 * sizeof(QT) + L::xoff(t, s) * sizeof(QT) / 4;
+#pragma unroll
+            for (int i = 0; i < NW; i += 4) {
+                const int4 x = *(const int4*)(qc + i);
+                xw[s][i] = x.x, xw[s][i + 1] = x.y, xw[s][i + 2] = x.z, xw[s][i + 3] = x.w;
+            }
+            xd[s] = ld[xb];
+        }
+    }
+};
+// Segment s of a lane unit against its loaded twin: lane_unit's term (k_unit) without the chain's add.
+template <typename KT, typename QT, typename L>
+__device__ __forceinline__ float lane_term(const L& raw, unsigned t, int s, const LaneTwin<KT, QT, L>& x) {
+    static_assert(LaneChains<L>::n == 1, "one chain a lane");
+    constexpr int NV = L::values / 4, NW = LaneTwin<KT, QT, L>::NW;
+    constexpr int ONES = sizeof(QT) == 2 ? 0x00010001 : 0x01010101;
+    int ww[NW], xsum = 0;
+    if constexpr (!KNoMin<KT>::value) {
+#pragma unroll
+        for (int i = 0; i < NW; ++i) xsum = word_dot(ONES, x.xw[s][i], xsum, QT(0));
+    }
+    float ds, dm;
+    unsigned v[NV];
+    raw.decode(t, s, v, ds, dm);
+#pragma unroll
+    for (int i = 0; i < NV; i += 2) {
+        const unsigned pair[2] = {v[i], v[i + 1]};
+        int w2[KWords<QT>::n];
+        widen<QT, KT>(pair, w2);
+#pragma unroll
+        for (int k = 0; k < KWords<QT>::n; ++k) ww[i / 2 * KWords<QT>::n + k] = w2[k];
+    }
+    int isum = 0;
+#pragma unroll
+    for (int i = 0; i < NW; ++i) isum = word_dot(ww[i], x.xw[s][i], isum, QT(0));
+    return KNoMin<KT>::value ? ds * (float)isum : k_term<KT>(ds, dm, isum, xsum);
+}
+// A row on a whole wave with hc_team_row's bits on a team of 32: the lower half wave holds the chains, the upper computes the terms of the later four of every eight trips, which cross in chain order.
+// Every load of a group of trips, weights and twin, is issued before its first product, so the wave waits once a group and not once a segment (docs/DEVICE-TUNING.md).
+template <typename KT, typename QT>
+__device__ inline __attribute__((always_inline)) float hc_split_row(const unsigned char* w, unsigned units, unsigned lane, const int4* lq, const float* ld) {
+    typedef typename KRaw<KT>::Lane L;
+    constexpr int S = L::segments;
+    const unsigned p = lane % 32, half = lane / 32, t = p % L::lanes, last = units - 1;
+    float acc = 0.0f;
+    for (unsigned c = 0; c * 256 < units; ++c) {
+        L b[4];
+        LaneTwin<KT, QT, L> x[4];
+#pragma unroll
+        for (unsigned k = 0; k < 4; ++k) {
+            const unsigned u = p + 32 * (8 * c + k + 4 * half), uu = u < units ? u : last;
+            b[k].load(w + uu / L::lanes * KT::bytes, t);
+            x[k].load(uu, t, lq, ld);
+        }
+        float tm[4 * S], xd[4 * S];
+#pragma unroll
+        for (int i = 0; i < 4 * S; ++i) tm[i] = lane_term<KT, QT, L>(b[i / S], t, i % S, x[i / S]), xd[i] = x[i / S].xd[i % S];
+#pragma unroll
+        for (int i = 0; i < 4 * S; ++i)
+            if (p + 32 * (8 * c + i / S) < units) acc = fmaf(xd[i], tm[i], acc);
+#pragma unroll
+        for (int i = 0; i < 4 * S; ++i) {
+            const float d2 = lane_xor(xd[i], 32), t2 = lane_xor(tm[i], 32);
+            if (p + 32 * (8 * c + 4 + i / S) < units) acc = fmaf(d2, t2, acc);
+        }
+    }
+#pragma unroll
+    for (int d = 16; d > 0; d /= 2) acc = acc + lane_xor(acc, d);
+    return acc;
+}
 // A thread's chain of fmaf(u[i], v[i]) over i = t, t + kThreads, ... below n, in that order, with up to 24 loads of each in flight at a time.
 __device__ inline float hc_chain(const float* u, const float* v, unsigned t, unsigned n, float s) {
     constexpr unsigned U = 24;
@@ -4538,13 +4628,205 @@ __device__ inline void hc_bar(unsigned* bar, unsigned target) {
     fence_acquire_device();
 }
 
+// The fused mix's pending join (backend_core.hpp, hyper_mix): the inject's block and gates, the row's streams to write, and the take's fields as HcEntry has them.
+struct HcJoin {
+    HcMix m;
+    const float* blk;
+    const float* gin;
+    float* xw;
+    const GroupPeers* peers;
+    unsigned long long half_at, cap, timeout, tick;
+    unsigned members, rank;
+};
+constexpr unsigned kHcJoinA = 8;   // a thread's values of a stream, so a join's dim is at most kHcJoinA * kThreads
+// The take of the pending one-shot (GpuCollective, TakeDesc): the peer's partial at i, read once early by ent_take_issue and finished by ent_take, which re-polls only a slot still armed.
+// It is the one place the take's form lives, so another form replaces these two alone; members are 1 or 2, so the sum in member order is own + peer either way.
+struct EntTake {
+    float* slot;                 // this member's staging of the peer's partial, or null
+    const GroupPeers* p;
+    GroupSignal* self;
+    unsigned long long deadline, tick, next;
+    int* failed;
+};
+__device__ inline unsigned ent_take_issue(const EntTake& k, unsigned i) {
+    return k.slot ? atomic_load_relaxed_device((const unsigned*)(k.slot + i)) : 0u;
+}
+__device__ inline float ent_take(EntTake& k, unsigned first, unsigned i, float own) {
+    if (!k.slot) return own;
+    unsigned u = first;
+    while (u == kGroupArmed) {
+        for (unsigned c = 0; c < kGroupSpinChecks && u == kGroupArmed; ++c) u = *(const volatile unsigned*)(k.slot + i);
+        if (u == kGroupArmed && group_stop(k.p, k.self, k.deadline, k.tick, &k.next, k.failed)) u = kGroupQuiet;
+    }
+    return own + __uint_as_float(u);
+}
+
+#if GPU_WAVE == 64
+// The one-column mix of K rows with the pending join, on three barriers where hc_mix takes four, with its bits: the same chains, trees, row readers and expression order.
+// A block a stream joins it and takes its root, a down row stores its silu, and a wave's eight up teams are two outputs' four streams, mixed in the wave.
+template <typename KT, typename QT>
+__device__ inline void hc_mix_fused(const HcMix& a, const HcJoin* jn) {
+    typedef typename KRaw<KT>::Lane UL;
+    QT* const nq = (QT*)a.nq;
+    __shared__ float lds[kThreads];
+    __shared__ int failed;
+    __shared__ __attribute__((aligned(16))) QT lq[kHcMaxLow];
+    __shared__ float ld[kHcMaxLow / 32];
+    const unsigned G = gridDim.x, B = blockIdx.x, t = threadIdx.x, lane = t % 64;
+    const unsigned H = a.streams, E = a.dim, L = a.lowr, R = H * E;
+    const unsigned wave = B * (kThreads / 64) + t / 64;
+    const unsigned injectors = a.inj ? H : 0, down_waves = (G - injectors) * (kThreads / 64);
+    // A and B: block s takes stream s whole, its root from the block's own tree, so no block waits for another's root.
+    if (B < H) {
+        const float* xs = a.x + B * E;
+        {
+            // The pending join first, with llmx_inject_streams' expression on the take's own + peer: the stream stays in registers for its squares, in hc_chain's order, and its norm.
+            float xv[kHcJoinA], bv[kHcJoinA];
+            unsigned ta[kHcJoinA];
+            if (t == 0) failed = 0;
+            const unsigned long long now = (unsigned long long)wall_clock();
+            EntTake tk{jn->peers ? jn->peers->stage[jn->rank] + jn->half_at + (1u - jn->rank) * jn->cap : nullptr, jn->peers, jn->peers ? (GroupSignal*)jn->peers->signal[jn->rank] : nullptr,
+                       jn->timeout ? now + jn->timeout : ~0ull, jn->tick, now + jn->tick, &failed};
+            const float wgt = 2.0f * (1.0f / (1.0f + expf(-(jn->gin[B] / (float)H))));
+#pragma unroll
+            for (unsigned k = 0; k < kHcJoinA; ++k) {
+                const unsigned i = t + k * kThreads;
+                if (i < E) bv[k] = jn->blk[i], xv[k] = xs[i], ta[k] = ent_take_issue(tk, i);
+            }
+            __syncthreads();
+            float s = 0.0f;
+#pragma unroll
+            for (unsigned k = 0; k < kHcJoinA; ++k) {
+                const unsigned i = t + k * kThreads;
+                if (i < E) {
+                    xv[k] = fmaf(ent_take(tk, ta[k], i, bv[k]), wgt, xv[k]);
+                    jn->xw[B * E + i] = xv[k];
+                    s = fmaf(xv[k], xv[k], s);
+                }
+            }
+            const float r = 1.0f / sqrtf(block_sum<kThreads>(s, lds) / (float)E + a.eps);
+            if (t == 0) a.rr[B] = r;
+        }
+    }
+    unsigned bars = 0;
+    {
+        // The norm and its twin over every block, as hc_mix's phase B has them, once each stream's block has stored the joined stream and its root.
+        hc_bar(a.bar, ++bars * G);
+        const float* const xj = jn->xw;
+        for (unsigned e = B * kThreads + t; e < R; e += G * kThreads) {
+            const float v = xj[e] * (a.rr[e / E] * a.norm_w[e]);
+            a.normed[e] = v;
+            (void)twin_value<QT, TwinMax<QT>::value>(v, twin_amax(v), nq + e, a.nd + e / 32, (int)(e % 32));
+        }
+    }
+    hc_bar(a.bar, ++bars * G);
+    {
+        // Every stream's block has read the take, so the first arms its slots again for the sum after next.
+        if (B == 0 && jn->peers) {
+            unsigned* const slot = (unsigned*)(jn->peers->stage[jn->rank] + jn->half_at + (1u - jn->rank) * jn->cap);
+            for (unsigned i = t; i < E; i += kThreads) slot[i] = kGroupArmed;
+        }
+    }
+    // C: the inject outputs and the down rows, a half wave a row, each row's silu stored by the lane that summed it.
+    if (B >= G - injectors) {
+        const unsigned so = B - (G - injectors);
+        lds[t] = hc_chain(a.inj + (unsigned long long)so * R, a.normed, t, R, 0.0f);
+        __syncthreads();
+        for (int h = kThreads / 2; h > 0; h >>= 1) {
+            if ((int)t < h) lds[t] = lds[t] + lds[t + h];
+            __syncthreads();
+        }
+        if (t == 0) a.injg[so] = lds[0];
+    } else {
+        const unsigned units = R / KT::values * UL::lanes, rb = R / KT::values * KT::bytes;
+        for (unsigned o = wave; o < L; o += down_waves) {
+            const float v = hc_split_row<KT, QT>(a.down + (unsigned long long)o * rb, units, lane, (const int4*)nq, a.nd);
+            const float vs = v * a.scale;
+            if (lane == 0) a.low[o] = vs / (1.0f + expf(-vs));
+        }
+    }
+    // A block takes 32 outputs in four trips: a wave two outputs a trip, team tm on stream tm % 4 of output tm / 4.
+    const unsigned q = lane % 8, tm = lane / 8, nb = E / 32, uunits = L / KT::values * UL::lanes, urb = L / KT::values * KT::bytes;
+    const unsigned uo = (q < uunits ? q : uunits - 1) / UL::lanes * KT::bytes;
+    auto up_row = [&](unsigned j) { return (tm % 4) * E + (B + j / 4 * G) * 32 + j % 4 * 8 + t / 64 * 2 + tm / 4; };
+    UL ub[4];
+#pragma unroll
+    for (unsigned i = 0; i < 4; ++i) ub[i].load(a.up + (unsigned long long)(B < nb ? up_row(i) : 0) * urb + uo, q % UL::lanes);
+    hc_bar(a.bar, ++bars * G);
+    // D: the silu outputs' twin, each block its own copy in LDS.
+    for (unsigned i = t; i < L; i += kThreads) {
+        const float y = a.low[i];
+        (void)twin_value<QT, TwinMax<QT>::value>(y, twin_amax(y), lq + i, ld + i / 32, (int)(i % 32));
+    }
+    __syncthreads();
+    // E and F: four up rows a trip with every load, the lane's twin once and the rows' norms, ahead of the first product, then mix_streams in the wave, the streams' terms crossing to the output's first lane in stream order.
+    LaneTwin<KT, QT, UL> ux;
+    ux.load(q < uunits ? q : uunits - 1, q % UL::lanes, (const int4*)lq, ld);
+    for (unsigned jc = 0; B + jc * G < nb; ++jc) {
+        float nvs[4];
+#pragma unroll
+        for (unsigned i = 0; i < 4; ++i) nvs[i] = a.normed[up_row(4 * jc + i)];
+        UL un[4];
+        const bool more = B + (jc + 1) * G < nb;
+        if (more) {
+#pragma unroll
+            for (unsigned i = 0; i < 4; ++i) un[i].load(a.up + (unsigned long long)up_row(4 * jc + 4 + i) * urb + uo, q % UL::lanes);
+        }
+#pragma unroll
+        for (unsigned i = 0; i < 4; ++i) {
+        const unsigned j = 4 * jc + i, o = up_row(j), d = o % E;
+        float g = 0.0f;
+#pragma unroll
+        for (int s = 0; s < UL::segments; ++s) g = fmaf(ux.xd[s], lane_term<KT, QT, UL>(ub[i], q % UL::lanes, s, ux), g);
+        g = q < uunits ? g : 0.0f;
+        g = g + lane_xor(g, 4), g = g + lane_xor(g, 2), g = g + lane_xor(g, 1);
+        if (q == 0) a.gates[o] = g;
+        const float sg = 1.0f / (1.0f + expf(-g)), nv = nvs[i];
+        const float sg1 = lane_xor(sg, 8), nv1 = lane_xor(nv, 8);
+        float sum = fmaf(nv, sg, 0.0f);
+        sum = fmaf(nv1, sg1, sum);
+        sum = fmaf(lane_xor(nv, 16), lane_xor(sg, 16), sum);
+        sum = fmaf(lane_xor(nv1, 16), lane_xor(sg1, 16), sum);
+        const float v = sum / (float)H;
+        if (lane % 32 == 0) {
+            a.out[d] = v;
+            lds[d % 32] = v;
+        }
+        }
+        {
+            // The block's 32 outputs' twin, on the lanes mix_streams' twin has them.
+            __syncthreads();
+            const unsigned m = B + jc * G;
+            const float vv = lds[t % 32], am = twin_amax(vv);
+            if (a.oq && t < 32) (void)twin_value<QT, TwinMax<QT>::value>(vv, am, (QT*)a.oq + m * 32 + t, a.od + m, (int)t);
+            __syncthreads();
+        }
+        if (more) {
+#pragma unroll
+            for (unsigned i = 0; i < 4; ++i) ub[i] = un[i];
+        }
+    }
+    __syncthreads();
+    {
+        // A failed take turns the group to its failure path, as llmx_hc_entry's does.
+        if (t == 0 && B < H && jn->peers && failed) group_failed(jn->peers, (int)jn->members, (int)jn->rank);
+    }
+    if (t == 0 && atomicAdd(a.bar + 1, 1u) == G - 1) {
+        atomicExch(a.bar, 0u);
+        atomicExch(a.bar + 1, 0u);
+    }
+}
+#endif
 // Up to C columns' mixes, each with the one-column launch's bits (backend_core.hpp, hyper_mix): every phase repeats per column on the weights it already loaded, and C = 1 keeps the one-row index math.
 // The host launches it only where every block is resident at once (hipModuleOccupancyMaxActiveBlocksPerMultiprocessor), with ceil(low / 4) down blocks then a block an inject output of a column.
-template <unsigned C>
+template <unsigned C, typename KT = rq::Q8_0, typename QT = signed char>
 __device__ inline void hc_mix(const HcMix& a) {
 #if GPU_WAVE == 64
+    constexpr bool Q8 = __is_same(KT, rq::Q8_0);
+    static_assert(!Q8 || sizeof(QT) == 1, "Q8_0's half-block rows take the int8 twin alone");
+    QT* const nq = (QT*)a.nq;
     __shared__ float lds[kThreads];
-    __shared__ __attribute__((aligned(16))) signed char lq[C][kHcMaxLow];
+    __shared__ __attribute__((aligned(16))) QT lq[C][kHcMaxLow];
     __shared__ float ld[C][kHcMaxLow / 32];
     const unsigned G = gridDim.x, B = blockIdx.x, t = threadIdx.x, lane = t % 64;
     const unsigned H = a.streams, E = a.dim, L = a.lowr, R = H * E, N = C == 1 ? 1 : a.cols;
@@ -4552,7 +4834,7 @@ __device__ inline void hc_mix(const HcMix& a) {
     const unsigned injectors = a.inj ? H * N : 0, down_waves = (G - injectors) * (kThreads / 64);
     // The wave's first down row loads before the norm, so its read overlaps phases A and B, where a row takes one step.
     const unsigned blocks = R / 32;
-    const bool ahead = B < G - injectors && wave < L && blocks <= kHcDownSteps * 32;
+    const bool ahead = Q8 && B < G - injectors && wave < L && blocks <= kHcDownSteps * 32;
     HalfLoads<kHcDownSteps, 1> dl;
     if (ahead) {
         const unsigned* w[1] = {(const unsigned*)(a.down + (unsigned long long)wave * blocks * kQ8)};
@@ -4569,7 +4851,7 @@ __device__ inline void hc_mix(const HcMix& a) {
     for (unsigned e = B * kThreads + t; e < R * N; e += G * kThreads) {
         const float v = a.x[e] * (a.rr[e / E] * a.norm_w[C == 1 ? e : e % R]);
         a.normed[e] = v;
-        (void)twin_value<signed char, 127>(v, twin_amax(v), a.nq + e, a.nd + e / 32, (int)(e % 32));
+        (void)twin_value<QT, TwinMax<QT>::value>(v, twin_amax(v), nq + e, a.nd + e / 32, (int)(e % 32));
     }
     hc_bar(a.bar, 2 * G);
     // C: the down rows, a wave each in the half-block order, and the inject outputs, a block each of a column, a chain a thread and the F32 product's pair tree.
@@ -4583,6 +4865,28 @@ __device__ inline void hc_mix(const HcMix& a) {
             __syncthreads();
         }
         if (t == 0) a.injg[c * H + so] = lds[0];
+    } else if constexpr (!Q8) {
+        // A K type's down rows, a 16-lane team a row, the teams of a wave on rows down_waves apart, so every wave takes a row before any takes a second.
+        const unsigned p = lane % 16, units = R / KT::values * KRaw<KT>::Lane::lanes, rb = R / KT::values * KT::bytes;
+        // A cluster of 32 takes a half wave a row, a chain a lane, so a lane's trips halve.
+        if (a.dcl == 32) {
+            for (unsigned o = wave + lane / 32 * down_waves; o < L; o += 2 * down_waves) {
+                const unsigned char* w = a.down + (unsigned long long)o * rb;
+#pragma unroll 1
+                for (unsigned c = 0; c < N; ++c) {
+                    const float v = hc_team_row<KT, QT, 32>(w, units, 32, lane % 32, (const int4*)(nq + c * R), a.nd + c * blocks);
+                    if (lane % 32 == 0) a.low[c * L + o] = v;
+                }
+            }
+        } else
+        for (unsigned o = wave + lane / 16 * down_waves; o < L; o += 4 * down_waves) {
+            const unsigned char* w = a.down + (unsigned long long)o * rb;
+#pragma unroll 1
+            for (unsigned c = 0; c < N; ++c) {
+                const float v = hc_row<KT, QT>(w, units, a.dcl, p, (const int4*)(nq + c * R), a.nd + c * blocks);
+                if (p == 0) a.low[c * L + o] = v;
+            }
+        }
     } else {
         // A row of one step stays in registers for every column; the columns run one after another, so a build's registers do not grow with them.
         const bool held = blocks <= kHcDownSteps * 32;
@@ -4611,7 +4915,7 @@ __device__ inline void hc_mix(const HcMix& a) {
         }
     };
     unsigned long long o0 = 2ull * kHcUpPairs * wave;
-    if (o0 < R) {
+    if (Q8 && o0 < R) {
         const unsigned* w[kHcUpPairs];
         up_rows(o0, w);
         ul.load(w, sl >> 1, ublocks, uhl);
@@ -4621,28 +4925,60 @@ __device__ inline void hc_mix(const HcMix& a) {
     for (unsigned i = t; i < L * N; i += kThreads) {
         const unsigned c = C == 1 ? 0 : i / L, k = C == 1 ? i : i % L;
         const float v = a.low[i] * a.scale, y = v / (1.0f + expf(-v));
-        (void)twin_value<signed char, 127>(y, twin_amax(y), lq[c] + k, ld[c] + k / 32, (int)(k % 32));
+        (void)twin_value<QT, TwinMax<QT>::value>(y, twin_amax(y), lq[c] + k, ld[c] + k / 32, (int)(k % 32));
     }
     __syncthreads();
     // E: the up rows, kHcUpPairs row pairs a wave, each half wave a row in q8_0_half_pair's lanes, the next rows loading while these compute.
-    for (; o0 < R; o0 += 2ull * kHcUpPairs * waves) {
-        const unsigned long long on = o0 + 2ull * kHcUpPairs * waves;
+    // A K type's up rows take a 16-lane team a row, a wave's four teams on adjacent rows.
+    if constexpr (!Q8) {
+        const unsigned p = lane % 16, units = L / KT::values * KRaw<KT>::Lane::lanes, rb = L / KT::values * KT::bytes;
+        // A cluster of 8 on a row of one trip takes eight teams a wave, each lane's next row loading while this one computes.
+        if (a.ucl == 8 && units <= 8) {
+            typedef typename KRaw<KT>::Lane UL;
+            const unsigned q = lane % 8, uo = (q < units ? q : units - 1) / UL::lanes * KT::bytes;
+            unsigned o = wave * 8 + lane / 8;
+            UL cur;
+            cur.load(a.up + (unsigned long long)(o < R ? o : 0) * rb + uo, q % UL::lanes);
+            for (; o < R; o += 8 * waves) {
+                const unsigned on = o + 8 * waves;
+                UL nxt;
+                nxt.load(a.up + (unsigned long long)(on < R ? on : o) * rb + uo, q % UL::lanes);
 #pragma unroll 1
-        for (unsigned c = 0; c < N; ++c) {
-            float acc[kHcUpPairs];
-#pragma unroll
-            for (int j = 0; j < kHcUpPairs; ++j) acc[j] = 0.0f;
-            ul.dots(lq[c], ld[c], sl >> 1, ublocks, uhl, acc);
-            if (c + 1 == N && on < R) {
-                const unsigned* w[kHcUpPairs];
-                up_rows(on, w);
-                ul.load(w, sl >> 1, ublocks, uhl);
+                for (unsigned c = 0; c < N; ++c) {
+                    const float v = hc_team_row<KT, QT, 8>(a.up + (unsigned long long)o * rb, units, 8, q, (const int4*)lq[c], ld[c], &cur);
+                    if (q == 0) a.gates[c * R + o] = v;
+                }
+                cur = nxt;
             }
+        } else
+        for (unsigned o = wave * 4 + lane / 16; o < R; o += 4 * waves) {
+            const unsigned char* w = a.up + (unsigned long long)o * rb;
+#pragma unroll 1
+            for (unsigned c = 0; c < N; ++c) {
+                const float v = hc_row<KT, QT>(w, units, a.ucl, p, (const int4*)lq[c], ld[c]);
+                if (p == 0) a.gates[c * R + o] = v;
+            }
+        }
+    } else {
+        for (; o0 < R; o0 += 2ull * kHcUpPairs * waves) {
+            const unsigned long long on = o0 + 2ull * kHcUpPairs * waves;
+#pragma unroll 1
+            for (unsigned c = 0; c < N; ++c) {
+                float acc[kHcUpPairs];
 #pragma unroll
-            for (int j = 0; j < kHcUpPairs; ++j) {
-                const unsigned long long o = o0 + 2 * j + lane / 32;
-                const float v = wave_sum(acc[j] + 0.0f, 16);
-                if (sl == 0 && o < R) a.gates[c * R + o] = v;
+                for (int j = 0; j < kHcUpPairs; ++j) acc[j] = 0.0f;
+                ul.dots(lq[c], ld[c], sl >> 1, ublocks, uhl, acc);
+                if (c + 1 == N && on < R) {
+                    const unsigned* w[kHcUpPairs];
+                    up_rows(on, w);
+                    ul.load(w, sl >> 1, ublocks, uhl);
+                }
+#pragma unroll
+                for (int j = 0; j < kHcUpPairs; ++j) {
+                    const unsigned long long o = o0 + 2 * j + lane / 32;
+                    const float v = wave_sum(acc[j] + 0.0f, 16);
+                    if (sl == 0 && o < R) a.gates[c * R + o] = v;
+                }
             }
         }
     }
@@ -4662,7 +4998,7 @@ __device__ inline void hc_mix(const HcMix& a) {
         for (unsigned s = 0; s < H; ++s) sum = fmaf(nc[s * E + d], 1.0f / (1.0f + expf(-gc[s * E + d])), sum);
         const float v = sum / (float)H;
         a.out[i] = v;
-        if (a.oq) (void)twin_value<signed char, 127>(v, twin_amax(v), a.oq + i, a.od + i / 32, (int)(i % 32));
+        if (a.oq) (void)twin_value<QT, TwinMax<QT>::value>(v, twin_amax(v), (QT*)a.oq + i, a.od + i / 32, (int)(i % 32));
     }
     // The last block out zeroes both counters, so the next launch on the stream starts from zero whatever its grid.
     __syncthreads();
@@ -4742,28 +5078,6 @@ __device__ inline float ent_block_sum(float v, float* lds) {
     const float r = lds[0];
     lds_sync();
     return r;
-}
-
-// The take of the pending one-shot (GpuCollective, TakeDesc): the peer's partial at i, read once early by ent_take_issue and finished by ent_take, which re-polls only a slot still armed.
-// It is the one place the take's form lives, so another form replaces these two alone; members are 1 or 2, so the sum in member order is own + peer either way.
-struct EntTake {
-    float* slot;                 // this member's staging of the peer's partial, or null
-    const GroupPeers* p;
-    GroupSignal* self;
-    unsigned long long deadline, tick, next;
-    int* failed;
-};
-__device__ inline unsigned ent_take_issue(const EntTake& k, unsigned i) {
-    return k.slot ? atomic_load_relaxed_device((const unsigned*)(k.slot + i)) : 0u;
-}
-__device__ inline float ent_take(EntTake& k, unsigned first, unsigned i, float own) {
-    if (!k.slot) return own;
-    unsigned u = first;
-    while (u == kGroupArmed) {
-        for (unsigned c = 0; c < kGroupSpinChecks && u == kGroupArmed; ++c) u = *(const volatile unsigned*)(k.slot + i);
-        if (u == kGroupArmed && group_stop(k.p, k.self, k.deadline, k.tick, &k.next, k.failed)) u = kGroupQuiet;
-    }
-    return own + __uint_as_float(u);
 }
 
 // C = 1 is the fused entry of one row: the pending join (the take and the inject) and the mix.
@@ -4969,23 +5283,21 @@ __device__ inline void hc_entry(const HcEntry& a) {
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_entry(HcEntry a) { hc_entry<1>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_entry8(HcEntry a) { hc_entry<kEntCols>(a); }
 
-// The fused decode moe_step's products, on the dot module alone: they take 64-lane waves and the int8 dot.
-#ifdef LLMX_DOT16
-#include <cstddef>
-
 namespace {
 
-// One lane unit u of a row into one chain: its segments' terms (k_unit), the twin read from shared memory.
-template <typename KT, typename L>
-__device__ inline void lane_unit(const L& raw, unsigned u, unsigned t, const int4* lq, const float* ld, float& a, float& a2) {
-    constexpr int NV = L::values / 4, NW = NV, CH = LaneChains<L>::n;
+// One lane unit u of a row into one chain: its segments' terms (k_unit), the twin of QT (signed char, or short in the f16 class) read from shared memory.
+// XS takes the segment's twin sum from xs, one a 16-value group staged beside lq, in place of its dots.
+template <typename KT, typename QT, typename L, bool XS = false>
+__device__ inline void lane_unit(const L& raw, unsigned u, unsigned t, const int4* lq, const float* ld, float& a, float& a2, const int* xs = nullptr) {
+    constexpr int NV = L::values / 4, NW = sizeof(QT) == 2 ? 2 * NV : NV, CH = LaneChains<L>::n;
+    constexpr int ONES = sizeof(QT) == 2 ? 0x00010001 : 0x01010101;
     const unsigned kb = u / L::lanes;
 #pragma unroll
     for (int s = 0; s < L::segments; ++s) {
         int ww[NW], xw[NW];
         // The twin's words, scale and sum come first: they read shared memory alone, so they run while the unit's weights are still in flight.
         const unsigned xb = kb * (KT::values / 32) + L::xblock(t, s);
-        const int* qc = (const int*)lq + xb * 8 + L::xoff(t, s) / 4;
+        const int* qc = (const int*)lq + xb * 8 * sizeof(QT) + L::xoff(t, s) * sizeof(QT) / 4;
         if constexpr (NW % 4 == 0) {
 #pragma unroll
             for (int i = 0; i < NW; i += 4) {
@@ -4998,9 +5310,10 @@ __device__ inline void lane_unit(const L& raw, unsigned u, unsigned t, const int
             xw[0] = x.x, xw[1] = x.y;
         }
         int xsum = 0;
-        if constexpr (!KNoMin<KT>::value) {
+        if constexpr (XS) xsum = xs[(xb * 8 * sizeof(QT) + L::xoff(t, s) * sizeof(QT) / 4) / 4];
+        else if constexpr (!KNoMin<KT>::value) {
 #pragma unroll
-            for (int i = 0; i < NW; ++i) xsum = word_dot(0x01010101, xw[i], xsum, (signed char)0);
+            for (int i = 0; i < NW; ++i) xsum = word_dot(ONES, xw[i], xsum, QT(0));
         }
         const float xd = ld[xb];
         float ds, dm;
@@ -5009,22 +5322,23 @@ __device__ inline void lane_unit(const L& raw, unsigned u, unsigned t, const int
 #pragma unroll
         for (int i = 0; i < NV; i += 2) {
             const unsigned pair[2] = {v[i], v[i + 1]};
-            int w2[KWords<signed char>::n];
-            widen<signed char, KT>(pair, w2);
+            int w2[KWords<QT>::n];
+            widen<QT, KT>(pair, w2);
 #pragma unroll
-            for (int x = 0; x < KWords<signed char>::n; ++x) ww[i / 2 * KWords<signed char>::n + x] = w2[x];
+            for (int x = 0; x < KWords<QT>::n; ++x) ww[i / 2 * KWords<QT>::n + x] = w2[x];
         }
-        k_unit<KT, signed char, CH>(ww, xw, xsum, ds, dm, xd, a, a2);
+        k_unit<KT, QT, CH>(ww, xw, xsum, ds, dm, xd, a, a2);
     }
 }
 // One row of any twin type on 16 lanes, p the lane of the 16, with k_rows' bits at a cluster of cl lanes (backend_core.hpp row_cluster) and CN chains a lane (step_chains); lanes below min(cl, 16) return the sum.
-// Lane p takes the cluster's lanes p, p + 16, ..., each in a chain of its own: its k-th unit p + k * min(cl, 16) is chain k % CN's; the chains fold as the cluster's tree folds its largest distances, and the 16 lanes by the rest of it.
-template <typename KT, int CN, typename L = typename KRaw<KT>::Lane>
-__device__ inline float lane_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld) {
+// TL is the team's lanes (16 unless a caller gives a row another team with one chain a lane) and pre the lane's first unit where the caller loaded it ahead; the chain order is in docs/src/backends-gpu.md (lane_row).
+template <typename KT, int CN, typename QT = signed char, typename L = typename KRaw<KT>::Lane, int TL = 16>
+__device__ inline float lane_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld, const L* pre = nullptr) {
+    static_assert(TL == 16 || CN == 1, "a team of another width holds one chain a lane");
     static_assert(!KFactor<KT>::value, "a row with a factor leaves the twin family (backend_core.hpp integer)");
-    static_assert(16 % L::lanes == 0, "a lane keeps its position in the block at every step of 16");
+    static_assert(TL % L::lanes == 0, "a lane keeps its position in the block at every step of the team");
     constexpr int CH = LaneChains<L>::n;
-    const unsigned stride = CN > 1 ? 16u : cl < 16 ? cl : 16u, t = p % L::lanes;
+    const unsigned stride = CN > 1 ? 16u : cl < unsigned(TL) ? cl : unsigned(TL), t = p % L::lanes;
     float acc[CN], acc2[CN];
 #pragma unroll
     for (int f = 0; f < CN; ++f) acc[f] = 0.0f, acc2[f] = 0.0f;
@@ -5034,10 +5348,11 @@ __device__ inline float lane_row(const unsigned char* w, unsigned units, unsigne
         const unsigned trips = (units + stride - 1) >> __builtin_ctz(stride), last = units - 1;
         const bool lane_on = p < stride;
         L b[2];
-        b[0].load(w + (p < units ? p : last) / L::lanes * KT::bytes, t);
+        if (pre) b[0] = *pre;
+        else b[0].load(w + (p < units ? p : last) / L::lanes * KT::bytes, t);
         if (trips == 1) {
             float a = 0.0f, a2 = 0.0f;
-            lane_unit<KT>(b[0], p < units ? p : last, t, lq, ld, a, a2);
+            lane_unit<KT, QT>(b[0], p < units ? p : last, t, lq, ld, a, a2);
             if (lane_on && p < units) acc[0] = a, acc2[0] = a2;
         }
         for (unsigned k = 0; trips > 1 && k < trips; k += 2) {
@@ -5055,7 +5370,7 @@ __device__ inline float lane_row(const unsigned char* w, unsigned units, unsigne
 #pragma unroll
                 for (int f = 1; f < CN; ++f)
                     if (c == f) a = acc[f], a2 = acc2[f];
-                lane_unit<KT>(b[j & 1], uu, t, lq, ld, a, a2);
+                lane_unit<KT, QT>(b[j & 1], uu, t, lq, ld, a, a2);
 #pragma unroll
                 for (int f = 0; f < CN; ++f)
                     if (on && c == f) acc[f] = a, acc2[f] = a2;
@@ -5069,7 +5384,7 @@ __device__ inline float lane_row(const unsigned char* w, unsigned units, unsigne
         else if constexpr (CN == 2) s = a[0] + a[1];
         // Constant distances, each one exchange of its own kind (rows.h lane_xor), in the tree's order; a distance past the stride keeps s by a select rather than a branch.
 #pragma unroll
-        for (int d = 8; d > 0; d /= 2) {
+        for (int d = TL / 2; d > 0; d /= 2) {
             const float x = lane_xor(s, d);
             s = stride > unsigned(d) ? s + x : s;
         }
@@ -5079,6 +5394,36 @@ __device__ inline float lane_row(const unsigned char* w, unsigned units, unsigne
     if constexpr (CH == 2) return s + fold(acc2);
     return s;
 }
+template <typename KT, typename QT>
+__device__ inline __attribute__((always_inline)) float hc_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld) {
+    if (cl > 32) [[clang::always_inline]] return lane_row<KT, 4, QT>(w, units, cl, p, lq, ld);
+    if (cl > 16) [[clang::always_inline]] return lane_row<KT, 2, QT>(w, units, cl, p, lq, ld);
+    [[clang::always_inline]] return lane_row<KT, 1, QT>(w, units, cl, p, lq, ld);
+}
+template <typename KT, typename QT, int TL>
+__device__ inline __attribute__((always_inline)) float hc_team_row(const unsigned char* w, unsigned units, unsigned cl, unsigned p, const int4* lq, const float* ld, const typename KRaw<KT>::Lane* pre) {
+    [[clang::always_inline]] return lane_row<KT, 1, QT, typename KRaw<KT>::Lane, TL>(w, units, cl, p, lq, ld, pre);
+}
+} // namespace
+// The hyper-connection mix of a K type's down and up rows, in both modules, as llmx_hc_mix is.
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q4_k(HcMix a) { hc_mix<1, rq::Q4_K>(a); }
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix8_q4_k(HcMix a) { hc_mix<8, rq::Q4_K>(a); }
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q4_k16(HcMix a) { hc_mix<1, rq::Q4_K, short>(a); }
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix8_q4_k16(HcMix a) { hc_mix<8, rq::Q4_K, short>(a); }
+// The one-column mix with the pending join in its first blocks, launched only on the shape hc_mix_fused takes (backend_core.hpp, hc_join_fits).
+#if GPU_WAVE == 64
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_join_q4_k(HcJoin a) { hc_mix_fused<rq::Q4_K, signed char>(a.m, &a); }
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_join_q4_k16(HcJoin a) { hc_mix_fused<rq::Q4_K, short>(a.m, &a); }
+#else
+extern "C" __global__ void llmx_hc_join_q4_k(HcJoin) {}
+extern "C" __global__ void llmx_hc_join_q4_k16(HcJoin) {}
+#endif
+
+// The fused decode moe_step's products, on the dot module alone: they take 64-lane waves and the int8 dot.
+#ifdef LLMX_DOT16
+#include <cstddef>
+
+namespace {
 
 // One lane's share of block bd of a Q8_0 row in the half-block order (two lanes a block, the even lane handing the scale on), 0 past the row, the twin read as int4s.
 __device__ inline float q8_half_lane(const unsigned* w, const int4* lq, const float* ld, unsigned bd, unsigned blocks, unsigned hl) {
@@ -5113,7 +5458,8 @@ struct MfShared {
     const float* rg;
     signed char* stq;
     float* std_;
-    unsigned long long rows;
+    unsigned rows;
+    unsigned typed;   // 1 where the shared rows are of the routed type, which gate_up takes on lane_row; 0 for Q8_0's half-block rows (shared_gate_up)
 };
 struct MfGateUpS {
     MfGateUp g;
@@ -5179,20 +5525,24 @@ __device__ inline void shared_gate_up(const MfShared& a, unsigned slice, unsigne
 constexpr unsigned kStepIn = 2560;
 
 // CN is the chains lane_row holds a lane for the routed cluster, which the host picks the build by (backend_core.hpp step_chains).
-template <typename KT, int NS, int R, int CN>
-__device__ inline void gate_up(const MfGateUp& a, unsigned slice, unsigned y) {
-    constexpr unsigned W = 4;
-    __shared__ int4 lq[kStepIn / 16];
+// Block row y below as.s.rows is the shared expert's row y of h when its rows are of the routed type (MfShared typed): the same rows on the shared call, then the row gate's sigmoid on the act.
+template <typename KT, int NS, int R, int CN, typename QT>
+__device__ inline void gate_up(const MfGateUpS& as, unsigned slice, unsigned y) {
+    constexpr unsigned W = 4, QB = sizeof(QT);
+    __shared__ int4 lq[kStepIn * QB / 16];
     __shared__ float ld[kStepIn / 32];
     __shared__ float sv[64];
+    const MfGateUp& a = as.g;
+    const bool sh = !__is_same(KT, rq::Q8_0) && y < as.s.rows;
     RowCall rc;
-    unsigned long long col;
-    if (!routed_entry(a.rc, rc, col, y)) return;
+    unsigned long long col, yo = 0;
+    if (sh) rc = as.s.sc, col = y, yo = y;
+    else if (!routed_entry(a.rc, rc, col, y)) return;
     const unsigned nin = (unsigned)a.nin;
     {
-        const int4* gq = (const int4*)(a.q + col * (nin / 32) * 32);
-        const float* gd = a.dx + col * (nin / 32);
-        for (unsigned i = threadIdx.x; i < nin / 16; i += 64 * W) lq[i] = gq[i];
+        const int4* gq = (const int4*)((sh ? as.s.sq : a.q) + col * (nin / 32) * 32 * QB);
+        const float* gd = (sh ? as.s.sdx : a.dx) + col * (nin / 32);
+        for (unsigned i = threadIdx.x; i < nin * QB / 16; i += 64 * W) lq[i] = gq[i];
         for (unsigned i = threadIdx.x; i < nin / 32; i += 64 * W) ld[i] = gd[i];
     }
     __syncthreads();
@@ -5211,9 +5561,9 @@ __device__ inline void gate_up(const MfGateUp& a, unsigned slice, unsigned y) {
             const unsigned lr = pass * 4 * W + wave * 4 + lane / 16;
             const unsigned o = lr < 32 ? c0 + lr : ff + c0 + lr - 32;
             const Row r = row_of(rc, o, row_bytes);
-            const float s = lane_row<KT, CN>(r.w, units, a.rc.c.cluster, p, lq, ld);
+            const float s = lane_row<KT, CN, QT>(r.w, units, a.rc.c.cluster, p, lq, ld);
             if (p == 0) {
-                *r.y = s;
+                r.y[yo * r.nout] = s;
                 sv[lr] = s;
             }
         }
@@ -5223,9 +5573,16 @@ __device__ inline void gate_up(const MfGateUp& a, unsigned slice, unsigned y) {
         const unsigned t = threadIdx.x;
         const float g = sv[t], u = sv[32 + t];
         const float o = g / (1.0f + expf(-g)) * u;
+        if (sh) {
+            const float v = o * (1.0f / (1.0f + expf(-as.s.rg[y])));
+            const unsigned long long i = (unsigned long long)y * ff + c0 + t;
+            as.s.sact[i] = v;
+            (void)twin_value<QT, TwinMax<QT>::value>(v, twin_amax(v), (QT*)as.s.stq + i, as.s.std_ + i / 32, (int)t);
+            return;
+        }
         const unsigned long long i = (a.rc.first + y) * ff + c0 + t;
         a.act[i] = o;
-        (void)twin_value<signed char, 127>(o, twin_amax(o), a.aq + i, a.ad + i / 32, (int)t);
+        (void)twin_value<QT, TwinMax<QT>::value>(o, twin_amax(o), (QT*)a.aq + i, a.ad + i / 32, (int)t);
     }
 }
 
@@ -5238,6 +5595,7 @@ struct MfDown {
     const float* weights;
     float* y;
     unsigned k;
+    unsigned typed;   // 1 where the shared down is of the routed type, staged after the k entries and taken on lane_row; 0 for Q8_0's half-block rows
     RowCall sc;
     const signed char* sq;
     const float* sdx;
@@ -5246,16 +5604,16 @@ struct MfDown {
     unsigned long long y0s;   // y0's step a row: y's width, or 0 for the zero row
 };
 static_assert(offsetof(MfDown, y0) == 384 && offsetof(MfDown, y0s) == 392, "host packs MfDown.y0 at 384");
-static_assert(offsetof(MfDown, aq) == 184 && offsetof(MfDown, weights) == 208 && offsetof(MfDown, k) == 224 && offsetof(MfDown, sc) == 232 && offsetof(MfDown, sq) == 360 &&
+static_assert(offsetof(MfDown, aq) == 184 && offsetof(MfDown, weights) == 208 && offsetof(MfDown, k) == 224 && offsetof(MfDown, typed) == 228 && offsetof(MfDown, sc) == 232 && offsetof(MfDown, sq) == 360 &&
                   sizeof(MfDown) == 400,
               "host packs MfDown by these offsets");
 
-template <typename KT, int CN>
+template <typename KT, int CN, typename QT>
 __device__ inline void down(const MfDown& a) {
-    // KM and FFM are backend_core.hpp's kStepPicks and kStepFf, k entries of ff values staged in shared memory.
-    constexpr unsigned KM = 10, FFM = 640, RB = 8;
+    // KM and FFM are backend_core.hpp's kStepPicks and kStepFf, k entries of ff values staged in shared memory, QB bytes a value.
+    constexpr unsigned KM = 10, FFM = 640, RB = 8, QB = sizeof(QT);
     constexpr bool Q8 = __is_same(KT, rq::Q8_0);
-    __shared__ int4 lq[KM * FFM / 16];
+    __shared__ int4 lq[KM * FFM * QB / 16];
     __shared__ float ld[KM * FFM / 32];
     __shared__ float part[RB * KM];
     __shared__ float shv[RB];
@@ -5267,17 +5625,22 @@ __device__ inline void down(const MfDown& a) {
     const unsigned o0 = blockIdx.y * RB, xr = blockIdx.x;
     // Row xr's k entries, its shared act and its y: a block row a row of h.
     const unsigned long long first = a.rc.first + (unsigned long long)xr * k;
-    const signed char* sq = a.sq + (unsigned long long)xr * a.snin;
+    const signed char* sq = a.sq + (unsigned long long)xr * a.snin * QB;
     const float* sdx = a.sdx + (unsigned long long)xr * (a.snin / 32);
     // The row's start of y read now, so its load waits beside the products rather than after them.
     const float y0 = threadIdx.x < RB ? a.y0[xr * a.y0s + o0 + threadIdx.x] : 0.0f;
     // The k entries' twin columns lie one after another; their ids and weights are staged with them, so no task or sum waits on a global read of its own.
     {
-        const int4* gq = (const int4*)(a.aq + first * nin);
+        const int4* gq = (const int4*)(a.aq + first * nin * QB);
         const float* gd = a.ad + first * nb;
         if (threadIdx.x < k) sid[threadIdx.x] = a.rc.ids[first + threadIdx.x], swt[threadIdx.x] = a.weights[first + threadIdx.x];
-        for (unsigned i = threadIdx.x; i < k * nin / 16; i += 256) lq[i] = gq[i];
+        for (unsigned i = threadIdx.x; i < k * nin * QB / 16; i += 256) lq[i] = gq[i];
         for (unsigned i = threadIdx.x; i < k * nb; i += 256) ld[i] = gd[i];
+        // A shared act of the routed type after the k entries: the host holds (k + 1) * ff within the staging (fused_step).
+        if (!Q8 && a.typed) {
+            for (unsigned i = threadIdx.x; i < nin * QB / 16; i += 256) lq[k * nin * QB / 16 + i] = ((const int4*)sq)[i];
+            for (unsigned i = threadIdx.x; i < nb; i += 256) ld[k * nb + i] = sdx[i];
+        }
     }
     __syncthreads();
     if constexpr (Q8) {
@@ -5302,11 +5665,21 @@ __device__ inline void down(const MfDown& a) {
             const unsigned id = sid[j];
             if (id >= a.rc.n_expert) continue;
             const unsigned char* w = a.rc.c.w[0] + id * a.rc.stride[0] + (unsigned long long)(o0 + rr) * row_bytes;
-            const float s = lane_row<KT, CN>(w, units, rcl, p, lq + j * (nin / 16), ld + j * nb);
+            const float s = lane_row<KT, CN, QT>(w, units, rcl, p, lq + j * (nin * QB / 16), ld + j * nb);
             if (p == 0) part[rr * KM + j] = s;
         }
     }
-    {
+    if (a.typed) {
+        // The shared rows of the routed type, a 16-lane team a row on the dense row's cluster, which is the routed one at the same type and width (row_cluster); the host never sets typed for Q8_0.
+        if constexpr (!Q8) {
+            const unsigned units = nin / KT::values * KRaw<KT>::Lane::lanes;
+            for (unsigned rr = cl; rr < RB; rr += 16) {
+                const Row r = row_of(a.sc, o0 + rr, row_bytes);
+                const float s = lane_row<KT, CN, QT>(r.w, units, a.sc.cluster, p, lq + k * (nin * QB / 16), ld + k * nb);
+                if (p == 0) shv[rr] = s;
+            }
+        }
+    } else {
         const unsigned sl = lane % 32, hw = threadIdx.x / 32, sb = (unsigned)(a.snin / 32);
         if (sb <= 16) {
             for (unsigned rr = hw; rr < RB; rr += 8) {
@@ -5344,36 +5717,128 @@ __device__ inline void down(const MfDown& a) {
     }
 }
 
+// A one-block row's lanes as a thread holds them all: each lane's own load, whose shared words the compiler merges.
+template <typename L>
+__device__ inline void block_lanes(L (&b)[8], const unsigned char* w) {
+#pragma unroll
+    for (int t = 0; t < 8; ++t) b[t].load(w, t);
+}
+// Q6_K's sixteen lanes from the block's thirteen 16-byte loads at its 2-byte alignment and its scale, the words Q6KLane::load reads a lane.
+__device__ inline void block_lanes(Q6KLane (&b)[16], const unsigned char* w) {
+    unsigned v[52];
+#pragma unroll
+    for (int i = 0; i < 13; ++i) {
+        unsigned x[4];
+        __builtin_memcpy(x, w + 16 * i, 16);
+#pragma unroll
+        for (int c = 0; c < 4; ++c) v[4 * i + c] = x[c];
+    }
+    const unsigned short d = *(const unsigned short*)(w + 208);
+#pragma unroll
+    for (unsigned t = 0; t < 16; ++t) {
+        const unsigned sub = t >> 1, n = sub >> 2, quarter = sub & 3, half = t & 1, l = 16 * n + 8 * (quarter & 1) + 4 * half, g = 32 + 8 * n + 4 * half, s = 8 * n + half + 2 * quarter;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) b[t].lo[i] = v[l + i], b[t].hi[i] = v[g + i];
+        b[t].sc = (signed char)(v[48 + s / 4] >> (8 * (s % 4)));
+        b[t].d = d;
+    }
+}
+
+// The down of a one-block row (256 values of a K45 lane type or of Q6_K) at one thread a row: wave j the 64 rows' products with entry j, the wave after the k entries the shared rows, a row's loads issued before its first product.
+// A thread adds its 8 lane units as lane_row's lanes do on a cluster of 8 or 16 (the idle upper 8 lanes add +0), or Q6_K's 16 on its cluster of 16, so the bits are down's; the twin sums are staged once a block.
+template <typename KT, typename QT, typename L = typename KRaw<KT>::Lane>
+__device__ inline void down_rows1(const MfDown& a) {
+    constexpr unsigned KM = 8, NIN = 256, RB = 64, WV = KM + 1, NQ = NIN / 16, NB = NIN / 32, UN = L::lanes;
+    static_assert(sizeof(QT) == 1 && KT::values == NIN && (UN == 8 || UN == 16) && UN * L::segments == 16 && LaneChains<L>::n == 1 && !KNoMin<KT>::value, "one thread takes a block's 8 or 16 lanes on the int8 twin");
+    __shared__ int4 lq[WV * NQ];
+    __shared__ int xs[WV * NQ];
+    __shared__ float ld[WV * NB];
+    __shared__ float part[RB * WV];
+    __shared__ unsigned sid[KM];
+    __shared__ float swt[KM];
+    const unsigned i = threadIdx.x, j = i / 64, lr = i % 64, k = a.k, xr = blockIdx.x, o = blockIdx.y * RB + lr;
+    const unsigned long long first = a.rc.first + (unsigned long long)xr * k;
+    const float y0 = j == 0 ? a.y0[xr * a.y0s + o] : 0.0f;
+    if (i < k) sid[i] = a.rc.ids[first + i], swt[i] = a.weights[first + i];
+    if (i < (k + 1) * NQ) {
+        const int4 v = i < k * NQ ? ((const int4*)(a.aq + first * NIN))[i] : ((const int4*)(a.sq + (unsigned long long)xr * a.snin))[i - k * NQ];
+        lq[i] = v;
+        xs[i] = word_dot(0x01010101, v.w, word_dot(0x01010101, v.z, word_dot(0x01010101, v.y, word_dot(0x01010101, v.x, 0, QT(0)), QT(0)), QT(0)), QT(0));
+    }
+    if (i < (k + 1) * NB) ld[i] = i < k * NB ? (a.ad + first * NB)[i] : (a.sdx + (unsigned long long)xr * (a.snin / 32))[i - k * NB];
+    __syncthreads();
+    const unsigned id = j < k ? sid[j] : 0;
+    float s = 0.0f;
+    if (j == k || id < a.rc.n_expert) {
+        const unsigned char* w = j < k ? a.rc.c.w[0] + id * a.rc.stride[0] + (unsigned long long)o * KT::bytes : row_of(a.sc, o, KT::bytes).w;
+        const unsigned cl = j < k ? a.rc.c.cluster : a.sc.cluster;
+        L b[UN];
+        block_lanes(b, w);
+        float v[UN];
+#pragma unroll
+        for (int t = 0; t < int(UN); ++t) {
+            float x = 0.0f, x2 = 0.0f;
+            lane_unit<KT, QT, L, true>(b[t], t, t, lq + j * NQ, ld + j * NB, x, x2, xs + j * NQ);
+            v[t] = UN == 8 && cl >= 16 ? x + 0.0f : x;
+        }
+#pragma unroll
+        for (int d = UN / 2; d > 0; d /= 2)
+#pragma unroll
+            for (int p = 0; p < d; ++p) v[p] = v[p] + v[p + d];
+        s = v[0];
+    }
+    part[lr * WV + j] = s;
+    __syncthreads();
+    if (j == 0) {
+        float c = 0.0f;
+        for (unsigned e = 0; e < k; ++e)
+            if (sid[e] != 0xffffffffu) {
+                const float product = swt[e] * part[lr * WV + e];
+                c = e == 0 ? product : c + product;
+            }
+        const float t = y0 + c;
+        a.y[xr * a.sc.nout[0] + o] = t + part[lr * WV + k];
+    }
+}
+
 } // namespace
 
 // The fused decode moe_step (backend_core.hpp moe_step): gate+up of every routed entry with the shared expert as the last block row, then the down with the combine and the shared down.
 // The _w builds, the builds a chain count (_c2, _c4) and the grid with block rows fastest are described in docs/src/backends-gpu.md (moe_step).
-#define LLMX_STEP_UP_CN(name, KT, CN)                                                            \
-    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_##name(MfGateUpS a) {     \
-        if (blockIdx.x < a.s.rows) shared_gate_up<2, 1>(a.s, blockIdx.y, blockIdx.x);            \
-        else gate_up<KT, 2, 1, CN>(a.g, blockIdx.y, blockIdx.x);                                 \
-    }                                                                                            \
-    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_##name##_w(MfGateUpS a) { \
-        if (blockIdx.x < a.s.rows) shared_gate_up<kSteps, 2>(a.s, blockIdx.y, blockIdx.x);       \
-        else gate_up<KT, kSteps, 2, CN>(a.g, blockIdx.y, blockIdx.x);                            \
+#define LLMX_STEP_UP_CN(name, KT, CN, QT)                                                                \
+    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_##name(MfGateUpS a) {              \
+        if (blockIdx.x < a.s.rows && !a.s.typed) shared_gate_up<2, 1>(a.s, blockIdx.y, blockIdx.x);       \
+        else gate_up<KT, 2, 1, CN, QT>(a, blockIdx.y, blockIdx.x);                                        \
+    }                                                                                                     \
+    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_##name##_w(MfGateUpS a) {          \
+        if (blockIdx.x < a.s.rows && !a.s.typed) shared_gate_up<kSteps, 2>(a.s, blockIdx.y, blockIdx.x);  \
+        else gate_up<KT, kSteps, 2, CN, QT>(a, blockIdx.y, blockIdx.x);                                   \
     }
-#define LLMX_STEP_DOWN_CN(name, KT, CN) \
-    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_##name(MfDown a) { down<KT, CN>(a); }
-#define LLMX_STEP(name, KT)                   \
-    LLMX_STEP_UP_CN(name, KT, 1)              \
-    LLMX_STEP_UP_CN(name##_c2, KT, 2)         \
-    LLMX_STEP_UP_CN(name##_c4, KT, 4)         \
-    LLMX_STEP_DOWN_CN(name, KT, 1)            \
-    LLMX_STEP_DOWN_CN(name##_c2, KT, 2)       \
-    LLMX_STEP_DOWN_CN(name##_c4, KT, 4)
-LLMX_STEP(q4_k, rq::Q4_K)
-LLMX_STEP(q5_k, rq::Q5_K)
-LLMX_STEP(q6_k, rq::Q6_K)
-LLMX_STEP(q4_0, rq::Q4_0)
-LLMX_STEP(q4_1, rq::Q4_1)
-LLMX_STEP(q5_0, rq::Q5_0)
-LLMX_STEP(q5_1, rq::Q5_1)
+#define LLMX_STEP_DOWN_CN(name, KT, CN, QT) \
+    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_##name(MfDown a) { down<KT, CN, QT>(a); }
+#define LLMX_STEP(name, KT, QT)                   \
+    LLMX_STEP_UP_CN(name, KT, 1, QT)              \
+    LLMX_STEP_UP_CN(name##_c2, KT, 2, QT)         \
+    LLMX_STEP_UP_CN(name##_c4, KT, 4, QT)         \
+    LLMX_STEP_DOWN_CN(name, KT, 1, QT)            \
+    LLMX_STEP_DOWN_CN(name##_c2, KT, 2, QT)       \
+    LLMX_STEP_DOWN_CN(name##_c4, KT, 4, QT)
+LLMX_STEP(q4_k, rq::Q4_K, signed char)
+LLMX_STEP(q5_k, rq::Q5_K, signed char)
+LLMX_STEP(q6_k, rq::Q6_K, signed char)
+LLMX_STEP(q4_0, rq::Q4_0, signed char)
+LLMX_STEP(q4_1, rq::Q4_1, signed char)
+LLMX_STEP(q5_0, rq::Q5_0, signed char)
+LLMX_STEP(q5_1, rq::Q5_1, signed char)
 // Q8_0, whose wave takes a row, keeps its half-block loops and one build (backend_core.hpp TwinKernels step_up and step_down).
-LLMX_STEP_UP_CN(q8_0, rq::Q8_0, 1)
-LLMX_STEP_DOWN_CN(q8_0, rq::Q8_0, 1)
+LLMX_STEP_UP_CN(q8_0, rq::Q8_0, 1, signed char)
+LLMX_STEP_DOWN_CN(q8_0, rq::Q8_0, 1, signed char)
+// Q4_K's down of a 256-value row with a typed shared expert, at most 8 picks a row: a block 64 output rows on k + 1 waves (backend_core.hpp moe_step).
+extern "C" __global__ void __launch_bounds__(576) llmx_moe_step_down1_q4_k(MfDown a) { down_rows1<rq::Q4_K, signed char>(a); }
+// Q6_K's, on its cluster of 16.
+extern "C" __global__ void __launch_bounds__(576) llmx_moe_step_down1_q6_k(MfDown a) { down_rows1<rq::Q6_K, signed char>(a); }
+// The f16 class's builds of the K-quants, the types a fixture reaches: the int16 twin of h and of the acts, staged at two bytes a value (backend_core.hpp TwinKernels step_up16).
+LLMX_STEP(q4_k16, rq::Q4_K, short)
+LLMX_STEP(q5_k16, rq::Q5_K, short)
+LLMX_STEP(q6_k16, rq::Q6_K, short)
 #endif

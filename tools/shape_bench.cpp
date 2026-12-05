@@ -1,5 +1,5 @@
 // Times each op a model's pass issues at the model's real shapes on synthetic full-size weights, from the GGUF header alone, so kernel work can start on a model no card can run (docs/DEVICE-TUNING.md, Microbenchmark translation).
-// Usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--type NAME] [--extent E] [--untimed]; a line a cell: calls a pass, device and wall us a call, and their products a pass.
+// Usage: llmx-shape-bench MODEL.gguf [--device D] [--rows T] [--context L] [--iters N] [--ring-mb M] [--type NAME] [--extent E] [--dtype f16|int8] [--untimed]; a line a cell: calls a pass, device and wall us a call, and their products a pass.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -36,6 +36,7 @@ struct Options {
     int type = -1;   // --type: the storage type every weight the file does not keep in F32 takes, where its rows are whole blocks of it
     // --extent: the run's extent; 0 takes 1 up to 16 rows, as generated rows and verified drafts run, and context + rows past that, as a prompt slice does.
     size_t extent = 0;
+    backend::Dtype dtype = backend::Dtype::f16;   // --dtype: the activation class of the fused steps, f16 or int8
 
 };
 
@@ -104,6 +105,11 @@ int main(int argc, char** argv) {
         else if (a == "--ring-mb") o.ring_mb = std::stoul(next());
         else if (a == "--extent") o.extent = std::stoul(next());
         else if (a == "--untimed") o.timed = false;
+        else if (a == "--dtype") {
+            const std::string name = next();
+            if (name == "int8") o.dtype = backend::Dtype::int8;
+            else if (name != "f16") throw std::runtime_error("--dtype: f16 or int8");
+        }
         else if (a == "--type") {
             const std::string name = next();
             for (uint32_t id = 0; id < 64 && o.type < 0; ++id)
@@ -312,7 +318,7 @@ int main(int argc, char** argv) {
                     const backend::Slice alpha = slot(5), beta{alpha.buffer, alpha.offset + T * ss.v_heads};
                     const backend::DeltaStep d{proj(qkv, wqkv, i, slot(2)), proj(z, wz, i, slot(4)), proj(al, wal, i, alpha), proj(be, wbe, i, beta),
                                                {conv_w.get(), 0}, {a_w.get(), 0}, {a_w.get(), 0}, nw, slot(3), slot(6), 1e-6f, backend::NormGate::silu};
-                    b.delta_step(d, input(i), E, T, i % state_layers, &sview, 1, runs, backend::Dtype::f16);
+                    b.delta_step(d, input(i), E, T, i % state_layers, &sview, 1, runs, o.dtype);
                 }});
                 join_cell(l, n, "ssm_out", 6);
             }
@@ -322,7 +328,7 @@ int main(int argc, char** argv) {
                 const size_t one = weight_bytes(g) + weight_bytes(u), copies = copies_for(one);
                 Copies wg = upload(g, copies, seed++), wu = upload(u, copies, seed++);
                 cells.push_back({"glu " + dims(g), n, (double)one, copies, [&, g, u, wg, wu](size_t i) {
-                    b.glu_products(proj(g, wg, i, slot(6)), proj(u, wu, i, slot(7)), slot(8), {}, input(i), g.nin, T, runs, backend::Dtype::f16);
+                    b.glu_products(proj(g, wg, i, slot(6)), proj(u, wu, i, slot(7)), slot(8), {}, input(i), g.nin, T, runs, o.dtype);
                 }});
                 join_cell(l, n, "ffn_down", 8);
             }
@@ -353,7 +359,7 @@ int main(int argc, char** argv) {
                 cells.push_back({name, n, read, wr->size(), [&, r, g, u, d, wr, wg, wu, wd, shared](size_t i) {
                     const backend::MoeStep st{proj(r, wr, i, slot(9)), k_used, backend::RouteRule::softmax(true), slot(10), slot(11), proj(g, wg, 0, slot(6)),
                                               proj(u, wu, 0, slot(7)), weight_of(d, wd, 0), slot(8), shared, nullptr, &moe_scratch, {}};
-                    b.moe_step(st, input(i), {xa.get(), 0}, E, T, runs, backend::Dtype::f16);
+                    b.moe_step(st, input(i), {xa.get(), 0}, E, T, runs, o.dtype);
                 }});
             }
         }

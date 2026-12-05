@@ -1702,8 +1702,8 @@ void moe_step_bits(Backend& g) {
                             const bool rows1 = dtype == Dtype::int8 && typed_shared && ff == 256 && k <= 8 && (dt == quant::GGML_TYPE_Q4_K || dt == quant::GGML_TYPE_Q6_K);
                             const std::string up = step_name("up", gt) + (dtype == Dtype::f16 ? "16" : ""),
                                               down = rows1 ? step_name("down1", dt) : step_name("down", dt) + (dtype == Dtype::f16 ? "16" : "");
-                            // An odd block count (544) runs the base's ops, and so does a Q8_0 shared expert at f16, whose half-block rows have no int16 form.
-                            if (fused && ff != 544 && (dtype == Dtype::int8 || typed_shared)) {
+                            // An odd block count (544) runs the base's ops, and so does every step at f16, which keeps main's ops until its builds match them.
+                            if (fused && ff != 544 && dtype == Dtype::int8) {
                                 require(step.size() == 3 && step.count("llmx_moe_step_route") && (step.count(up) || step.count(up + "_w")) && step.count(down), "moe_step is the three fused launches, " + at);
                                 require(unkept.size() == 3 && unkept.count("llmx_moe_step_route") && twins == 0, "with h's twin not kept the route launch makes it, " + at);
                             } else {
@@ -2455,14 +2455,20 @@ void hc_join_bits(Backend& g) {
                 return r;
             };
             const Run joined = run(false), issued = run(true);
-            const std::string join = std::string("llmx_hc_join_q4_k") + (dt == Dtype::f16 ? "16" : ""), mix = std::string("llmx_hc_mix_q4_k") + (dt == Dtype::f16 ? "16" : "");
-            require(joined.ran.count(join) && joined.ran.at(join) == 1 && !joined.ran.count(mix), "a held inject and a Q4_K mix of 4 x 2048 low 256 are one " + join + " launch, " + at);
-            require(!issued.ran.count(join) && issued.ran.count(mix), "a Q4_K mix after its inject was issued is one " + mix + " launch, " + at);
+            const std::string join = "llmx_hc_join_q4_k", mix = "llmx_hc_mix_q4_k";
+            if (dt == Dtype::int8) {
+                require(joined.ran.count(join) && joined.ran.at(join) == 1 && !joined.ran.count(mix), "a held inject and a Q4_K mix of 4 x 2048 low 256 are one " + join + " launch, " + at);
+                require(!issued.ran.count(join) && issued.ran.count(mix), "a Q4_K mix after its inject was issued is one " + mix + " launch, " + at);
+            } else {
+                // The f16 class keeps the chain, so neither run launches a fused mix.
+                for (const Run* r : {&joined, &issued})
+                    for (const auto& [k, v] : r->ran) require(k.rfind("llmx_hc_join", 0) != 0 && k.rfind("llmx_hc_mix", 0) != 0, "a Q4_K mix at f16 runs the chain, not " + k + ", " + at);
+            }
             require(same(joined.x, issued.x) && same(joined.out, issued.out) && same(joined.normed, issued.normed) && same(joined.low, issued.low) &&
                         (!with_inj || same(joined.injg, issued.injg)),
                     "the joined mix gives the streams, out, normed streams, low rows and inject gates of the inject issued first, " + at);
         }
-    std::cout << "backend-rocm: a held inject and a Q4_K mix are one llmx_hc_join_q4_k launch at int8 and f16 with the bits of the inject issued first\n";
+    std::cout << "backend-rocm: a held inject and a Q4_K mix are one llmx_hc_join_q4_k launch at int8, and the chain at f16, with the bits of the inject issued first\n";
 }
 
 // The hyper-connection mix's launches (llmx_hc_mix and its column builds) against the chain of ops they replace (Backend::hyper_mix's own steps), bit for bit, over 1 to 16 generated rows (backend-rocm, `twins`).
@@ -2480,12 +2486,12 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
                             {4, 2048, 256, true, quant::GGML_TYPE_Q4_K}, {4, 2048, 256, false, quant::GGML_TYPE_Q4_K}, {2, 512, 256, true, quant::GGML_TYPE_Q4_K},
                             {4, 2048, 256, true, quant::GGML_TYPE_Q4_K, Dtype::f16}, {4, 2048, 256, false, quant::GGML_TYPE_Q4_K, Dtype::f16},
                             {2, 512, 256, true, quant::GGML_TYPE_Q4_K, Dtype::f16}};
-    // The fused mix runs on a 64-lane wave alone (hyper_mix's fit); other waves run the chain, which every call here must then launch.
-    const bool fuses = rocm_device(used[other ? 1 : 0]).caps.subgroup_size == 64;
+    // The fused mix runs on a 64-lane wave at int8 alone (hyper_mix's fit); other waves and the f16 class run the chain, which those calls must then launch.
+    const bool wave64 = rocm_device(used[other ? 1 : 0]).caps.subgroup_size == 64;
     for (const Shape& sh : shapes)
         for (size_t rows : {1, 2, 3, 4, 5, 8, 9, 13, 16}) {
             const size_t width = sh.streams * sh.dim, nout = 64;
-            const bool q8 = sh.type == quant::GGML_TYPE_Q8_0;
+            const bool q8 = sh.type == quant::GGML_TYPE_Q8_0, fuses = wave64 && sh.dt == Dtype::int8;
             const std::vector<uint8_t> down = q8 ? q8_matrix(width, sh.low, 151) : typed_matrix(sh.type, width, sh.low, 151),
                                        up = q8 ? q8_matrix(sh.low, width, 152) : typed_matrix(sh.type, sh.low, width, 152), head = q8_matrix(sh.dim, nout, 153);
             const std::vector<float> x = row_classes::values(rows * width, 154), w = row_classes::values(width, 155), inj = row_classes::values(sh.streams * width, 156);
@@ -2533,11 +2539,11 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             for (char& ch : suffix) ch = (char)std::tolower((unsigned char)ch);
             const std::string one = "llmx_hc_mix" + suffix, eight = "llmx_hc_mix8" + suffix;
             const size_t wide = fused.count(eight) ? fused.at(eight) : 0;
-            if (!fuses) require(launches == 0 && !alone.count("llmx_hc_mix") && !alone.count("llmx_hc_mix8"), "the hyper mix off a 64-lane wave launches no llmx_hc_mix, " + at);
+            if (!fuses) require(launches == 0 && std::none_of(alone.begin(), alone.end(), [](const auto& kv) { return kv.first.rfind("llmx_hc_mix", 0) == 0; }), "the hyper mix off a 64-lane wave or at f16 launches no llmx_hc_mix, " + at);
             if (fuses) require(launches == wanted && wide == rows / 8 + (rows % 8 > 1) && (rows > 1 || fused.count(one)), "the hyper mix is llmx_hc_mix8 launches of 8 columns at most and llmx_hc_mix for one, " + at);
             for (const auto& [k, v] : fused) require(!fuses || k.rfind("llmx_hc_mix", 0) == 0, "the fused hyper mix launches " + k + ", " + at);
             require(!fuses || (alone.size() == 1 && alone.count(one) && alone.at(one) == rows), "a column alone is one llmx_hc_mix launch, " + at);
-            require(twins == 0, "a product of the fused mix's output reads its kept twin, " + at);
+            require(!fuses || twins == 0, "a product of the fused mix's output reads its kept twin, " + at);
             for (int k = 1; k < 3; ++k) {
                 const std::string of = (k == 1 ? "the fused mix's " : "a column alone's ") + std::string("%s are the chain's, ") + at;
                 const auto says = [&](const char* what) {

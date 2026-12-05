@@ -2409,8 +2409,10 @@ void walk_half8_combine_bits(Backend& g) {
                     if (walks)
                         require(fused.size() == 2 && count(fused, "llmx_q8_0_routed_half8_walk_add") == 1 && count(fused, "llmx_twin8") == 1,
                                 "an int8 routed down of eight entries is one llmx_q8_0_routed_half8_walk_add launch after its twin, " + of);
-                    else
-                        require(!count(fused, "llmx_q8_0_routed_half8_walk_add") && count(fused, "llmx_moe_combine") == 1, "an int8 routed down outside the walk keeps llmx_moe_combine, " + of);
+                    else {
+                        const std::string combine = ff % 4 == 0 ? "llmx_moe_combine4" : "llmx_moe_combine";
+                        require(!count(fused, "llmx_q8_0_routed_half8_walk_add") && count(fused, combine) == 1, "an int8 routed down outside the walk keeps " + combine + ", " + of);
+                    }
                     require(same(read(g, *yd, ff), want), "the int8 routed down's sum is each entry's product summed in llmx_moe_combine's order, " + of);
                 }
         }
@@ -6910,6 +6912,7 @@ int main(int argc, char** argv) {
             moe().experts_add(*g);
             walk_rows_bits(*g);
             walk_half8_combine_bits(*g);
+            moe().combine4(*g);
             step_walk_glu(*g);
             dense_walk_glu(*g);
             std::cout << (failures ? "backend-rocm moe: FAIL\n" : "backend-rocm moe: PASS\n");
@@ -7052,6 +7055,7 @@ int main(int argc, char** argv) {
         moe_rows_bits(*g);
         walk_rows_bits(*g);
         walk_half8_combine_bits(*g);
+        moe().combine4(*g);
         pair_rows_bits(*g);
         fused_norm_rope_kv(*g);
         attention_twins(*g, Dtype::f16);

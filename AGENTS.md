@@ -391,6 +391,36 @@ In the code: code that runs but serves nothing, paths for inputs or devices that
   gives a layer split (`docs/MULTI-DEVICE.md`). Multi-node execution is planned
   in `docs/ROADMAP.md`.
 
+## Device kernel sets
+
+A device kernel set is a group of weight layouts and kernels written for one device family, faster there than the generic path (gfx906 kernels on the four-way int8 and eight-way 4-bit dots, matrix-core tiles for MFMA or WMMA, tuned PTX).
+Handwritten assembly, PTX and SPIR-V are allowed inside a set and nowhere else.
+No set exists yet; the rules here hold the first one, and the flag, the path and the gates that name them follow under the planned heading at the end of this section.
+
+- The generic path stays the default and the reference, and keeps being tuned on its own merits.
+  A set never removes or slows a generic kernel, and the timing round against main covers both.
+- Exactness has two tiers.
+  (1) A set that keeps the generic kernel's summation order is bit-identical to the generic path, and its focused test compares them bit for bit.
+  (2) A set that computes in the same precision but in another order (K-split, another reduction tree) is allowed with three checks: the HF reference gate at the existing bound for that precision; a teacher-forced logit comparison against the generic path at every position of the fixed sequences, whose largest difference stays inside an f32 reorder budget measured once and frozen before any candidate runs; and a step-by-step top-1 comparison on those teacher-forced logits, where a disagreement is allowed only where the generic path's top-2 margin is below a frozen tie epsilon.
+  A set never lowers precision on its own; a lower-precision variant is a separate opt-in with its own bound (`docs/PRECISION.md`).
+- Fallback is per tensor, shape and device: what the set does not cover runs the generic kernel, and the first fallback of each kind writes one log line naming the set, the tensor type and the reason.
+- Layouts are made at load, never stored in the file.
+  The repack lives in the backend's weight upload, its one owner.
+  The extra memory is reported at load, and a set that does not fit falls back to the generic layout rather than shrinking the cache below what was asked for.
+- Records: each set file has its `docs/src` page; measured results, the hot loop's instructions per multiply-add and rejected variants go to `docs/DEVICE-TUNING.md`.
+- Making a set the default for a device is the owner's decision, per set, with its measurements.
+
+### Selection, location and gates (planned)
+
+- Opt-in by one flag, `--kernels generic|tuned`, with generic the default; tuned takes the set for each device in the `--device` list and the generic path for every device that has none.
+  The flag is documented in `docs/USAGE.md` and `print_usage` when it is implemented.
+  No environment variable selects a set.
+- One owner per set: it lives under its backend, in `src/backends/<backend>/sets/<set>/`, and is reached through the same Backend calls as the generic kernels.
+  Kernels are named by the computation, not by the model.
+- Gates: a set lands only with hardware in the test pool that runs it.
+  It runs the suite with `--kernels tuned` on that device, the focused tuned-vs-generic tests, the compiled-code check on every target it builds for, and a timing round of generic, tuned and main on the same device.
+  A set kernel that nothing selects is removed in the change that leaves it unreached.
+
 ## Conventions
 
 - mx-llama.cpp may be inspected as a reference, but do not copy its source.

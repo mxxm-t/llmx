@@ -5568,6 +5568,71 @@ void host_growth_one_step(const gguf::GGUFModel& weights) {
     std::cout << "server-resume: " << what << ": " << tier << " slabs in " << steps << " steps, none queued behind a step still to be made\n";
 }
 
+// A CPU backend whose first host slab, once armed, waits up to 2 s for the word that a request was submitted: whether the word came in time, and the thread that made the slab.
+struct WaitingSlabs : backend::CpuBackend {
+    std::mutex m;
+    std::condition_variable cv;
+    bool armed = false, entered = false, submitted = false, heard = false;
+    std::thread::id maker;
+    backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
+        if (where == backend::Memory::host_visible && bytes == infer::Model::host_slab_bytes()) {
+            std::unique_lock<std::mutex> lk(m);
+            if (armed) {
+                armed = false;
+                entered = true;
+                maker = std::this_thread::get_id();
+                cv.notify_all();
+                heard = cv.wait_for(lk, std::chrono::seconds(2), [&] { return submitted; });
+            }
+        }
+        return CpuBackend::alloc(bytes, where);
+    }
+};
+
+// The idle growth's slabs are made outside the scheduler's lock: on one CPU, a stage with no thread of its own, the scheduler's thread makes them itself, and a request submitted while one is being made returns from submit at once.
+// The slab waits for the submit to return, so where the scheduler made it under its lock the submit waits behind the slab and the word comes too late; the only bound is the 2 s the slab waits for that word.
+void host_growth_unlocked(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const std::string what = "the idle growth outside the scheduler's lock";
+    auto slabs = std::make_shared<WaitingSlabs>();
+    slabs->set_threads(1);
+    const Make make = on(weights, [slabs] { return std::vector<backend::BackendPtr>{slabs}; }, 3);
+    auto model = make(512, 0);
+    server::Scheduler sched(*model, tok, 3, 64, 0, false, 4 * infer::Model::host_slab_bytes());
+    {
+        std::lock_guard<std::mutex> lk(slabs->m);
+        slabs->armed = true;
+    }
+    std::thread runner([&] { sched.run(); });
+    const std::thread::id scheduler = runner.get_id();
+    bool heard = false, on_scheduler = false;
+    try {
+        {
+            std::unique_lock<std::mutex> lk(slabs->m);
+            require(slabs->cv.wait_for(lk, std::chrono::seconds(60), [&] { return slabs->entered; }), what + ": an idle scheduler made no slab within a minute");
+        }
+        const Req r{prompt_of(5, 40, vocab), 8};
+        const auto h = sched.submit(r.prompt, params_of(r));
+        {
+            std::lock_guard<std::mutex> lk(slabs->m);
+            slabs->submitted = true;
+        }
+        slabs->cv.notify_all();
+        drain(*h);
+        std::lock_guard<std::mutex> lk(slabs->m);
+        heard = slabs->heard;
+        on_scheduler = slabs->maker == scheduler;
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    require(on_scheduler, what + ": the slab was made on another thread than the scheduler's, so the single stage had a thread of its own and the path was not reached");
+    require(heard, what + ": a request submitted while a slab was being made returned only after the slab, the scheduler holding its lock through it");
+    std::cout << "server-resume: " << what << ": a request submitted while the scheduler's thread made a slab returned before the slab\n";
+}
+
 // The host pool under memory pressure, through the scheduler, the host's free memory given by the test as a base less the pool's own slabs (docs/src/server.md).
 // The idle growth stops where a step would leave less than twice the reserve, a host below the reserve gets an idle slab back once and nothing is taken again, and the histories held in host memory still serve.
 void host_pool_pressure(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, uint32_t vocab) {
@@ -6250,6 +6315,7 @@ int main(int argc, char** argv) {
             disk_idle_past(one, tok, vocab);
             host_growth(weights, tok, vocab);
             host_growth_one_step(weights);
+            host_growth_unlocked(weights, tok, vocab);
             host_pool_pressure(weights, tok, vocab);
             host_pool_shortest_copy();
             for (const Behind arm : {Behind::read, Behind::no_memory, Behind::at_once, Behind::views}) boundary_is_not_a_history(mixed, arm);

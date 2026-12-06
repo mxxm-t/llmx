@@ -5101,7 +5101,128 @@ __device__ inline void hc_mix(const HcMix& a) {
     }
 #endif
 }
+constexpr int kHcUpHeld = 8;   // the up rows a lane holds: a wave's four teams take 8 outputs of each stream
+static_assert(kHcUpHeld * (kThreads / 64) == 32, "a block's waves hold one twin block of outputs");
+// One column of four streams' Q8_0 mix on two grid barriers, with hc_mix<1>'s bits: the stream blocks norm and inject, a down row a wave, a block an output twin block of each stream.
+// Inlined into its entry, which keeps it at 102 registers with no call or scratch (docs/src/backends-gpu.md).
+__device__ __forceinline__ void hc_mix_q8(const HcMix& a) {
+#if GPU_WAVE == 64
+    constexpr unsigned H = 4;
+    constexpr int NS = 8;   // 256 blocks at dim 2048
+    __shared__ float lds[kThreads];
+    __shared__ __attribute__((aligned(16))) signed char lq[kHcMaxLow];
+    __shared__ float ld[kHcMaxLow / 32];
+    const unsigned G = gridDim.x, B = blockIdx.x, t = threadIdx.x, lane = t % 64, wv = t / 64;
+    const unsigned E = a.dim, L = a.lowr, R = H * E, blocks = R / 32, DB = G - H;
+    const unsigned wave = B * (kThreads / 64) + wv;
+    const bool down = B < DB && wave < L, stream = B >= DB;
+    HalfLoads<NS, 1> dl;
+    if (down) {
+        const unsigned* w[1] = {(const unsigned*)(a.down + (unsigned long long)wave * blocks * kQ8)};
+        dl.load(w, lane >> 1, blocks, lane & 1);
+    }
+    if (stream) {
+        const unsigned s0 = B - DB;
+        const float* xs = a.x + s0 * E;
+        const float* ws = a.norm_w + s0 * E;
+        float xv[kHcJoinA], nw[kHcJoinA];
+#pragma unroll
+        for (unsigned k = 0; k < kHcJoinA; ++k) {
+            const unsigned i = t + k * kThreads;
+            if (i < E) xv[k] = xs[i], nw[k] = ws[i];
+        }
+        float s = 0.0f;
+#pragma unroll
+        for (unsigned k = 0; k < kHcJoinA; ++k)
+            if (t + k * kThreads < E) s = fmaf(xv[k], xv[k], s);
+        const float r = 1.0f / sqrtf(block_sum<kThreads>(s, lds) / (float)E + a.eps);
+        if (t == 0) a.rr[s0] = r;
+#pragma unroll
+        for (unsigned k = 0; k < kHcJoinA; ++k) {
+            const unsigned i = t + k * kThreads, e = s0 * E + i;
+            if (i < E) {
+                const float v = xv[k] * (r * nw[k]);
+                a.normed[e] = v;
+                (void)twin_value<signed char, 127>(v, twin_amax(v), a.nq + e, a.nd + e / 32, (int)(e % 32));
+            }
+        }
+    }
+    hc_bar(a.bar, G);
+    if (stream) {
+        const unsigned so = B - DB;
+        lds[t] = hc_chain(a.inj + (unsigned long long)so * R, a.normed, t, R, 0.0f);
+        __syncthreads();
+        for (int h = kThreads / 2; h > 0; h >>= 1) {
+            if ((int)t < h) lds[t] = lds[t] + lds[t + h];
+            __syncthreads();
+        }
+        if (t == 0) a.injg[so] = lds[0];
+    } else if (down) {
+        float acc[1] = {0.0f};
+        dl.dots(a.nq, a.nd, lane >> 1, blocks, lane & 1, acc);
+        const float v = wave_sum(acc[0]);
+        if (lane == 0) {
+            const float vs = v * a.scale;
+            a.low[wave] = vs / (1.0f + expf(-vs));
+        }
+    }
+    const unsigned p = lane % 16, uhl = p & 1, tm = lane / 16, ublocks = L / 32, urow = ublocks * kQ8, nb = E / 32;
+    const bool up = B < nb;
+    const unsigned ob = tm * E + B * 32 + wv * kHcUpHeld;
+    HalfLoads<1, kHcUpHeld> ul;
+    if (up) {
+        const unsigned* w[kHcUpHeld];
+#pragma unroll
+        for (int j = 0; j < kHcUpHeld; ++j) w[j] = (const unsigned*)(a.up + (unsigned long long)(ob + (unsigned)j) * urow);
+        ul.load(w, p >> 1, ublocks, uhl);
+    }
+    hc_bar(a.bar, 2 * G);
+    if (up) {
+        const unsigned d = B * 32 + t % 32;
+        float nn[H];
+        if (wv == 0) {
+#pragma unroll
+            for (unsigned s = 0; s < H; ++s) nn[s] = a.normed[s * E + d];
+        }
+        for (unsigned i = t; i < L; i += kThreads) {
+            const float y = a.low[i];
+            (void)twin_value<signed char, 127>(y, twin_amax(y), lq + i, ld + i / 32, (int)(i % 32));
+        }
+        __syncthreads();
+        float acc[kHcUpHeld];
+#pragma unroll
+        for (int j = 0; j < kHcUpHeld; ++j) acc[j] = 0.0f;
+        ul.dots(lq, ld, p >> 1, ublocks, uhl, acc);
+#pragma unroll
+        for (int j = 0; j < kHcUpHeld; ++j) {
+            const float g = wave_sum(acc[j] + 0.0f, 8);
+            if (p == 0) {
+                a.gates[ob + (unsigned)j] = g;
+                lds[tm * 32 + wv * kHcUpHeld + (unsigned)j] = g;
+            }
+        }
+        __syncthreads();
+        if (wv == 0) {
+            float sum = 0.0f;
+#pragma unroll
+            for (unsigned s = 0; s < H; ++s) sum = fmaf(nn[s], 1.0f / (1.0f + expf(-lds[s * 32 + t % 32])), sum);
+            const float v = sum / (float)H, am = twin_amax(v);
+            if (t < 32) {
+                a.out[d] = v;
+                if (a.oq) (void)twin_value<signed char, 127>(v, am, a.oq + d, a.od + d / 32, (int)t);
+            }
+        }
+    }
+    __syncthreads();
+    if (t == 0 && atomicAdd(a.bar + 1, 1u) == G - 1) {
+        atomicExch(a.bar, 0u);
+        atomicExch(a.bar + 1, 0u);
+    }
+#endif
+}
 } // namespace
+// Four streams of at most 2048 with an F32 inject and a low rank of at most 256, one column (backend_core.hpp, hc_q8_fits).
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q8(HcMix a) { hc_mix_q8(a); }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix(HcMix a) { hc_mix<1>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix8(HcMix a) { hc_mix<8>(a); }
 
@@ -5738,15 +5859,23 @@ __device__ inline void down(const MfDown& a) {
     __syncthreads();
     if constexpr (Q8) {
         // A half wave a task, each lane its block and the block 16 on, added as the wave's first tree level adds lane l + 32 to lane l, then the half's tree: the one-column build's bits for a row of at most 32 blocks.
-        const unsigned sl = lane % 32, hl = sl & 1, bd = sl >> 1;
-        for (unsigned task = threadIdx.x / 32; task < RB * k; task += 8) {
+        // The next task's first block loads while this task's products run.
+        const unsigned sl = lane % 32, hl = sl & 1, bd = sl >> 1, hw = threadIdx.x / 32;
+        auto task_row = [&](unsigned task) {
+            return (const unsigned*)(a.rc.c.w[0] + sid[task / RB] * a.rc.stride[0] + (unsigned long long)(o0 + task % RB) * row_bytes);
+        };
+        auto task_live = [&](unsigned task) { return task < RB * k && bd < nb && sid[task / RB] < a.rc.n_expert; };
+        HalfWords nx = {};
+        if (task_live(hw)) nx = half_words(task_row(hw), bd, hl);
+        for (unsigned task = hw; task < RB * k; task += 8) {
+            const HalfWords cur = nx;
+            if (task_live(task + 8)) nx = half_words(task_row(task + 8), bd, hl);
             const unsigned j = task / RB, rr = task % RB;
-            const unsigned id = sid[j];
-            if (id >= a.rc.n_expert) continue;
-            const unsigned* w = (const unsigned*)(a.rc.c.w[0] + id * a.rc.stride[0] + (unsigned long long)(o0 + rr) * row_bytes);
+            if (sid[j] >= a.rc.n_expert) continue;
+            const unsigned* w = task_row(task);
             const int4* xq = lq + j * (nin / 16);
             const float* xd = ld + j * nb;
-            const float v = q8_half_lane(w, xq, xd, bd, nb, hl) + q8_half_lane(w, xq, xd, bd + 16, nb, hl);
+            const float v = (bd < nb ? half_word_dot(cur, xq[bd * 2 + hl], xd[bd], bd, hl) : 0.0f) + q8_half_lane(w, xq, xd, bd + 16, nb, hl);
             const float s = wave_sum(v, 16);
             if (sl == 0) part[rr * KM + j] = s;
         }

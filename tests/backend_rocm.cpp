@@ -2482,9 +2482,9 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
         uint32_t type = quant::GGML_TYPE_Q8_0;
         Dtype dt = Dtype::int8;
     };
-    // Widths of a multiple of 1280 mix under the entry rule (hc_entry_rows), so the widest shapes here sit just beside it.
-    // Q4_K down and up rows, Qwen4's mixes at 4 x 2048 and low 256 among them, take the same launches with the row kernels' bits (k_rows at the row's cluster).
-    const Shape shapes[] = {{4, 2304, 320, true}, {4, 2304, 320, false}, {2, 512, 64, true}, {2, 256, 64, true},
+    // Widths of a multiple of 1280 mix under the entry rule (hc_entry_rows), so the widest shapes here sit just beside it, and Q4_K rows take the same launches with the row kernels' bits (k_rows at the row's cluster).
+    // Q8_0 rows of an odd block count, the low rows at low 288 and 32 or the streams at 3 x 352, run the chain, whose rows then take the quarter order.
+    const Shape shapes[] = {{4, 2304, 320, true}, {4, 2304, 320, false}, {2, 512, 64, true}, {2, 256, 64, true}, {4, 2048, 288, true}, {4, 384, 32, true}, {3, 352, 64, true},
                             {4, 2048, 256, true, quant::GGML_TYPE_Q4_K}, {4, 2048, 256, false, quant::GGML_TYPE_Q4_K}, {2, 512, 256, true, quant::GGML_TYPE_Q4_K},
                             {4, 2048, 256, true, quant::GGML_TYPE_Q4_K, Dtype::f16}, {4, 2048, 256, false, quant::GGML_TYPE_Q4_K, Dtype::f16},
                             {2, 512, 256, true, quant::GGML_TYPE_Q4_K, Dtype::f16}};
@@ -2493,7 +2493,7 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
     for (const Shape& sh : shapes)
         for (size_t rows : {1, 2, 3, 4, 5, 8, 9, 13, 16}) {
             const size_t width = sh.streams * sh.dim, nout = 64;
-            const bool q8 = sh.type == quant::GGML_TYPE_Q8_0, fuses = wave64 && sh.dt == Dtype::int8;
+            const bool q8 = sh.type == quant::GGML_TYPE_Q8_0, fuses = wave64 && sh.dt == Dtype::int8 && (!q8 || (width / 32 % 2 == 0 && sh.low / 32 % 2 == 0));
             const std::vector<uint8_t> down = q8 ? q8_matrix(width, sh.low, 151) : typed_matrix(sh.type, width, sh.low, 151),
                                        up = q8 ? q8_matrix(sh.low, width, 152) : typed_matrix(sh.type, sh.low, width, 152), head = q8_matrix(sh.dim, nout, 153);
             const std::vector<float> x = row_classes::values(rows * width, 154), w = row_classes::values(width, 155), inj = row_classes::values(sh.streams * width, 156);
@@ -2541,7 +2541,7 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             for (char& ch : suffix) ch = (char)std::tolower((unsigned char)ch);
             const std::string one = "llmx_hc_mix" + suffix, eight = "llmx_hc_mix8" + suffix;
             const size_t wide = fused.count(eight) ? fused.at(eight) : 0;
-            if (!fuses) require(launches == 0 && std::none_of(alone.begin(), alone.end(), [](const auto& kv) { return kv.first.rfind("llmx_hc_mix", 0) == 0; }), "the hyper mix off a 64-lane wave or at f16 launches no llmx_hc_mix, " + at);
+            if (!fuses) require(launches == 0 && std::none_of(alone.begin(), alone.end(), [](const auto& kv) { return kv.first.rfind("llmx_hc_mix", 0) == 0; }), "the hyper mix off a 64-lane wave, at f16 or on Q8_0 rows of an odd block count launches no llmx_hc_mix, " + at);
             if (fuses) require(launches == wanted && wide == rows / 8 + (rows % 8 > 1) && (rows > 1 || fused.count(one)), "the hyper mix is llmx_hc_mix8 launches of 8 columns at most and llmx_hc_mix for one, " + at);
             for (const auto& [k, v] : fused) require(!fuses || k.rfind("llmx_hc_mix", 0) == 0, "the fused hyper mix launches " + k + ", " + at);
             require(!fuses || (alone.size() == 1 && alone.count(one) && alone.at(one) == rows), "a column alone is one llmx_hc_mix launch, " + at);

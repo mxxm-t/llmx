@@ -89,6 +89,33 @@
 - **Left:** lands with the next stack. A state split of `llmx_delta_step` was not built: removal arms on its harness (14.59 us a call) gave -2.12 us without state loads and -0.95 without state stores, so its serial setup chain, not state traffic, is the limit. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** a J-padded variant (keys past the expert count loaded as -inf) was slower, 13.16 against 12.96 us at 1 row; about 0.2 us of the remaining gap to a 1-row-only build is code size or placement, not tail logic.
 
+## F32 and BF16 rows 2048 wide take a staged build on gfx906 (2026-12-06, branch perf/f32-prompt-x32 on main c794a1549; lands as one commit by fast-forward)
+
+- **Goal:** Qwen4-35B-A3B prompts on two MI50s spent about 9% of a prompt pass in `llmx_matmul_rows_f32` (the F32 router, 2048 wide) and about 3% in `llmx_matmul_rows_bf16` (the indexer's BF16 q and k projections), both the 8-by-8 blocked exact product.
+- **Done:** `staged_rows` (`kernels/f32.gpu`) is a gfx906 build of the blocked exact product at a width of 2048 (`kStagedWidth`) that stages 8 rows of X and 8 weight rows a phase in shared memory, read through bounded buffer loads issued a phase ahead, with `exact_rows`' chains and tree, so every output keeps the bits of its one-row product; `llmx_matmul_rows_staged_f32` and `_bf16`.
+  `rows_launch` (`backend_core.hpp`) owns the blocked product's launch for both callers (`product` and `half_product`'s column runs) and takes the staged build where it is loaded, the width is 2048, W and X are 16-byte aligned and every byte offset fits 31 bits; anything else, and every other target, keeps `exact_rows`.
+  Calls of 2 to 4 rows take the column builds on an MI50 (`exact_cols_upto`), so decode, a batch of four included, never reaches it.
+  `backend-rocm`'s `staged_rows_bits` forces both builds at 1 to 2048 rows, plain and adding, on F32 and BF16 weights with ragged tails, and holds their bits to the per-row product and their launch counts to the selection (docs/TESTS.md).
+  Compiled code, gfx906: both builds 100 VGPRs, 28 SGPRs, no spills and no scratch, at two blocks a CU (`__launch_bounds__(kThreads, 2)`); each holds 512 FMAs and 128 shared-memory reads, with 32 128-bit buffer loads in the F32 build and 16 128-bit plus 16 64-bit in the BF16 one.
+- **Gates at this head** (`0.2.1+g3150eb5f5fef`, gfx906 ROCm build): `llmx-backend-rocm-test types` PASS on two MI50s (staged rows, 73 cases, 56 staged launches), `rocm_isa.py` with no failure, suite `docs` and `dead-code` PASS; the staged builds' instructions are identical to the timed build's, so the timing below carries.
+- **Path witness** (bench `--profile`, two MI50s, tensor width 2, `--dtype int8`, `--lookup-storage device`, Qwen4-35B-A3B Q8_0, per card): at a 2048-token pass main's `llmx_matmul_rows_f32` 69.9 ms and `_bf16` 22.6 ms become `staged_f32` 47.3 ms plus 18.2 ms of `rows_f32` at other widths and `staged_bf16` 17.6 ms, F32 -8.4% on the 2048-wide calls and BF16 -22.4%; at 512 tokens main's 25.2 ms and 6.2 ms become `staged_f32` 16.9 ms plus 7.8 ms of `rows_f32` and `staged_bf16` 4.9 ms, F32 -2.9% and BF16 -20.7%.
+  The decode phase launches neither build.
+- **Timing, two MI50s, tensor width 2, `--dtype int8`, `--lookup-storage device`, Qwen4-35B-A3B Q8_0** (main `0.2.1+gc794a1549ce7`, branch `0.2.1+g300b81a4198d`, both gfx906 ROCm builds from detached worktrees, one job on the same two cards, arms alternating; host load 25 to 37):
+
+  | cell | main | branch | change |
+  |---|---|---|---|
+  | `generate` pp2048 tok/s | 2401.8 / 2395.3 / 2412.8 (2403.3) | 2432.6 / 2442.0 / 2443.5 (2439.3) | +1.5% |
+  | `generate` tg128 after p2048 tok/s | 108.9 / 103.3 / 107.2 (106.5) | 108.6 / 109.9 / 109.0 (109.2) | +2.6% |
+  | `serve` pp512 tok/s | 1791.4 / 1797.9 / 1796.2 (1795.2) | 1804.8 / 1801.0 / 1805.2 (1803.7) | +0.5% |
+  | `serve` tg128 after p512 tok/s | 112.76 / 112.69 / 111.53 (112.33) | 114.11 / 114.23 / 113.31 (113.88) | +1.4% |
+  | serve c1 pp p1503 / p2048 tok/s | 1671.6 / 1694.9 | 1676.6 / 1699.8 | +0.3% / +0.3% |
+  | serve c4 pp p1503 / p2048 tok/s | 731.5 / 742.0 | 755.8 / 756.1 | +3.3% / +1.9% |
+
+  Greedy ids are byte identical to main on three prompts of 64 tokens through the server and on the 128 tokens of the p2048 `generate`.
+  The decode gains are not claimed: no decode kernel changed, so they are layout or the card's state after a shorter prompt. The c4 figures include main's third round, which a busy host slowed (688.4 and 721.0); without it the c4 prompt rates are equal, and c4 decode per request (main 31.4 / 31.2 / 23.1, branch 30.3 / 30.4 / 30.1 at p1503) moves inside main's spread.
+- **Left:** none; it lands by fast-forward. Which F32 calls make up the 18.2 ms of `rows_f32` left at 2048 tokens, and why the in-model router gain (-8.4%) is below the kernel's measured -14%, are follow-ups. No hosted runner has a device, so the MI50 runs above are the hand check.
+- **Gotchas:** the build takes one width only: a runtime chunk loop over the width changes the compiled loop, so other widths stay on `exact_rows`.
+
 ## Q8_0 pair rows load their twin once (2026-12-06, branch perf/qwen4-q8-rows-half on main 1b89a616f; lands by fast-forward)
 
 - **Goal:** int8 decode of Qwen4-35B-A3B Q8_0 on two MI50s spent a second memory latency a row trip in `llmx_q8_0_half8_1p` (rows of at most 16 blocks, the 512-wide products): the compiler issued the twin's loads only after the wait on the row's weights, though the twin is the same for every row a lane takes.

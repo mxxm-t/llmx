@@ -2112,6 +2112,104 @@ template <class D> __device__ void routed_exact(const unsigned char* W, const fl
         exact_rows<__VA_ARGS__>(W, X, Y, nin, nout, nrows, add);                                                                                                \
     }
 LLMX_EXACT(f32, ExactF32)
+// The staged rows build: F32 or BF16 rows 2048 wide on gfx906, where it was measured, the bits of exact_rows from a tile staged in shared memory (docs/src/backends-gpu.md).
+// The host takes it only at that width, on 16-byte aligned rows whose byte offsets fit 31 bits (backend_core.hpp, rows_launch); elsewhere the module lacks it and every call takes exact_rows.
+#if defined(__gfx906__)
+// A buffer resource bounded to `bytes`, so loads past a call's last row or output read 0 and need no clamp.
+__device__ __forceinline__ __amdgpu_buffer_rsrc_t staged_rsrc(const void* p, size_t bytes) {
+    return __builtin_amdgcn_make_buffer_rsrc(const_cast<void*>(p), (short)0, (int)(bytes > 0x7fffffffu ? 0x7fffffffu : bytes), 0x00020000);
+}
+__device__ __forceinline__ uint4 staged_load128(__amdgpu_buffer_rsrc_t r, int v) { auto q = __builtin_amdgcn_raw_buffer_load_b128(r, v, 0, 0); return make_uint4(q[0], q[1], q[2], q[3]); }
+__device__ __forceinline__ uint2 staged_load64(__amdgpu_buffer_rsrc_t r, int v) { auto q = __builtin_amdgcn_raw_buffer_load_b64(r, v, 0, 0); return make_uint2(q[0], q[1]); }
+__device__ __forceinline__ float4 staged_f4(uint4 u) { return make_float4(__uint_as_float(u.x), __uint_as_float(u.y), __uint_as_float(u.z), __uint_as_float(u.w)); }
+__device__ __forceinline__ float4 staged_bf4(uint2 u) { return make_float4(__uint_as_float(u.x << 16), __uint_as_float(u.x & 0xffff0000u), __uint_as_float(u.y << 16), __uint_as_float(u.y & 0xffff0000u)); }
+// The value of the lane N places along this lane's row of 16, by DPP row_ror.
+template <int N> __device__ __forceinline__ float row_ror(float v) { return __int_as_float(__builtin_amdgcn_mov_dpp(__float_as_int(v), 0x120 + N, 0xf, 0xf, false)); }
+// A block of 2x2 waves takes 8 rows by 8 outputs, a lane 4 by 4; phase m stages k = 256 i + 64 m + c (i < 8) of the 8 X rows and 8 weight rows in shared memory.
+// Lane c sums chains c, c + 128, c + 64 and c + 192 in that pairing, as exact_rows' level 64 does, then exchanges halves for levels 32 and 16 and rotates rows for 8 to 1.
+template <bool BF>
+__device__ inline void staged_rows(const void* Wv, const float* X, float* Y, int nin, int nout, int nrows, int add) {
+    __shared__ float lds[16][8][64];
+    const int t = threadIdx.x, lane = t & 63, wv = t >> 6, rg = wv & 1, og = wv >> 1;
+    const int r0 = blockIdx.y * 8, o0 = blockIdx.x * 8;
+    const int s = t & 127, fi = s >> 4, c4 = (s & 15) * 4, vb = t >> 7;
+    constexpr int ES = BF ? 2 : 4;
+    const __amdgpu_buffer_rsrc_t rx = staged_rsrc(X, (size_t)nrows * nin * 4), rw = staged_rsrc(Wv, (size_t)nout * nin * ES);
+    const int xo = ((r0 + vb) * nin + 256 * fi + c4) * 4, wo = ((o0 + vb) * nin + 256 * fi + c4) * ES, xs = 2 * nin * 4, ws = 2 * nin * ES;
+    float4 R[8];
+    auto gload = [&](int m) {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) R[j] = staged_f4(staged_load128(rx, xo + j * xs + 256 * m));
+#pragma unroll
+        for (int j = 0; j < 4; ++j) R[4 + j] = BF ? staged_bf4(staged_load64(rw, wo + j * ws + 128 * m)) : staged_f4(staged_load128(rw, wo + j * ws + 256 * m));
+    };
+    auto stash = [&]() {
+#pragma unroll
+        for (int j = 0; j < 4; ++j) { *(float4*)&lds[vb + 2 * j][fi][c4] = R[j]; *(float4*)&lds[8 + vb + 2 * j][fi][c4] = R[4 + j]; }
+    };
+    float A[16], B[16], C[16];
+    auto phase = [&](float (&acc)[16]) {
+#pragma unroll
+        for (int f = 0; f < 16; ++f) acc[f] = 0.0f;
+#pragma unroll
+        for (int i = 0; i < 8; ++i) {
+            float xs_[4], ws_[4];
+#pragma unroll
+            for (int q = 0; q < 4; ++q) { xs_[q] = lds[rg * 4 + q][i][lane]; ws_[q] = lds[8 + og * 4 + q][i][lane]; }
+#pragma unroll
+            for (int a = 0; a < 4; ++a)
+#pragma unroll
+                for (int b = 0; b < 4; ++b) acc[a * 4 + b] = fmaf(ws_[b], xs_[a], acc[a * 4 + b]);
+            __builtin_amdgcn_sched_barrier(0);
+        }
+    };
+    // The next phase's loads are issued before this phase's products, so they land while it runs.
+    const int mo[4] = {0, 2, 1, 3};
+    gload(0);
+#pragma unroll
+    for (int p = 0; p < 4; ++p) {
+        if (p) __syncthreads();
+        stash();
+        __syncthreads();
+        if (p < 3) gload(mo[p + 1]);
+        if (p == 0) phase(A);
+        else if (p == 1) { phase(B);
+#pragma unroll
+            for (int f = 0; f < 16; ++f) A[f] += B[f]; }
+        else if (p == 2) phase(B);
+        else { phase(C);
+#pragma unroll
+            for (int f = 0; f < 16; ++f) A[f] += B[f] + C[f]; }
+    }
+    // The lane id is recomputed here so it is not held across the loop.
+    const int ln = __builtin_amdgcn_mbcnt_hi(~0u, __builtin_amdgcn_mbcnt_lo(~0u, 0u));
+    const bool hi = ln & 32, b4 = ln & 16;
+    float H[8], G[4];
+#pragma unroll
+    for (int j = 0; j < 8; ++j) { const float snd = hi ? A[j] : A[8 + j], kp = hi ? A[8 + j] : A[j]; H[j] = kp + __shfl_xor(snd, 32); }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) { const float snd = b4 ? H[j] : H[4 + j], kp = b4 ? H[4 + j] : H[j]; G[j] = kp + __int_as_float(lane_xor_swizzle<16>(__float_as_int(snd))); }
+#pragma unroll
+    for (int j = 0; j < 4; ++j) { G[j] += row_ror<8>(G[j]); G[j] += row_ror<4>(G[j]); G[j] += row_ror<2>(G[j]); G[j] += row_ror<1>(G[j]); }
+    const int pos = ln & 15, R2 = ln >> 4;
+    if (pos < 4) {
+        const float v = pos == 0 ? G[0] : pos == 1 ? G[1] : pos == 2 ? G[2] : G[3];
+        const int r = r0 + rg * 4 + R2, o = o0 + og * 4 + pos;
+        if (r < nrows && o < nout) {
+            float* y = Y + (size_t)r * nout + o;
+            *y = add ? *y + v : v;
+        }
+    }
+}
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_staged_f32(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout,
+                                                                                      unsigned long long nrows, int add) {
+    staged_rows<false>(W, X, Y, (int)nin, (int)nout, (int)nrows, add);
+}
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_matmul_rows_staged_bf16(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout,
+                                                                                       unsigned long long nrows, int add) {
+    staged_rows<true>(W, X, Y, (int)nin, (int)nout, (int)nrows, add);
+}
+#endif
 // One row's grouped RMS norm ahead of its F32 product, a wave an output as llmx_matmul_f32 takes them: every block forms the normed row in shared memory, llmx_group_rms_norm's chains, tree and x * (r * w) a group, and runs exact_wave over it.
 // The normed row is never stored, and each output keeps the bits of the norm and then the product; groups below split read src0, the rest src1, and the row is at most kNormWidth floats.
 struct NormIn {

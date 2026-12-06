@@ -338,6 +338,8 @@ inline bool twin_close(uint32_t type, const std::vector<uint8_t>& w, const std::
 
 // Whether a one-column 8-bit MXFP4 row of nin values runs the quad rows' builds on a wave of W lanes: gpu_shape::quad_rows at the 32-lane cluster a 64-lane wave gives rows of 16 blocks or more.
 inline bool quad_build(uint32_t type, Dtype dt, size_t nin, size_t W) { return type == quant::GGML_TYPE_MXFP4 && dt == Dtype::int8 && W == 64 && gpu_shape::quad_rows(32, nin / 32); }
+// Whether a one-column 8-bit Q4_K call of nout rows of nin values runs the in-place build: gpu_shape::place_rows.
+inline bool place_build(uint32_t type, Dtype dt, size_t nin, size_t nout) { return type == quant::GGML_TYPE_Q4_K && dt == Dtype::int8 && gpu_shape::place_rows(nout, nin); }
 
 // Whether row_form takes the quarter form for a Q4_0, Q4_1, Q5_0 or Q5_1 row of nin values on a wave of W lanes: in the F16 class where four lanes a block fill the cluster's steps fuller than one, never in the int8 class.
 inline bool quarter_form(uint32_t type, size_t nin, size_t W, bool int8) {
@@ -416,7 +418,7 @@ inline void twin_types(Backend& g, Backend& c, const std::vector<uint32_t>& kind
                     std::map<std::string, size_t> want;
                     for (size_t left = n; left; left -= std::min<size_t>(left, 16)) {
                         const size_t m = std::min<size_t>(left, 16), b = m <= 1 ? 1 : m <= 2 ? 2 : m <= 4 ? 4 : m <= 8 ? 8 : 16;
-                        ++want[b == 1 && quad_build(type, dt, nin, wave) ? "llmx_mxfp4_quad_rows8_1" : "llmx_" + tname + (quarter_form(type, nin, wave, dt == Dtype::int8) ? "_quarter" : "") + "_rows" + form + "_" + std::to_string(b)];
+                        ++want[b == 1 && quad_build(type, dt, nin, wave) ? "llmx_mxfp4_quad_rows8_1" : b == 1 && place_build(type, dt, nin, nout) ? "llmx_q4_k_place8_1" : "llmx_" + tname + (quarter_form(type, nin, wave, dt == Dtype::int8) ? "_quarter" : "") + "_rows" + form + "_" + std::to_string(b)];
                     }
                     const std::string what = "a " + cls + " call of " + std::to_string(n) + " generated rows";
                     require(run(n, 1, *yb, 0) == want, what + " runs its row builds alone");
@@ -456,6 +458,26 @@ inline void twin_types(Backend& g, Backend& c, const std::vector<uint32_t>& kind
                     require(std::memcmp(read(g, *y1, nout * part).data(), all.data(), nout * part * 4) == 0, what + ": its first " + std::to_string(part) + " rows in a call of their own, bit for bit");
                 }
             }
+        }
+        // Q4_K's one-column 8-bit edge: a call of kPlaceValues weights takes the in-place build, one row more takes rows8_1, and the shared rows keep the same bits.
+        if (type == quant::GGML_TYPE_Q4_K && std::find(dtypes.begin(), dtypes.end(), Dtype::int8) != dtypes.end()) {
+            const size_t nin = 4096, edge = size_t(gpu_shape::kPlaceValues / nin);
+            require(place_build(type, Dtype::int8, nin, edge) && !place_build(type, Dtype::int8, nin, edge + 1), "Q4_K's place rule ends at kPlaceValues");
+            const std::vector<uint8_t> w = typed_matrix(type, nin, edge + 1, 4099);
+            const std::vector<float> x = row_classes::values(nin, 4097);
+            auto wb = g.adopt(w.data(), w.size()), xb = g.adopt(x.data(), x.size() * 4), y0 = g.alloc(edge * 4), y1 = g.alloc((edge + 1) * 4);
+            const RowRun rr{1, 1};
+            const auto ran = [&](size_t nout, Buffer& y) {
+                launches(g);
+                g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {&y, 0}, nin, nout, 1, {&rr, 1}, Dtype::int8);
+                std::map<std::string, size_t> mine;
+                for (const auto& [k, v] : launches(g))
+                    if (k.rfind("llmx_q4_k", 0) == 0) mine[k] = v;
+                return mine;
+            };
+            require(ran(edge, *y0) == std::map<std::string, size_t>{{"llmx_q4_k_place8_1", 1}}, "a Q4_K int8 column of " + std::to_string(edge) + "x4096 runs llmx_q4_k_place8_1 alone");
+            require(ran(edge + 1, *y1) == std::map<std::string, size_t>{{"llmx_q4_k_rows8_1", 1}}, "a Q4_K int8 column of " + std::to_string(edge + 1) + "x4096 runs llmx_q4_k_rows8_1 alone");
+            require(std::memcmp(read(g, *y0, edge).data(), read(g, *y1, edge).data(), edge * 4) == 0, "Q4_K's in-place and k_rows one-column builds give the same bits across the edge");
         }
     }
 }

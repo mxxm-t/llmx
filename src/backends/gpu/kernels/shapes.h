@@ -8,6 +8,9 @@ constexpr unsigned kQuadLanes = 4;
 constexpr unsigned long long kQuadValues = 8192;
 // A one-column 8-bit MXFP4 row takes the quad rows at k_rows' 32-lane cluster where it has at least 16 blocks, a multiple of four, and at most kQuadValues values.
 constexpr bool quad_rows(unsigned cluster, unsigned long long blocks) { return cluster == 32 && blocks >= 16 && blocks % 4 == 0 && blocks * 32 <= kQuadValues; }
+// Q4_K's in-place one-column 8-bit rows (kernels/int16.gpu, llmx_q4_k_place8_1) take a call of at most kPlaceValues weights, where they beat k_rows' build on gfx906; wider calls keep k_rows (docs/src/backends-gpu.md).
+constexpr unsigned long long kPlaceValues = 12288ull * 4096ull;
+constexpr bool place_rows(unsigned long long rows, unsigned long long nin) { return rows * nin <= kPlaceValues; }
 
 // The passes of 64 lanes, eight values a lane, of the one-column 16-bit Q8_0 walk builds (kernels/int16.gpu, q8_0_walk): 2, 3 or 5 for a row whose width reaches the build's last pass, else 0.
 // The builds hold gfx9's dot4 path, and gfx9 is where waves have 64 lanes.

@@ -912,6 +912,8 @@ target_include_directories(llmx-gpu-core-test PRIVATE ${CMAKE_CURRENT_BINARY_DIR
 list(APPEND LLMX_TARGETS llmx-gpu-core-test)
 add_test(NAME gpu-core COMMAND llmx-gpu-core-test)
 set_tests_properties(gpu-core PROPERTIES TIMEOUT 60)
+add_test(NAME gpu-core-host-ring COMMAND llmx-gpu-core-test host-ring)
+set_tests_properties(gpu-core-host-ring PROPERTIES TIMEOUT 120)
 
 if(LLMX_HAS_BACKEND_CUDA)
     # The driver call table against the toolkit's stub driver and a library without the calls, then the installed driver if any; it needs no device.

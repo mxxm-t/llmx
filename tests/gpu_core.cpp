@@ -7,8 +7,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <functional>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <set>
 #include <string>
@@ -47,8 +50,89 @@ struct FakeState {
     std::vector<GroupLaunch> groups;   // the group sums launched while recording
     std::vector<GroupLaunch> watched;  // every launch while watching
     std::vector<std::string> issued;   // each kernel as the stream would run it, eager or in a run: its name and argument bytes
+    std::atomic<long> pinned_calls{0};   // every host_malloc, host_free, host_register and host_unregister call
+    std::atomic<long> foreign{0};   // copies and copy kernels handed memory the Api neither allocated nor registered (plain host memory)
+    std::mutex ranges_m;
+    std::map<uintptr_t, size_t> ranges;   // the Api's allocations and registrations, by start
+    // Deferred mode: each stream runs its operations in order from a queue, later, on the pump; a word wait not yet met parks its stream.
+    std::atomic<bool> deferred{false};
+    std::mutex queue_m;
+    std::map<int*, std::deque<std::function<bool()>>> queues;   // an operation returns false while it cannot run yet
+    // While set, the device's word stores are kept back, the stream moving on past them, until release_words applies them in order.
+    std::atomic<bool> hold_words{false};
+    std::vector<std::pair<uint64_t*, uint64_t>> held_words;
 };
 FakeState fake;
+
+void add_range(const void* p, size_t bytes) {
+    std::lock_guard<std::mutex> lock(fake.ranges_m);
+    fake.ranges[(uintptr_t)p] = bytes ? bytes : 1;
+}
+void drop_range(const void* p) {
+    std::lock_guard<std::mutex> lock(fake.ranges_m);
+    fake.ranges.erase((uintptr_t)p);
+}
+// Whether [p, p + bytes) lies in one of the Api's allocations or registrations.
+bool api_memory(const void* p, size_t bytes) {
+    std::lock_guard<std::mutex> lock(fake.ranges_m);
+    auto it = fake.ranges.upper_bound((uintptr_t)p);
+    if (it == fake.ranges.begin()) return false;
+    --it;
+    return (uintptr_t)p + bytes <= it->first + it->second;
+}
+
+// Runs each deferred stream's front operations while they can run; returns whether any ran.
+bool pump() {
+    std::lock_guard<std::mutex> lock(fake.queue_m);
+    bool any = false;
+    for (bool ran = true; ran;) {
+        ran = false;
+        for (auto& [s, q] : fake.queues)
+            while (!q.empty() && q.front()()) {
+                q.pop_front();
+                ran = any = true;
+            }
+    }
+    return any;
+}
+void enqueue(int* s, std::function<bool()> op) {
+    {
+        std::lock_guard<std::mutex> lock(fake.queue_m);
+        fake.queues[s].push_back(std::move(op));
+    }
+    pump();
+}
+bool queue_empty(int* s) {
+    std::lock_guard<std::mutex> lock(fake.queue_m);
+    auto it = fake.queues.find(s);
+    return it == fake.queues.end() || it->second.empty();
+}
+// Applies the word stores kept back, in order, and stops keeping them.
+void release_words() {
+    std::lock_guard<std::mutex> lock(fake.queue_m);
+    for (auto& [w, v] : fake.held_words) reinterpret_cast<std::atomic<uint64_t>*>(w)->store(v, std::memory_order_release);
+    fake.held_words.clear();
+    fake.hold_words = false;
+}
+// Stops keeping word stores back, those already kept staying kept until release_words.
+void stop_holding_words() {
+    std::lock_guard<std::mutex> lock(fake.queue_m);
+    fake.hold_words = false;
+}
+size_t held_word_count() {
+    std::lock_guard<std::mutex> lock(fake.queue_m);
+    return fake.held_words.size();
+}
+// Loops on the pump until `ready` holds, as a host thread blocked on the device; false after 10 s.
+template <typename Ready>
+bool pump_until(Ready ready) {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!ready()) {
+        if (!pump()) std::this_thread::yield();
+        if (std::chrono::steady_clock::now() > end) return false;
+    }
+    return true;
+}
 
 struct FakeDevice {
     int index = 0;
@@ -62,6 +146,8 @@ struct FakeDevice {
 struct FakeEvent {
     std::atomic<bool> recorded{false};
     std::atomic<int*> stream{nullptr};
+    std::atomic<uint64_t> recordings{0}, reached{0};   // deferred mode: records made and the last one its stream ran
+    bool done() const { return reached.load() >= recordings.load(); }
 };
 
 std::string issued(const char* name, const void* args, size_t size) {
@@ -113,6 +199,7 @@ struct FakeApi {
     static Error malloc(void** p, size_t bytes) {
         if (fake.refuse_malloc) return kRefused;
         *p = std::calloc(1, bytes ? bytes : 1);
+        add_range(*p, bytes);
         ++fake.memory;
         ++fake.mallocs;
         return kSuccess;
@@ -120,6 +207,7 @@ struct FakeApi {
     static Error malloc_uncached(void** p, size_t bytes) { return malloc(p, bytes); }
     static unsigned* flush_word(const Device&) { return nullptr; }
     static Error free(void* p) {
+        drop_range(p);
         std::free(p);
         --fake.memory;
         return kSuccess;
@@ -133,15 +221,22 @@ struct FakeApi {
             *p = fake.arena.data() + fake.arena_used;
             fake.arena_used += bytes;
             ++fake.host;
+            ++fake.pinned_calls;
             return kSuccess;
         }
         *p = std::calloc(1, bytes ? bytes : 1);
         if (coherent && bytes == sizeof(uint64_t)) std::memset(*p, 1, bytes);
+        add_range(*p, bytes);
         ++fake.host;
+        ++fake.pinned_calls;
         return kSuccess;
     }
     static Error host_free(void* p) {
-        if (!in_arena(p)) std::free(p);
+        ++fake.pinned_calls;
+        if (!in_arena(p)) {
+            drop_range(p);
+            std::free(p);
+        }
         --fake.host;
         return kSuccess;
     }
@@ -149,24 +244,46 @@ struct FakeApi {
         *device = host;
         return kSuccess;
     }
-    static Error host_register(void*, size_t) { return kSuccess; }
-    static Error host_unregister(void*) { return kSuccess; }
+    static Error host_register(void* p, size_t bytes) {
+        ++fake.pinned_calls;
+        add_range(p, bytes);
+        return kSuccess;
+    }
+    static Error host_unregister(void* p) {
+        ++fake.pinned_calls;
+        drop_range(p);
+        return kSuccess;
+    }
+    static bool reachable(const void* dst, const void* src, size_t bytes) {
+        const bool ok = !bytes || ((in_arena(src) || api_memory(src, bytes)) && (in_arena(dst) || api_memory(dst, bytes)));
+        if (!ok) ++fake.foreign;
+        return ok;
+    }
     static Error mem_info(size_t* free, size_t* total) {
         *free = size_t(1) << 30;
         *total = size_t(2) << 30;
         return kSuccess;
     }
-    // The fake's stream runs every call at once, so a copy is done when it returns.
+    // The fake's stream runs every call at once, so a copy is done when it returns, except in deferred mode, where the stream's queue runs it later.
     static Error copy_async(void* dst, const void* src, size_t bytes, CopyKind, Stream s) {
         fake.copy_stream = s;
         if (bytes && in_arena(src) && ((const uint8_t*)src - fake.arena.data()) / kPinnedBlock != ((const uint8_t*)src + bytes - 1 - fake.arena.data()) / kPinnedBlock) {
             ++fake.spanning;
             return kRefused;
         }
+        if (fake.deferred) {
+            reachable(dst, src, bytes);
+            enqueue(s, [=] { std::memmove(dst, src, bytes); return true; });
+            return kSuccess;
+        }
         std::memmove(dst, src, bytes);
         return kSuccess;
     }
-    static Error zero_async(void* dst, size_t bytes, Stream) {
+    static Error zero_async(void* dst, size_t bytes, Stream s) {
+        if (fake.deferred) {
+            enqueue(s, [=] { std::memset(dst, 0, bytes); return true; });
+            return kSuccess;
+        }
         std::memset(dst, 0, bytes);
         return kSuccess;
     }
@@ -180,18 +297,38 @@ struct FakeApi {
         --fake.streams;
         return kSuccess;
     }
-    static Error stream_sync(Stream) { return kSuccess; }
-    static Error stream_wait_event(Stream s, Event e) {
-        fake.stream_waits.push_back({s, e->stream.load()});
+    static Error stream_sync(Stream s) {
+        if (fake.deferred && !pump_until([&] { return queue_empty(s); })) return kRefused;
         return kSuccess;
     }
-    static Error wait_word(Stream, void* word, uint64_t value) {
+    static Error stream_wait_event(Stream s, Event e) {
+        fake.stream_waits.push_back({s, e->stream.load()});
+        if (fake.deferred) {
+            const uint64_t r = e->recordings.load();
+            enqueue(s, [=] { return e->reached.load() >= r; });
+        }
+        return kSuccess;
+    }
+    static Error wait_word(Stream s, void* word, uint64_t value) {
+        if (fake.deferred) {
+            enqueue(s, [=] { return reinterpret_cast<std::atomic<uint64_t>*>(word)->load(std::memory_order_acquire) >= value; });
+            return kSuccess;
+        }
         if (!fake.waited_word.load()) fake.first_wait_closed = *(uint64_t*)word < value;
         fake.waited_word = (uint64_t*)word;
         fake.waited_value = value;
         return kSuccess;
     }
-    static Error write_word(Stream, void* word, uint64_t value) {
+    static Error write_word(Stream s, void* word, uint64_t value) {
+        if (fake.deferred) {
+            // Runs under the queue lock, which release_words takes too.
+            enqueue(s, [=] {
+                if (fake.hold_words) fake.held_words.push_back({(uint64_t*)word, value});
+                else reinterpret_cast<std::atomic<uint64_t>*>(word)->store(value, std::memory_order_release);
+                return true;
+            });
+            return kSuccess;
+        }
         *(uint64_t*)word = value;
         return kSuccess;
     }
@@ -208,10 +345,28 @@ struct FakeApi {
     static Error event_record(Event e, Stream s) {
         e->recorded = true;
         e->stream = s;
+        if (fake.deferred) {
+            const uint64_t r = ++e->recordings;
+            enqueue(s, [=] {
+                if (e->reached.load() < r) e->reached = r;
+                return true;
+            });
+        } else {
+            e->reached = e->recordings.load();
+        }
         return kSuccess;
     }
-    static Error event_query(Event e) { return e->stream && e->stream == fake.dead ? kRefused : e->stream && e->stream == fake.stalled ? kNotReady : kSuccess; }
-    static Error event_sync(Event e) { return e->stream && e->stream == fake.dead ? kRefused : kSuccess; }
+    static Error event_query(Event e) {
+        if (e->stream && e->stream == fake.dead) return kRefused;
+        if (e->stream && e->stream == fake.stalled) return kNotReady;
+        if (fake.deferred) pump();
+        return e->done() ? kSuccess : kNotReady;
+    }
+    static Error event_sync(Event e) {
+        if (e->stream && e->stream == fake.dead) return kRefused;
+        if (fake.deferred && !pump_until([&] { return e->done(); })) return kRefused;
+        return kSuccess;
+    }
     static Error event_elapsed(float* ms, Event, Event) {
         *ms = 0.0f;
         return fake.refuse_elapsed ? kRefused : kSuccess;
@@ -243,6 +398,17 @@ struct FakeApi {
     static Error launch(Function f, unsigned gx, unsigned, unsigned, unsigned, unsigned, Stream s, void* args, size_t size) {
         if (fake.refuse_launch) return kRefused;
         ++fake.launches;
+        // In deferred mode the copy kernel moves its bytes in the stream's order, from device-reachable memory only (Args: destination, source, bytes).
+        if (fake.deferred && std::string(f) == "llmx_copy" && size == 24) {
+            void* d;
+            const void* src;
+            unsigned long long n;
+            std::memcpy(&d, (const uint8_t*)args, 8);
+            std::memcpy(&src, (const uint8_t*)args + 8, 8);
+            std::memcpy(&n, (const uint8_t*)args + 16, 8);
+            reachable(d, src, (size_t)n);
+            enqueue(s, [=] { std::memmove(d, src, (size_t)n); return true; });
+        }
         fake.issued.push_back(issued(f, args, size));
         const std::string name = f;
         if (fake.recording && (name == "llmx_group_sum" || name == "llmx_group_shares" || name == "llmx_group_chain"))
@@ -384,16 +550,240 @@ std::vector<GroupLaunch> recorded_sum(GpuCollective<FakeApi>& c, const FakeGroup
 }
 
 } // namespace
+std::vector<uint8_t> pattern(size_t n, uint32_t seed) {
+    std::vector<uint8_t> v(n);
+    uint32_t x = seed * 2654435761u + 1;
+    for (uint8_t& c : v) {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        c = (uint8_t)(x >> 24);
+    }
+    return v;
+}
+bool all_zero(const void* p, size_t n) {
+    const uint8_t* b = (const uint8_t*)p;
+    return b && std::all_of(b, b + n, [](uint8_t c) { return c == 0; });
+}
+
+// The plain host cache: Memory::host buffers are process memory the backend moves through the pinned ring it made at construction, on a device that runs beside the host (deferred mode).
+template <typename Require>
+void host_ring_checks(Require& require) {
+    fake.deferred = true;
+    std::atomic<bool> stop{false}, finished{false};
+    std::thread device([&] {
+        while (!stop)
+            if (!pump()) std::this_thread::sleep_for(std::chrono::microseconds(20));
+    });
+    std::thread watchdog([&] {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(120);
+        while (!finished) {
+            if (std::chrono::steady_clock::now() > end) {
+                std::printf("FAIL the plain host buffer checks, a drop with copies queued and the destructor return within 120 s\n");
+                std::fflush(stdout);
+                std::_Exit(1);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    });
+    const long host_before = fake.host, memory_before = fake.memory;
+    try {
+        GpuBackend<FakeApi> core(0, false);
+        Backend& b = core;
+        const long pinned = fake.pinned_calls, foreign = fake.foreign;
+        const size_t S = kStageBytes, R = kRingSlots;
+
+        // A fresh plain buffer reads as zeros, through its pointer and through the backend.
+        const size_t small = 3 * (size_t(1) << 20) + 5;
+        const std::vector<uint8_t> a = pattern(small, 1);
+        BufferPtr d = b.alloc(small, Memory::device);
+        b.write(*d, 0, a.data(), small);
+        {
+            BufferPtr h = b.alloc(small, Memory::host);
+            require(h->host_ptr() && all_zero(h->host_ptr(), small), "a fresh Memory::host buffer reads as zeros through host_ptr()");
+            std::vector<uint8_t> back(small, 0xEE);
+            b.read(*h, 0, back.data(), small);
+            require(all_zero(back.data(), small), "a fresh Memory::host buffer reads as zeros through read()");
+
+            // A device-to-host copy's ticket never reads done before its bytes are in the plain buffer, on the main stream and beside it.
+            BufferPtr h2 = b.alloc(small, Memory::host);
+            for (int beside = 0; beside < 2; ++beside) {
+                BufferPtr& dst = beside ? h2 : h;
+                const std::string where = beside ? " beside" : " on the main stream";
+                fake.hold_words = true;
+                if (beside) b.begin_beside();
+                b.copy(*dst, 0, *d, 0, small);
+                const Ticket t = beside ? b.submit_beside() : b.submit();
+                bool early = false;
+                const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+                while (std::chrono::steady_clock::now() < end) {
+                    if (b.done(t) && std::memcmp(dst->host_ptr(), a.data(), small) != 0) early = true;
+                    std::this_thread::yield();
+                }
+                release_words();
+                b.wait(t);
+                require(!early, "a device-to-host copy's ticket" + where + " never reads done before its bytes are in the plain buffer, the device's word stores held back");
+                require(std::memcmp(dst->host_ptr(), a.data(), small) == 0, "the plain buffer" + where + " holds the copied bytes once its ticket is waited on");
+            }
+        }
+        // A plain buffer made after one that held data still reads as zeros.
+        BufferPtr again = b.alloc(small, Memory::host);
+        require(all_zero(again->host_ptr(), small), "a Memory::host buffer made after a dropped one that held data reads as zeros");
+
+        // Round trips through more data than the ring holds, in pieces that cross its slots, are bit-exact.
+        const size_t big = (2 * R + 1) * S + 12345;
+        const std::vector<uint8_t> src = pattern(big, 7);
+        BufferPtr d1 = b.alloc(big, Memory::device), d2 = b.alloc(big, Memory::device), h = b.alloc(big, Memory::host);
+        b.write(*d1, 0, src.data(), big);
+        b.begin_beside();
+        for (size_t off = 0, piece = S + 4097; off < big; off += piece) b.copy(*h, off, *d1, off, std::min(piece, big - off));
+        b.wait(b.submit_beside());
+        require(std::memcmp(h->host_ptr(), src.data(), big) == 0, "a device-to-host copy of " + std::to_string(big) + " bytes, " + std::to_string(2 * R + 1) + " ring slots and more, lands bit-exact in a plain buffer");
+        for (size_t off = 0, piece = 2 * S - 123; off < big; off += piece) b.copy(*d2, off, *h, off, std::min(piece, big - off));
+        b.submit();
+        std::vector<uint8_t> back(big);
+        b.read(*d2, 0, back.data(), big);
+        require(back == src, "a device-to-plain-to-device round trip of " + std::to_string(big) + " bytes is bit-exact");
+        const std::vector<uint8_t> other = pattern(big, 9);
+        b.write(*h, 0, other.data(), big);
+        b.read(*h, 0, back.data(), big);
+        require(back == other, "a write of " + std::to_string(big) + " bytes into a plain buffer reads back bit-exact");
+        BufferPtr h3 = b.alloc(S + 77, Memory::host);
+        b.copy(*h3, 3, *h, 5, S + 70);
+        b.read(*h3, 3, back.data(), S + 70);
+        require(std::memcmp(back.data(), other.data() + 5, S + 70) == 0, "a copy between two plain buffers at odd offsets is bit-exact");
+
+        // A refused launch drops the ring's word stores held after it; the ring settles them, so that copy lands and later copies go on.
+        {
+            BufferPtr hv = b.alloc(small, Memory::host), hw = b.alloc(small, Memory::host), f = b.alloc(4096, Memory::device), d3 = b.alloc(small, Memory::device);
+            b.copy(*hv, 0, *d, 0, small);
+            b.add({f.get(), 0}, {f.get(), 0}, 1024);
+            fake.refuse_launch = true;
+            bool refused = false;
+            try {
+                (void)b.submit();
+            } catch (const std::exception&) {
+                refused = true;
+            }
+            fake.refuse_launch = false;
+            b.copy(*hw, 0, *d1, 0, small);
+            b.wait(b.submit());
+            b.copy(*d3, 0, *hw, 0, small);
+            b.submit();
+            std::vector<uint8_t> got(small);
+            b.read(*d3, 0, got.data(), small);
+            require(refused && std::memcmp(hv->host_ptr(), a.data(), small) == 0 && std::memcmp(got.data(), src.data(), small) == 0,
+                    "after a refused launch the copy into a plain buffer before it lands and a later device-to-plain-to-device round trip is bit-exact");
+        }
+        // A main stream copy from a plain buffer is not held behind a save beside it into another, the device's word stores held back.
+        {
+            BufferPtr ha = b.alloc(small, Memory::host), hb = b.alloc(small, Memory::host), d3 = b.alloc(small, Memory::device);
+            b.write(*hb, 0, a.data(), small);
+            fake.hold_words = true;
+            b.begin_beside();
+            b.copy(*ha, 0, *d1, 0, small);
+            const Ticket tb = b.submit_beside();
+            b.copy(*d3, 0, *hb, 0, small);
+            const Ticket t = b.submit();
+            bool passed = false;
+            const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+            while (!passed && std::chrono::steady_clock::now() < end) {
+                passed = b.done(t);
+                std::this_thread::yield();
+            }
+            const bool save_open = !b.done(tb);
+            release_words();
+            b.wait(tb);
+            std::vector<uint8_t> got(small);
+            b.read(*d3, 0, got.data(), small);
+            require(passed && save_open && got == a && std::memcmp(ha->host_ptr(), src.data(), small) == 0,
+                    "a main stream copy from a plain buffer finishes within 300 ms while a save beside it into another waits on its held word");
+        }
+        // A main stream copy from the plain buffer a save beside it fills, after wait_device on the save, reads the saved bytes.
+        {
+            BufferPtr hc = b.alloc(small, Memory::host), d3 = b.alloc(small, Memory::device);
+            fake.hold_words = true;
+            b.begin_beside();
+            b.copy(*hc, 0, *d, 0, small);
+            const Ticket tb = b.submit_beside();
+            b.wait_device(tb);
+            b.copy(*d3, 0, *hc, 0, small);
+            const Ticket t = b.submit();
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            release_words();
+            b.wait(t);
+            std::vector<uint8_t> got(small);
+            b.read(*d3, 0, got.data(), small);
+            require(got == a, "a main stream copy from a plain buffer after wait_device on the save beside that fills it reads the saved bytes");
+        }
+        // A beside ticket covers a write into a plain buffer queued on the main ring before its window, as the host cache writes a token tail into the slab it saves.
+        {
+            const size_t tail = 64;
+            const std::vector<uint8_t> t_bytes = pattern(tail, 7);
+            BufferPtr hx = b.alloc(small, Memory::host), hs = b.alloc(small + tail, Memory::host);
+            fake.hold_words = true;
+            b.copy(*hx, 0, *d, 0, small);
+            b.write(*hs, small, t_bytes.data(), tail);
+            b.begin_beside();
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (held_word_count() == 0 && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            stop_holding_words();
+            b.copy(*hs, 0, *d, 0, small);
+            const Ticket tb = b.submit_beside();
+            bool early = false;
+            const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(300);
+            while (!early && std::chrono::steady_clock::now() < end) {
+                early = b.done(tb);
+                std::this_thread::yield();
+            }
+            const bool saved = std::memcmp(hs->host_ptr(), a.data(), small) == 0;
+            release_words();
+            b.wait(tb);
+            require(!early && saved && std::memcmp(hs->host_ptr(), a.data(), small) == 0 && std::memcmp((const uint8_t*)hs->host_ptr() + small, t_bytes.data(), tail) == 0,
+                    "a beside ticket reads done only once a write into a plain buffer queued on the main ring before its window has landed");
+        }
+
+        // A plain buffer dropped with its copies queued returns.
+        {
+            BufferPtr q = b.alloc(3 * S, Memory::host);
+            b.begin_beside();
+            b.copy(*q, 0, *d1, 0, 3 * S);
+            b.submit_beside();
+        }
+        require(true, "a plain buffer dropped with its copies queued returns");
+        require(fake.pinned_calls == pinned, "after construction no pinned allocation, free, registration or unregistration happens across plain buffers made, copied and dropped: " + std::to_string(fake.pinned_calls - pinned) + " calls");
+        require(fake.foreign == foreign, "no device copy or copy kernel is handed plain memory: " + std::to_string(fake.foreign - foreign) + " handed");
+        // The destructor returns with copies into a plain buffer still queued.
+        b.begin_beside();
+        b.copy(*h, 0, *d1, 0, 2 * S);
+        b.submit_beside();
+    } catch (const std::exception& e) {
+        require(false, std::string("the plain host buffer checks run without throwing: ") + e.what());
+    }
+    require(true, "the backend's destructor returns with copies into a plain buffer queued");
+    require(fake.host == host_before && fake.memory == memory_before, "every pinned and device allocation is released with the backend");
+    stop = true;
+    device.join();
+    finished = true;
+    watchdog.join();
+    fake.deferred = false;
+}
+
 } // namespace backend
 
 using namespace backend;
 
-int main() {
+int main(int argc, char** argv) {
     int failures = 0;
     auto require = [&](bool ok, const std::string& what) {
         std::printf("%s %s\n", ok ? "PASS" : "FAIL", what.c_str());
         if (!ok) ++failures;
     };
+    // `host-ring` runs the plain host cache's checks alone (CTest gpu-core-host-ring); with no argument the rest run.
+    if (argc > 1 && std::string(argv[1]) == "host-ring") {
+        host_ring_checks(require);
+        return failures ? 1 : 0;
+    }
     // A held launch's argument bytes are the same whatever memory the Args was made in, the gaps alignment leaves included, since a run's key is those bytes (Runs).
     {
         alignas(Args) unsigned char m0[sizeof(Args)], m1[sizeof(Args)];

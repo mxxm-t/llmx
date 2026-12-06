@@ -2325,6 +2325,66 @@ void one_copy_per_conversation(const Make& make, const bpe::Tokenizer& tok, uint
     same(serve(*fresh, tok, 3, {{Req{next, 32}}})[0], third_reply, what + ", the third turn");
 }
 
+// A job promotes a host copy only while no request runs (docs/SERVER.md, Protocol): A's donor, evicted to host memory by a request needing the whole pool of 16 blocks, is the source of A's read-again job, given while B decodes 200 tokens.
+// No copy is promoted while B decodes, and once B has ended the job promotes A's copy and completes, B's reply its reply alone.
+void job_promotes_at_idle(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const std::string what = "a job's promotion beside a decoding request";
+    const Req a{prompt_of(5, 300, vocab), 40}, big{prompt_of(9, 2000, vocab), 40}, b{prompt_of(4, 40, vocab), 200};
+    auto model = make(2048, 0);
+    Reply b_reply;
+    server::Scheduler::Stats during, after;
+    {
+        server::Scheduler sched(*model, tok, 4, 64, 0, false, (size_t)1 << 30);
+        std::shared_ptr<server::Request> h, o;
+        std::vector<uint32_t> next;
+        size_t b_passes = 0;   // retired passes holding B, under `handles`
+        std::mutex handles;
+        // B's own retired passes give the job at its 20th and read the counts at its 120th, on the scheduler's thread, so B decodes at both whatever the host's sleep granularity.
+        sched.on_retire = [&](const server::Scheduler::Retired& t) {
+            std::lock_guard<std::mutex> lock(handles);
+            if (!o || std::find(t.requests.begin(), t.requests.end(), o.get()) == t.requests.end()) return;
+            ++b_passes;
+            if (b_passes == 20) sched.follow(h, next, true);
+            if (b_passes == 120) during = sched.stats();
+        };
+        std::thread runner([&] { sched.run(); });
+        try {
+            h = sched.submit(a.prompt, params_of(a));
+            next = a.prompt;
+            for (uint32_t id : ids_of(drain(*h))) next.push_back(id);
+            next.push_back(1);
+            next.push_back(2);
+            drain(*sched.submit(big.prompt, params_of(big)));
+            {
+                std::lock_guard<std::mutex> lock(handles);
+                o = sched.submit(b.prompt, params_of(b));
+            }
+            b_reply = drain(*o);
+            {
+                std::lock_guard<std::mutex> lock(handles);
+                require(b_passes >= 120, what + ": B ended after " + std::to_string(b_passes) + " passes, against at least 120");
+            }
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            while (sched.stats().reprefills == 0) {
+                require(std::chrono::steady_clock::now() < until, what + ": the job did not complete in 60 seconds once B had ended");
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+            after = sched.stats();
+            ledger(after, *model, what);
+        } catch (...) {
+            sched.stop();
+            runner.join();
+            throw;
+        }
+        sched.stop();
+        runner.join();
+    }
+    require(during.host_hits == 0 && during.reprefills == 0, what + ": " + std::to_string(during.host_hits) + " promotions and " + std::to_string(during.reprefills) + " completed jobs while B decoded, against none");
+    require(after.host_hits == 1, what + ": " + std::to_string(after.host_hits) + " promotions once B had ended, against 1");
+    auto fresh = make(2048, 0);
+    same(serve(*fresh, tok, 3, {{b}})[0], b_reply, what + ", B");
+}
+
 // Host memory keeps the conversations that came back against newcomers (Scheduler::write_back): one request at a time, each finished request's donor evicting the one before it, each host copy one 64 MiB slab.
 // X' repeats X and so came back, then new prompts Y, Z and W evict donors; X''s copy outranks every newcomer (Scheduler::rank), so with room for one Z's repeat forks nothing and X'' forks X'.
 void conversations_that_came_back(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab) {
@@ -6405,6 +6465,7 @@ int main(int argc, char** argv) {
             }
             superseded_donor(one, tok, vocab);
             one_copy_per_conversation(one, tok, vocab);
+            job_promotes_at_idle(one, tok, vocab);
             conversations_that_came_back(one, tok, vocab);
             count_gives_up_superseded(one, tok, vocab);
             renewed_copy_current(one, tok, vocab);

@@ -4535,6 +4535,29 @@ __device__ inline float twin_amax(float v) {
     for (int o = 16; o > 0; o >>= 1) a = fmaxf(a, lane_xor(a, o));
     return a;
 }
+// twin_amax of N values a lane at once, level by level, so each level's N exchanges share one wait.
+template <int N>
+__device__ __forceinline__ void twin_amax_n(const float (&v)[N], float (&am)[N]) {
+#pragma unroll
+    for (int k = 0; k < N; ++k) am[k] = fabsf(v[k]);
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1)
+#pragma unroll
+        for (int k = 0; k < N; ++k) am[k] = fmaxf(am[k], lane_xor(am[k], o));
+}
+// twin_value<signed char, 127>'s code and scale without its stores or branch: the same operations in the same order, amax == 0 taken by select, so the bits are the same.
+__device__ __forceinline__ int twin_code8(float v, float amax, float& d) {
+    int e = 0;
+    (void)frexpf(amax, &e);
+    const int s = (amax >= 0x1p-100f && amax <= 0x1p100f) ? 0 : 1 - e;
+    const float an = ldexpf(amax, s), xn = ldexpf(v, s);
+    const float r = xn * (127.0f / an);
+    float t = floorf(fabsf(r) + 0.5f);
+    t = fminf(t, 127.0f);
+    const signed char c = (signed char)(r < 0.0f ? -t : t);
+    d = amax == 0.0f ? 0.0f : ldexpf(an / 127.0f, -s);
+    return amax == 0.0f ? 0 : (int)c;
+}
 // A lane's half blocks of NS steps of R rows in the half-block builds' lanes: one 16-byte and one trailing word load a block, then its products in block order.
 template <int NS, int R>
 struct HalfLoads {
@@ -5116,6 +5139,8 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a) {
     const unsigned E = a.dim, L = a.lowr, R = H * E, blocks = R / 32, DB = G - H;
     const unsigned wave = B * (kThreads / 64) + wv;
     const bool down = B < DB && wave < L, stream = B >= DB;
+    // The launch finds its code cold among a decode step's kernels: each thread reads one line of it into L2, held until the first barrier waits for every load anyway.
+    const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_hc_mix_q8_stop, B + G * t, 1024u);
     HalfLoads<NS, 1> dl;
     if (down) {
         const unsigned* w[1] = {(const unsigned*)(a.down + (unsigned long long)wave * blocks * kQ8)};
@@ -5137,16 +5162,22 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a) {
             if (t + k * kThreads < E) s = fmaf(xv[k], xv[k], s);
         const float r = 1.0f / sqrtf(block_sum<kThreads>(s, lds) / (float)E + a.eps);
         if (t == 0) a.rr[s0] = r;
+        float v[kHcJoinA], am[kHcJoinA];
+#pragma unroll
+        for (unsigned k = 0; k < kHcJoinA; ++k) v[k] = t + k * kThreads < E ? xv[k] * (r * nw[k]) : 0.0f;
+        twin_amax_n(v, am);
 #pragma unroll
         for (unsigned k = 0; k < kHcJoinA; ++k) {
             const unsigned i = t + k * kThreads, e = s0 * E + i;
             if (i < E) {
-                const float v = xv[k] * (r * nw[k]);
-                a.normed[e] = v;
-                (void)twin_value<signed char, 127>(v, twin_amax(v), a.nq + e, a.nd + e / 32, (int)(e % 32));
+                float d;
+                a.normed[e] = v[k];
+                a.nq[e] = (signed char)twin_code8(v[k], am[k], d);
+                if (e % 32 == 0) a.nd[e / 32] = d;
             }
         }
     }
+    code_keep(pf);
     hc_bar(a.bar, G);
     if (stream) {
         const unsigned so = B - DB;
@@ -5223,6 +5254,7 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a) {
 } // namespace
 // Four streams of at most 2048 with an F32 inject and a low rank of at most 256, one column (backend_core.hpp, hc_q8_fits).
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q8(HcMix a) { hc_mix_q8(a); }
+GPU_CODE_STOP(llmx_hc_mix_q8_stop)
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix(HcMix a) { hc_mix<1>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix8(HcMix a) { hc_mix<8>(a); }
 

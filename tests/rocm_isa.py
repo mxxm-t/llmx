@@ -12,6 +12,10 @@ TARGETS = ["gfx906", "gfx942", "gfx1151"]
 KERNELS = ["llmx_delta_step", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_route_step_f32", "llmx_route_step_bf16", "llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
 # Those bounded by a stop function after the kernel, whose prefetch ends at the symbol end exactly.
 STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
+# The fused hyper-connection mix, built in the int16 modules, reads its code to a stop function too and holds no scratch.
+MIX, MIX_BUNDLES = "llmx_hc_mix_q8", ["int16.hipfb", "int16dot.hipfb"]
+# The 64-lane targets, the only ones its body is built for.
+MIX_TARGETS = ["gfx906", "gfx942"]
 # The end label sits at the kernel's last statement, so only its epilogue lies past it.
 END_SLACK = 64
 # The draws flush the member's host data path after each of their two phases (docs/src/backends-gpu.md, the collective).
@@ -751,6 +755,26 @@ def main():
         for kernel in HELD:
             why = spill_finding(notes, kernel)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
+            fails += why is not None
+    for name in MIX_BUNDLES:
+        mb = os.path.join(gen, name)
+        if not os.path.exists(mb):
+            print("SKIP %s: not built" % name)
+            continue
+        listed = subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + mb], capture_output=True, text=True, check=True).stdout
+        for t in [t for t in MIX_TARGETS if "hipv4-amdgcn-amd-amdhsa--" + t in listed.split()]:
+            co = os.path.join(tmp.name, name + "." + t + ".co")
+            subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + mb, "--targets=hipv4-amdgcn-amd-amdhsa--" + t, "--output=" + co], check=True)
+            sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
+            notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
+            found = sorted({(f[1], f[2]) for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC" and f[-1] == MIX})
+            if len(found) != 1:
+                print("FAIL %s %s: %d %s symbols" % (name, t, len(found), MIX))
+                fails += 1
+                continue
+            dis = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + MIX, co], capture_output=True, text=True, check=True).stdout
+            why = prefetch_finding(dis, int(found[0][0], 16), int(found[0][1], 0), 0) or spill_finding(notes, MIX)
+            print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, MIX, why or "code prefetch to the kernel's end, no scratch and no spill"))
             fails += why is not None
     return 1 if fails else 0
 

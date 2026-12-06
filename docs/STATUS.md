@@ -1,5 +1,25 @@
 # llmx - Development Status
 
+## Q8_0 pair rows load their twin once (2026-12-06, branch perf/qwen4-q8-rows-half on main 1b89a616f; lands by fast-forward)
+
+- **Goal:** int8 decode of Qwen4-35B-A3B Q8_0 on two MI50s spent a second memory latency a row trip in `llmx_q8_0_half8_1p` (rows of at most 16 blocks, the 512-wide products): the compiler issued the twin's loads only after the wait on the row's weights, though the twin is the same for every row a lane takes.
+- **Done:** `q8_0_half_pair` (`kernels/int16.gpu`) loads the lane's twin block and its scale once, before the row loop; arithmetic and order are unchanged, so the bits are main's. `llmx-shape-bench --dtype` reaches every product, not only the fused steps (docs/TESTS.md).
+  Compiled code, gfx906, both arms built from detached worktrees at their commits: the dot module's `llmx_q8_0_half8_1p` issues the twin's `global_load_dwordx4` and `global_load_dword` ahead of the row loop and only the weight loads inside it, where main loads the twin after `s_waitcnt vmcnt(0)` of the weights on every row; VGPRs 23 to 21, SGPRs 52, no scratch; the plain module's build 35 to 27 VGPRs; no other kernel's code changes.
+- **Gates at this head** (main `0.2.1+gddcd2ba338ee`, branch `0.2.1+g95c0416bf52b`, both gfx906 ROCm builds from detached worktrees): CTest `backend-rocm`, `-sixteen`, `-queues` and `-scratch` 4/4 on an MI50; greedy ids byte identical to main at f16 and int8 for Qwen3-0.6B Q8_0 and Qwen3-8B Q8_0 on one MI50 and Qwen4-35B-A3B Q8_0 at tensor width 2 on two, two prompts each; suite `dead-code` and `docs` PASS.
+  The shape bench at decode rows 1 does not reach `half8_1p`, since the 512-wide roles are among those it does not cover, so its cells measure only the band: same-binary repeats differ by up to 5% on `moe_step`, and the branch is inside it.
+- **Timing, two MI50s, tensor width 2, Qwen4-35B-A3B Q8_0, `--lookup-storage device`** (`serve` decode tok/s, mean of 3 runs a round, 3 alternating rounds; host load 25 to 31):
+
+  | dtype | main | branch | change |
+  |---|---|---|---|
+  | int8 | 96.69 / 96.33 / 95.79 (96.27) | 103.45 / 103.05 / 100.45 (102.32) | +6.3% |
+  | f16 | 89.09 / 89.41 / 89.00 (89.17) | 89.53 / 89.52 / 89.17 (89.41) | +0.3% |
+
+  Prompt rates are equal, about 1800 tok/s at int8 and 1432 at f16 in both arms. An earlier A/A control build of main measured 96.28 and 96.29 against main's 95.30 and 96.30 in the same run, so the int8 gain is outside the layout band.
+  Qwen3-8B Q8_0 on one MI50, which does not reach the kernel: f16 72.26 against main's 72.26, int8 85.69 against 85.78 tok/s, 3 rounds.
+- **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
+- **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
+- **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
 ## Landing stack land-20261205b (2026-12-05, 4 commits on main dfbdc10b8, lands by fast-forward)
 
 **What lands.** fix/qwen4-ggml-org-gguf: the loader widens exactly to F32 every BF16 or F16 tensor that a norm or a table role reads (`detail::widened_on_load`, `detail::f32_role_tensors`, [load](src/inference-load.md)), so ggml-org's Qwen4-35B-A3B Q8_0 conversion, which stores `ple_conv1d`, `ssm_conv1d` and norms in 16 bits, loads; main refused it with "incompatible tensor layout blk.1.ple_conv1d.weight". perf/qwen4-serve-prefill: idle host growth outside the scheduler's lock (Idle host growth outside the scheduler's lock, below).

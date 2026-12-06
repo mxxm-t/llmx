@@ -720,6 +720,13 @@ __device__ void q8_0_half_pair(const RowCall& rc, const signed char* q, const fl
     const int lane = threadIdx.x % 64, half = lane / 32, sl = lane % 32;
     const unsigned blocks = (unsigned)(nin / 32), hl = sl & 1, bd = sl >> 1;
     const unsigned long long waves = (unsigned long long)gridDim.x * (kThreads / 64), step = 2 * waves;
+    // The twin's part is the same for every row a lane takes, so it loads once, ahead of the first row's weights, not behind their wait.
+    int4 xq = int4{0, 0, 0, 0};
+    float xd = 0.0f;
+    if (bd < blocks) {
+        xq = *(const int4*)(q + (unsigned long long)bd * 32 + 16 * hl);
+        xd = dx[bd];
+    }
     for (unsigned long long base = 2 * ((unsigned long long)blockIdx.x * (kThreads / 64) + threadIdx.x / 64); base < rc.total; base += step) {
         const unsigned long long o = base + half;
         const Row r = row_of(rc, o < rc.total ? o : base, blocks * kQ8);
@@ -728,8 +735,6 @@ __device__ void q8_0_half_pair(const RowCall& rc, const signed char* q, const fl
         float v = 0.0f;
         // Both lanes of a block take or skip it together, so the scale's exchange reads an active partner.
         if (bd < blocks) {
-            const int4 xq = *(const int4*)(q + (unsigned long long)bd * 32 + 16 * hl);
-            const float xd = dx[bd];
             const unsigned t0 = w[wi], t1 = w[wi + 1], t2 = w[wi + 2], t3 = w[wi + 3], t4 = w[wi + 3 + (hl == 0 || sh ? 1 : 0)];
             const bool next = s0 == 4;
             const unsigned u0 = next ? t1 : t0, u1 = next ? t2 : t1, u2 = next ? t3 : t2, u3 = next ? t4 : t3, n = s0 & 3;

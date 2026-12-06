@@ -6097,19 +6097,10 @@ extern "C" __global__ void llmx_argmax_pick(const float* cands, unsigned* ids, u
 
 namespace {
 
-// v of lane (this lane xor m) of a wave of up to 64 lanes: DPP for 1 and 2, swizzles up to 16; the partner route_tree takes, so its sums keep their bits.
-__device__ inline unsigned rm_xlane(unsigned v, int m) {
-    if (m == 1) return lane_xor_quad<1>(v);
-    if (m == 2) return lane_xor_quad<2>(v);
-    if (m == 4) return lane_xor_swizzle<4>(v);
-    if (m == 8) return lane_xor_swizzle<8>(v);
-    if (m == 16) return lane_xor_swizzle<16>(v);
-    return shuffle_xor(v, m, 64);
-}
-template <typename Op>
-__device__ inline float rm_tree(float v, Op op) {
+// The sum over a wave of 64 lanes, pairing lane xor 32, 16, ... 1 as route_tree does, so its sums keep their bits.
+__device__ inline float rm_sum(float v) {
 #pragma unroll
-    for (int m = 32; m > 0; m >>= 1) v = op(v, __uint_as_float(rm_xlane(__float_as_uint(v), m)));
+    for (int m = 32; m > 0; m >>= 1) v += group_xor<64>(v, m);
     return v;
 }
 
@@ -6126,7 +6117,8 @@ __device__ inline void mf_route(const float* s, unsigned* ids, float* weights, u
     for (unsigned j = 0; j < J; ++j) p[j] = atomic_load_relaxed_device(s + t + j * 64);
 #pragma unroll
     for (unsigned j = 0; j < J; ++j) top = fmaxf(top, p[j]);
-    top = rm_tree(top, [](float a, float b) { return fmaxf(a, b); });
+    // A maximum in any order is route_tree's but for a zero's sign, which exp(p - top) does not see.
+    top = wave_fmax(top);
     float part = 0.0f;
 #pragma unroll
     for (unsigned j = 0; j < J; ++j) {
@@ -6134,7 +6126,7 @@ __device__ inline void mf_route(const float* s, unsigned* ids, float* weights, u
         p[j] = v;
         part += v;
     }
-    const float sum = rm_tree(part, [](float a, float b) { return a + b; });
+    const float sum = rm_sum(part);
     if (isnan(sum)) {
         if (t < k) ids[t] = kNoExpert, weights[t] = 0.0f;
         return;
@@ -6153,22 +6145,17 @@ __device__ inline void mf_route(const float* s, unsigned* ids, float* weights, u
             if (key[b] < key[b + 1]) { const unsigned long long x = key[b]; key[b] = key[b + 1]; key[b + 1] = x; }
     float total = 0.0f, cw = 0.0f;
     unsigned cid = kNoExpert;
+    // A round's largest key is the largest top word, then the largest low word among the lanes holding it; ids are distinct, so one lane wins and shifts its keys.
     for (unsigned q = 0; q < k; ++q) {
-        unsigned long long m = key[0];
-#pragma unroll
-        for (int x = 32; x > 0; x >>= 1) {
-            const unsigned lo = rm_xlane((unsigned)m, x), hi = rm_xlane((unsigned)(m >> 32), x);
-            const unsigned long long o = ((unsigned long long)hi << 32) | lo;
-            m = o > m ? o : m;
-        }
-        const float c = __uint_as_float((unsigned)(m >> 32));
+        const unsigned hi = (unsigned)(key[0] >> 32), lo = (unsigned)key[0], mh = wave_umax(hi);
+        const unsigned ml = wave_umax(hi == mh ? lo : 0u);
+        const float c = __uint_as_float(mh);
         total += c;
-        if (key[0] == m) {
+        const bool won = hi == mh && lo == ml;
 #pragma unroll
-            for (unsigned j = 0; j + 1 < J; ++j) key[j] = key[j + 1];
-            key[J - 1] = 0;
-        }
-        if (q == t) cw = c, cid = 0xffffffffu - (unsigned)m;
+        for (unsigned j = 0; j + 1 < J; ++j) key[j] = won ? key[j + 1] : key[j];
+        key[J - 1] = won ? 0ull : key[J - 1];
+        if (q == t) cw = c, cid = 0xffffffffu - ml;
     }
     if (t < k) {
         ids[t] = cid;
@@ -6198,7 +6185,7 @@ static_assert(offsetof(MfRoute, gw) == 40 && offsetof(MfRoute, wide) == 108 && o
                   sizeof(MfRoute) == 128,
               "host packs MfRoute by these offsets");
 
-// Blocks 0 to nout / 4 - 1 four router rows each, the next the row gate; the first blocks also the twin of h, 8 twin blocks each; the last block out routes.
+// Blocks 0 to nout / 4 - 1 four router rows each, the next the row gate; the first blocks also the twin of h, 8 twin blocks each; the last router block out routes.
 // RW and GW are the router's and the row gate's exact decoders, a build each pair, so a build holds the registers of its own decoders alone (docs/DEVICE-TUNING.md).
 template <class RW, class GW>
 __device__ inline void step_route(const MfRoute& a) {
@@ -6215,11 +6202,13 @@ __device__ inline void step_route(const MfRoute& a) {
         if (a.wide) (void)twin_value<short, 32767>(v, block_amax(v), (short*)a.hq + tb * 32 + lane, a.hd + tb, lane);
         else (void)twin_value<signed char, 127>(v, block_amax(v), a.hq + tb * 32 + lane, a.hd + tb, lane);
     }
+    // The route reads the router's scores alone, so the row gate's block takes no ticket, and waves past the row count leave before the acquire.
+    if (b >= rb) return;
     __threadfence();
     __syncthreads();
-    if (threadIdx.x == 0) last = atomicAdd(a.counter, 1u) == gridDim.x - 1;
+    if (threadIdx.x == 0) last = atomicAdd(a.counter, 1u) == rb - 1;
     __syncthreads();
-    if (!last) return;
+    if (!last || w >= a.rows) return;
     __threadfence();
     if (threadIdx.x == 0) *a.counter = 0;
     static_assert(kStepExperts == 8 * 64, "mf_route's builds below take 1 to 8 keys a lane");

@@ -67,6 +67,28 @@
 - **Left:** none for the landing gates, which are in Landing stack land-20261207 (below); the 16k file-exact HF check for the 35B stays open as above.
 - **Gotchas:** tiled rows that follow a sparse row in one view get zeros from the sparse merge and are written over by the tile, which launches after it.
 
+## MoE route picks from the last router block (2026-12-06, branch perf/route-topk-delta-split on main c794a1549; lands by fast-forward)
+
+- **Goal:** shorten the tail of `llmx_moe_step_route`, the fused router, gate and route step of int8 MoE decode on ROCm, which waited for the gate's block and ran a 64-bit swizzle tree per pick.
+- **Done:** the last router block out routes, the row gate's block takes no ticket and returns before the fence, and waves past the row count leave before the acquire; each pick takes the largest key as two `wave_umax`, the top word and then the low word among the lanes holding it, and the maximum is `wave_fmax`, a new `port.h` helper beside `wave_umax`.
+  The sum keeps `route_tree`'s partners through `group_xor`, so ids and weights keep their bits; behaviour is unchanged.
+  `backend-rocm`'s `moe_rows_bits` adds 64- and 384-expert shapes that place filled experts at the first and last key of each lane and share router rows across and within lanes, so keys past a lane's first slot win and top words tie (docs/TESTS.md).
+- **Kernel figures, measured** (probe harness on the product's gfx906 code object, one MI50, 30 rounds, warm median us a call, main against branch): 1 row 13.11 / 12.96, 2 rows 15.21 / 15.24, 4 rows 19.70 / 19.53, 8 rows 33.23 / 32.15.
+  Ids and weights bit-equal to main on 24 shapes, 64 to 512 experts at 1 to 8 rows, tie sets included, with the step counter back at 0 after each; expert counts whose lanes hold 3, 5 or 7 keys are covered by the harness only (192, 320 and 448 experts), not by CTest.
+- **Gates at this head** (gfx906 ROCm builds from detached worktrees, main `0.2.1+g717341c211b6`, branch `0.2.1+g07e23b1c2542`; the head differs from that branch build only in tests, docs and main's README-only delta): `llmx_moe_step_route` launches in decode on both MI50s at tensor width 2 (3.51 and 3.60 ms at P=512) and not in prefill, as on main; greedy ids identical to main for Qwen4-35B-A3B Q8_0, two prompts of 64 tokens; CTest `backend-rocm`, `-sixteen`, `-queues`, `-scratch` and `rocm-isa` 5/5 on an MI50 at 42ac152b1, which differs from this commit in docs/STATUS.md alone; suite `dead-code` and `docs` PASS.
+- **Timing, two MI50s, tensor width 2, Qwen4-35B-A3B Q8_0, `--dtype int8 --lookup-storage device`** (server decode tok/s of 128 tokens, mean of 3 runs a round, 3 alternating rounds; host load about 40):
+
+  | round | main | branch |
+  |---|---|---|
+  | 1 | 113.31 | 111.66 |
+  | 2 | 110.88 | 115.02 |
+  | 3 | 110.71 | 110.22 |
+  | mean | 111.63 | 112.30 |
+
+  A tie: the route saves about 6 us of a token's 8.7 ms. Prompt rates are equal, about 1800 tok/s, and serve at concurrency 1 and 4 is within run-to-run noise in both arms.
+- **Left:** lands with the next stack. A state split of `llmx_delta_step` was not built: removal arms on its harness (14.59 us a call) gave -2.12 us without state loads and -0.95 without state stores, so its serial setup chain, not state traffic, is the limit. No hosted runner has a device, so the MI50 runs above are the hand check.
+- **Gotchas:** a J-padded variant (keys past the expert count loaded as -inf) was slower, 13.16 against 12.96 us at 1 row; about 0.2 us of the remaining gap to a 1-row-only build is code size or placement, not tail logic.
+
 ## Q8_0 pair rows load their twin once (2026-12-06, branch perf/qwen4-q8-rows-half on main 1b89a616f; lands by fast-forward)
 
 - **Goal:** int8 decode of Qwen4-35B-A3B Q8_0 on two MI50s spent a second memory latency a row trip in `llmx_q8_0_half8_1p` (rows of at most 16 blocks, the 512-wide products): the compiler issued the twin's loads only after the wait on the row's weights, though the twin is the same for every row a lane takes.

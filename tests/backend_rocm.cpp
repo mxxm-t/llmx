@@ -2575,7 +2575,9 @@ void moe_rows_bits(Backend& g) {
         uint32_t rt = quant::GGML_TYPE_F32;   // the row gate's float type, the same rule
     };
     // Every pair of router and row gate types the route builds take, the mixed ones at the cheapest shape.
+    // The F32 pair also at 64 and 384 experts, one and six keys a lane, which no other shape reaches.
     const Shape shapes[] = {{512, 10, 320, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_1}, {512, 10, 640, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q8_0},
+                            {64, 8, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1}, {384, 8, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1},
                             // Q8_0 downs of at most 8 blocks at 8, 6 and 4 picks, which take the 16-lane build, and at 10 picks, which keeps the base's.
                             {256, 8, 256, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q8_0}, {256, 6, 256, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q8_0},
                             {256, 4, 128, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q8_0}, {256, 10, 256, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q8_0},
@@ -2589,7 +2591,9 @@ void moe_rows_bits(Backend& g) {
         const size_t ne = sh.ne, k = sh.k, ff = sh.ff;
         // The last row count the fused step takes, and one more, which the base takes.
         const size_t last = (size_t)std::ceil(grouped_from * double(ne) / double(k)) - 1, max_rows = last + 1;
-        // The rows share most of h, so each routes among the first `few` experts, and the router's own part of those reorders the picks a row.
+        // The rows share most of h, so each routes among `few` filled experts, and the router's own part of those reorders the picks a row.
+        // Filled expert e sits at id e / 2 + (e % 2) * (ne - 64), two to a lane at its first and last key, so keys past a lane's first decide picks.
+        const auto spot = [&](size_t e) { return ne == 64 ? e : e / 2 + (e % 2) * (ne - 64); };
         const std::vector<float> h0 = row_classes::values(nin, 181), noise = row_classes::values(max_rows * nin, 182, 0.25f), rgw = row_classes::values(nin, 183, 0.01f);
         const std::vector<float> rnoise = row_classes::values(few * nin, 184, 0.02f);
         std::vector<float> h(max_rows * nin);
@@ -2597,9 +2601,13 @@ void moe_rows_bits(Backend& g) {
         double hh = 0;
         for (float v : h0) hh += double(v) * v;
         std::vector<float> router(ne * nin);
-        for (size_t e = 0; e < ne; ++e) {
-            const double score = e < few ? 1.0 + 0.17 * double((e * 7) % few) : -10.0;
-            for (size_t i = 0; i < nin; ++i) router[e * nin + i] = float(h0[i] * score / hh) + (e < few ? rnoise[e * nin + i] : 0.0f);
+        for (size_t e = 0; e < ne; ++e)
+            for (size_t i = 0; i < nin; ++i) router[e * nin + i] = float(h0[i] * -10.0 / hh);
+        // Expert 10 takes 17's router row, in another lane, and 21 takes 20's, in 20's lane past ne 64, so top picks tie across lanes and within one.
+        for (size_t e = 0; e < few; ++e) {
+            const size_t t = e == 10 ? 17 : e == 21 ? 20 : e;
+            const double score = 1.0 + 0.17 * double((t * 7) % few);
+            for (size_t i = 0; i < nin; ++i) router[spot(e) * nin + i] = float(h0[i] * score / hh) + rnoise[t * nin + i];
         }
         const std::vector<float> zero(max_rows * nin, 0.0f);
         auto hb = g.adopt(h.data(), h.size() * 4), zb = g.adopt(zero.data(), zero.size() * 4);
@@ -2619,8 +2627,9 @@ void moe_rows_bits(Backend& g) {
         const BufferPtr rb = floats_as(router, sh.ft), gb = floats_as(rgw, sh.rt);
         const auto stack = [&](uint32_t type, size_t width, size_t rows, uint32_t seed) {
             const std::vector<uint8_t> m = type == quant::GGML_TYPE_Q8_0 ? q8_matrix(width, few * rows, seed) : typed_matrix(type, width, few * rows, seed);
+            const size_t eb = quant::row_bytes(type, width, rows);
             BufferPtr b = g.alloc(quant::row_bytes(type, width, ne * rows));
-            g.write(*b, 0, m.data(), m.size());
+            for (size_t e = 0; e < few; ++e) g.write(*b, spot(e) * eb, m.data() + e * eb, eb);
             return b;
         };
         const BufferPtr wg = stack(sh.gt, nin, ff, 185), wu = stack(sh.gt, nin, ff, 186), wd = stack(sh.dt, ff, nin, 187);

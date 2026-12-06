@@ -119,6 +119,17 @@ __device__ __forceinline__ unsigned wave_umax(unsigned v) {
     for (int r = 16; r < GPU_WAVE; r += 16) m = max(m, lane_at(v, r));
     return m;
 }
+// The largest v over the wave by fmaxf through wave_umax's moves.
+__device__ __forceinline__ float wave_fmax(float v) {
+    v = fmaxf(v, __int_as_float(lane_xor_quad<1>(__float_as_int(v))));
+    v = fmaxf(v, __int_as_float(lane_xor_quad<2>(__float_as_int(v))));
+    v = fmaxf(v, __int_as_float(__builtin_amdgcn_mov_dpp(__float_as_int(v), 0x141, 0xF, 0xF, false)));
+    v = fmaxf(v, __int_as_float(__builtin_amdgcn_mov_dpp(__float_as_int(v), 0x140, 0xF, 0xF, false)));
+    float m = __uint_as_float(lane_at(__float_as_uint(v), 0));
+#pragma unroll
+    for (int r = 16; r < GPU_WAVE; r += 16) m = fmaxf(m, __uint_as_float(lane_at(__float_as_uint(v), r)));
+    return m;
+}
 // A bit a lane of the wave, set where that lane's p is nonzero.
 __device__ __forceinline__ unsigned long long wave_ballot(int p) { return __ballot(p); }
 // Whether p is nonzero in every active lane of the wave.
@@ -337,6 +348,10 @@ __device__ __forceinline__ unsigned wave_umax(unsigned v) {
     for (int m = 16; m > 0; m /= 2) v = max(v, __shfl_xor_sync(LLMX_FULL_WARP, v, m));
     return v;
 #endif
+}
+__device__ __forceinline__ float wave_fmax(float v) {
+    for (int m = 16; m > 0; m /= 2) v = fmaxf(v, __shfl_xor_sync(LLMX_FULL_WARP, v, m));
+    return v;
 }
 __device__ __forceinline__ unsigned long long wave_ballot(int p) { return __ballot_sync(LLMX_FULL_WARP, p); }
 __device__ __forceinline__ bool wave_all(int p) { return __all_sync(LLMX_FULL_WARP, p); }

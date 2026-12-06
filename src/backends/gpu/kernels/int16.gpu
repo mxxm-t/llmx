@@ -2925,6 +2925,71 @@ __device__ void k_rows(const RowCall& rc, const QT* q, const float* dx, unsigned
     }
 }
 
+// Q4_K's in-place one-column 8-bit row build (llmx_q4_k_place8_1): k_rows' chains read in place from the stored 144-byte blocks, one row a lane set, a block's four 64-thread quarters each one chunk c of every block.
+// Thread (c, lane) walks chain 8 kq + 2 c + h of row lane / (2 NQ) in k_rows' order and the sums fold by k_rows' tree, kq by lane exchanges, c across quarters in LDS, h last, so each row keeps k_rows' bits.
+template <typename KT>
+__device__ void k45_rows1(const RowCall& rc, const signed char* q, const float* dx, unsigned long long nin, int add) {
+    static_assert(__is_same(KT, rq::Q4_K), "the in-place chains read Q4_K's block layout");
+    __shared__ float part[kThreads];
+    const unsigned lane = threadIdx.x % 64u, c = first_lane(threadIdx.x / 64u), h = lane & 1u;
+    const unsigned NQ = rc.cluster / 8u, lq = (NQ >> 1) > 2u ? 3u : (NQ >> 1), kq = (lane >> 1) & (NQ - 1u), row = lane >> (1u + lq), rpb = kThreads / rc.cluster;
+    const unsigned kblocks = (unsigned)(nin / KT::values), t = 2u * c + h, sh = 16u * (c & 1u);
+    const unsigned long long row_bytes = (unsigned long long)kblocks * KT::bytes;
+    const signed char* qg = (const signed char*)(const GPU_GLOBAL_SPACE signed char*)q;
+    const float* dg = (const float*)(const GPU_GLOBAL_SPACE float*)dx;
+    for (unsigned long long base = (unsigned long long)rpb * blockIdx.x; base < rc.total; base += (unsigned long long)rpb * gridDim.x) {
+        const unsigned long long o = base + row;
+        const Row r = row_of(rc, o < rc.total ? o : rc.total - 1, row_bytes);
+        const unsigned xb0 = kq * 8u + 2u * c;
+        const unsigned char* a = r.w + kq * KT::bytes;
+        const signed char* xq = qg + (xb0 * 32u + 16u * h);
+        const float* xd = dg + xb0;
+        float acc = 0.0f;
+        // Both sub-blocks' scales and mins of chunk c from the 12 scale bytes: the low form for chunks 0 and 1, the high form for 2 and 3, chosen once a quarter.
+        const auto chain = [&](bool hi) {
+            for (unsigned kb = kq; kb < kblocks; kb += NQ) {
+                const QWords<4> hd = *(const QWords<4>*)a, qw = *(const QWords<4>*)(a + 16u + 16u * t);
+                const int4 x0 = *(const int4*)xq, x1 = *(const int4*)(xq + 32);
+                const float xd0 = xd[0], xd1 = xd[1];
+                const unsigned A = hd.y >> sh, B = hd.z >> sh, L = hd.w >> sh;
+                const unsigned s2 = hi ? ((L & 0x0f0fu) | ((A >> 2) & 0x3030u)) : (A & 0x3f3fu);
+                const unsigned m2 = hi ? (((L >> 4) & 0x0f0fu) | ((B >> 2) & 0x3030u)) : (B & 0x3f3fu);
+                const float d = __half2float(__ushort_as_half((unsigned short)(hd.x & 0xffff))), dmin = __half2float(__ushort_as_half((unsigned short)(hd.x >> 16)));
+                const unsigned qv[4] = {qw.x, qw.y, qw.z, qw.w};
+#pragma unroll
+                for (int s = 0; s < 2; ++s) {
+                    const int4 xv = s ? x1 : x0;
+                    const int xw[4] = {xv.x, xv.y, xv.z, xv.w};
+                    int xsum = 0, isum = 0;
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) xsum = word_dot(0x01010101, xw[i], xsum, (signed char)0);
+#pragma unroll
+                    for (int i = 0; i < 4; ++i) isum = word_dot((int)((qv[i] >> (4 * s)) & 0x0F0F0F0Fu), xw[i], isum, (signed char)0);
+                    const float ds = d * (float)((s2 >> (8 * s)) & 0xffu), dm = dmin * (float)((m2 >> (8 * s)) & 0xffu);
+                    acc = fmaf(s ? xd1 : xd0, k_term<KT>(ds, dm, isum, xsum), acc);
+                }
+                a += NQ * KT::bytes;
+                xq += NQ * KT::values;
+                xd += NQ * (KT::values / 32);
+            }
+        };
+        if (c >= 2u) chain(true);
+        else chain(false);
+        float v = acc;
+        if (NQ >= 8u) v += lane_xor(v, 8);
+        if (NQ >= 4u) v += lane_xor(v, 4);
+        if (NQ >= 2u) v += lane_xor(v, 2);
+        part[threadIdx.x] = v;
+        __syncthreads();
+        if (c == 0u) {
+            const float v2 = (part[lane] + part[128u + lane]) + (part[64u + lane] + part[192u + lane]);
+            const float s = v2 + lane_xor(v2, 1);
+            if ((lane & (2u * NQ - 1u)) == 0u && o < rc.total) *r.y = add ? *r.y + s : s;
+        }
+        __syncthreads();
+    }
+}
+
 // The K-quants' prompt tile: q8_0_tile's 64 outputs by 64 rows and its staging, each weight row's twin block staged by four threads with the scale and min of its halves.
 // Each output sums its blocks, and a block its halves, in order, acc = fma(dx, term, acc), so a row gives the same bits wherever the tile falls.
 template <typename KT, int NB> struct StreamWords;
@@ -4436,6 +4501,11 @@ extern "C" __global__ void __launch_bounds__(kThreads)
     mxfp4_quad_rows(c, q, dx, nin, ncols, add);
 }
 LLMX_ROUTED(llmx_mxfp4_quad_routed8, signed char, mxfp4_quad_rows)
+// Q4_K's in-place one-column rows are a build of their own, which the host picks by gpu_shape::place_rows, so llmx_q4_k_rows8_1 keeps k_rows' registers on wider calls.
+extern "C" __global__ void __launch_bounds__(kThreads)
+    llmx_q4_k_place8_1(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int, int add) {
+    k45_rows1<rq::Q4_K>(c, q, dx, nin, add);
+}
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_mxfp4_routed_thin16(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups g, const short* q, const float* dx) { k_thin(c, q, dx, g); }
 // The quarter form's 16-bit row, routed and grouped builds of Q4_0, Q4_1, Q5_0 and Q5_1, the F16 class's alone since row_form gives the int8 classes one lane a block (backend_core.hpp, quarter_twins).
 #define LLMX_KQUARTER(t, KT)                                                                                                       \

@@ -180,6 +180,27 @@ An earlier ROCm run of the code commit on another MI50 failed 16 Q8_0 decode bit
   No real loss; the branch lands by fast-forward.
 - **Left:** none on the branch. At f16 both new fused paths are gated off and the class keeps main's ops, byte identical by construction: through the K16 builds Qwen4-35B-A3B Q4_K_M f16 logits on two cards differed from main's by up to 5.6e-4 (top-20, 15-token prompt, ranking identical) while generate and a 2154-token prompt matched. Follow-up: make the K16 builds match the chain bit for bit, or record them against HF with a calibrated budget, before a call takes them. No hosted runner has an MI50, so the backend-rocm runs above are the hand check. Follow-ups: the multi-row `llmx_hc_mix8_q4_k` runs its columns serially, and a form that spreads (row, column) pairs over idle half waves is under test; the Q8_0 inject branch rebases over this one.
 - **Gotchas:** `hc_join_q4_k` runs only at one row; at 2 to 8 rows the pending inject is issued alone before `llmx_hc_mix8_q4_k`.
+## Q4_K one-column int8 rows read in place on small calls (2026-12-06, branch perf/qwen4-q4k-rows-cf on main ddcd2ba33; lands as one commit by fast-forward)
+
+- **Goal:** faster int8 decode of Q4_K weights on gfx906, where the one-column 8-bit rows of small calls spend their time staging a row copy that a lane could read from the stored blocks itself.
+- **Done:** `llmx_q4_k_place8_1` (kernels/int16.gpu, `k45_rows1`) reads the stored 144-byte blocks in place, each 64-thread quarter of a block the chunk of every block that quarter owns, and takes a one-column 8-bit Q4_K call of at most 12288 x 4096 weights (`gpu_shape::place_rows`, `kPlaceValues`); wider calls keep `llmx_q4_k_rows8_1` on k_rows, which was faster at 24576 x 4096. A lane walks the chain k_rows gives it and the sums fold by k_rows' tree, so a row keeps its bits.
+  `tests/twin_checks.hpp` adds an edge check to twin_types' per-type loop: a Q4_K int8 one-column call of nin 4096 at 12288 rows runs the place build alone and at 12289 rows the k_rows build alone, and the first 12288 outputs are bit-equal; the existing twin bit checks cover both builds at every other shape. `tests/cuda_sass.py` lists the place build among the DP4A kernels. docs/src/backends-gpu.md describes the build and the shape rule.
+- **Gates** (ROCm builds of main ddcd2ba33, `llmx 0.2.1+gddcd2ba338ee`, and of the branch, `llmx 0.2.1+gc891b6db0bbf`, made the same way from worktrees at their commits; MI50s):
+  Greedy ids, 3 prompts of 128 tokens each, identical to main: Qwen3.5-9B Q4_K_M on one card, int8 (all md5 c4cc0193), and Qwen4-35B-A3B Q4_K_M on two cards at tensor width 2, int8, lookup rows on the device (all md5 c3845349).
+  CTest `backend-rocm` (with the new edge check) and `cache-scenario-production` pass on both builds. Suite `docs` and `dead-code` pass at this head.
+  CUDA build for sm 70, 75, 80, 86, 89, 90, 100 and 120: `tests/cuda_sass.py` 100 pass, 0 fail, the int8 rows sum with IDP.4A on every arch, the place build included.
+  Compiled code, instructions of the hot kernel: `llmx_q4_k_rows8_1` is unchanged against main on gfx906 and gfx942 (plain and dot) and gfx1151 (plain). `llmx_q4_k_place8_1` against main's `llmx_q4_k_rows8_1`: gfx906 dot 422 vs 690, gfx906 plain 606 vs 843, gfx942 dot 405 vs 670, gfx942 plain 583 vs 829, gfx1151 plain 620 vs 903; on gfx906 dot main's loop has 24 dot and 6 x4 loads, the place loops 16 and 32 dot with 4 and 8 x4 and 2 x2 loads, 3 to 5 LDS operations and 2 DPP moves. gfx1151 has no dot build, as on main.
+- **Timing** (decode tg of 128 tokens through the server, tok/s, mean of 3 a round, 4 alternating rounds a model, host load 30 to 38):
+
+  | Model, cards | main r1 / r2 / r3 / r4 | branch r1 / r2 / r3 / r4 | branch vs main |
+  |---|---|---|---|
+  | Qwen3.5-9B Q4_K_M int8, 1 card | 100.06 / 99.83 / 100.02 / 99.97 | 100.99 / 100.95 / 100.94 / 100.79 | +0.9% |
+  | Qwen4-35B-A3B Q4_K_M int8, tensor width 2 | 84.01 / 82.79 / 84.30 / 84.61 | 88.68 / 88.96 / 89.10 / 89.13 | +5.9% |
+
+  Every branch round is above every main round in both models; prompt rates in the same runs are level (9B pp 1238 to 1248 in both arms).
+- **Left:** the stack's CTest, the suite on a device and the hosted run, taken once at the landing stack's head. The DEVICE-TUNING coverage table for the Q4_K one-column int8 family is regenerated with the next coverage-matrix run; the `docs` check names it as a regeneration, not a finding.
+- **Gotchas:** the 12288 x 4096 bound is gfx906's crossover; other targets take the same rule until they are timed.
+
 ## Two-card Vulkan hold read by a volatile load (2026-12-05, branch fix/vulkan-hold-plain-load on main d7ce56a24; lands as two commits, the failing test and then the fix, by fast-forward)
 
 - **Goal:** on two R9700 cards under the AMD Windows driver the hold's atomic poll missed the host's release, setup refused the hold and decode ran at the idle clock (8B Q4_K_M 80.7 tok/s on two cards against 108 on one).

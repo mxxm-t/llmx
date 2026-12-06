@@ -310,6 +310,49 @@ An earlier ROCm run of the code commit on another MI50 failed 16 Q8_0 decode bit
 - **Left:** nothing for this build; the up step was measured at its load floor (every up arm slower), so it is not taken.
 - **Gotchas:** the build serves at most 8 picks (its 64 tasks are 8 picks of 8 rows) and 256 values a row (16 lanes of half blocks), and its shared arrays are sized to those bounds, held by a `static_assert`; the host takes it only within them, and a wider row or more picks keeps `llmx_moe_step_down_q8_0`.
 
+## Qwen4 Q8_0 join in the hyper-connection mix on ROCm (2026-12-07, branch perf/qwen4-wholepass-q8join on 38a5fe9db; lands after the Q8_0 hyper-connection mix below, as one commit by fast-forward)
+
+**Goal**: Qwen4's Q8_0 decode mix at int8 with inject gates runs as one launch, `llmx_hc_join_q8`, where it was `llmx_inject_streams` then `llmx_hc_mix_q8`, with the same bits.
+
+**Done**: `llmx_hc_join_q8` takes a generated row's held inject and the pair's take into the stream blocks of `llmx_hc_mix_q8`, as `llmx_hc_join_q4_k` does for Q4_K, and `hyper_mix` learns `join_dim_` from a device's first joining mix.
+`EntTake` opens with `ent_take_open`, so a take that opens on a sticky abort reads no slot and ends in `group_failed`.
+backend-rocm adds `hc_join_q8`, Q8_0 rows of `hc_join_bits` and `hc_take_pair`; rocm-isa holds the join's code prefetch to its stop function and the kernel to no scratch and no vector spill.
+
+**Gates** (candidate `llmx 0.2.1+gf5919170a49c`, base `llmx 0.2.1+g38a5fe9db2fc`, both built the same way from detached trees):
+- backend-rocm on two MI50s: PASS in both arms, 0 FAIL lines; hc_entry on two MI50s: PASS, join_q8 at width 1 and 2, after 1, 3 and 81 plain sums, refused push and refused launch.
+- rocm-isa: PASS on gfx906 int16 and int16dot (prefetch to the end label, no scratch, no vector spill); gfx942 and gfx1151 were not built in this tree.
+- Witness on the Qwen4-35B-A3B Q8_0 gate model, two MI50s, `--tensor-width 2 --dtype int8 --lookup-storage device`: `llmx_hc_join_q8` launches in decode on both cards, 11.35 to 11.63 ms a card at prompts of 512 and 2048; `llmx_hc_mix_q8` keeps 0.27 to 0.29 ms, the first mix of each device, which runs unjoined by design.
+- Microbenchmark of the decode step mix: 38.58 us to 35.56 us a step, bits equal.
+- Generated token ids equal between arms (64 tokens on two prompts).
+- Timing, one server load per arm and round, 3 rounds in the order base, cand, cand, base, base, cand on two MI50s with reserved CPUs, host load average 25 to 48 (tok/s; pp and agg in tok/s; base spread is the range of base's three rounds):
+
+| cell | base r1 / r2 / r3 | cand r1 / r2 / r3 | base mean | cand mean | base spread |
+|---|---|---|---|---|---|
+| tg128 (server, 3 reps) | 117.60 / 116.73 / 118.14 | 117.16 / 117.86 / 116.91 | 117.49 | 117.31 | 116.73-118.14 |
+| c1 p1503 pp | 1674.8 / 1672.7 / 1671.9 | 1665.4 / 1677.2 / 1671.4 | 1673.1 | 1671.3 | 1671.9-1674.8 |
+| c1 p1503 tg | 109.3 / 111.1 / 108.6 | 111.3 / 107.0 / 111.2 | 109.7 | 109.8 | 108.6-111.1 |
+| c1 p2048 pp | 1698.8 / 1693.5 / 1695.1 | 1694.7 / 1698.7 / 1694.5 | 1695.8 | 1696.0 | 1693.5-1698.8 |
+| c1 p2048 tg | 110.7 / 110.4 / 110.7 | 110.8 / 109.5 / 109.4 | 110.6 | 109.9 | 110.4-110.7 |
+| c4 p1503 pp | 758.4 / 754.4 / 759.0 | 758.3 / 533.2 / 753.7 | 757.3 | 681.7 | 754.4-759.0 |
+| c4 p1503 tg | 30.7 / 30.2 / 30.3 | 31.5 / 32.9 / 31.6 | 30.4 | 32.0 | 30.2-30.7 |
+| c4 p1503 agg | 26.4 / 25.6 / 26.6 | 26.9 / 17.2 / 25.9 | 26.2 | 23.3 | 25.6-26.6 |
+| c4 p2048 pp | 753.8 / 753.6 / 752.2 | 753.4 / 718.3 / 726.4 | 753.2 | 732.7 | 752.2-753.8 |
+| c4 p2048 tg | 30.9 / 28.2 / 31.0 | 30.6 / 32.8 / 33.9 | 30.0 | 32.4 | 28.2-31.0 |
+| c4 p2048 agg | 19.5 / 19.4 / 19.5 | 19.5 / 17.6 / 16.4 | 19.5 | 17.8 | 19.4-19.5 |
+
+  Decode alone is level (tg128 inside base's spread in every round) and c1 shows no loss beyond the 2.5 tok/s the c1 tg cells move between rounds.
+  The c4 cells are not settled: in candidate rounds 2 and 3 the second to fourth requests reached their first token later (c4 p2048 fourth request 6724 and 7270 ms against 6005 and 6017 ms), and those are the two rounds whose loads took 53 and 60 s against 40 to 44 s in every other round, so host contention may have caused it; candidate round 1, loaded in 40 s, matches base in every c4 cell.
+  A serve-only confirmation (4 rounds, tg and serve) decides whether the c4 drop is real.
+- The tree differs from the timed and checked binaries by one comment of `int16.gpu`, cut to two sentences for the docs check; the landing gates at the stacked head build it.
+
+**Left**: the c4 confirmation; rebase onto main after the Q8_0 hyper-connection mix lands; the landing gates at the stacked head.
+
+**Gotchas**:
+- The first mix of each device runs unjoined, since `join_dim_` is learned from it.
+- Known low item from review: `ent_take_open`'s `dead` is read per thread and only thread 0 stores the failure, so a peer abort landing between two threads' reads in one launch can give NaN lanes without `group_failed` in that block; the peer reports `group_failed` itself and the abort is sticky, so the next launch on this member reports too.
+- Coverage gap: no test builds the late-push state (abort set and the slot unarmed); the refused-push test passes on the old `EntTake` too.
+- The busy-time flake in the handoffs check is older than this branch and did not occur in either arm here.
+
 ## Qwen4 Q8_0 hyper-connection mix on ROCm (2026-12-06, branch perf/qwen4-q8-hcmix on main 1b89a616f; lands as two commits, the failing test and then the change, by fast-forward)
 
 - **Goal:** Qwen4-35B-A3B Q8_0 decode on two MI50s at tensor width 2 and int8 ran its Q8_0 `hyper_mix` as the chain of ops; fuse it as the Q4_K mix is fused, without the order bug the failing test shows.

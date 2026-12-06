@@ -8,9 +8,25 @@ constexpr unsigned kQuadLanes = 4;
 constexpr unsigned long long kQuadValues = 8192;
 // A one-column 8-bit MXFP4 row takes the quad rows at k_rows' 32-lane cluster where it has at least 16 blocks, a multiple of four, and at most kQuadValues values.
 constexpr bool quad_rows(unsigned cluster, unsigned long long blocks) { return cluster == 32 && blocks >= 16 && blocks % 4 == 0 && blocks * 32 <= kQuadValues; }
-// Q4_K's in-place one-column 8-bit rows (kernels/int16.gpu, llmx_q4_k_place8_1) take a call of at most kPlaceValues weights, where they beat k_rows' build on gfx906; wider calls keep k_rows (docs/src/backends-gpu.md).
+// A call as the regime table reads it: its rows (the tokens of a step or a prompt part), the weight's width and outputs, and its columns (projections, streams or picks).
+struct Regime { unsigned long long rows = 1, nin = 1, nout = 1, cols = 1; };
+// The kernels a measured regime prefers over the generic one that gives the same bits; Q4_K's in-place one-column 8-bit rows (kernels/int16.gpu, llmx_q4_k_place8_1) against k_rows' build.
+enum class Pick { q4_k_place };
+struct Span { unsigned long long lo = 0, hi = ~0ull; };
+// One measured box of a pick: inclusive spans of the call's rows, width, outputs and columns, of its weights (nin * nout) and of its outputs (rows * nout).
+struct Win { Pick pick; Span rows, nin, nout, cols, weights, outputs; };
 constexpr unsigned long long kPlaceValues = 12288ull * 4096ull;
-constexpr bool place_rows(unsigned long long rows, unsigned long long nin) { return rows * nin <= kPlaceValues; }
+// The regime table, where a faster kernel's measured range is written but for the gfx906 set's tile (hand_tile below): a row per box, its measurement in docs/DEVICE-TUNING.md (Regime table).
+constexpr Win kWins[] = {
+    {Pick::q4_k_place, {}, {}, {}, {}, {0, kPlaceValues}, {}},
+};
+constexpr bool within(const Span& s, unsigned long long v) { return v >= s.lo && v <= s.hi; }
+// Whether a row of the table holds the call for this pick; no row leaves the generic kernel, by choice.
+constexpr bool wins(Pick pick, const Regime& r) {
+    for (const Win& w : kWins)
+        if (w.pick == pick && within(w.rows, r.rows) && within(w.nin, r.nin) && within(w.nout, r.nout) && within(w.cols, r.cols) && within(w.weights, r.nin * r.nout) && within(w.outputs, r.rows * r.nout)) return true;
+    return false;
+}
 // File rows of at most 2048 inputs take the set's tile from kHandRowsWide rows at an output of at least 4096 and from kHandRows below that, as shorter calls timed slower than the generic tile.
 constexpr unsigned long long kHandRowsWide = 64, kHandRows = 128;
 // The gfx906 set's Q4_K prompt tiles (rocm/sets/gfx906) take an unsplit one-projection call only where they timed faster than the generic 8-bit tile beyond its A/A spread (docs/DEVICE-TUNING.md, gfx906 kernel set).

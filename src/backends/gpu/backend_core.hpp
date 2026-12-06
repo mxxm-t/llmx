@@ -6211,8 +6211,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                     k = k == kRows16x1 ? (h == 2 ? kRows16x1Walk2 : h == 3 ? kRows16x1Walk3 : kRows16x1Walk5) : (h == 2 ? kRouted16Walk2 : h == 3 ? kRouted16Walk3 : kRouted16Walk5);
                     return walk * rows_per_block_;
                 }
-        // Q4_K's one-column 8-bit calls gpu_shape::place_rows names take the in-place build at one row a lane set, kThreads / cluster rows a block (kernels/int16.gpu, k45_rows1).
-        if (k == kRowsQ4K8x1 && gpu_shape::place_rows(rows, nin)) {
+        // Q4_K's one-column 8-bit calls the regime table gives the in-place build take it at one row a lane set, kThreads / cluster rows a block (kernels/int16.gpu, k45_rows1).
+        if (k == kRowsQ4K8x1 && gpu_shape::wins(gpu_shape::Pick::q4_k_place, {1, nin, rows, 1})) {
             k = kPlaceRowsQ4K8x1;
             return rows_per_block_ * (dev_.caps.subgroup_size / cluster);
         }

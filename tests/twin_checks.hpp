@@ -338,8 +338,11 @@ inline bool twin_close(uint32_t type, const std::vector<uint8_t>& w, const std::
 
 // Whether a one-column 8-bit MXFP4 row of nin values runs the quad rows' builds on a wave of W lanes: gpu_shape::quad_rows at the 32-lane cluster a 64-lane wave gives rows of 16 blocks or more.
 inline bool quad_build(uint32_t type, Dtype dt, size_t nin, size_t W) { return type == quant::GGML_TYPE_MXFP4 && dt == Dtype::int8 && W == 64 && gpu_shape::quad_rows(32, nin / 32); }
-// Whether a one-column 8-bit Q4_K call of nout rows of nin values runs the in-place build: gpu_shape::place_rows.
-inline bool place_build(uint32_t type, Dtype dt, size_t nin, size_t nout) { return type == quant::GGML_TYPE_Q4_K && dt == Dtype::int8 && gpu_shape::place_rows(nout, nin); }
+// Whether a one-column 8-bit Q4_K call of nout rows of nin values runs the in-place build: the regime table's q4_k_place rows.
+inline bool place_build(uint32_t type, Dtype dt, size_t nin, size_t nout) { return type == quant::GGML_TYPE_Q4_K && dt == Dtype::int8 && gpu_shape::wins(gpu_shape::Pick::q4_k_place, {1, nin, nout, 1}); }
+// The table's spans are inclusive at both ends, and a span of one field does not read another.
+static_assert(gpu_shape::within({2, 4}, 2) && gpu_shape::within({2, 4}, 4) && !gpu_shape::within({2, 4}, 1) && !gpu_shape::within({2, 4}, 5));
+static_assert(gpu_shape::wins(gpu_shape::Pick::q4_k_place, {1, 4096, 12288, 1}) && !gpu_shape::wins(gpu_shape::Pick::q4_k_place, {1, 4096, 12289, 1}) && gpu_shape::wins(gpu_shape::Pick::q4_k_place, {2048, 2048, 8192, 4}));
 
 // Whether row_form takes the quarter form for a Q4_0, Q4_1, Q5_0 or Q5_1 row of nin values on a wave of W lanes: in the F16 class where four lanes a block fill the cluster's steps fuller than one, never in the int8 class.
 inline bool quarter_form(uint32_t type, size_t nin, size_t W, bool int8) {

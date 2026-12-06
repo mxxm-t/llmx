@@ -1423,3 +1423,16 @@ Qwen3.8-Flash-Next at int8 on two MI50s (tw2, `--lookup-storage device`), bench 
 | 2048 | 2476.5 (0.2%) | 2539.2 (+2.5%) | 2541.9 (+2.6%) | 2473.3 (-0.1%) |
 
 The Q8_0 file launches no Q4_K tile, and the same arms on it stayed within main's spread outside rounds in which every run of a cell stalled under the host's load.
+
+## Regime table
+
+`gpu_shape::kWins` (`src/backends/gpu/kernels/shapes.h`) is the one place that says where a kernel runs in place of the generic kernel that gives the same bits, but for the gfx906 set's Q4_K tile.
+That tile keeps its own rule, `gpu_shape::hand_tile`, since it reads a repacked layout and a projection count that no span of a row holds.
+A row is one measured box of a call: its rows, the weight's width and outputs, its columns, its weights and its outputs times rows, each an inclusive span.
+A call no row holds runs the generic kernel, and what a kernel can compute at all (block counts, grid fits, a repacked layout) stays with that kernel's launch code, not here.
+A row is added or moved with its measurement on this page: the kernel's time at the edge shapes against the generic kernel, its launch in a model's profile, and the model's tok/s for both arms.
+A boundary is a constant of the code; nothing is timed at load, and no row names a model.
+
+| Pick | Box | Generic kernel | Measured |
+|---|---|---|---|
+| `q4_k_place` (`llmx_q4_k_place8_1`) | weights at most 12288 x 4096, one column, int8 | `llmx_q4_k_rows8_1` | gfx906: 8192 x 2048 23.19 to 20.61 us a call, slower at 24576 x 4096; Qwen4-35B-A3B Q4_K_M, two MI50s, int8, decode 83.93 to 88.97 tok/s (`docs/STATUS.md`, the in-place rows block) |

@@ -1212,7 +1212,7 @@ public:
     // Attend over the selected original KV rows, retaining the usual GQA mapping and cache storage types.
     void sparse_attention(CSlice Q_s, size_t layer, const KVView* views, size_t n_views,
                           CSlice ids_s, size_t id_stride, Slice out_s,
-                          int n_head, int n_head_kv, int head_dim, size_t groups, size_t block_size) override {
+                          int n_head, int n_head_kv, int head_dim, size_t groups, size_t block_size, size_t /*dense*/ = 0) override {
         if (!n_views) return;
         if (!views) throw std::runtime_error("backend: sparse attention without views");
         if (!id_stride || n_head <= 0 || n_head_kv <= 0 || n_head % n_head_kv || head_dim <= 0 || !groups || (size_t)n_head_kv % groups || !block_size)

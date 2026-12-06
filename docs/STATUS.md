@@ -1,5 +1,72 @@
 # llmx - Development Status
 
+## Qwen4 prompt rows under the dense limit take the attention tile (2026-12-06, branch perf/attention-dense-route on main 87d7e2252)
+
+- **Goal:** a Qwen4 sparse-attention layer's prompt rows that see at most `IndexArgs::whole()` positions (2051 for Qwen4-35B-A3B) select every position they see, so they are causal attention; on ROCm they ran the sparse vector kernels and the indexer's q product anyway.
+- **Done:** `Backend::sparse_attention` takes a dense limit, `dense`, 0 by default; qwen4exp passes `IndexArgs::whole()` and skips the indexer's q product and its norm where every row of the pass is under it.
+  The GPU core runs a prompt view's rows under the limit as one launch of `attention`'s causal tile (`attention_tiles`, which `attention` now calls too) and the sparse kernels for the rest; the CPU and Vulkan backends take the argument and ignore it.
+  `tools/qwen4exp_file_reference.py --indexer-ties record` writes an HF reference where an indexer cut falls within the 2e-5 floor, keeping HF's selections, listing every such cut and labelling the output not tie-clear (docs/ASSETS.md); `refuse` stays the default.
+- **Failing test first:** `sparse_dense_route` (backend-rocm) does not compile on main, as `sparse_attention` takes no dense limit there.
+- **Unit checks on gfx906:** `sparse_dense_route` passes, and `sparse_dense_mixed` over histories of 2046 to 2051 has its worst row at 0.011 of the 1e-5 tolerance (the call without the limit 0.008).
+  `PinnedHFQwen4`'s record-mode case and the refusals pass in the Qwen4 reference environment (4 tests).
+- **Witness** (rocprofv3 kernel stats, Qwen4-35B-A3B Q8_0 over two MI50s at tensor width 2, a 2048-token raw prompt, auto and int8): the head launches `llmx_attention_tile256_gfx906` 160 times and no `llmx_sparse_attention_vec*` kernel; main runs those rows on `llmx_sparse_attention_vec256_g4`.
+- **Error against file-exact HF at 2048 tokens** (Qwen4-35B-A3B Q8_0, two MI50s, tensor width 2, tie-clear HF references, 2048 rows; bound: mean NLL delta at most 0.01 and no bad top-10 row):
+
+  | cell | main NLL delta | head NLL delta | head headroom | bad top-10 main/head | exact/tie/miss main | exact/tie/miss head | 5/5 top-5 main | 5/5 top-5 head |
+  |---|---|---|---|---|---|---|---|---|
+  | raw auto | 0.00139 | 0.00030 | +0.00970 | 0/0 | 2005/24/19 | 2001/27/20 | 1875 | 1877 |
+  | chat auto | 0.02396 | 0.01913 | -0.00913 | 0/0 | 1783/32/233 | 1816/28/204 | 1104 | 1111 |
+  | raw int8 | 0.00499 | 0.00228 | +0.00772 | 0/0 | 1920/45/83 | 1934/40/74 | 1482 | 1513 |
+  | chat int8 | 0.04660 | 0.02374 | -0.01374 | 0/0 | 1621/28/399 | 1622/31/395 | 583 | 539 |
+
+  The raw cells are inside the bound with the headroom above.
+  Both 2048-token chat cells are outside the 0.01 file-exact bound on main before this change, and the head is outside too; they are a fault of main, or of the chat reference or input, and decide nothing for this change, which is not a pass.
+  The Qwen4 chat accuracy work owns them; once it has a cause, both chat cells rerun on that day's main, and this change is inside its scope, not cleared by it.
+- **16k: open.** The requirement of a device prompt numerics change, the raw and chat-template 16k sequences against file-exact HF (AGENTS.md, Traps the gates exist for), is not met, on main and the head alike: the 35B file-exact reference refuses at its frozen 2e-5 indexer floor, and no 35B depth limits exist.
+  The change lands with this gate open by the owner's decision of 2026-12-06.
+  The tables below are a record-only reference, not tie-clear, not a qualification: HF in `--indexer-ties record` mode cut 1075 of 143330 raw and 1113 chat selections within the floor (least margin 2.4e-7), 513 scored rows each.
+
+  | input | dtype | arm | top-1 misses /513 | max-logit rms | NLL rms |
+  |---|---|---|---|---|---|
+  | raw | auto | main | 1 | 0.4008 | 0.0782 |
+  | raw | auto | head | 4 | 0.2080 | 0.0805 |
+  | raw | int8 | main | 5 | 0.3463 | 0.1726 |
+  | raw | int8 | head | 5 | 0.3882 | 0.1426 |
+  | chat | auto | main | 104 | 1.2728 | 1.4860 |
+  | chat | auto | head | 111 | 1.2462 | 1.5278 |
+  | chat | int8 | main | 128 | 1.6794 | 2.0242 |
+  | chat | int8 | head | 139 | 1.6627 | 2.0978 |
+
+  The same binaries of main over another device layout, record-only as well, at tensor width 1 (two MI50s, layer split) and 4 (four MI50s):
+
+  | input | dtype | tw1 misses / NLL rms / max-logit rms | tw4 misses / NLL rms / max-logit rms |
+  |---|---|---|---|
+  | raw | auto | 3 / 0.0815 / 0.2452 | 4 / 0.0841 / 0.2143 |
+  | raw | int8 | 7 / 0.1215 / 0.3498 | 5 / 0.1283 / 0.3705 |
+  | chat | auto | 96 / 1.2993 / 1.1666 | 86 / 1.3958 / 1.1822 |
+  | chat | int8 | 138 / 2.0863 / 1.6782 | 141 / 2.0410 / 1.8692 |
+
+  No bound or floor was widened.
+- **Timing** (Qwen4-35B-A3B over two MI50s, tensor width 2, int8, `serve` prompt tok/s, medians of 3 alternating rounds of 4; main 1b89a616f `0.2.1+g1b89a616f702` against the route at 92bd10968 `0.2.1+g92bd109687d8`, both gfx906 builds of one script):
+
+  | quant | prompt | main | head | change |
+  |---|---|---|---|---|
+  | Q8_0 | 512 | 1737.5 | 1857.3 | +6.9% |
+  | Q8_0 | 2048 | 1773.3 | 1967.8 | +11.0% |
+  | Q8_0 | 8k | 1597.1 | 1633.8 | +2.3% |
+  | Q4_K_M | 512 | 1620.8 | 1736.6 | +7.1% |
+  | Q4_K_M | 2048 | 1667.9 | 1854.0 | +11.2% |
+  | Q4_K_M | 8k (10 runs) | 1517.3 | 1553.5 | +2.4% |
+
+  Decode ids on the prompt that routes no row are identical to main for both quants; decode tok/s per round, Q8_0 main 109.23/109.83/110.36 and head 111.58/112.10/111.79, Q4_K_M main 111.92/110.12/115.76 and head 117.12/116.60/117.00.
+- **Gates:** CTest `backend-rocm`, `-sixteen`, `-queues`, `-scratch` and `rocm-isa` 5/5 on two MI50s with the gfx906 ROCm build of this head (`0.2.1+g36d29dde42e4`).
+  Witness on Qwen4-35B-A3B Q8_0 over two MI50s at tensor width 2, int8: `llmx_attention_tile256_gfx906` launches in pp on both cards at 3.09 ms at P=512 and 25.3 ms at P=2048, and tg runs the sparse kernels (`llmx_sparse_attention_vec256` 0.81 ms, `llmx_sparse_attention_vec_merge256` 0.50 ms).
+  Suite `docs` and `dead-code` PASS after the `sparse_attention` comment was cut to two sentences.
+  The earlier head 92bd10968 on main 1b89a616f passed CTest 106/107 at -j2, the two memory checks passing alone at -j1 on head and main.
+- **Not covered:** file-exact 16k HF for the 35B; a CUDA run of the route.
+- **Left:** the landing stack's gates at its head, which take the timing round against main 87d7e2252 that this rebase moved onto.
+- **Gotchas:** tiled rows that follow a sparse row in one view get zeros from the sparse merge and are written over by the tile, which launches after it.
+
 ## Q8_0 pair rows load their twin once (2026-12-06, branch perf/qwen4-q8-rows-half on main 1b89a616f; lands by fast-forward)
 
 - **Goal:** int8 decode of Qwen4-35B-A3B Q8_0 on two MI50s spent a second memory latency a row trip in `llmx_q8_0_half8_1p` (rows of at most 16 blocks, the 512-wide products): the compiler issued the twin's loads only after the wait on the row's weights, though the twin is the same for every row a lane takes.

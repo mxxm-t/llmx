@@ -3750,17 +3750,7 @@ public:
             attend_terms(*terms, views, n_views, ends, out, q, o, kc, vc, tp, fp, ep, windowed ? sp : nullptr, rows, n_head, n_head_kv, head_dim, kh, vh, scale, gate);
             return true;
         }
-        if (!wide.empty()) {
-            const int* wv = ep + rows;
-            int nviews = (int)(wide.size() / 5);
-            const Args args(q, o, kc, vc, tp, wv, nviews, n_head, n_head_kv, bt, kh, vh, scale);
-            // An f16 cache takes the tiles that stage halves where the module has them, with the f32 staging's bits (kernels/f32.gpu).
-            // Where its module loaded, the 256-wide one is the gfx906 assembly, which stages whole tiles of 8 tokens and so needs blocks of a multiple of 8; it has its twin's bits.
-            static_assert(kBlockTokens % 8 == 0 && kThreads == 256, "llmx_attention_tile256_gfx906 stages 8 tokens a tile in groups of 256 threads");
-            const bool hand = kernels_[kAttentionTile256Gfx906] && head_dim == 256 && kh && vh;
-            const Kernel halves = hand ? kAttentionTile256Gfx906 : head_dim == 256 ? kAttentionTile256Halves : kAttentionTileHalves;
-            launch(kh && vh && kernels_[halves] ? halves : head_dim == 256 ? kAttentionTile256 : kAttentionTile, (unsigned)(tiles * n_head), 1, args);
-        }
+        if (!wide.empty()) attention_tiles(q, o, kc, vc, tp, ep + rows, (int)(wide.size() / 5), tiles, n_head, n_head_kv, head_dim, kh, vh, scale);
         // Each row's history in chunks of its own, merged in order (kernels/f32.gpu), so its bits do not depend on the call.
         const size_t need = attention_parts_bytes(rows, (size_t)n_head, kChunks, (size_t)head_dim);
         if (!parts_ || parts_->size() < need) parts_ = alloc(need, Memory::device);
@@ -3814,6 +3804,18 @@ public:
         return false;
     }
 
+    // The causal tile over `nviews` descriptors {row0, nq, length, table offset, first tile}, `tiles` tiles of 32 rows in all; attention and the dense rows of sparse attention share it.
+    void attention_tiles(const float* q, float* o, const void* kc, const void* vc, const int* tp, const int* wv, int nviews, int tiles, int n_head, int n_head_kv, int head_dim, int kh,
+                         int vh, float scale) {
+        const Args args(q, o, kc, vc, tp, wv, nviews, n_head, n_head_kv, (int)kBlockTokens, kh, vh, scale);
+        // An f16 cache takes the tiles that stage halves where the module has them, with the f32 staging's bits (kernels/f32.gpu).
+        // Where its module loaded, the 256-wide one is the gfx906 assembly, which stages whole tiles of 8 tokens and so needs blocks of a multiple of 8; it has its twin's bits.
+        static_assert(kBlockTokens % 8 == 0 && kThreads == 256, "llmx_attention_tile256_gfx906 stages 8 tokens a tile in groups of 256 threads");
+        const bool hand = kernels_[kAttentionTile256Gfx906] && head_dim == 256 && kh && vh;
+        const Kernel halves = hand ? kAttentionTile256Gfx906 : head_dim == 256 ? kAttentionTile256Halves : kAttentionTileHalves;
+        launch(kh && vh && kernels_[halves] ? halves : head_dim == 256 ? kAttentionTile256 : kAttentionTile, (unsigned)(tiles * n_head), 1, args);
+    }
+
     // Attention with terms: every row on attention_terms (kernels/f32.gpu), three query heads a block where a KV head's group divides by three, else one.
     // The gate and the twin and the shape by head groups and device are described in docs/src/backends-gpu.md (attention with terms).
     void attend_terms(const AttentionTerms& terms, const KVView* views, size_t n_views, const std::vector<int32_t>& ends, Slice out, const float* q, float* o, const void* kc, const void* vc,
@@ -3863,7 +3865,7 @@ public:
     // Attention over each row's selection slots through the dense bodies' sparse builds, per-row for heads 128 and 256 wide and chunked otherwise.
     // A row's slots are its group's ids, each a power of two of positions (kernels/f32.gpu, slot_token), and its splits follow the slots alone, never the call.
     void sparse_attention(CSlice Q, size_t layer, const KVView* views, size_t n_views, CSlice ids, size_t id_stride, Slice out, int n_head, int n_head_kv,
-                          int head_dim, size_t groups, size_t block_size) override {
+                          int head_dim, size_t groups, size_t block_size, size_t dense) override {
         if (!block_size || (block_size & (block_size - 1))) throw std::runtime_error(Api::prefix + "sparse attention blocks of a size that is not a power of two");
         unsigned shift = 0;
         while ((size_t(1) << shift) < block_size) ++shift;
@@ -3874,7 +3876,9 @@ public:
             throw std::runtime_error(Api::prefix + "invalid sparse attention dimensions");
         GpuKVStorage<Api>& s = storage(views[0]);
         if (!s.holds(layer, (size_t)n_head_kv, (size_t)head_dim)) throw std::runtime_error(Api::prefix + "sparse attention outside the KV view");
-        std::vector<int32_t> table, firsts, ends;
+        // A prompt's rows that see at most `dense` positions take attention's causal tile, as attention would choose it by the view's extent; their end of 0 skips them below.
+        std::vector<int32_t> table, firsts, ends, wide;
+        int32_t row0 = 0, tiles = 0;
         for (size_t vi = 0; vi < n_views; ++vi) {
             const KVView& view = views[vi];
             if (!view.nq) throw std::runtime_error(Api::prefix + "invalid sparse attention dimensions");
@@ -3882,10 +3886,18 @@ public:
             const size_t used = s.check_view(view, layer, false);
             const int32_t first = (int32_t)table.size();
             table.insert(table.end(), view.blocks, view.blocks + used);
+            const size_t extent = view.extent ? view.extent : view.nq;
+            const bool tiled = dense > view.length && !view.first && extent >= dev_.profile.attention_tile_rows && (head_dim == 128 || head_dim == 256);
+            const size_t taken = tiled ? std::min(view.nq, dense - view.length) : 0;
+            if (taken) {
+                wide.insert(wide.end(), {row0, (int32_t)taken, (int32_t)view.length, first, tiles});
+                tiles += (int32_t)((taken + 31) / 32);
+            }
             for (size_t b = 0; b < view.nq; ++b) {
                 firsts.push_back(first);
-                ends.push_back((int32_t)(view.length + b + 1));
+                ends.push_back(b < taken ? 0 : (int32_t)(view.length + b + 1));
             }
+            row0 += (int32_t)view.nq;
         }
         const size_t rows = firsts.size(), floats = size_mul(size_mul(rows, (size_t)n_head), (size_t)head_dim), selected = size_mul(size_mul(rows, groups), id_stride);
         const size_t slots = id_stride << shift;
@@ -3901,29 +3913,38 @@ public:
         const unsigned* idp = (const unsigned*)f32(ids);
         const void* kc = as_gpu<Api>(*s.k_buffer(layer)).data();
         const void* vc = as_gpu<Api>(*s.v_buffer(layer)).data();
-        // Firsts and ends before the table, so their places stay as it grows a block (runs).
+        // Firsts, ends and the tile views before the table, so their places stay as it grows a block (runs).
         std::vector<int32_t> set(firsts.begin(), firsts.end());
         set.insert(set.end(), ends.begin(), ends.end());
+        set.insert(set.end(), wide.begin(), wide.end());
         set.insert(set.end(), table.begin(), table.end());
         const int* fp = (const int*)pass_arg(set.data(), set.size() * sizeof(int32_t));
         const int* ep = fp + rows;
-        const int* tp = ep + rows;
+        const int* tp = ep + rows + wide.size();
         int ratio = n_head / n_head_kv, bt = (int)kBlockTokens, kh = s.k_type() == KVType::f16, vh = s.v_type() == KVType::f16, stride = (int)slots, ng = (int)groups;
         float scale = 1.0f / std::sqrt((float)head_dim);
         if (head_dim == 128 || head_dim == 256) {
-            const size_t ids_per = sparse_split_ids(slots);
-            int chunk = (int)ids_per, nsplit = (int)((slots + ids_per - 1) / ids_per);
-            const size_t need = attention_parts_bytes(rows, (size_t)n_head, (size_t)nsplit, (size_t)head_dim);
-            if (nsplit > 1 && (!parts_ || parts_->size() < need)) parts_ = alloc(need, Memory::device);
-            float* vp = nsplit > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
-            const Args args(q, o, kc, vc, tp, fp, ep, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, vp, idp, stride, shift, ng);
-            // Four heads of a KV head a block, each head its one-head bits (kernels/f32.gpu, sparse_vec_grouped), where the groups fill the compute units, as the Vulkan backend chooses.
-            if (ratio % 4 == 0 && rows * size_t(n_head) / 4 >= size_t(dev_.caps.compute_units)) launch(head_dim == 256 ? kSparseVec256G4 : kSparseVecG4, (unsigned)(rows * (n_head / 4) * nsplit), 1, args);
-            else launch(head_dim == 256 ? kSparseVec256 : kSparseVec, (unsigned)(rows * n_head * nsplit), 1, args);
-            if (nsplit > 1) {
-                const Args margs(vp, o, n_head, nsplit);
-                launch(head_dim == 256 ? kSparseVecMerge256 : kSparseVecMerge, (unsigned)(rows * n_head), 1, margs);
+            // The leading tiled rows are not launched; tiled rows past a sparse one get zeros from the merge (SPARSE) and are written over by the tile after it.
+            size_t lead = 0;
+            while (lead < rows && !ends[lead]) ++lead;
+            const size_t left = rows - lead, per = size_mul(groups, id_stride), at = size_mul(lead, size_mul((size_t)n_head, (size_t)head_dim));
+            if (left) {
+                const size_t ids_per = sparse_split_ids(slots);
+                int chunk = (int)ids_per, nsplit = (int)((slots + ids_per - 1) / ids_per);
+                const size_t need = attention_parts_bytes(left, (size_t)n_head, (size_t)nsplit, (size_t)head_dim);
+                if (nsplit > 1 && (!parts_ || parts_->size() < need)) parts_ = alloc(need, Memory::device);
+                float* vp = nsplit > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
+                const Args args(q + at, o + at, kc, vc, tp, fp + lead, ep + lead, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, vp, idp + size_mul(lead, per), stride, shift, ng);
+                // Four heads of a KV head a block, each head its one-head bits (kernels/f32.gpu, sparse_vec_grouped), where the groups fill the compute units, as the Vulkan backend chooses.
+                if (ratio % 4 == 0 && left * size_t(n_head) / 4 >= size_t(dev_.caps.compute_units))
+                    launch(head_dim == 256 ? kSparseVec256G4 : kSparseVecG4, (unsigned)(left * (n_head / 4) * nsplit), 1, args);
+                else launch(head_dim == 256 ? kSparseVec256 : kSparseVec, (unsigned)(left * n_head * nsplit), 1, args);
+                if (nsplit > 1) {
+                    const Args margs(vp, o + at, n_head, nsplit);
+                    launch(head_dim == 256 ? kSparseVecMerge256 : kSparseVecMerge, (unsigned)(left * n_head), 1, margs);
+                }
             }
+            if (!wide.empty()) attention_tiles(q, o, kc, vc, tp, ep + rows, (int)(wide.size() / 5), tiles, n_head, n_head_kv, head_dim, kh, vh, scale);
             return;
         }
         const size_t need = attention_parts_bytes(rows, (size_t)n_head, kChunks, (size_t)head_dim);
@@ -3985,7 +4006,7 @@ public:
             unsigned groups = u32(count), skip = u32(v.first), slices = u32((count + kSelectSlice - 1) / kSelectSlice);
             const int* blocks = c.blocks + c.first[vi];
             // A row that sees at most `whole` tokens takes every group, so its ids are its visible positions in order, all such rows from one launch.
-            const size_t whole = size_mul(index.budget / index.compression + 1, index.compression) - 1;
+            const size_t whole = index.whole();
             const size_t taken = whole + v.first > v.length ? std::min(v.nq, whole + v.first - v.length) : 0;
             if (taken) {
                 const Args args(out + c.row0[vi] * stride, u32(v.length), ostride, skip);

@@ -2941,7 +2941,7 @@ public:
     void attention(CSlice Q, size_t layer, const KVView* views, size_t n_views, Slice out,
                    int n_head, int n_head_kv, int head_dim, const AttentionTerms* terms = nullptr) override;
     void sparse_attention(CSlice query, size_t layer, const KVView* views, size_t n_views,
-                          CSlice ids, size_t id_stride, Slice out, int n_head, int n_head_kv, int head_dim, size_t groups, size_t block_size) override;
+                          CSlice ids, size_t id_stride, Slice out, int n_head, int n_head_kv, int head_dim, size_t groups, size_t block_size, size_t dense) override;
     // An auxiliary plane's blocks as the indexer's kernels address them (views.glsl, pooled_row): their tokens, their floats and the floats of their tokens' rows before the pooled rows.
     struct PlaneShape {
         uint32_t bt, block_floats, rows_floats;

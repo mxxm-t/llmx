@@ -616,6 +616,8 @@ The output records each shard's size and SHA-256, the decoded types and coverage
 The same tool reads Qwen4 and Qwen4-MoE files, whose architecture is also `qwen4exp`, the family taken from the config's `model_type` (`qwen4` or `qwen4_text`, `qwen4_moe` or `qwen4_moe_text`, none or a `qwen4_exp` type for Qwen4Exp) and run in that family's reference environment, Transformers at the commit `tools/qwen4exp_reference.py` pins for it.
 For these families it runs eager text attention only, refusing `--attention sdpa` and `--mmproj`, and refuses a GGUF of another architecture, a routed file under a dense config or the reverse, and a file naming no gate whose loader default differs from the config's gate.
 Its indexer cuts follow the tiny references' tie rule, an exact tie at the top-k cut keeping the earlier block as `Backend::select_kv` does; it refuses a cut within 2e-5 of a tie, and the output records the rule and the cuts it saw, equal-score and other cuts with their least margins.
+`--indexer-ties record` keeps HF's own selections where a cut falls within that floor, lists every such cut as layer, group, row and gap with a count a layer, and labels the output `not tie-clear`; `refuse` stays the default.
+A reference written that way is a record-only reference: it is not tie-clear, it qualifies no change, and the floor is not widened for it.
 
 `--input-ids JSON` or `--input-ids-file FILE` (a JSON array) gives the ids.
 `--attention eager|sdpa` selects HF attention, eager by default; SDPA first checks the pinned `transformers.integrations.sdpa_attention` source by SHA-256.

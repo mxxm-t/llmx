@@ -365,7 +365,7 @@ inline void VulkanBackend::wide_attention(CSlice Q, size_t layer, const std::vec
 }
 
 inline void VulkanBackend::sparse_attention(CSlice query, size_t layer, const KVView* views, size_t n_views,
-                                            CSlice ids, size_t id_stride, Slice out, int n_head, int n_head_kv, int head_dim, size_t groups, size_t block_size) {
+                                            CSlice ids, size_t id_stride, Slice out, int n_head, int n_head_kv, int head_dim, size_t groups, size_t block_size, size_t) {
     // A block id names a power of two of positions, so a slot splits by shift and mask (shaders/sparse_slots.glsl).
     if (!block_size || (block_size & (block_size - 1))) throw std::runtime_error("vulkan: sparse attention blocks of a size that is not a power of two");
     uint32_t shift = 0;

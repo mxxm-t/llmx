@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import hashlib
 import importlib
 import importlib.util
@@ -9,6 +10,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import struct
 import tempfile
 
@@ -329,6 +331,9 @@ class _IndexerTies:
         self.tied = self.untied = 0
         self.margin = self.separation = math.inf
         self.depth = 0
+        self.layer = None
+        # Every cut within the floor as [layer, group, row, margin]: the group indexes the leading dimensions above the query rows.
+        self.near = []
         ties = self
 
         class Mode(TorchDispatchMode):
@@ -342,6 +347,8 @@ class _IndexerTies:
                     raise RuntimeError("HF indexer top-k no longer runs over the last dimension")
                 values, indices = output[0].clone(), output[1].clone()
                 rows, flat_values, flat_indices = scores.reshape(-1, scores.shape[-1]), values.reshape(-1, k), indices.reshape(-1, k)
+                height = scores.shape[-2] if scores.dim() > 1 else 1
+                near = lambda r, gap: ties.near.append([ties.layer, r // height, r % height, gap]) if gap <= INDEXER_MARGIN_FLOOR else None
                 for r in range(rows.shape[0]):
                     row = rows[r]
                     finite = torch.isfinite(row)
@@ -352,12 +359,16 @@ class _IndexerTies:
                     cut, after = row[order[k - 1]], row[order[k]]
                     if cut != after:
                         ties.untied += 1
-                        ties.margin = min(ties.margin, float(cut - after))
+                        gap = float(cut - after)
+                        ties.margin = min(ties.margin, gap)
+                        near(r, gap)
                         continue
                     ties.tied += 1
                     others = (row[(row != cut) & finite] - cut).abs()
                     if others.numel():
-                        ties.separation = min(ties.separation, float(others.min()))
+                        gap = float(others.min())
+                        ties.separation = min(ties.separation, gap)
+                        near(r, gap)
                     flat_values[r], flat_indices[r] = row[order[:k]], order[:k]
                 return flat_values.reshape(values.shape), flat_indices.reshape(indices.shape)
 
@@ -365,21 +376,32 @@ class _IndexerTies:
         self.handles = []
         for name, module in model.named_modules():
             if name.endswith(".indexer"):
-                self.handles.append(module.register_forward_pre_hook(lambda *_: setattr(ties, "depth", ties.depth + 1)))
+                number = re.search(r"layers\.(\d+)\.", name)
+                layer = int(number.group(1)) if number else name
+
+                def enter(*_, layer=layer):
+                    ties.depth += 1
+                    ties.layer = layer
+                self.handles.append(module.register_forward_pre_hook(enter))
                 self.handles.append(module.register_forward_hook(lambda *_: setattr(ties, "depth", ties.depth - 1), always_call=True))
 
     def close(self):
         for handle in self.handles:
             handle.remove()
 
-    def record(self):
-        """The cuts seen so far, refusing one that F32 rounding could move."""
-        if min(self.margin, self.separation) <= INDEXER_MARGIN_FLOOR:
+    def record(self, refuse=True):
+        """The cuts seen so far, refusing one that F32 rounding could move, or with refuse=False recording every such cut instead."""
+        if refuse and min(self.margin, self.separation) <= INDEXER_MARGIN_FLOOR:
             raise RuntimeError("HF indexer cut is within %.3g of a tie (least margin %.9g, least distance from an equal run %.9g)" % (
                 INDEXER_MARGIN_FLOOR, self.margin, self.separation))
         finite = lambda value: None if math.isinf(value) else value
-        return {"equal_score_cuts": self.tied, "other_cuts": self.untied, "minimum_cut_margin": finite(self.margin),
+        cuts = {"equal_score_cuts": self.tied, "other_cuts": self.untied, "minimum_cut_margin": finite(self.margin),
                 "minimum_distance_from_equal_scores": finite(self.separation)}
+        if not refuse:
+            cuts.update(margin_floor=INDEXER_MARGIN_FLOOR, tie_clear=not self.near, cuts_within_floor=len(self.near),
+                        layers_within_floor={str(layer): count for layer, count in Counter(entry[0] for entry in self.near).items()},
+                        within_floor=[list(entry) for entry in self.near])
+        return cuts
 
 
 def _capture_indexer_trace(model, torch):

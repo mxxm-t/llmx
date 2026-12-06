@@ -147,9 +147,12 @@ class ExpertWeight:
 class FileReference:
     """Original HF forward with module-resident ordinary weights, row-selected PLE and one expert per indexing operation."""
 
-    def __init__(self, paths, config, max_tokens=128, max_decoded_bytes=3 << 30, attention="eager", mmproj=None):
+    def __init__(self, paths, config, max_tokens=128, max_decoded_bytes=3 << 30, attention="eager", mmproj=None, indexer_ties="refuse"):
         if attention not in ("eager", "sdpa"):
             raise ValueError("reference attention must be eager or sdpa")
+        if indexer_ties not in ("refuse", "record"):
+            raise ValueError("indexer tie check must be refuse or record")
+        self.indexer_ties = indexer_ties
         self.variant = variant = variant_of(config)
         if variant != "qwen4exp" and (attention != "eager" or mmproj is not None):
             raise ValueError("the %s reference runs eager text attention only; SDPA and image pins are qwen4exp's" % variant)
@@ -476,7 +479,7 @@ class FileReference:
     def _forward_scope(self, on_load=None, include_head=True):
         torch = self.torch
         hooks = []
-        # The Qwen4 families' indexer cuts follow the reference's tie rule, refused within its margin floor (docs/ASSETS.md).
+        # The Qwen4 families' indexer cuts follow the reference's tie rule, refused within its margin floor or, by request, recorded (docs/ASSETS.md).
         ties = reference._IndexerTies(self.model, torch) if self.variant != "qwen4exp" else None
         self.indexer_cuts = None
         try:
@@ -494,7 +497,7 @@ class FileReference:
                  ties.mode if ties else nullcontext():
                 yield
             if ties:
-                self.indexer_cuts = ties.record()
+                self.indexer_cuts = ties.record(refuse=self.indexer_ties == "refuse")
         finally:
             if ties:
                 ties.close()
@@ -606,6 +609,8 @@ def main(argv=None):
     parser.add_argument("--mmproj", type=Path, help="the vision encoder file whose own weights HF's tower runs on, with --image")
     parser.add_argument("--image", type=Path, help="the image whose rows the ids' image tokens hold, read by HF's processor")
     parser.add_argument("--image-max-pixels", type=int, default=vision_reference.MAX_PIXELS, help="the processor's pixel bound")
+    parser.add_argument("--indexer-ties", choices=("refuse", "record"), default="refuse",
+                        help="refuse an indexer cut within the margin floor, or record every such cut and label the output not tie-clear")
     args = parser.parse_args(argv)
     if (args.mmproj is None) != (args.image is None):
         parser.error("--mmproj and --image go together")
@@ -631,7 +636,8 @@ def main(argv=None):
         parser.error("input token ID outside configured vocabulary")
     if args.top > vocab:
         parser.error("--top exceeds configured vocabulary")
-    runner = FileReference(args.gguf, config, args.max_tokens, args.max_decoded_mib << 20, attention=args.attention, mmproj=args.mmproj)
+    runner = FileReference(args.gguf, config, args.max_tokens, args.max_decoded_mib << 20, attention=args.attention, mmproj=args.mmproj,
+                           indexer_ties=args.indexer_ties)
     torch = runner.torch
     torch.set_num_threads(args.threads)
     ids = torch.tensor([ids], dtype=torch.long)
@@ -644,6 +650,11 @@ def main(argv=None):
         print("HF loaded " + name, file=sys.stderr, flush=True)
     result = runner.forward(ids, on_load=progress, logits_to_keep=args.last, **image).logits[0]
     values = output_values(torch, result, ids[0], args.top)
+    cuts = runner.indexer_cuts
+    if cuts and "cuts_within_floor" in cuts:
+        print("HF indexer cuts within %.3g of a tie: %d (least margin %s, least distance from an equal run %s)" % (
+            cuts["margin_floor"], cuts["cuts_within_floor"], cuts["minimum_cut_margin"], cuts["minimum_distance_from_equal_scores"]),
+            file=sys.stderr, flush=True)
     family = reference.FAMILIES[runner.variant]
     pinned = runner.variant == "qwen4exp"
     document = {"weights": runner.source.labels(), "config_sha256": reference._sha256_file(args.config), "variant": runner.variant,
@@ -651,6 +662,8 @@ def main(argv=None):
                 "transformers_source_sha256": family["sources"], "torch_version": torch.__version__,
                 "attention_source_sha256": runner.attention_source_sha256,
                 "indexer_tie_rule": None if pinned else reference.INDEXER_TIE_RULE, "indexer_cuts": runner.indexer_cuts,
+                "indexer_tie_check": None if pinned else args.indexer_ties,
+                "label": "not tie-clear" if runner.indexer_cuts and runner.indexer_cuts.get("tie_clear") is False else None,
                 "transformers_version": family["transformers_version"], "dtype": "float32", "device": "cpu", "attention": args.attention,
                 "experts_implementation": "eager",
                 "operation_mode": "original HF full forward with native logits_to_keep",

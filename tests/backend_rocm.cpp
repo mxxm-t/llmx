@@ -2952,6 +2952,107 @@ void sparse_dense_route(Backend& g) {
         }
 }
 
+// Sparse attention's dense limit on a part of 256 rows as a Qwen4 prompt meets it: heads 256 wide, f16 sides, after histories around the limit of 2051.
+// Every row is held to a double softmax over the positions it names (its causal prefix where it sees at most the limit), and the rows past the tiled ones to the bits of the call without the limit.
+void sparse_dense_mixed(Backend& g) {
+    const int dim = 256;
+    const size_t whole = 2051, stride = whole, nq = 256;
+    // 16 query heads over 2 as one device holds Qwen4, and 8 over 1 as each of two tensor-split devices does.
+    struct Shape { int n_head, n_head_kv; size_t length; };
+    for (const auto& [n_head, n_head_kv, length] : std::vector<Shape>{
+             {16, 2, 2048}, {16, 2, 2046}, {16, 2, 2047}, {16, 2, 2049}, {16, 2, 2050}, {16, 2, 2051}, {8, 1, 2048}, {8, 1, 2047}}) {
+        const size_t qw = (size_t)n_head * dim, kvw = (size_t)n_head_kv * dim;
+        const size_t most = length + nq, taken = whole > length ? std::min(nq, whole - length) : 0;
+        std::vector<float> keys = row_classes::values(most * kvw, 81), vals = row_classes::values(most * kvw, 82);
+        for (float& x : keys) x = f16_to_f32(f32_to_f16(x));
+        for (float& x : vals) x = f16_to_f32(f32_to_f16(x));
+        const std::vector<float> q = row_classes::values(nq * qw, 83, 4.0f);
+        auto kb = g.adopt(keys.data(), keys.size() * 4), vb = g.adopt(vals.data(), vals.size() * 4), qb = g.adopt(q.data(), q.size() * 4);
+        auto st = g.kv_alloc(1, n_head_kv, dim, 8192, KVType::f16, KVType::f16);
+        infer::BlockPool pool;
+        pool.configure(st->max_blocks());
+        infer::KVSequence seq(&pool, g.kv_layout().block_tokens);
+        seq.prepare(most);
+        KVView all = seq.view(st.get());
+        g.kv_write(0, &all, 1, {kb.get(), 0}, {vb.get(), 0});
+        KVView view = all;
+        view.length = length;
+        view.nq = nq;
+        view.extent = nq;
+        // Each row names its visible positions in order, the last `whole` where it sees more, as the selection gives a row that takes every group.
+        std::vector<uint32_t> ids(nq * stride, UINT32_MAX);
+        for (size_t b = 0; b < nq; ++b) {
+            const size_t seen = length + b + 1, from = seen > whole ? seen - whole : 0;
+            for (size_t p = from; p < seen; ++p) ids[b * stride + (p - from)] = (uint32_t)p;
+        }
+        // A sentinel in the output shows a row nobody wrote.
+        const std::vector<float> fill(nq * qw, std::numeric_limits<float>::quiet_NaN());
+        auto ib = g.adopt(ids.data(), ids.size() * 4), ob = g.alloc(nq * qw * 4), sb = g.alloc(nq * qw * 4);
+        g.write(*ob, 0, fill.data(), fill.size() * 4);
+        g.write(*sb, 0, fill.data(), fill.size() * 4);
+        const std::string at = std::to_string(n_head) + " heads over " + std::to_string(n_head_kv) + ", 256 wide, 256 rows after " + std::to_string(length) + ": ";
+        rocm_take_launches(g);
+        g.sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {ob.get(), 0}, n_head, n_head_kv, dim, 1, 1, whole);
+        const std::vector<float> routed = read(g, *ob, nq * qw);
+        const auto ran = rocm_take_launches(g);
+        size_t tile = 0, vec = 0;
+        for (const auto& [name, n] : ran) {
+            if (name.rfind("llmx_attention_tile", 0) == 0) tile += n;
+            if (name.rfind("llmx_sparse_attention_vec", 0) == 0) vec += n;
+        }
+        require(tile == (taken ? 1u : 0u), at + "the rows under the dense limit run one launch of the causal tile");
+        require((taken < nq) == (vec > 0), at + "the sparse kernels run exactly where a row sees more than the dense limit");
+        g.sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {sb.get(), 0}, n_head, n_head_kv, dim, 1, 1, 0);
+        const std::vector<float> sparse = read(g, *sb, nq * qw);
+        rocm_take_launches(g);
+        require(std::memcmp(routed.data() + taken * qw, sparse.data() + taken * qw, (nq - taken) * qw * 4) == 0, at + "rows past the dense limit have the bits of the call without it");
+        // The double softmax over each row's named positions; the error is in units of 1e-5 of the values' largest magnitude (1).
+        double worst = 0.0, worst_sparse = 0.0;
+        size_t worst_row = 0;
+        std::string edge;
+        for (size_t b = 0; b < nq; ++b) {
+            if ((length != 2048 || n_head_kv != 2) && b >= 40 && b + 1 < nq) continue;
+            const size_t seen = length + b + 1, from = seen > whole ? seen - whole : 0, n = seen - from;
+            double err = 0.0, err_sparse = 0.0;
+            std::vector<double> s(n);
+            for (int h = 0; h < n_head; ++h) {
+                const int kvh = h / (n_head / n_head_kv);
+                const float* qr = q.data() + b * qw + (size_t)h * dim;
+                double mx = -1e300;
+                for (size_t t = 0; t < n; ++t) {
+                    const float* kr = keys.data() + (from + t) * kvw + (size_t)kvh * dim;
+                    double d = 0.0;
+                    for (int e = 0; e < dim; ++e) d += (double)qr[e] * kr[e];
+                    s[t] = d / 16.0;
+                    mx = std::max(mx, s[t]);
+                }
+                double sum = 0.0;
+                for (double& x : s) sum += (x = std::exp(x - mx));
+                for (int e = 0; e < dim; ++e) {
+                    double a = 0.0;
+                    for (size_t t = 0; t < n; ++t) a += s[t] * vals[(from + t) * kvw + (size_t)kvh * dim + e];
+                    const size_t i = b * qw + (size_t)h * dim + e;
+                    const double want = a / sum;
+                    err = std::max(err, std::isnan(routed[i]) ? 1e30 : std::fabs(routed[i] - want) / 1e-5);
+                    err_sparse = std::max(err_sparse, std::fabs(sparse[i] - want) / 1e-5);
+                }
+            }
+            if (err > worst) worst = err, worst_row = b;
+            worst_sparse = std::max(worst_sparse, err_sparse);
+            if (b + 2 >= taken && b <= taken + 1) {
+                char line[120];
+                std::snprintf(line, sizeof(line), " row %zu (%zu keys) %.3f [sparse %.3f]", b, seen, err, err_sparse);
+                edge += line;
+            }
+        }
+        std::printf("  sparse_dense_mixed %d/%d after %zu: worst %.3f at row %zu, sparse call worst %.3f;%s\n", n_head, n_head_kv, length, worst, worst_row, worst_sparse, edge.c_str());
+        char what[200];
+        std::snprintf(what, sizeof(what), "every row is within 1e-5 of a double softmax over its named positions, worst %.3f of it at row %zu", worst, worst_row);
+        require(worst <= 1.0, at + what);
+        seq.abort();
+    }
+}
+
 // The fused norm_rope_kv against the base's ops one at a time on the same backend: q, k and both KV sides bit for bit, two sequences after histories, f32 and f16 caches, with and without the norms' weights.
 void fused_norm_rope_kv(Backend& g) {
     const size_t n_head = 8, n_head_kv = 2, dim = 128, half = dim / 2, qw = n_head * dim, kvw = n_head_kv * dim, ctx = 256;
@@ -7019,6 +7120,8 @@ int main(int argc, char** argv) {
         }
         // `tiles` runs only the prompt attention tile's checks.
         if (argc > 1 && std::string(argv[1]) == "tiles") {
+            sparse_dense_route(*g);
+            sparse_dense_mixed(*g);
             attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
             attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
             tile_twin(*g);
@@ -7044,6 +7147,7 @@ int main(int argc, char** argv) {
             gated_run_repeats(*g, 0, 6), gated_run_repeats(*g, 2000, 3), gated_run_repeats(*g, 2100, 2);
             attention_chunks(*g);
             sparse_dense_route(*g);
+            sparse_dense_mixed(*g);
             attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
             attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
             tile_twin(*g);
@@ -7148,6 +7252,7 @@ int main(int argc, char** argv) {
         host_copies(*g);
         attention_chunks(*g);
         sparse_dense_route(*g);
+        sparse_dense_mixed(*g);
         attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
         attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
         tile_twin(*g);

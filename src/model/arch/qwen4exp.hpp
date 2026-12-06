@@ -1067,11 +1067,18 @@ private:
         const size_t E = size_t(cfg_.n_embd), D = size_t(cfg_.head_dim), H = w[attn_q].nout / (2 * D), HK = w[attn_k].nout / D;
         const size_t I = size_t(cfg_.indexer_head_dim), IH = size_t(cfg_.indexer_n_heads), R = size_t(cfg_.rope_dim);
         const backend::CSlice cos{s.tables[0].get(), 0}, sin{s.tables[1].get(), 0};
+        const size_t compression = s.kind == mtp_qsa_kind ? size_t(cfg_.nextn_compress_ratio) : size_t(cfg_.indexer_compress_ratio);
+        const backend::Backend::IndexArgs args{IH, I, R, compression, size_t(cfg_.indexer_budget), cfg_.rms_eps};
+        // Where every row sees at most args.whole() positions, each takes all of them (IndexArgs::whole), so the selection reads no query and none is projected.
+        bool every = true;
+        for (size_t v = 0; v < s.n_views; ++v) every = every && s.views[v].length + s.views[v].nq <= args.whole() + s.views[v].first;
         // The input products read the mixed rows and write slots of their own (Backend::unordered).
         s.b.unordered(true);
         s.b.matmul_group({blocks::projection(w[attn_q], s.slot(raw)), blocks::projection(w[attn_k], s.slot(conv)),
                           blocks::projection(w[attn_v], s.slot(value_gate))}, s.slot(mixed), E, s.rows, s.runs, s.dtype);
-        if (s.kind != dense_kind)
+        if (s.kind != dense_kind && every)
+            s.b.matmul_group({blocks::projection(w[index_k], s.slot(index_key))}, s.slot(mixed), E, s.rows, s.runs, s.dtype);
+        else if (s.kind != dense_kind)
             s.b.matmul_group({blocks::projection(w[index_q], s.slot(index_query)),
                               blocks::projection(w[index_k], s.slot(index_key))}, s.slot(mixed), E, s.rows, s.runs, s.dtype);
         s.b.unordered(false);
@@ -1085,14 +1092,13 @@ private:
             s.b.kv_write(s.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(value_gate));
             s.b.gated_attention(s.slot(query), s.kv_layer, s.views, s.n_views, s.slot(recurrent), int(H), int(HK), int(D), {gate, s.rows, 2 * H * D, 2 * D, s.runs});
         } else {
-            s.b.norm_rope_partial(s.slot(index_query), s.slot(index_query), s.rows, IH * I, I, IH, I, R,
-                                  w[index_q_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
+            if (!every)
+                s.b.norm_rope_partial(s.slot(index_query), s.slot(index_query), s.rows, IH * I, I, IH, I, R,
+                                      w[index_q_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
             s.b.kv_write(s.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(value_gate), s.slot(index_key));
-            const size_t compression = s.kind == mtp_qsa_kind ? size_t(cfg_.nextn_compress_ratio) : size_t(cfg_.indexer_compress_ratio);
-            const backend::Backend::IndexArgs args{IH, I, R, compression, size_t(cfg_.indexer_budget), cfg_.rms_eps};
             s.b.select_kv(s.slot(index_query), s.kv_layer, s.views, s.n_views, s.slot(selected), args, w[index_k_norm].slice(), cos, sin, s.group_pos);
             const size_t stride = size_t(cfg_.indexer_budget) + compression - 1;
-            s.b.sparse_attention(s.slot(query), s.kv_layer, s.views, s.n_views, s.slot(selected), stride, s.slot(recurrent), int(H), int(HK), int(D));
+            s.b.sparse_attention(s.slot(query), s.kv_layer, s.views, s.n_views, s.slot(selected), stride, s.slot(recurrent), int(H), int(HK), int(D), 1, 1, args.whole());
             s.b.sigmoid_mul(s.slot(recurrent), s.slot(recurrent), gate, s.rows, H, D, 2 * H * D, 2 * D, s.runs);
         }
         s.b.matmul(w[attn_output].operand(), s.slot(recurrent), s.x, H * D, E, s.rows, s.runs, s.dtype);

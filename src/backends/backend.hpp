@@ -1256,6 +1256,8 @@ public:
     struct IndexArgs {
         size_t heads, dim, rope_dim, compression, budget;
         float eps;
+        // The most positions a row may see and still take every one: all its groups fit the budget, so its ids are its visible positions in order.
+        size_t whole() const { return (budget / compression + 1) * compression - 1; }
     };
     // Q is already normalized and rotated; the groups each view's rows complete are pooled first (pool_kv), and every complete group's pooled key is read from the auxiliary blocks.
     // Output is U32 token IDs in chronological order, padded with UINT32_MAX to budget + compression - 1 per row; equal scores prefer the earlier group.
@@ -1271,7 +1273,8 @@ public:
 
     // Causal GQA over chronological unique U32 IDs, id_stride slots per query and id group in view order; padding and IDs outside the causal prefix are ignored, and an empty selection yields zeros.
     // A row's groups of ids are group-major, KV head h reading group h / (n_head_kv / groups), and an id names block_size positions in order (Op::sparse_attention_blocks where either is above 1).
-    virtual void sparse_attention(CSlice, size_t, const KVView*, size_t, CSlice, size_t, Slice, int, int, int, size_t /*groups*/ = 1, size_t /*block_size*/ = 1) {
+    virtual void sparse_attention(CSlice, size_t, const KVView*, size_t, CSlice, size_t, Slice, int, int, int, size_t /*groups*/ = 1, size_t /*block_size*/ = 1,
+                                  size_t /*dense*/ = 0) {
         lacks(Op::sparse_attention);
     }
 

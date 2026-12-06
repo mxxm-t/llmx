@@ -25,6 +25,8 @@ class ShardStorage(unittest.TestCase):
         with patch.object(file_reference, "environment") as environment:
             with self.assertRaisesRegex(ValueError, "attention"):
                 file_reference.FileReference([], {}, attention="unsupported")
+            with self.assertRaisesRegex(ValueError, "indexer tie check"):
+                file_reference.FileReference([], {}, indexer_ties="ignore")
             environment.assert_not_called()
         with tempfile.TemporaryDirectory(prefix="qwen4exp_file_cli_") as directory:
             root = Path(directory)
@@ -34,7 +36,7 @@ class ShardStorage(unittest.TestCase):
             base = ["--config", str(config), "--gguf", str(root / "missing.gguf"), "--output", str(output)]
             invalid = [["--input-ids", value] for value in ("[]", "[true]", "[1.5]", "[-1]", "[32]", "invalid")]
             invalid += [["--input-ids", "[1]", flag, value] for flag, value in
-                        (("--last", "-1"), ("--top", "-1"), ("--top", "33"), ("--attention", "other"), ("--threads", "0"))]
+                        (("--last", "-1"), ("--top", "-1"), ("--top", "33"), ("--attention", "other"), ("--threads", "0"), ("--indexer-ties", "ignore"))]
             invalid += [["--input-ids", "[1,2]", "--max-tokens", "1"],
                         ["--input-ids", "[1]", "--input-ids-file", str(ids_file)],
                         ["--input-ids-file", str(root / "missing.json")], []]
@@ -581,6 +583,31 @@ class PinnedHFQwen4(unittest.TestCase):
                 adapted.forward(ids)
             self.assertIsNone(adapted.indexer_cuts)
             self.check_case(torch, full, adapted, ids)
+
+    def test_record_mode_keeps_hf_selections_and_lists_every_cut_within_the_floor(self):
+        torch, document, state, full = self.family("qwen4")
+        with tempfile.TemporaryDirectory(prefix="qwen4_record_") as directory:
+            path = Path(directory) / "qwen4.gguf"
+            qwen4exp.write_qwen4exp(path, document["config"], state)
+            refused = file_reference.FileReference([path], document["config"], max_tokens=32, max_decoded_bytes=1 << 20)
+            recorder = file_reference.FileReference([path], document["config"], max_tokens=32, max_decoded_bytes=1 << 20, indexer_ties="record")
+            ids = torch.tensor([document["cases"][0]["input_ids"]], dtype=torch.long)
+            expected, clean = refused.forward(ids).logits, recorder.forward(ids).logits
+            self.assertTrue(torch.equal(expected, clean))
+            self.assertEqual(recorder.indexer_cuts["cuts_within_floor"], 0)
+            self.assertIs(recorder.indexer_cuts["tie_clear"], True)
+            self.assertEqual({key: recorder.indexer_cuts[key] for key in refused.indexer_cuts}, refused.indexer_cuts)
+            with patch.object(qwen4exp_reference, "INDEXER_MARGIN_FLOOR", 1e9):
+                got = recorder.forward(ids).logits
+            cuts = recorder.indexer_cuts
+            self.assertTrue(torch.equal(got, expected))
+            self.assertIs(cuts["tie_clear"], False)
+            self.assertEqual(cuts["margin_floor"], 1e9)
+            self.assertEqual(cuts["cuts_within_floor"], cuts["equal_score_cuts"] + cuts["other_cuts"])
+            self.assertEqual(len(cuts["within_floor"]), cuts["cuts_within_floor"])
+            self.assertEqual(sum(cuts["layers_within_floor"].values()), cuts["cuts_within_floor"])
+            self.assertTrue(all(isinstance(layer, int) and 0 <= row < ids.shape[1] for layer, _, row, _ in cuts["within_floor"]))
+            self.assertEqual(min(gap for *_, gap in cuts["within_floor"]), min(cuts["minimum_cut_margin"], cuts["minimum_distance_from_equal_scores"] or math.inf))
 
     def test_refusals(self):
         qwen4 = json.loads((Path(__file__).resolve().parent / "data" / "qwen4_reference.json").read_text(encoding="utf-8"))

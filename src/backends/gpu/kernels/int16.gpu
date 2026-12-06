@@ -6091,6 +6091,85 @@ LLMX_STEP_DOWN_CN(q8_0, rq::Q8_0, 1, signed char)
 extern "C" __global__ void __launch_bounds__(576) llmx_moe_step_down1_q4_k(MfDown a) { down_rows1<rq::Q4_K, signed char>(a); }
 // Q6_K's, on its cluster of 16.
 extern "C" __global__ void __launch_bounds__(576) llmx_moe_step_down1_q6_k(MfDown a) { down_rows1<rq::Q6_K, signed char>(a); }
+// Q8_0's down of rows of at most 8 blocks and 8 picks with a Q8_0 shared expert: 8 output rows a block, 16 lanes a task, the shared rows on the fifth wave (docs/src/backends-gpu.md).
+// The sums are down<Q8_0>'s: a half block a lane, the absent half wave's +0, then the 16 lanes' tree, so each output has the generic build's bits.
+extern "C" __global__ void __launch_bounds__(320) llmx_moe_step_down_q8_0_p16(MfDown a) {
+    constexpr unsigned KM = 8, FFM = 256, RB = 8, NT = 256, P = 16, SLOTS = NT / P, TPL = RB * KM / SLOTS;
+    static_assert(SLOTS * TPL == RB * KM && P * 16 == FFM, "the tasks are KM picks of RB rows, and the P lanes' half blocks a row of FFM values");
+    __shared__ int4 lq[KM * FFM / 16];
+    __shared__ float ld[KM * FFM / 32];
+    __shared__ float part[RB * KM];
+    __shared__ float shv[RB];
+    __shared__ unsigned sid[KM];
+    __shared__ float swt[KM];
+    const unsigned nin = (unsigned)a.nin, k = a.k, nb = nin / 32, row_bytes = nb * kQ8;
+    const unsigned o0 = blockIdx.y * RB, xr = blockIdx.x, t = threadIdx.x;
+    const unsigned long long first = a.rc.first + (unsigned long long)xr * k;
+    const float y0 = t < RB ? a.y0[xr * a.y0s + o0 + t] : 0.0f;
+    // Lane p of a slot holds half block p of tasks slot + i * SLOTS, task j * RB + rr pick j's output row o0 + rr.
+    const unsigned p = t % P, slot = t / P, bd = p >> 1, hl = p & 1;
+    HalfWords h[TPL];
+    bool live[TPL];
+    if (t < NT) {
+#pragma unroll
+        for (unsigned i = 0; i < TPL; ++i) {
+            const unsigned task = slot + i * SLOTS, j = task / RB, rr = task % RB;
+            const unsigned id = j < k ? a.rc.ids[first + j] : 0xffffffffu;
+            live[i] = id < a.rc.n_expert;
+            const unsigned* w = (const unsigned*)(a.rc.c.w[0] + (unsigned long long)(live[i] ? id : 0) * a.rc.stride[0] + (unsigned long long)(o0 + rr) * row_bytes);
+            if (live[i] && bd < nb) h[i] = half_words(w, bd, hl);
+            else h[i] = {};
+        }
+    }
+    {
+        const int4* gq = (const int4*)(a.aq + first * nin);
+        const float* gd = a.ad + first * nb;
+        if (t < k) sid[t] = a.rc.ids[first + t], swt[t] = a.weights[first + t];
+        for (unsigned i = t; i < k * nin / 16; i += blockDim.x) lq[i] = gq[i];
+        for (unsigned i = t; i < k * nb; i += blockDim.x) ld[i] = gd[i];
+    }
+    __syncthreads();
+    if (t < NT) {
+#pragma unroll
+        for (unsigned i = 0; i < TPL; ++i) {
+            const unsigned task = slot + i * SLOTS, j = task / RB, rr = task % RB;
+            float s = (bd < nb && j < k ? half_word_dot(h[i], lq[j * (nin / 16) + bd * 2 + hl], ld[j * nb + bd], bd, hl) : 0.0f) + 0.0f;
+#pragma unroll
+            for (int m = P / 2; m > 0; m /= 2) s += lane_xor(s, m);
+            if (p == 0 && live[i] && j < k) part[rr * KM + j] = s;
+        }
+    } else if (t - NT < RB * 4) {
+        // Lane q of a row holds its leaves q, q + 4, q + 8 and q + 12, added as the half wave's tree adds them at distances 8 and 4.
+        const unsigned u = t - NT, q = u % 4, rr = u / 4, sb = (unsigned)(a.snin / 32);
+        const Row r = row_of(a.sc, o0 + rr, sb * kQ8);
+        const int4* sq = (const int4*)(a.sq + (unsigned long long)xr * a.snin);
+        const float* sdx = a.sdx + (unsigned long long)xr * sb;
+        float v[4];
+#pragma unroll
+        for (unsigned l = 0; l < 4; ++l) {
+            const unsigned leaf = q + l * 4;
+            v[l] = q8_half_lane((const unsigned*)r.w, sq, sdx, leaf >> 1, sb, leaf & 1) + 0.0f;
+        }
+        v[0] = v[0] + v[2];
+        v[1] = v[1] + v[3];
+        float s = v[0] + v[1];
+        s += lane_xor(s, 2);
+        s += lane_xor(s, 1);
+        if (q == 0) shv[rr] = s;
+    }
+    __syncthreads();
+    if (t < RB) {
+        float s = 0.0f;
+        for (unsigned j = 0; j < k; ++j)
+            if (sid[j] != 0xffffffffu) {
+                const float product = swt[j] * part[t * KM + j];
+                s = j == 0 ? product : s + product;
+            }
+        float* y = a.y + xr * a.sc.nout[0] + o0 + t;
+        const float c = y0 + s;
+        *y = c + shv[t];
+    }
+}
 // The f16 class's builds of the K-quants, the types a fixture reaches: the int16 twin of h and of the acts, staged at two bytes a value (backend_core.hpp TwinKernels step_up16).
 LLMX_STEP(q4_k16, rq::Q4_K, short)
 LLMX_STEP(q5_k16, rq::Q5_K, short)

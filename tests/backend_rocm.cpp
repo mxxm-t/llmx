@@ -1628,7 +1628,7 @@ void moe_step_bits(Backend& g) {
         // At Flash-Next's shape also a width of 17 blocks, an odd count the fused step refuses for either down type.
         const bool flash = nin == 2560 && ne == 512 && k == 10;
         // At Qwen3.6-35B-A3B's shape the widths of whole Q5_K blocks, 16 lane units and 8.
-        std::vector<size_t> widths = nin == 2048 ? std::vector<size_t>{512, 256} : std::vector<size_t>{320, 640};
+        std::vector<size_t> widths = nin == 2048 ? std::vector<size_t>{512, 256, 128} : std::vector<size_t>{320, 640};
         if (flash) widths.push_back(544);
         for (const size_t ff : widths)
             for (const uint32_t gt : {quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_Q8_0})
@@ -1636,6 +1636,8 @@ void moe_step_bits(Backend& g) {
                     for (const bool typed_shared : {false, true})
                         for (const Dtype dtype : {Dtype::int8, Dtype::f16}) {
                             if (ff == 544 && gt != quant::GGML_TYPE_Q4_K) continue;
+                            // Four blocks (ff 128) for the Q8_0 down alone, whose 16-lane build then holds half blocks past the row.
+                            if (ff == 128 && dt != quant::GGML_TYPE_Q8_0) continue;
                             // A down's rows hold whole blocks of its type, so a K-type down has no row of 320 or 640 values in any file.
                             if (ff % quant::storage_type(dt)->block_size) continue;
                             // The gates beyond Q4_K and Q5_K with one down each, which bounds the test's time.
@@ -1700,8 +1702,10 @@ void moe_step_bits(Backend& g) {
                             // The f16 class's builds carry the int16 twin's suffix.
                             // A Q4_K or Q6_K down of one-block rows (ff 256) with a typed shared expert at int8 takes the thread-a-row build, llmx_moe_step_down1_<type>.
                             const bool rows1 = dtype == Dtype::int8 && typed_shared && ff == 256 && k <= 8 && (dt == quant::GGML_TYPE_Q4_K || dt == quant::GGML_TYPE_Q6_K);
+                            // A Q8_0 down of at most 8 blocks and 8 picks with a Q8_0 shared expert at int8 takes the 16-lane build, llmx_moe_step_down_q8_0_p16, with the base's bits checked below.
+                            const bool p16 = dtype == Dtype::int8 && !typed_shared && dt == quant::GGML_TYPE_Q8_0 && ff <= 256 && k <= 8;
                             const std::string up = step_name("up", gt) + (dtype == Dtype::f16 ? "16" : ""),
-                                              down = rows1 ? step_name("down1", dt) : step_name("down", dt) + (dtype == Dtype::f16 ? "16" : "");
+                                              down = rows1 ? step_name("down1", dt) : p16 ? step_name("down", dt) + "_p16" : step_name("down", dt) + (dtype == Dtype::f16 ? "16" : "");
                             // An odd block count (544) runs the base's ops, and so does every step at f16, which keeps main's ops until its builds match them.
                             if (fused && ff != 544 && dtype == Dtype::int8) {
                                 require(step.size() == 3 && step.count("llmx_moe_step_route") && (step.count(up) || step.count(up + "_w")) && step.count(down), "moe_step is the three fused launches, " + at);
@@ -1907,6 +1911,9 @@ void moe_rows_bits(Backend& g) {
     };
     // Every pair of router and row gate types the route builds take, the mixed ones at the cheapest shape.
     const Shape shapes[] = {{512, 10, 320, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_1}, {512, 10, 640, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q8_0},
+                            // Q8_0 downs of at most 8 blocks at 8, 6 and 4 picks, which take the 16-lane build, and at 10 picks, which keeps the base's.
+                            {256, 8, 256, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q8_0}, {256, 6, 256, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q8_0},
+                            {256, 4, 128, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q8_0}, {256, 10, 256, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q8_0},
                             {128, 6, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1}, {256, 8, 512, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K}, {256, 8, 512, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q6_K},
                             {256, 8, 512, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, BF16, BF16}, {256, 8, 512, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, F16, F16},
                             {128, 6, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1, F32, F16}, {128, 6, 320, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q5_1, F32, BF16},
@@ -2000,7 +2007,9 @@ void moe_rows_bits(Backend& g) {
             for (const auto& [name, n] : step) step_twins += name.rfind("llmx_twin", 0) == 0 ? n : 0;
             for (const auto& [name, n] : unkept) unkept_twins += name.rfind("llmx_twin", 0) == 0 ? n : 0;
             require(base_steps == 0, "the base's moe_step launches no fused kernel, " + at);
-            const std::string down = step_name("down", sh.dt);
+            // A Q8_0 down of at most 8 blocks and 8 picks takes llmx_moe_step_down_q8_0_p16 (the shared expert is Q8_0 here), and a wider row or more picks the base's build alone.
+            const bool p16 = sh.dt == quant::GGML_TYPE_Q8_0 && ff <= 256 && k <= 8;
+            const std::string down = step_name("down", sh.dt) + (p16 ? "_p16" : "");
             const size_t wide = step.count(up + "_w") ? step.at(up + "_w") : 0, lean = step.count(up) ? step.at(up) : 0;
             // The router and row gate take the route build of their two decoders, the F32 pair the plain name.
             const bool f32_pair = sh.ft == quant::GGML_TYPE_F32 && sh.rt == quant::GGML_TYPE_F32;

@@ -67,14 +67,14 @@ Without curl 8.4, download a GGUF file yourself and pass its path.
 Qwen3.8-Flash-Next UD-Q4_K_XL on four 32 GB MI50s with ROCm, one sequence and no drafter.
 llmx at `4def0ba8f` used INT8 activations and F16 KV. Each rate measures either a 2,048-token prompt or a separate 128-token decode.
 
-| Layout | Phase | llmx (tok/s) | Castagna Veloce published (tok/s) | llmx vs published |
-| --- | --- | ---: | ---: | ---: |
-| Layer split | Prefill | 2368.70 | 2614.7 | -9.4% |
-| Layer split | Decode | 59.66 | 52.3 | +14.1% |
-| Two tensor-parallel pairs | Prefill | 1527.83 | 1939.2 | -21.2% |
-| Two tensor-parallel pairs | Decode | 76.66 | 79.5 | -3.6% |
+| Layout | Phase | llmx (tok/s) |
+| --- | --- | ---: |
+| Layer split | Prefill | 2368.70 |
+| Layer split | Decode | 59.66 |
+| Two tensor-parallel pairs | Prefill | 1527.83 |
+| Two tensor-parallel pairs | Decode | 76.66 |
 
-Castagna measured its rates on a different host. The [benchmark record](docs/benchmarks/qwen-flash-castagna-20261203.md) gives the hardware, timing spread and reproduction commands.
+The [benchmark record](docs/benchmarks/qwen-flash-castagna-20261203.md) gives the hardware, timing spread and reproduction commands.
 Run `llmx bench --model FILE` to measure your own machine.
 
 ## Running models bigger than your GPU

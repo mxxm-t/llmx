@@ -1632,7 +1632,7 @@ void staged_rows_bits(Backend& g) {
     const DeviceProfile& profile = rocm_profile(g);
     const size_t nin = 2048, most = 2048;
     struct Shape { uint32_t type; size_t nout; };
-    const Shape shapes[] = {{quant::GGML_TYPE_F32, 256}, {quant::GGML_TYPE_F32, 129}, {quant::GGML_TYPE_BF16, 512}, {quant::GGML_TYPE_BF16, 128}, {quant::GGML_TYPE_BF16, 250}};
+    const Shape shapes[] = {{quant::GGML_TYPE_F32, 16}, {quant::GGML_TYPE_F32, 129}, {quant::GGML_TYPE_F32, 256}, {quant::GGML_TYPE_F32, 512}, {quant::GGML_TYPE_BF16, 512}, {quant::GGML_TYPE_BF16, 128}, {quant::GGML_TYPE_BF16, 250}};
     const std::vector<float> x = row_classes::values(nin * most, 91);
     auto xb = g.adopt(x.data(), x.size() * 4);
     size_t cases = 0, launches = 0;
@@ -1666,7 +1666,11 @@ void staged_rows_bits(Backend& g) {
             ++cases;
         };
         const std::string staged = "llmx_matmul_rows_staged_" + tname, rows = "llmx_matmul_rows_" + tname;
-        for (size_t n : {size_t(1), size_t(63), size_t(64), size_t(512), size_t(1021), size_t(2048)})
+        const auto want_staged = [&](size_t n) { return built && (!f32 || gpu_shape::wins(gpu_shape::Pick::staged_f32, {n, nin, sh.nout, 1})); };
+        std::vector<size_t> ns = {1, 12, 13, 63, 64, 159, 160, 192, 193, 255, 256, 512, 1021, 2048};
+        if (sh.nout == 129) { ns.push_back(23); ns.push_back(24); ns.push_back(508); ns.push_back(509); }
+        size_t took_exact = 0;
+        for (size_t n : ns)
             for (int add = 0; add < 2; ++add) {
                 const std::string what = "a " + at + " exact product over " + std::to_string(n) + " rows" + (add ? ", added," : "");
                 g.write(*yb, 0, y0.data(), y0.size() * 4);
@@ -1674,10 +1678,29 @@ void staged_rows_bits(Backend& g) {
                 if (add) g.matmul_add(weight, {xb.get(), 0}, {yb.get(), 0}, nin, sh.nout, n, {}, Dtype::f32);
                 else g.matmul(weight, {xb.get(), 0}, {yb.get(), 0}, nin, sh.nout, n, {}, Dtype::f32);
                 const auto l = rocm_take_launches(g);
-                const bool blocked = n > 1 && !profile.exact_on_columns(n);
-                require(l.count(staged) == size_t(blocked && built) && l.count(rows) == size_t(blocked && !built), what + " takes " + (blocked && built ? staged : rows));
+                const bool blocked = n > 1 && !profile.exact_on_columns(n), ws = want_staged(n);
+                require(l.count(staged) == size_t(blocked && ws) && l.count(rows) == size_t(blocked && !ws), what + " takes " + (blocked && ws ? staged : rows));
                 took += l.count(staged);
+                took_exact += l.count(rows);
                 check(n, add, what);
+            }
+        if (built && f32) require(took_exact > 0, "a " + at + " product outside kWins takes " + rows);
+        // A ragged buffer ending right at the last row checks both sides of each F32 switch edge with no trailing padding.
+        if (f32 && sh.nout == 129)
+            for (size_t n : {size_t(23), size_t(24), size_t(508), size_t(509)}) {
+                auto xt = g.adopt(x.data(), nin * n * 4), yt = g.alloc(sh.nout * n * 4);
+                g.write(*yt, 0, y0.data(), sh.nout * n * 4);
+                rocm_take_launches(g);
+                g.matmul_add(weight, {xt.get(), 0}, {yt.get(), 0}, nin, sh.nout, n, {}, Dtype::f32);
+                const auto l = rocm_take_launches(g);
+                const bool ws = want_staged(n);
+                const std::string what = "a tight " + at + " added product over " + std::to_string(n) + " rows";
+                require(l.count(staged) == size_t(ws) && l.count(rows) == size_t(!ws), what + " takes " + (ws ? staged : rows));
+                const std::vector<float> got = read(g, *yt, sh.nout * n);
+                std::vector<float> want(sh.nout * n);
+                for (size_t i = 0; i < want.size(); ++i) want[i] = y0[i] + ref[i];
+                require(std::memcmp(got.data(), want.data(), want.size() * 4) == 0, what + " is its one-row products' bits");
+                ++cases;
             }
         // A prompt's run of generated rows past the column builds takes the row block from half_product too; one generated row is held to its bits alone.
         if (f32)
@@ -1689,7 +1712,8 @@ void staged_rows_bits(Backend& g) {
                 rocm_take_launches(g);
                 g.matmul(wide, {xb.get(), 0}, {yb.get(), 0}, nin, sh.nout, n, {run, 1}, Dtype::f16);
                 const auto l = rocm_take_launches(g);
-                if (n > 1) require(l.count(built ? staged : rows) == 1, what + " take " + (built ? staged : rows));
+                const bool ws = want_staged(n);
+                if (n > 1) require(l.count(ws ? staged : rows) == 1, what + " take " + (ws ? staged : rows));
                 took += l.count(staged);
                 check(n, 0, what);
             }
@@ -1697,7 +1721,7 @@ void staged_rows_bits(Backend& g) {
         launches += took;
         // X one float off 16-byte alignment takes exact_rows, with the same bits.
         {
-            const size_t n = 64;
+            const size_t n = f32 ? (sh.nout <= 16 ? 64 : 512) : 64;
             std::vector<float> xs(nin * n + 1, 0.0f);
             std::memcpy(xs.data() + 1, x.data(), nin * n * 4);
             auto xm = g.adopt(xs.data(), xs.size() * 4);

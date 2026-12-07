@@ -5603,13 +5603,15 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         if (tile != kKernels && kernels_[tile]) return tile;
         return weight.wide && kinds.wide != kKernels && kernels_[kinds.wide] ? kinds.wide : kKernels;
     }
-    // A blocked exact product's launch: the type's staged build where it is loaded, the width is kStagedWidth, the rows are 16-byte aligned and every byte offset fits 31 bits, else exact_rows; both give the same bits.
+    // A blocked exact product's launch: the type's staged build where it is loaded, the width is kStagedWidth, the rows are 16-byte aligned, every byte offset fits 31 bits and F32 sits in kWins, else exact_rows; both give the same bits.
     void rows_launch(const TypeKernels& kinds, const WeightView& weight, const uint8_t* w, const float* x, float* y, unsigned long long nin, unsigned long long nout, unsigned long long nrows, int add) {
         Args args(w, x, y, nin, nout, nrows, add);
         put_scales(args, kinds, weight);
-        const unsigned long long es = kinds.type == quant::GGML_TYPE_F32 ? 4 : 2, limit = 0x7fffffffull;
+        const bool f32 = kinds.type == quant::GGML_TYPE_F32;
+        const unsigned long long es = f32 ? 4 : 2, limit = 0x7fffffffull;
         const bool staged = kinds.staged != kKernels && kernels_[kinds.staged] && nin == kStagedWidth && ((uintptr_t)w | (uintptr_t)x) % 16 == 0 &&
-                            (nrows + kRowsIn) * nin * 4 <= limit && (nout + kRowsOut) * nin * es <= limit;
+                            (nrows + kRowsIn) * nin * 4 <= limit && (nout + kRowsOut) * nin * es <= limit &&
+                            (!f32 || gpu_shape::wins(gpu_shape::Pick::staged_f32, {nrows, nin, nout, 1}));
         launch_writing({{y, size_mul(nout, nrows)}}, staged ? kinds.staged : kinds.rows, (unsigned)((nout + kRowsOut - 1) / kRowsOut), (unsigned)((nrows + kRowsIn - 1) / kRowsIn), args);
     }
     // Whether rows of an exact product take the type's column builds: from two up to the profile's exact_cols_upto, past which a call, a prompt's among them, takes the 8-by-8 row block; both give the same bits.

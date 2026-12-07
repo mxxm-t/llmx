@@ -343,6 +343,9 @@ inline bool place_build(uint32_t type, Dtype dt, size_t nin, size_t nout) { retu
 // The table's spans are inclusive at both ends, and a span of one field does not read another.
 static_assert(gpu_shape::within({2, 4}, 2) && gpu_shape::within({2, 4}, 4) && !gpu_shape::within({2, 4}, 1) && !gpu_shape::within({2, 4}, 5));
 static_assert(gpu_shape::wins(gpu_shape::Pick::q4_k_place, {1, 4096, 12288, 1}) && !gpu_shape::wins(gpu_shape::Pick::q4_k_place, {1, 4096, 12289, 1}) && gpu_shape::wins(gpu_shape::Pick::q4_k_place, {2048, 2048, 8192, 4}));
+static_assert(gpu_shape::wins(gpu_shape::Pick::staged_f32, {512, 2048, 1, 1}) && !gpu_shape::wins(gpu_shape::Pick::staged_f32, {513, 2048, 1, 1}) && gpu_shape::wins(gpu_shape::Pick::staged_f32, {192, 2048, 16, 1}) && !gpu_shape::wins(gpu_shape::Pick::staged_f32, {193, 2048, 16, 1}));
+static_assert(gpu_shape::wins(gpu_shape::Pick::staged_f32, {12, 2048, 256, 1}) && !gpu_shape::wins(gpu_shape::Pick::staged_f32, {13, 2048, 256, 1}) && !gpu_shape::wins(gpu_shape::Pick::staged_f32, {255, 2048, 256, 1}) && gpu_shape::wins(gpu_shape::Pick::staged_f32, {256, 2048, 256, 1}));
+static_assert(!gpu_shape::wins(gpu_shape::Pick::staged_f32, {159, 2048, 512, 1}) && gpu_shape::wins(gpu_shape::Pick::staged_f32, {160, 2048, 512, 1}) && !gpu_shape::wins(gpu_shape::Pick::staged_f32, {256, 2304, 256, 1}));
 
 // Whether row_form takes the quarter form for a Q4_0, Q4_1, Q5_0 or Q5_1 row of nin values on a wave of W lanes: in the F16 class where four lanes a block fill the cluster's steps fuller than one, never in the int8 class.
 inline bool quarter_form(uint32_t type, size_t nin, size_t W, bool int8) {

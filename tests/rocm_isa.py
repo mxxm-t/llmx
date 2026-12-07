@@ -29,6 +29,15 @@ QUAD_HELD = ["llmx_q8_0_routed_tile8", "llmx_q8_0_routed_tile16", "llmx_q8_0_rou
 QUAD_DENSE, QUAD_DENSE_TARGET = ["llmx_q8_0_tile8", "llmx_q8_0_tile16", "llmx_q4_k_tile16"], "gfx906"
 # The global stores of 16 bytes and of 4 as gfx9 and gfx11 spell them.
 QUAD_WIDE, QUAD_SCALAR = ("global_store_dwordx4 ", "global_store_b128 "), ("global_store_dword ", "global_store_b32 ")
+# The fused MoE step's route builds, and its expert product builds in the int16 modules, read their code to a stop function after each build.
+STEP_ROUTES = ["llmx_moe_step_route" + s for s in ["", "_f16_f32", "_f32_f16", "_bf16_f32", "_f32_bf16", "_f16_f16", "_bf16_f16", "_f16_bf16", "_bf16_bf16"]]
+KERNELS += STEP_ROUTES
+STOPPED += STEP_ROUTES
+STEP = re.compile(r"^llmx_moe_step_(up|down)_\w*(?<!_stop)$")
+# The builds a Q8_0 MoE decode runs, which the int16dot module, built for gfx906 alone, must hold.
+STEP_GATE, STEP_TARGET = ["llmx_moe_step_up_q8_0_w", "llmx_moe_step_down_q8_0_p16"], "gfx906"
+# A step build's prefetch reads at most 448 lines of 64 bytes, so a longer build would leave its tail unread.
+STEP_CAP = 448 * 64
 # The end label sits at the kernel's last statement, so only its epilogue lies past it.
 END_SLACK = 64
 # The draws flush the member's host data path after each of their two phases (docs/src/backends-gpu.md, the collective).
@@ -187,6 +196,24 @@ def prefetch_finding(dis, start, size, slack=END_SLACK):
     if last > end:
         return "last read 0x%x past the symbol end 0x%x" % (last, end)
     return None
+
+
+def symbol_text(dis, name):
+    """The lines of one symbol's disassembly in a whole object's, from its label to the next."""
+    out, on = [], False
+    for l in dis.splitlines():
+        if l.endswith(">:"):
+            on = l.split("<", 1)[-1][:-2] == name
+        if on:
+            out.append(l)
+    return "\n".join(out)
+
+
+def step_finding(dis, name, start, size):
+    """None when one step build of a whole object's disassembly reads its code to its stop function within the prefetch's cap, else what is wrong."""
+    if size > STEP_CAP:
+        return "%d bytes, past the prefetch's %d" % (size, STEP_CAP)
+    return prefetch_finding(symbol_text(dis, name), start, size, 0)
 
 
 def early_finding(dis):
@@ -560,6 +587,10 @@ def planted():
     for name, text, fails in (("stop exact", stop(0x1efc), False), ("stop short", stop(0x1ef8), True), ("stop label", good, True), ("stop past", stop(0x1f00), True)):
         if (prefetch_finding(text, start, size, 0) is not None) != fails:
             bad.append(name)
+    two = "0000000000000800 <a>:\n" + dis((0x800, "s_endpgm")) + "0000000000001000 <b>:\n" + stop(0x1efc)
+    for name, sym, n, fails in (("step own", "b", size, False), ("step other", "a", size, True), ("step long", "b", STEP_CAP + 64, True)):
+        if (step_finding(two, sym, start, n) is not None) != fails:
+            bad.append(name)
     pf = [(0x100, "s_getpc_b64 s[8:9]"), (0x104, "s_mov_b32 s7, 0x508c")]
     early = {
         "early good": (dis(*pf, (0x10C, "global_load_dwordx4 v[34:37], v[2:3], off")), False),
@@ -800,6 +831,7 @@ def main():
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
             fails += why is not None
     quads = {}
+    steps_held = {}
     for name in MIX_BUNDLES:
         mb = os.path.join(gen, name)
         if not os.path.exists(mb):
@@ -826,6 +858,14 @@ def main():
                 bad += why is not None
             print("%s %s %s %d routed and %d dense tiles, %d without a 16-byte output store a row of the thread beside the scalar ones" % ("FAIL" if bad or not routed else "PASS", name, t, len(routed), len(dense), bad))
             fails += bad + (not routed)
+            steps = sorted({(f[-1], f[1], f[2]) for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC" and STEP.match(f[-1])})
+            if steps:
+                steps_held[t] = steps_held.get(t, set()) | {k for k, _, _ in steps}
+                dis = subprocess.run([tool("llvm-objdump"), "-d", co], capture_output=True, text=True, check=True).stdout
+                bad = [(k, why) for k, why in ((k, step_finding(dis, k, int(a, 16), int(n, 0))) for k, a, n in steps) if why]
+                why = "%d wrong, first %s: %s" % (len(bad), bad[0][0], bad[0][1]) if bad else "code prefetch to the kernel's end"
+                print("%s %s %s %d llmx_moe_step up and down builds: %s" % ("FAIL" if bad else "PASS", name, t, len(steps), why))
+                fails += len(bad) > 0
             if t not in MIX_TARGETS:
                 continue
             for mix in MIXES:
@@ -846,6 +886,10 @@ def main():
             if not quads.get((kernel, t)) and any(os.path.exists(os.path.join(gen, n)) for n in MIX_BUNDLES):
                 print("FAIL %s %s: in no int16 module" % (t, kernel))
                 fails += 1
+    missing = [k for k in STEP_GATE if k not in steps_held.get(STEP_TARGET, set())] if STEP_TARGET in built else []
+    if missing:
+        print("FAIL %s: no step module holds %s" % (STEP_TARGET, ", ".join(missing)))
+        fails += 1
     return 1 if fails else 0
 
 

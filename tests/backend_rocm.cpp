@@ -2364,8 +2364,17 @@ void moe_step_bits(Backend& g) {
         size_t nin, ne, k;
     };
     const Shape shapes[] = {{2560, 512, 10}, {1280, 512, 10}, {2560, 128, 10}, {2560, 512, 6}, {1280, 64, 4}, {2048, 256, 8}};
+    // The route launches of any build, the one-row build of 256 experts (llmx_moe_step_route_j4) among them.
+    const auto routes = [](const std::map<std::string, size_t>& l) {
+        size_t n = 0;
+        for (const auto& [name, count] : l)
+            if (name.rfind("llmx_moe_step_route", 0) == 0) n += count;
+        return n;
+    };
     for (const Shape& shape : shapes) {
         const size_t nin = shape.nin, ne = shape.ne, k = shape.k;
+        // One row of 256 experts with an F32 router and row gate takes the route's one-row build.
+        const std::string route = ne == 256 ? "llmx_moe_step_route_j4" : "llmx_moe_step_route";
         const std::vector<float> h = row_classes::values(nin, 171), rgw = row_classes::values(nin, 172, 0.01f);
         double hh = 0;
         for (float v : h) hh += double(v) * v;
@@ -2438,7 +2447,7 @@ void moe_step_bits(Backend& g) {
                             const RowRun tail[1] = {{1, 64}};
                             rocm_take_launches(g);
                             g.moe_step(st[3], {hb.get(), 0}, {o[3].y.get(), 0}, nin, 1, {tail, 1}, dtype);
-                            require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a prompt's one-row tail runs the base's ops, " + at);
+                            require(!routes(rocm_take_launches(g)), "a prompt's one-row tail runs the base's ops, " + at);
                             const RowRun decode[1] = {{1, 1}};
                             rocm_take_launches(g);
                             g.Backend::moe_step(st[0], {hb.get(), 0}, {o[0].y.get(), 0}, nin, 1, {decode, 1}, dtype);
@@ -2464,16 +2473,18 @@ void moe_step_bits(Backend& g) {
                             const bool rows1 = dtype == Dtype::int8 && typed_shared && ff == 256 && k <= 8 && (dt == quant::GGML_TYPE_Q4_K || dt == quant::GGML_TYPE_Q6_K);
                             // A Q8_0 down of at most 8 blocks and 8 picks with a Q8_0 shared expert at int8 takes the 16-lane build, llmx_moe_step_down_q8_0_p16, with the base's bits checked below.
                             const bool p16 = dtype == Dtype::int8 && !typed_shared && dt == quant::GGML_TYPE_Q8_0 && ff <= 256 && k <= 8;
-                            const std::string up = step_name("up", gt) + (dtype == Dtype::f16 ? "16" : ""),
+                            // A Q8_0 gate and up 2048 wide with a Q8_0 shared expert at int8 takes the two-rows-a-wave build, llmx_moe_step_up_q8_0_n, with the base's bits checked below.
+                            const bool q8n = dtype == Dtype::int8 && !typed_shared && gt == quant::GGML_TYPE_Q8_0 && nin == 2048;
+                            const std::string up = q8n ? step_name("up", gt) + "_n" : step_name("up", gt) + (dtype == Dtype::f16 ? "16" : ""),
                                               down = rows1 ? step_name("down1", dt) : p16 ? step_name("down", dt) + "_p16" : step_name("down", dt) + (dtype == Dtype::f16 ? "16" : "");
                             // An odd block count (544) runs the base's ops, and so does every step at f16, which keeps main's ops until its builds match them.
                             if (fused && ff != 544 && dtype == Dtype::int8) {
-                                require(step.size() == 3 && step.count("llmx_moe_step_route") && (step.count(up) || step.count(up + "_w")) && step.count(down), "moe_step is the three fused launches, " + at);
-                                require(unkept.size() == 3 && unkept.count("llmx_moe_step_route") && twins == 0, "with h's twin not kept the route launch makes it, " + at);
+                                require(step.size() == 3 && step.count(route) && (step.count(up) || (!q8n && step.count(up + "_w"))) && step.count(down), "moe_step is the three fused launches, " + at);
+                                require(unkept.size() == 3 && unkept.count(route) && twins == 0, "with h's twin not kept the route launch makes it, " + at);
                             } else {
-                                require(!step.count("llmx_moe_step_route") && !unkept.count("llmx_moe_step_route"), "a step the fused kernels do not hold runs the base's ops, " + at);
+                                require(!routes(step) && !routes(unkept), "a step the fused kernels do not hold runs the base's ops, " + at);
                             }
-                            require(!host.count("llmx_moe_step_route"), "a step of h in host memory runs the base's ops, " + at);
+                            require(!routes(host), "a step of h in host memory runs the base's ops, " + at);
                             const std::vector<float> ids = read(g, *o[0].ids, k);
                             bool picked = true;
                             for (float v : ids) {
@@ -2500,9 +2511,9 @@ void moe_step_bits(Backend& g) {
                             scored.rule = backend::RouteRule::sqrt_softplus({}, 1.0f, true);
                             rocm_take_launches(g);
                             g.moe_step(clamped, {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, dtype);
-                            require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a clamped moe_step runs the base's ops, " + at);
+                            require(!routes(rocm_take_launches(g)), "a clamped moe_step runs the base's ops, " + at);
                             g.moe_step(scored, {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, dtype);
-                            require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a sqrt_softplus moe_step runs the base's ops, " + at);
+                            require(!routes(rocm_take_launches(g)), "a sqrt_softplus moe_step runs the base's ops, " + at);
                             // A per-row bias (a -vl file's image rows) runs the base's ops, so no fused route reads one bias for every row.
                             std::vector<float> bias(ne);
                             for (size_t e = 0; e < ne; ++e) bias[e] = 0.01f * float(e % 7);
@@ -2512,7 +2523,7 @@ void moe_step_bits(Backend& g) {
                             strided.rule = backend::RouteRule::sqrt_softplus({bb.get(), 0}, 1.0f, true);
                             strided.rule.bias_stride = ne;
                             g.moe_step(strided, {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, dtype);
-                            require(!rocm_take_launches(g).count("llmx_moe_step_route"), "a moe_step with a per-row bias runs the base's ops, " + at);
+                            require(!routes(rocm_take_launches(g)), "a moe_step with a per-row bias runs the base's ops, " + at);
                         }
     }
 }
@@ -2782,7 +2793,8 @@ void moe_rows_bits(Backend& g) {
             const size_t wide = step.count(up + "_w") ? step.at(up + "_w") : 0, lean = step.count(up) ? step.at(up) : 0;
             // The router and row gate take the route build of their two decoders, the F32 pair the plain name.
             const bool f32_pair = sh.ft == quant::GGML_TYPE_F32 && sh.rt == quant::GGML_TYPE_F32;
-            const std::string route = "llmx_moe_step_route" + (f32_pair ? std::string() : "_" + float_name(sh.ft) + "_" + float_name(sh.rt));
+            // One row of 256 experts of the F32 pair takes the one-row build, llmx_moe_step_route_j4.
+            const std::string route = f32_pair && ne == 256 && rows == 1 ? std::string("llmx_moe_step_route_j4") : "llmx_moe_step_route" + (f32_pair ? std::string() : "_" + float_name(sh.ft) + "_" + float_name(sh.rt));
             const auto routes = [](const auto& l) {
                 size_t n = 0;
                 for (const auto& [name, count] : l)
@@ -2814,7 +2826,7 @@ void moe_rows_bits(Backend& g) {
     }
     // One row at ff 320 is 110 workgroups, which the wide build holds resident on a 60-unit gfx906; the rows near the break-even are far past it.
     if (fused) require(wide_runs > 0 && lean_runs > 0, "the fused gate+up takes the wide build where its grid is resident and the lean one elsewhere");
-    if (fused) require(routes_run.size() == 9, "each of the nine route builds ran, " + std::to_string(routes_run.size()) + " did");
+    if (fused) require(routes_run.size() == 10, "each of the ten route builds ran, " + std::to_string(routes_run.size()) + " did");
 }
 
 // A one-column Q8_0 group of four to six projections in one pair launch (kernels/int16.gpu, LLMX_PAIR), each output the bits of its projection's own matmul: Inkling-2-Mini's attention groups at 2304 values and a small group at 512.

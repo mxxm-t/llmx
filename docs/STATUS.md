@@ -67,7 +67,7 @@
 - **Left:** none for the landing gates, which are in Landing stack land-20261207 (below); the 16k file-exact HF check for the 35B stays open as above.
 - **Gotchas:** tiled rows that follow a sparse row in one view get zeros from the sparse merge and are written over by the tile, which launches after it.
 
-## MoE route picks from the last router block (2026-12-06, branch perf/route-topk-delta-split on main c794a1549; lands by fast-forward)
+## MoE route picks from the last router block (2026-12-06, branch perf/route-topk-delta-split on main c794a1549; landed with land-20261207b by fast-forward)
 
 - **Goal:** shorten the tail of `llmx_moe_step_route`, the fused router, gate and route step of int8 MoE decode on ROCm, which waited for the gate's block and ran a 64-bit swizzle tree per pick.
 - **Done:** the last router block out routes, the row gate's block takes no ticket and returns before the fence, and waves past the row count leave before the acquire; each pick takes the largest key as two `wave_umax`, the top word and then the low word among the lanes holding it, and the maximum is `wave_fmax`, a new `port.h` helper beside `wave_umax`.
@@ -86,10 +86,10 @@
   | mean | 111.63 | 112.30 |
 
   A tie: the route saves about 6 us of a token's 8.7 ms. Prompt rates are equal, about 1800 tok/s, and serve at concurrency 1 and 4 is within run-to-run noise in both arms.
-- **Left:** lands with the next stack. A state split of `llmx_delta_step` was not built: removal arms on its harness (14.59 us a call) gave -2.12 us without state loads and -0.95 without state stores, so its serial setup chain, not state traffic, is the limit. No hosted runner has a device, so the MI50 runs above are the hand check.
+- **Left:** nothing for this change; it landed with the landing stack land-20261207b, whose gates are recorded there (Landing stack land-20261207b, below). A state split of `llmx_delta_step` was not built: removal arms on its harness (14.59 us a call) gave -2.12 us without state loads and -0.95 without state stores, so its serial setup chain, not state traffic, is the limit. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** a J-padded variant (keys past the expert count loaded as -inf) was slower, 13.16 against 12.96 us at 1 row; about 0.2 us of the remaining gap to a 1-row-only build is code size or placement, not tail logic.
 
-## F32 and BF16 rows 2048 wide take a staged build on gfx906 (2026-12-06, branch perf/f32-prompt-x32 on main c794a1549; lands as one commit by fast-forward)
+## F32 and BF16 rows 2048 wide take a staged build on gfx906 (2026-12-06, branch perf/f32-prompt-x32 on main c794a1549; landed with land-20261207b by fast-forward)
 
 - **Goal:** Qwen4-35B-A3B prompts on two MI50s spent about 9% of a prompt pass in `llmx_matmul_rows_f32` (the F32 router, 2048 wide) and about 3% in `llmx_matmul_rows_bf16` (the indexer's BF16 q and k projections), both the 8-by-8 blocked exact product.
 - **Done:** `staged_rows` (`kernels/f32.gpu`) is a gfx906 build of the blocked exact product at a width of 2048 (`kStagedWidth`) that stages 8 rows of X and 8 weight rows a phase in shared memory, read through bounded buffer loads issued a phase ahead, with `exact_rows`' chains and tree, so every output keeps the bits of its one-row product; `llmx_matmul_rows_staged_f32` and `_bf16`.
@@ -113,7 +113,7 @@
 
   Greedy ids are byte identical to main on three prompts of 64 tokens through the server and on the 128 tokens of the p2048 `generate`.
   The decode gains are not claimed: no decode kernel changed, so they are layout or the card's state after a shorter prompt. The c4 figures include main's third round, which a busy host slowed (688.4 and 721.0); without it the c4 prompt rates are equal, and c4 decode per request (main 31.4 / 31.2 / 23.1, branch 30.3 / 30.4 / 30.1 at p1503) moves inside main's spread.
-- **Left:** none; it lands by fast-forward. Which F32 calls make up the 18.2 ms of `rows_f32` left at 2048 tokens, and why the in-model router gain (-8.4%) is below the kernel's measured -14%, are follow-ups. No hosted runner has a device, so the MI50 runs above are the hand check.
+- **Left:** nothing for this change; it landed with the landing stack land-20261207b, whose gates are recorded there (Landing stack land-20261207b, below). Which F32 calls make up the 18.2 ms of `rows_f32` left at 2048 tokens, and why the in-model router gain (-8.4%) is below the kernel's measured -14%, are follow-ups. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the build takes one width only: a runtime chunk loop over the width changes the compiled loop, so other widths stay on `exact_rows`.
 
 ## Q8_0 pair rows load their twin once (2026-12-06, branch perf/qwen4-q8-rows-half on main 1b89a616f; lands by fast-forward)
@@ -135,6 +135,57 @@
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261207b (2026-12-07, 5 commits on main 84a262c69, lands by fast-forward)
+
+**What lands.** lt8fix1/lt8-readers: gfx906 kernel set by default: the Q4_K prompt tile and the lt8 repack (below). perf/kernel-regimes: Regime table for kernel choice (below). perf/route-topk-delta-split: MoE route picks from the last router block (above). perf/f32-prompt-x32: F32 and BF16 rows 2048 wide take a staged build on gfx906 (above). perf/qwen4-wholepass-q8join: Qwen4 Q8_0 join in the hyper-connection mix on ROCm (below). Each branch is one commit, and this record is a sixth commit of Markdown only on code head f6a899cd6.
+Stacking the regime table over the kernel set left two regime rules, the table `gpu_shape::kWins` and the kernel set's `gpu_shape::hand_tile`, so the "one place" wording of the `kernels/shapes.h` comment, `docs/DEVICE-TUNING.md` (Regime table) and `docs/src/backends-gpu.md` now names both.
+
+**Builds.** gfx906-only ROCm, Vulkan and CPU builds of gated head 50470fd2d (`llmx 0.2.1+g50470fd2dae6`) and ROCm and CPU builds of main 84a262c69 (`llmx 0.2.1+g84a262c6925a`), made the same way by one script; the Vulkan build ran alone because building it beside the others ran the build host out of memory.
+
+**Gates at gated head 50470fd2d.** CTest ROCm 107/107 on an MI50 (the gate tool also lists `rocm-isa`'s gfx942 and gfx1151 skips, which this gfx906-only build does not hold), Vulkan 123/123 on an MI50, CPU 94/94, and the CUDA build of 2d46f9be1 with its card-free CTest (`cuda-sass`, `gpu-core`, `gpu-port`, `cuda-driver`) 4/4; 50470fd2d differs from 2d46f9be1 in three test files only (`tests/data/model_refusals.txt`, a comment of `tests/model_validation.cpp`, a placeholder of `tests/cli.py`).
+Suite on the CPU: 55 components pass. Suite on `rocm:0`: 55 pass; at `--dtype int8` 50 pass, `q3-k` (Q3_K dense-untied HF logit 0.08058456), `low-bits` and `nvfp4` fail as on main and `flags` and `half-weights` skip as on main; at tensor width 2 40 pass and 15 skip as on main. The two vision components skip on the device runs because their mmproj files are not on that machine.
+Greedy ids and logits identical to main: Qwen3-0.6B Q8_0 on the CPU (f32, auto) and on `rocm:0` (f16 and int8, with 2k and 16k prompts), Qwen3-8B Q8_0 on `rocm:0` (f16 and int8), Qwen3.5-9B Q4_K_M on `rocm:0` at int8, Qwen4-35B-A3B Q4_K_M over two MI50s at tensor width 2 at int8 (2154- and 17449-token prompts) and f16 (2154), Qwen4-35B-A3B Q8_0 at tensor width 2, int8 (2154 and 17449), and Qwen3.6-35B-A3B Q4_K_M at tensor width 2, int8 (2154).
+No Radeon VII check: the stack changes ROCm kernels and their host selection, and the Vulkan build is covered by the Vulkan CTest above and the hosted run.
+
+**Landing delta.** Code head f6a899cd6 (`llmx 0.2.1+gf6a899cd6cd9`) differs from 50470fd2d by two lines of `tests/placement.cpp`, folded into the kernel set's commit: `product_copies_fitted` now sets `request.host_budget` to four times its tensor's bytes.
+The hosted macOS CPU job failed that check at 50470fd2d with "a file-read table held no hot rows", because without a budget the test took the host's available memory, which macOS does not report, so its budget was 0; main has no such case, as the kernel set adds it.
+The hosted run 47810713877 of f6a899cd6 passes all nine jobs, and `placement` runs in every hosted CPU job; suite `docs` and `dead-code` pass at the record head, which adds Markdown only.
+
+**Carried forward from 0fa8b6a00.** Witness, compiled code and timing ran on 0fa8b6a00 (`llmx 0.2.1+g0fa8b6a002bd`) against a gfx906-only build of 2a516e9d0 (`llmx 0.2.1+g2a516e9d0447`), whose code is main 84a262c69's (they differ in `CHANGELOG.md` and `docs/STATUS.md` only).
+50470fd2d differs from 0fa8b6a00 by two lines of `src/backends/gpu/kernels/int16.gpu` inside `#if GPU_IMMA8`, which only the CUDA build compiles (the gfx906 code objects of that file are byte-identical before and after), and the three test files above.
+Witness on Qwen4-35B-A3B over two MI50s at tensor width 2, int8: on Q8_0 the head launches `llmx_hc_join_q8` (12.5 ms a card at P=512) and `llmx_moe_step_route` in tg and `llmx_matmul_rows_staged_f32` and `_bf16` in pp; on Q4_K_M it launches `llmx_q4_k_tile8_gfx906` and `llmx_q4_kt_tile8_gfx906` in pp (12.9 and 34.7 ms a card at P=512, where main's `llmx_q4_k_tile8` takes 77.4 ms).
+Compiled code, gfx906, both arms' product code objects: 48 kernels differ. Added: `llmx_matmul_rows_staged_f32` and `_bf16` (f32), `llmx_hc_join_q8` and its `_stop`, the Q4_K tile8 pack, rows and stop kernels, `llmx_q4_kt_rows8_*`, `llmx_q4_kt_tile8` and its `_stop` (int16, int16dot), and the bundle `gfx906set.hipfb`.
+Changed: `llmx_moe_step_route` and its dtype variants, `llmx_hc_entry`, `llmx_hc_join_q4_k`, `llmx_hc_join_q4_k16`, `llmx_q4_k_tile8` and `llmx_q4_k_routed_tile8`, and `llmx_moe_step_down_q6_k16_c4` in int16dot (1653 to 1663 lines) with no source change of its own, most likely the kernel set's edits of the shared `k_rows`/`k_tile` templates changing its scheduling; the Q4_K_M ids above cover its bits. The attention tile is unchanged.
+
+**Timing** (two MI50s, ROCm, tensor width 2, `--dtype int8`, Qwen4-35B-A3B; `generate` of 256 tokens on the real 269-token (short) and 1499-token (long) prompts, lookup rows on the device and the model's page cache dropped; per cell a warm-up, then main, head, main again, head, main on the same cards; tok/s per round, change per round against main's run of that round).
+Arms: head 0fa8b6a00 against 2a516e9d0, main's code, as above. The cells ran on timing lane 1 alone, not the wide set of lanes 0 and 2.
+
+| quant | cell | main 1 / 2 | head 1 / 2 | main again | change 1 / 2 |
+|---|---|---|---|---|---|
+| Q4_K_M | short pp | 1546.48 / 1544.58 | 1564.86 / 1561.64 | 1547.87 | +1.2% / +1.1% |
+| Q4_K_M | short tg | 116.21 / 114.94 | 118.13 / 119.07 | 115.95 | +1.7% / +3.6% |
+| Q4_K_M | long pp | 2833.34 / 2842.05 | 2980.27 / 2978.11 | 2840.12 | +5.2% / +4.8% |
+| Q4_K_M | long tg | 114.69 / 115.19 | 116.33 / 116.25 | 115.67 | +1.4% / +0.9% |
+| Q8_0 | short pp | 1682.65 / 1684.74 | 1677.63 / 1669.42 | 1683.50 | -0.3% / -0.9% |
+| Q8_0 | short tg | 118.10 / 118.24 | 119.34 / 119.21 | 117.87 | +1.1% / +0.8% |
+| Q8_0 | long pp | 2946.25 / 2907.58 | 2955.40 / 2947.90 | 2849.79 | +0.3% / +1.4% |
+| Q8_0 | long tg | 116.51 / 117.72 | 117.27 / 116.57 | 116.75 | +0.7% / -1.0% |
+
+Q8_0 again with the landing binaries, gated head 50470fd2d against main 84a262c69 (`llmx 0.2.1+g84a262c6925a`, GitHub main), same setup and lane, arms interleaved per round, tok/s:
+
+| cell | main | head | change of the means |
+|---|---|---|---|
+| short pp, 5 rounds | 1695.28 / 1688.89 / 1698.70 / 1695.35 / 1689.46 | 1684.09 / 1681.49 / 1666.97 / 1694.17 / 1690.71 | -0.59%, 4 of 5 rounds below |
+| short tg, 5 rounds | 106.66 / 117.43 / 119.50 / 117.68 / 118.60 | 118.74 / 120.12 / 119.54 / 118.60 / 118.71 | +2.7%, medians +0.9% |
+| long pp, 3 rounds | 2931.11 / 2931.02 / 2935.02 | 2949.98 / 2952.99 / 2945.07 | +0.58% |
+| long tg, 3 rounds | 114.17 / 117.05 / 117.69 | 117.30 / 119.51 / 117.05 | +1.4%, main's spread 3% |
+
+**The short Q8_0 prompt loss, its cause and the decision.** The stack reads the 269-token Q8_0 prompt 0.4 to 0.6% slower than main: -0.59% in `generate` above, and -0.42% at both 128 and 269 rows in `bench` pp over three rounds, against +0.02% at 512 rows, +0.52% at 1024 and +0.58% at 1499 tokens.
+Each commit of the stack was timed and profiled on its own: only the staged F32 and BF16 build changes a prefill launch, and at 128 and 141 rows a launch (a 269-token prompt split over two cards) its F32 part takes 4 to 5% longer than the exact build it replaces while the BF16 part takes 17% less, net about 0.2% of the pass's device time.
+The rest of the loss already appears at the MoE route commit, which launches nothing new in prefill and moves only unchanged kernels, so it is run-to-run spread or device code layout in `kernels/f32.gpu`, not a path.
+The owner's decision was to find the cause and then land, so the stack lands as is with this loss recorded and no rows-per-launch rule, since one profile point at 128 and 141 rows would only guess at a threshold.
+Follow-up, on its own branch: time `llmx_matmul_rows_staged_f32` against the exact build at 128, 141, 192 and 256 rows a launch and, if they cross, give `rows_launch` an F32-only floor of rows a launch.
 
 ## Landing stack land-20261207 (2026-12-07, 4 commits on main c794a1549, lands by fast-forward)
 
@@ -310,7 +361,7 @@ An earlier ROCm run of the code commit on another MI50 failed 16 Q8_0 decode bit
 - **Left:** nothing for this build; the up step was measured at its load floor (every up arm slower), so it is not taken.
 - **Gotchas:** the build serves at most 8 picks (its 64 tasks are 8 picks of 8 rows) and 256 values a row (16 lanes of half blocks), and its shared arrays are sized to those bounds, held by a `static_assert`; the host takes it only within them, and a wider row or more picks keeps `llmx_moe_step_down_q8_0`.
 
-## Qwen4 Q8_0 join in the hyper-connection mix on ROCm (2026-12-07, branch perf/qwen4-wholepass-q8join on 38a5fe9db; lands after the Q8_0 hyper-connection mix below, as one commit by fast-forward)
+## Qwen4 Q8_0 join in the hyper-connection mix on ROCm (2026-12-07, branch perf/qwen4-wholepass-q8join on 38a5fe9db; landed with land-20261207b by fast-forward)
 
 **Goal**: Qwen4's Q8_0 decode mix at int8 with inject gates runs as one launch, `llmx_hc_join_q8`, where it was `llmx_inject_streams` then `llmx_hc_mix_q8`, with the same bits.
 
@@ -345,7 +396,7 @@ backend-rocm adds `hc_join_q8`, Q8_0 rows of `hc_join_bits` and `hc_take_pair`; 
   A serve-only confirmation (4 rounds, tg and serve) decides whether the c4 drop is real.
 - The tree differs from the timed and checked binaries by one comment of `int16.gpu`, cut to two sentences for the docs check; the landing gates at the stacked head build it.
 
-**Left**: the c4 confirmation; rebase onto main after the Q8_0 hyper-connection mix lands; the landing gates at the stacked head.
+**Left**: the c4 confirmation. It landed with the landing stack land-20261207b, whose gates are recorded there (Landing stack land-20261207b, above).
 
 **Gotchas**:
 - The first mix of each device runs unjoined, since `join_dim_` is learned from it.
@@ -456,11 +507,11 @@ backend-rocm adds `hc_join_q8`, Q8_0 rows of `hc_join_bits` and `hc_take_pair`; 
   No real loss; the branch lands by fast-forward.
 - **Left:** none on the branch. At f16 both new fused paths are gated off and the class keeps main's ops, byte identical by construction: through the K16 builds Qwen4-35B-A3B Q4_K_M f16 logits on two cards differed from main's by up to 5.6e-4 (top-20, 15-token prompt, ranking identical) while generate and a 2154-token prompt matched. Follow-up: make the K16 builds match the chain bit for bit, or record them against HF with a calibrated budget, before a call takes them. No hosted runner has an MI50, so the backend-rocm runs above are the hand check. Follow-ups: the multi-row `llmx_hc_mix8_q4_k` runs its columns serially, and a form that spreads (row, column) pairs over idle half waves is under test; the Q8_0 inject branch rebases over this one.
 - **Gotchas:** `hc_join_q4_k` runs only at one row; at 2 to 8 rows the pending inject is issued alone before `llmx_hc_mix8_q4_k`.
-## Regime table for kernel choice (perf/kernel-regimes)
+## Regime table for kernel choice (2026-12-06, branch perf/kernel-regimes; landed with land-20261207b by fast-forward)
 
 - **Goal:** each kernel that gives the generic kernel's bits runs only in the calls where it measured faster, chosen in one place, on by default, with no flag of its own.
 - **Done:** `gpu_shape::kWins` in `kernels/shapes.h` is the regime table, a row per measured box of a call's rows, width, outputs, columns, weights and outputs times rows, read through `gpu_shape::wins`; Q4_K's in-place rows rule is its first row, in place of `gpu_shape::place_rows`, with the same boundary, so no launch changes. `tests/twin_checks.hpp` holds the spans' inclusive edges and the row's edge by `static_assert` beside the existing bit check at 12288 and 12289 rows. `docs/DEVICE-TUNING.md` (Regime table) holds the rules for a row and each row's measurement.
-- **Left:** the ROCm build, CTest, greedy ids against main on Qwen4-35B-A3B Q4_K_M and Q8_0 at tensor width 2, int8, and one timing round against main with a layout control, none run yet. Each open kernel branch then takes its rule into the table as rows when it rebases: the gfx906 Q4_K prompt tiles' five boxes, the Q8_0 four-stream mix, the 16-lane Q8_0 expert down, and the F32 and Q8_0 prompt tiles' row floors when they are integrated.
+- **Left:** it landed with the landing stack land-20261207b, whose gates are recorded there (Landing stack land-20261207b, above). Each open kernel branch then takes its rule into the table as rows when it rebases: the gfx906 Q4_K prompt tiles' five boxes, the Q8_0 four-stream mix, the 16-lane Q8_0 expert down, and the F32 and Q8_0 prompt tiles' row floors when they are integrated.
 - **Gotchas:** the table holds preference only, among kernels that already give the same bits. What a kernel can compute at all stays with its launch code, and a kernel that changes the order of a sum is not a row. A row is set by a measurement at its edge shapes and a model's tok/s, never by an estimate.
 
 ## Q4_K one-column int8 rows read in place on small calls (2026-12-06, branch perf/qwen4-q4k-rows-cf on main ddcd2ba33; lands as one commit by fast-forward)
@@ -17361,7 +17412,7 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 - **Goal:** Qwen4 Q4_K prefill and int8 decode on MI50 faster through the first device kernel set, run by default and bit for bit the generic path, which `--kernels generic` keeps as the reference (AGENTS.md, Device kernel sets).
 - **Done:** `--kernels default|generic` (CLI, `Backend::generic_kernels`, docs/USAGE.md, AGENTS.md); `src/backends/rocm/sets/gfx906/q4_k_tile8_gfx906.s` in its own bundle `gfx906set.hipfb` and its lt8 twin; the lt8 repack of marked Q4_K matrices at int8 on a device whose set loaded (docs/src/backends-gpu.md, Q4_K repack); the fused MoE step and hyper-connection mix take a call only where `file_rows` holds; the set's tile takes file rows from 64 rows at an output of 4096 or more and from 128 below (`hand_tile`), and the generic Q4_K 8-bit tiles prefetch their code (docs/DEVICE-TUNING.md, gfx906 kernel set: the short-row rule and the tiles' code prefetch); backend-rocm's `set_tile`, `q4k_tile8`, `q4k_tile8_wide`, `q4k_repack_in_place`, `q4k_repack_fused` and `q4k_repack_streamed`, and `rocm-isa`'s entries.
 - **Measured:** CTest backend-rocm, -sixteen, -queues, -scratch and rocm-isa 5/5 on an MI50; prefill against main 717341c21 on Qwen3.8-Flash-Next Q4_K_M int8 at two MI50s +0.6 to +2.7% at 20 to 2048 prompt tokens, no cell below main in most rounds, and the Q8_0 file within main's spread (the table in docs/DEVICE-TUNING.md).
-- **Left:** the landing stack's gates of AGENTS.md (Device kernel sets): the suite on an MI50 and the hosted run.
+- **Left:** nothing; it landed with the landing stack land-20261207b, whose gates are recorded there (Landing stack land-20261207b, above).
 - **Gotchas:** the kernel counts a part in blocks and adds its sum to the total after every second block, so any part of the generic split (an even count of blocks) takes it; a short last part is held by the 9- and 21-superblock widths.
   A group of repacked and file-row matrices runs one call a layout, each of one projection, so `hand_tile` names each as it would the matrix alone.
   backend-rocm's checks run on a backend under `--kernels generic`, since they name the generic kernels; the set's checks turn the default on.

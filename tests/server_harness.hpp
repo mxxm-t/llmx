@@ -445,7 +445,8 @@ struct FailingCopies : backend::CpuBackend {
     backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
         backend::BufferPtr b = CpuBackend::alloc(bytes, where);
         std::lock_guard<std::mutex> lock(m);
-        if (where == backend::Memory::host_visible && (!device || bytes == infer::Model::host_slab_bytes())) host.push_back(b.get());
+        const bool hosted = where == backend::Memory::host || where == backend::Memory::host_visible;
+        if (hosted && (!device || bytes == infer::Model::host_slab_bytes())) host.push_back(b.get());
         return b;
     }
     void copy(backend::Buffer& dst, size_t dst_off, const backend::Buffer& src, size_t src_off, size_t bytes) override {

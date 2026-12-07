@@ -34,6 +34,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Qwen4-35B-A3B Q4_K_M prompts read up to 5% faster on two MI50s at `--dtype int8` ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes about 3% faster on two MI50s at `--dtype int8` ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes about 6% faster again on two MI50s at `--dtype int8` ([GPU kernels](docs/src/backends-gpu.md)).
+- Serving 4-way conversations with the host cache decodes about 29% faster on two MI50s ([plain host memory](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q4_K_M decodes about 36% faster on two MI50s, and Qwen3.6-35B-A3B Q4_K_M about 23% ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q4_K_M prompts read 2 to 4.5% faster at int8 on two MI50s over ROCm, with wider routed expert stores ([kernel](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q4_K_M decodes up to about 2% faster at int8 on two MI50s over ROCm ([GPU kernels](docs/src/backends-gpu.md)).

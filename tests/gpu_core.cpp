@@ -591,7 +591,7 @@ void host_ring_checks(Require& require) {
         GpuBackend<FakeApi> core(0, false);
         Backend& b = core;
         const long pinned = fake.pinned_calls, foreign = fake.foreign;
-        const size_t S = kStageBytes, R = kRingSlots;
+        const size_t S = kHostSlotBytes, R = kRingSlots;
 
         // A fresh plain buffer reads as zeros, through its pointer and through the backend.
         const size_t small = 3 * (size_t(1) << 20) + 5;

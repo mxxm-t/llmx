@@ -18,6 +18,7 @@
 #include <condition_variable>
 #include <cstddef>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <functional>
 #include <iterator>
@@ -53,16 +54,19 @@ constexpr size_t kSparseFewTwoPerUnit = 3;   // one-column blocks a compute unit
 constexpr size_t kEvents = 1024;           // tickets in flight before a submission waits for the oldest
 constexpr size_t kRingSlots = 4;           // a host ring's slots, each reused once the submission that last read it retires
 constexpr size_t kArgBytes = size_t(1) << 20, kStageBytes = size_t(16) << 20;
+constexpr size_t kHostSlotBytes = size_t(32) << 20;   // a host ring slot, which moved 20% more than 16 MiB on an MI50 (docs/src/backends-gpu.md, Plain host memory)
 constexpr size_t kGroupSignalBytes = 12288;  // a group member's signal block before its staging (kernels/f32.gpu, GroupSignal)
 
 // The host's side of a word of registered host memory a kernel sets: an acquire load, an acquire-release exchange and a release store; MSVC's interlocked calls are full barriers, at least as strong.
 #if defined(_MSC_VER)
 inline unsigned host_load(unsigned* p) { return unsigned(_InterlockedCompareExchange(reinterpret_cast<volatile long*>(p), 0, 0)); }
+inline uint64_t host_load(uint64_t* p) { return uint64_t(_InterlockedCompareExchange64(reinterpret_cast<volatile long long*>(p), 0, 0)); }
 inline unsigned host_exchange(unsigned* p, unsigned v) { return unsigned(_InterlockedExchange(reinterpret_cast<volatile long*>(p), long(v))); }
 inline void host_store(unsigned* p, unsigned v) { (void)_InterlockedExchange(reinterpret_cast<volatile long*>(p), long(v)); }
 inline void host_store(uint64_t* p, uint64_t v) { (void)_InterlockedExchange64(reinterpret_cast<volatile long long*>(p), (long long)v); }
 #else
 inline unsigned host_load(unsigned* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
+inline uint64_t host_load(uint64_t* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 inline unsigned host_exchange(unsigned* p, unsigned v) { return __atomic_exchange_n(p, v, __ATOMIC_ACQ_REL); }
 inline void host_store(unsigned* p, unsigned v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
 inline void host_store(uint64_t* p, uint64_t v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
@@ -321,6 +325,13 @@ public:
     // A view of memory register_host holds a count of.
     GpuBuffer(void* memory, size_t bytes, void* device, std::shared_ptr<Graves<Api>> graves)
         : p_(memory), device_(device), size_(bytes), host_(true), registered_(true), graves_(std::move(graves)) {}
+    // Plain process memory (Memory::host), zero from calloc, so a large block faults on a ring thread rather than the caller; a drop with copies queued frees it after them.
+    explicit GpuBuffer(size_t bytes) : size_(bytes), host_(true) {
+        if (!bytes) return;
+        uint8_t* p = static_cast<uint8_t*>(std::calloc(bytes, 1));
+        if (!p) throw std::runtime_error(Api::prefix + "out of host memory for " + std::to_string(bytes) + " plain bytes");
+        plain_.reset(p, [](uint8_t* q) { std::free(q); });
+    }
     ~GpuBuffer() override {
         if (!p_) return;
         if (registered_) {
@@ -346,10 +357,15 @@ public:
     GpuBuffer(const GpuBuffer<Api>&) = delete;
     GpuBuffer<Api>& operator=(const GpuBuffer<Api>&) = delete;
     size_t size() const override { return size_; }
-    const void* host_ptr() const override { return host_ ? p_ : nullptr; }
-    void* data() const { return p_; }
-    // Where a kernel reaches the memory, which for host memory HIP may map at another address.
-    void* device_ptr() const { return device_; }
+    const void* host_ptr() const override { return plain_ ? plain_.get() : host_ ? p_ : nullptr; }
+    void* data() const { return plain_ ? plain_.get() : p_; }
+    // Where a kernel reaches the memory, which for host memory HIP may map at another address; plain memory no device reaches.
+    void* device_ptr() const {
+        if (plain_) throw std::logic_error(Api::prefix + "plain host memory has no device address");
+        return device_;
+    }
+    bool plain() const { return size_ && !p_ && host_; }
+    const std::shared_ptr<uint8_t>& plain_memory() const { return plain_; }
     // The record layout a load repacked this buffer's one matrix into in place (docs/src/backends-gpu.md, Q4_K repack), 0 for the file's rows, and the matrix's shape.
     uint8_t layout = 0;
     size_t layout_rows = 0, layout_nin = 0;
@@ -384,6 +400,234 @@ private:
     size_t size_;
     bool host_, registered_ = false;
     std::shared_ptr<Graves<Api>> graves_;
+    std::shared_ptr<uint8_t> plain_;
+};
+
+constexpr size_t kHostCopyThreads = 2;   // the threads that copy one host ring slot's bytes, its leader and helpers (docs/src/backends-gpu.md, Plain host memory)
+constexpr size_t kHostSplitBytes = size_t(1) << 20;   // a job's bytes below which its leader copies them alone
+
+// One use of a host ring slot, as the host copies it: pieces between the slot and plain buffers, or a write's bytes into one, or a copy between two.
+struct HostJob {
+    enum Kind : uint8_t { to_plain, from_plain, write, plain_copy } kind = to_plain;
+    size_t slot = 0;
+    uint64_t use = 0, seq = 0;   // the slot's use, counted from 1, and the job's place in the ring's queue
+    uint64_t after = 0;   // the job of the ring `first` that this one waits for (wait_device)
+    struct Piece {
+        std::shared_ptr<uint8_t> plain;
+        size_t plain_off, at, n;   // at: the offset in the slot, or in a write's bytes
+    };
+    std::vector<Piece> pieces;
+    std::vector<uint8_t> bytes;   // a write's bytes
+    std::shared_ptr<uint8_t> from;   // a plain copy's source
+    size_t from_off = 0;
+};
+
+// The pinned ring through which a device moves plain host memory (Memory::host): kRingSlots slots of kHostSlotBytes and two words a slot, made once, and the threads that copy between slots and plain buffers in queue order.
+// Slot k's use n: the device waits free[k] >= n - 1 before filling the slot and writes ready[k] = n after, then the host copies it out and stores free[k] = n; towards the device the roles swap (docs/src/backends-gpu.md, Plain host memory).
+template <class Api>
+class HostRing {
+public:
+    explicit HostRing(const std::shared_ptr<Graves<Api>>& graves) {
+        for (auto& s : slots_) s = std::make_shared<GpuBuffer<Api>>(kHostSlotBytes, true, graves);
+        words_ = std::make_shared<GpuBuffer<Api>>(2 * kRingSlots * sizeof(uint64_t), true, graves, true);
+        for (size_t i = 0; i < 2 * kRingSlots; ++i) host_store(word(i), uint64_t{0});
+        for (size_t i = 0; i < kHostCopyThreads; ++i) threads_.emplace_back([this, i] { i ? help(i) : lead(); });
+    }
+    ~HostRing() { stop(); }
+    HostRing(const HostRing&) = delete;
+    HostRing& operator=(const HostRing&) = delete;
+
+    uint8_t* slot(size_t k) const { return static_cast<uint8_t*>(slots_[k]->data()); }
+    // The words as the device's wait and write name them.
+    uint64_t* free_word(size_t k) const { return static_cast<uint64_t*>(words_->device_ptr()) + k; }
+    uint64_t* ready_word(size_t k) const { return static_cast<uint64_t*>(words_->device_ptr()) + kRingSlots + k; }
+    uint64_t push(HostJob job) {
+        uint64_t seq;
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            if (broken_) throw std::runtime_error(Api::prefix + "the host ring stopped after a device failure");
+            seq = job.seq = ++pushed_;
+            job.after = after;
+            queue_.push_back(std::move(job));
+        }
+        wake_.notify_one();
+        return seq;
+    }
+    void check() const {
+        if (halted_.load(std::memory_order_acquire)) throw std::runtime_error(Api::prefix + "the host ring stopped after a device failure");
+    }
+    bool done(uint64_t seq) const noexcept { return completed_.load(std::memory_order_acquire) >= seq; }
+    // Whether w is one of the words as the device names them, and which: slot k's ready word, or its free word.
+    bool slot_of(const void* w, size_t& k, bool& ready) const {
+        const uintptr_t base = reinterpret_cast<uintptr_t>(words_->device_ptr()), p = reinterpret_cast<uintptr_t>(w);
+        if (p < base || p >= base + 2 * kRingSlots * sizeof(uint64_t)) return false;
+        const size_t i = (p - base) / sizeof(uint64_t);
+        k = i % kRingSlots;
+        ready = i >= kRingSlots;
+        return true;
+    }
+    void wait(uint64_t seq) noexcept {
+        if (done(seq)) return;
+        std::unique_lock<std::mutex> lk(m_);
+        finished_.wait(lk, [&] { return completed_.load(std::memory_order_acquire) >= seq; });
+    }
+    void drain() noexcept {
+        uint64_t last;
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            last = pushed_;
+        }
+        wait(last);
+    }
+    // After a device failure the queued jobs only store their words, so the streams and every wait return, and new copies throw.
+    void abandon() noexcept {
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            broken_ = true;
+        }
+        halted_.store(true, std::memory_order_release);
+    }
+    // Jobs whose words are already met still copy, so a stop after the streams drained loses nothing.
+    void stop() noexcept {
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            if (stop_) return;
+            stop_ = true;
+        }
+        halted_.store(true, std::memory_order_release);
+        wake_.notify_all();
+        if (threads_[0].joinable()) threads_[0].join();
+        {
+            std::lock_guard<std::mutex> lk(pool_m_);
+            pool_stop_ = true;
+        }
+        pool_wake_.notify_all();
+        for (size_t i = 1; i < threads_.size(); ++i)
+            if (threads_[i].joinable()) threads_[i].join();
+    }
+
+    // The recording thread's state: the slot being filled and its job, the next slot and each slot's uses.
+    bool open = false;
+    size_t used = 0, next = 0;
+    HostJob job;
+    std::array<uint64_t, kRingSlots> uses{};
+    uint64_t last = 0;   // the last job queued, which the stream's next ticket covers
+    HostRing* first = nullptr;   // the beside stream's ring, whose job `after` the main stream's next jobs wait for
+    uint64_t after = 0;
+
+private:
+    uint64_t* word(size_t i) const { return static_cast<uint64_t*>(words_->data()) + i; }
+    // Polls a word the device writes: a short spin, then sleeps of up to 100 us, since a busy host holds several devices' rings.
+    bool await(uint64_t* w, uint64_t v) const {
+        for (unsigned spin = 0;; ++spin) {
+            if (host_load(w) >= v) return true;
+            if (halted_.load(std::memory_order_acquire)) return false;
+            if (spin < 64) std::this_thread::yield();
+            else std::this_thread::sleep_for(std::chrono::microseconds(std::min(100u, 1u << std::min(spin - 64, 7u))));
+        }
+    }
+    // A word the host stores never goes back, also where an abandoned job stores it out of turn.
+    static void raise_to(uint64_t* w, uint64_t v) {
+        if (host_load(w) < v) host_store(w, v);
+    }
+    void lead() {
+        std::unique_lock<std::mutex> lk(m_);
+        for (;;) {
+            wake_.wait(lk, [&] { return stop_ || !queue_.empty(); });
+            if (queue_.empty()) return;
+            HostJob j = std::move(queue_.front());
+            queue_.pop_front();
+            lk.unlock();
+            if (j.after) first->wait(j.after);
+            run(j);
+            const uint64_t seq = j.seq;
+            j = {};
+            lk.lock();
+            completed_.store(seq, std::memory_order_release);
+            finished_.notify_all();
+        }
+    }
+    void run(const HostJob& j) {
+        if (j.kind == HostJob::to_plain) {
+            if (await(word(kRingSlots + j.slot), j.use)) copy(j);
+            raise_to(word(j.slot), j.use);
+        } else if (j.kind == HostJob::from_plain) {
+            if (await(word(j.slot), j.use - 1)) copy(j);
+            raise_to(word(kRingSlots + j.slot), j.use);
+        } else if (halted_.load(std::memory_order_acquire) && broken_) {
+            return;
+        } else if (j.kind == HostJob::write) {
+            copy(j);
+        } else {
+            const HostJob::Piece& p = j.pieces[0];
+            std::memmove(p.plain.get() + p.plain_off, j.from.get() + j.from_off, p.n);
+        }
+    }
+    // The job's bytes in kHostCopyThreads equal ranges, the leader's the first.
+    void copy(const HostJob& j) {
+        size_t total = 0;
+        for (const HostJob::Piece& p : j.pieces) total += p.n;
+        if (kHostCopyThreads == 1 || total < kHostSplitBytes) return copy_range(j, 0, total);
+        {
+            std::lock_guard<std::mutex> lk(pool_m_);
+            task_ = &j;
+            task_bytes_ = total;
+            left_ = kHostCopyThreads - 1;
+            ++generation_;
+        }
+        pool_wake_.notify_all();
+        copy_range(j, 0, total / kHostCopyThreads);
+        std::unique_lock<std::mutex> lk(pool_m_);
+        pool_done_.wait(lk, [&] { return left_ == 0; });
+    }
+    void help(size_t i) {
+        uint64_t seen = 0;
+        std::unique_lock<std::mutex> lk(pool_m_);
+        for (;;) {
+            pool_wake_.wait(lk, [&] { return pool_stop_ || generation_ != seen; });
+            if (pool_stop_) return;
+            seen = generation_;
+            const HostJob* j = task_;
+            const size_t total = task_bytes_;
+            lk.unlock();
+            copy_range(*j, total * i / kHostCopyThreads, total * (i + 1) / kHostCopyThreads);
+            lk.lock();
+            if (--left_ == 0) pool_done_.notify_all();
+        }
+    }
+    // Bytes [lo, hi) of the job's pieces laid end to end.
+    void copy_range(const HostJob& j, size_t lo, size_t hi) const {
+        size_t at = 0;
+        for (const HostJob::Piece& p : j.pieces) {
+            const size_t a = std::max(lo, at), b = std::min(hi, at + p.n);
+            if (a < b) {
+                uint8_t* plain = p.plain.get() + p.plain_off + (a - at);
+                const size_t s = p.at + (a - at);
+                if (j.kind == HostJob::to_plain) std::memcpy(plain, slot(j.slot) + s, b - a);
+                else if (j.kind == HostJob::from_plain) std::memcpy(slot(j.slot) + s, plain, b - a);
+                else std::memcpy(plain, j.bytes.data() + s, b - a);
+            }
+            at += p.n;
+            if (at >= hi) return;
+        }
+    }
+
+    std::array<std::shared_ptr<GpuBuffer<Api>>, kRingSlots> slots_;
+    std::shared_ptr<GpuBuffer<Api>> words_;   // free[kRingSlots], then ready[kRingSlots]
+    std::vector<std::thread> threads_;
+    std::mutex m_;
+    std::condition_variable wake_, finished_;
+    std::deque<HostJob> queue_;
+    uint64_t pushed_ = 0;
+    std::atomic<uint64_t> completed_{0};
+    bool stop_ = false;
+    std::atomic<bool> broken_{false}, halted_{false};
+    std::mutex pool_m_;
+    std::condition_variable pool_wake_, pool_done_;
+    const HostJob* task_ = nullptr;
+    size_t task_bytes_ = 0, left_ = 0;
+    uint64_t generation_ = 0;
+    bool pool_stop_ = false;
 };
 
 template <class Api>
@@ -460,6 +704,9 @@ public:
             args_.slots[s] = std::make_shared<GpuBuffer<Api>>(kArgBytes, true, graves_);
             stage_.slots[s] = std::make_shared<GpuBuffer<Api>>(kStageBytes, true, graves_);
         }
+        host_ring_ = std::make_unique<HostRing<Api>>(graves_);
+        beside_ring_ = std::make_unique<HostRing<Api>>(graves_);
+        host_ring_->first = beside_ring_.get();
         if (timing_) {
             gate_ = std::make_shared<GpuBuffer<Api>>(sizeof(uint64_t), true, graves_, true);
             host_store(static_cast<uint64_t*>(as_gpu<Api>(*gate_).data()), uint64_t{0});
@@ -474,6 +721,10 @@ public:
         if (host_stream_) sync_stream<Api>(host_stream_);
         for (auto s : {beside_stream_, copy_stream_})
             if (s) sync_stream<Api>(s), (void)Api::stream_destroy(s);
+        // The streams may wait on words the ring's threads store, so it stops only once they drained.
+        // The main ring's jobs may wait on the beside ring's, which drains first.
+        if (beside_ring_) beside_ring_->stop();
+        if (host_ring_) host_ring_->stop();
         ring_.reset();
         {
             std::lock_guard<std::mutex> lock(graves_->m);
@@ -501,6 +752,8 @@ public:
         argmax_parts_ = {};
         args_ = {};
         stage_ = {};
+        host_ring_.reset();
+        beside_ring_.reset();
         pass_ = {};
         uploads_ = {};
         const Fenced fenced;
@@ -669,6 +922,12 @@ public:
 
     // HIP allocates on the calling thread's current device, and a backend may be called from several threads.
     BufferPtr alloc(size_t bytes, Memory where) override {
+        // Plain memory takes no HIP call; the device moves it through the host ring (docs/src/backends-gpu.md, Plain host memory).
+        if (where == Memory::host) {
+            auto b = std::make_shared<GpuBuffer<Api>>(bytes);
+            forget_twins();
+            return b;
+        }
         Api::check(Api::set_device(dev_.index), "set_device");
         std::shared_ptr<GpuBuffer<Api>> b;
         try {
@@ -738,6 +997,7 @@ public:
         if (!started_) start();
         Api::check(Api::event_record(events_[i], stream_), "event_record");
         beside_slot_[i] = false;
+        ring_seq_[i].store(host_ring_->last, std::memory_order_relaxed);
         slot_ticket_[i].store(t, std::memory_order_release);
         tickets_.take();
         if (!retired_runs_.empty()) {
@@ -812,9 +1072,15 @@ public:
             if (!side) tickets_.retired(t);
             return;
         }
+        // A ticket's copies into plain memory end on the host, behind its event (docs/src/backends-gpu.md, Plain host memory).
+        const uint64_t seq = ring_seq_[t % kEvents].load(std::memory_order_relaxed);
+        const uint64_t main_seq = side ? main_seq_[t % kEvents].load(std::memory_order_relaxed) : 0;
         const typename Api::Error e = Api::event_sync(events_[t % kEvents]);
         held.fetch_sub(1, std::memory_order_acq_rel);
         if (e != Api::kSuccess) remember(e, "a submission");
+        (side ? beside_ring_ : host_ring_)->wait(seq);
+        // A beside ticket also covers the main ring's jobs queued before its window, such as a write into a slab it fills.
+        if (side) host_ring_->wait(main_seq);
         if (!side) tickets_.retired(t);
     }
     bool done(Ticket t) noexcept override {
@@ -828,9 +1094,13 @@ public:
         }
         // HIP holds an event while a thread synchronises on it and a query of it waits that long, so an event some thread waits on reads as not done.
         if (syncing_[t % kEvents].load(std::memory_order_acquire)) return false;
+        const uint64_t seq = ring_seq_[t % kEvents].load(std::memory_order_relaxed);
+        const uint64_t main_seq = side ? main_seq_[t % kEvents].load(std::memory_order_relaxed) : 0;
         const typename Api::Error e = Api::event_query(events_[t % kEvents]);
         if (e == Api::kNotReady) return false;
         if (e != Api::kSuccess) remember(e, "a submission");
+        if (!(side ? beside_ring_ : host_ring_)->done(seq)) return false;
+        if (side && !host_ring_->done(main_seq)) return false;
         if (!side) tickets_.retired(t);
         return true;
     }
@@ -841,6 +1111,8 @@ public:
         }
         wait(compute_last_);
         wait(beside_last_);
+        host_ring_->drain();
+        beside_ring_->drain();
         if (ring_) ring_->drain();
     }
     // The device's copies from here to submit_beside run on a stream of their own, after the work already recorded on the main stream (Backend::begin_beside).
@@ -859,6 +1131,7 @@ public:
         beside_open_ = true;
         beside_opened_ = opened_;
         beside_asked_ = asked_;
+        beside_main_seq_ = host_ring_->last;
     }
     Ticket submit_beside() override {
         if (!beside_open_) return submit();
@@ -876,6 +1149,8 @@ public:
         }
         Api::check(Api::event_record(events_[i], host_stream_), "event_record");
         beside_slot_[i] = true;
+        ring_seq_[i].store(beside_ring_->last, std::memory_order_relaxed);
+        main_seq_[i].store(beside_main_seq_, std::memory_order_relaxed);
         slot_ticket_[i].store(t, std::memory_order_release);
         tickets_.take();
         beside_last_ = t;
@@ -886,7 +1161,10 @@ public:
     }
     bool runs_beside() const override { return true; }
     void wait_device(Ticket t) override {
-        if (is_beside(t) && !done(t)) hold_wait_event(events_[t % kEvents]);
+        if (!is_beside(t) || done(t)) return;
+        hold_wait_event(events_[t % kEvents]);
+        // Its copies into plain memory end on the beside ring's threads, which the main ring's next jobs wait for.
+        host_ring_->after = std::max(host_ring_->after, ring_seq_[t % kEvents].load(std::memory_order_relaxed));
     }
     // Whether t is a ticket of the beside stream, whose retirement the ledger's watermark does not speak for.
     bool is_beside(Ticket t) const noexcept { return t && slot_ticket_[t % kEvents].load(std::memory_order_acquire) == t && beside_slot_[t % kEvents]; }
@@ -925,6 +1203,17 @@ public:
         dst.check_write();
         forget_twins();
         forget_sole((const float*)((const uint8_t*)dst.data() + off), (bytes + sizeof(float) - 1) / sizeof(float));
+        // A plain buffer takes the bytes on the ring's threads, in queue order behind the copies into it already recorded.
+        if (dst.plain()) {
+            ring().check();
+            close_slot();
+            HostJob j;
+            j.kind = HostJob::write;
+            j.bytes.assign((const uint8_t*)src, (const uint8_t*)src + bytes);
+            j.pieces.push_back({dst.plain_memory(), off, 0, bytes});
+            ring().last = ring().push(std::move(j));
+            return;
+        }
         for (size_t done = 0; done < bytes;) {
             const size_t n = std::min(bytes - done, kStageBytes);
             void* st = stage_.take(*this, n);
@@ -950,6 +1239,7 @@ public:
         // A copy forgets a kept twin only where it writes the twin's input, so a zero row written elsewhere keeps it.
         const float* written = (const float*)((const uint8_t*)dst.data() + dst_off);
         const size_t floats = (bytes + sizeof(float) - 1) / sizeof(float);
+        if (dst.plain() || src.plain()) return copy_plain(dst, dst_off, src, src_off, bytes, written, floats);
         // HIP copies between two host memories on the host once the stream has drained, which blocks the caller, so the device copies them in the stream instead.
         if (src.host_ptr() && dst.host_ptr()) {
             uint8_t* d = (uint8_t*)dst.device_ptr() + dst_off;
@@ -961,6 +1251,29 @@ public:
         hold_copy((uint8_t*)dst.data() + dst_off, (const uint8_t*)src.data() + src_off, bytes, Api::kAnyCopy, src.host_ptr() ? "upload" : dst.host_ptr() ? "readback" : "copy");
         forget_written(written, floats);
         wrote(dst, dst_off, bytes);
+    }
+    // A copy with a plain side: through the host ring to or from the device, on the ring's threads between two plain buffers, and on the caller's thread after a sync beside pinned memory, which nothing does in the steady state.
+    void copy_plain(const GpuBuffer<Api>& dst, size_t dst_off, const GpuBuffer<Api>& src, size_t src_off, size_t bytes, const float* written, size_t floats) {
+        HostRing<Api>& r = ring();
+        if (dst.plain() && src.plain()) {
+            r.check();
+            close_slot();
+            HostJob j;
+            j.kind = HostJob::plain_copy;
+            j.pieces.push_back({dst.plain_memory(), dst_off, 0, bytes});
+            j.from = src.plain_memory();
+            j.from_off = src_off;
+            r.last = r.push(std::move(j));
+        } else if (dst.host_ptr() && src.host_ptr()) {
+            sync();
+            raise_failed();
+            std::memmove((uint8_t*)dst.data() + dst_off, (const uint8_t*)src.data() + src_off, bytes);
+        } else if (dst.plain()) {
+            ring_copy(true, dst, dst_off, (uint8_t*)src.data() + src_off, bytes);
+        } else {
+            ring_copy(false, src, src_off, (uint8_t*)dst.data() + dst_off, bytes);
+            forget_written(written, floats);
+        }
     }
 
     void matmul(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nbatch, RowRuns runs, Dtype dtype) override {
@@ -6546,6 +6859,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     }
     // The first asynchronous failure, kept as the cause every later read or launch throws.
     void remember(typename Api::Error e, const char* where) noexcept {
+        if (host_ring_) host_ring_->abandon(), beside_ring_->abandon();
         std::lock_guard<std::mutex> lk(failed_mu_);
         if (failed_.empty()) failed_ = Api::prefix + where + " failed on the device with " + Api::error_name(e);
     }
@@ -6704,9 +7018,21 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         if (in_sum_) return;
         if (ops_.size() == kFirstChunk && !asked_) {
             asked_ = true;
-            if (runs_on() || done(compute_last_)) return flush();
+            if (runs_on() || done(compute_last_)) return flush_chunk();
         }
-        if (ops_.size() >= dev_.profile.dispatch_chunk) flush();
+        if (ops_.size() >= dev_.profile.dispatch_chunk) flush_chunk();
+    }
+    // A flush to keep the device busy, which leaves the open host ring slot filling so it goes out whole.
+    void flush_chunk() {
+        const bool was = keep_slot_;
+        keep_slot_ = true;
+        try {
+            flush();
+        } catch (...) {
+            keep_slot_ = was;
+            throw;
+        }
+        keep_slot_ = was;
     }
     bool chunk_full() const { return ops_.size() >= dev_.profile.dispatch_chunk; }
     void issue(typename Api::Function f, unsigned gx, unsigned gy, unsigned gz, unsigned threads, const Args& args, const char* name, unsigned shared = 0, bool alone = false) {
@@ -6725,9 +7051,91 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     void hold_write(uint64_t* word, uint64_t value) { hold({Held::write_word, nullptr, 0, 0, 0, 0, "write_word", 0, 0, word, nullptr, value, Api::kAnyCopy}); }
     // The stream waits for the work before the event's last record when this is flushed, on another stream of this device.
     void hold_wait_event(typename Api::Event event) { hold({Held::wait_event, nullptr, 0, 0, 0, 0, "stream_wait_event", 0, 0, (void*)event, nullptr, 0, Api::kAnyCopy}); }
+    // The next host ring slot, its use's wait held before the device touches it: the host's copy-out of its last use, or the host's fill of this one.
+    void open_slot(bool to_plain) {
+        // A pending take launches first, so a launch that throws leaves no slot open without its wait.
+        materialize();
+        HostRing<Api>& r = ring();
+        const size_t k = r.next;
+        r.next = (r.next + 1) % kRingSlots;
+        const uint64_t use = ++r.uses[k];
+        r.job = {};
+        r.job.kind = to_plain ? HostJob::to_plain : HostJob::from_plain;
+        r.job.slot = k;
+        r.job.use = use;
+        r.open = true;
+        r.used = 0;
+        hold_wait(to_plain ? r.free_word(k) : r.ready_word(k), to_plain ? use - 1 : use);
+    }
+    // The open slot's job goes to the host before its word is held, so a stream that reaches the word never waits on a job not yet queued.
+    void close_slot() {
+        HostRing<Api>& r = ring();
+        if (!r.open) return;
+        // A pending take launches first, so the write below is held once the job is queued (a refused flush settles it, settle_ring).
+        materialize();
+        // The launch may have flushed, which closed the slot.
+        if (!r.open) return;
+        r.open = false;
+        const bool to_plain = r.job.kind == HostJob::to_plain;
+        const size_t k = r.job.slot;
+        const uint64_t use = r.job.use;
+        r.last = r.push(std::move(r.job));
+        hold_write(to_plain ? r.ready_word(k) : r.free_word(k), use);
+    }
+    // A copy between a plain buffer and device-side memory in slot-sized pieces, which the ring's threads copy on the host.
+    void ring_copy(bool to_plain, const GpuBuffer<Api>& plain, size_t plain_off, uint8_t* device, size_t bytes) {
+        HostRing<Api>& r = ring();
+        r.check();
+        const HostJob::Kind kind = to_plain ? HostJob::to_plain : HostJob::from_plain;
+        for (size_t done = 0; done < bytes;) {
+            if (r.open && (r.job.kind != kind || r.used == kHostSlotBytes)) close_slot();
+            // A hold may flush, and a flush may close the slot, so the slot is checked again after its wait and the piece joins the job before its copy is held.
+            if (!r.open) {
+                open_slot(to_plain);
+                continue;
+            }
+            const size_t m = std::min(bytes - done, kHostSlotBytes - r.used);
+            uint8_t* const at = r.slot(r.job.slot) + r.used;
+            r.job.pieces.push_back({plain.plain_memory(), plain_off + done, r.used, m});
+            r.used += m;
+            if (to_plain) hold_copy(at, device + done, m, Api::kAnyCopy, "readback");
+            else hold_copy(device + done, at, m, Api::kAnyCopy, "upload");
+            done += m;
+        }
+    }
+    // A refused launch drops the held operations after it: the ring words among them, and the open slot's, go to the stream behind what it took, so the ring's jobs end and later copies go on.
+    void settle_ring(const std::vector<Held>& ops, size_t from) noexcept {
+        HostRing<Api>& r = ring();
+        const typename Api::Stream s = beside_open_ ? host_stream_ : stream_;
+        try {
+            for (size_t k = from; k < ops.size(); ++k)
+                if (ops[k].kind == Held::write_word) settle_word(r, s, ops[k].dst, ops[k].bytes);
+            if (r.open) {
+                r.open = false;
+                const bool to_plain = r.job.kind == HostJob::to_plain;
+                const size_t k = r.job.slot;
+                const uint64_t use = r.job.use;
+                r.last = r.push(std::move(r.job));
+                settle_word(r, s, to_plain ? r.ready_word(k) : r.free_word(k), use);
+            }
+        } catch (...) {
+            host_ring_->abandon();
+            beside_ring_->abandon();
+        }
+    }
+    // A slot towards the device is free again only after the wait for its fill.
+    void settle_word(HostRing<Api>& r, typename Api::Stream s, void* word, uint64_t use) {
+        size_t k;
+        bool ready;
+        if (!r.slot_of(word, k, ready)) return;
+        if (!ready) Api::check(Api::wait_word(s, r.ready_word(k), use), "wait_word");
+        Api::check(Api::write_word(s, word, use), "write_word");
+    }
     // Issues the held operations in order; one HIP refuses throws naming it, and those after it are dropped with it.
     // While some member of a tensor group holds a sum's kernels, a flush of any member issues every member's held operations in member order, so no device waits in a sum on a launch the host still holds.
     void flush() {
+        // A slot towards the device closes at every flush, since the device waits for its fill.
+        if (host_ring_ && (!keep_slot_ || ring().job.kind == HostJob::from_plain)) close_slot();
         if (!group_ || group_flush_ || !held_sums()) return flush_own();
         // No free runs until every member's part is on its stream (sum_fence); a timing backend never holds a sum, so its own gate never nests in this one.
         sum_fence().gate_enter();
@@ -6799,8 +7207,6 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             sum_end += (size_t)std::count_if(ops.begin() + (std::ptrdiff_t)std::min(sum_end, ops.size()), ops.end(), [](const Held& o) { return o.pass; });
             std::stable_partition(ops.begin(), ops.end(), [](const Held& o) { return o.pass; });
         }
-        // HIP finds a module's function through the calling thread's device, which another backend's call may have changed.
-        Api::check(Api::set_device(dev_.index), "set_device");
         unsigned* const take = take_status_;
         take_status_ = nullptr;
         // The host's time in the launches, also where one throws.
@@ -6814,6 +7220,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         if (gate) gate_fence().gate_enter();
         size_t i = 0;
         try {
+            // HIP finds a module's function through the calling thread's device, which another backend's call may have changed; a refusal settles the ring words like a refused launch.
+            Api::check(Api::set_device(dev_.index), "set_device");
             if (gate) {
                 if (!started_ && !beside_open_) waited_ = true;
                 Api::check(Api::wait_word(stream_, as_gpu<Api>(*gate_).device_ptr(), ++gated_), "wait_word");
@@ -6847,9 +7255,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                 } else if (op.kind == Held::copy) {
                     launch_check(Api::copy_async(op.dst, op.src, op.bytes, op.dir, beside_open_ ? host_stream_ : stream_), "copy_async");
                 } else if (op.kind == Held::wait_word) {
-                    launch_check(Api::wait_word(stream_, op.dst, op.bytes), op.name);
+                    launch_check(Api::wait_word(beside_open_ ? host_stream_ : stream_, op.dst, op.bytes), op.name);
                 } else if (op.kind == Held::write_word) {
-                    launch_check(Api::write_word(stream_, op.dst, op.bytes), op.name);
+                    launch_check(Api::write_word(beside_open_ ? host_stream_ : stream_, op.dst, op.bytes), op.name);
                 } else if (op.kind == Held::wait_event) {
                     launch_check(Api::stream_wait_event(stream_, (typename Api::Event)op.dst), op.name);
                 } else {
@@ -6861,6 +7269,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                 }
             }
         } catch (...) {
+            if (host_ring_) settle_ring(ops, i);
             if (gate) host_store(gate, gated_), gate_fence().gate_leave();
             if (take) host_store(take, 1u);
             // A failure at or before the held sum's last launch leaves the sum without this member: its launched peers stop waiting now (the cancel word) and the group turns conservative.
@@ -7024,6 +7433,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     BufferPtr expert_ids_;  // a cached step's round: each entry's slot, or none
     // The device's expert ring (cached_step, ExpertRing::of).
     std::unique_ptr<ExpertRing> ring_;
+    std::unique_ptr<HostRing<Api>> host_ring_, beside_ring_;   // move Memory::host buffers for the main stream and the beside window, made with the backend so no later call pins memory
+    HostRing<Api>& ring() { return beside_open_ ? *beside_ring_ : *host_ring_; }
+    bool keep_slot_ = false;   // a chunk flush leaves the open host ring slot filling
     BufferPtr delta_counter_;   // llmx_delta_step's (view, K head), llmx_delta_step_row's two a (view, K head) and llmx_attention_rel_sink's (row, head group) counters, zero between launches
     unsigned* block_counters() {
         if (!delta_counter_) {
@@ -7070,6 +7482,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     typename Api::Stream host_stream_ = nullptr;   // the stream of the copies between begin_beside and submit_beside, made at the first
     typename Api::Event fork_ = nullptr;             // recorded on the main stream where a beside copy begins, which that stream's earlier work precedes
     bool beside_open_ = false, beside_opened_ = false;
+    std::array<std::atomic<uint64_t>, kEvents> ring_seq_{};   // per event slot, the host ring job its ticket covers
+    std::array<std::atomic<uint64_t>, kEvents> main_seq_{};   // per beside event slot, the main ring job queued before its window, which its ticket also covers
+    uint64_t beside_main_seq_ = 0;                            // the main ring's last job when the open beside window began
     std::array<std::atomic<bool>, kEvents> beside_slot_{};   // per event slot, whether its ticket is on the beside stream; read by any thread that asks done()
     Ticket compute_last_ = 0, beside_last_ = 0;      // the last ticket of each stream
     bool opened_ = false;

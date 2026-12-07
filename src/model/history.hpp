@@ -390,7 +390,7 @@ inline void Model::alloc_host(size_t length, HostHistory& out, size_t limit, boo
                 if (host_slabs_[i].empty()) {
                     host_slabs_[i].reserve(host_allocated_[i] + 1);
                     if (deferred) ++(*deferred)[i];
-                    else slabs.push_back(d.b->alloc(kHostSlab, backend::Memory::host_visible));
+                    else slabs.push_back(d.b->alloc(kHostSlab, backend::Memory::host));
                     ++host_allocated_[i];
                 } else {
                     slabs.push_back(std::move(host_slabs_[i].back()));
@@ -441,7 +441,7 @@ inline void Model::copy_out(HostHistory& h, const std::vector<size_t>& fresh, st
             try {
                 std::vector<backend::BufferPtr> slabs = reused;
                 for (size_t k = 0; k < n; ++k) {
-                    made.push_back(d.b->alloc(kHostSlab, backend::Memory::host_visible));
+                    made.push_back(d.b->alloc(kHostSlab, backend::Memory::host));
                     slabs.push_back(made.back());
                 }
                 detail::HostSpan span{*d.b, slabs, kHostSlab, true};

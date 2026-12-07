@@ -59,7 +59,9 @@ The blocks, slots and holds these operations move are `model/kv_cache.hpp`'s ([K
   blocks or that slot next comes after them on the same stream. The memory
   comes in 64 MiB slabs (`host_slab_bytes`) that `release_host`, which waits for the copies
   into and out of them, leaves to the model for the next copy, since
-  allocating and pinning host memory costs far more than copying into it;
+  allocating host memory costs more than copying into it; a slab is plain
+  memory (`Memory::host`), which a GPU backend never pins and moves through
+  its own pinned ring (docs/src/backends-gpu.md);
   the slabs alive, idle or holding a copy (`host_allocated`), stay within
   `limit` (`trim_host` frees idle ones down to a limit after a copy allocated beyond it), a copy freeing idle slabs of other devices before it allocates
   (`detail::slabs_to_free`, and with the slabs it then allocates anew `detail::copy_slabs`) and being refused where they cannot make room,

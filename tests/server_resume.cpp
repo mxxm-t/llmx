@@ -3329,7 +3329,7 @@ struct Guarded : backend::CpuBackend {
         return CpuBackend::device_ms();
     }
     backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
-        const bool slab = where == backend::Memory::host_visible && bytes >= ((size_t)1 << 20);
+        const bool slab = where == backend::Memory::host && bytes >= ((size_t)1 << 20);
         seen(slab ? 'A' : 'a');
         backend::BufferPtr b = CpuBackend::alloc(bytes, where);
         if (slab && guarded) {
@@ -5527,7 +5527,7 @@ void stalled_alone(const Make& make, const bpe::Tokenizer& tok, uint32_t vocab, 
 struct CountingSlabs : backend::CpuBackend {
     std::atomic<size_t>* slabs = nullptr;
     backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
-        if (where == backend::Memory::host_visible && bytes >= ((size_t)1 << 20)) ++*slabs;
+        if (where == backend::Memory::host && bytes >= ((size_t)1 << 20)) ++*slabs;
         return CpuBackend::alloc(bytes, where);
     }
 };
@@ -5637,7 +5637,7 @@ struct WaitingSlabs : backend::CpuBackend {
     bool armed = false, entered = false, submitted = false, heard = false;
     std::thread::id maker;
     backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
-        if (where == backend::Memory::host_visible && bytes == infer::Model::host_slab_bytes()) {
+        if (where == backend::Memory::host && bytes == infer::Model::host_slab_bytes()) {
             std::unique_lock<std::mutex> lk(m);
             if (armed) {
                 armed = false;

@@ -30,9 +30,11 @@ placement contracts in `docs/EXECUTION.md`.
   decide whether a host layer can stream to its mixer device.
 - `alloc(bytes, where)`, `adopt(src, bytes)`, `read(src, off, dst, bytes)`,
   `copy(dst, dst_off, src, src_off, bytes)`: backend-owned storage. `where`
-  is `Memory::device` or `Memory::host_visible`; the logits live in the
-  latter and the host reads them through `host_ptr()` after a wait, with no
-  copy op. `adopt` makes host data reachable by the backend's ops. A backend
+  is `Memory::device`, `Memory::host_visible`, `Memory::host_coherent` or
+  `Memory::host`; the logits live in host-visible memory and the host reads
+  them through `host_ptr()` after a wait, with no copy op, and `Memory::host`
+  is plain process memory the host cache keeps, which a GPU backend moves
+  through a pinned ring of its own and never pins. `adopt` makes host data reachable by the backend's ops. A backend
   that reads in place (`reads_in_place()`) borrows the source for the
   buffer's life and does not read it inside `adopt`; one that copies has
   consumed the source when `adopt` returns, so the caller may release it

@@ -501,6 +501,8 @@ public:
                 const Served s = served(mine, own, r.get(), &active, skip, &hashes);
                 // A host copy goes back to the devices as a donor of its own and the question is asked again; a request finding no room waits, at most kWaitBound, rather than computing rows a copy holds (P2), a job never.
                 const auto promoted = [&](size_t h, size_t tokens, const char* what) -> std::optional<bool> {
+                    // A job takes spare device time as it takes spare room: its promotion's copies run on the requests' stream, so it waits while a request runs (docs/SERVER.md, Protocol).
+                    if (r->job_ && requests(active)) return std::nullopt;
                     // A copy whose parts are still queued is promoted in a later round, so the round never waits for them; its parts report as they run, which wakes it (a review ruling of 2026-10-30).
                     // On a model that keeps a state the restore reads the copy's token tail on the host, so the copy must also have retired on its devices, which the round looks at again a millisecond on (next_disk_bound).
                     if (!model_.host_settle(host_[h].history, false)) return std::nullopt;

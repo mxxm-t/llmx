@@ -27,7 +27,7 @@ class Buffer {
 public:
     virtual ~Buffer() = default;
     virtual size_t size() const = 0;
-    // Non-null for nonempty host-addressable allocations: Memory::host_visible and all host-backend storage.
+    // Non-null for nonempty host-addressable allocations: Memory::host_visible, host_coherent and host, and all host-backend storage.
     // What it points at is current only after wait() or sync().
     virtual const void* host_ptr() const = 0;
     // The file whose bytes at file_offset() are this buffer's, for a weight adopted with its file (Backend::adopt_file), else null.
@@ -55,8 +55,8 @@ inline size_t size_add(size_t a, size_t b) {
 }
 
 // device memory may be unreachable from the host; host_visible permits host_ptr() access after retirement, and host_coherent is host memory the device and the host read while the other writes (the expert ring's).
-// All use the same storage on a host backend.
-enum class Memory { device, host_visible, host_coherent };
+// host is plain process memory read through host_ptr() after retirement, which a GPU backend moves through a pinned ring of its own and never pins (docs/src/backends-gpu.md, Plain host memory); all use the same storage on a host backend.
+enum class Memory { device, host_visible, host_coherent, host };
 
 // A submission.
 // `submit()` hands everything enqueued so far to the device and returns one; `wait()` blocks until that submission has retired.

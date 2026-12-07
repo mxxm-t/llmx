@@ -818,6 +818,19 @@ constexpr int kSumBias = 0x4B400000;
 template <bool BIASED> __device__ inline float sum_float(int v) { return BIASED ? __int_as_float(v) - 12582912.0f : (float)v; }
 // A scale times an integer sum, under BIASED one fma against the scale times 1.5 * 2^23, which rounds the product once wherever the scale times 3 is exact, as for a half scale times a byte (docs/PRECISION.md).
 template <bool BIASED> __device__ inline float scaled_sum(float ds, int v) { return BIASED ? fmaf(ds, __int_as_float(v), -12582912.0f * ds) : ds * (float)v; }
+// A routed tile thread's four adjacent outputs from oo, a multiple of 4, as one 16-byte store for each row row(j) with the values val(j), where the call writes y whole (one part, no add) and nout and y keep every row 16-byte aligned.
+// It returns false, storing nothing, for a call the scalar stores take; the values are theirs, and one store writes whole 64-byte lines where four scalar ones each wrote a quarter (docs/DEVICE-TUNING.md).
+template <int TJ, typename Row, typename Val>
+__device__ __forceinline__ bool quad_store(const TileCall& c, unsigned pi, unsigned long long nout, unsigned long long nrows, unsigned long long oo, const unsigned* ent, Row row, Val val) {
+    if (c.parts != 1 || c.add || nout % 4 != 0 || ((unsigned long long)c.y[pi] & 15) != 0) return false;
+    if (oo >= nout) return true;
+    float* yb = c.y[pi] + oo;
+    for (int j = 0; j < TJ; ++j) {
+        const unsigned long long b = row(j);
+        if (b < nrows) *(float4*)(yb + ent[b] * nout) = val(j);
+    }
+    return true;
+}
 
 // The prompt tile in the Vulkan tile's design: a block of 256 threads 64 outputs by 64 rows, each thread 4 by 4, the steps staged k-major in shared memory.
 // Each output sums its blocks in order, acc = fma(dw * dx, isum, acc), so a row gives the same bits wherever the tile falls; routed, a block row is a group.
@@ -1111,6 +1124,12 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
             else rows(std::integral_constant<int, TJ>{});
         }
         __syncthreads();
+    }
+    if constexpr (ROUTED && TO == 4 && !MMA) {
+        // A thread's outputs i are out_at(i), adjacent from tr * 4, and o0 is a multiple of OUTS.
+        static_assert(OUTS % 4 == 0, "a quad store needs 4-aligned output tiles");
+        if (quad_store<TJ>(c, pi, nout, nrows, o0 + out_at(0), ent, [&](int j) { return b0 + row_of(rat(0, j)); }, [&](int j) { return make_float4(acc[0][j], acc[1][j], acc[2][j], acc[3][j]); }))
+            return;
     }
     unsigned long long before = 0;
     for (unsigned p = 0; p < pi; ++p) before += c.nout[p];
@@ -3279,21 +3298,16 @@ LLMX_KVEC {
         }
         __syncthreads();
     }
+    if constexpr (ROUTED && TO == 4) {
+        // oo is a multiple of 4: o0 is one of OUTS, and out_at(0) is tr * 4 outside the quads build.
+        static_assert(OUTS % 4 == 0 && !QUADS, "a quad store needs 4-aligned output tiles");
+        const auto out = [&](int i, int j) { return k_out<KT>(acc[i][j], c.f[pi]); };
+        if (quad_store<TJ>(c, pi, nout, nrows, o0 + out_at(0), ent, [&](int j) { return b0 + row_at(j); }, [&](int j) { return make_float4(out(0, j), out(1, j), out(2, j), out(3, j)); }))
+            return;
+    }
     unsigned long long before = 0;
     for (unsigned p = 0; p < pi; ++p) before += c.nout[p];
-    // A routed entry's four outputs are adjacent (out_at), so one 16-byte store writes them when its row is 16-byte aligned; the values are the scalar path's.
-    const bool quad_store = ROUTED && TO == 4 && c.parts == 1 && !c.add && nout % 4 == 0 && ((unsigned long long)c.y[pi] & 15) == 0;
     for (int j = 0; j < TJ; ++j) {
-        if constexpr (ROUTED && TO == 4) {
-            // oo is a multiple of 4: o0 is one of OUTS, and out_at(0) is tr * 4 outside the quads build.
-            static_assert(OUTS % 4 == 0 && !QUADS, "a quad store needs 4-aligned output tiles");
-            if (quad_store) {
-                const unsigned long long oo = o0 + out_at(0), bb = b0 + row_at(j);
-                if (oo >= nout || bb >= nrows) continue;
-                *(float4*)(c.y[pi] + ent[bb] * nout + oo) = make_float4(k_out<KT>(acc[0][j], c.f[pi]), k_out<KT>(acc[1][j], c.f[pi]), k_out<KT>(acc[2][j], c.f[pi]), k_out<KT>(acc[3][j], c.f[pi]));
-                continue;
-            }
-        }
         for (int i = 0; i < TO; ++i) {
             const unsigned long long oo = o0 + out_at(i), bb = b0 + row_at(j);
             if (oo >= nout || bb >= nrows) continue;

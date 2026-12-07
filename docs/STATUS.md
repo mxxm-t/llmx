@@ -171,6 +171,30 @@
   Outside serving, host arms also had 496 ms of evictions during one load and evictions at process exit; device arms had none, and the system's `compact_stall` rose by 216k, 10k and 418k during the host arms and not during the device arms, with 13 to 16 GB of host memory available while a host table was held.
 - **Left:** the host arm's evictions and its c4 p1503 rate about 3% below device storage are recorded, not met, and the branch lands by owner decision 2026-12-07 with this deficit recorded, removing the evictions being the first follow-up: they follow compaction under the 21.76 GB less headroom, and the registered host memory main keeps for a tensor group (`placed_host` in `collective_core.hpp`, huge pages then `hipHostRegister`) is the candidate source, read from the code and not yet measured; read a host table direct whenever the file system takes it, since its cache copy serves nothing, which also covers `reads_around` counting the table once where a buffered read holds it twice; the Radeon VII check, as Vulkan's `host` is now the same plain memory and staging; each member receives every unique row as from a file table, where a per-member share would halve the copy at width 2; no placement test of a host without room for the whole table; the server topology reports a host table as `file`, which is where its rows come from on the devices' side.
 - **Gotchas:** `auto` never chooses host (`plan_placement` sets it only when asked); the table must stay unregistered host memory, never pinned or mapped to a device.
+## Q8_0 routed tiles store whole lines (2026-12-07, branch perf/q8-tile-x4-store on main 84a262c69; lands as two commits, the failing test and then the change, by fast-forward)
+
+- **Goal:** the prompt pass of Qwen4-35B-A3B Q8_0 on two MI50s spent its routed down in `llmx_q8_0_routed_tile8` bound by output stores: each thread wrote its four adjacent outputs of a row as four 4-byte stores, a quarter of four 64-byte lines each, where the K-quant routed tiles already wrote one 16-byte store.
+- **Done:** `quad_store` (`kernels/int16.gpu`) is the one helper both the K-quant tiles (`k_vec`) and Q8_0's (`q8_0_tile`, the vector body, not the MMA one) call: one 16-byte store a row the thread holds when the call has one part, does not add, has a multiple of four outputs and a 16-byte aligned output, the scalar stores otherwise, with the same values.
+  `rocm-isa` holds every routed tile and mid build of the int16 modules on every target to at least one 16-byte global store a row of the thread (4 in a tile, 2 in a mid) beside the scalar ones, and requires the Q8_0, Q4_K and Q6_K tiles the Qwen4 files run; main's build fails it on the three Q8_0 tiles of each of its four bundle targets, the change's passes all 90 tiles.
+  `backend-rocm`'s `experts_tile` also requires the call with outputs one float on, the scalar twin, to launch the grouping and the routed builds alone.
+  Compiled code, both arms built from detached worktrees at their commits: gfx906 `llmx_q8_0_routed_tile8` 0 to 4 `global_store_dwordx4` beside its 32 `global_store_dword`, 78 VGPRs in both, no spill, 3 waves; tile16 and mid16 the same at 77 and 61 VGPRs; on gfx942 tile8 129 to 126 VGPRs (3 to 4 waves) and mid16 78 to 85 (6 to 5 waves, no card of that target timed); the K-quant tiles' code moves by at most 2 VGPRs and keeps its stores.
+- **Gates at this head** (main `0.2.1+g84a262c6925a`, branch `0.2.1+gaa34fa807e54`, both ROCm builds of every target from detached worktrees): CTest `backend-rocm` and `rocm-isa` 2/2 on two MI50s at aa34fa807, and the final `tests/rocm_isa.py`, a test script the build does not take, run on both builds (main fails, the branch passes); the path witness on Qwen4-35B-A3B Q8_0 at tensor width 2, int8, shows `llmx_q8_0_routed_tile8` in the prompt pass at 28.0 ms a card at 512 tokens and 90.5 ms at 2048, and on Q4_K_M `llmx_q4_k_routed_tile8` and `mid8` and `llmx_q6_k_routed_tile8` and `mid8`; decode runs none of them.
+  Greedy ids of 256 generated tokens are byte identical to main on both files at all three prompts, every round.
+- **Timing, two MI50s, tensor width 2, int8, `--lookup-storage device`** (`generate` of 256 tokens, greedy, model page cache dropped before each run, 3 rounds with the arm order rotated; host load 14 to 39 and CPU pressure 5 to 52% from 8 to 10 other containers, every run kept):
+
+  | file | prompt | main pp tok/s | branch pp tok/s | change |
+  |---|---|---|---|---|
+  | Q8_0 | 269 | 1677.7 / 1688.1 / 1690.4 (1685.4) | 1705.8 / 1702.4 / 1709.2 (1705.8) | +1.21% |
+  | Q8_0 | 1499 | 2960.0 / 2960.0 / 2962.3 (2960.8) | 3026.4 / 3029.8 / 2967.2 (3007.8) | +1.59% |
+  | Q8_0 | 2048 | 2887.4 / 2888.6 / 2890.0 (2888.7) | 2942.0 / 2938.8 / 2950.4 (2943.7) | +1.91% |
+  | Q4_K_M | 269 | 1542.5 / 1539.8 / 1538.2 (1540.2) | 1536.2 / 1540.5 / 1536.0 (1537.6) | -0.17% |
+  | Q4_K_M | 1499 | 2860.3 / 2868.3 / 2862.0 (2863.5) | 2861.9 / 2862.5 / 2865.9 (2863.4) | -0.00% |
+  | Q4_K_M | 2048 | 2780.0 / 2787.5 / 2782.7 (2783.4) | 2784.3 / 2785.4 / 2787.8 (2785.8) | +0.09% |
+
+  The Q8_0 prompt pass of 2048 tokens falls from 709-710 to 694-697 ms, the -15.4 ms the harness gave for the two calls on one card; Q4_K_M, whose tiles only moved into the helper, is the in-run control and does not move.
+  Decode rates (tg of 256 tokens), which no changed kernel reaches: Q8_0 112.4, 115.0 and 110.2 against the branch's 116.5, 112.3 and 109.8 tok/s, Q4_K_M 114.3, 114.2 and 109.2 against 115.7, 114.3 and 109.0; the means swing both ways from single slow runs on the loaded host (main 101.96, branch 106.03), and the medians are within 0.4%.
+- **Left:** none; it lands by fast-forward. No hosted runner has a device, so the MI50 runs above are the hand check; `rocm-isa` runs in the hosted ROCm build without a device.
+- **Gotchas:** an output offset that is not a multiple of four floats takes the scalar stores silently; the model's prompt time is the witness that the 16-byte ones run there.
 
 ## Q8_0 pair rows load their twin once (2026-12-06, branch perf/qwen4-q8-rows-half on main 1b89a616f; lands by fast-forward)
 

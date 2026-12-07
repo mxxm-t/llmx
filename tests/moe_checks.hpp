@@ -418,8 +418,9 @@ struct Moe {
                         ++quad_calls;
                         if (ran.find("llmx_tile_reduce") == std::string::npos) ++quad_one_part;
                     }
-                    // Outputs one float on keep the routed tile's scalar stores.
+                    // Outputs one float on keep the routed tile's scalar stores, the twin of the 16-byte stores the aligned call's own buffers take (quad_store), Q8_0's included in both classes.
                     const auto shifted = call(0, rows, 0, ran, 1);
+                    require(tiled_alone(ran), at + ": outputs one float on take the grouping, " + tile + " and " + narrow + " alone, ran " + ran);
                     require(same(shifted[0], whole[0]) && same(shifted[1], whole[1]), at + ": outputs one float on give the aligned outputs' bits, ran " + ran);
                     call(0, from - 1, 0, ran);
                     require(ran.find("routed_tile") == std::string::npos, at + ": a " + std::to_string(from - 1) + "-row prompt takes the row builds, ran " + ran);

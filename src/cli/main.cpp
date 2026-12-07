@@ -1234,6 +1234,31 @@ std::vector<uint32_t> bench_ids(uint32_t seed, size_t n, size_t n_vocab) {
     return ids;
 }
 
+// A model bench's batched decode: `seqs` sequences each take `prompt`, then each pass feeds every sequence its token of `gen`, in tok/s over all sequences.
+// `start` runs once the decode is set up and before its first pass, so a profile of it leaves out the sequences' prompts; the sequences are cleared after.
+double batched_tg(infer::Model& model, const std::vector<uint32_t>& prompt, const std::vector<uint32_t>& gen, int seqs, const std::function<void()>& start) {
+    infer::ExecContext ctx;
+    std::vector<infer::Sequence> s;
+    for (int i = 0; i < seqs; ++i) s.push_back(model.make_sequence());
+    for (auto& q : s) {
+        infer::BatchEntry e{&q, prompt.data(), prompt.size(), true};
+        model.forward(ctx, &e, 1);
+    }
+    ctx.logits(0);
+    if (start) start();
+    std::vector<infer::BatchEntry> batch;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (size_t g = 0; g < gen.size(); ++g) {
+        batch.clear();
+        for (auto& q : s) batch.push_back(infer::BatchEntry{&q, &gen[g], 1, true});
+        model.forward(ctx, batch.data(), batch.size());
+        ctx.logits(0);   // a server reads each pass's logits before it samples the next tokens
+    }
+    const double rate = (double)gen.size() * seqs / (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    for (auto& q : s) model.reset(q);
+    return rate;
+}
+
 // With `drafts` the file's embedded drafter, or the MTP blocks its file holds, is loaded and its context rows run in every pass, with no draft taken (docs/SPECULATIVE.md, section 7, the k = 0 gate).
 int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int G, int R, bool profile, int seqs = 1, int D = 0, const BenchDrafter& drafts = {}) {
     const bool drafter = bool(drafts);
@@ -1270,7 +1295,6 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
         return (double)P / (ms_since(t0) / 1e3);
     };
     auto pp = [&] { return pp_from({}); };
-    infer::ExecContext ctx;
     // `start` runs once the decode is set up and before its first pass, so a profile of it leaves out the sequences' prompts.
     // Batched decode clears the one sequence too, so the last prompt's blocks are back in the pool before its sequences take theirs.
     auto tg = [&](const std::function<void()>& start) {
@@ -1281,25 +1305,7 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
             for (uint32_t t : gen) model.step((int)t);
             return (double)G / (ms_since(t0) / 1e3);
         }
-        std::vector<infer::Sequence> s;
-        for (int i = 0; i < seqs; ++i) s.push_back(model.make_sequence());
-        for (auto& q : s) {
-            infer::BatchEntry e{&q, prompt.data(), prompt.size(), true};
-            model.forward(ctx, &e, 1);
-        }
-        ctx.logits(0);
-        if (start) start();
-        std::vector<infer::BatchEntry> batch;
-        const auto t0 = clock::now();
-        for (int g = 0; g < G; ++g) {
-            batch.clear();
-            for (auto& q : s) batch.push_back(infer::BatchEntry{&q, &gen[(size_t)g], 1, true});
-            model.forward(ctx, batch.data(), batch.size());
-            ctx.logits(0);   // a server reads each pass's logits before it samples the next tokens
-        }
-        const double rate = (double)G * seqs / (ms_since(t0) / 1e3);
-        for (auto& q : s) model.reset(q);
-        return rate;
+        return batched_tg(model, prompt, gen, seqs, start);
     };
     auto report = [&](const char* what, int n, const std::vector<double>& v) {
         double mean = 0, var = 0;

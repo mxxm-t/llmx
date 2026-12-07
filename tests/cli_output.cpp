@@ -295,6 +295,45 @@ bool bench_times_hot_path() {
     return b->allocs.load() == before;
 }
 
+// A model bench's batched decode runs in the model's own context, reserved for a ubatch and a row a sequence as the fit does: a prompt longer than the ubatch makes no second arena, and a second run allocates nothing.
+struct SizingCpu : backend::CpuBackend {
+    std::mutex m;
+    std::vector<size_t> sizes;
+    backend::BufferPtr alloc(size_t bytes, backend::Memory where) override {
+        {
+            std::lock_guard<std::mutex> lock(m);
+            sizes.push_back(bytes);
+        }
+        return backend::CpuBackend::alloc(bytes, where);
+    }
+    std::vector<size_t> take() {
+        std::lock_guard<std::mutex> lock(m);
+        return std::exchange(sizes, {});
+    }
+};
+bool bench_batched_in_model_context() {
+    auto b = std::make_shared<SizingCpu>();
+    b->set_threads(1);
+    const gguf::GGUFModel sm = infer::synthetic_model({2, 256, 1024, 8, 2, 32, 512, 12345u});
+    infer::Model model(infer::gguf_weights(sm), b);
+    const int seqs = 2, ubatch = 16;
+    model.set_ubatch(ubatch);
+    b->take();
+    model.reserve_prompt((size_t)ubatch + seqs);
+    const std::vector<size_t> reserved = b->take();
+    const size_t arena = reserved.empty() ? 0 : *std::max_element(reserved.begin(), reserved.end());
+    const std::vector<uint32_t> prompt = bench_ids(12345u, 4 * (size_t)ubatch, 512), gen = bench_ids(777u, 4, 512);
+    batched_tg(model, prompt, gen, seqs, {});
+    const std::vector<size_t> first = b->take();
+    batched_tg(model, prompt, gen, seqs, {});
+    const std::vector<size_t> second = b->take();
+    const size_t first_max = first.empty() ? 0 : *std::max_element(first.begin(), first.end());
+    const bool ok = arena > 0 && first_max < arena && second.empty();
+    if (!ok)
+        std::cerr << "reserved arena " << arena << " B; first run's largest allocation " << first_max << " B of " << first.size() << "; second run " << second.size() << " allocations\n";
+    return ok;
+}
+
 // A model bench's ids span the vocabulary as text does, so a model reading a table by token, such as Flash's per-layer table, reads as many distinct rows as a prompt makes it read; every id stays inside the vocabulary.
 bool bench_ids_span() {
     for (const size_t vocab : {size_t(151936), size_t(248320)}) {
@@ -363,6 +402,10 @@ int main() {
         std::cerr << "the synthetic bench's timed steps allocate, so they time the model's first-run setup\n";
         return 1;
     }
+    if (!bench_batched_in_model_context()) {
+        std::cerr << "a model bench's batched decode makes an activation arena the fit did not reserve, or allocates on a second run\n";
+        return 1;
+    }
     if (!bench_ids_span()) {
         std::cerr << "a model bench's ids do not span the vocabulary, or leave it\n";
         return 1;
@@ -371,6 +414,6 @@ int main() {
         std::cerr << "CLI token id lists not read as comma or whitespace separated ids within the vocabulary\n";
         return 1;
     }
-    std::cout << "CLI output: each byte chunk flushed immediately; device lists canonical; cache types, load modes and lookup-storage policies read by name; a second value for a flag refused and a switch given again taken; pull's cache default from hub; -tb read only where asked; numbers and token ids read strictly; the bench's timed steps allocate nothing\n";
+    std::cout << "CLI output: each byte chunk flushed immediately; device lists canonical; cache types, load modes and lookup-storage policies read by name; a second value for a flag refused and a switch given again taken; pull's cache default from hub; -tb read only where asked; numbers and token ids read strictly; the bench's timed steps allocate nothing; its batched decode runs in the model's reserved context\n";
     return 0;
 }

@@ -818,19 +818,52 @@ constexpr int kSumBias = 0x4B400000;
 template <bool BIASED> __device__ inline float sum_float(int v) { return BIASED ? __int_as_float(v) - 12582912.0f : (float)v; }
 // A scale times an integer sum, under BIASED one fma against the scale times 1.5 * 2^23, which rounds the product once wherever the scale times 3 is exact, as for a half scale times a byte (docs/PRECISION.md).
 template <bool BIASED> __device__ inline float scaled_sum(float ds, int v) { return BIASED ? fmaf(ds, __int_as_float(v), -12582912.0f * ds) : ds * (float)v; }
-// A routed tile thread's four adjacent outputs from oo, a multiple of 4, as one 16-byte store for each row row(j) with the values val(j), where the call writes y whole (one part, no add) and nout and y keep every row 16-byte aligned.
-// It returns false, storing nothing, for a call the scalar stores take; the values are theirs, and one store writes whole 64-byte lines where four scalar ones each wrote a quarter (docs/DEVICE-TUNING.md).
-template <int TJ, typename Row, typename Val>
+// A tile thread's four adjacent outputs from oo, a multiple of 4, as one 16-byte store for each row row(j) with the scalar stores' values val(j), where nout and the destination keep every row 16-byte aligned, else false and no store.
+// A routed call writes y whole (one part, no add) at its entries' rows, a dense one y, added to under add, or its part's partials; one store writes whole 64-byte lines where four scalar ones each wrote a quarter (docs/DEVICE-TUNING.md).
+template <bool ROUTED, int TJ, typename Row, typename Val>
 __device__ __forceinline__ bool quad_store(const TileCall& c, unsigned pi, unsigned long long nout, unsigned long long nrows, unsigned long long oo, const unsigned* ent, Row row, Val val) {
-    if (c.parts != 1 || c.add || nout % 4 != 0 || ((unsigned long long)c.y[pi] & 15) != 0) return false;
-    if (oo >= nout) return true;
-    float* yb = c.y[pi] + oo;
-    for (int j = 0; j < TJ; ++j) {
-        const unsigned long long b = row(j);
-        if (b < nrows) *(float4*)(yb + ent[b] * nout) = val(j);
+    if constexpr (ROUTED) {
+        // Kept as one condition and one guarded store: any other shape moved the compiled routed tiles.
+        if (c.parts != 1 || c.add || nout % 4 != 0 || ((unsigned long long)c.y[pi] & 15) != 0) return false;
+        if (oo >= nout) return true;
+        float* yb = c.y[pi] + oo;
+        for (int j = 0; j < TJ; ++j) {
+            const unsigned long long b = row(j);
+            if (b < nrows) *(float4*)(yb + ent[b] * nout) = val(j);
+        }
+        return true;
+    } else {
+        float* y = c.y[pi];
+        if (c.parts > 1) {
+            // The part's partials at the scalar stores' offset.
+            unsigned long long before = 0;
+            for (unsigned p = 0; p < pi; ++p) before += c.nout[p];
+            y = c.partials + c.parts * nrows * before + blockIdx.z * nrows * nout;
+        }
+        if (nout % 4 != 0 || ((unsigned long long)y & 15) != 0) return false;
+        if (oo >= nout) return true;
+        const bool add = c.parts == 1 && c.add;
+        float* yb = y + oo;
+        for (int j = 0; j < TJ; ++j) {
+            const unsigned long long b = row(j);
+            if (b >= nrows) continue;
+            float4* const p = (float4*)(yb + b * nout);
+            float4 v = val(j);
+            if (add) {
+                const float4 old = *p;
+                v = make_float4(old.x + v.x, old.y + v.y, old.z + v.z, old.w + v.w);
+            }
+            *p = v;
+        }
+        return true;
     }
-    return true;
 }
+// The dense tiles take quad_store on gfx906 alone, the target it was measured on (docs/DEVICE-TUNING.md).
+#if defined(__gfx906__)
+constexpr bool kDenseQuads = true;
+#else
+constexpr bool kDenseQuads = false;
+#endif
 
 // The prompt tile in the Vulkan tile's design: a block of 256 threads 64 outputs by 64 rows, each thread 4 by 4, the steps staged k-major in shared memory.
 // Each output sums its blocks in order, acc = fma(dw * dx, isum, acc), so a row gives the same bits wherever the tile falls; routed, a block row is a group.
@@ -1125,10 +1158,10 @@ __device__ void q8_0_tile(const TileCall& c, const QT* q, const float* dx, const
         }
         __syncthreads();
     }
-    if constexpr (ROUTED && TO == 4 && !MMA) {
+    if constexpr ((ROUTED || kDenseQuads) && TO == 4 && !MMA) {
         // A thread's outputs i are out_at(i), adjacent from tr * 4, and o0 is a multiple of OUTS.
         static_assert(OUTS % 4 == 0, "a quad store needs 4-aligned output tiles");
-        if (quad_store<TJ>(c, pi, nout, nrows, o0 + out_at(0), ent, [&](int j) { return b0 + row_of(rat(0, j)); }, [&](int j) { return make_float4(acc[0][j], acc[1][j], acc[2][j], acc[3][j]); }))
+        if (quad_store<ROUTED, TJ>(c, pi, nout, nrows, o0 + out_at(0), ent, [&](int j) { return b0 + row_of(rat(0, j)); }, [&](int j) { return make_float4(acc[0][j], acc[1][j], acc[2][j], acc[3][j]); }))
             return;
     }
     unsigned long long before = 0;
@@ -3298,11 +3331,12 @@ LLMX_KVEC {
         }
         __syncthreads();
     }
-    if constexpr (ROUTED && TO == 4) {
+    // Among the dense K-quant tiles the quad stores serve the Q4_K 16-bit one alone.
+    if constexpr ((ROUTED || (kDenseQuads && __is_same(KT, rq::Q4_K) && sizeof(QT) == 2)) && TO == 4) {
         // oo is a multiple of 4: o0 is one of OUTS, and out_at(0) is tr * 4 outside the quads build.
         static_assert(OUTS % 4 == 0 && !QUADS, "a quad store needs 4-aligned output tiles");
         const auto out = [&](int i, int j) { return k_out<KT>(acc[i][j], c.f[pi]); };
-        if (quad_store<TJ>(c, pi, nout, nrows, o0 + out_at(0), ent, [&](int j) { return b0 + row_at(j); }, [&](int j) { return make_float4(out(0, j), out(1, j), out(2, j), out(3, j)); }))
+        if (quad_store<ROUTED, TJ>(c, pi, nout, nrows, o0 + out_at(0), ent, [&](int j) { return b0 + row_at(j); }, [&](int j) { return make_float4(out(0, j), out(1, j), out(2, j), out(3, j)); }))
             return;
     }
     unsigned long long before = 0;

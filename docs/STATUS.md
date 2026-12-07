@@ -171,6 +171,39 @@
   Outside serving, host arms also had 496 ms of evictions during one load and evictions at process exit; device arms had none, and the system's `compact_stall` rose by 216k, 10k and 418k during the host arms and not during the device arms, with 13 to 16 GB of host memory available while a host table was held.
 - **Left:** the host arm's evictions and its c4 p1503 rate about 3% below device storage are recorded, not met, and the branch lands by owner decision 2026-12-07 with this deficit recorded, removing the evictions being the first follow-up: they follow compaction under the 21.76 GB less headroom, and the registered host memory main keeps for a tensor group (`placed_host` in `collective_core.hpp`, huge pages then `hipHostRegister`) is the candidate source, read from the code and not yet measured; read a host table direct whenever the file system takes it, since its cache copy serves nothing, which also covers `reads_around` counting the table once where a buffered read holds it twice; the Radeon VII check, as Vulkan's `host` is now the same plain memory and staging; each member receives every unique row as from a file table, where a per-member share would halve the copy at width 2; no placement test of a host without room for the whole table; the server topology reports a host table as `file`, which is where its rows come from on the devices' side.
 - **Gotchas:** `auto` never chooses host (`plan_placement` sets it only when asked); the table must stay unregistered host memory, never pinned or mapped to a device.
+## Dense Q8_0 and Q4_K prompt tiles store whole lines on gfx906 (2026-12-07, branch perf/q8-grouped-prompt-stores on perf/q8-tile-x4-store 0d585d244; lands as two commits, the failing test and then the change, after that branch)
+
+- **Goal:** the dense prompt tiles of the Qwen4-35B-A3B Q8_0 and Q4_K_M prompt passes wrote a thread's four adjacent outputs of a row as four 4-byte stores, as the routed tiles did before the branch below.
+- **Done:** `quad_store` (`kernels/int16.gpu`) takes a dense form beside the routed one: the output, added to when the call adds, or the part's partials when the call splits, one 16-byte store a row the thread holds when the call has a multiple of four outputs and a 16-byte aligned base, the scalar stores otherwise, with the same values and no change of sum order.
+  On gfx906 alone (`kDenseQuads`) `llmx_q8_0_tile8`, `llmx_q8_0_tile16` and `llmx_q4_k_tile16` call it; the other targets and the other dense tiles keep their scalar stores, unmeasured there.
+  `rocm-isa` holds those three tiles on gfx906 to at least 4 16-byte global stores beside the scalar ones.
+  First measured on main 84a262c69 without the routed stores: Qwen4-35B-A3B Q8_0 over two MI50s at tensor width 2, int8, prompt 2171.76 to 2324.61 tok/s at 512 tokens (+7.0%, pairs +4.9 and +9.3%), with no decode claim.
+- **Depends on** perf/q8-tile-x4-store (Q8_0 routed tiles store whole lines, below), whose `quad_store` it extends; it lands after that branch.
+- **Compiled code** (gfx906, both arms built from detached worktrees at their commits, perf/q8-tile-x4-store `0.2.1+g0d585d24468e` and this branch `0.2.1+gdcc0736e6a14`): exactly 6 kernel bodies differ, `llmx_q8_0_tile8`, `llmx_q8_0_tile16` and `llmx_q4_k_tile16` in the int16 and int16dot modules, 32 to 36 global stores of which 4 are `global_store_dwordx4`, VGPRs, spills and scratch unchanged; every routed tile and mid is identical to that branch's.
+  `tests/rocm_isa.py` with the test commit fails on that branch's build and passes on this one.
+- **Gates** (on dcc0736e6, whose tree this head keeps but for one comment of `kernels/int16.gpu` and the docs): CTest `backend-rocm`, `-sixteen`, `-queues` and `-scratch` 4/4 on an MI50.
+  The path witness on Qwen4-35B-A3B Q8_0 at tensor width 2, int8, shows `llmx_q8_0_tile8` in the prompt pass at 62.5 and 62.1 ms on the two cards at 512 tokens and 180.8 and 179.5 ms at 2048, 27 to 29% of the pass; on Q4_K_M the dense prompt tiles are `llmx_q4_k_tile8` and `llmx_q6_k_tile8`, which this change leaves alone, and `llmx_q4_k_tile16` does not launch, so that file is the in-run control.
+  Greedy ids of 256 generated tokens are byte identical between the arms on both files at every prompt, every round.
+- **Timing, two MI50s, tensor width 2, int8, `--lookup-storage device`** (`generate` of 256 tokens, greedy, arm order rotated, Q8_0 2 rounds and Q4_K_M 3; host load 19 to 36 and CPU pressure 0 to 23% from 8 to 9 other containers, every run kept; arms perf/q8-tile-x4-store 0d585d244 and this branch dcc0736e6):
+
+  | file | prompt | 0d585d244 pp tok/s | branch pp tok/s | change | 0d585d244 tg | branch tg |
+  |---|---|---|---|---|---|---|
+  | Q8_0 | 269 | 1707.5 / 1709.9 (1708.7) | 1785.3 / 1779.5 (1782.4) | +4.3% | 117.0 | 117.6 |
+  | Q8_0 | 512 | 2214.9 / 2226.8 (2220.8) | 2328.6 / 2337.1 (2332.9) | +5.0% | 117.2 | 118.7 |
+  | Q8_0 | 1499 | 3018.7 / 3025.5 (3022.1) | 3175.8 / 3185.8 (3180.8) | +5.3% | 116.4 | 117.2 |
+  | Q8_0 | 2048 | 2937.9 / 2944.1 (2941.0) | 3077.4 / 3078.7 (3078.0) | +4.7% | 112.6 | 112.4 |
+  | Q4_K_M | 269 | 1540.5 / 1539.2 / 1535.0 (1538.2) | 1534.7 / 1540.6 / 1542.1 (1539.1) | +0.1% | 116.3 | 117.9 |
+  | Q4_K_M | 512 | 2092.8 / 2093.1 / 2093.5 (2093.1) | 2098.3 / 2099.1 / 2090.3 (2095.9) | +0.1% | 116.3 | 118.1 |
+  | Q4_K_M | 1499 | 2861.1 / 2858.6 / 2862.1 (2860.6) | 2861.6 / 2855.7 / 2862.8 (2860.0) | -0.0% | 115.9 | 117.2 |
+  | Q4_K_M | 2048 | 2783.4 / 2780.9 / 2785.7 (2783.3) | 2780.5 / 2777.2 / 2783.9 (2780.5) | -0.1% | 110.0 | 111.4 |
+
+  The Q8_0 ranges do not overlap at any prompt; Q4_K_M, which runs none of the changed bodies in the same binaries, stays within 0.1%, which bounds a layout effect on the prompt pass.
+  Decode runs no changed kernel and makes no claim: its means move -0.1 to +1.5%.
+- **Left:** the landing gates, in the stack after perf/q8-tile-x4-store. No hosted runner has a device, so the MI50 runs above are the hand check; `rocm-isa` runs in the hosted ROCm build without a device.
+- **Gotchas:** a disassembly comparison of the code objects must resolve the PC-relative table literals of the IQ kernels: a changed kernel's size moves the tables, so kernels whose code did not change print different bytes.
+  `quad_store`'s routed form stays as perf/q8-tile-x4-store wrote it, one condition and one guarded store: a reshaped form with the same semantics moved the code of all 180 routed tiles and mids of the two int16 modules at equal registers.
+  `llmx_q4_k_tile16`'s dense form is held by `rocm-isa` but no Qwen4 file launches it, so it has no model timing.
+
 ## Q8_0 routed tiles store whole lines (2026-12-07, branch perf/q8-tile-x4-store on main 84a262c69; lands as two commits, the failing test and then the change, by fast-forward)
 
 - **Goal:** the prompt pass of Qwen4-35B-A3B Q8_0 on two MI50s spent its routed down in `llmx_q8_0_routed_tile8` bound by output stores: each thread wrote its four adjacent outputs of a row as four 4-byte stores, a quarter of four 64-byte lines each, where the K-quant routed tiles already wrote one 16-byte store.

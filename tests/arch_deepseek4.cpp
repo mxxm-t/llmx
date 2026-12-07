@@ -1119,7 +1119,7 @@ std::unique_ptr<infer::Model> beside_groups(const infer::ModelWeights& w, size_t
     return std::make_unique<infer::Model>(w, std::move(backends), placement, options);
 }
 
-// A group of two CPUs whose Engram tables at layers 1 and 4 are split by rows (Model::group_lookup) gives a whole copy's bits on a cut pass of 256 rows and the decode steps after it.
+// A group of two CPUs whose Engram tables at layers 1 and 4 are split by rows (Model::group_lookup) gives a whole copy's bits on a cut pass of 1024 rows and the decode steps after it.
 // A token reads 6 rows of 32 floats and the group sums the residual's 256, so a pass's rows fit one of the sum's chunks; qwen4exp-model --split-lookup holds the chunk edges.
 void split_engram(const infer::ModelWeights& w, size_t L) {
     infer::ModelPlan plan = infer::plan_model(w);
@@ -1136,7 +1136,7 @@ void split_engram(const infer::ModelWeights& w, size_t L) {
                     ++split;
                 }
     require(split == golden.engram_layers.size(), "each Engram layer's table is split by rows");
-    const size_t V = size_t(golden["vocab_size"]), n = 256;
+    const size_t V = size_t(golden["vocab_size"]), n = 1024;
     std::vector<uint32_t> ids(n + 3);
     for (size_t i = 0; i < ids.size(); ++i) ids[i] = uint32_t((i * 2654435761u >> 9) % V);
     for (backend::Dtype dtype : {backend::Dtype::f32, backend::Dtype::f16, backend::Dtype::int8}) {
@@ -1166,15 +1166,15 @@ void split_engram(const infer::ModelWeights& w, size_t L) {
             if (std::memcmp(&got[i], &want[i], sizeof(float)))
                 throw std::runtime_error(label + ": logits row " + std::to_string(i / V) + " differs from a whole copy on each member (" + std::to_string(got[i]) + " vs " +
                                          std::to_string(want[i]) + ")");
-        check_cut_passes(*split_model, a[0]->below, 256);
+        check_cut_passes(*split_model, a[0]->below, a[0]->sends, 512, 1024);
         require(true, label + ": a cut pass and 3 decode steps give a whole copy's bits");
     }
 }
 
-// A pass of 256 rows over two stages, the second paced a layer a call as the server records it beside replies.
+// A pass of 1024 rows over two stages, the second paced a layer a call as the server records it beside replies.
 // The first stage cuts it, the second cuts it at the same row in as many calls as it has layers, and every logits row is the pass's recorded whole.
 void paced_cut(infer::Model& model, BesideCpu& first, BesideCpu& second, size_t paced_layers) {
-    const size_t V = model.n_vocab(), n = 256;
+    const size_t V = model.n_vocab(), n = 1024;
     std::vector<uint32_t> ids(n);
     for (size_t i = 0; i < n; ++i) ids[i] = uint32_t((i * 2654435761u >> 7) % V);
     std::vector<float> logits(n * V);
@@ -1204,26 +1204,25 @@ void paced_cut(infer::Model& model, BesideCpu& first, BesideCpu& second, size_t 
     }
 }
 
-// On the file widened to 1024 tokens a pass a group cuts in two parts gives the whole pass's bytes and decode from no history, after 37 tokens beside another sequence, and on a fork's first pass across every window ring's wrap.
+// On the file widened to 2048 tokens a pass a group cuts in two parts gives the whole pass's bytes and decode from no history, after 37 tokens beside another sequence, and on a fork's first pass across every window ring's wrap.
 // Over two stages, which carry pooled rows and picks between them, no stage cuts where the second group's sums never copy beside, and both cut where the second is paced a layer a call.
 void cut_passes(const std::string& path) {
     gguf::GGUFModel m = gguf::read_gguf(path);
     gguf::map_payload(m);
     for (auto& [key, value] : m.kv)
-        if (key == P + "context_length") value.u = 1024;
+        if (key == P + "context_length") value.u = 2048;
     const size_t window = golden["window_size"], L = size_t(config_of(m).n_layer);
     require(window == 128, "the fixture's 128-row window, whose ring of 256 rows the shapes below wrap");
     const infer::ModelWeights w = infer::gguf_weights(m);
     std::vector<std::shared_ptr<BesideCpu>> one;
     auto model = beside_groups(w, L, 1, one);
-    check_cut_passes(*model, one[0]->below, 256);
-    require(*one[0]->sends > 0, "a group whose sums copy beside its work cut no pass");
-    // Forks sit on the CPU's 128-token blocks: after 128 tokens a 384-row pass wraps the ring inside its first part and a 256-row one at the cut, and after 384 the fork reads a wrapped ring.
-    for (const auto& [history, rows] : {std::pair<size_t, size_t>{128, 384}, {128, 256}, {384, 256}}) check_cut_fork(*model, one[0]->below, one[0]->sends, history, rows);
+    check_cut_passes(*model, one[0]->below, one[0]->sends, 512, 1024);
+    // Forks sit on the CPU's 128-token blocks and a routed pass cuts only from 896 rows: after 128 tokens an 896-row pass wraps the ring inside its first part, after 512 a 1024-row one at the cut, and after 384 the fork reads a wrapped ring.
+    for (const auto& [history, rows] : {std::pair<size_t, size_t>{128, 896}, {512, 1024}, {384, 896}}) check_cut_fork(*model, one[0]->below, one[0]->sends, history, rows);
     std::vector<std::shared_ptr<BesideCpu>> two;
     auto staged = beside_groups(w, L, 2, two);
     *two[2]->below = *two[3]->below = 0;
-    check_cut_passes(*staged, two[0]->below, 256);
+    check_cut_passes(*staged, two[0]->below, {}, 512, 1024);
     require(*two[0]->sends == 0 && *two[2]->sends == 0, "a stage whose group cannot cut keeps every stage of the pass whole");
     paced_cut(*staged, *two[0], *two[2], L - L / 2);
     split_engram(w, L);
@@ -2197,12 +2196,11 @@ void dspark_window(const gguf::GGUFModel& joined, size_t taps, size_t B) {
 // A group of two CPUs with the drafter cuts a prompt pass as a device group does: the cut parts write the whole pass's taps, so the context rows and the drafter's window rings are the same state bytes (tests/cut_passes.hpp).
 void dspark_cut(const gguf::GGUFModel& joined) {
     gguf::GGUFModel longer = joined;
-    put(longer, P + "context_length", scalar(gguf::V_UINT32, 1024));
+    put(longer, P + "context_length", scalar(gguf::V_UINT32, 2048));
     const infer::ModelWeights jw = infer::gguf_weights(longer);
     std::vector<std::shared_ptr<BesideCpu>> one;
     auto model = beside_groups(jw, size_t(config_of(longer).n_layer), 1, one);
-    check_cut_passes(*model, one[0]->below, 256);
-    require(*one[0]->sends > 0, "a group with the drafter whose sums copy beside its work cut no pass");
+    check_cut_passes(*model, one[0]->below, one[0]->sends, 512, 1024);
     std::cout << "arch-deepseek4: with the DSpark drafter a pass cut in two parts gives the whole pass's logits, KV and state bytes and decode on a group of two CPUs\n";
 }
 

@@ -2178,6 +2178,8 @@ private:
                    int layer = -1, Part joins = Part::ffn);
     // The fewest rows of a prompt pass a tensor group cuts in two parts (cut_row), measured on a 2x2 group (docs/STATUS.md, perf/ts-copy-queue).
     static constexpr size_t kCutRows = 128;
+    // The most rows the smaller part of a routed model's cut may hold where the pass is recorded whole, since each part reads every expert it hits again (docs/TENSOR-SPLIT.md, section 4.3).
+    static constexpr size_t kRoutedWholeRows = 384;
     size_t cut_row(ExecContext& ctx, const Pass& p) const;
     void cut_parts(ExecContext& ctx, const Pass& p, size_t g, size_t cut, PassPart* parts) const;
     Step narrow(Step s, PassPart& q, size_t m, int l) const;

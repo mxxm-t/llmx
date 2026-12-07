@@ -88,7 +88,7 @@ infer::ModelOptions model_options(size_t state_slots = 1, size_t checkpoints = 0
     infer::ModelOptions result;
     result.dtype = backend::Dtype::f32;
     result.kv_k = result.kv_v = backend::KVType::f32;
-    result.kv_tokens = 1024;
+    result.kv_tokens = 2048;
     result.state_slots = state_slots;
     result.checkpoint_slots = checkpoints;
     result.mark_slots = marks;
@@ -1395,7 +1395,7 @@ bool split_lookup_cut_checks(const std::string& gguf_path, const std::string& de
     gguf::GGUFModel file = gguf::read_gguf(gguf_path);
     gguf::map_payload(file);
     for (auto& [key, value] : file.kv)
-        if (key == "qwen4exp.context_length") value.u = 1024;
+        if (key == "qwen4exp.context_length") value.u = 2048;
     PaddedSharedWeights wide = pad_shared_expert_for_tensor_group(views(file), file);
     infer::ModelPlan plan = infer::plan_model(wide.weights);
     size_t layer = plan.layers.size();
@@ -1419,13 +1419,13 @@ bool split_lookup_cut_checks(const std::string& gguf_path, const std::string& de
         if (below) *below = first->below;
         return std::vector<backend::BackendPtr>{first, second};
     };
-    // A device group cuts the pass, at row 128 of its 300, only where both parts' sums copy beside its work (Model::cut_row); one that records it whole never sums the table's rows between lanes.
-    const size_t n = 300;
+    // A device group cuts the pass, at row 512 of its 1024 as a routed part must exceed 384 rows, only where both parts' sums copy beside its work (Model::cut_row); one that records it whole never sums the table's rows between lanes.
+    const size_t n = 1024;
     if (device != "cpu") {
         const auto probe = tensor_group_backends(device);
         const size_t sw = infer::sum_width(plan);
         const auto sum = probe[0]->join({probe[0].get(), probe[1].get()}, n, sw);
-        if (!sum || !sum->copies_beside((n - 128) * sw) || !sum->copies_beside(128 * sw)) {
+        if (!sum || !sum->copies_beside((n - 512) * sw) || !sum->copies_beside(512 * sw)) {
             std::cout << "SKIP: split lookup: the device group " << device << " copies no sum beside its work, so it cuts no pass; on RADV run with RADV_PERFTEST=transfer_queue\n";
             return false;
         }
@@ -1455,9 +1455,9 @@ bool split_lookup_cut_checks(const std::string& gguf_path, const std::string& de
         const std::vector<float> whole = run(copy);
         for (size_t i = 0; i < got.size(); ++i)
             if (std::memcmp(&got[i], &whole[i], sizeof(float)))
-                throw std::runtime_error(label + ": a cut pass of 300 rows differs from a whole copy on each member at row " + std::to_string(i / V) +
+                throw std::runtime_error(label + ": a cut pass of 1024 rows differs from a whole copy on each member at row " + std::to_string(i / V) +
                                          " (" + std::to_string(got[i]) + " vs " + std::to_string(whole[i]) + ")");
-        check_cut_passes(split, below);
+        check_cut_passes(split, below, sends, 512, 1024);
         std::cout << label << ": a cut pass gives the bits of a whole copy\n";
     }
     return true;
@@ -1533,7 +1533,7 @@ int main(int argc, char** argv) {
                 gguf::GGUFModel longer = gguf::read_gguf(gguf_path);
                 gguf::map_payload(longer);
                 for (auto& [key, value] : longer.kv)
-                    if (key == "qwen4exp.context_length") value.u = 1024;
+                    if (key == "qwen4exp.context_length") value.u = 2048;
                 PaddedSharedWeights wide = pad_shared_expert_for_tensor_group(views(longer), longer);
                 // On the CPU its collectives are said to copy beside the work, so the CPU's group cuts as a device's does; a device group cuts where its members have a copy queue.
                 std::vector<backend::BackendPtr> group = tensor_group_backends(device);
@@ -1547,10 +1547,9 @@ int main(int argc, char** argv) {
                     group = {first, second};
                 }
                 infer::Model cutting(wide.weights, group, tensor_placement(), model_options(2, 2));
-                check_cut_passes(cutting, below);
-                if (sends && !*sends) throw std::runtime_error("a group whose sums copy beside its work cut no pass");
+                check_cut_passes(cutting, below, sends, 512, 1024);
                 // A fork's first pass, cut inside its entry, reads its source's checkpoint in the first part and its own state in the second.
-                if (below) check_cut_fork(cutting, below, sends, 128, 256);
+                if (below) check_cut_fork(cutting, below, sends, 128, 896);
                 std::cout << "qwen4exp tensor width 2: a pass cut in two parts gives the whole pass's bits\n";
             }
             std::cout << "qwen4exp tensor width 2: " << cases.size()

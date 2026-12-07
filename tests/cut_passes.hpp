@@ -1,5 +1,6 @@
 #pragma once
 // A pass a tensor group cuts in two parts (Model::cut_row) against the same pass recorded whole, for the model tests of each architecture that runs on a group.
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <limits>
@@ -95,18 +96,24 @@ struct BesideCpu final : backend::CpuBackend {
     }
 };
 
-// A pass a group model cuts, ending at token 256 from no history and after 37, against the same rows beside a one-token entry of another sequence: logits, KV and state bytes and the decode after.
-// Where `below` is BesideCpu's bound the second arm records whole and two sequences are cut inside the second entry and at their boundary, else both arms cut; a state model needs two state slots.
-inline void check_cut_passes(infer::Model& model, const std::shared_ptr<size_t>& below = {}, size_t first = 128) {
+// A pass a group model cuts, ending at token `end` from no history and after 37, against the same rows beside a one-token entry of another sequence: logits, KV and state bytes and the decode after.
+// Where `below` is BesideCpu's bound the second arm records whole and two sequences are cut inside the second entry and at their boundary, else both arms cut; given `sends`, each cut arm must send and each whole arm not.
+inline void check_cut_passes(infer::Model& model, const std::shared_ptr<size_t>& below = {}, const std::shared_ptr<size_t>& sends = {}, size_t first = 128, size_t end = 256) {
+    // A state model needs two state slots, and a routed one shapes whose smaller part exceeds Model::kRoutedWholeRows, so that they cut.
     const size_t bound = below ? *below : 0;
     const auto whole = [&](bool on) {
         if (below) *below = on ? 0 : bound;
     };
+    const auto counted = [&](infer::ExecContext& x, const infer::BatchEntry* e, size_t entries, bool cut, const std::string& shape) {
+        const size_t before = sends ? *sends : 0;
+        model.forward(x, e, entries);
+        if (sends && below && (*sends > before) != cut) throw std::runtime_error(std::string(cut ? "a pass that should be cut was recorded whole" : "a pass recorded whole sent a cut part's sums") + shape);
+    };
     const size_t V = model.n_vocab();
-    std::vector<uint32_t> ids(2 * first + 128);
+    std::vector<uint32_t> ids(std::max(2 * first + 128, end + 1));
     for (size_t i = 0; i < ids.size(); ++i) ids[i] = uint32_t((i * 2654435761u >> 7) % V);
     for (size_t history : {size_t(0), size_t(37)}) {
-        const size_t n = 256 - history;
+        const size_t n = end - history;
         const std::string after = " after a history of " + std::to_string(history);
         std::vector<float> logits(n * V), decode(V);
         std::vector<uint8_t> bytes;
@@ -122,7 +129,7 @@ inline void check_cut_passes(infer::Model& model, const std::shared_ptr<size_t>&
             e[0].every_logits = true;
             e[0].keep = model.keeps_state();
             whole(!cut);
-            model.forward(x, e, cut ? 1 : 2);
+            counted(x, e, cut ? 1 : 2, cut, after);
             whole(false);
             for (size_t r = 0; r < n; ++r) {
                 if (cut) std::memcpy(logits.data() + r * V, x.logits(r), V * sizeof(float));
@@ -156,7 +163,7 @@ inline void check_cut_passes(infer::Model& model, const std::shared_ptr<size_t>&
                 entry.keep = model.keeps_state();
             }
             whole(!cut);
-            model.forward(x, e, 2);
+            counted(x, e, 2, cut, shape);
             whole(false);
             for (size_t r = 0; r < rows; ++r) {
                 if (cut) std::memcpy(logits.data() + r * V, x.logits(r), V * sizeof(float));

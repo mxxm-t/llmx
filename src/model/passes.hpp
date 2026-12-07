@@ -1254,7 +1254,7 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
     stage_submit(ctx, p, s, g);
 }
 
-// Where a pass of kCutRows rows or more has both parts' sums copy beside the work on every group stage, the row each cuts it at, at or below the middle, or 0 where each records it whole (docs/TENSOR-SPLIT.md, section 4.3).
+// Where a pass of kCutRows rows or more, a routed model's smaller part above kRoutedWholeRows, has both parts' sums copy beside the work on every group stage, the row each cuts it at, or 0 (docs/TENSOR-SPLIT.md, section 4.3).
 // The row is an entry's end or 64-row grid step of the entry it falls in, so each entry keeps its recurrent layers' chunks and its extent, and so its row class; it falls on a whole unit of four floats at any width.
 inline size_t Model::cut_row(ExecContext& ctx, const Pass& p) const {
     constexpr size_t kGrid = 64;
@@ -1271,6 +1271,7 @@ inline size_t Model::cut_row(ExecContext& ctx, const Pass& p) const {
         start = r.end;
     }
     if (cut < kGrid || p.rows - cut < kGrid) return 0;
+    if (plan_.widths.routed && cut <= kRoutedWholeRows) return 0;
     for (const Stage& st : stages_) {
         const backend::Collective& sum = *ctx.collectives[st.device];
         if (!sum.copies_beside((p.rows - cut) * sum_width(plan_)) || !sum.copies_beside(cut * sum_width(plan_))) return 0;

@@ -178,6 +178,52 @@ void store_checks(const std::filesystem::path& dir) {
 #endif
 }
 
+// A whole table held in plain host memory (--lookup-storage host): read once over several chunks from an unaligned offset, counted as host bytes, then every row copied from memory.
+void whole_checks(const std::filesystem::path& dir, bool direct) {
+    const size_t row_bytes = quant::row_bytes(quant::GGML_TYPE_Q8_0, 160), rows = 2 * infer::WeightRows::kWholeChunk / row_bytes + 77;
+    const auto v1 = payload(rows, row_bytes);
+    std::vector<uint8_t> file(37, 0xa5);
+    file.insert(file.end(), v1.begin(), v1.end());
+    file.insert(file.end(), 29, 0x5a);
+    const auto path = dir / (direct ? "weight-rows-whole-direct.bin" : "weight-rows-whole.bin");
+    save(path, file);
+    auto reader = std::make_shared<const format::FileReader>(path.u8string(), direct);
+    const infer::WeightRows table(quant::GGML_TYPE_Q8_0, 160, rows, reader, 37, v1.size());
+    const size_t windows = direct ? infer::WeightRows::kReadThreads * reader->granule() : 0;
+    table.hold_all();
+    require(table.store_bytes() == 0 && table.host_bytes() == v1.size() + 2 * reader->granule(), "a whole table does not count its bytes once");
+    bool early = false;
+    try { read_now(table, {0}); }
+    catch (const std::logic_error&) { early = true; }
+    require(early, "a whole table gave rows before it was read");
+    // A store set after hold_all replaces the whole table, as a later placement that does not choose host leaves the shared table.
+    table.hold(0);
+    require(table.host_bytes() == windows, "a store set after hold_all kept the whole table");
+    table.hold_all();
+    table.read_all(*reader);
+    std::vector<uint32_t> ids;
+    for (uint32_t r = 0; r < 3000; ++r) ids.push_back(uint32_t((size_t(r) * 7919) % rows));
+    ids.push_back(uint32_t(rows - 1));
+    ids.push_back(0);
+    check_rows(table, v1, row_bytes, ids, ids.size());
+    // Both sides of the copy start makes itself: the most rows within kInlineBytes, one more, and the large read above on the readers.
+    const size_t inline_rows = infer::WeightRows::kInlineBytes / row_bytes;
+    require(inline_rows >= 2 && ids.size() * row_bytes > infer::WeightRows::kInlineBytes, "the whole table's checks miss a side of kInlineBytes");
+    const std::vector<uint32_t> edge(ids.begin(), ids.begin() + std::ptrdiff_t(inline_rows)), past(ids.begin(), ids.begin() + std::ptrdiff_t(inline_rows + 1));
+    check_rows(table, v1, row_bytes, edge, edge.size());
+    check_rows(table, v1, row_bytes, past, past.size());
+    check_rows(table, v1, row_bytes, {uint32_t(rows - 1), 3, uint32_t(rows - 1)}, 3);
+#if !defined(_WIN32)
+    auto v2 = v1;
+    for (auto& b : v2) b ^= 0xff;
+    std::vector<uint8_t> changed(37, 0xa5);
+    changed.insert(changed.end(), v2.begin(), v2.end());
+    save(path, changed);
+    require(rows_of(read_now(table, ids), v1, ids, row_bytes) == ids.size(), "a whole table read a row from the file after read_all");
+    require(rows_of(read_now(table, edge), v1, edge, row_bytes) == edge.size(), "a whole table's few rows were read from the file after read_all");
+#endif
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -308,6 +354,7 @@ int main(int argc, char** argv) {
         }
 
         store_checks(dir);
+        whole_checks(dir, false);
 
         // Many spans, more than the read threads, each read into its own place: a table of 600 rows asked for every third row and some twice.
         {
@@ -393,6 +440,7 @@ int main(int argc, char** argv) {
                 const infer::WeightRows large_source(quant::GGML_TYPE_Q8_0, columns, 2, large_reader, 11, large.size());
                 check_rows(large_source, large, large_row, {1, 0}, 2);
             }
+            whole_checks(dir, true);
             std::cout << "weight-rows: direct reads, granule " << direct->granule() << "\n";
         } catch (const format::DirectUnavailable& e) {
             require(std::string(e.what()).find((dir / "weight-rows-direct-eof.bin").u8string()) != std::string::npos,

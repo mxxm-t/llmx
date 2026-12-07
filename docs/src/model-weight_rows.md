@@ -7,7 +7,7 @@ preserve the stored bytes without dequantizing them.
 
 `Scratch` reserves raw row storage, sorting indices and a request remap before a read.
 A file source owns its readers, one set a table: `kReadThreads - 1` threads, started at its first read, and for direct reads an aligned window of a granule for each of the `kReadThreads` readers. A table reads for one scratch at a time.
-`host_bytes` is the table's own host bytes, its store and those windows, `kReadThreads` granules for a direct source and none otherwise, which the fit counts once for the table (`LookupMemory::io_bytes`). A scratch's capacity limits the number of requested
+`host_bytes` is the table's own host bytes, its store or its whole table and those windows, `kReadThreads` granules for a direct source and none otherwise, which the fit counts once for the table (`LookupMemory::io_bytes`). A scratch's capacity limits the number of requested
 rows, including duplicates. Physical page allocations round up to whole pages.
 Concurrent reads use separate scratch objects. Scratch is compatible only with
 the same row layout.
@@ -15,6 +15,13 @@ the same row layout.
 `hold` gives the table a store of its hot rows within a number of host bytes, before its first read, or none for 0 (docs/CACHE-PLAN.md, section 9); placement gives it its share (`hold_rows` in [place](model-place.md)).
 The store packs its rows a slot each in an arena of host pages committed as slots fill, finds them through an open-addressing index of {row id, slot} at load 3/4 with linear probing and backward-shift deletion, and gives up a slot by CLOCK, one reference byte a slot.
 `store_bytes_for` is what a store of so many slots takes in all, each part in whole pages, `store_slots_within` the most slots a size holds, and `store_bytes` the table's store.
+`hold_all` holds the whole table in place of a store, before its first read (`--lookup-storage host`), and a later `hold` sets a store in its place, so a table shared by several placements holds what the last one chose; the fit gives up stores with `hold(0)` only where one is held.
+`read_all` reads it into ordinary host pages (`core::HostPages`) on threads of its own, `kWholeChunk` bytes rounded up to the granule a reader at a time, through the reader the loader passes, holding the readers' mutex only to check and to publish; the loader starts it once the device weights' stream has chosen its read mode, reads it direct when the stream reads around the file cache, and waits for it as the load ends (`docs/src/inference-load.md`).
+A direct reader reads straight into the table's pages, whose first page carries the table's offset within the granule, so no window or copy is needed; each chunk's pages are populated (`HostPages::populate`) just before its read, which a microbenchmark of the 21.76 GB Qwen4 table on four CPUs measured at 15.1 and 8.6 s against 22.1 and 16.8 s for a direct read faulting its pages itself. Populating before a buffered read, or the whole buffer at once, was slower.
+A whole table counts its bytes and two granules of alignment slack; it has no windows.
+From then on every row is copied from memory and none read from the file, and a `start` before it throws.
+A `start` whose distinct rows come to at most `kInlineBytes` (64 KiB), a decode step's few rows, copies them on the calling thread with no task and no readers, which on a loaded host cost more than the copy; a larger read, a prompt chunk's, is dealt to the readers as a file table's is.
+The memory is never registered with a device: a host table registered with the devices let the kernel's page moves stop them (docs/STATUS.md, Lookup tables in host memory).
 
 A read is `start` then `finish`, which a stage calls apart, across the layers before the one that uses the rows.
 `start` validates the request before changing output, sorts and deduplicates row IDs, and reads contiguous runs together.
@@ -37,6 +44,7 @@ read window, concurrent reads, and direct I/O where the filesystem supports it.
 It checks a read started ahead against the file's rows, `finish` without a start refused, a start that fails after its checks leaving `finish` refusing, a start over an abandoned read, a scratch dropped with its read in flight, and a table of 600 rows read at every third row and some twice, more runs than readers.
 On POSIX it truncates an open source and requires a short-read failure, at `finish` for a read started ahead.
 The store's checks: its real bytes and the slots a size holds; a held table's rows; and on POSIX, rewriting the file between reads, a held row read from memory, the store kept to its slots with a read's own rows kept and older ones given up by CLOCK, every row read from the file once it holds none, and nothing published by a read that failed.
+A whole table's checks, buffered and direct: its bytes counted once, a read before `read_all` refused, `hold(0)` replacing it, its rows over three chunks from an unaligned offset, reads at the most rows within `kInlineBytes` and one more, and on POSIX its rows from memory after the file is rewritten.
 
 ## Runtime integration
 

@@ -1638,6 +1638,30 @@ void lookup_storage_planned() {
     catch (const std::runtime_error& e) { device_short = std::string(e.what()).find("does not fit the devices' free memory even without its KV") != std::string::npos; }
     require(device_short && device->allocations == 0 && device->adoptions == 0,
             "explicit device lookup storage on a device it does not fit was not refused by the fit before allocation");
+    // A table in host memory takes no device memory, so a device short of it still places it there; it holds the whole table and no store, and a tensor group copies its rows as a file table's.
+    request.lookup_storage = infer::LookupStorage::host;
+    const auto in_host = infer::plan_placement(weights, {device}, request, options, candidates);
+    require(in_host.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::host} && source->store_bytes() == 0 &&
+                source->host_bytes() >= source->bytes() && device->allocations == 0 && device->adoptions == 0,
+            "explicit host lookup storage on a device short of the table was refused, held a store instead of the table or allocated while planning");
+    {
+        std::vector<backend::BackendPtr> members;
+        for (int i = 0; i < 2; ++i) {
+            auto member = std::make_shared<PlanningDevice>();
+            member->room = size_t(8) << 20;
+            member->copying = true;
+            member->set_threads(1);
+            members.push_back(member);
+        }
+        infer::PlacementRequest group = request;
+        group.names = {"a", "b"};
+        group.width = 2;
+        const auto split = infer::plan_placement(weights, members, group, options, candidates);
+        bool rows = false;
+        for (const infer::Role& role : split.architecture.layers[0].roles) rows = rows || (role.tensor == tensor && role.shard.axis == infer::Axis::rows);
+        require(split.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::host} && !rows,
+                "a tensor group split a host lookup table by rows");
+    }
 
     // Beside an unused host device, automatic storage still reads a table that fits no device from its file.
     auto host = std::make_shared<SizedDevice>();
@@ -1664,7 +1688,7 @@ void lookup_storage_planned() {
             "invalid lookup candidates reached a placement probe");
     const auto wrong = table_source(quant::GGML_TYPE_F32, columns / 2, rows * 2, weights.tensors[tensor].data, weights.tensors[tensor].bytes);
     require(refused({{tensor, wrong}}), "a lookup source with another row geometry reached a placement probe");
-    for (infer::LookupStorage storage : {infer::LookupStorage::automatic, infer::LookupStorage::device, infer::LookupStorage::file})
+    for (infer::LookupStorage storage : {infer::LookupStorage::automatic, infer::LookupStorage::device, infer::LookupStorage::file, infer::LookupStorage::host})
         require(infer::lookup_storage_of(infer::lookup_storage_name(storage)) == storage, "lookup storage policy names do not round trip");
 
     // A one-row table fits where a large pass's packed row capacity does not, so residency must be considered before requiring that capacity.

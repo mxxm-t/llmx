@@ -91,6 +91,7 @@ ROWS = [
     ("expert-cache", "generate", G + ["--cpu-moe", "--expert-cache", "1mb"], by(cpu=refuses("--expert-cache"), other=elsewhere("moe", "--expert-cache")), "base", False),
     ("lookup-file", "generate", G + ["--lookup-storage", "file"], by(lookup=works(r"^lookup reads|^load:"), other=refuses("--lookup-storage")), "base", False),
     ("lookup-device", "generate", G + ["--lookup-storage", "device"], by(lookup=equal("base"), other=refuses("--lookup-storage")), "base", False),
+    ("lookup-host", "generate", G + ["--lookup-storage", "host"], by(lookup=works(r"^lookup table .*: host"), other=refuses("--lookup-storage")), "base", False),
     ("drafter-lookup", "generate", G + ["--drafter", "lookup"], works(r"^drafts kept"), "base", False),
     ("drafter-off", "generate", G + ["--drafter", "off"], equal("base"), "base", False),
     ("drafter-embedded", "generate", G + ["--drafter", "embedded"], by(mtp=works(r"^drafts kept"), other=refuses("embedded drafter")), "base", False),

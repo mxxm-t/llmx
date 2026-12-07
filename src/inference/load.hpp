@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <exception>
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -581,6 +582,18 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     }
     std::vector<char> external = resident;
     for (size_t i : every) external[i] |= composite[i];
+    // A host table is read on its own readers beside the device weights' stream, started once the stream's read mode is known, and waited for as the load ends.
+    std::vector<std::pair<std::shared_ptr<const WeightRows>, size_t>> held;
+    size_t held_bytes = 0;
+    std::vector<std::future<void>> wholes;
+    // Read around the file cache with the stream, since the table is a private copy the cache cannot hold for it.
+    const auto read_tables = [&](bool around) {
+        for (const auto& [rows, f] : held) {
+            std::shared_ptr<const format::FileReader> through = readers[f];
+            if (around && !through->direct()) through = detail::open_reader(paths[f], true);
+            wholes.push_back(std::async(std::launch::async, [rows = rows, through] { rows->read_all(*through); }));
+        }
+    };
     for (size_t n = 0; n < lookups.size(); ++n) {
         const size_t i = lookups[n].tensor;
         TensorView& t = weights.tensors[i];
@@ -588,13 +601,19 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         for (const LayerPlan& layer : placement->architecture.layers)
             for (const Role& role : layer.roles) split = split || (role.tensor == i && role.shard.axis == Axis::rows);
         const std::string why = n < placement->lookup_why.size() && !placement->lookup_why[n].empty() ? " (" + placement->lookup_why[n] + ")" : "";
-        std::fprintf(stderr, "lookup table %s: %s%s\n", file.tensors[i].name.c_str(),
-                     placement->lookups[n] == LookupStorage::file ? "file" : split ? "device, rows split over the tensor group" : "device", why.c_str());
-        if (placement->lookups[n] == LookupStorage::device) continue;
+        const LookupStorage storage = placement->lookups[n];
+        std::fprintf(stderr, "lookup table %s: %s%s%s\n", file.tensors[i].name.c_str(), lookup_storage_name(storage),
+                     storage == LookupStorage::device && split ? ", rows split over the tensor group" : "", why.c_str());
+        if (storage == LookupStorage::device) continue;
         external[i] = 1;
         // In every mode the rows are read through the table's readers from the file's reader, direct under direct and buffered otherwise, never from a mapping.
         t.row_source = lookups[n].file;
         t.data = nullptr;
+        if (storage == LookupStorage::host) {
+            const format::FileSpan span = file.span(i);
+            held.push_back({lookups[n].file, file_index(span.file)});
+            held_bytes += span.bytes;
+        }
     }
     // Source roles' bytes, read from their spans in every mode for fill_tables and never placed; they go when the load ends (docs/src/inference-load.md).
     std::vector<std::vector<uint8_t>> sources;
@@ -686,6 +705,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     // The model filled its tables from the sources as it was built and keeps no view of them.
     for (size_t i : source_tensors) weights.tensors[i].data = nullptr;
     sources.clear();
+    if (mode == LoadMode::mapped) read_tables(false);
     if (mode != LoadMode::mapped) {
         // Every weight has storage now, so a model that cannot be placed has failed before any weight is uploaded.
         // The payload the backends take, each tensor read once: copied weights streamed in file order, host-read ones read into the host's copy (direct), from which a device that also takes one is written, or warmed from the mapping after (auto).
@@ -717,8 +737,8 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         const size_t total = gguf::bytes_of(file, streamed) + gguf::bytes_of(file, hosted) + gguf::bytes_of(file, warmed) + gguf::bytes_of(file, made);
         size_t done = 0;
         if (progress && total) progress(0, total);
-        // auto reads around the file cache only when the load would not fit in it and the file system takes direct reads.
-        const bool around = mode == LoadMode::automatic && detail::reads_around(gguf::bytes_of(file, streamed), core::host_memory_available());
+        // auto reads around the file cache only when the load would not fit in it beside the host tables and the file system takes direct reads, decided before any table fills.
+        const bool around = mode == LoadMode::automatic && detail::reads_around(gguf::bytes_of(file, streamed) + held_bytes, core::host_memory_available());
         std::vector<size_t> file_of(file.tensors.size(), 0);
         std::vector<format::FileSpan> spans(file.tensors.size());
         std::vector<char> streamed_file(paths.size(), 0);
@@ -740,6 +760,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
                 if (!readers[f] || (around && !readers[f]->direct())) readers[f] = detail::open_reader(paths[f], around);
                 gguf::check_size(file, paths[f], readers[f]->size());
             }
+        read_tables(around);
         std::vector<size_t> granules(paths.size(), core::page_size());
         for (size_t f = 0; f < paths.size(); ++f)
             if (readers[f]) {
@@ -817,6 +838,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         for (size_t i = 0; i < plan.host_reads.size(); ++i)
             if (!plan.host_reads[i]) file.drop_pages(i);
     }
+    for (std::future<void>& whole : wholes) whole.get();
     return loaded;
 }
 

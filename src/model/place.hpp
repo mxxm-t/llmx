@@ -371,21 +371,23 @@ inline std::vector<size_t> one_root_order(const std::vector<std::string>& roots,
     return order;
 }
 
-enum class LookupStorage { automatic, device, file };
+// `host` reads a table's rows as `file` does, from the whole table held in plain host memory (WeightRows::hold_all) rather than from the file.
+enum class LookupStorage { automatic, device, file, host };
 
 inline const char* lookup_storage_name(LookupStorage storage) {
     switch (storage) {
     case LookupStorage::automatic: return "auto";
     case LookupStorage::device: return "device";
     case LookupStorage::file: return "file";
+    case LookupStorage::host: return "host";
     }
     throw std::invalid_argument("lookup storage: unknown policy");
 }
 
 inline LookupStorage lookup_storage_of(std::string_view name) {
-    for (LookupStorage storage : {LookupStorage::automatic, LookupStorage::device, LookupStorage::file})
+    for (LookupStorage storage : {LookupStorage::automatic, LookupStorage::device, LookupStorage::file, LookupStorage::host})
         if (lookup_storage_name(storage) == name) return storage;
-    throw std::invalid_argument("--lookup-storage: expected auto, device or file");
+    throw std::invalid_argument("--lookup-storage: expected auto, device, file or host");
 }
 
 // A loader's bounded source for one declared lookup tensor; placement chooses storage before the loader materializes any whole table.
@@ -393,6 +395,11 @@ struct LookupCandidate {
     size_t tensor;
     std::shared_ptr<const WeightRows> file;
 };
+
+// A tensor's view under a chosen storage: rows through its WeightRows, from the file or host memory, or a whole table on the devices.
+inline void store_lookup(TensorView& t, LookupStorage storage, const std::shared_ptr<const WeightRows>& file) {
+    t.row_source = storage == LookupStorage::device ? nullptr : file;
+}
 
 // The tokens whose distinct rows a table's hot-row store holds at most: where LRU met the unbounded hit rate on the measured row trace (docs/CACHE-PLAN.md, section 9).
 inline constexpr size_t kRowStoreTokens = 1500000;
@@ -1083,8 +1090,10 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             throw std::runtime_error("placement: lookup source does not match tensor: " + tensor.name);
         bounded->tensors[candidate.tensor].row_source = candidate.file;
     }
-    // A table the request puts on the devices reads nothing from its file, so only the others hold rows.
-    if (request.lookup_storage != LookupStorage::device) hold_rows(plan, candidates, request.host_budget, host_room);
+    // A table the request puts on the devices reads nothing from its file and one in host memory holds all its rows, so only the others hold hot rows.
+    if (request.lookup_storage == LookupStorage::host)
+        for (const LookupCandidate& c : candidates) c.file->hold_all();
+    else if (request.lookup_storage != LookupStorage::device) hold_rows(plan, candidates, request.host_budget, host_room);
     // A width the model's shards cannot take is refused by its name here, before the fit reads a member's shards, and so is a malformed split.
     shard::check_plan(plan, weights.tensors, request.width);
     check_split(backends.size() / request.width, request.shares);
@@ -1133,10 +1142,10 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     PlannedModel placed;
     placed.architecture = plan;
     placed.lookups.assign(candidates.size(), LookupStorage::file);
-    if (request.lookup_storage == LookupStorage::device)
+    if (request.lookup_storage == LookupStorage::device || request.lookup_storage == LookupStorage::host)
         for (size_t i = 0; i < candidates.size(); ++i) {
-            bounded->tensors[candidates[i].tensor].row_source.reset();
-            placed.lookups[i] = LookupStorage::device;
+            store_lookup(bounded->tensors[candidates[i].tensor], request.lookup_storage, candidates[i].file);
+            placed.lookups[i] = request.lookup_storage;
         }
     std::optional<ModelWeights> resident;
     if (!candidates.empty() && request.lookup_storage == LookupStorage::automatic) {
@@ -1284,8 +1293,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         };
         const auto lookup_footprint = [&] {
             ModelWeights choice = *bounded;
-            for (size_t i = 0; i < candidates.size(); ++i)
-                choice.tensors[candidates[i].tensor].row_source = placed.lookups[i] == LookupStorage::device ? nullptr : candidates[i].file;
+            for (size_t i = 0; i < candidates.size(); ++i) store_lookup(choice.tensors[candidates[i].tensor], placed.lookups[i], candidates[i].file);
             Footprint fp = fit_footprint(choice, held, options, request);
             fp.host_state = backend::size_add(fp.host_state, host_experts);
             return fp;
@@ -1318,9 +1326,9 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             for (size_t i = 0; i < candidates.size(); ++i) {
                 held[i] = candidates[i].file->store_bytes();
                 any = any || held[i];
-                candidates[i].file->hold(0);
             }
             if (!any) return false;
+            for (size_t i = 0; i < candidates.size(); ++i) candidates[i].file->hold(0);
             if (fits()) return true;
             for (size_t i = 0; i < candidates.size(); ++i) candidates[i].file->hold(held[i]);
             return false;
@@ -1371,15 +1379,20 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 throw std::runtime_error("placement: lookup storage " + std::string(lookup_storage_name(request.lookup_storage)) +
                                          " does not fit beside the KV budget of " + std::to_string(kv_tokens(plan, options)) + " tokens (" + why + ")");
         }
-        // A table on the devices reads nothing from its file, so it holds no rows in host memory.
-        for (size_t i = 0; i < candidates.size(); ++i)
-            if (placed.lookups[i] == LookupStorage::device) candidates[i].file->hold(0);
-            else split_rows(i, false);
+        // A table on the devices reads nothing from its file, so it holds no rows in host memory; one in host memory holds them all.
+        // Neither a host nor a file table is split by rows over a tensor group: each member copies its rows through the table's WeightRows.
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            if (placed.lookups[i] == LookupStorage::device) {
+                candidates[i].file->hold(0);
+                continue;
+            }
+            if (placed.lookups[i] == LookupStorage::host) candidates[i].file->hold_all();
+            split_rows(i, false);
+        }
         // The automatic budget then fills what the chosen tables leave; the floor stands where it cannot be fitted again.
         if (tables_first) {
             ModelWeights chosen = *bounded;
-            for (size_t i = 0; i < candidates.size(); ++i)
-                chosen.tensors[candidates[i].tensor].row_source = placed.lookups[i] == LookupStorage::device ? nullptr : candidates[i].file;
+            for (size_t i = 0; i < candidates.size(); ++i) store_lookup(chosen.tensors[candidates[i].tensor], placed.lookups[i], candidates[i].file);
             const ModelOptions floored = options;
             const std::vector<DeviceBudget> floor_read = budgets;
             const size_t floor_checkpoints = placed.checkpoint_kv_tokens;

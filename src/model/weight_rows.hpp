@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -20,11 +21,15 @@
 namespace infer {
 
 // Bounded immutable access to rows stored in their original GGUF format, read from the table's file on its own readers, started ahead of their use (start) and taken when needed (finish).
-// Its hot rows can be held in host memory (hold), where a row is copied from and never read from the file (docs/src/model-weight_rows.md).
+// Its hot rows can be held in host memory (hold), or the whole table (hold_all, read_all), where a row is copied from and never read from the file (docs/src/model-weight_rows.md).
 class WeightRows {
 public:
     // A cold row of a compressed file system costs a record's read and decompression, so a table's rows are read in parallel (docs/STATUS.md, Lookup rows read ahead).
     static constexpr size_t kReadThreads = 16;
+    // The span each reader reads at a time when read_all takes a whole table into host memory.
+    static constexpr size_t kWholeChunk = size_t(8) << 20;
+    // The most bytes of a whole table's rows that start copies itself, where a task and the readers' wakeups would cost more than the copy (docs/src/model-weight_rows.md).
+    static constexpr size_t kInlineBytes = size_t(64) << 10;
 
     struct Rows {
         // These views are borrowed from Scratch until its next read.
@@ -102,19 +107,60 @@ public:
         return lo;
     }
 
-    // Holds this table's hot rows in at most `bytes` of host memory from now on, none for 0; called before the table's first read.
+    // Holds this table's hot rows in at most `bytes` of host memory from now on, none for 0, in place of any whole table hold_all held; called before the table's first read.
     void hold(size_t bytes) const {
         std::lock_guard<std::mutex> lk(readers_->m);
         const size_t slots = std::min(rows_, store_slots_within(bytes, row_bytes_));
         readers_->store = slots ? std::make_unique<Store>(slots, row_bytes_) : nullptr;
+        readers_->all = false;
+        readers_->whole_rows.store(nullptr, std::memory_order_release);
+        readers_->whole = core::HostPages();
+    }
+    // Holds the whole table in plain host memory from now on, read there by read_all and every row copied from it, in place of a store; called before the table's first read.
+    void hold_all() const {
+        std::lock_guard<std::mutex> lk(readers_->m);
+        readers_->store = nullptr;
+        readers_->all = true;
+    }
+    // Reads the whole table held by hold_all into host memory through `through`, the table's file opened as the load reads it, on threads of its own, a chunk a reader at a time.
+    // A direct reader reads straight into the buffer, whose first page carries the table's offset within its granule, each chunk's pages populated just before its read (docs/src/model-weight_rows.md).
+    void read_all(const format::FileReader& through) const {
+        {
+            std::lock_guard<std::mutex> lk(readers_->m);
+            if (!readers_->all) throw std::logic_error("weight rows: read_all without hold_all");
+            if (readers_->whole.data() || !bytes_) return;
+        }
+        const bool direct = through.direct();
+        const size_t g = direct ? through.granule() : 1, chunk = (kWholeChunk + g - 1) / g * g;
+        const uint64_t first = offset_ / g * g;
+        const size_t lead = size_t(offset_ - first), end = lead + bytes_, span = (end + g - 1) / g * g;
+        core::HostPages whole(span);
+        const size_t chunks = (span + chunk - 1) / chunk, lanes = std::min(chunks, kReadThreads);
+        core::JobThreads(lanes - 1).run(lanes, [&](size_t lane) {
+            for (size_t c = lane; c < chunks; c += lanes) {
+                const size_t at = c * chunk, n = std::min(chunk, span - at);
+                if (direct) whole.populate(at, n);
+                if (through.read(first + at, whole.data() + at, n) < std::min(n, end - at)) throw std::runtime_error("weight rows: short file read");
+            }
+        });
+        std::lock_guard<std::mutex> lk(readers_->m);
+        if (!readers_->all || readers_->whole.data()) return;
+        readers_->whole = std::move(whole);
+        readers_->whole_rows.store(readers_->whole.data() + lead, std::memory_order_release);
     }
     // The host bytes of the table's store (store_bytes_for).
     size_t store_bytes() const {
         std::lock_guard<std::mutex> lk(readers_->m);
         return readers_->store ? store_bytes_for(readers_->store->slots(), row_bytes_) : 0;
     }
-    // The table's own host bytes, which the fit counts once for the table: its store, and its I/O windows, a granule for each reader of a direct source and none for a buffered one, whose reads land in the rows.
+    // The table's own host bytes, which the fit counts once for the table: its store or the whole table, and its I/O windows, a granule for each reader of a direct source and none for a buffered one, whose reads land in the rows.
     size_t host_bytes() const {
+        bool all;
+        {
+            std::lock_guard<std::mutex> lk(readers_->m);
+            all = readers_->all;
+        }
+        if (all) return backend::size_add(bytes_, backend::size_mul(2, reader_->granule()));
         return backend::size_add(store_bytes(), reader_->direct() ? backend::size_mul(kReadThreads, reader_->granule()) : 0);
     }
 
@@ -151,12 +197,23 @@ public:
             scratch.remap_[scratch.order_[i]] = scratch.unique_count_ - 1;
         }
 
+        // A whole table's few rows, a decode step's, are copied here on the calling thread without its readers' mutex, since the table no longer changes once read.
+        const uint8_t* whole = readers_->whole_rows.load(std::memory_order_acquire);
+        if (whole && backend::size_mul(scratch.unique_count_, row_bytes_) <= kInlineBytes) {
+            for (size_t i = 0; i < scratch.unique_count_; ++i)
+                std::memcpy(scratch.raw_.data() + i * row_bytes_, whole + backend::size_mul(scratch.unique_[i], row_bytes_), row_bytes_);
+            scratch.started_ = true;
+            return;
+        }
+
         // The table reads for one scratch at a time, under its readers' mutex for the whole task: the store's lookups, the misses' file reads, then their publish, so no lookup meets a publish.
         // Contiguous missing ids are one span and each span one read, the spans dealt to the table's readers, the thread std::async starts among them.
         scratch.pending_ = std::async(std::launch::async, [readers = readers_, reader = reader_, offset = offset_, row_bytes = row_bytes_,
                                                            unique = scratch.unique_.data(), n = scratch.unique_count_, raw = scratch.raw_.data()] {
             std::lock_guard<std::mutex> lk(readers->m);
             Store* store = readers->store.get();
+            const uint8_t* whole = readers->whole_rows.load(std::memory_order_acquire);
+            if (readers->all && !whole) throw std::logic_error("weight rows: a whole table read before read_all");
             std::vector<char> held(n, 0);
             if (store)
                 for (size_t i = 0; i < n; ++i) {
@@ -179,7 +236,9 @@ public:
             const size_t lanes = std::min(spans.size(), kReadThreads);
             readers->threads->run(lanes, [&](size_t lane) {
                 for (size_t i = lane; i < spans.size(); i += lanes) {
-                    if (reader->direct())
+                    if (whole)
+                        std::memcpy(spans[i].destination, whole + (spans[i].source - offset), spans[i].bytes);
+                    else if (reader->direct())
                         format::read_aligned(*reader, spans[i].source, spans[i].destination, spans[i].bytes, readers->windows[lane].data(), reader->granule(), "weight rows");
                     else if (reader->read(spans[i].source, spans[i].destination, spans[i].bytes) != spans[i].bytes)
                         throw std::runtime_error("weight rows: short file read");
@@ -314,12 +373,17 @@ private:
         unsigned shift_;
     };
 
-    // A file table's readers: kReadThreads - 1 threads, started at the table's first read, beside the thread that starts it, for a direct source an aligned window of a granule each, and its store of hot rows.
+    // A file table's readers: kReadThreads - 1 threads, started at the table's first read, beside the thread that starts it, for a direct source an aligned window of a granule each, and its store of hot rows or its whole table.
+    // The whole table is ordinary host memory, never registered with a device, so the kernel may move its pages without stopping a device (docs/src/model-weight_rows.md).
     struct Readers {
         std::mutex m;
         std::unique_ptr<core::JobThreads> threads;
         std::vector<core::HostPages> windows;
         std::unique_ptr<Store> store;
+        bool all = false;
+        core::HostPages whole;
+        // The whole table's bytes once read_all has them, null before and after a hold gives them up.
+        std::atomic<const uint8_t*> whole_rows{nullptr};
     };
 
 

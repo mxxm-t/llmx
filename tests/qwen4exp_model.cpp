@@ -951,7 +951,7 @@ void loader_checks(const std::string& path, const std::string& device, const std
                 continue;
             }
         }
-        for (infer::LookupStorage storage : {infer::LookupStorage::automatic, infer::LookupStorage::device, infer::LookupStorage::file}) {
+        for (infer::LookupStorage storage : {infer::LookupStorage::automatic, infer::LookupStorage::device, infer::LookupStorage::file, infer::LookupStorage::host}) {
             auto loaded = std::make_unique<infer::LoadedModel>();
             loaded->file = gguf::read_gguf(path);
             infer::ModelWeights weights = views(loaded->file);
@@ -984,7 +984,8 @@ void loader_checks(const std::string& path, const std::string& device, const std
             loaded.reset();
             loaded = infer::load_model(path, {test_backend(device)}, request, model_options(), progress, mode);
             if (!loaded->tok) throw std::runtime_error("loader: missing tokenizer");
-            const bool external = storage == infer::LookupStorage::file;
+            // A host table is read through its WeightRows from the whole table in host memory, as a file table from its file, so both stage their rows.
+            const bool external = storage == infer::LookupStorage::file || storage == infer::LookupStorage::host;
             if (loaded->model->stage_reads(0) != external) throw std::runtime_error("loader: wrong table storage selected");
             const auto& topology = loaded->model->topology();
             if (topology.lookups.size() != 1) throw std::runtime_error("loader: topology lookup count is wrong");

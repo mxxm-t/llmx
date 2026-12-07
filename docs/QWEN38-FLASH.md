@@ -33,7 +33,7 @@ The CPU backend runs the complete graph, which the tiny fixtures check against H
 | CPU-only released model | Unqualified: BF16 decoding exists; released-file CPU corpus checks remain | Tiny full-graph CPU fixtures |
 | CPU experts beside Vulkan | `--n-cpu-moe` or `--cpu-moe` beside one device, through the existing placement | Tiny HF fixture with a witness of where the routed rows ran (`tests/qwen4exp_model.cpp`) |
 | Host experts streamed to Vulkan | `--moe-stream-from`, copying whole expert stacks into their windows | Tiny HF fixture with a witness of the window copies (`tests/qwen4exp_model.cpp`) |
-| Lookup table on the devices or read from its file | `--lookup-storage` `auto`, `device` or `file` (section 3) | Tiny HF fixture in every load mode and lookup storage; the released file qualified with its rows read from the file (section 6) |
+| Lookup table on the devices or read from its file | `--lookup-storage` `auto`, `device`, `file` or `host` (section 3) | Tiny HF fixture in every load mode and lookup storage; the released file qualified with its rows read from the file (section 6) |
 | Layer split | Yes | Tiny fixtures against one device; the released file on three stages of width-two groups (section 6) |
 | Tensor groups | `--tensor-width` 2 to 4; width 3 is refused on this model's vocabulary | Tiny CPU and MI50 tensor-group fixtures against HF; the released file on three stages of width-two groups (section 6) |
 | Follow-ups, multiple users, reset, cut and failure recovery | Yes, through the shared runtime and server | Tiny fixtures against fresh controls (`tests/qwen4exp_fixture.py`) |
@@ -224,6 +224,8 @@ Hashing, row layout interpretation and the learned operations stay in the archit
 - `device` keeps the whole table on the devices that run its layer; under a fitted KV budget the budget is fitted beside the table, and otherwise a table that does not fit is refused.
 - `file` reads each pass's rows from the model file on the table's reader threads and uploads only those packed rows: buffered reads in `--load-mode auto` and `mapped` and direct reads in `direct`. Lookup reads do not use a mapping.
 - `auto` takes `device` where the table fits beside the fitted KV budget, and `file` otherwise.
+- `host` holds the whole table in ordinary host memory, read from the file once at load, and uploads each pass's rows from it as `file` does from the file; `auto` never chooses it.
+  A table registered with the devices and read in place stopped both GPUs for 52.5 s of a 146 s run while the kernel moved its pages, so the table is never registered (docs/STATUS.md, Lookup tables in host memory).
 
 The loader (`src/inference/load.hpp`) builds a `WeightRows` source over each table's exact file span, and placement (`plan_placement` in `src/model/place.hpp`) chooses each table's storage before the loader reads any whole table.
 A table read from its file is counted in the fit by its host and device row staging alone, and never joins the load's stream or the warming of `mapped`.

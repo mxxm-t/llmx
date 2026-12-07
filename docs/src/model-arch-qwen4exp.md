@@ -53,7 +53,7 @@ Legal widths depend on the plan's head, vocabulary and quant-block spans.
   File spans, tensor order, offsets and payload owners are unchanged.
 
 The model takes resident PLE tables and explicit file-backed row sources.
-The loader builds bounded sources from declared lookup tensor spans, and `PlacementRequest::lookup_storage` selects `auto`, `device` or `file` residency.
+The loader builds bounded sources from declared lookup tensor spans, and `PlacementRequest::lookup_storage` selects `auto`, `device`, `file` or `host` residency.
 The runtime stages requested packed rows for external sources.
 
 Tests:

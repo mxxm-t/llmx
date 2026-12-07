@@ -261,6 +261,16 @@ public:
         if (!ok) throw std::runtime_error("cannot commit " + std::to_string(hi - lo) + " bytes of host pages");
     }
 
+    // Fault in the pages covering `bytes` from `offset` ahead of a direct read into them, which faults them one at a time on its own; elsewhere and on kernels without it, a no-op.
+    void populate(size_t offset, size_t bytes) {
+        if (offset > size_ || bytes > size_ - offset) throw std::logic_error("host pages: populate outside the range");
+#if defined(__linux__)
+        const size_t page = page_size(), lo = offset / page * page, hi = (offset + bytes + page - 1) / page * page;
+        constexpr int populate_write = 23;  // MADV_POPULATE_WRITE, Linux 5.14
+        if (hi > lo) madvise(data_ + lo, hi - lo, populate_write);
+#endif
+    }
+
     // Take back the memory of the whole pages inside `bytes` from `offset`, keeping the address space reserved; a page the range covers only in part keeps its memory.
     void decommit(size_t offset, size_t bytes) {
         if (offset > size_ || bytes > size_ - offset) throw std::logic_error("host pages: decommit outside the range");

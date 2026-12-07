@@ -111,8 +111,9 @@ bool lookup_storage_modes() {
     if (exec.lookup_storage != infer::LookupStorage::automatic ||
         !read("device", exec) || exec.lookup_storage != infer::LookupStorage::device ||
         !read("file", exec) || exec.lookup_storage != infer::LookupStorage::file ||
+        !read("host", exec) || exec.lookup_storage != infer::LookupStorage::host ||
         !read("auto", exec) || exec.lookup_storage != infer::LookupStorage::automatic ||
-        !refused("") || !refused("memory") || !refused("Auto") || !refused("host") || !refused("disk")) return false;
+        !refused("") || !refused("memory") || !refused("Auto") || !refused("disk")) return false;
     std::ostringstream page;
     return print_usage("logits", page) && page.str().find("--lookup-storage S") != std::string::npos &&
            page.str().find("(default: auto)") != std::string::npos &&

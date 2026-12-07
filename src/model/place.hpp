@@ -1090,10 +1090,14 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             throw std::runtime_error("placement: lookup source does not match tensor: " + tensor.name);
         bounded->tensors[candidate.tensor].row_source = candidate.file;
     }
-    // A table the request puts on the devices reads nothing from its file and one in host memory holds all its rows, so only the others hold hot rows.
-    if (request.lookup_storage == LookupStorage::host)
-        for (const LookupCandidate& c : candidates) c.file->hold_all();
-    else if (request.lookup_storage != LookupStorage::device) hold_rows(plan, candidates, request.host_budget, host_room);
+    // A table the request puts on the devices reads nothing from its file and one in host memory holds all its rows whatever the host budget, so only the others hold hot rows.
+    const auto hold_tables = [&] {
+        if (request.lookup_storage == LookupStorage::host)
+            for (const LookupCandidate& c : candidates) c.file->hold_all();
+        else if (request.lookup_storage != LookupStorage::device)
+            hold_rows(plan, candidates, request.host_budget, host_room);
+    };
+    hold_tables();
     // A width the model's shards cannot take is refused by its name here, before the fit reads a member's shards, and so is a malformed split.
     shard::check_plan(plan, weights.tensors, request.width);
     check_split(backends.size() / request.width, request.shares);
@@ -1254,7 +1258,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         const int first_chunk = preferred;
         const bool first_deferred = deferred, first_tables = tables_first;
         tell(false);
-        if (request.lookup_storage != LookupStorage::device) hold_rows(plan, candidates, request.host_budget, host_room);
+        hold_tables();
         std::optional<ModelOptions> bare;
         try {
             bare = fit();
@@ -1269,7 +1273,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             tell(true);
             placed.checkpoint_kv_tokens = first_checkpoint, budgets = first_budgets, placed.kv_kept_context = first_context;
             preferred = first_chunk, deferred = first_deferred, tables_first = first_tables;
-            if (request.lookup_storage != LookupStorage::device) hold_rows(plan, candidates, request.host_budget, host_room);
+            hold_tables();
         }
     }
     options = *fitted;
@@ -1310,6 +1314,25 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 why = e.what();
                 return false;
             }
+        };
+        // A table in host memory takes the host's free memory beside the given host budget, which a server keeps for evicted prefixes; a host that states no free memory holds none.
+        const auto host_fits = [&](const std::function<bool()>& probe) {
+            const size_t budget = request.host_budget.value_or(0);
+            if (!host_room || budget >= *host_room) return false;
+            const std::optional<size_t> room = host_room;
+            host_room = *host_room - budget;
+            const bool ok = probe();
+            host_room = room;
+            return ok;
+        };
+        const auto in_host = [&](size_t i) {
+            const size_t store = candidates[i].file->store_bytes();
+            placed.lookups[i] = LookupStorage::host;
+            candidates[i].file->hold_all();
+            if (host_fits(fits)) return true;
+            placed.lookups[i] = LookupStorage::file;
+            candidates[i].file->hold(store);
+            return false;
         };
         const auto on_devices = [&](size_t i) {
             if (request.width > 1) {
@@ -1365,8 +1388,14 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                     }
                     request.ubatch = preferred_chunk;
                 }
-                placed.lookup_why[i] = tables_first ? "beside the automatic KV floor of " + std::to_string(kv_tokens(plan, options)) + " tokens: " + why : why;
+                const std::string short_of = tables_first ? "beside the automatic KV floor of " + std::to_string(kv_tokens(plan, options)) + " tokens: " + why : why;
                 split_rows(i, false);
+                if (in_host(i)) {
+                    placed.lookup_why[i] = "host memory holds it and no device does beside the " + std::string(tables_first ? "automatic KV floor" : "KV budget") + " of " +
+                                           std::to_string(kv_tokens(plan, options)) + " tokens: " + why;
+                    continue;
+                }
+                placed.lookup_why[i] = short_of;
                 placed.lookups[i] = LookupStorage::file;
                 if (!fits()) throw std::logic_error("placement: an unchanged bounded lookup fit failed");
             }

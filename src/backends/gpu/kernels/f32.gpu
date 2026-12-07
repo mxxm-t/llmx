@@ -4458,12 +4458,25 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
     const unsigned row0 = tab[1 + 5 * v], nq = tab[2 + 5 * v];
     const bool fresh = tab[3 + 5 * v] == 0u;
     const unsigned long long matrix = (unsigned long long)j * k_dim * v_dim + c;
-    const unsigned long long src = tab[4 + 5 * v] * slot + matrix, dst = tab[5 + 5 * v] * slot + matrix;
     float s[kRows];
+    if (col && !fresh) {
+        const unsigned long long stride = 8ull * v_dim;
+        const float* sp = st + tab[4 + 5 * v] * slot + matrix + (unsigned long long)part * v_dim;
+#pragma unroll
+        for (unsigned ii = 0; ii < kRows; ++ii) {
+            s[ii] = part + 8u * ii < k_dim ? *sp : 0.0f;
+            sp += stride;
+        }
+    } else {
+#pragma unroll
+        for (unsigned ii = 0; ii < kRows; ++ii) s[ii] = 0.0f;
+    }
     const unsigned g = lid >> 3u, tok = g >> 1u;
     const bool is_k = (g & 1u) != 0u;
     float m = 0.0f;
     bool have_m = false;
+    const unsigned long long o_stride = (unsigned long long)v_heads * v_dim;
+    float* op_ptr = o + ((unsigned long long)row0 * v_heads + j) * v_dim + c;
     for (unsigned t0 = 0; t0 < nq; t0 += kTb) {
         const unsigned n = nq - t0 < kTb ? nq - t0 : kTb;
         // Every global read of the stage is issued before any is used, so the stage waits on memory once.
@@ -4510,13 +4523,6 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
         for (unsigned q = 0; q < kVs; ++q)
             if (((lid + 256u * q) >> 5u) < n) vs[(lid + 256u * q) >> 5u][lid & 31u] = vx[q];
         __syncthreads();
-        if (t0 == 0) {
-#pragma unroll
-            for (unsigned ii = 0; ii < kRows; ++ii) {
-                const unsigned i = part + 8u * ii;
-                s[ii] = col && i < k_dim && !fresh ? st[src + (unsigned long long)i * v_dim] : 0.0f;
-            }
-        }
         if (col) {
             // A token's k row stays in registers from the sum of m before it to its update, read from LDS once (docs/src/backends-gpu.md).
             float kc[kRows];
@@ -4533,7 +4539,6 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
                 have_m = true;
             }
             for (unsigned t = 0; t < n; ++t) {
-                const unsigned long long r = row0 + t0 + t;
                 const float d = betas[t] * (vs[t][lid >> 3u] + -m);
                 float op = 0.0f;
 #pragma unroll
@@ -4541,6 +4546,7 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
                     s[ii] = fmaf(kc[ii], d, s[ii]);
                     op = fmaf(s[ii], qn[t][part + 8u * ii], op);
                 }
+                schedule_barrier();
                 float np = 0.0f;
                 const bool next = t + 1u < n;
                 if (next) {
@@ -4552,19 +4558,29 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
                         np = fmaf(s[ii], kc[ii], np);
                     }
                 }
-                const float res = lanes8(op);
-                if (next) m = lanes8(np);
-                if (part == 0u) o[r * v_heads * v_dim + j * v_dim + c] = res;
+                float res;
+                if (next) {
+                    const float oa = op + group_xor<8>(op, 1), na = np + group_xor<8>(np, 1);
+                    const float ob = oa + group_xor<8>(oa, 2), nb = na + group_xor<8>(na, 2);
+                    res = ob + group_xor<8>(ob, 4);
+                    m = nb + group_xor<8>(nb, 4);
+                } else {
+                    res = lanes8(op);
+                }
+                if (part == 0u) *op_ptr = res;
+                op_ptr += o_stride;
             }
             have_m = false;
         }
         __syncthreads();
     }
     if (col) {
+        const unsigned long long stride = 8ull * v_dim;
+        float* dp = st + tab[5 + 5 * v] * slot + matrix + (unsigned long long)part * v_dim;
 #pragma unroll
         for (unsigned ii = 0; ii < kRows; ++ii) {
-            const unsigned i = part + 8u * ii;
-            if (i < k_dim) st[dst + (unsigned long long)i * v_dim] = s[ii];
+            if (part + 8u * ii < k_dim) *dp = s[ii];
+            dp += stride;
         }
     }
 }

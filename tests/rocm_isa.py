@@ -44,7 +44,7 @@ END_SLACK = 64
 SHARES = "llmx_group_shares"
 FLUSHES = 2
 # The kernel that holds its whole state in registers, on the read targets that build it.
-HELD = ["llmx_attention_tile256_h"]
+HELD = ["llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short"]
 HELD_TARGETS = ["gfx906", "gfx942"]
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"

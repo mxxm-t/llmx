@@ -314,13 +314,24 @@ inline std::vector<Reply> serve(infer::Model& model, const bpe::Tokenizer& tok, 
                          const std::vector<std::vector<Req>>& waves, server::Scheduler::Stats* stats = nullptr, size_t passes = 0,
                          size_t host = 0, infer::spec::Proposer* proposer = nullptr, size_t draft_max = 0, bool priced = false,
                          const std::function<void(const server::Scheduler::Retired&)>& observe = {},
-                         const std::function<double(size_t, const server::PassWork&)>& stage_ms = {}) {
+                         const std::function<double(size_t, const server::PassWork&)>& stage_ms = {}, bool settle = false) {
     server::Scheduler sched(model, tok, max_seqs, 64, passes, false, host, proposer, draft_max, priced, {});
     if (stage_ms) sched.stage_ms = stage_ms;
     std::mutex submitting;
-    uint64_t prompt_rows = 0;
+    uint64_t prompt_rows = 0, retired = 0;
     // The runner starts after the first wave is queued, so the first pass sees the whole wave; the lock still holds retirement against a later wave being queued.
     sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        // With `settle` a retirement waits until the service record has measured every pass retired, so a plan prices by the passes before it and not by how far the record's thread lags.
+        if (settle) {
+            ++retired;
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            for (;;) {
+                const auto stages = sched.stats().service.stages;
+                if (std::all_of(stages.begin(), stages.end(), [&](const server::StageRecord& s) { return s.passes >= retired; })) break;
+                require(std::chrono::steady_clock::now() < until, "the service record has not measured the " + std::to_string(retired) + " passes retired within a minute");
+                std::this_thread::yield();
+            }
+        }
         std::lock_guard<std::mutex> lock(submitting);
         for (size_t e = 0; e < t.requests.size(); ++e)
             for (size_t row = 0; row < t.rows[e]; ++row)

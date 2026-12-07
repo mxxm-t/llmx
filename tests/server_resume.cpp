@@ -37,7 +37,7 @@ server::Scheduler::Stats alone_then_together(const Make& make, const bpe::Tokeni
     auto model = make(pool, ubatch);
     waves.push_back(reqs);
     server::Scheduler::Stats stats;
-    const std::vector<Reply> together = serve(*model, tok, max_seqs, waves, &stats, 0, 0, nullptr, 0, false, {}, price);
+    const std::vector<Reply> together = serve(*model, tok, max_seqs, waves, &stats, 0, 0, nullptr, 0, false, {}, price, true);
     require(stats.pauses >= 1, what + ": nothing paused");
     for (size_t i = 0; i < reqs.size(); ++i)
         same(alone[i], together[setup.size() + i], what + ", request " + std::to_string(i));

@@ -92,6 +92,7 @@ struct FakeApi {
     static constexpr const unsigned char* int16_module = int16_image;
     static constexpr const unsigned char* int16_dot_module = nullptr;
     static constexpr const unsigned char* tile_module = tile_image;
+    static constexpr const unsigned char* set_module = nullptr;
 
     static Device device(int index) {
         FakeDevice d;

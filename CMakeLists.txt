@@ -548,6 +548,19 @@ if(LLMX_HAS_BACKEND_ROCM)
             VERBATIM)
         list(APPEND LLMX_ROCM_OBJECTS ${bundle})
         list(APPEND LLMX_ROCM_MODULES llmx_rocm_tile256_module ${bundle})
+        # The gfx906 kernel set (docs/src/backends-rocm.md), a bundle of its own beside the tile's so that one's placement stays as it is.
+        set(source ${CMAKE_CURRENT_SOURCE_DIR}/src/backends/rocm/sets/gfx906/q4_k_tile8_gfx906.s)
+        set(bundle ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm/gfx906set.hipfb)
+        add_custom_command(OUTPUT ${bundle}
+            COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm
+            COMMAND ${LLMX_HIP_CLANG} -x assembler -target amdgcn-amd-amdhsa -mcpu=gfx906:xnack- -nogpulib ${source} -o ${bundle}.co
+            COMMAND ${tools}/clang-offload-bundler --type=o --bundle-align=4096 --targets=host-x86_64-unknown-linux-gnu,hipv4-amdgcn-amd-amdhsa--gfx906:xnack-
+                    --input=/dev/null --input=${bundle}.co --output=${bundle}
+            DEPENDS ${source}
+            COMMENT "assemble the gfx906 kernel set"
+            VERBATIM)
+        list(APPEND LLMX_ROCM_OBJECTS ${bundle})
+        list(APPEND LLMX_ROCM_MODULES llmx_rocm_gfx906set_module ${bundle})
     endif()
     add_custom_target(llmx-rocm-kernels DEPENDS ${LLMX_ROCM_OBJECTS})
     add_library(llmx-rocm STATIC src/backends/rocm/rocm_backend.cpp)
@@ -558,7 +571,7 @@ if(LLMX_HAS_BACKEND_ROCM)
         target_compile_definitions(llmx-rocm PRIVATE LLMX_ROCM_DOT_MODULE)
     endif()
     if(LLMX_ROCM_TILE)
-        target_compile_definitions(llmx-rocm PRIVATE LLMX_ROCM_TILE_MODULE)
+        target_compile_definitions(llmx-rocm PRIVATE LLMX_ROCM_TILE_MODULE LLMX_ROCM_SET_MODULE)
     endif()
     # The generated directory comes first, so the backend reads the build's config.hpp and its embedded kernels.
     target_include_directories(llmx-rocm

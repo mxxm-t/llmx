@@ -10,8 +10,11 @@ import tempfile
 TARGETS = ["gfx906", "gfx942", "gfx1151"]
 # The kernels that prefetch their own code into L2.
 KERNELS = ["llmx_delta_step", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_route_step_f32", "llmx_route_step_bf16", "llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
+# The int16 modules' kernels that prefetch their code, in the plain module on every target and in the dot module on gfx906.
+TILE_KERNELS = ["llmx_q4_k_tile8", "llmx_q4_kt_tile8", "llmx_q4_k_routed_tile8"]
+TILE_BUNDLES = ["int16.hipfb", "int16dot.hipfb"]
 # Those bounded by a stop function after the kernel, whose prefetch ends at the symbol end exactly.
-STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
+STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"] + TILE_KERNELS
 # The fused hyper-connection mix, built in the int16 modules, reads its code to a stop function too and holds no scratch.
 MIX, MIX_BUNDLES = "llmx_hc_mix_q8", ["int16.hipfb", "int16dot.hipfb"]
 # The 64-lane targets, the only ones its body is built for.
@@ -30,6 +33,15 @@ SHARED = "llmx_attention_gated_shared256"
 TILE, TILE_TARGET = "llmx_attention_tile256_gfx906", "hipv4-amdgcn-amd-amdhsa--gfx906:xnack-"
 TILE_META = {".vgpr_count": "127", ".sgpr_count": "72", ".group_segment_fixed_size": "17408", ".kernarg_segment_size": "76", ".max_flat_workgroup_size": "256"}
 TILE_CODE = {"v_fma_mix_f32": 512, "ds_read_b128": 66, "ds_bpermute_b32": 13, "s_waitcnt": 84, "s_barrier": 2, "scratch_": 0, "buffer_": 0, "s_endpgm": 1}
+# The gfx906 set's Q4_K tile (rocm/sets/gfx906), compiled HIP kept as assembly in a bundle of its own for xnack- alone, held the same way.
+SET_TILE = "llmx_q4_k_tile8_gfx906"
+SET_META = {".vgpr_count": "74", ".sgpr_count": "103", ".group_segment_fixed_size": "0", ".kernarg_segment_size": "68", ".max_flat_workgroup_size": "1024"}
+SET_CODE = {"v_dot4_i32_i8": 1024, "v_add_f32": 16, "global_load_dword": 28, "global_store_dword": 16, "s_waitcnt": 41, "ds_": 0, "scratch_": 0, "buffer_": 0, "s_endpgm": 1}
+# Its twin over lt8 records in the same bundle: one more VGPR, the record's words in two more loads and its scales widened from bytes.
+SET_LT8 = "llmx_q4_kt_tile8_gfx906"
+SET_LT8_META = dict(SET_META, **{".vgpr_count": "75"})
+SET_LT8_CODE = dict(SET_CODE, **{"global_load_dword": 30, "v_cvt_f32_ubyte": 16})
+ASSEMBLED = [("tile256.hipfb", TILE, TILE_META, TILE_CODE), ("gfx906set.hipfb", SET_TILE, SET_META, SET_CODE), ("gfx906set.hipfb", SET_LT8, SET_LT8_META, SET_LT8_CODE)]
 REG = re.compile(r"\b([vs])(?:(\d+)|\[(\d+):(\d+)\])(?!\w)")
 WAIT = re.compile(r"(vmcnt|lgkmcnt)\((\d+)\)")
 # The kernel whose code read goes out before its first vector load, so the read runs under the state's loads.
@@ -461,21 +473,22 @@ def register_finding(dis, meta, kd):
     return ", ".join(wrong) or None
 
 
-def tile_finding(notes, dis, kd):
-    """None when the assembly tile's metadata, descriptor, registers, waits and instruction counts are the ones held, else what is wrong."""
-    meta = dict(re.findall(r"^(?: {4}|  - )?(\.\w+): +(\S+)$", notes, flags=re.M))
-    wrong = ["%s %s, want %s" % (k, meta.get(k, "absent"), v) for k, v in TILE_META.items() if meta.get(k) != v]
+def tile_finding(notes, dis, kd, name=TILE, held=TILE_META, counts=TILE_CODE):
+    """None when an assembly kernel's metadata, descriptor, registers, waits and instruction counts are the ones held, else what is wrong."""
+    # A code object may hold several kernels, so the keys are the named kernel's own.
+    meta = metadata(notes, name) or {}
+    wrong = ["%s %s, want %s" % (k, meta.get(k, "absent"), v) for k, v in held.items() if meta.get(k) != v]
     ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
-    for k, v in TILE_CODE.items():
+    for k, v in counts.items():
         n = sum(t.startswith(k) for t in ins)
         if n != v:
             wrong.append("%d %s, want %d" % (n, k, v))
-    return ", ".join(wrong) or register_finding(dis, meta, kd) or wait_finding(dis) or spill_finding(notes, TILE)
+    return ", ".join(wrong) or register_finding(dis, meta, kd) or wait_finding(dis) or spill_finding(notes, name)
 
 
-def tile_check(gen, tool, tmp):
-    """The assembly tile's bundle as built: None, or what is wrong."""
-    bundle, co = os.path.join(gen, "tile256.hipfb"), os.path.join(tmp, "tile256.co")
+def tile_check(gen, tool, tmp, file="tile256.hipfb", name=TILE, held=TILE_META, counts=TILE_CODE):
+    """An assembly kernel's bundle as built: None, or what is wrong."""
+    bundle, co = os.path.join(gen, file), os.path.join(tmp, name + ".co")
     if not os.path.exists(bundle):
         return "no " + bundle
     listed = subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + bundle], capture_output=True, text=True, check=True).stdout.split()
@@ -486,7 +499,7 @@ def tile_check(gen, tool, tmp):
     flags = run(tool("llvm-readelf"), "-h", co)
     if "EF_AMDGPU_FEATURE_XNACK_OFF_V4" not in flags and "xnack-" not in flags:
         return "its ELF flags do not say xnack-"
-    sym = [l.split() for l in run(tool("llvm-readelf"), "-s", co).splitlines() if l.split()[-1:] == [TILE + ".kd"]]
+    sym = [l.split() for l in run(tool("llvm-readelf"), "-s", co).splitlines() if l.split()[-1:] == [name + ".kd"]]
     if not sym:
         return "no kernel descriptor symbol"
     # The descriptor is the 64 bytes at the symbol's value (AMDHSA ABI), read through its section, since objdump -s ignores address bounds.
@@ -498,7 +511,7 @@ def tile_check(gen, tool, tmp):
     with open(co, "rb") as f:
         f.seek(off + at - base)
         kd = f.read(max(0, min(64, base + size - at)))
-    return tile_finding(run(tool("llvm-readelf"), "--notes", co), run(tool("llvm-objdump"), "-d", "--disassemble-symbols=" + TILE, co), kd)
+    return tile_finding(run(tool("llvm-readelf"), "--notes", co), run(tool("llvm-objdump"), "-d", "--disassemble-symbols=" + name, co), kd, name, held, counts)
 
 
 def planted():
@@ -588,6 +601,7 @@ def planted():
     kd = lambda v=31, s=8, lds=17408: b"".join(x.to_bytes(4, "little") for x in [lds, 0, 76] + [0] * 9 + [v | s << 6, 0, 0, 0])
     tiles = {
         "tile good": (tile_note, tile_code, False),
+        "tile beside another": (tile_note + note(name="other") + "    .vgpr_count: 128\n", tile_code, False),
         "tile LDS": (tile_note.replace("17408", "16384"), tile_code, True),
         "tile VGPR": (tile_note.replace(" 127", " 128"), tile_code, True),
         "tile wait": (tile_note, tile_code + ["s_waitcnt vmcnt(0)"], True),
@@ -719,9 +733,10 @@ def main():
     fails = 0
     tmp = tempfile.TemporaryDirectory()
     if "gfx906" in built and os.name != "nt":
-        why = tile_check(gen, tool, tmp.name)
-        print("%s gfx906:xnack- %s %s" % ("FAIL" if why else "PASS", TILE, why or "registers, descriptor, LDS, waits and instruction counts as written"))
-        fails += why is not None
+        for file, name, held, counts in ASSEMBLED:
+            why = tile_check(gen, tool, tmp.name, file, name, held, counts)
+            print("%s gfx906:xnack- %s %s" % ("FAIL" if why else "PASS", name, why or "registers, descriptor, LDS, waits and instruction counts as written"))
+            fails += why is not None
     for t in built:
         triple = "hipv4-amdgcn-amd-amdhsa--" + t
         co = os.path.join(tmp.name, t + ".co")
@@ -738,18 +753,21 @@ def main():
         shared = [(SHARED, lambda d, s, n: shared_finding(d), "waits about the q slots and the counter")] if t == "gfx906" else []
         early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
         for kernel, check, good in prefetching + early + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
-            found = [l.split() for l in sym.splitlines() if l.split()[-1:] == [kernel]]
-            # The symbol is listed in both .dynsym and .symtab.
-            found = sorted({(f[1], f[2]) for f in found if len(f) >= 8 and f[3] == "FUNC"})
-            if len(found) != 1:
-                print("FAIL %s: %d %s symbols" % (t, len(found), kernel))
-                fails += 1
+            fails += read_kernel(tool, co, sym, t, kernel, check, good)
+        # The int16 modules: the dot module is built for gfx906 alone, and a build that lists gfx906 must hold it.
+        for file in TILE_BUNDLES:
+            path = os.path.join(gen, file)
+            held = os.path.exists(path) and triple in subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + path], capture_output=True, text=True, check=True).stdout.split()
+            if not held:
+                if file == "int16.hipfb" or t == "gfx906":
+                    print("FAIL %s: %s holds no code object for it" % (t, file))
+                    fails += 1
                 continue
-            start, size = int(found[0][0], 16), int(found[0][1], 0)
-            dis = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout
-            why = check(dis, start, size)
-            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or good))
-            fails += why is not None
+            mco = os.path.join(tmp.name, t + "-" + file + ".co")
+            subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + path, "--targets=" + triple, "--output=" + mco], check=True)
+            msym = subprocess.run([tool("llvm-readelf"), "-s", mco], capture_output=True, text=True, check=True).stdout
+            for kernel in TILE_KERNELS:
+                fails += read_kernel(tool, mco, msym, t + " " + file, kernel, lambda d, s, n: prefetch_finding(d, s, n, 0), "code prefetch to the kernel's end")
         if t not in HELD_TARGETS:
             continue
         for kernel in HELD:
@@ -777,6 +795,21 @@ def main():
             print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, MIX, why or "code prefetch to the kernel's end, no scratch and no spill"))
             fails += why is not None
     return 1 if fails else 0
+
+
+def read_kernel(tool, co, sym, where, kernel, check, good):
+    """1 when the code object lacks exactly one symbol of the kernel or check finds a fault in its disassembly, printing the result either way."""
+    found = [l.split() for l in sym.splitlines() if l.split()[-1:] == [kernel]]
+    # The symbol is listed in both .dynsym and .symtab.
+    found = sorted({(f[1], f[2]) for f in found if len(f) >= 8 and f[3] == "FUNC"})
+    if len(found) != 1:
+        print("FAIL %s: %d %s symbols" % (where, len(found), kernel))
+        return 1
+    start, size = int(found[0][0], 16), int(found[0][1], 0)
+    dis = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout
+    why = check(dis, start, size)
+    print("%s %s %s %s" % ("FAIL" if why else "PASS", where, kernel, why or good))
+    return why is not None
 
 
 if __name__ == "__main__":

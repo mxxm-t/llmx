@@ -311,7 +311,7 @@ That tool takes `--dtype auto|f16|bf16|f32` to select the same request for promp
 `--verbose` prints on stderr what each device of a split was given, then the phase the text is read in and its worker count, `threads: prefill N`, or `threads: decode N` with `--per-token`.
 `--top` and `--last` are at least 1.
 
-Shared execution options for `logits` are `--threads`, `--ubatch`, `--kv-tokens`, `--device`, `--layer-shares`, `--tensor-width`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--cache-type-k`, `--cache-type-v`, `--load-mode`, `--lookup-storage`, `--dtype`, `--yarn` and `--yarn-original-ctx`; their meanings and defaults are in the shared execution sections above.
+Shared execution options for `logits` are `--threads`, `--ubatch`, `--kv-tokens`, `--device`, `--layer-shares`, `--tensor-width`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--cache-type-k`, `--cache-type-v`, `--load-mode`, `--lookup-storage`, `--kernels`, `--dtype`, `--yarn` and `--yarn-original-ctx`; their meanings and defaults are in the shared execution sections above.
 
 This exists for the correctness gate. Comparing llmx against a reference
 through sampled text hides everything except argmax flips, so
@@ -386,6 +386,7 @@ Flags:
 | `--expert-cache SIZE` | the most device bytes for slots of those experts on Vulkan, ROCm or CUDA devices, spread evenly over the cached layers: each layer keeps slots on its device, as many as the room its device has left after the split gives, at most this cap; a step pulls its missing experts into the slots from the stacks' files or host memory and runs its experts on the device, in rounds where it picks more than the slots hold (default 0, none; not over tensor groups); without `--ubatch` a prompt pass takes 2048 tokens rather than 512; refused with `--moe-stream-from`, since the cache already runs a prompt's experts on the device, with the CPU as a device, for expert stacks with a scale companion, and for a layer of more than 65535 experts |
 | `--load-mode M` | how the weights are read: `auto` (default), `mapped` or `direct` (below) |
 | `--lookup-storage S` | bounded lookup tables: `auto`, `device` or `file`; independent of `--load-mode` |
+| `--kernels K` | `default` or `generic`: by default each device runs its kernel set where it has one (on gfx906 a Q4_K prompt tile, and at int8 Q4_K matrices repacked in place) and the generic kernels elsewhere; `generic` runs the generic kernels and the file's weight layouts on every device, the reference. Both give the same bits; a fallback other than a shape the set leaves to the generic kernels is reported once on stderr (`docs/src/backends-rocm.md`) |
 
 By default a window goes through the model in batched passes of up to `--ubatch` tokens, the way a prompt does, with logits taken for every position; the output head then runs once per pass over all of its rows. `--per-token` scores the same targets one token at a time instead, which is the path generation takes after the prompt. On a device the two paths use different kernels, so a score from each checks different code; they agree to within the rounding of their reductions. This all-target window policy differs from
 scoring modes elsewhere that exclude a warmup half-window; compare scores only with
@@ -704,6 +705,7 @@ Prints `pp:` (prompt-processing) and `tg:` (text-generation) timing lines:
 | `--expert-cache SIZE`   | the most device bytes for slots of those experts, spread over the cached layers, each layer taking what its device has room for up to that; a step pulls missing experts into the slots and runs on the device; `--ubatch` then defaults to 2048; refused for expert stacks with a scale companion | 0 (none) |
 | `--load-mode M`         | how the weights are read: `auto`, `mapped` or `direct` | auto    |
 | `--lookup-storage S`    | bounded lookup table storage: `auto`, `device` or `file` | auto |
+| `--kernels K`           | `default` or `generic`: `generic` runs the generic kernels on every device in place of its kernel set (the `perplexity` table) | default |
 | `--seed N`              | RNG seed (0 retains the fixed default state)        | 0       |
 | `--stop "<text>"`       | stop generating once decoded output contains this, at most 256 bytes | (none)  |
 | `--ignore-eos`          | never end at the model's end-of-text token           | off     |
@@ -875,7 +877,7 @@ request may hold: with 16 sequences over a 40k-token budget that is 2.5k
 tokens each on average, and a request whose prompt plus `max_tokens` exceeds
 what a request may hold is refused with 413, or cut under `--context-overflow shift` (below).
 
-The server-only flags accepted by `llmx serve` are listed below. Each row gives the default and the main range or interaction; the paragraphs after the tables explain the behavior in detail. Shared flags are `--device`, `--dtype`, `--layer-shares`, `--tensor-width`, `--threads`, `--ubatch`, `--kv-tokens` (its serve default is above), `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--load-mode` and `--lookup-storage`; their meanings and defaults are in the `generate` table above and the sections on precision, threads, devices, cache types, loading and lookup storage. `llmx serve --help` prints the same server-only groups. [OPERATING](OPERATING.md) has setups to copy and what to do when a server misbehaves.
+The server-only flags accepted by `llmx serve` are listed below. Each row gives the default and the main range or interaction; the paragraphs after the tables explain the behavior in detail. Shared flags are `--device`, `--dtype`, `--layer-shares`, `--tensor-width`, `--threads`, `--ubatch`, `--kv-tokens` (its serve default is above), `--cache-type-k`, `--cache-type-v`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--load-mode`, `--lookup-storage` and `--kernels`; their meanings and defaults are in the `generate` table above and the sections on precision, threads, devices, cache types, loading and lookup storage. `llmx serve --help` prints the same server-only groups. [OPERATING](OPERATING.md) has setups to copy and what to do when a server misbehaves.
 
 | Group | Flag | Default | Scope, range or interaction |
 |---|---|---|---|
@@ -1269,7 +1271,7 @@ llmx bench --model <in.gguf> [flags...]
 | Group | Flags | Reference |
 |---|---|---|
 | Model run | `--model`, `--p`, `--n`, `--r`, `--seqs`, `--depth` | Prompt tokens, decode tokens, repeats, concurrent sequences and optional draft depth |
-| Device execution | `--threads`, `--ubatch`, `--kv-tokens`, `--device`, `--layer-shares`, `--tensor-width`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--cache-type-k`, `--cache-type-v`, `--load-mode`, `--lookup-storage`, `--dtype` | Shared execution options described above |
+| Device execution | `--threads`, `--ubatch`, `--kv-tokens`, `--device`, `--layer-shares`, `--tensor-width`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--cache-type-k`, `--cache-type-v`, `--load-mode`, `--lookup-storage`, `--kernels`, `--dtype` | Shared execution options described above |
 | Measurement and drafts | `--profile`, `--drafter`, `--draft-max`, `--verbose` | Time device kernels, measure draft chain and verify work, or print each timed repetition's graph runs |
 
 The matched real-model measurement: a warm-up of each test, then `--r`

@@ -102,6 +102,7 @@ struct ModelOptions {
     size_t argmax_rows = 0;
     backend::Dtype dtype = backend::Dtype::f16;
     std::vector<backend::Dtype> device_dtypes; // empty applies dtype to every device
+    bool copies = true;   // whether backends make the product copies their dtype reads (Backend::set_run_dtype); placement clears it where they do not fit
     // The whole KV budget backed as the model is made rather than as passes write it, so no pass grows the cache (the budget every placement fits, fitted_kv in model/place.hpp).
     bool kv_backed = false;
     // A chat template that replaces the one the model file carries, which infer::load_model alone reads (chat::replace_template); empty keeps the file's.
@@ -544,6 +545,7 @@ public:
             if (!b) throw std::runtime_error("inference: missing backend");
         if (!options_.device_dtypes.empty() && options_.device_dtypes.size() != backends.size())
             throw std::runtime_error("inference: dtype policy does not cover every device");
+        for (size_t i = 0; i < backends.size(); ++i) backends[i]->set_run_dtype(options_.device_dtypes.empty() ? options_.dtype : options_.device_dtypes[i], options_.copies);
         const size_t n_layer = plan_.layers.size();
         for (const LayerPlan& layer : plan_.layers) {
             if (layer.lookup) {
@@ -1930,6 +1932,8 @@ private:
             size_t scale_count = 0;
         };
         std::map<std::pair<size_t, size_t>, std::vector<Kept>> kept;
+        // Each device's matrices marked for a repack, and those of them repacked (Role::repack), for the load's repack line.
+        std::map<size_t, std::pair<size_t, size_t>> repacked;
         // A failed later adoption must drain while this local cache still owns earlier scale uploads.
         struct Pending {
             Model& model;
@@ -2002,6 +2006,11 @@ private:
                 weight.data = take(i, device + member);
             }
             if (role.kind == RoleKind::matrix) b.prepare_matrix(weight.operand(), weight.nin, weight.nout);
+            if (role.kind == RoleKind::matrix && role.repack) {
+                std::pair<size_t, size_t>& n = repacked[device + member];
+                ++n.first;
+                n.second += b.repack_matrix(weight.operand(), weight.nin, weight.nout);
+            }
             return weight;
         };
         pass_.assign(plan_.role_ids, Weight{});
@@ -2098,6 +2107,8 @@ private:
             c.slots.state_owner = state;
             c.keep.push_back(state);
         }
+        for (const auto& [device, n] : repacked)
+            if (n.second) std::fprintf(stderr, "device %zu: %zu of %zu marked matrices repacked in place\n", device, n.second, n.first);
     }
 
     // Physical prompt microbatch size, used to bound matrix width and scratch storage.

@@ -71,6 +71,7 @@ ROWS = [
     ("dtype-f32", "generate", G + ["--dtype", "f32"], works(r"^dtype:"), "base", False),
     ("dtype-bf16", "generate", G + ["--dtype", "bf16"], works(r"^dtype:"), "base", False),
     ("load-mapped", "generate", G + ["--load-mode", "mapped"], works(r"^load:"), "base", False),
+    ("kernels-generic", "generate", G + ["--kernels", "generic"], equal("base"), "base", False),
     ("threads-2", "generate", G + ["--threads", "2"], None, None, False),
     ("threads-1", "generate", G + ["--threads", "1"], by(cpu=works(r"^threads:"), other=note("runs nothing on the CPU, so they change nothing")), "threads-2", False),
     ("threads-batch-1", "generate", G + ["--threads", "2", "--threads-batch", "1"], by(cpu=works(r"^threads: prefill"), other=note("runs nothing on the CPU, so they change nothing")), "threads-2", False),
@@ -125,6 +126,7 @@ ROWS = [
 
     ("logits-base", "logits", ["--top", "5"], None, None, False),
     ("logits-top", "logits", ["--top", "2"], works(r"."), "logits-base", False),
+    ("logits-kernels", "logits", ["--top", "5", "--kernels", "generic"], equal("logits-base"), "logits-base", True),
     ("logits-last", "logits", ["--top", "2", "--last", "2"], works(r"."), "logits-top", True),
     ("logits-then", "logits", ["--top", "5", "--then-ids", "{ids}"], works(r"."), "logits-base", True),
     ("logits-verbose", "logits", ["--top", "5", "--verbose"], works(r"^threads: prefill"), "logits-base", True),
@@ -135,6 +137,7 @@ ROWS = [
 
     ("ppl-base", "perplexity", ["--verbose"], None, None, False),
     ("ppl-ctx", "perplexity", ["--verbose", "--ctx-size", "8"], works(r"^context size"), "ppl-base", False),
+    ("ppl-kernels", "perplexity", ["--verbose", "--kernels", "generic"], equal("ppl-base"), "ppl-base", True),
     ("ppl-chunks", "perplexity", ["--verbose", "--ctx-size", "8", "--chunks", "1"], works(r"^chunks"), "ppl-ctx", True),
     ("ppl-per-token", "perplexity", ["--verbose", "--per-token"], works(r"^threads: decode|^threads: prefill"), "ppl-base", True),
     ("ppl-quiet", "perplexity", [], works(r"^threads:"), "ppl-base", True),
@@ -143,6 +146,7 @@ ROWS = [
 
     ("bench-base", "bench", B, None, None, False),
     ("bench-p", "bench", ["--p", "4", "--n", "4", "--r", "1"], works(r"^bench: pp4"), "bench-base", True),
+    ("bench-kernels", "bench", B + ["--kernels", "generic"], SKIP, "bench-base", True),
     ("bench-n", "bench", ["--p", "8", "--n", "2", "--r", "1"], works(r"^bench: tg2"), "bench-base", True),
     ("bench-r", "bench", ["--p", "8", "--n", "4", "--r", "2"], works(r"\(2 runs\)"), "bench-base", True),
     ("bench-seqs", "bench", B + ["--seqs", "2"], works(r"^bench: x2 tg4"), "bench-base", True),
@@ -164,6 +168,7 @@ ROWS = [
     ("s-threads-2", "serve", ["--threads", "2"], None, None, False),
     ("s-threads", "serve", ["--threads", "1"], by(cpu=works(r"server\.threads=1"), other=note("runs nothing on the CPU, so they change nothing")), "s-threads-2", False),
     ("s-load-mode", "serve", ["--load-mode", "mapped"], works(r"server\.load_mode=mapped"), "s-base", False),
+    ("s-kernels", "serve", ["--kernels", "generic"], equal("s-base"), "s-base", True),
     ("s-dtype", "serve", ["--dtype", "f32"], works(r"precision\.requested"), "s-base", True),
     ("s-yarn", "serve", ["--yarn", "4"], by(norope=refuses("--yarn"), other=works(r"rope\.")), "s-base", False),
     ("s-ubatch", "serve", ["--ubatch", "2"], elsewhere("server", "--ubatch"), "s-base", True),

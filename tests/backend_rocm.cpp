@@ -1,6 +1,7 @@
 // backend-rocm: the ROCm backend's buffers, tickets, refusals and dense F32 ops against the CPU backend, and each op's batch invariance; exits 77 without a runtime or a device.
 #include "backends/cpu/cpu_backend.hpp"
 #include "backends/gpu/backend_core.hpp"
+#include "backends/gpu/kernels/shapes.h"
 #include "backends/kv_storage.hpp"
 #include "backends/rocm/rocm_backend.hpp"
 #include "backends/rocm/rocm_device.hpp"
@@ -583,6 +584,502 @@ void normed_product_launches(Backend& g) {
     const std::map<std::string, size_t> l = rocm_take_launches(g);
     require(l.size() == 1 && l.count("llmx_matmul_normed_f32") && l.at("llmx_matmul_normed_f32") == 1, "three grouped norms of one row into F32 products, one list call, take one launch");
 }
+// A prepared Q4_K matrix's int8 columns of 1 to 16 and its prompt tiles read the tile copy (llmx_q4_kt_rows8_*, llmx_q4_kt_tile8) with the bits of the builds on the raw rows.
+// A group holds copies alone or beside raw rows, where each kind takes its own launches at the group's split.
+void q4k_tile8_wide(Backend& g) {
+    if (rocm_device(0).caps.subgroup_size != 64) return;
+    const size_t below = rocm_profile(g).prompt_rows_below;
+    const auto count = [](const std::map<std::string, size_t>& l, const std::string& k) { return l.count(k) ? l.at(k) : size_t(0); };
+    const auto starts = [](const std::map<std::string, size_t>& l, const std::string& prefix) {
+        size_t n = 0;
+        for (const auto& [k, v] : l)
+            if (k.compare(0, prefix.size(), prefix) == 0) n += v;
+        return n;
+    };
+    const auto raw = [&](const std::map<std::string, size_t>& l) { return count(l, "llmx_q4_k_tile8") + starts(l, "llmx_q4_k_rows8_") + starts(l, "llmx_q4_k_place8_"); };
+    const auto copies = [&](const std::map<std::string, size_t>& l) { return count(l, "llmx_q4_k_tile8_rows") + starts(l, "llmx_q4_kt_"); };
+    const auto same = [&](const BufferPtr& a, const BufferPtr& b, size_t n, const std::string& what) {
+        std::vector<float> oa(n), ob(n);
+        g.read(*a, 0, oa.data(), n * 4);
+        g.read(*b, 0, ob.data(), n * 4);
+        require(std::memcmp(oa.data(), ob.data(), n * 4) == 0, what + ": the tile copy's product has the raw rows' bits");
+    };
+    struct Cell {
+        size_t rows;
+        bool prompt;
+    };
+    // The build a call of `rows` generated rows or a prompt of `rows` takes on a copy.
+    const auto build = [&](const Cell c) -> std::string {
+        if (c.prompt && c.rows >= below) return "llmx_q4_kt_tile8";
+        const size_t cols = std::min<size_t>(c.rows, 16);
+        if (cols == 1) return "one column";
+        return cols <= 2 ? "llmx_q4_kt_rows8_2" : cols <= 4 ? "llmx_q4_kt_rows8_4" : cols <= 8 ? "llmx_q4_kt_rows8_8" : "llmx_q4_kt_rows8_16";
+    };
+    const auto repack = [&](const WeightView& w, size_t nin, size_t nout) {
+        g.generic_kernels(false);
+        g.repack_matrix(w, nin, nout);
+        g.generic_kernels(true);
+    };
+    g.set_run_dtype(Dtype::int8, true);
+    const Cell cells[] = {{1, false}, {2, false}, {3, false}, {4, false}, {7, false}, {8, false}, {12, false}, {16, false}, {33, false}, {9, true}, {32, true}, {63, true}, {64, true}, {65, true}, {512, true}};
+    for (const size_t nin : {size_t(1024), size_t(2048), size_t(4096)})
+        for (const size_t nout : {size_t(8), size_t(2048)}) {
+            const std::vector<uint8_t> w = typed_matrix(quant::GGML_TYPE_Q4_K, nin, nout, uint32_t(7001 + nin + nout));
+            auto a = g.alloc(w.size()), b = g.alloc(w.size());
+            const WeightView wa{quant::GGML_TYPE_Q4_K, {a.get(), 0}}, wb{quant::GGML_TYPE_Q4_K, {b.get(), 0}};
+            g.write(*a, 0, w.data(), w.size());
+            g.write(*b, 0, w.data(), w.size());
+            repack(wa, nin, nout);
+            for (const Cell c : cells) {
+                if (nin != 2048 && (c.rows == 3 || c.rows == 7 || c.rows == 12 || c.rows == 33 || c.rows == 63 || c.rows == 65)) continue;
+                const std::string name = std::to_string(nout) + " x " + std::to_string(nin) + " Q4_K, " + std::to_string(c.rows) + (c.prompt ? " prompt rows" : " columns");
+                const std::vector<float> x = row_classes::values(nin * c.rows, uint32_t(51 + c.rows)), base = row_classes::values(nout * c.rows, 29);
+                auto xb = g.adopt(x.data(), x.size() * 4), ya = g.alloc(base.size() * 4), yb = g.alloc(base.size() * 4);
+                const RowRun run[1] = {{c.rows, c.prompt ? c.rows : size_t(1)}};
+                for (const bool add : {false, true}) {
+                    g.write(*ya, 0, base.data(), base.size() * 4);
+                    g.write(*yb, 0, base.data(), base.size() * 4);
+                    rocm_take_launches(g);
+                    if (add) g.matmul_add(wa, {xb.get(), 0}, {ya.get(), 0}, nin, nout, c.rows, RowRuns{run, 1}, Dtype::int8);
+                    else g.matmul(wa, {xb.get(), 0}, {ya.get(), 0}, nin, nout, c.rows, RowRuns{run, 1}, Dtype::int8);
+                    const std::map<std::string, size_t> la = rocm_take_launches(g);
+                    if (add) g.matmul_add(wb, {xb.get(), 0}, {yb.get(), 0}, nin, nout, c.rows, RowRuns{run, 1}, Dtype::int8);
+                    else g.matmul(wb, {xb.get(), 0}, {yb.get(), 0}, nin, nout, c.rows, RowRuns{run, 1}, Dtype::int8);
+                    const std::map<std::string, size_t> lb = rocm_take_launches(g);
+                    // One column takes the tile build on a 32-lane cluster and the one-column lt8 build on any other.
+                    const size_t took = build(c) == "one column" ? count(la, "llmx_q4_k_tile8_rows") + count(la, "llmx_q4_kt_rows8_1") : count(la, build(c));
+                    require(took >= 1 && !raw(la), name + ": the prepared matrix takes " + build(c) + " and no build on raw rows");
+                    require(!copies(lb) && raw(lb), name + ": a matrix not prepared keeps the builds on raw rows");
+                    require(count(la, "llmx_tile_reduce") == count(lb, "llmx_tile_reduce"), name + ": the copy's tile takes the raw tile's parts");
+                    same(ya, yb, base.size(), name + (add ? ", added" : ""));
+                }
+            }
+        }
+    const size_t nin = 2048, nouts[3] = {512, 64, 8};
+    BufferPtr wp[3], wu[3];
+    for (int i = 0; i < 3; ++i) {
+        const std::vector<uint8_t> w = typed_matrix(quant::GGML_TYPE_Q4_K, nin, nouts[i], uint32_t(911 + i));
+        wp[i] = g.alloc(w.size());
+        wu[i] = g.alloc(w.size());
+        g.write(*wp[i], 0, w.data(), w.size());
+        g.write(*wu[i], 0, w.data(), w.size());
+        repack({quant::GGML_TYPE_Q4_K, {wp[i].get(), 0}}, nin, nouts[i]);
+    }
+    for (const Cell c : {Cell{1, false}, Cell{2, false}, Cell{5, false}, Cell{16, false}, Cell{9, true}, Cell{64, true}, Cell{512, true}}) {
+        const std::vector<float> x = row_classes::values(nin * c.rows, uint32_t(77 + c.rows));
+        auto xb = g.adopt(x.data(), x.size() * 4);
+        BufferPtr yp[3], yu[3];
+        for (int i = 0; i < 3; ++i) yp[i] = g.alloc(nouts[i] * c.rows * 4), yu[i] = g.alloc(nouts[i] * c.rows * 4);
+        const RowRun run[1] = {{c.rows, c.prompt ? c.rows : size_t(1)}};
+        const RowRuns runs{run, 1};
+        const CSlice X{xb.get(), 0};
+        const auto proj = [&](const BufferPtr* w, const BufferPtr* y, int i) { return Projection{{quant::GGML_TYPE_Q4_K, {w[i].get(), 0}}, {y[i].get(), 0}, nouts[i]}; };
+        // Each group's members as copy (1) or raw (0), against the same group on raw rows.
+        for (const int kind : {0x11, 0x111, 0x001, 0x10, 0x101}) {
+            const int n = kind > 0xff ? 3 : 2, held = (kind & 1) + (kind >> 4 & 1) + (kind >> 8 & 1);
+            const BufferPtr* ws[3] = {kind & 1 ? wp : wu, kind >> 4 & 1 ? wp : wu, kind >> 8 & 1 ? wp : wu};
+            const std::string name = std::to_string(n) + " Q4_K projections, " + std::to_string(held) + " prepared, " + std::to_string(c.rows) + (c.prompt ? " prompt rows" : " columns");
+            rocm_take_launches(g);
+            if (n == 2) g.matmul_group({proj(ws[0], yp, 0), proj(ws[1], yp, 1)}, X, nin, c.rows, runs, Dtype::int8);
+            else g.matmul_group({proj(ws[0], yp, 0), proj(ws[1], yp, 1), proj(ws[2], yp, 2)}, X, nin, c.rows, runs, Dtype::int8);
+            const std::map<std::string, size_t> lp = rocm_take_launches(g);
+            if (n == 2) g.matmul_group({proj(wu, yu, 0), proj(wu, yu, 1)}, X, nin, c.rows, runs, Dtype::int8);
+            else g.matmul_group({proj(wu, yu, 0), proj(wu, yu, 1), proj(wu, yu, 2)}, X, nin, c.rows, runs, Dtype::int8);
+            const std::map<std::string, size_t> lu = rocm_take_launches(g);
+            const size_t each = raw(lu);
+            require(each && !copies(lu), name + ": a group not prepared keeps the builds on raw rows");
+            require(copies(lp) == each && raw(lp) == (held < n ? each : 0u), name + ": each kind takes its launches, " + std::to_string(copies(lp)) + " on copies and " + std::to_string(raw(lp)) + " on raw rows of " + std::to_string(each));
+            require(count(lp, "llmx_tile_reduce") == (held < n ? 2 : 1) * count(lu, "llmx_tile_reduce"), name + ": each kind's tile takes the group's parts");
+            for (int i = 0; i < n; ++i) same(yp[i], yu[i], nouts[i] * c.rows, name + ", projection " + std::to_string(i));
+        }
+    }
+    g.set_run_dtype(Dtype::f16, true);
+}
+// A prepared Q4_K matrix of whole 8-row tiles and 1024-value spans takes llmx_q4_k_tile8_rows for an int8 column on a wave64 device, packed once before its first product and again after a write, with the row build's bits.
+// Unprepared, f16-read, f16-prepared or out-of-shape matrices pack nothing; groups of two or three prepared matrices take one tile launch, one with an unprepared matrix none, and an accumulating product keeps its bits.
+void q4k_tile8(Backend& g) {
+    const bool wave64 = rocm_device(0).caps.subgroup_size == 64;
+    const auto repack = [&](const WeightView& w, size_t nin, size_t nout) {
+        g.generic_kernels(false);
+        g.repack_matrix(w, nin, nout);
+        g.generic_kernels(true);
+    };
+    const auto count = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) ? l.at(k) : size_t(0); };
+    const auto same = [&](const BufferPtr& a, const BufferPtr& b, size_t n, const std::string& what) {
+        std::vector<float> oa(n), ob(n);
+        g.read(*a, 0, oa.data(), n * 4);
+        g.read(*b, 0, ob.data(), n * 4);
+        require(std::memcmp(oa.data(), ob.data(), n * 4) == 0, what + ": the prepared matrices' products have the row build's bits");
+    };
+    {
+        g.set_run_dtype(Dtype::f16, true);
+        const size_t nin = 1024, nout = 64;
+        const std::vector<float> x = row_classes::values(nin, 93);
+        auto xb = g.adopt(x.data(), x.size() * 4), y = g.alloc(nout * 4);
+        auto a = g.alloc(quant::row_bytes(quant::GGML_TYPE_Q4_K, nin, nout));
+        const WeightView wa{quant::GGML_TYPE_Q4_K, {a.get(), 0}};
+        g.repack_matrix(wa, nin, nout);
+        const std::vector<uint8_t> w = typed_matrix(quant::GGML_TYPE_Q4_K, nin, nout, 5);
+        g.write(*a, 0, w.data(), w.size());
+        rocm_take_launches(g);
+        g.matmul(wa, {xb.get(), 0}, {y.get(), 0}, nin, nout, 1, {}, Dtype::int8);
+        const std::map<std::string, size_t> l = rocm_take_launches(g);
+        require(!count(l, "llmx_q4_k_tile8_rows") && !count(l, "llmx_q4_k_tile8_pack"), "a Q4_K matrix prepared for an f16 run has no tile copy");
+    }
+    g.set_run_dtype(Dtype::int8, true);
+    struct Shape {
+        size_t nin, nout;
+        bool tiles;
+    };
+    for (const Shape sh : {Shape{1024, 64, true}, Shape{4096, 64, true}, Shape{1024, 60, false}, Shape{768, 64, false}}) {
+        const std::string name = std::to_string(sh.nout) + " x " + std::to_string(sh.nin) + " Q4_K";
+        const bool tiles = wave64 && sh.tiles;
+        const std::vector<float> x = row_classes::values(sh.nin, 93);
+        auto xb = g.adopt(x.data(), x.size() * 4), ya = g.alloc(sh.nout * 4), yb = g.alloc(sh.nout * 4);
+        const size_t wbytes = quant::row_bytes(quant::GGML_TYPE_Q4_K, sh.nin, sh.nout);
+        auto a = g.alloc(wbytes), b = g.alloc(wbytes);
+        const WeightView wa{quant::GGML_TYPE_Q4_K, {a.get(), 0}}, wb{quant::GGML_TYPE_Q4_K, {b.get(), 0}};
+        for (uint32_t seed : {1u, 2u}) {
+            const std::vector<uint8_t> w = typed_matrix(quant::GGML_TYPE_Q4_K, sh.nin, sh.nout, uint32_t(seed * 977 + sh.nin + sh.nout));
+            if (seed == 2 && tiles) {
+                bool threw = false;
+                try {
+                    g.write(*a, 0, w.data(), w.size());
+                } catch (const std::logic_error&) {
+                    threw = true;
+                }
+                require(threw, name + ": a write into a repacked matrix throws");
+                break;
+            }
+            g.write(*a, 0, w.data(), w.size());
+            g.write(*b, 0, w.data(), w.size());
+            if (seed == 1) {
+                rocm_take_launches(g);
+                repack(wa, sh.nin, sh.nout);
+                const std::map<std::string, size_t> lr = rocm_take_launches(g);
+                require(count(lr, "llmx_q4_k_tile8_pack") == (tiles ? 1u : 0u), name + ": the load repacks the matrix once, in place");
+                require(a->size() == (tiles ? sh.nout * (sh.nin / 256) * 148 : wbytes), name + ": the repacked buffer holds the lt8 records");
+            }
+            for (int again = 0; again < 2; ++again) {
+                rocm_take_launches(g);
+                g.matmul(wa, {xb.get(), 0}, {ya.get(), 0}, sh.nin, sh.nout, 1, {}, Dtype::int8);
+                const std::map<std::string, size_t> la = rocm_take_launches(g);
+                g.matmul(wb, {xb.get(), 0}, {yb.get(), 0}, sh.nin, sh.nout, 1, {}, Dtype::int8);
+                const std::map<std::string, size_t> lb = rocm_take_launches(g);
+                const size_t packs = la.count("llmx_q4_k_tile8_pack") ? la.at("llmx_q4_k_tile8_pack") : 0, rows = la.count("llmx_q4_k_tile8_rows") ? la.at("llmx_q4_k_tile8_rows") : 0;
+                require(rows == (tiles ? 1u : 0u) && packs == 0u,
+                        name + (again ? ", read again" : ", written") + ": the prepared matrix launches the tile build " + std::to_string(rows) + " times and the pack " + std::to_string(packs));
+                require(!lb.count("llmx_q4_k_tile8_rows") && !lb.count("llmx_q4_k_tile8_pack"), name + ": a matrix not prepared keeps the row builds");
+                std::vector<float> oa(sh.nout), ob(sh.nout);
+                g.read(*ya, 0, oa.data(), oa.size() * 4);
+                g.read(*yb, 0, ob.data(), ob.size() * 4);
+                require(std::memcmp(oa.data(), ob.data(), oa.size() * 4) == 0, name + ", seed " + std::to_string(seed) + ": the prepared matrix's product has the row build's bits");
+            }
+        }
+        rocm_take_launches(g);
+        bool threw = false;
+        try {
+            g.matmul(wa, {xb.get(), 0}, {ya.get(), 0}, sh.nin, sh.nout, 1, {}, Dtype::f16);
+        } catch (const std::logic_error&) {
+            threw = true;
+        }
+        g.sync();
+        const std::map<std::string, size_t> lf = rocm_take_launches(g);
+        require(threw == tiles && !lf.count("llmx_q4_k_tile8_rows") && !lf.count("llmx_q4_k_tile8_pack"), name + ": an f16 product of a repacked matrix throws, of a raw one keeps the row builds");
+    }
+    const size_t nin = 2048;
+    const std::vector<float> x = row_classes::values(nin, 41);
+    auto xb = g.adopt(x.data(), x.size() * 4);
+    const size_t nouts[3] = {64, 32, 128};
+    BufferPtr wp[3], wu[3], yp[3], yu[3];
+    for (int i = 0; i < 3; ++i) {
+        const std::vector<uint8_t> w = typed_matrix(quant::GGML_TYPE_Q4_K, nin, nouts[i], uint32_t(311 + i));
+        wp[i] = g.alloc(w.size());
+        wu[i] = g.alloc(w.size());
+        g.write(*wp[i], 0, w.data(), w.size());
+        g.write(*wu[i], 0, w.data(), w.size());
+        repack({quant::GGML_TYPE_Q4_K, {wp[i].get(), 0}}, nin, nouts[i]);
+        yp[i] = g.alloc(nouts[i] * 4);
+        yu[i] = g.alloc(nouts[i] * 4);
+    }
+    const auto proj = [&](const BufferPtr* w, const BufferPtr* y, int i) { return Projection{{quant::GGML_TYPE_Q4_K, {w[i].get(), 0}}, {y[i].get(), 0}, nouts[i]}; };
+    for (int n : {2, 3}) {
+        const std::string name = std::to_string(n) + " Q4_K projections of 2048";
+        rocm_take_launches(g);
+        if (n == 2) g.matmul_group({proj(wp, yp, 0), proj(wp, yp, 1)}, {xb.get(), 0}, nin, 1, {}, Dtype::int8);
+        else g.matmul_group({proj(wp, yp, 0), proj(wp, yp, 1), proj(wp, yp, 2)}, {xb.get(), 0}, nin, 1, {}, Dtype::int8);
+        const std::map<std::string, size_t> lp = rocm_take_launches(g);
+        if (n == 2) g.matmul_group({proj(wu, yu, 0), proj(wu, yu, 1)}, {xb.get(), 0}, nin, 1, {}, Dtype::int8);
+        else g.matmul_group({proj(wu, yu, 0), proj(wu, yu, 1), proj(wu, yu, 2)}, {xb.get(), 0}, nin, 1, {}, Dtype::int8);
+        const std::map<std::string, size_t> lu = rocm_take_launches(g);
+        require(count(lp, "llmx_q4_k_tile8_rows") == (wave64 ? 1u : 0u), name + ": the group takes one tile launch, " + std::to_string(count(lp, "llmx_q4_k_tile8_rows")) + " seen");
+        require(!count(lu, "llmx_q4_k_tile8_rows"), name + ": a group not prepared keeps the row builds");
+        for (int i = 0; i < n; ++i) same(yp[i], yu[i], nouts[i], name + ", projection " + std::to_string(i));
+    }
+    rocm_take_launches(g);
+    g.matmul_group({proj(wp, yp, 0), proj(wu, yp, 1)}, {xb.get(), 0}, nin, 1, {}, Dtype::int8);
+    require(count(rocm_take_launches(g), "llmx_q4_k_tile8_rows") == (wave64 ? 1u : 0u), "the prepared matrix of a group with one not prepared takes the tile build");
+    for (int i = 0; i < 2; ++i) same(yp[i], yu[i], nouts[i], "a group with a matrix not prepared, projection " + std::to_string(i));
+    const std::vector<float> base = row_classes::values(nouts[2], 17);
+    g.write(*yp[2], 0, base.data(), base.size() * 4);
+    g.write(*yu[2], 0, base.data(), base.size() * 4);
+    rocm_take_launches(g);
+    g.matmul_add({quant::GGML_TYPE_Q4_K, {wp[2].get(), 0}}, {xb.get(), 0}, {yp[2].get(), 0}, nin, nouts[2], 1, {}, Dtype::int8);
+    require(count(rocm_take_launches(g), "llmx_q4_k_tile8_rows") == (wave64 ? 1u : 0u), "an accumulating Q4_K product of a prepared matrix takes the tile build");
+    g.matmul_add({quant::GGML_TYPE_Q4_K, {wu[2].get(), 0}}, {xb.get(), 0}, {yu[2].get(), 0}, nin, nouts[2], 1, {}, Dtype::int8);
+    same(yp[2], yu[2], nouts[2], "an accumulating product");
+    g.set_run_dtype(Dtype::f16, true);
+}
+// A load repacks a whole Q4_K product matrix in place into the lt8 records (docs/src/backends-gpu.md, Q4_K repack), and the file's 144-byte rows are freed.
+// The delta group {gate repacked, beta raw} with alpha F32 beside it gives the generic products' bits; a write or a kernel that does not know the layout throws.
+void q4k_repack_in_place(Backend& g) {
+    if (rocm_device(0).caps.subgroup_size != 64) return;
+    const size_t nin = 4096, ng = 4096, nb = 32, lt8 = ng * (nin / 256) * 148;
+    const std::vector<uint8_t> wg = typed_matrix(quant::GGML_TYPE_Q4_K, nin, ng, 4101), wbeta = typed_matrix(quant::GGML_TYPE_Q4_K, nin, nb, 4102);
+    const std::vector<float> walpha = row_classes::values(nin * nb, 4103);
+    auto rg = g.alloc(wg.size()), rb = g.alloc(wbeta.size()), ra = g.alloc(walpha.size() * 4), pb = g.alloc(wbeta.size()), pa = g.alloc(walpha.size() * 4);
+    g.write(*rg, 0, wg.data(), wg.size());
+    g.write(*rb, 0, wbeta.data(), wbeta.size());
+    g.write(*pb, 0, wbeta.data(), wbeta.size());
+    g.write(*ra, 0, walpha.data(), walpha.size() * 4);
+    g.write(*pa, 0, walpha.data(), walpha.size() * 4);
+    g.set_run_dtype(Dtype::int8, true);
+    g.sync();
+    const std::optional<size_t> before = g.memory_available();
+    auto pg = g.alloc(wg.size());
+    g.write(*pg, 0, wg.data(), wg.size());
+    const WeightView gate{quant::GGML_TYPE_Q4_K, {pg.get(), 0}};
+    g.generic_kernels(false);
+    g.repack_matrix(gate, nin, ng);
+    g.sync();
+    const std::optional<size_t> after = g.memory_available();
+    require(pg->size() == lt8, "the repacked buffer holds the lt8 records, 148 bytes a row's superblock");
+    if (before && after) {
+        const size_t used = *before > *after ? *before - *after : 0;
+        require(used < lt8 + (size_t(4) << 20), "the file's 144-byte rows are freed after the repack: " + std::to_string(used) + " bytes held for " + std::to_string(lt8));
+        std::printf("q4k_repack_in_place: %zu bytes held for a %zu-byte lt8 matrix of %zu file bytes\n", used, lt8, wg.size());
+    }
+    struct Cell {
+        size_t rows;
+        bool prompt;
+    };
+    for (const Cell c : {Cell{1, false}, Cell{2, false}, Cell{5, false}, Cell{16, false}, Cell{9, true}, Cell{64, true}, Cell{512, true}}) {
+        const std::string name = "the delta group, " + std::to_string(c.rows) + (c.prompt ? " prompt rows" : " columns");
+        const std::vector<float> x = row_classes::values(nin * c.rows, uint32_t(61 + c.rows));
+        auto xb = g.adopt(x.data(), x.size() * 4);
+        const CSlice X{xb.get(), 0};
+        const RowRun run[1] = {{c.rows, c.prompt ? c.rows : size_t(1)}};
+        const RowRuns runs{run, 1};
+        BufferPtr y[2][3];
+        for (int arm = 0; arm < 2; ++arm) {
+            y[arm][0] = g.alloc(ng * c.rows * 4), y[arm][1] = g.alloc(nb * c.rows * 4), y[arm][2] = g.alloc(nb * c.rows * 4);
+            g.generic_kernels(arm != 0);
+            const BufferPtr& wgate = arm == 0 ? pg : rg;
+            g.matmul_group({Projection{{quant::GGML_TYPE_Q4_K, {wgate.get(), 0}}, {y[arm][0].get(), 0}, ng}, Projection{{quant::GGML_TYPE_Q4_K, {(arm == 0 ? pb : rb).get(), 0}}, {y[arm][1].get(), 0}, nb}},
+                           X, nin, c.rows, runs, Dtype::int8);
+            g.matmul({quant::GGML_TYPE_F32, {(arm == 0 ? pa : ra).get(), 0}}, X, {y[arm][2].get(), 0}, nin, nb, c.rows, runs, Dtype::int8);
+        }
+        const size_t n[3] = {ng, nb, nb};
+        for (int i = 0; i < 3; ++i) {
+            std::vector<float> a(n[i] * c.rows), b(n[i] * c.rows);
+            g.read(*y[0][i], 0, a.data(), a.size() * 4);
+            g.read(*y[1][i], 0, b.data(), b.size() * 4);
+            require(std::memcmp(a.data(), b.data(), a.size() * 4) == 0, name + ", member " + std::to_string(i) + ": the default group has the generic bits");
+        }
+    }
+    bool wrote = false, read16 = false;
+    try {
+        g.write(*pg, 0, wg.data(), 64);
+    } catch (const std::logic_error&) {
+        wrote = true;
+    }
+    const std::vector<float> x = row_classes::values(nin, 71);
+    auto xb = g.adopt(x.data(), x.size() * 4), yf = g.alloc(ng * 4);
+    try {
+        g.matmul(gate, {xb.get(), 0}, {yf.get(), 0}, nin, ng, 1, {}, Dtype::f16);
+    } catch (const std::logic_error&) {
+        read16 = true;
+    }
+    g.sync();
+    require(wrote && read16, "a write into a repacked matrix and an f16 product of it throw");
+    g.generic_kernels(true);
+    g.set_run_dtype(Dtype::f16, true);
+}
+// The fused decode builds that read their weights as file rows, the MoE step's and the hyper-connection mix's, take a repacked Q4_K matrix through the base's ops with the file rows' bits.
+void q4k_repack_fused(Backend& g) {
+    if (rocm_device(used[0]).caps.subgroup_size != 64) return;
+    const uint32_t q4k = quant::GGML_TYPE_Q4_K;
+    const auto file_copy = [&](const std::vector<uint8_t>& m) {
+        BufferPtr b = g.alloc(m.size());
+        g.write(*b, 0, m.data(), m.size());
+        return b;
+    };
+    const auto repacked = [&](const std::vector<uint8_t>& m, size_t nin, size_t rows, const std::string& what) {
+        BufferPtr b = file_copy(m);
+        g.generic_kernels(false);
+        require(g.repack_matrix({q4k, {b.get(), 0}}, nin, rows), what + " is repacked for the lt8 tile");
+        g.generic_kernels(true);
+        return b;
+    };
+    // The default call, which must not throw; false when it did.
+    const auto by_default = [&](const std::string& what, auto&& call) {
+        g.generic_kernels(false);
+        bool ok = true;
+        try {
+            call();
+            g.sync();
+        } catch (const std::logic_error& e) {
+            ok = false;
+            require(false, what + " throws: " + e.what());
+        }
+        g.generic_kernels(true);
+        return ok;
+    };
+    const RowRun decode[1] = {{1, 1}};
+    g.set_run_dtype(Dtype::int8, true);
+    {
+        // Qwen3.6-35B-A3B's step shape with a Q4_K shared expert, a shape the fused step takes on gfx906 from file rows.
+        const size_t nin = 2048, ne = 256, k = 8, ff = 512, few = 24;
+        const std::vector<float> h = row_classes::values(nin, 191), rgw = row_classes::values(nin, 192, 0.01f);
+        double hh = 0;
+        for (float v : h) hh += double(v) * v;
+        std::vector<float> router(ne * nin);
+        for (size_t e = 0; e < ne; ++e) {
+            const double score = e < few ? 1.0 + 0.17 * double((e * 7) % few) : -10.0;
+            for (size_t i = 0; i < nin; ++i) router[e * nin + i] = float(h[i] * score / hh);
+        }
+        const std::vector<float> zero(nin, 0.0f);
+        auto hb = g.adopt(h.data(), nin * 4), rb = g.adopt(router.data(), router.size() * 4), gb = g.adopt(rgw.data(), nin * 4), zb = g.adopt(zero.data(), nin * 4);
+        const auto stack = [&](size_t width, size_t rows, uint32_t seed) {
+            const std::vector<uint8_t> m = typed_matrix(q4k, width, few * rows, seed);
+            BufferPtr b = g.alloc(quant::row_bytes(q4k, width, ne * rows));
+            g.write(*b, 0, m.data(), m.size());
+            return b;
+        };
+        const BufferPtr wg = stack(nin, ff, 193), wu = stack(nin, ff, 194), wd = stack(ff, nin, 195);
+        const std::vector<uint8_t> sg = typed_matrix(q4k, nin, ff, 196), su = typed_matrix(q4k, nin, ff, 197), sd = typed_matrix(q4k, ff, nin, 198);
+        const BufferPtr fg = file_copy(sg), fu = file_copy(su), sdb = file_copy(sd), pg = repacked(sg, nin, ff, "the shared gate"), pu = repacked(su, nin, ff, "the shared up");
+        struct Out {
+            BufferPtr scores, ids, weights, gate, up, act, sgate, sup, sact, rg, y;
+            std::vector<RowRun> scratch;
+        };
+        const auto outs = [&] {
+            return Out{g.alloc(ne * 4), g.alloc(k * 4), g.alloc(k * 4), g.alloc(k * ff * 4), g.alloc(k * ff * 4), g.alloc(k * ff * 4), g.alloc(ff * 4),
+                       g.alloc(ff * 4), g.alloc(ff * 4), g.alloc(4), g.alloc(nin * 4), {}};
+        };
+        // The base's ops over the file rows, then the step over the repacked shared gate and up.
+        Out o[2] = {outs(), outs()};
+        MoeShared sh[2];
+        MoeStep st[2];
+        for (int a = 0; a < 2; ++a) {
+            sh[a] = MoeShared{Projection{{q4k, {(a ? pg : fg).get(), 0}}, {o[a].sgate.get(), 0}, ff}, Projection{{q4k, {(a ? pu : fu).get(), 0}}, {o[a].sup.get(), 0}, ff},
+                              {q4k, {sdb.get(), 0}}, {o[a].sact.get(), 0}, Projection{{quant::GGML_TYPE_F32, {gb.get(), 0}}, {o[a].rg.get(), 0}, 1}};
+            st[a] = MoeStep{Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {o[a].scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {o[a].ids.get(), 0},
+                            {o[a].weights.get(), 0}, Projection{{q4k, {wg.get(), 0}}, {o[a].gate.get(), 0}, ff}, Projection{{q4k, {wu.get(), 0}}, {o[a].up.get(), 0}, ff},
+                            {q4k, {wd.get(), 0}}, {o[a].act.get(), 0}, &sh[a], zb.get(), &o[a].scratch};
+        }
+        g.Backend::moe_step(st[0], {hb.get(), 0}, {o[0].y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
+        g.sync();
+        const std::string at = "a decode moe_step of a repacked Q4_K shared gate and up";
+        if (by_default(at, [&] { g.moe_step(st[1], {hb.get(), 0}, {o[1].y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8); })) {
+            require(same(read(g, *o[0].ids, k), read(g, *o[1].ids, k)) && same(read(g, *o[0].weights, k), read(g, *o[1].weights, k)), at + " picks the file rows' experts and weights");
+            require(same(read(g, *o[0].sact, ff), read(g, *o[1].sact, ff)) && same(read(g, *o[0].y, nin), read(g, *o[1].y, nin)), at + " has the file rows' shared act and output");
+        }
+    }
+    {
+        // hc_join_bits' Q4_K mix of 4 streams of 2048, low rank 256, with no inject, which the fused mix takes from file rows.
+        const size_t H = 4, E = 2048, L = 256, R = H * E;
+        const std::vector<uint8_t> down = typed_matrix(q4k, R, L, 201), up = typed_matrix(q4k, L, R, 202);
+        const std::vector<float> nw = row_classes::values(R, 203), xs = row_classes::values(R, 204);
+        auto wb = g.adopt(nw.data(), R * 4), ub = g.adopt(up.data(), up.size());
+        const BufferPtr fd = file_copy(down), pd = repacked(down, R, L, "the hyper-connection down");
+        struct Run {
+            BufferPtr x, out, normed, low, gates, injg;
+        };
+        const auto make = [&] {
+            Run r{g.alloc(R * 4), g.alloc(E * 4), g.alloc(R * 4), g.alloc(L * 4), g.alloc(R * 4), g.alloc(H * 4)};
+            g.write(*r.x, 0, xs.data(), R * 4);
+            return r;
+        };
+        const auto mix = [&](const Run& r, const BufferPtr& d) {
+            return Backend::HyperMix{{wb.get(), 0}, {q4k, {d.get(), 0}}, {q4k, {ub.get(), 0}}, WeightView{}, {r.normed.get(), 0}, {r.low.get(), 0}, {r.gates.get(), 0}, {r.injg.get(), 0}};
+        };
+        const Run r[2] = {make(), make()};
+        g.sync();
+        g.Backend::hyper_mix({r[0].out.get(), 0}, {r[0].x.get(), 0}, mix(r[0], fd), 1, H, E, L, 1e-6f, {decode, 1}, Dtype::int8);
+        g.sync();
+        const std::string at = "a decode hyper_mix of a repacked Q4_K down";
+        if (by_default(at, [&] { g.hyper_mix({r[1].out.get(), 0}, {r[1].x.get(), 0}, mix(r[1], pd), 1, H, E, L, 1e-6f, {decode, 1}, Dtype::int8); }))
+            require(same(read(g, *r[0].out, E), read(g, *r[1].out, E)) && same(read(g, *r[0].normed, R), read(g, *r[1].normed, R)) && same(read(g, *r[0].low, L), read(g, *r[1].low, L)),
+                    at + " has the file rows' out, normed streams and low rows");
+    }
+    g.set_run_dtype(Dtype::f16, true);
+    std::cout << "backend-rocm: the fused MoE step and hyper-connection mix take repacked Q4_K matrices through the base's ops with the file rows' bits\n";
+}
+// A streamed load marks a matrix for repack before its file rows arrive (alloc_weight, repack_matrix, then the writes), part of it written before the mark as a shard's zero runs are.
+// The writes are taken at any byte boundary, the matrix is packed once when its rows are whole, its products have the raw rows' bits, and a write after that throws.
+void q4k_repack_streamed(Backend& g) {
+    if (rocm_device(0).caps.subgroup_size != 64) return;
+    const auto count = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) ? l.at(k) : size_t(0); };
+    g.set_run_dtype(Dtype::int8, true);
+    struct Shape {
+        size_t nin, nout, before;
+    };
+    for (const Shape sh : {Shape{2048, 64, 0}, Shape{4096, 512, 4099}}) {
+        const std::string name = std::to_string(sh.nout) + " x " + std::to_string(sh.nin) + " Q4_K streamed";
+        const std::vector<uint8_t> w = typed_matrix(quant::GGML_TYPE_Q4_K, sh.nin, sh.nout, uint32_t(3501 + sh.nin + sh.nout));
+        const size_t lt8 = sh.nout * (sh.nin / 256) * 148;
+        auto a = g.alloc_weight(w.size()), b = g.alloc(w.size());
+        g.write(*b, 0, w.data(), w.size());
+        const WeightView wa{quant::GGML_TYPE_Q4_K, {a.get(), 0}}, wb{quant::GGML_TYPE_Q4_K, {b.get(), 0}};
+        bool threw = false;
+        const auto put = [&](size_t from, size_t to) {
+            try {
+                g.write(*a, from, w.data() + from, to - from);
+            } catch (const std::logic_error&) {
+                threw = true;
+            }
+        };
+        if (sh.before) put(0, sh.before);
+        g.generic_kernels(false);
+        rocm_take_launches(g);
+        const bool marked = g.repack_matrix(wa, sh.nin, sh.nout);
+        const size_t cut1 = w.size() / 3 + 7, cut2 = w.size() / 2 + 13;
+        put(sh.before, cut1);
+        put(cut2, w.size());
+        put(cut1, cut2);
+        g.sync();
+        const std::map<std::string, size_t> lw = rocm_take_launches(g);
+        require(marked, name + ": the matrix is marked for its repack before its rows arrive");
+        require(!threw, name + ": the file's rows written after the mark are taken");
+        require(count(lw, "llmx_q4_k_tile8_pack") == 1u, name + ": the matrix is packed once, when its rows are whole, " + std::to_string(count(lw, "llmx_q4_k_tile8_pack")) + " packs");
+        require(a->size() == lt8, name + ": the buffer holds the lt8 records after the last write");
+        for (const size_t rows : {size_t(1), size_t(5), size_t(64)}) {
+            const bool prompt = rows == 64;
+            const std::vector<float> x = row_classes::values(sh.nin * rows, uint32_t(81 + rows));
+            auto xb = g.adopt(x.data(), x.size() * 4), ya = g.alloc(sh.nout * rows * 4), yb = g.alloc(sh.nout * rows * 4);
+            const RowRun run[1] = {{rows, prompt ? rows : size_t(1)}};
+            g.generic_kernels(false);
+            g.matmul(wa, {xb.get(), 0}, {ya.get(), 0}, sh.nin, sh.nout, rows, {run, 1}, Dtype::int8);
+            g.generic_kernels(true);
+            g.matmul(wb, {xb.get(), 0}, {yb.get(), 0}, sh.nin, sh.nout, rows, {run, 1}, Dtype::int8);
+            std::vector<float> oa(sh.nout * rows), ob(sh.nout * rows);
+            g.read(*ya, 0, oa.data(), oa.size() * 4);
+            g.read(*yb, 0, ob.data(), ob.size() * 4);
+            require(std::memcmp(oa.data(), ob.data(), oa.size() * 4) == 0, name + ", " + std::to_string(rows) + (prompt ? " prompt rows" : " columns") + ": the repacked matrix's product has the raw rows' bits");
+        }
+        bool late = false;
+        try {
+            g.write(*a, 0, w.data(), 64);
+        } catch (const std::logic_error&) {
+            late = true;
+        }
+        g.sync();
+        require(late, name + ": a write after the repack is final throws");
+    }
+    g.generic_kernels(true);
+    g.set_run_dtype(Dtype::f16, true);
+}
 // rms_norm_rows takes llmx_rms_norm_row64* from four rows a compute unit where it writes a twin, the held builds otherwise.
 // Where a map lays the twin out it stops at 64 rows a unit up to 2560 values and at 16 above; a width off 32 values or rows apart write no twin, and a call without runs writes a flat one.
 void norm_row64_choice(Backend& g) {
@@ -1148,6 +1645,174 @@ void nvfp4_scales(Backend& g, Backend& c) {
     profile.prompt_rows_below = 2;
     twin_checks::nvfp4_scales(g, c, rocm_take_launches, require);
     profile.prompt_rows_below = keep;
+}
+
+// By default the gfx906 set's Q4_K tile gives the generic 8-bit tile's bits over a model's shapes, both adds and the tall build's calls, on both sides of gpu_shape::hand_tile's edges.
+// Fewer than 16 rows, a split call, a group or a shape hand_tile does not name runs the generic tile by default; every other 64-output or tall call takes the gfx906 tile.
+void set_tile(Backend& g) {
+    const bool gfx906 = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0;
+    const uint32_t type = quant::GGML_TYPE_Q4_K;
+    size_t took = 0, routed = 0, ruled = 0;
+    struct Shape {
+        size_t nout, nin;
+    };
+    // The 35B-A3B's dense projections, odd widths of 9 and 21 superblocks, 1000 outputs, a part of the last 64-output tile, and 4096 x 5120, a wide input the set's tile takes up to 1024 rows.
+    for (const Shape s : {Shape{8192, 2048}, Shape{4096, 2048}, Shape{2048, 4096}, Shape{512, 2048}, Shape{1024, 2304}, Shape{640, 5376}, Shape{1000, 2048}, Shape{4096, 5120}}) {
+        const std::vector<uint8_t> w = typed_matrix(type, s.nin, s.nout, uint32_t(s.nin * 7 + s.nout));
+        auto wb = g.adopt(w.data(), w.size());
+        for (size_t rows : {size_t(8), size_t(16), size_t(17), size_t(63), size_t(64), size_t(127), size_t(128), size_t(449), size_t(512), size_t(1023), size_t(1024), size_t(1025), size_t(2049)}) {
+            if (rows > 1025 && s.nout * s.nin > 4096 * 2048) continue;
+            const std::vector<float> x = row_classes::values(s.nin * rows, uint32_t(rows + s.nin)), y0 = row_classes::values(s.nout * rows, uint32_t(rows * 3 + 1));
+            auto xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(s.nout * rows * 4);
+            const RowRun rr{rows, rows};
+            for (int add : {0, 1}) {
+                const std::string cell = std::to_string(s.nout) + "x" + std::to_string(s.nin) + " rows " + std::to_string(rows) + " add " + std::to_string(add);
+                const auto run = [&](bool set) {
+                    g.write(*yb, 0, y0.data(), y0.size() * 4);
+                    g.generic_kernels(!set);
+                    rocm_take_launches(g);
+                    if (add) g.matmul_add({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::int8);
+                    else g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::int8);
+                    const std::map<std::string, size_t> l = rocm_take_launches(g);
+                    g.generic_kernels(true);
+                    return std::make_pair(read(g, *yb, s.nout * rows), l);
+                };
+                const auto [base, gl] = run(false);
+                const auto [got, tl] = run(true);
+                const auto has = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) && l.at(k) > 0; };
+                require(!has(gl, "llmx_q4_k_tile8_gfx906"), cell + ": the generic set never runs the gfx906 tile");
+                require(std::memcmp(base.data(), got.data(), base.size() * 4) == 0, cell + ": the set's tile gives the generic tile's bits");
+                // The square build of more than 64 rows stays generic; the 64-output and tall builds are the ones the gfx906 tile replaces.
+                const bool tiled = has(gl, "llmx_q4_k_tile8") || has(gl, "llmx_q4_k_tile8_tall");
+                const bool ran = has(tl, "llmx_q4_k_tile8_gfx906");
+                const bool split = has(gl, "llmx_tile_reduce");
+                if (rows < 16) require(!ran, cell + ": fewer than 16 rows run the generic tile by default");
+                else if (gfx906 && tiled && split) {
+                    require(!ran && (has(tl, "llmx_q4_k_tile8") || has(tl, "llmx_q4_k_tile8_tall")), cell + ": a split call runs the generic tile by default");
+                    ++routed;
+                } else if (gfx906 && tiled && gpu_shape::hand_tile(false, 1, rows, s.nin, s.nout)) {
+                    require(ran && !has(tl, "llmx_q4_k_tile8") && !has(tl, "llmx_q4_k_tile8_tall"), cell + ": the default takes the gfx906 tile in place of the generic tile");
+                    took += ran;
+                } else if (gfx906 && tiled) {
+                    require(!ran && (has(tl, "llmx_q4_k_tile8") || has(tl, "llmx_q4_k_tile8_tall")), cell + ": a shape hand_tile does not name runs the generic tile by default");
+                    ++ruled;
+                }
+            }
+        }
+    }
+    // Two projections of one input in one call, 512 and 1000 outputs wide: a group stays on the generic tile by default, with each output's bits.
+    {
+        const size_t nin = 2048, nouts[2] = {512, 1000};
+        const std::vector<uint8_t> w[2] = {typed_matrix(type, nin, nouts[0], 11), typed_matrix(type, nin, nouts[1], 12)};
+        const std::shared_ptr<Buffer> wb[2] = {g.adopt(w[0].data(), w[0].size()), g.adopt(w[1].data(), w[1].size())};
+        for (size_t rows : {size_t(16), size_t(449)}) {
+            const std::vector<float> x = row_classes::values(nin * rows, uint32_t(rows + 5));
+            auto xb = g.adopt(x.data(), x.size() * 4);
+            const std::shared_ptr<Buffer> yb[2] = {g.alloc(nouts[0] * rows * 4), g.alloc(nouts[1] * rows * 4)};
+            const RowRun rr{rows, rows};
+            const std::string cell = "two projections rows " + std::to_string(rows);
+            const auto run = [&](bool set) {
+                g.generic_kernels(!set);
+                rocm_take_launches(g);
+                g.matmul_group({{{type, {wb[0].get(), 0}}, {yb[0].get(), 0}, nouts[0]}, {{type, {wb[1].get(), 0}}, {yb[1].get(), 0}, nouts[1]}}, {xb.get(), 0}, nin, rows, {&rr, 1}, Dtype::int8);
+                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                g.generic_kernels(true);
+                return std::make_tuple(read(g, *yb[0], nouts[0] * rows), read(g, *yb[1], nouts[1] * rows), l);
+            };
+            const auto [b0, b1, gl] = run(false);
+            const auto [t0, t1, tl] = run(true);
+            require(std::memcmp(b0.data(), t0.data(), b0.size() * 4) == 0 && std::memcmp(b1.data(), t1.data(), b1.size() * 4) == 0, cell + ": the set's tile gives the generic tile's bits");
+            const auto count = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) ? l.at(k) : size_t(0); };
+            require(!count(tl, "llmx_q4_k_tile8_gfx906"), cell + ": a group runs the generic tile by default");
+            if (count(gl, "llmx_tile_reduce") == 0)
+                require(count(tl, "llmx_q4_k_tile8") + count(tl, "llmx_q4_k_tile8_tall") == count(gl, "llmx_q4_k_tile8") + count(gl, "llmx_q4_k_tile8_tall"), cell + ": the default runs the generic group's tiles");
+        }
+    }
+    // Repacked matrices take the set's lt8 tile by default with the file rows' bits, where the generic lt8 tile runs unsplit over 16 rows or more and hand_tile names the shape.
+    // A group mixing repacked and file-row matrices runs a call a layout, which hand_tile names as it would the matrix alone; fewer than 16 rows, a split call or a shape past hand_tile's edge runs the generic tiles by default.
+    size_t lt8_took = 0, mixed_took = 0;
+    if (rocm_device(used[0]).caps.subgroup_size == 64) {
+        g.set_run_dtype(Dtype::int8, true);
+        const size_t nin = 2048, nouts[2] = {512, 4096};
+        std::vector<uint8_t> w[2];
+        std::shared_ptr<Buffer> raw[2], rep[2];
+        for (int i = 0; i < 2; ++i) {
+            w[i] = typed_matrix(type, nin, nouts[i], uint32_t(21 + i));
+            raw[i] = g.adopt(w[i].data(), w[i].size());
+            rep[i] = g.alloc(w[i].size());
+            g.write(*rep[i], 0, w[i].data(), w[i].size());
+            g.generic_kernels(false);
+            require(g.repack_matrix({type, {rep[i].get(), 0}}, nin, nouts[i]), "a Q4_K matrix of whole tiles is repacked for the lt8 tile");
+            g.generic_kernels(true);
+        }
+        const auto count = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) ? l.at(k) : size_t(0); };
+        for (size_t rows : {size_t(8), size_t(16), size_t(449), size_t(512), size_t(513), size_t(2047), size_t(2048)}) {
+            const std::vector<float> x = row_classes::values(nin * rows, uint32_t(rows + 31));
+            auto xb = g.adopt(x.data(), x.size() * 4);
+            const RowRun rr{rows, rows};
+            for (int i = 0; i < 2; ++i)
+                for (int add : {0, 1}) {
+                    const std::string cell = "repacked " + std::to_string(nouts[i]) + "x2048 rows " + std::to_string(rows) + " add " + std::to_string(add);
+                    const std::vector<float> y0 = row_classes::values(nouts[i] * rows, uint32_t(rows * 5 + i));
+                    auto yb = g.alloc(nouts[i] * rows * 4);
+                    const auto run = [&](const std::shared_ptr<Buffer>& wb, bool set) {
+                        g.write(*yb, 0, y0.data(), y0.size() * 4);
+                        g.generic_kernels(!set);
+                        rocm_take_launches(g);
+                        if (add) g.matmul_add({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, nouts[i], rows, {&rr, 1}, Dtype::int8);
+                        else g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, nouts[i], rows, {&rr, 1}, Dtype::int8);
+                        const std::map<std::string, size_t> l = rocm_take_launches(g);
+                        g.generic_kernels(true);
+                        return std::make_pair(read(g, *yb, nouts[i] * rows), l);
+                    };
+                    const auto [base, bl] = run(raw[i], false);
+                    const auto [gen, gl] = run(rep[i], false);
+                    const auto [got, tl] = run(rep[i], true);
+                    require(std::memcmp(base.data(), gen.data(), base.size() * 4) == 0, cell + ": the generic lt8 tile gives the file rows' bits");
+                    require(std::memcmp(base.data(), got.data(), base.size() * 4) == 0, cell + ": the set's lt8 tile gives the file rows' bits");
+                    require(!count(gl, "llmx_q4_kt_tile8_gfx906"), cell + ": the generic set never runs the gfx906 lt8 tile");
+                    const bool ran = count(tl, "llmx_q4_kt_tile8_gfx906") > 0;
+                    const bool tiled = count(gl, "llmx_q4_kt_tile8") > 0, split = count(gl, "llmx_tile_reduce") > 0;
+                    if (rows < 16 || split || !gfx906) require(!ran, cell + ": the call runs the generic tiles by default");
+                    else if (tiled && gpu_shape::hand_tile(true, 1, rows, nin, nouts[i])) {
+                        require(ran && !count(tl, "llmx_q4_kt_tile8") && !count(tl, "llmx_q4_k_tile8_gfx906"), cell + ": the default takes the gfx906 lt8 tile in place of the generic lt8 tile");
+                        ++lt8_took;
+                    } else if (tiled) {
+                        require(!ran && count(tl, "llmx_q4_kt_tile8") > 0, cell + ": a shape hand_tile does not name runs the generic lt8 tile by default");
+                        ++ruled;
+                    }
+                }
+            if (rows < 16) continue;
+            const std::string cell = "repacked and file rows in one group, rows " + std::to_string(rows);
+            const std::shared_ptr<Buffer> y[2] = {g.alloc(nouts[0] * rows * 4), g.alloc(nouts[1] * rows * 4)};
+            const auto run = [&](const std::shared_ptr<Buffer>& w0, bool set) {
+                g.generic_kernels(!set);
+                rocm_take_launches(g);
+                g.matmul_group({{{type, {w0.get(), 0}}, {y[0].get(), 0}, nouts[0]}, {{type, {raw[1].get(), 0}}, {y[1].get(), 0}, nouts[1]}}, {xb.get(), 0}, nin, rows, {&rr, 1}, Dtype::int8);
+                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                g.generic_kernels(true);
+                return std::make_tuple(read(g, *y[0], nouts[0] * rows), read(g, *y[1], nouts[1] * rows), l);
+            };
+            const auto [b0, b1, bl] = run(raw[0], false);
+            const auto [g0, g1, gl] = run(rep[0], false);
+            const auto [t0, t1, tl] = run(rep[0], true);
+            require(std::memcmp(b0.data(), g0.data(), b0.size() * 4) == 0 && std::memcmp(b1.data(), g1.data(), b1.size() * 4) == 0, cell + ": the generic group gives the file rows' bits");
+            require(std::memcmp(b0.data(), t0.data(), b0.size() * 4) == 0 && std::memcmp(b1.data(), t1.data(), b1.size() * 4) == 0, cell + ": the default group gives the file rows' bits");
+            // The generic group already launches a call for each layout at the group's split, so each call is the one-projection call hand_tile timed.
+            const bool whole = gfx906 && !count(gl, "llmx_tile_reduce");
+            const size_t lt8_tiles = count(gl, "llmx_q4_kt_tile8"), file_tiles = count(gl, "llmx_q4_k_tile8") + count(gl, "llmx_q4_k_tile8_tall");
+            const bool hand_lt8 = whole && lt8_tiles && gpu_shape::hand_tile(true, 1, rows, nin, nouts[0]);
+            const bool hand_file = whole && file_tiles && gpu_shape::hand_tile(false, 1, rows, nin, nouts[1]);
+            require(count(tl, "llmx_q4_kt_tile8_gfx906") == size_t(hand_lt8) && count(tl, "llmx_q4_kt_tile8") == (hand_lt8 ? size_t(0) : lt8_tiles), cell + ": the repacked call takes the gfx906 lt8 tile where hand_tile names its shape alone");
+            require(count(tl, "llmx_q4_k_tile8_gfx906") == size_t(hand_file) && count(tl, "llmx_q4_k_tile8") + count(tl, "llmx_q4_k_tile8_tall") == (hand_file ? size_t(0) : file_tiles),
+                    cell + ": the file-row call takes the gfx906 tile where hand_tile names its shape alone");
+            mixed_took += size_t(hand_lt8) + size_t(hand_file);
+        }
+        g.set_run_dtype(Dtype::f16, true);
+        if (gfx906) require(lt8_took > 0 && mixed_took > 0, "the gfx906 lt8 tile ran in no cell, or no mixed group took a set tile");
+    }
+    if (gfx906) require(took > 0 && routed > 0 && ruled > 0, "the gfx906 tile ran " + std::to_string(took) + " cells, " + std::to_string(routed) + " split cells and " + std::to_string(ruled) + " ruled cells ran generic");
+    std::cout << "gfx906 set Q4_K tile: " << took << " cells on the gfx906 set, " << routed << " split cells generic, " << ruled << " cells generic by hand_tile, " << lt8_took << " repacked cells on the lt8 tile, " << mixed_took << " mixed-group calls on the set's tiles" << (gfx906 ? "\n" : " (not gfx906: generic only)\n");
 }
 
 // The 8-bit tile's offset types, IQ4_NL and the types whose decode sets no min take their term in one fma against the scale times 1.5 * 2^23 (docs/PRECISION.md, Biased sums in the 8-bit HIP tile).
@@ -6962,6 +7627,8 @@ int main(int argc, char** argv) {
     }
     std::cout << "backend-rocm: on HIP device " << used[0] << " (" << rocm_device(used[0]).caps.device << ") and " << used.size() - 1 << " more\n";
     BackendPtr g = rocm_backend(0);
+    // The generic path is the reference whose kernels the checks name; the set's checks turn the default on for the calls they hold to it.
+    g->generic_kernels(true);
     BackendPtr c = make_cpu_backend();
     c->set_threads(4);
     try {
@@ -7187,8 +7854,25 @@ int main(int argc, char** argv) {
             return failures ? 1 : 0;
         }
         // `types` runs only the weight types' check, the focused test of their kernels.
+        if (argc > 1 && std::string(argv[1]) == "repack") {
+            q4k_repack_in_place(*g);
+            q4k_repack_fused(*g);
+            q4k_repack_streamed(*g);
+            std::cout << (failures ? "backend-rocm repack: FAIL\n" : "backend-rocm repack: PASS\n");
+            return failures ? 1 : 0;
+        }
+        if (argc > 1 && std::string(argv[1]) == "set") {
+            set_tile(*g);
+            std::cout << (failures ? "backend-rocm set: FAIL\n" : "backend-rocm set: PASS\n");
+            return failures ? 1 : 0;
+        }
         if (argc > 1 && std::string(argv[1]) == "types") {
             types(*g, *c);
+            q4k_tile8(*g);
+            q4k_tile8_wide(*g);
+            q4k_repack_in_place(*g);
+            q4k_repack_fused(*g);
+            q4k_repack_streamed(*g);
             exact_rows(*g);
             f32_group_bits(*g);
             bits(*g).half_tile(*g, false);
@@ -7212,6 +7896,10 @@ int main(int argc, char** argv) {
         exact_rows(*g);
         f32_group_bits(*g);
         normed_product_launches(*g);
+        q4k_tile8(*g);
+        q4k_tile8_wide(*g);
+        q4k_repack_in_place(*g);
+        q4k_repack_fused(*g);
         conv_store_launches(*g);
         step_conv_store(*g);
         step_walk_glu(*g);
@@ -7225,6 +7913,7 @@ int main(int argc, char** argv) {
         bits(*g).wide_tile(*g);
         twin_types(*g, *c);
         biased_edges(*g);
+        set_tile(*g);
         bits(*g).q8_decode_bits(*g);
         bits(*g).q8_columns_bits(*g);
         prompt_crossover(*g);

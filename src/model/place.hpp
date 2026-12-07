@@ -70,6 +70,7 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
         const std::vector<uint64_t> shape = split ? shard::shape(*role, t, width, member) : t.shape;
         Matrix w{t.type, shape.empty() ? 0 : (size_t)shape[0], 1, split ? shard::held(*role, t, width, member).bytes : t.bytes, product};
         w.bytes = backend::size_add(w.bytes, backend::size_mul(weight_scale_count(weights, i), sizeof(float)));
+        w.repack = product && role && role->repack;
         for (size_t d = 1; d < shape.size(); ++d) w.rows *= (size_t)shape[d];
         return w;
     };
@@ -118,6 +119,7 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
             if (owner[t].first != SIZE_MAX) {
                 Matrix& counted = fp.layers[owner[t].first][owner[t].second];
                 counted.product = counted.product || product;
+                counted.repack = counted.repack && product && role->repack;
                 continue;
             }
             owner[t] = {l, fp.layers[l].size()};
@@ -1166,37 +1168,6 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                                      " expert bytes and " + std::to_string(rings) + " bytes of expert-cache rings, but has " + std::to_string(*host_room) +
                                      " bytes free; give the CPU fewer layers or add devices");
     }
-    // The fitted budget's reading of the devices is the one the split places its layers by, so both see the same settled memory.
-    std::vector<DeviceBudget> budgets;
-    const size_t asked = kv_tokens(plan, options);
-    // An automatic budget would fill the memory a table on the devices takes, so the tables are chosen first beside a budget of the floor, and the budget then fills what they leave (below).
-    bool tables_first = request.kv_auto && !candidates.empty() && request.lookup_storage != LookupStorage::file;
-    const ModelOptions unfitted = options;
-    const int unfitted_chunk = preferred;
-    // A plain split defers the fit's wait for level memory to its own check below; lookup choices and experts on the host keep the wait.
-    bool deferred = candidates.empty() && !adds_host_for_experts(backends, request);
-    const auto fit_kv = [&](const PlacementRequest& r, const ModelOptions& o) {
-        return fitted_kv(bounded ? *bounded : weights, plan, backends, r, o, &placed.checkpoint_kv_tokens, &budgets, &placed.kv_kept_context, host_experts,
-                         resident ? &*resident : nullptr, host_room, preferred ? &preferred : nullptr, deferred ? &deferred : nullptr, narrower);
-    };
-    if (tables_first) {
-        PlacementRequest floor_request = request;
-        floor_request.kv_auto = false;
-        ModelOptions at_floor = options;
-        at_floor.kv_tokens = std::max(at_floor.kv_tokens, std::min(plan.context_length, kLookupKvFloor));
-        // A floor that refuses, as drafting beside it may where the automatic budget would only take fewer tokens, leaves the tables to the budget's remainder as before.
-        try {
-            options = fit_kv(floor_request, at_floor);
-        } catch (const std::runtime_error&) {
-            tables_first = false;
-            placed.kv_kept_context.clear();
-            preferred = unfitted_chunk;
-        }
-    }
-    if (!tables_first) options = fit_kv(request, unfitted);
-    if (prefers) request.ubatch = preferred;
-    placed.ubatch = request.ubatch;
-    placed.kv_cut = kv_tokens(plan, options) < asked;
     backend::BackendPtr host;
     std::vector<backend::BackendPtr> all = backends;
     std::vector<std::string> names = request.names;
@@ -1209,6 +1180,93 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     options.dtype = dtype.effective;
     options.device_dtypes.clear();
     for (const auto& d : dtype.devices) options.device_dtypes.push_back(d.effective);
+    // Each device knows its dtype before the fit prices its matrices, and whether it may make the copies that dtype reads (Backend::set_run_dtype).
+    const auto tell = [&](bool copies) {
+        bool any = false;
+        for (size_t i = 0; i < all.size(); ++i) any = all[i]->set_run_dtype(dtype.devices[i].effective, copies) || any;
+        return any;
+    };
+    // A fallback is tried only where the copies price some matrix of the model's.
+    bool copies = options.copies && tell(true);
+    if (copies) {
+        copies = false;
+        for (const TensorView& t : weights.tensors)
+            if (t.shape.size() == 2 && !all.empty() && all.back()->resident_bytes(t.type, t.shape[0], t.shape[1], t.bytes, true) != all.back()->allocation_bytes(t.bytes)) {
+                copies = true;
+                break;
+            }
+    }
+    if (!copies) tell(false);
+    // The fitted budget's reading of the devices is the one the split places its layers by, so both see the same settled memory.
+    std::vector<DeviceBudget> budgets;
+    const size_t asked = kv_tokens(plan, options);
+    // A plain split defers the fit's wait for level memory to its own check below; lookup choices and experts on the host keep the wait.
+    bool deferred = candidates.empty() && !adds_host_for_experts(backends, request);
+    const bool defers = deferred;
+    const int unfitted_chunk = preferred;
+    const ModelOptions unfitted = options;
+    const auto fit_kv = [&](const PlacementRequest& r, const ModelOptions& o) {
+        return fitted_kv(bounded ? *bounded : weights, plan, backends, r, o, &placed.checkpoint_kv_tokens, &budgets, &placed.kv_kept_context, host_experts,
+                         resident ? &*resident : nullptr, host_room, preferred ? &preferred : nullptr, deferred ? &deferred : nullptr, narrower);
+    };
+    // An automatic budget would fill the memory a table on the devices takes, so the tables are chosen first beside a budget of the floor, and the budget then fills what they leave (below).
+    bool tables_first = false;
+    const auto fit = [&] {
+        deferred = defers, preferred = unfitted_chunk;
+        tables_first = request.kv_auto && !candidates.empty() && request.lookup_storage != LookupStorage::file;
+        if (tables_first) {
+            PlacementRequest floor_request = request;
+            floor_request.kv_auto = false;
+            ModelOptions at_floor = unfitted;
+            at_floor.kv_tokens = std::max(at_floor.kv_tokens, std::min(plan.context_length, kLookupKvFloor));
+            // A floor that refuses, as drafting beside it may where the automatic budget would only take fewer tokens, leaves the tables to the budget's remainder as before.
+            try {
+                return fit_kv(floor_request, at_floor);
+            } catch (const std::runtime_error&) {
+                tables_first = false;
+                placed.kv_kept_context.clear();
+                preferred = unfitted_chunk;
+            }
+        }
+        return fit_kv(request, unfitted);
+    };
+    // Copies only speed products up, so they take room the model and its asked KV leave: where they cost either, the fit is taken without them.
+    std::optional<ModelOptions> fitted;
+    try {
+        fitted = fit();
+    } catch (const std::runtime_error&) {
+        if (!copies) throw;
+    }
+    if (copies && (!fitted || kv_tokens(plan, *fitted) < asked)) {
+        // The fit with copies is kept as read, so restoring it reads memory no third time.
+        const size_t first_checkpoint = placed.checkpoint_kv_tokens;
+        const std::vector<DeviceBudget> first_budgets = budgets;
+        const std::string first_context = placed.kv_kept_context;
+        const int first_chunk = preferred;
+        const bool first_deferred = deferred, first_tables = tables_first;
+        tell(false);
+        if (request.lookup_storage != LookupStorage::device) hold_rows(plan, candidates, request.host_budget, host_room);
+        std::optional<ModelOptions> bare;
+        try {
+            bare = fit();
+        } catch (const std::runtime_error&) {
+            if (!fitted) throw;
+        }
+        if (bare && (!fitted || kv_tokens(plan, *bare) > kv_tokens(plan, *fitted))) {
+            fitted = bare;
+            fitted->copies = false;
+            std::fprintf(stderr, "placement: the model and its KV fit only without the devices' product copies, so its products read the matrices themselves\n");
+        } else {
+            tell(true);
+            placed.checkpoint_kv_tokens = first_checkpoint, budgets = first_budgets, placed.kv_kept_context = first_context;
+            preferred = first_chunk, deferred = first_deferred, tables_first = first_tables;
+            if (request.lookup_storage != LookupStorage::device) hold_rows(plan, candidates, request.host_budget, host_room);
+        }
+    }
+    options = *fitted;
+    if (prefers) request.ubatch = preferred;
+    placed.ubatch = request.ubatch;
+    placed.kv_cut = kv_tokens(plan, options) < asked;
     // All choices use the baseline fit's KV budget and the same reading of free memory; a table read from its file costs only its row staging.
     std::optional<LayerSplit> selected;
     if (!candidates.empty()) {
@@ -1330,9 +1388,10 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             try {
                 options = fitted_kv(chosen, plan, backends, request, unfitted, &placed.checkpoint_kv_tokens, &budgets, &placed.kv_kept_context, host_experts,
                                     nullptr, host_room, preferred ? &preferred : nullptr);
-                // The fit reads the options as given before the dtype was resolved, so the resolved dtypes carry over.
+                // The fit reads the options as given before the fallback, so the resolved dtypes and the copies choice carry over.
                 options.dtype = floored.dtype;
                 options.device_dtypes = floored.device_dtypes;
+                options.copies = floored.copies;
                 if (kv_tokens(plan, options) < kv_tokens(plan, floored) || !fits()) throw std::runtime_error("the filled budget does not hold the chosen tables");
             } catch (const std::runtime_error&) {
                 options = floored;

@@ -73,6 +73,7 @@ struct CudaApi {
     // No integer-dot module yet: its builds come with the F16 class (docs/CUDA.md, Order of work), and the core runs the plain module.
     static constexpr const unsigned char* int16_dot_module = nullptr;
     static constexpr const unsigned char* tile_module = nullptr;
+    static constexpr const unsigned char* set_module = nullptr;
 
     static Device device(int index) { return cuda_device(index); }
     static void check(Error e, const char* what) { cu_check(e, what); }

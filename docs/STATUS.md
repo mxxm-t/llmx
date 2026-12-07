@@ -17257,6 +17257,16 @@ See [CI](CI.md) for the precise workflow scope and local reproduction commands.
 
 ## Active feature blocks
 
+### gfx906 kernel set by default: the Q4_K prompt tile and the lt8 repack (lt8fix1/lt8-readers)
+
+- **Goal:** Qwen4 Q4_K prefill and int8 decode on MI50 faster through the first device kernel set, run by default and bit for bit the generic path, which `--kernels generic` keeps as the reference (AGENTS.md, Device kernel sets).
+- **Done:** `--kernels default|generic` (CLI, `Backend::generic_kernels`, docs/USAGE.md, AGENTS.md); `src/backends/rocm/sets/gfx906/q4_k_tile8_gfx906.s` in its own bundle `gfx906set.hipfb` and its lt8 twin; the lt8 repack of marked Q4_K matrices at int8 on a device whose set loaded (docs/src/backends-gpu.md, Q4_K repack); the fused MoE step and hyper-connection mix take a call only where `file_rows` holds; the set's tile takes file rows from 64 rows at an output of 4096 or more and from 128 below (`hand_tile`), and the generic Q4_K 8-bit tiles prefetch their code (docs/DEVICE-TUNING.md, gfx906 kernel set: the short-row rule and the tiles' code prefetch); backend-rocm's `set_tile`, `q4k_tile8`, `q4k_tile8_wide`, `q4k_repack_in_place`, `q4k_repack_fused` and `q4k_repack_streamed`, and `rocm-isa`'s entries.
+- **Measured:** CTest backend-rocm, -sixteen, -queues, -scratch and rocm-isa 5/5 on an MI50; prefill against main 717341c21 on Qwen3.8-Flash-Next Q4_K_M int8 at two MI50s +0.6 to +2.7% at 20 to 2048 prompt tokens, no cell below main in most rounds, and the Q8_0 file within main's spread (the table in docs/DEVICE-TUNING.md).
+- **Left:** the landing stack's gates of AGENTS.md (Device kernel sets): the suite on an MI50 and the hosted run.
+- **Gotchas:** the kernel counts a part in blocks and adds its sum to the total after every second block, so any part of the generic split (an even count of blocks) takes it; a short last part is held by the 9- and 21-superblock widths.
+  A group of repacked and file-row matrices runs one call a layout, each of one projection, so `hand_tile` names each as it would the matrix alone.
+  backend-rocm's checks run on a backend under `--kernels generic`, since they name the generic kernels; the set's checks turn the default on.
+
 ### Scoped correctness coverage and remaining HF work
 
 - **Goal:** keep independent HF ground truth and extend coverage where the roadmap requires it.

@@ -11,6 +11,16 @@ constexpr bool quad_rows(unsigned cluster, unsigned long long blocks) { return c
 // Q4_K's in-place one-column 8-bit rows (kernels/int16.gpu, llmx_q4_k_place8_1) take a call of at most kPlaceValues weights, where they beat k_rows' build on gfx906; wider calls keep k_rows (docs/src/backends-gpu.md).
 constexpr unsigned long long kPlaceValues = 12288ull * 4096ull;
 constexpr bool place_rows(unsigned long long rows, unsigned long long nin) { return rows * nin <= kPlaceValues; }
+// File rows of at most 2048 inputs take the set's tile from kHandRowsWide rows at an output of at least 4096 and from kHandRows below that, as shorter calls timed slower than the generic tile.
+constexpr unsigned long long kHandRowsWide = 64, kHandRows = 128;
+// The gfx906 set's Q4_K prompt tiles (rocm/sets/gfx906) take an unsplit one-projection call only where they timed faster than the generic 8-bit tile beyond its A/A spread (docs/DEVICE-TUNING.md, gfx906 kernel set).
+// A group stays generic, as the set launches once a projection and short launches lose to the generic tile's one; a group mixing layouts runs a call a layout anyway, each one projection, and `lt8` is a repacked matrix.
+constexpr bool hand_tile(bool lt8, unsigned long long nproj, unsigned long long rows, unsigned long long nin, unsigned long long nout) {
+    if (nproj != 1) return false;
+    if (nin > 2048) return !lt8 && nin <= 5120 && nout >= 4096 && nout * nin <= (1ull << 25) && rows <= 1024;
+    if (lt8) return rows <= 512 || (nout >= 1024 && rows * nout < (1ull << 23));
+    return rows >= (nout >= 4096 ? kHandRowsWide : kHandRows) && (rows < 1024 || nout >= 1024);
+}
 
 // The passes of 64 lanes, eight values a lane, of the one-column 16-bit Q8_0 walk builds (kernels/int16.gpu, q8_0_walk): 2, 3 or 5 for a row whose width reaches the build's last pass, else 0.
 // The builds hold gfx9's dot4 path, and gfx9 is where waves have 64 lanes.

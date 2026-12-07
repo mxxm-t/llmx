@@ -1494,9 +1494,14 @@ struct SizedDevice : HostMemoryDevice {
 // A normal tiny architecture with an additional declared table, used to exercise storage planning without recording a graph.
 struct LookupArchitecture : infer::Architecture {
     std::shared_ptr<const infer::Architecture> base;
+    bool repack = false;   // marks every product role but layer 0's first for an in-place repack (Role::repack)
     explicit LookupArchitecture(std::shared_ptr<const infer::Architecture> b) : base(std::move(b)) {}
     infer::ModelPlan plan(const infer::TensorIndex& tensors) const override {
         infer::ModelPlan p = base->plan(tensors);
+        bool first = true;
+        for (infer::LayerPlan& l : p.layers)
+            for (infer::Role& r : l.roles)
+                if (repack && r.kind == infer::RoleKind::matrix) r.repack = !first, first = false;
         const size_t tensor = tensors.at("placement.lookup");
         const auto& t = tensors.view(tensor);
         infer::Role role{static_cast<uint16_t>(p.role_ids++), infer::Part::mixer, infer::RoleKind::gather,
@@ -1774,6 +1779,106 @@ struct TwoLookups : infer::Architecture {
 };
 
 // Two tables read from their files share the rows' budget by their bytes a token, each within its own cap, the two within half the budget; a budget past both caps holds both whole.
+// A device whose products read a copy of each matrix `copy_bytes` long, made only where placement tells it it may (Backend::set_run_dtype).
+struct CopyPricingDevice : SizedDevice {
+    size_t copy_bytes = 0;
+    bool may_copy = false;
+    bool set_run_dtype(backend::Dtype, bool copies) override {
+        may_copy = copies;
+        return copies && copy_bytes;
+    }
+    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool repack) const override { return bytes + (may_copy && repack ? copy_bytes : 0); }
+};
+
+// A device that prices a repacked matrix at its record layout's bytes, 148 for each 144 of the file's, and counts the matrices it priced either way.
+struct RepackPricingDevice : SizedDevice {
+    mutable size_t repacked = 0, kept = 0;
+    size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool repack) const override {
+        ++(repack ? repacked : kept);
+        return repack ? bytes / 144 * 148 + bytes % 144 : bytes;
+    }
+};
+
+// A load with its lookup table on the device fits with its marked matrices priced at the layout's bytes and the unmarked ones (ssm_beta, ple_key) at the file's; no mark prices none repacked.
+void repacked_matrices_priced() {
+    const auto file = fixture();
+    const auto plan = [&](bool marked) {
+        infer::ModelWeights weights = infer::gguf_weights(file);
+        auto arch = std::make_shared<LookupArchitecture>(weights.arch);
+        arch->repack = marked;
+        weights.arch = arch;
+        const size_t columns = 16, rows = size_t(1) << 18;
+        std::vector<float> table(columns * rows);
+        const size_t tensor = weights.tensors.size();
+        weights.tensors.push_back({"placement.lookup", {columns, rows}, quant::GGML_TYPE_F32,
+                                  reinterpret_cast<const uint8_t*>(table.data()), table.size() * sizeof(float)});
+        const auto source = table_source(quant::GGML_TYPE_F32, columns, rows, weights.tensors[tensor].data, weights.tensors[tensor].bytes);
+        const std::vector<infer::LookupCandidate> candidates{{tensor, source}};
+        auto device = std::make_shared<RepackPricingDevice>();
+        device->room = size_t(64) << 20;
+        device->copying = true;
+        device->set_threads(1);
+        infer::PlacementRequest request;
+        request.names = {"device"};
+        request.ubatch = 2;
+        request.lookup_storage = infer::LookupStorage::device;
+        infer::ModelOptions options;
+        const auto planned = infer::plan_placement(weights, {device}, request, options, candidates);
+        require(planned.options.kv_tokens > 0, "a load with its lookup table on the device did not fit");
+        return std::make_pair(device->repacked, device->kept);
+    };
+    const auto marked = plan(true), bare = plan(false);
+    require(marked.first > 0 && marked.second > 0, "the fit did not price the marked matrices repacked and the unmarked one at the file's bytes");
+    require(bare.first == 0, "a load with no marked role priced a matrix repacked");
+    checked += 3;
+}
+
+// Copies that do not fit are given up for the fit without them, with its KV and its file-read table's hot rows; copies that fit are kept; a run asked for none is never told it may make them.
+void product_copies_fitted() {
+    const auto file = fixture();
+    infer::ModelWeights weights = infer::gguf_weights(file);
+    {
+        auto arch = std::make_shared<LookupArchitecture>(weights.arch);
+        arch->repack = true;
+        weights.arch = arch;
+    }
+    const size_t columns = 16, rows = size_t(1) << 18;
+    std::vector<float> table(columns * rows);
+    const size_t tensor = weights.tensors.size();
+    weights.tensors.push_back({"placement.lookup", {columns, rows}, quant::GGML_TYPE_F32,
+                              reinterpret_cast<const uint8_t*>(table.data()), table.size() * sizeof(float)});
+    struct Planned {
+        bool copies, told;
+        size_t kv, rows;
+    };
+    const auto plan = [&](size_t copy_bytes, bool copies) {
+        const auto source = table_source(quant::GGML_TYPE_F32, columns, rows, weights.tensors[tensor].data, weights.tensors[tensor].bytes);
+        const std::vector<infer::LookupCandidate> candidates{{tensor, source}};
+        auto device = std::make_shared<CopyPricingDevice>();
+        device->room = size_t(64) << 20;
+        device->copying = true;
+        device->copy_bytes = copy_bytes;
+        device->set_threads(1);
+        infer::PlacementRequest request;
+        request.names = {"device"};
+        request.ubatch = 2;
+        request.lookup_storage = infer::LookupStorage::file;
+        // The rows' budget is given, since a host that reports no free memory (macOS) gives the table none.
+        request.host_budget = 4 * weights.tensors[tensor].bytes;
+        infer::ModelOptions options;
+        options.copies = copies;
+        const auto planned = infer::plan_placement(weights, {device}, request, options, candidates);
+        return Planned{planned.options.copies, device->may_copy, planned.options.kv_tokens, source->store_bytes()};
+    };
+    const Planned bare = plan(0, true), fallback = plan(size_t(1) << 30, true), kept = plan(1, true), refused = plan(1, false);
+    require(bare.rows > 0, "a file-read table held no hot rows");
+    require(!fallback.copies && !fallback.told && fallback.kv == bare.kv, "copies that do not fit were not given up for the fit without them and its KV");
+    require(fallback.rows == bare.rows, "the fit without copies lost its file-read table's hot rows");
+    require(kept.copies && kept.told && kept.kv == bare.kv && kept.rows == bare.rows, "copies that fit were not kept");
+    require(!refused.copies && !refused.told, "a run asked for no copies was told it may make them");
+    checked += 5;
+}
+
 void two_tables_share() {
     const auto file = fixture();
     infer::ModelWeights weights = infer::gguf_weights(file);
@@ -3943,7 +4048,7 @@ int main() {
     try {
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
         std::vector<std::future<void>> waiting;
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, layer_split_fits, rounded_buffers_fit})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         pass_values_once_a_stage();

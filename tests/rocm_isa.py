@@ -25,6 +25,8 @@ MIX_TARGETS = ["gfx906", "gfx942"]
 QUAD, QUAD_ROWS = re.compile(r"llmx_\w+_routed_(tile|mid)(?:8|16)$"), {"tile": 4, "mid": 2}
 # The routed tiles Qwen4-35B-A3B's Q8_0 and Q4_K_M prompt passes run, which every target the int16 modules hold must have.
 QUAD_HELD = ["llmx_q8_0_routed_tile8", "llmx_q8_0_routed_tile16", "llmx_q8_0_routed_mid16", "llmx_q4_k_routed_tile8", "llmx_q4_k_routed_mid8", "llmx_q6_k_routed_tile8", "llmx_q6_k_routed_mid8"]
+# The dense prompt tiles that take the same stores on gfx906 alone (kDenseQuads), a store for each of a thread's 4 rows, which the int16 modules must hold there.
+QUAD_DENSE, QUAD_DENSE_TARGET = ["llmx_q8_0_tile8", "llmx_q8_0_tile16", "llmx_q4_k_tile16"], "gfx906"
 # The global stores of 16 bytes and of 4 as gfx9 and gfx11 spell them.
 QUAD_WIDE, QUAD_SCALAR = ("global_store_dwordx4 ", "global_store_b128 "), ("global_store_dword ", "global_store_b32 ")
 # The end label sits at the kernel's last statement, so only its epilogue lies past it.
@@ -811,17 +813,18 @@ def main():
             notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
             funcs = {f[-1] for f in (l.split() for l in sym.splitlines()) if len(f) >= 8 and f[3] == "FUNC"}
             routed = sorted(k for k in funcs if QUAD.match(k))
+            dense = [k for k in QUAD_DENSE if k in funcs] if t == QUAD_DENSE_TARGET else []
             # One disassembly of the module, split at each symbol's label.
             parts = re.split(r"^[0-9a-f]+ <(\S+)>:$", subprocess.run([tool("llvm-objdump"), "-d", co], capture_output=True, text=True, check=True).stdout, flags=re.M)
             bodies = dict(zip(parts[1::2], parts[2::2]))
             bad = 0
-            for kernel in routed:
+            for kernel in routed + dense:
                 quads[(kernel, t)] = quads.get((kernel, t), 0) + 1
-                why = quad_finding(bodies.get(kernel, ""), QUAD_ROWS[QUAD.match(kernel).group(1)])
+                why = quad_finding(bodies.get(kernel, ""), QUAD_ROWS[QUAD.match(kernel).group(1)] if QUAD.match(kernel) else 4)
                 if why:
                     print("FAIL %s %s %s %s" % (name, t, kernel, why))
                 bad += why is not None
-            print("%s %s %s %d routed tiles, %d without a 16-byte output store a row of the thread beside the scalar ones" % ("FAIL" if bad or not routed else "PASS", name, t, len(routed), bad))
+            print("%s %s %s %d routed and %d dense tiles, %d without a 16-byte output store a row of the thread beside the scalar ones" % ("FAIL" if bad or not routed else "PASS", name, t, len(routed), len(dense), bad))
             fails += bad + (not routed)
             if t not in MIX_TARGETS:
                 continue
@@ -837,9 +840,9 @@ def main():
                 held = "no scratch and no vector spill" if lanes else "no scratch and no spill"
                 print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, mix, why or "code prefetch to the kernel's end, " + held))
                 fails += why is not None
-    # Each held routed tile is built for every target the int16 modules hold.
-    for kernel in QUAD_HELD:
-        for t in built:
+    # Each held routed tile is built for every target the int16 modules hold, and each dense one for its target.
+    for kernel in QUAD_HELD + QUAD_DENSE:
+        for t in [t for t in built if kernel in QUAD_HELD or t == QUAD_DENSE_TARGET]:
             if not quads.get((kernel, t)) and any(os.path.exists(os.path.join(gen, n)) for n in MIX_BUNDLES):
                 print("FAIL %s %s: in no int16 module" % (t, kernel))
                 fails += 1

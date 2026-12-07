@@ -99,6 +99,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 
+- `bench --model --seqs N` no longer runs out of device memory at long prompts ([CLI](docs/src/cli-main.md)).
 - An idle `serve` no longer holds its lock while it takes host cache memory ahead, which kept new requests waiting up to 42 s ([server](docs/src/server.md)).
 - Decode over two R9700 cards on Windows no longer runs at the idle clock ([Vulkan backend](docs/src/backends-vulkan.md)).
 - `serve` without `--kv-tokens` places lookup tables on the devices before sizing the KV pool, which keeps at least 8192 tokens ([serve](docs/USAGE.md)).

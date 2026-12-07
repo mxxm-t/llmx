@@ -1234,25 +1234,19 @@ std::vector<uint32_t> bench_ids(uint32_t seed, size_t n, size_t n_vocab) {
     return ids;
 }
 
-// A model bench's batched decode: `seqs` sequences each take `prompt`, then each pass feeds every sequence its token of `gen`, in tok/s over all sequences.
+// A model bench's batched decode in tok/s: `seqs` sequences each take `prompt` in ubatch-sized passes of the model's own context, which the fit reserved, then each pass feeds every sequence its token of `gen`.
 // `start` runs once the decode is set up and before its first pass, so a profile of it leaves out the sequences' prompts; the sequences are cleared after.
 double batched_tg(infer::Model& model, const std::vector<uint32_t>& prompt, const std::vector<uint32_t>& gen, int seqs, const std::function<void()>& start) {
-    infer::ExecContext ctx;
     std::vector<infer::Sequence> s;
     for (int i = 0; i < seqs; ++i) s.push_back(model.make_sequence());
-    for (auto& q : s) {
-        infer::BatchEntry e{&q, prompt.data(), prompt.size(), true};
-        model.forward(ctx, &e, 1);
-    }
-    ctx.logits(0);
+    for (auto& q : s) model.prefill(q, prompt);
     if (start) start();
     std::vector<infer::BatchEntry> batch;
     const auto t0 = std::chrono::steady_clock::now();
     for (size_t g = 0; g < gen.size(); ++g) {
         batch.clear();
         for (auto& q : s) batch.push_back(infer::BatchEntry{&q, &gen[g], 1, true});
-        model.forward(ctx, batch.data(), batch.size());
-        ctx.logits(0);   // a server reads each pass's logits before it samples the next tokens
+        model.step(batch.data(), batch.size());   // a server reads each pass's logits before it samples the next tokens
     }
     const double rate = (double)gen.size() * seqs / (std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
     for (auto& q : s) model.reset(q);

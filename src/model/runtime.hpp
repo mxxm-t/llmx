@@ -1442,7 +1442,7 @@ public:
     // The backend the embedding runs on, where an image is encoded.
     backend::Backend& embedding_backend() const { return *devices_[(size_t)place_.embed_device]->b; }
 
-    // The single-sequence entry points the CLI uses: one sequence and one context owned here, and one entry per pass.
+    // The entry points the CLI uses, in the one context owned here: on the one sequence owned here, or for a bench's batched decode on its own sequences.
 
     // Run one token through the model (prefill or continue).
     // Returns logits over the full vocabulary, read in place and valid until the next pass.
@@ -1450,6 +1450,12 @@ public:
         const uint32_t id = (uint32_t)token_id;
         const BatchEntry entry{&seq_, &id, 1, true};
         forward(ctx_, &entry, 1);
+        return ctx_.logits(0);
+    }
+
+    // One pass of `n` entries in the model's own context, as a bench runs batched decode; the logits of the wanting rows, read in place and valid until the next pass.
+    const float* step(const BatchEntry* entries, size_t n) {
+        forward(ctx_, entries, n);
         return ctx_.logits(0);
     }
 
@@ -1487,14 +1493,16 @@ public:
 
     // Process a whole prompt with matrix-matrix matmuls instead of one token at a time, so each weight row is reused across the batch and only the last pass asks for the final token's logits.
     // A `keep_at` inside the prompt keeps the state there as the sequence's checkpoint, the chunk before it cut to end there; `media` are the prompt's images, counted from its first token.
-    std::vector<float> prefill(const std::vector<uint32_t>& ids, size_t keep_at = 0, const std::vector<MediaRun>& media = {}) {
+    std::vector<float> prefill(const std::vector<uint32_t>& ids, size_t keep_at = 0, const std::vector<MediaRun>& media = {}) { return prefill(seq_, ids, keep_at, media); }
+    // The same on sequence `s`, in the model's own context, as a bench feeds each of its batched sequences its prompt.
+    std::vector<float> prefill(Sequence& s, const std::vector<uint32_t>& ids, size_t keep_at = 0, const std::vector<MediaRun>& media = {}) {
         if (ids.empty()) throw std::runtime_error("inference: empty prompt");
         // The prompt is one transaction across its microbatches: a failure in any of them restores the history from before the call.
-        const size_t start = seq_.length();
+        const size_t start = s.length();
         auto work = [&] {
             for (MediaRun run : media) {
                 run.first += start;
-                add_media(seq_, std::move(run));
+                add_media(s, std::move(run));
             }
             // Sized to the largest chunk this prompt will use, inside the scope, so a short prompt does not allocate scratch for a full ubatch.
             // Sized before any chunk runs, so nothing in flight loses its storage.
@@ -1507,7 +1515,7 @@ public:
             prefill_slices_ = chunks;
             auto chunk = [&](size_t c) {
                 const size_t i = parts[c].first, n = parts[c].second;
-                BatchEntry entry{&seq_, ids.data() + i, n, i + n == ids.size()};
+                BatchEntry entry{&s, ids.data() + i, n, i + n == ids.size()};
                 entry.extent = start + ids.size();
                 entry.keep = cut && i + n == cut;
                 // Under a window-reading drafter, only slices reaching the last draft_window positions before the end or the kept state carry its context rows.
@@ -1534,7 +1542,7 @@ public:
             scoped(0, work);
         } catch (...) {
             retire();
-            rewind(seq_, start);
+            rewind(s, start);
             throw;
         }
         return row(ctx_, 0);

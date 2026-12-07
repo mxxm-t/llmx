@@ -1,5 +1,27 @@
 # llmx - Development Status
 
+## Model bench's batched decode in the model's own context (2026-12-07, branch fix/fit-pass-scratch on main 84a262c69)
+
+- **Goal:** `bench --model --seqs 2 --p 2048` on Qwen4-35B-A3B Q8_0 over two MI50s at tensor width 2, int8, ran out of device memory after its prompt test, though the fit was right: the batched decode ran `Model::forward` on a context the CLI made, and `Model::ensure` gave it a second activation arena of 933.69 MiB a card, sized to the whole 2048-token prompt, where 636 MiB was free. `serve` reserves its passes and was not affected.
+- **Done:** `Model::prefill(s, ids)` feeds sequence `s` its prompt through the one prefill path, in ubatch-sized passes of the model's own context, and `Model::step(entries, n)` runs a pass of several entries there. The bench's batched decode (`batched_tg`) uses both and has no context of its own, so it runs in the arena `build_fitted` reserves for a ubatch and a row a sequence. The fit is unchanged.
+  CTest `cli-output` runs `batched_tg` over a CPU backend that records its allocations: two sequences on a prompt of four ubatches must allocate nothing as large as the reserved arena, and a second run nothing at all; it failed on the code before the change.
+- **Failing test first:** `cli-output`'s batched decode check fails on main 84a262c69, its first run's largest allocation 1081344 B against a reserved arena of 304128 B, and passes on the fix.
+- **Model check** (Qwen4-35B-A3B Q8_0 over two MI50s, tensor width 2, int8, `--lookup-storage device`, `bench --model --n 32`, tok/s as mean +- sd; the host's load average was about 38 throughout and is the only contention record kept):
+
+  | cell | main 84a262c69 | fix |
+  |---|---|---|
+  | `--p 2048 --seqs 2 --r 3` | out of device memory after the prompt test | pp2048 3082.66 +- 11.60, x2 tg32 157.61 +- 15.88 |
+  | `--p 2048 --seqs 1 --r 3`, main first | pp2048 3084.51 +- 6.90, tg32 104.27 +- 4.77 | pp2048 3084.16 +- 12.44, tg32 112.89 +- 12.54 |
+  | `--p 2048 --seqs 1 --r 3`, fix first | pp2048 2952.79 +- 182.47, tg32 67.47 +- 7.30 | pp2048 3004.24 +- 84.41, tg32 84.98 +- 7.41 |
+  | `--p 512 --seqs 2 --r 3`, one pair | pp512 2245.59 +- 4.15, x2 tg32 142.78 +- 14.66 | pp512 2233.68 +- 7.37, x2 tg32 150.70 +- 25.41 |
+  | `--p 512 --seqs 2 --r 5`, 4 runs an arm in A B B A order twice, mean of run means | pp512 2259.83, x2 tg32 181.64 | pp512 2261.35 (+0.07%), x2 tg32 182.61 (+0.5%) |
+
+  The first four rows' fix arm is a build of the same code from a tree with uncommitted changes, the last row's a clean build at the fix's commit; the -0.5% prompt cell of the single pair does not recur in the repeated A B B A cells, where the arms are within 0.1%, and the timed prompt test runs the same `Model::prefill` path in both, now through the overload on the model's own sequence.
+  The plan is unchanged: per member, cache 0.10 GiB and activations and scratch 2.50 GiB at 2048 tokens and one sequence, 0.14 and 2.06 GiB at 512 tokens and two, in both arms.
+  `generate` at `--temp 0` gives the same 48 ids in both arms.
+- **Left:** land. `tools/multi_device_bench.cpp` keeps a context of its own of the same shape; its arena is sized to a ubatch, so it does not run out of memory, and it is left as it is.
+- **Gotchas:** the first batched pass grows the context's logits buffer from the one row `reserve_prompt` keeps to a row a sequence, as the CLI's own context did, outside the timed decode, since the warm-up run takes it.
+
 ## Qwen4 prompt rows under the dense limit take the attention tile (2026-12-06, branch perf/attention-dense-route on main 87d7e2252)
 
 - **Goal:** a Qwen4 sparse-attention layer's prompt rows that see at most `IndexArgs::whole()` positions (2051 for Qwen4-35B-A3B) select every position they see, so they are causal attention; on ROCm they ran the sparse vector kernels and the indexer's q product anyway.

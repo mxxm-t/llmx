@@ -179,7 +179,7 @@ delegated to a `backend::Backend`.
   move over it. The
   residual stream crosses devices wherever the placement changes
   ([passes](model-passes.md)). One
-  default sequence and context serve the single-sequence entry points.
+  default context serves the entry points the CLI uses, on the default sequence or on a bench's batched sequences.
   Read-only after construction apart from pool bookkeeping.
   - A pass, `forward` and the pass API (`reserve_passes`, `begin_pass`, `run_pass_stage`, `pass_logits`, `end_pass`, `abort_pass`), has its plan, its stages, the crossings between devices and its context's storage in `model/passes.hpp`, declared in the class and defined there ([passes](model-passes.md)).
     For a scheduler that keeps passes in flight, `stage_count()` and
@@ -225,7 +225,8 @@ delegated to a `backend::Backend`.
     decode kernels and gives the bits single steps give; with `argmax` (draws that are `infer::plain_argmax`) the rows stay on an output device that can hold them and it returns null, `argmax_id(i)` giving each row's id and `logits(i)` a row read back; the rows stay
     valid until the next pass. `mark()`, `keep()` and `retract(length)` act on the
     model's own sequence.
-  - `prefill(ids) -> logits`: the prompt in chunks of at most `ubatch()` tokens, one
+  - `step(entries, n) -> logits`: one pass of `n` entries in the model's own context, the bits `forward` gives them in any context; a model bench runs its batched decode through it, so the decode uses the arena the fit reserved (`reserve_prompt`).
+  - `prefill(ids) -> logits`, or `prefill(s, ids)` on sequence `s` in the model's own context: the prompt in chunks of at most `ubatch()` tokens, one
     entry per chunk, inside one backend prefill scope, so each weight row is
     read once per chunk instead of once per token. Only the last chunk asks
     for logits. The prompt is one transaction across its chunks. Over more

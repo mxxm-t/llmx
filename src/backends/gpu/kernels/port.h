@@ -236,6 +236,12 @@ __device__ __forceinline__ unsigned gpu_code_line(unsigned long long pc, int ahe
 }
 // Holds a prefetched word live in a register until here, so its load is not dropped.
 __device__ __forceinline__ void code_keep(unsigned v) { asm volatile("" ::"v"(v)); }
+// a + b with a as the first source, whose NaN the add returns when both are NaN, so a sum keeps the sign the source order gives whatever operand order the compiler picks.
+__device__ __forceinline__ float add_ordered(float a, float b) {
+    float r;
+    asm("v_add_f32 %0, %1, %2" : "=v"(r) : "v"(a), "v"(b));
+    return r;
+}
 
 #elif defined(__CUDACC__)
 
@@ -309,6 +315,8 @@ template <typename T> __device__ __forceinline__ auto shuffle_xor(T v, int m) { 
 template <typename T> __device__ __forceinline__ auto shuffle_xor(T v, int m, int width) { return __shfl_xor_sync(segment_lanes(width), v, m, width); }
 template <typename T> __device__ __forceinline__ auto shuffle_down(T v, int d) { return __shfl_down_sync(LLMX_FULL_WARP, v, d); }
 template <typename T> __device__ __forceinline__ auto shuffle_down(T v, int d, int width) { return __shfl_down_sync(segment_lanes(width), v, d, width); }
+// a + b: CUDA's adds give one canonical NaN, so the operand order cannot change a sum's bits.
+__device__ __forceinline__ float add_ordered(float a, float b) { return a + b; }
 // Before sm_80, which lacks redux.sync, a segment's sum is a shuffle tree, the same exact integer sum.
 template <int W> __device__ __forceinline__ int segment_sum(int v) {
 #if __CUDA_ARCH__ >= 800

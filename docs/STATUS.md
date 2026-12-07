@@ -89,6 +89,32 @@
   - Main moved from 84a262c69 to fc1adf9a2 under the branch, a clean rebase; the delta changes decode and prompt kernels and placement, so the landing timing round against main runs at the head that lands. Placement at the rebased commits: the test commit fails `routed_cut_floor` (a routed pass of 768 rows was cut at 384 rows), the change passes 1297 checks.
 - **Gotchas:** removing the cut outright loses the dense wins (Qwen3.6-27B +11 to +41% at 512 rows, commit f6ff54c41). 384 is calibrated on two MI50s over ROCm for models of 192 routed values a hidden column; a model of other routed weights, other members or another backend may break even elsewhere, which the planned kernel-plan table would hold per shape. Inkling parts of 320 and 384 rows have no cut-against-whole cell on one build; against main they read 4.8% and 2.9% faster whole.
 - **Left:** the landing gates of model and placement code (AGENTS.md, Merge gates); the branch lands by fast-forward.
+## Qwen4 indexer scores a prompt view in one tile launch (2026-12-07, branch perf/qsa-indexer-tile on main fc1adf9a2; lands as two commits, the test and then the change, by fast-forward)
+
+- **Goal:** a Qwen4 prompt pass after a long context spent most of its depth cost in the sparse-attention indexer's scores, `llmx_kv_index_scores` launched once for every 16 rows past the edge where a row takes every group.
+- **Done:** `select_kv` (`backend_core.hpp`) scores all rows of a view past that edge in one launch, as many as `kScoreBytes` (64 MiB) of scores hold (`score_rows`), so the score buffer grows from 16 rows of scores to at most 64 MiB a device.
+  A launch of `kScoreTileRows` (32) rows or more at dim up to 128 takes `llmx_kv_index_scores_tile` (`kernels/f32.gpu`), 32 rows by 32 groups a block, and fewer rows keep the row kernel; selection stays 16 rows a launch.
+  The tile sums each score in the row kernel's order, and its adds go through port.h's `add_ordered`, `v_add_f32` with the earlier partial as the first source, since the compiler had swapped the operands and a sum of two NaNs then gave the other sign (7fc00000 against ffc00000), which the selection's raw-bit compare can see.
+  Compiled code, gfx906: the tile 61 VGPRs, 35 SGPRs, 32768 bytes of LDS, no scratch, 512 FMAs, 128 `v_add_f32` with the earlier partial as src0, 160 `ds_read_b128`, two blocks a compute unit (LDS-bound); the row kernel's code is main's.
+- **Tests:** `kv-selection`'s `identity_rows` adds views with 32, 33, 64 and 296 rows past the edge and requires, on a ROCm device, one tile launch for each view with 32 or more such rows and one row-kernel launch for each with fewer; it fails on main, which launches no tile and a row kernel every 16 rows.
+- **Gates at this head** (main `0.2.1+gfc1adf9a2461`, tile `0.2.1+g214912204ee8`, layout control `0.2.1+g4fe9f929befc` = main with an unused copy of the row kernel; gfx906 ROCm builds; the squashed head's code is 214912204's, only docs and a test comment differ):
+  - Scores bit for bit against main's 16-row launches in a harness on the code objects, 35 shapes (rows 31 to 33, dims 1, 32, 127, 128 and 129, dense mixed-sign NaN cases) and 36 crossover cases: no differing bit.
+  - `kv-selection` on rocm:0 passes (1871573 checks; main 916908).
+  - Witness at `--depth 2048`: the prompt passes of 512 and 2048 rows launch `llmx_kv_index_scores_tile` on both cards (2.38 and 6.37 ms), decode launches only the row kernel.
+  - Kernel time on one MI50, row launches / tile: 16384 groups 512 rows 4767 / 979 us, 2048 rows 19514 / 3844 us; 2048 groups 2048 rows 4955 / 783 us. At 2048 groups 32 rows the tile is 0.83x the row kernel, 1.08x at 48 rows.
+- **Timing, two MI50s, tensor width 2, Qwen4-35B-A3B Q8_0, int8, `--lookup-storage device`** (`bench --p 2048 --n 32 --r 2 --ubatch 2048`, medians of 3 interleaved rounds, orders mac/acm/cma, tok/s):
+
+  | depth | pp main | pp tile | change | pp control | tg32 main | tg32 tile | tg32 control |
+  |---|---|---|---|---|---|---|---|
+  | 0 | 3122.07 | 3131.12 | +0.3% | 3122.73 | 127.28 | 128.07 | 127.05 |
+  | 2048 | 2096.88 | 2188.37 | +4.4% | 2097.19 | 114.90 | 115.50 | 113.86 |
+  | 8192 | 1927.26 | 2092.26 | +8.6% | 1928.22 | 111.56 | 111.88 | 111.42 |
+  | 16384 | 1750.30 | 2015.09 | +15.1% | 1753.58 | 107.10 | 107.95 | 107.25 |
+
+  The control is within 0.2% of main in prompt and 0.9% in decode, so the gains are outside the layout band and nothing is slower.
+  Two main builds ran on the host during the tile's third round (load 35): its depth-0 cell measured 1862 tok/s (slices 953 and 2772) and its 2048 cell 2104, both kept and both outside the medians.
+- **Left:** greedy-id byte identity against main on the CPU and a device for Qwen4, CTest and the device suite, run with the landing stack's gates; the speed coverage matrix's indexer families at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
+- **Gotchas:** at 2048 groups a tile launch of 32 to 47 rows is slower than the row kernel; a prompt reaches it only in a view whose rows past the edge are that few, so `kScoreTileRows` stays 32 unless a chunked case measures a loss.
 
 ## Qwen4 prompt rows under the dense limit take the attention tile (2026-12-06, branch perf/attention-dense-route on main 87d7e2252)
 

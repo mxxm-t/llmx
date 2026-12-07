@@ -37,6 +37,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Qwen4-35B-A3B Q8_0 decodes about 3 to 4% faster at int8 on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B and Inkling-2-Mini prompts read up to 14% faster on two MI50s at tensor width 2 ([tensor split](docs/TENSOR-SPLIT.md)).
 - Short Qwen4-35B-A3B Q8_0 prompts on MI50 recover by gating staged F32 row products to winning boxes ([GPU kernels](docs/src/backends-gpu.md)).
+- Qwen4-35B-A3B reads prompts faster after a long context on two MI50s at int8, about 15% at 16k tokens ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B prompts of 1500 to 2048 tokens read 11 to 17% faster at int8 on two MI50s over ROCm ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q4_K_M prompts read up to 5% faster on two MI50s at `--dtype int8` ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes about 3% faster on two MI50s at `--dtype int8` ([GPU kernels](docs/src/backends-gpu.md)).

@@ -5881,6 +5881,64 @@ extern "C" __global__ void llmx_kv_index_scores(const float* q, const float* aux
     if (lane == 0u) scores[(unsigned long long)r * stride + g] = score * scale;
 }
 
+// The scores of a tile of 32 rows by 32 groups a block for dim up to 128, in the row kernel's bits: each head's dot as 32 chains (slot l over l + 32c) then lane 0's butterfly, done as a pairwise sum in bit-reversed slot order.
+// Shared memory holds each group's and row's 32 slots as runs of 4 floats, zero past dim, so a missing product adds +0 and a chain keeps its bits; a thread keeps 4 rows of one group.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_kv_index_scores_tile(const float* q, const float* aux, float* scores, const int* blocks, unsigned hist, unsigned stride,
+                                                                                    unsigned heads, unsigned dim, unsigned compression, unsigned bt, unsigned long long block_floats,
+                                                                                    unsigned rows_floats, float scale, unsigned skip, unsigned nrows) {
+    constexpr unsigned C = 4u, TG = 32u, TR = 32u;
+    __shared__ float ks[TG * 32u * C], qs[TR * 32u * C];
+    const unsigned tid = threadIdx.x, gl = tid & 31u, slot = tid >> 5, g0 = blockIdx.x * TG, r0 = blockIdx.y * TR, rn = nrows - r0 < TR ? nrows - r0 : TR;
+    const unsigned last = hist + r0 + rn, live = last > skip ? (last - skip) / compression : 0u;
+    if (g0 >= live) return;
+    for (unsigned i = tid; i < TG * 32u * C; i += kThreads) {
+        const unsigned gg = i / (32u * C), j = i % (32u * C), g = g0 + gg;
+        float v = 0.0f;
+        if (g < live && j < dim) {
+            const unsigned t0 = (skip + g * compression + compression - 1u) / compression * compression;
+            v = aux[(unsigned long long)blocks[t0 / bt] * block_floats + rows_floats + (unsigned long long)((t0 % bt) / compression) * dim + j];
+        }
+        ks[(gg * 32u + ((j & 31u) ^ (gg & 7u))) * C + (j >> 5)] = v;
+    }
+    float score[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (unsigned h = 0; h < heads; ++h) {
+        __syncthreads();
+        for (unsigned i = tid; i < TR * 32u * C; i += kThreads) {
+            const unsigned rr = i / (32u * C), j = i % (32u * C);
+            qs[(rr * 32u + (j & 31u)) * C + (j >> 5)] = rr < rn && j < dim ? q[((unsigned long long)(r0 + rr) * heads + h) * dim + j] : 0.0f;
+        }
+        __syncthreads();
+        float stack[4][5];
+#pragma unroll
+        for (unsigned i = 0; i < 32u; ++i) {
+            const unsigned l = __brev(i) >> 27;
+            const float4 kv = *(const float4*)(ks + (gl * 32u + (l ^ (gl & 7u))) * C);
+#pragma unroll
+            for (unsigned k = 0; k < 4u; ++k) {
+                const float4 a = *(const float4*)(qs + ((slot + 8u * k) * 32u + l) * C);
+                float p = fmaf(a.x, kv.x, 0.0f);
+                p = fmaf(a.y, kv.y, p);
+                p = fmaf(a.z, kv.z, p);
+                p = fmaf(a.w, kv.w, p);
+                // Lane 0 adds its own partial before the one 2^j lanes up, so the earlier entry is the left operand.
+#pragma unroll
+                for (unsigned j = 0; j < 5u; ++j) {
+                    if (!((i >> j) & 1u)) break;
+                    p = add_ordered(stack[k][j], p);
+                }
+                const unsigned lvl = __builtin_ctz(~i);
+                if (lvl < 5u) stack[k][lvl] = p;
+                else score[k] = add_ordered(score[k], p < 0.0f ? 0.0f : p);
+            }
+        }
+    }
+#pragma unroll
+    for (unsigned k = 0; k < 4u; ++k) {
+        const unsigned rr = slot + 8u * k, g = g0 + gl, visible = hist + r0 + rr + 1u;
+        if (rr < rn && visible > skip && g < (visible - skip) / compression) scores[(unsigned long long)(r0 + rr) * stride + g] = score[k] * scale;
+    }
+}
+
 // The inclusive prefix sums of each thread's two counts over the block, Hillis and Steele's steps.
 __device__ void scan2(unsigned& a, unsigned& b, unsigned* sa, unsigned* sb) {
     sa[threadIdx.x] = a;

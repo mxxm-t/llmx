@@ -382,7 +382,7 @@ struct PassCost {
     std::vector<double> rows_ms;
 };
 
-// A pass of `rows` generated rows: the price table's where it prices them, past its last priced width or before its first that width's price on the line's slope, else the line.
+// A pass of `rows` generated rows: the price table's where it prices them, between two priced widths the line through them, past its last priced width or before its first that width's price on the line's slope, else the line.
 // Continuing from the table rather than jumping to the line keeps a draft past the measured widths from looking free where the line sits below them.
 inline double pass_ms(const PassCost& c, size_t rows) {
     if (rows < c.rows_ms.size() && c.rows_ms[rows] > 0) return c.rows_ms[rows];
@@ -391,7 +391,11 @@ inline double pass_ms(const PassCost& c, size_t rows) {
         if (c.rows_ms[r] > 0) first = std::min(first, r), last = r;
     if (first == c.rows_ms.size()) return c.base_ms + c.row_ms * (double)rows;
     if (rows > last) return c.rows_ms[last] + c.row_ms * (double)(rows - last);
-    return std::max(0.0, c.rows_ms[first] - c.row_ms * (double)(first - rows));
+    if (rows < first) return std::max(0.0, c.rows_ms[first] - c.row_ms * (double)(first - rows));
+    size_t lo = rows, hi = rows;
+    while (!(c.rows_ms[lo] > 0)) --lo;
+    while (!(c.rows_ms[hi] > 0)) ++hi;
+    return c.rows_ms[lo] + (c.rows_ms[hi] - c.rows_ms[lo]) * (double)(rows - lo) / (double)(hi - lo);
 }
 
 // The pass cost measured as passes run: lines through passes' rows and chains' steps, and the server's time past the table's prices, each weighing kForget of the next.

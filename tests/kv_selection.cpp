@@ -653,20 +653,22 @@ void wide_crossover(Backend& device, const std::string& name) {
 }
 
 // Rows on each side of the most tokens a row takes every group of, (budget / compression + 1) * compression - 1, alone and in prompt views that straddle it (docs/TESTS.md, kv-selection).
-// Every row must give the oracle's ids and sentinels; on a GPU-core device each view with a fitting row is one llmx_kv_index_all launch, and the rest score 16 rows a launch from the first row past the edge.
+// Every row must give the oracle's ids and sentinels; on a GPU-core device a view with a fitting row is one llmx_kv_index_all launch, the rest one scoring launch, the tile kernel's at 32 rows or more.
 void identity_rows(Backend& device, const std::string& name) {
     History h(device, distinct_angles(600));
     const size_t whole = (h.c.budget / h.c.compression + 1) * h.c.compression - 1;
     using Spans = std::vector<std::pair<size_t, size_t>>;
     const Spans cases[] = {{{whole - 2, 1}}, {{whole - 1, 1}}, {{whole, 1}},          {{whole - 3, 2}},          {{whole - 1, 2}},
-                           {{whole - 18, 20}}, {{whole - 17, 17}}, {{whole - 2, 19}}, {{whole - 2, 3}, {100, 2}}, {{100, 2}, {whole - 2, 19}}};
+                           {{whole - 18, 20}}, {{whole - 17, 17}}, {{whole - 2, 19}}, {{whole - 2, 3}, {100, 2}}, {{100, 2}, {whole - 2, 19}},
+                           {{whole - 2, 33}},  {{whole - 1, 33}},  {{whole, 32}},      {{whole - 5, 300}},        {{whole - 2, 3}, {whole + 10, 64}}};
     for (const Spans& spans : cases) {
         std::string at = "views";
-        size_t all = 0, chunks = 0;
+        size_t all = 0, chunks = 0, tiles = 0;
         for (const auto& [length, rows] : spans) {
             const size_t taken = whole > length ? std::min(rows, whole - length) : 0;
             all += taken != 0;
-            chunks += (rows - taken + 15) / 16;
+            chunks += rows > taken && rows - taken < 32;
+            tiles += rows - taken >= 32;
             at += " of " + std::to_string(rows) + " rows seeing " + std::to_string(length + 1) + " to " + std::to_string(length + rows) + " tokens,";
         }
         at += " " + std::to_string(whole) + " the most a row takes whole";
@@ -674,9 +676,9 @@ void identity_rows(Backend& device, const std::string& name) {
         h.run(device, spans, at);
         auto ran = launches(device, name);
         if (!gpu_core_hooks::on(name)) continue;
-        require(ran["llmx_kv_index_all"] == all && ran["llmx_kv_index_scores"] == chunks,
-                at + ": llmx_kv_index_all ran " + std::to_string(ran["llmx_kv_index_all"]) + " times, not " + std::to_string(all) + ", and llmx_kv_index_scores " + std::to_string(ran["llmx_kv_index_scores"]) +
-                    ", not " + std::to_string(chunks) + ", on " + name);
+        require(ran["llmx_kv_index_all"] == all && ran["llmx_kv_index_scores"] == chunks && ran["llmx_kv_index_scores_tile"] == tiles,
+                at + ": llmx_kv_index_all ran " + std::to_string(ran["llmx_kv_index_all"]) + " times, not " + std::to_string(all) + ", llmx_kv_index_scores " + std::to_string(ran["llmx_kv_index_scores"]) +
+                    ", not " + std::to_string(chunks) + ", and llmx_kv_index_scores_tile " + std::to_string(ran["llmx_kv_index_scores_tile"]) + ", not " + std::to_string(tiles) + ", on " + name);
     }
 }
 

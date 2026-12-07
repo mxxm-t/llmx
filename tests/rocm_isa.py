@@ -15,8 +15,8 @@ TILE_KERNELS = ["llmx_q4_k_tile8", "llmx_q4_kt_tile8", "llmx_q4_k_routed_tile8"]
 TILE_BUNDLES = ["int16.hipfb", "int16dot.hipfb"]
 # Those bounded by a stop function after the kernel, whose prefetch ends at the symbol end exactly.
 STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"] + TILE_KERNELS
-# The fused hyper-connection mixes, built in the int16 modules, read their code to a stop function too and hold no scratch.
-MIXES, MIX_BUNDLES = ["llmx_hc_mix_q8", "llmx_hc_join_q8"], ["int16.hipfb", "int16dot.hipfb"]
+# The fused hyper-connection mixes of one and of 2 to 8 columns, built in the int16 modules, read their code to a stop function too and hold no scratch.
+MIXES, MIX_BUNDLES = ["llmx_hc_mix_q8", "llmx_hc_join_q8", "llmx_hc_mix_q8c"], ["int16.hipfb", "int16dot.hipfb"]
 # The joining mix keeps its spilled scalar registers in vector lanes, so it is held to no scratch and no vector spill alone.
 LANE_SPILLS = ["llmx_hc_join_q8"]
 # The 64-lane targets, the only ones its body is built for.

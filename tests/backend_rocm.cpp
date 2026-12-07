@@ -3315,7 +3315,7 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
         Dtype dt = Dtype::int8;
     };
     // Widths of a multiple of 1280 mix under the entry rule (hc_entry_rows), so the widest shapes here sit just beside it, and Q4_K rows take the same launches with the row kernels' bits (k_rows at the row's cluster).
-    // A Q8_0 column that hc_q8_fits takes is one llmx_hc_mix_q8 launch, and Q8_0 rows of an odd block count run the chain, whose rows then take the quarter order (shapes in docs/src/backends-gpu.md).
+    // A Q8_0 column that hc_q8_fits takes is one llmx_hc_mix_q8 launch and 2 to 8 such columns one llmx_hc_mix_q8c launch; Q8_0 rows of an odd block count run the chain, whose rows take the quarter order (docs/src/backends-gpu.md).
     const Shape shapes[] = {{4, 2304, 320, true}, {4, 2304, 320, false}, {2, 512, 64, true}, {2, 256, 64, true}, {4, 2048, 256, true}, {4, 512, 64, true}, {4, 2048, 256, false},
                             {4, 576, 64, true}, {4, 2048, 288, true}, {4, 384, 32, true}, {3, 352, 64, true}, {4, 2048, 256, true, quant::GGML_TYPE_Q4_K}, {4, 2048, 256, false, quant::GGML_TYPE_Q4_K}, {2, 512, 256, true, quant::GGML_TYPE_Q4_K},
                             {4, 2048, 256, true, quant::GGML_TYPE_Q4_K, Dtype::f16}, {4, 2048, 256, false, quant::GGML_TYPE_Q4_K, Dtype::f16},
@@ -3368,15 +3368,15 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             const std::string at = std::string(quant::storage_type(sh.type)->name) + (sh.dt == Dtype::f16 ? " f16 " : " ") + std::to_string(sh.streams) + "x" + std::to_string(sh.dim) + " low " + std::to_string(sh.low) + (sh.inject ? " with inject gates" : "") + ", " +
                                    std::to_string(rows) + " rows";
             require(chain_fused == 0, "the hyper mix's chain launches no llmx_hc_mix, " + at);
-            // A type's builds: llmx_hc_mix and llmx_hc_mix8 for Q8_0, the type's name after them for a K type (llmx_hc_mix_q4_k).
+            // A type's builds: llmx_hc_mix and llmx_hc_mix8 for Q8_0, llmx_hc_mix_q8 and llmx_hc_mix_q8c where hc_q8_fits, the type's name after them for a K type (llmx_hc_mix_q4_k).
             std::string suffix = q8 ? "" : "_" + std::string(quant::storage_type(sh.type)->name) + (sh.dt == Dtype::f16 ? "16" : "");
             for (char& ch : suffix) ch = (char)std::tolower((unsigned char)ch);
-            const bool q8_one = q8 && sh.streams == 4 && sh.inject && sh.dim <= 2048 && sh.low <= 256;
-            const std::string one = q8_one ? "llmx_hc_mix_q8" : "llmx_hc_mix" + suffix, eight = "llmx_hc_mix8" + suffix;
+            const bool q8_one = q8 && sh.streams == 4 && sh.inject && sh.dim <= 2048 && sh.low <= 256 && sh.dim / 32 <= (sh.low + 3) / 4 + 4;
+            const std::string one = q8_one ? "llmx_hc_mix_q8" : "llmx_hc_mix" + suffix, eight = q8_one ? "llmx_hc_mix_q8c" : "llmx_hc_mix8" + suffix;
             if (fuses && q8_one && rows > 1) require((fused.count(one) != 0) == (rows % 8 == 1), "a lone last column is llmx_hc_mix_q8 where its shape fits, " + at);
             const size_t wide = fused.count(eight) ? fused.at(eight) : 0;
             if (!fuses) require(launches == 0 && std::none_of(alone.begin(), alone.end(), [](const auto& kv) { return kv.first.rfind("llmx_hc_mix", 0) == 0; }), "the hyper mix off a 64-lane wave, at f16 or on Q8_0 rows of an odd block count launches no llmx_hc_mix, " + at);
-            if (fuses) require(launches == wanted && wide == rows / 8 + (rows % 8 > 1) && (rows > 1 || fused.count(one)), "the hyper mix is llmx_hc_mix8 launches of 8 columns at most and llmx_hc_mix for one, " + at);
+            if (fuses) require(launches == wanted && wide == rows / 8 + (rows % 8 > 1) && (rows > 1 || fused.count(one)), "the hyper mix is launches of 8 columns at most of " + eight + " and " + one + " for one, " + at);
             for (const auto& [k, v] : fused) require(!fuses || k.rfind("llmx_hc_mix", 0) == 0, "the fused hyper mix launches " + k + ", " + at);
             require(!fuses || (alone.size() == 1 && alone.count(one) && alone.at(one) == rows), "a column alone is one llmx_hc_mix launch, " + at);
             require(!fuses || twins == 0, "a product of the fused mix's output reads its kept twin, " + at);

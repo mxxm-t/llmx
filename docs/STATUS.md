@@ -21,6 +21,37 @@
   `generate` at `--temp 0` gives the same 48 ids in both arms.
 - **Left:** land. `tools/multi_device_bench.cpp` keeps a context of its own of the same shape; its arena is sized to a ubatch, so it does not run out of memory, and it is left as it is.
 - **Gotchas:** the first batched pass grows the context's logits buffer from the one row `reserve_prompt` keeps to a row a sequence, as the CLI's own context did, outside the timed decode, since the warm-up run takes it.
+## MoE step kernels read their code into L2 first (2026-12-07, branch perf/decode-code-prefetch on main 84a262c69; lands as two commits, the failing test and then the change, by fast-forward)
+
+- **Goal:** Qwen4-35B-A3B decode on two MI50s at tensor width 2 and int8 runs the fused MoE step's route, up and down kernels right after the products, which leave their code in neither cache; read it into L2 at entry, as `llmx_delta_step` and `llmx_hc_mix_q8` do, with the same bits.
+- **Done:** every `llmx_moe_step_route` build (f32.gpu) and every up and down build of the step (int16.gpu), `llmx_moe_step_down_q8_0_p16` among them but not the `down1` builds, reads one 64-byte line of its own code into L2 with `GPU_CODE_PREFETCH_TO`, bounded by its own stop function `<build>_stop` (`GPU_CODE_STOP`), and holds the word (`code_keep`), the up and down builds until their body is done and the route until its first barrier (docs/src/backends-gpu.md). The bound is a stop function, not an end label, because the compiler places some builds' blocks past `s_endpgm`: the end label of the Q4_K `_c2` and `_c4` up builds fell 420 bytes short of the symbol end. The test commit makes `rocm-isa` hold every route build and every up and down build of the int16dot module on gfx906 to a prefetch that reaches its symbol end exactly and to at most 448 lines of 64 bytes, with planted cases for a build's own stop, another symbol's and a build past the cap; main fails it on 94 builds. The arithmetic is unchanged, so outputs keep their bits.
+- **Compiled code (gfx906, product code objects, main `0.2.1+g84a262c6925a` against branch `0.2.1+gbd23472c5658`, both gfx906-only ROCm builds the same way, 105 step builds):** no build gains scratch or a spilled VGPR; the up `_w` builds' 36 bytes of scratch and one SGPR spill are on main too, and SGPR spills fall (9 -> 8 or 1, and 8 -> 0 on the Q4_0 and Q4_1 ups). 89 of the 105 builds take one more VGPR, the word `code_keep` holds across the body. Four builds cross a wave tier (gfx906 runs 4 waves a SIMD at up to 64 VGPRs, 3 at up to 84, 2 at up to 128); every other build keeps its tier, the gate's Q8_0 builds among them. The largest step build is 25944 bytes, under the prefetch's 28672 (448 x 64).
+
+  | Build | main VGPRs | branch VGPRs | Waves a SIMD |
+  |---|---|---|---|
+  | `llmx_moe_step_up_q4_k16` | 84 | 85 | 3 -> 2 |
+  | `llmx_moe_step_up_q4_k16_w` | 84 | 99 | 3 -> 2 |
+  | `llmx_moe_step_up_q5_1_c4` | 64 | 65 | 4 -> 3 |
+  | `llmx_moe_step_down_q5_1_c4` | 63 | 67 | 4 -> 3 |
+  | `llmx_moe_step_up_q8_0_w` | 116 | 117 | 2, unchanged |
+  | `llmx_moe_step_down_q8_0_p16` | 35 | 36 | unchanged |
+
+- **Gates:** `rocm-isa` passes on the branch and fails on main (94 builds); on a build for gfx906, gfx942 and gfx1151 it passes with the final test file (69 PASS lines, exit 0). CTest `backend-rocm`, `-sixteen`, `-queues` and `-scratch` 4/4 on two MI50s at `0.2.1+gbd23472c5658`. Greedy ids identical to main on two MI50s at tensor width 2, int8, 256 generated tokens: Q8_0 after 512 and 2048-token prompts (md5 ce491c66, ecdc4ce1) and Q4_K_M after 512 (61c544b8); the same at `--dtype f16` on Q4_K_M (b1946b7a). The head differs from bd23472c5 only in tests/rocm_isa.py (the cap and the planted step cases), docs/TESTS.md, docs/src/backends-gpu.md, this block and CHANGELOG.md, so the kernels these gates ran are the head's. Suite `dead-code` at the head: PASS.
+- **Timing, Qwen4-35B-A3B, two MI50s (renderD130/131), ROCm, tensor width 2, `--dtype int8` (native), lookup rows on the device** (`generate` greedy, tg256, 3 rounds with the arms alternating, a timing lane, host load average 29 to 35; main `0.2.1+g84a262c6925a`, which was GitHub main, against the branch's first form 7a626d9e1, `0.2.1+g7a626d9e1c74`, whose prefetch was bounded by an end label; tok/s per round, mean in brackets):
+
+  | File | Cell | main 84a262c69 | branch | Change |
+  |---|---|---|---|---|
+  | Q8_0 | tg256 after a 512-token prompt | 115.80 / 115.43 / 119.72 (116.98) | 120.14 / 119.23 / 120.88 (120.08) | +2.6% |
+  | Q8_0 | tg256 after a 2048-token prompt | 112.74 / 111.29 / 112.24 (112.09) | 114.31 / 115.27 / 114.78 (114.79) | +2.4% |
+  | Q8_0 | pp 512 / 2048 | 2173-2187 / 2991-3006 | 2183-2191 / 2949-3002 | level |
+  | Q4_K_M | tg256 after a 512-token prompt | 115.68 / 115.37 / 116.70 (115.92) | 119.02 / 115.90 / 117.47 (117.46) | +1.3% |
+  | Q4_K_M | pp 512 | 2088-2092 | 2092-2094 | level |
+
+  One round at bd23472c5, the stop-bound form the head carries, confirms the direction (main against branch, host load 30 to 43): Q8_0 117.05 -> 121.21 after 512 and 111.97 -> 115.83 after 2048, Q4_K_M 110.52 -> 119.43 tok/s, the last with main's run at the round's highest load.
+  The builds that lose a wave run at `--dtype f16` on Q4_K_M, so that cell was timed too, main against bd23472c5, 2 alternating rounds on a timing lane: tg256 after a 512-token prompt 80.51 / 80.64 against 80.77 / 80.46 tok/s, level, with identical ids.
+  Comparison columns (other runtimes, measured hardware limit) were not measured in these rounds.
+- **Left:** the `down1` builds take no prefetch yet. Moving `code_keep` earlier in the up and down builds, after their first waited loads as the route does, may give back the extra VGPR. perf/qwen4-moe-up-n adds its own prefetched up build and PR 876 also edits int16.gpu: whichever lands second reconciles with this change.
+- **Gotchas:** a build's prefetch is bounded by its stop function, never by a label inside it; `rocm-isa` reads only the code objects the bundle holds, and checks the step builds of the int16dot module, which is built for gfx906 alone.
 
 ## Qwen4 prompt rows under the dense limit take the attention tile (2026-12-06, branch perf/attention-dense-route on main 87d7e2252)
 

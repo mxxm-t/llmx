@@ -6285,8 +6285,10 @@ static_assert(offsetof(MfRoute, gw) == 40 && offsetof(MfRoute, wide) == 108 && o
 
 // Blocks 0 to nout / 4 - 1 four router rows each, the next the row gate; the first blocks also the twin of h, 8 twin blocks each; the last router block out routes.
 // RW and GW are the router's and the row gate's exact decoders, a build each pair, so a build holds the registers of its own decoders alone (docs/DEVICE-TUNING.md).
-template <class RW, class GW>
-__device__ inline void step_route(const MfRoute& a) {
+template <class RW, class GW, class Prefetch>
+__device__ inline void step_route(const MfRoute& a, Prefetch prefetch) {
+    // The expert products before the route leave its code in neither cache, so each thread first loads one 64 B line of it into L2 (docs/src/backends-gpu.md, delta_step).
+    const unsigned pf = prefetch(blockIdx.x + gridDim.x * threadIdx.x);
     __shared__ unsigned last;
     const unsigned b = blockIdx.x, w = threadIdx.x / 64, rb = (unsigned)(a.nout / 4);
     // Each row of h on its own, in the one-row step's order, so a row keeps its bits at any row count.
@@ -6300,6 +6302,7 @@ __device__ inline void step_route(const MfRoute& a) {
         if (a.wide) (void)twin_value<short, 32767>(v, block_amax(v), (short*)a.hq + tb * 32 + lane, a.hd + tb, lane);
         else (void)twin_value<signed char, 127>(v, block_amax(v), a.hq + tb * 32 + lane, a.hd + tb, lane);
     }
+    code_keep(pf);
     // The route reads the router's scores alone, so the row gate's block takes no ticket, and waves past the row count leave before the acquire.
     if (b >= rb) return;
     __threadfence();
@@ -6330,8 +6333,11 @@ __device__ inline void step_route(const MfRoute& a) {
 } // namespace
 
 // The fused step's route, a build for each pair of the router's and the row gate's float types, in the order of backend_core.hpp's TypeKernels::step_route (moe_step).
-#define LLMX_MOE_STEP_ROUTE(name, RW, GW) \
-    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route##name(MfRoute a) { step_route<RW, GW>(a); }
+#define LLMX_MOE_STEP_ROUTE(name, RW, GW)                                                                                                \
+    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route##name(MfRoute a) {                                             \
+        step_route<RW, GW>(a, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route##name##_stop, line, 448u); });        \
+    }                                                                                                                                    \
+    GPU_CODE_STOP(llmx_moe_step_route##name##_stop)
 LLMX_MOE_STEP_ROUTE(, ExactF32, ExactF32)
 LLMX_MOE_STEP_ROUTE(_f32_f16, ExactF32, ExactDecoded<rq::F16>)
 LLMX_MOE_STEP_ROUTE(_f32_bf16, ExactF32, ExactDecoded<rq::BF16>)

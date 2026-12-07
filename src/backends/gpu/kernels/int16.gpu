@@ -6243,18 +6243,32 @@ __device__ inline void down_rows1(const MfDown& a) {
 } // namespace
 
 // The fused decode moe_step (backend_core.hpp moe_step): gate+up of every routed entry with the shared expert as the last block row, then the down with the combine and the shared down.
-// The _w builds, the builds a chain count (_c2, _c4) and the grid with block rows fastest are described in docs/src/backends-gpu.md (moe_step).
+// The _w builds, the builds a chain count (_c2, _c4), the grid with block rows fastest and the code prefetch are described in docs/src/backends-gpu.md (moe_step).
+
+// Each thread loads one 64 B line of the build's code into L2, up to the stop function after it, as the compiler may place code past the last statement.
+#define LLMX_STEP_CODE(stop) const unsigned pf = GPU_CODE_PREFETCH_TO(stop, blockIdx.x + gridDim.x * (blockIdx.y + gridDim.y * threadIdx.x), 448u)
 #define LLMX_STEP_UP_CN(name, KT, CN, QT)                                                                \
     extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_##name(MfGateUpS a) {              \
+        LLMX_STEP_CODE(llmx_moe_step_up_##name##_stop);                                                   \
         if (blockIdx.x < a.s.rows && !a.s.typed) shared_gate_up<2, 1>(a.s, blockIdx.y, blockIdx.x);       \
         else gate_up<KT, 2, 1, CN, QT>(a, blockIdx.y, blockIdx.x);                                        \
+        code_keep(pf);                                                                                    \
     }                                                                                                     \
+    GPU_CODE_STOP(llmx_moe_step_up_##name##_stop)                                                         \
     extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_##name##_w(MfGateUpS a) {          \
+        LLMX_STEP_CODE(llmx_moe_step_up_##name##_w_stop);                                                 \
         if (blockIdx.x < a.s.rows && !a.s.typed) shared_gate_up<kSteps, 2>(a.s, blockIdx.y, blockIdx.x);  \
         else gate_up<KT, kSteps, 2, CN, QT>(a, blockIdx.y, blockIdx.x);                                   \
-    }
-#define LLMX_STEP_DOWN_CN(name, KT, CN, QT) \
-    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_##name(MfDown a) { down<KT, CN, QT>(a); }
+        code_keep(pf);                                                                                    \
+    }                                                                                                     \
+    GPU_CODE_STOP(llmx_moe_step_up_##name##_w_stop)
+#define LLMX_STEP_DOWN_CN(name, KT, CN, QT)                                                    \
+    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_##name(MfDown a) {     \
+        LLMX_STEP_CODE(llmx_moe_step_down_##name##_stop);                                       \
+        down<KT, CN, QT>(a);                                                                    \
+        code_keep(pf);                                                                          \
+    }                                                                                           \
+    GPU_CODE_STOP(llmx_moe_step_down_##name##_stop)
 #define LLMX_STEP(name, KT, QT)                   \
     LLMX_STEP_UP_CN(name, KT, 1, QT)              \
     LLMX_STEP_UP_CN(name##_c2, KT, 2, QT)         \
@@ -6281,6 +6295,7 @@ extern "C" __global__ void __launch_bounds__(576) llmx_moe_step_down1_q6_k(MfDow
 extern "C" __global__ void __launch_bounds__(320) llmx_moe_step_down_q8_0_p16(MfDown a) {
     constexpr unsigned KM = 8, FFM = 256, RB = 8, NT = 256, P = 16, SLOTS = NT / P, TPL = RB * KM / SLOTS;
     static_assert(SLOTS * TPL == RB * KM && P * 16 == FFM, "the tasks are KM picks of RB rows, and the P lanes' half blocks a row of FFM values");
+    LLMX_STEP_CODE(llmx_moe_step_down_q8_0_p16_stop);
     __shared__ int4 lq[KM * FFM / 16];
     __shared__ float ld[KM * FFM / 32];
     __shared__ float part[RB * KM];
@@ -6354,7 +6369,9 @@ extern "C" __global__ void __launch_bounds__(320) llmx_moe_step_down_q8_0_p16(Mf
         const float c = y0 + s;
         *y = c + shv[t];
     }
+    code_keep(pf);
 }
+GPU_CODE_STOP(llmx_moe_step_down_q8_0_p16_stop)
 // The f16 class's builds of the K-quants, the types a fixture reaches: the int16 twin of h and of the acts, staged at two bytes a value (backend_core.hpp TwinKernels step_up16).
 LLMX_STEP(q4_k16, rq::Q4_K, short)
 LLMX_STEP(q5_k16, rq::Q5_K, short)

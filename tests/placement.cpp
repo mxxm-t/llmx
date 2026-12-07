@@ -3685,6 +3685,33 @@ void unsplit_layers_refused() {
     checked += 3;
 }
 
+// A group cuts a routed model's prompt pass only where its smaller part holds more than 384 rows (Model::kRoutedWholeRows): a pass of 768 rows, cut at 384, is recorded whole and one of 896, cut at 448, is cut.
+void routed_cut_floor() {
+    const auto moe = tiny_qwen_moe(2, 2048, true);
+    std::vector<std::shared_ptr<BesideCpu>> beside;
+    std::vector<backend::BackendPtr> members;
+    for (size_t m = 0; m < 2; ++m) {
+        beside.push_back(std::make_shared<BesideCpu>());
+        beside.back()->set_threads(1);
+        members.push_back(beside.back());
+    }
+    infer::Placement place;
+    place.width = 2;
+    infer::Model model(infer::gguf_weights(moe), members, place);
+    for (const size_t rows : {size_t(768), size_t(896)}) {
+        std::vector<uint32_t> ids(rows);
+        for (size_t i = 0; i < rows; ++i) ids[i] = uint32_t((i * 7 + 3) % 16);
+        infer::Sequence seq = model.make_sequence();
+        infer::ExecContext ctx;
+        const infer::BatchEntry e{&seq, ids.data(), rows, false};
+        *beside[0]->sends = 0;
+        model.forward(ctx, &e, 1);
+        require((*beside[0]->sends > 0) == (rows == 896),
+                (std::string("a routed pass of ") + std::to_string(rows) + (rows == 896 ? " rows was recorded whole" : " rows was cut at 384 rows")).c_str());
+    }
+    checked += 2;
+}
+
 // Widths 2, 5, 8 and 16, each on a model whose query heads, KV heads (or their replicas), hidden rows and vocabulary it divides: at 16 each of the 4 KV heads is held by 4 members.
 void tensor_widths() {
     tensor_groups(2, 2, 1, 12, 16);
@@ -4146,6 +4173,7 @@ int main() {
         for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
+        routed_cut_floor();
         pass_values_once_a_stage();
         unsplit_layers_refused();
         shared_tensors_fit();

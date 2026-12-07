@@ -1521,6 +1521,8 @@ struct LookupArchitecture : infer::Architecture {
 };
 
 void lookup_storage_planned() {
+    // Host memory that holds the hot rows of a file table but not the whole table, so automatic storage weighs only the devices and the file.
+    constexpr size_t kShortHost = size_t(12) << 20;
     const auto file = fixture();
     infer::ModelWeights weights = infer::gguf_weights(file);
     weights.arch = std::make_shared<LookupArchitecture>(weights.arch);
@@ -1559,13 +1561,13 @@ void lookup_storage_planned() {
     require(reads == -1, "lookup candidates did not share one device budget reading");
 
     device->room = size_t(8) << 20;
-    const auto hosted = infer::plan_placement(weights, {device}, request, options, candidates);
+    const auto hosted = infer::plan_placement(weights, {device}, request, options, candidates, false, kShortHost);
     require(hosted.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::file} && hosted.options.kv_tokens == resident.architecture.context_length,
             "automatic lookup storage cut KV rather than reading a table that does not fit from its file");
     // A tensor group whose members cannot each hold the table but can each hold a share keeps it on the devices, split by rows (Model::group_lookup).
     {
         device->room = size_t(14) << 20;
-        const auto alone = infer::plan_placement(weights, {device}, request, options, candidates);
+        const auto alone = infer::plan_placement(weights, {device}, request, options, candidates, false, kShortHost);
         require(alone.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::file}, "a device short of the whole lookup table kept it");
         std::vector<backend::BackendPtr> members;
         for (int i = 0; i < 2; ++i) {
@@ -1605,7 +1607,7 @@ void lookup_storage_planned() {
         served.slots = 1;
         served.kv_auto = true;
         device->room = size_t(64) << 20;
-        const auto alone = infer::plan_placement(weights, {device}, served, options, candidates);
+        const auto alone = infer::plan_placement(weights, {device}, served, options, candidates, false, kShortHost);
         require(alone.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && alone.options.kv_tokens >= alone.architecture.context_length,
                 ("a server's automatic KV budget took the room of a lookup table the device holds, " + std::to_string(alone.options.kv_tokens) + " tokens").c_str());
         require(alone.options.dtype == alone.dtype.effective && alone.options.device_dtypes.size() == alone.dtype.devices.size(),
@@ -1620,7 +1622,7 @@ void lookup_storage_planned() {
         }
         served.names = {"a", "b"};
         served.width = 2;
-        const auto split = infer::plan_placement(weights, members, served, options, candidates);
+        const auto split = infer::plan_placement(weights, members, served, options, candidates, false, kShortHost);
         bool rows = false;
         for (const infer::Role& role : split.architecture.layers[0].roles) rows = rows || (role.tensor == tensor && role.shard.axis == infer::Axis::rows);
         require(split.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && rows && split.options.kv_tokens >= split.architecture.context_length,
@@ -1670,7 +1672,7 @@ void lookup_storage_planned() {
     request.names = {"host", "device"};
     request.shares = {0, 1};
     request.lookup_storage = infer::LookupStorage::automatic;
-    const auto bounded = infer::plan_placement(weights, {host, device}, request, options, candidates);
+    const auto bounded = infer::plan_placement(weights, {host, device}, request, options, candidates, false, kShortHost);
     require(bounded.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::file},
             "automatic lookup storage kept a table on a device it exceeds");
     ++checked;
@@ -1855,6 +1857,75 @@ void repacked_matrices_priced() {
     require(marked.first > 0 && marked.second > 0, "the fit did not price the marked matrices repacked and the unmarked one at the file's bytes");
     require(bare.first == 0, "a load with no marked role priced a matrix repacked");
     checked += 3;
+}
+
+// Automatic storage keeps a table on the devices where they hold it, else in host memory where the host's free memory holds it beside the given host budget, and in its file otherwise.
+void lookup_storage_auto_host() {
+    const auto file = fixture();
+    infer::ModelWeights weights = infer::gguf_weights(file);
+    weights.arch = std::make_shared<LookupArchitecture>(weights.arch);
+    const size_t columns = 16, rows = size_t(1) << 18;
+    std::vector<float> table(columns * rows);
+    const size_t tensor = weights.tensors.size();
+    weights.tensors.push_back({"placement.lookup", {columns, rows}, quant::GGML_TYPE_F32,
+                              reinterpret_cast<const uint8_t*>(table.data()), table.size() * sizeof(float)});
+    const auto source = table_source(quant::GGML_TYPE_F32, columns, rows, weights.tensors[tensor].data, weights.tensors[tensor].bytes);
+    const std::vector<infer::LookupCandidate> candidates{{tensor, source}};
+    auto device = std::make_shared<SizedDevice>();
+    device->room = size_t(8) << 20;
+    device->copying = true;
+    device->set_threads(1);
+    infer::PlacementRequest request;
+    request.names = {"device"};
+    request.ubatch = 2;
+    infer::ModelOptions options;
+    const size_t roomy = size_t(256) << 20, short_host = size_t(12) << 20;
+    using S = infer::LookupStorage;
+    const auto in_host = infer::plan_placement(weights, {device}, request, options, candidates, false, roomy);
+    require(in_host.lookups == std::vector<S>{S::host} && source->host_bytes() >= source->bytes() && source->store_bytes() == 0 &&
+                in_host.options.kv_tokens == in_host.architecture.context_length && in_host.lookup_why.size() == 1 && !in_host.lookup_why[0].empty(),
+            "automatic lookup storage read a table no device holds from its file where host memory holds it, cut KV or gave no reason");
+    const auto short_of = infer::plan_placement(weights, {device}, request, options, candidates, false, short_host);
+    require(short_of.lookups == std::vector<S>{S::file}, "automatic lookup storage held a table in host memory that does not hold it");
+    // The server's host budget for evicted prefixes stays beside the table, so a host holding the table only in that budget's room reads it from the file.
+    request.host_budget = roomy - (size_t(8) << 20);
+    const auto budgeted = infer::plan_placement(weights, {device}, request, options, candidates, false, roomy);
+    require(budgeted.lookups == std::vector<S>{S::file}, "automatic lookup storage held a table in the room of the host budget");
+    // A host budget short of twice the table, which a file table's hot rows could never hold whole beside the prefixes (infer::host_shares), leaves the table host memory.
+    request.host_budget = size_t(1) << 20;
+    const auto small_budget = infer::plan_placement(weights, {device}, request, options, candidates, false, roomy);
+    require(small_budget.lookups == std::vector<S>{S::host} && source->host_bytes() >= source->bytes(),
+            "automatic lookup storage weighed host memory for a table by the host budget rather than by the host's free memory");
+    // An explicit host table holds the whole table whatever the host budget, even one as large as the host's free memory.
+    request.lookup_storage = S::host;
+    for (const size_t budget : {size_t(0), size_t(1) << 20, roomy}) {
+        request.host_budget = budget;
+        const auto asked = infer::plan_placement(weights, {device}, request, options, candidates, false, roomy);
+        require(asked.lookups == std::vector<S>{S::host} && source->host_bytes() >= source->bytes() && source->store_bytes() == 0,
+                ("--lookup-storage host depended on a host budget of " + std::to_string(budget) + " bytes").c_str());
+    }
+    request.lookup_storage = S::automatic;
+    request.host_budget.reset();
+    // Free host memory nobody states is not room for the table.
+    const auto unknown = infer::plan_placement(weights, {device}, request, options, candidates, false, std::nullopt);
+    require(unknown.lookups == std::vector<S>{S::file}, "automatic lookup storage held a table in host memory of unknown size");
+    // A server whose device holds the table beside the automatic KV floor keeps it there even where host memory would hold it and leave more KV, as Qwen4's table on two MI50s.
+    infer::PlacementRequest served = request;
+    served.slots = 1;
+    served.kv_auto = true;
+    device->room = size_t(64) << 20;
+    const auto served_device = infer::plan_placement(weights, {device}, served, options, candidates, false, roomy);
+    require(served_device.lookups == std::vector<S>{S::device} && served_device.options.kv_tokens >= served_device.architecture.context_length,
+            "a server's automatic lookup storage moved a table the device holds off the device");
+    // A server whose device does not hold the table takes host memory where it holds the table and the file otherwise, as Flash-Next's table on four MI50s.
+    device->room = size_t(8) << 20;
+    const auto served_host = infer::plan_placement(weights, {device}, served, options, candidates, false, roomy);
+    require(served_host.lookups == std::vector<S>{S::host} && served_host.lookup_why.size() == 1 && served_host.lookup_why[0].find("host memory") != std::string::npos &&
+                served_host.lookup_why[0].find("KV") != std::string::npos,
+            "a server's automatic lookup storage read a table no device holds from its file where host memory holds it, or did not name the choice and the KV budget");
+    const auto served_file = infer::plan_placement(weights, {device}, served, options, candidates, false, short_host);
+    require(served_file.lookups == std::vector<S>{S::file}, "a server's automatic lookup storage held a table in host memory that does not hold it");
+    checked += 11;
 }
 
 // Copies that do not fit are given up for the fit without them, with its KV and its file-read table's hot rows; copies that fit are kept; a run asked for none is never told it may make them.
@@ -4072,7 +4143,7 @@ int main() {
     try {
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
         std::vector<std::future<void>> waiting;
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         pass_values_once_a_stage();

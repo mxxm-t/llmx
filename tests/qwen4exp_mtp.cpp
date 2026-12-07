@@ -289,6 +289,22 @@ void paired_loader(Fixture& f, const std::vector<uint32_t>& prompt, const std::v
             for (auto& item : wrong_tokenizer.kv) if (item.first == "tokenizer.ggml.tokens") item.second.arr[0] = string("changed");
             refuses([&] { infer::spec::pair(target_header, model_path, wrong_tokenizer, draft_path); }, "tokenizer.ggml.tokens entry 0 is 'changed' where the model has");
             require(wrong_tokenizer.tensors.back().name == "output.weight", "tokenizer refusal precedes normalization");
+            // A released export as published: specials typed control where the target types them user defined, which tokenize alike, and two scalar keys it omits, which the joined model takes from the target.
+            auto released_target = gguf::read_gguf(model_path), released = gguf::read_gguf(draft_path);
+            released_target.kv.push_back({"tokenizer.ggml.token_type", array({1, 1, 1, 1, 1, 1, 4, 4})});
+            released.kv.push_back({"tokenizer.ggml.token_type", array({1, 1, 1, 1, 1, 1, 3, 3})});
+            gguf::MetaValue norm; norm.vtype = gguf::V_BOOL; norm.b = true;
+            released_target.kv.push_back({"qwen4exp.expert_weights_norm", norm});
+            released_target.kv.push_back({"qwen4exp.ssm.output_gate_activation", string("sigmoid")});
+            require(infer::spec::pair(released_target, model_path, released, draft_path) == infer::spec::DrafterKind::mtp, "released export pairs as published");
+            const auto* gate = released.find("qwen4exp.ssm.output_gate_activation");
+            const auto* weights_norm = released.find("qwen4exp.expert_weights_norm");
+            require(gate && gate->s == "sigmoid" && weights_norm && weights_norm->b && released.offsets == offsets, "omitted scalar keys taken from the target");
+            // A per-block array the export omits stays refused, since its MTP entry is the export's own.
+            auto no_ratios = gguf::read_gguf(draft_path);
+            no_ratios.kv.erase(std::remove_if(no_ratios.kv.begin(), no_ratios.kv.end(), [](const auto& item) { return item.first == "qwen4exp.attention.compress_ratios"; }),
+                               no_ratios.kv.end());
+            refuses([&] { infer::spec::pair(target_header, model_path, no_ratios, draft_path); }, "incompatible metadata qwen4exp.attention.compress_ratios");
             auto bad_shape = gguf::read_gguf(draft_path);
             bad_shape.tensors.back().ne[1]++;
             refuses([&] { infer::spec::pair(target_header, model_path, bad_shape, draft_path); }, "invalid private global shape output.weight");

@@ -672,6 +672,16 @@ void stepped_price() {
     low.rows_ms = {0, 0, 0, 30, 32, 40};
     require(close_to(infer::spec::pass_ms(low, 7), 41, 1e-12) && infer::spec::pass_ms(low, 6) > infer::spec::pass_ms(low, 5), "past the last measured width the price fell to the line");
     require(close_to(infer::spec::pass_ms(low, 2), 29.5, 1e-12) && close_to(infer::spec::pass_ms(low, 4), 32, 1e-12), "before the first measured width the price was not continued from it");
+    // An unpriced width between two priced ones is priced on the line through them, never as free, so the depth rule does not take a draft there for nothing.
+    infer::spec::PassCost holed;
+    holed.known = true;
+    holed.base_ms = 1;
+    holed.row_ms = 0.5;
+    holed.rows_ms = {0, 10, 0, 0, 40};
+    require(close_to(infer::spec::pass_ms(holed, 2), 20, 1e-12) && close_to(infer::spec::pass_ms(holed, 3), 30, 1e-12),
+            "2 and 3 rows between priced 1 and 4 were priced " + std::to_string(infer::spec::pass_ms(holed, 2)) + " and " + std::to_string(infer::spec::pass_ms(holed, 3)) + ", not 20 and 30");
+    infer::spec::draft_depths(holed, 1, {{0.1}}, takes);
+    require(takes[0] == 0, "a draft keeping 0.1 of a token was taken where its row doubles the pass's price");
 }
 
 // A server's stages as the scheduler prices a pass of generated rows (Scheduler::propose): each stage's price table, and the pass's server time reconciled against the price it was formed with.

@@ -76,5 +76,7 @@ constexpr unsigned terms_keys(unsigned n, unsigned parts, unsigned groups) {
     return k < 2 * groups ? 2 * groups : k;
 }
 constexpr unsigned terms_parts(unsigned n, unsigned parts, unsigned groups) { return n ? (n + terms_keys(n, parts, groups) - 1) / terms_keys(n, parts, groups) : 1; }
+// The norm blocks llmx_hc_mix_q8 adds after its four stream blocks (kernels/int16.gpu, hc_mix_q8): the host launches its grid that many blocks wider and checks residency at that grid.
+constexpr unsigned kHcQ8NormBlocks = 28;
 
 }  // namespace gpu_shape

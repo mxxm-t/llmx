@@ -325,6 +325,37 @@
   Decode rates (tg of 256 tokens), which no changed kernel reaches: Q8_0 112.4, 115.0 and 110.2 against the branch's 116.5, 112.3 and 109.8 tok/s, Q4_K_M 114.3, 114.2 and 109.2 against 115.7, 114.3 and 109.0; the means swing both ways from single slow runs on the loaded host (main 101.96, branch 106.03), and the medians are within 0.4%.
 - **Left:** nothing for this change; it landed with the landing stack land-20261207c, whose gates are recorded there (Landing stack land-20261207c, below). No hosted runner has a device, so the MI50 runs above are the hand check; `rocm-isa` runs in the hosted ROCm build without a device.
 - **Gotchas:** an output offset that is not a multiple of four floats takes the scalar stores silently; the model's prompt time is the witness that the 16-byte ones run there.
+## Q8_0 hyper-connection mix stream blocks first (2026-12-07, branch perf/hc-mix-stream-first on main fc1adf9a2; lands by fast-forward)
+
+- **Goal:** in `llmx_hc_mix_q8` the four stream blocks, whose norm, twin and inject chain are the longest work before each grid barrier, were the last blocks of the grid and so the last dispatched, after the down blocks had issued their row loads, and each normed and twinned its whole stream alone.
+- **Done:** blocks 0 to 3 take the stream roles, blocks 4 to 31 norm roles and block B from 32 the role of block B - 32 of the down-first order (`kernels/int16.gpu`); every down and up role keeps its work, including the up rows stream blocks take where dim / 32 exceeds the down blocks.
+  Each stream's norm is split over its stream block and 7 of the 28 norm blocks (`gpu_shape::kHcQ8NormBlocks`, `kernels/shapes.h`): each recomputes the stream's whole sum of squares with the chain's order and tree on `lds_sync` barriers and twins one value a thread, so every output keeps main's bits.
+  Each norm block writes the joined value it twins back to the streams only after the first grid barrier, since the streams are the join's output in place and every block of a stream reads all of them before it.
+  The host launches the column 28 blocks wider from the same constant and checks residency at that grid; the stream and norm blocks skip the code prefetch.
+  Compiled code, gfx906, both arms gfx906 ROCm builds by the same build command (main `0.2.1+gfc1adf9a2461`, branch `0.2.1+g9c8729c4538b`), no spill, scratch or `v_writelane` in either:
+
+  | `llmx_hc_mix_q8` | main | branch |
+  |---|---|---|
+  | int16dot | 3017 instructions, 102 VGPRs, 95 SGPRs | 2411, 88, 92 |
+  | int16 | 3633 instructions, 109 VGPRs, 95 SGPRs | 3027, 109, 92 |
+
+  Global loads 121 to 114 in both builds; 19 barriers and 64 dot instructions in both arms. `llmx_hc_mix` is byte identical.
+- **Gates at the branch head** (gfx906 ROCm builds of main and branch): CTest `backend-rocm`, `-sixteen`, `-queues`, `-scratch` and `rocm-isa` 5/5 on two MI50s at the landing head, `backend-rocm`'s `hc_take_late` included; the witness shows `llmx_hc_mix_q8` launching in tg at P=512 and 2048 on Qwen4-35B-A3B Q8_0 at tensor width 2, int8; generated text equal to main in every timing run; suite `dead-code` and `docs` PASS.
+  The timed build is 9c8729c45; the landing head adds `hc_take_late` to tests/backend_rocm.cpp, its line in docs/TESTS.md and docs lines, and no source of the product.
+- **Timing, two MI50s, tensor width 2, Qwen4-35B-A3B Q8_0, int8, `--lookup-storage device`** (3 rounds, order rotated per round, one timing lane, host load 31 to 44; main fc1adf9a2 `0.2.1+gfc1adf9a2461`, branch 9c8729c45 `0.2.1+g9c8729c4538b`, layout control 1faa2a073, main with an unused declaration; median tok/s, rounds in brackets):
+
+  | run | main | branch | control | branch over main |
+  |---|---|---|---|---|
+  | `generate` tg 256 after 2048 | 111.26 (103.55, 111.26, 111.39) | 115.77 (115.14, 116.14, 115.77) | 112.13 | +4.1% |
+  | `generate` tg 256 after 512 | 117.45 (111.01, 118.39, 117.45) | 122.73 (122.73, 125.21, 115.99) | 118.37 | +4.5% |
+  | `serve` one request, prompt 512, 256 tokens | 111.7 (111.7, 115.5, 89.2) | 119.4 (117.1, 120.4, 119.4) | 116.2 | +6.9% |
+  | `serve` 2 requests | 175.3 | 177.0 | 176.7 | +1.0% |
+  | `serve` 4 requests | 258.4 | 259.2 | 260.6 | +0.3% |
+
+  Over the control the branch is +3.2% and +3.7% in `generate` and +2.8% for one served request; prompt rates are within 0.3% of main's (2866 against 2870 tok/s at 2048, 2178 against 2177 at 512).
+  An earlier build of the change, before the norm blocks' write-back waited for the first grid barrier, measured +3.9% at 2048 in a separate run; that build could change text, which the write-back fixed.
+- **Left:** none; it lands by fast-forward with its stack. No hosted runner has a device, so the MI50 runs above are the hand check.
+- **Gotchas:** a role map must stay a bijection on the grid and keep the up role of stream blocks on wide shapes; reordering blocks by role instead drops those outputs. A partial sum of squares across blocks does not keep the chain's bits, so each of a stream's 8 blocks recomputes the whole sum.
 
 ## Q8_0 pair rows load their twin once (2026-12-06, branch perf/qwen4-q8-rows-half on main 1b89a616f; lands by fast-forward)
 

@@ -2489,6 +2489,7 @@ public:
         // One Q8_0 column of four streams of at most 2048 with an inject and a low rank of at most 256 takes llmx_hc_mix_q8, with llmx_hc_mix's bits (kernels/int16.gpu, hc_mix_q8).
         const bool hc_q8_fits = q8 && streams == 4 && inj && low_rank <= 256 && dim <= 2048 && (grid(1) - 4) * 4 >= low_rank && dim / 32 <= grid(1);
         const auto build = [&](size_t n) { return n == 1 && hc_q8_fits ? kHcMixQ8 : hc_build(n, q8, wide); };
+        const auto bgrid = [&](size_t n) { return grid(n) + (n == 1 && hc_q8_fits ? gpu_shape::kHcQ8NormBlocks : 0u); };
         // A shape the entry fits mixes every generated row under the entry rule, whatever the rows in the call, so a row's bits never depend on them.
         const bool entry_rule = fits && q8 && entry_fits(streams, dim, low_rank, inj);
         if (entry_rule && !generated && std::any_of(runs.runs, runs.runs + runs.n, [](const RowRun& r) { return r.extent == 1; })) {
@@ -2498,7 +2499,7 @@ public:
         fits = fits && generated;
         if (fits && !entry_rule)
             for (size_t left = rows; left && fits; left -= std::min(left, kHcColumns))
-                fits = hc_resident(build(std::min(left, kHcColumns)), grid(std::min(left, kHcColumns)));
+                fits = hc_resident(build(std::min(left, kHcColumns)), bgrid(std::min(left, kHcColumns)));
         if (!fits) {
             Backend::hyper_mix(out, x, m, rows, streams, dim, low_rank, eps, runs, dtype);
             return;
@@ -2528,7 +2529,7 @@ public:
         // The shape llmx_hc_join takes (kernels/int16.gpu, hc_mix_fused): one row whose pending join, the inject and a pair's take, it runs before its norm with their bits.
         // A Q8_0 column llmx_hc_mix_q8 takes joins in its stream blocks (llmx_hc_join_q8), a stream's values a thread's kHcJoinA.
         const Kernel jk = q8 ? kHcJoinQ8 : wide ? kHcJoinQ4K16 : kHcJoinQ4K;
-        const bool joins = q8 ? hc_q8_fits && dim % kThreads == 0 && dim <= 8 * kThreads && kernels_[jk] && hc_resident(jk, grid(1)) : streams == 4 && dcl == 32 && ucl == 8 && low_rank / type_kernels(m.up.type)->twin->block_values * type_kernels(m.up.type)->twin->row_lanes <= 8 &&
+        const bool joins = q8 ? hc_q8_fits && dim % kThreads == 0 && dim <= 8 * kThreads && kernels_[jk] && hc_resident(jk, bgrid(1)) : streams == 4 && dcl == 32 && ucl == 8 && low_rank / type_kernels(m.up.type)->twin->block_values * type_kernels(m.up.type)->twin->row_lanes <= 8 &&
                            dim % kThreads == 0 && dim <= 8 * kThreads && grid(1) >= 4 && kernels_[jk] && hc_resident(jk, grid(1));
         if (joins) entry_mixes_ = true, join_dim_ = dim;
         std::optional<Pending> jp;
@@ -2559,10 +2560,10 @@ public:
             if (jp) {
                 const TakeDesc* k = jp->take ? &*jp->take : nullptr;
                 const HcJoin j{a, k ? k->own : jp->block, jp->gate, jp->dst, k ? k->peers : nullptr, k ? k->half_at : 0, k ? k->cap : 0, k ? k->timeout : 0, k ? k->tick : 0, k ? 2u : 1u, k ? (unsigned)k->rank : 0u};
-                launch(jk, grid(n), 1, Args(j));
+                launch(jk, q8 ? bgrid(n) : grid(n), 1, Args(j));
                 if (k) take_status_ = k->status;
             } else {
-                launch(build(n), grid(n), 1, Args(a));
+                launch(build(n), bgrid(n), 1, Args(a));
             }
             at += n;
         }

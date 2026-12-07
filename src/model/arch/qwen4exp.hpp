@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <set>
 #include <string>
@@ -15,6 +16,7 @@
 #include "model/arch/metadata.hpp"
 #include "model/rope.hpp"
 #include "model/arch/blocks.hpp"
+#include "model/arch/dflash.hpp"
 
 // Qwen4Exp text configuration, integer n-gram selection and layer graph pieces.
 namespace infer::qwen4exp {
@@ -43,6 +45,9 @@ struct Config {
     int ple_layer = -1;
     int ple_conv_kernel = 0, ple_embedding_length = 0, ple_embedding_dim = 0;
     blocks::NgramHash ple_hash;
+    // A DFlash sidecar joined to the file (model/arch/dflash.hpp), which drafts in place of an MTP block, and its rope over its whole head.
+    std::optional<dflash::Config> dflash;
+    rope::Policy draft_rope;
 };
 
 struct PleWeights {
@@ -384,7 +389,9 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const 
         throw std::runtime_error("inference: PLE metadata without qwen4exp.ple.layers");
     }
     check_config(c);
+    if (m.find(p + "dflash.block_count")) c.dflash = dflash::read_config(m, p);
     c.rope_policy = rope::resolve(m, p, {rope::Base::reciprocal_power, c.rope_theta, size_t(c.rope_dim), size_t(c.context_length)}, request);
+    if (c.dflash) c.draft_rope = dflash::resolve_rope(m, p, *c.dflash, c.rope_policy, size_t(c.context_length), request);
     // YaRN from the command line sets its own context, held to the same limits.
     if (c.rope_policy.context != size_t(c.context_length)) {
         c.context_length = int(c.rope_policy.context);
@@ -398,6 +405,7 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const 
 inline void normalize_drafter(const gguf::GGUFModel& target, gguf::GGUFModel& side) {
     const gguf::MetaValue* arch = target.find("general.architecture");
     if (!arch || arch->vtype != gguf::V_STRING) throw std::runtime_error("inference: missing metadata general.architecture");
+    if (dflash::sidecar(side)) return dflash::normalize_beside(target, side);
     const std::string p = arch->s + ".";
     const int blocks = metadata::integer(target, p + "block_count");
     const int target_nextn = metadata::count(target, p + "nextn_predict_layers", 0), layers = blocks - target_nextn;
@@ -547,6 +555,11 @@ public:
         if (!vocab_ || vocab_ > uint32_t(std::numeric_limits<int>::max()))
             throw std::runtime_error("inference: invalid vocabulary dimension");
         if (cfg_.has_ple) blocks::ngram_rows(cfg_.ple_hash, vocab_, nullptr, 0, nullptr, 0, nullptr, 0);
+        if (cfg_.dflash) {
+            draft_rope_ = dflash::bind_rope(cfg_.draft_rope, *cfg_.dflash, size_t(cfg_.context_length));
+            tap_of_.assign(size_t(cfg_.n_layer), -1);
+            for (size_t i = 0; i < cfg_.dflash->taps.size(); ++i) tap_of_.at(size_t(cfg_.dflash->taps[i])) = int(i);
+        }
     }
 
     ModelPlan plan(const TensorIndex& tensors) const override {
@@ -634,6 +647,7 @@ public:
     void fill_tables(std::vector<std::vector<float>>& tables, const std::vector<TensorView>&) const override {
         rope::fill(cfg_.rope_policy, tables[0], tables[1]);
         std::fill(tables[2].begin(), tables[2].end(), 0.0f);
+        if (tables.size() > 3) rope::fill(draft_rope_, tables[3], tables[4]);
     }
 
     void embed(const Step& s, const uint32_t* ids) const override {
@@ -669,6 +683,7 @@ public:
         if (s.kind == qsa_kind || s.kind == mtp_qsa_kind || s.kind == dense_kind) sparse_attention(block);
         else linear_attention(block);
         inject(cfg_, s, block.x, s.slot(hc_inject));
+        if (cfg_.dflash) tap(s);
     }
 
     void ffn(const Step& s) const override {
@@ -713,6 +728,7 @@ public:
     // The MTP block uses the target's raw HC residual, its own per-stream input norms and its own HC head.
     void plan_drafter(const TensorIndex& tensors, ModelPlan& p) const override {
         const Config& c = cfg_;
+        if (c.dflash) return plan_dflash(tensors, p);
         if (!c.n_nextn) throw std::runtime_error("inference: the file carries no MTP block for an embedded drafter");
         const uint64_t E = uint64_t(c.n_embd), R = E * uint64_t(c.hc_count), L = uint64_t(c.hc_low_rank);
         const std::string pre = "blk." + std::to_string(c.n_layer) + ".";
@@ -757,6 +773,7 @@ public:
     }
 
     void draft_rows(const DraftRowsStep& s) const override {
+        if (cfg_.dflash) return drafter().rows(s);
         const size_t E = size_t(cfg_.n_embd), R = E * size_t(cfg_.hc_count), base = draft_slot();
         const backend::Slice h = s.slot(base), prev{s.slot(base + 1).buffer, s.slot(base + 1).offset + s.rows * R};
         s.b.copy(*h.buffer, h.offset * sizeof(float), *s.x.buffer, s.x.offset * sizeof(float), s.rows * R * sizeof(float));
@@ -776,6 +793,7 @@ public:
     }
 
     void draft(const DraftStep& s) const override {
+        if (cfg_.dflash) return drafter().draft(s);
         const size_t R = size_t(cfg_.n_embd) * size_t(cfg_.hc_count), base = draft_slot();
         Step layer = s;
         layer.x = s.slot(base + 3);
@@ -817,7 +835,28 @@ private:
     Config cfg_;
     uint32_t vocab_;
 
+    rope::Policy draft_rope_;    // a DFlash drafter's rope over its whole head (tables 3 and 4)
+    std::vector<int> tap_of_;    // each decoder layer's plane in the DFlash taps' slot, -1 where the drafter reads none
+
     static constexpr size_t draft_slot() { return hc_inject + 1; }
+
+    // A DFlash tap (docs/src/model-arch-qwen4exp.md): the attention-side mix of the streams entering a tap layer, which the layer's block reads and leaves, into its plane of the taps' slot.
+    void tap(const Step& s) const {
+        const int i = s.layer >= 0 && size_t(s.layer) < tap_of_.size() ? tap_of_[size_t(s.layer)] : -1;
+        if (i < 0) return;
+        const size_t E = size_t(cfg_.n_embd);
+        const backend::Slice plane = s.plane(draft_slot(), size_t(i), E), row = s.slot(mixed);
+        s.b.copy(*plane.buffer, plane.offset * sizeof(float), *row.buffer, row.offset * sizeof(float), s.rows * E * sizeof(float));
+    }
+
+    // The DFlash drafter over this model's roles and arena (dflash::Drafter): its roles after the target's, its slots after slot_widths', its rope after the fixed zero table.
+    dflash::Drafter drafter() const { return {*cfg_.dflash, role_count, token_embd, output, dense_kind, draft_slot(), size_t(cfg_.n_embd), 3}; }
+
+    // The drafter's plan; its taps' slot crosses with the residual from the first tap layer on (ModelPlan::Carried).
+    void plan_dflash(const TensorIndex& tensors, ModelPlan& p) const {
+        drafter().plan(tensors, p);
+        p.carried.push_back({draft_slot(), cfg_.dflash->taps.front() + 1});
+    }
 
     // Normalize the token once and each raw hidden stream separately, then project each [token; hidden] pair with one shared weight.
     void draft_input(const Step& s) const {

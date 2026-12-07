@@ -129,7 +129,8 @@ def check_refusals(directory, embedded, split, side):
     items = list(items)
     items[65] = "changed"
     changed = (9, (element, items))
-    refused(split, variant(side, d("v-tokens.gguf"), {"tokenizer.ggml.tokens": changed}), "tokenizer.ggml.tokens is", "a drafter of another token list")
+    refused(split, variant(side, d("v-tokens.gguf"), {"tokenizer.ggml.tokens": changed}), "tokenizer.ggml.tokens entry 65 is 'changed' where the model has",
+            "a drafter of another token list")
     refused(split, variant(side, d("v-eos.gguf"), {"tokenizer.ggml.eos_token_id": (4, 3)}), "tokenizer.ggml.eos_token_id is 3 where the model has %d" % eos,
             "a drafter of another end of text")
     width = g.value(p + "embedding_length")
@@ -151,7 +152,7 @@ def check_refusals(directory, embedded, split, side):
 
 
 def check_dflash(d, split, embedded):
-    """A DFlash sidecar of the target's tokenizer (docs/SPECULATIVE.md, section 11): refused without a mask token, at another width, with taps past the layers or with candidates and no bridge or selector, and paired, beside the file's MTP block too, up to the drafter's plan."""
+    """A DFlash sidecar of the target's tokenizer (docs/SPECULATIVE.md, section 11): refused without a mask token, at another width, with taps past the layers, with candidates and no bridge or selector, with a logit scale or with a rope over part of a head, and paired, beside the file's MTP block too, up to the drafter's plan."""
     target = spec_decode.GGUF(split)
     md = {k: v for k, v in target.metadata.items() if k.startswith("tokenizer.")}
     md["general.architecture"] = (8, "dflash")
@@ -172,8 +173,22 @@ def check_dflash(d, split, embedded):
     refused(split, d("dflash-taps.gguf"), "target_layers must be ascending distinct layers of the model", "a DFlash sidecar reading past the layers")
     spec_decode.write_gguf(d("dflash-top.gguf"), {k: v for k, v in md.items() if k != "dflash.attention.causal"}, norm)
     refused(split, d("dflash-top.gguf"), "unsupported metadata qwen35.dflash.selector_top_k", "a DFlash sidecar with candidates and no bridge or selector")
+    spec_decode.write_gguf(d("dflash-scale.gguf"), dict(md, **{"dflash.logit_scale": (6, 2.0)}), norm)
+    refused(split, d("dflash-scale.gguf"), "unsupported metadata qwen35.dflash.logit_scale", "a DFlash sidecar that scales its logits")
+    spec_decode.write_gguf(d("dflash-rope.gguf"), dict(md, **{"dflash.rope.dimension_count": (4, 4)}), norm)
+    refused(split, d("dflash-rope.gguf"), "unsupported metadata qwen35.dflash.rope.dimension_count", "a DFlash sidecar whose rope turns part of a head")
     for model in (split, embedded):
         refused(model, d("dflash.gguf"), "missing tensor dflash.dspine_codebook.weight", "a DFlash sidecar without its code bridge")
+    # Control and user-defined specials tokenize alike, so a sidecar may type a special either way; any other type change is refused at its entry.
+    n = len(target.value("tokenizer.ggml.tokens")[1])
+    control = [3 if i == n - 1 else 1 for i in range(n)]
+    typed = variant(split, d("typed.gguf"), {"tokenizer.ggml.token_type": (9, (5, control))})
+    user = control[:-1] + [4]
+    spec_decode.write_gguf(d("dflash-user.gguf"), dict(md, **{"tokenizer.ggml.token_type": (9, (5, user))}), norm)
+    refused(typed, d("dflash-user.gguf"), "missing tensor dflash.dspine_codebook.weight", "a DFlash sidecar typing the model's control end of text user-defined")
+    ordinary = [3 if i == 5 else t for i, t in enumerate(control)]
+    spec_decode.write_gguf(d("dflash-types.gguf"), dict(md, **{"tokenizer.ggml.token_type": (9, (5, ordinary))}), norm)
+    refused(typed, d("dflash-types.gguf"), "tokenizer.ggml.token_type entry 5 is 3 where the model has 1", "a DFlash sidecar typing an ordinary token control")
 
 
 def wide(directory, name):
@@ -239,13 +254,20 @@ def check_drafting_set(directory):
                 setattr(drafting_set, k, v)
 
 
-def check_dspine(directory, tool, variant="dspine"):
-    """The tiny DSpine, DFlash2 or DFlash sidecar (tests/fixture_dspine.py) beside the tiny qwen35 target, its K and V heads not the target's: each golden case's pick, its block's drafts and each draft row's logits through llmx-decode-probe, against tools/dspine_reference.py's (tests/data/qwen35_dspine.json, qwen35_dflash2.json, qwen35_dflash.json), the ids exactly, since the golden has no near-tie, and the logits within the F32 bound; and generate's output with it, as without drafts, its verifies fed on the device."""
-    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "qwen35_%s.json" % variant), encoding="utf-8") as f:
+def check_dspine(directory, tool, variant="dspine", name="hv3"):
+    """The tiny DSpine, DFlash2 (non-causal or causal) or DFlash sidecar (tests/fixture_dspine.py) beside the tiny qwen35 target, or the causal DFlash2 one beside the tiny qwen4exp target, its K and V heads not the target's: each golden case's pick, its block's drafts and each draft row's logits through llmx-decode-probe, against tools/dspine_reference.py's (tests/data/qwen35_dspine.json, qwen35_dflash2.json, qwen35_dflash2c.json, qwen35_dflash.json, qwen4exp_dflash2c.json), the ids exactly, since the golden has no near-tie, and the logits within the F32 bound; and generate's output with it, as without drafts, its verifies fed on the device.
+    On qwen4exp the taps' mix is first held to HF's (fixture_dspine.tap_proof)."""
+    with open(fixture_dspine.golden_path(name, variant), encoding="utf-8") as f:
         doc = json.load(f)
-    target = qwen35.write_fixture(directory, fixture_dspine.target_spec())
-    sidecar = os.path.join(directory, "%s.gguf" % variant)
-    assert fixture_dspine.write_sidecar(sidecar, target, doc["seed"], variant) == doc["sha256"], "drafters: the %s sidecar is not the golden's" % variant
+    spec = fixture_dspine.TARGETS[name]
+    target = fixture_dspine.write_target(directory, name)
+    if name == "qwen4exp":
+        import minimax
+        fixture_dspine.tap_proof(minimax.probe_path(), target, directory)
+    kind = doc.get("variant", variant)
+    variant = "%s %s" % (name, variant) if name != "hv3" else variant
+    sidecar = os.path.join(directory, "%s.gguf" % variant.replace(" ", "-"))
+    assert fixture_dspine.write_sidecar(sidecar, target, doc["seed"], kind) == doc["sha256"], "drafters: the %s sidecar is not the golden's" % variant
     worst = 0.0
     # Each case whole, then cut to half its drafts, which runs a block of fewer rows and must give the whole block's first drafts (docs/SPECULATIVE.md, section 11).
     for case, drafts in [(c, n) for c in doc["cases"] for n in (len(c["drafts"]), len(c["drafts"]) // 2)]:
@@ -260,23 +282,49 @@ def check_dspine(directory, tool, variant="dspine"):
             assert len(got) == len(want), "drafters: a %s draft row of %d logits, the reference's %d" % (variant, len(got), len(want))
             worst = max(worst, max(abs(a - b) for a, b in zip(got, want)))
     assert worst < common.F32_HF_LOGIT_BOUND, "drafters: %s draft logits %.8f from the reference" % (variant, worst)
-    common.check_drafts("drafters " + variant, target, drafter=sidecar, device_fed=True)
-    # A reply that fills the target's context of 16, so its last chains have fewer positions after the history than a whole block's rows.
-    off = common.run_process(["generate", target, "ababab", "-n", "1", "--verbose", "--drafter", "off"])
+    check_dspine_rollback(directory, tool, target, sidecar, variant, doc["cases"][0])
+    short, context = spec["short"], spec["context"]
+    # qwen4exp's PLE layer reads its ids on the host, so no verify of it is fed on the device (Model::feeds_drafts).
+    common.check_drafts("drafters " + variant, target, prompt=3 * short, drafter=sidecar, device_fed=name != "qwen4exp", chained=True)
+    # A reply that fills the target's context, so its last chains have fewer positions after the history than a whole block's rows.
+    off = common.run_process(["generate", target, 3 * short, "-n", "1", "--verbose", "--drafter", "off"])
     prompt = int(re.search(rb"^prompt tokens: (\d+)$", common.cli_stdout(off.stdout), re.M)[1])
-    common.check_drafts("drafters %s to the context's end" % variant, target, n=16 - prompt, drafter=sidecar)
-    check_dspine_served(target, sidecar, variant)
+    common.check_drafts("drafters %s to the context's end" % variant, target, prompt=3 * short, n=context - prompt, drafter=sidecar)
+    check_dspine_served(target, sidecar, variant, short, context)
     return worst
 
 
-def check_dspine_served(target, sidecar, variant):
+def check_dspine_rollback(directory, tool, target, sidecar, variant, case):
+    """A verify of 4 ids inside a mark retracted to its first 2, then a block of drafts: the pick, the drafts and their logits those of the 2 kept ids fed as steps, so the retract leaves no rejected row in the drafter's context."""
+    # A drafter with anchor rows drafts one call a chain, so the ask is the golden's whole block.
+    verify, keep, n = [2, 6, 1, 5], 2, len(case["drafts"])
+    runs = []
+    for fixture in ({"ids": [], "verify": verify, "keep": keep}, {"ids": verify[:keep]}):
+        p = decode_probe.probe(tool, target, directory, dict(fixture, prompt=case["prompt"], tokens=[0, 1], draft=n, cache="f32", drafter_file=sidecar))
+        # Exit 1 says only that forced ids left the greedy path.
+        assert p.returncode in (0, 1), "drafters: llmx-decode-probe of a %s retract failed: " % variant + p.stdout[-2000:] + p.stderr[-2000:]
+        pick = re.search(r"^draft pick (\d+), (\d+) drafts$", p.stdout, re.M)
+        rows = re.findall(r"^draft (\d+) (\d+):((?: \S+)+)$", p.stdout, re.M)
+        assert pick and len(rows) == n, "drafters: a %s retract gave no block of %d drafts: %s" % (variant, n, p.stdout[-2000:])
+        runs.append((int(pick.group(1)), [(int(r[1]), [float(v) for v in r[2].split()]) for r in rows]))
+    (pick, rows), (want_pick, want_rows) = runs
+    assert pick == want_pick, "drafters: %s picked %d after the retract, %d with the kept ids read whole" % (variant, pick, want_pick)
+    for (got, got_logits), (want, want_logits) in zip(rows, want_rows):
+        assert max(abs(a - b) for a, b in zip(got_logits, want_logits)) < common.F32_HF_LOGIT_BOUND, "drafters: %s draft logits after the retract are not the whole read's" % variant
+        top = sorted(want_logits, reverse=True)
+        if top[0] - top[1] < fixture_dspine.GAP:
+            break
+        assert got == want, "drafters: %s drafted %d after the retract, %d with the kept ids read whole" % (variant, got, want)
+
+
+def check_dspine_served(target, sidecar, variant, short, context):
     """Served at once, a reply near the context's end beside one with room: a chain takes its longest ask's rows, so the nearer reply sits a chain out rather than failing it, and each reply is its reply alone."""
     import server
     bodies = []
-    for text in ("abababababab", "ab"):
+    for text in (6 * short, short):
         p = common.run_process(["generate", target, text, "-n", "1", "--verbose", "--drafter", "off"])
         prompt = int(re.search(rb"^prompt tokens: (\d+)$", common.cli_stdout(p.stdout), re.M)[1])
-        bodies.append({"prompt": text, "temperature": 0, "max_tokens": 16 - prompt, "ignore_eos": True})
+        bodies.append({"prompt": text, "temperature": 0, "max_tokens": context - prompt, "ignore_eos": True})
     srv = server.Server(target, "--max-seqs", "2", "--drafter", sidecar)
     try:
         server.alone_and_together(srv, bodies)
@@ -304,9 +352,9 @@ def run(require=False):
         check_refusals(directory, embedded, split, side)
         check_draft_models(directory)
         check_drafting_set(directory)
-        dspine = max(check_dspine(directory, tool, variant) for variant in fixture_dspine.VARIANTS)
+        dspine = max([check_dspine(directory, tool, variant) for variant in fixture_dspine.VARIANTS] + [check_dspine(directory, tool, "dflash2c", "qwen4exp")])
     print("drafters: the MTP block split beside its model drafts as embedded and embedded back, bit for bit, and gives generate, chat, bench and serve "
-          "their output without drafts; qwen35 and qwen3 draft models give generate's and chat's; every pairing check, a DFlash drafter and a file cut short refused by name; the drafting set's driver reads generate's lines; the DSpine and DFlash2 sidecars' drafts the reference's, logits within %.8f  [ok]" % dspine)
+          "their output without drafts; qwen35 and qwen3 draft models give generate's and chat's; every pairing check, a DFlash drafter and a file cut short refused by name; the drafting set's driver reads generate's lines; the DSpine and DFlash2 sidecars' drafts the reference's beside qwen35 and qwen4exp, logits within %.8f  [ok]" % dspine)
     return True
 
 

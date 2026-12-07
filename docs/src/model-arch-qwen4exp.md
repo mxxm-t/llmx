@@ -48,7 +48,11 @@ Legal widths depend on the plan's head, vocabulary and quant-block spans.
   Draft rows run both HC blocks, the routed and shared FFN, then the block's own HC head and the target output matrix.
   The next step carries the raw draft residual before that head.
   An MTP compression of 0 selects ordinary causal attention, and a value above 1 selects QSA with its own ratio; the selected-row slot covers both trunk and MTP ratios.
-- `normalize_drafter`: adapts a sidecar's private and shared converter headers through the registry callback after tokenizer equality.
+- A joined DFlash sidecar ([dflash](model-arch-dflash.md), `dflash.block_count` in the joined file) drafts in place of the MTP block: the file has one embedded drafter, and `plan_drafter`, `draft_rows` and `draft` go to `dflash::Drafter` before the MTP checks.
+  Its roles start at `role_count`, its taps' slot is the first after `slot_widths` (`draft_slot`), carried from the first tap layer on, and its rope is tables 3 and 4, after the fixed zero table, resolved and bound through `dflash::resolve_rope` and `bind_rope`.
+  A tap is the attention-side mix of the streams entering a tap layer, the PLE layer's after its lookup is added to them (`slot(mixed)`, which the layer's attention or GDN block reads and leaves, the feed-forward mix coming later in `ffn`): the mixer copies it into the layer's plane after it injects the block, only when a sidecar is joined, so a run without one is untouched.
+  The sidecar's `target_layers` are those 0-based layer indices; `tests/fixture_dspine.py` holds this mix to the HF reference's captured mixed input and the PLE layer's entering streams to its captured PLE input (`tap_proof`), and adds the reference's captured PLE output to that layer's streams before it mixes them.
+- `normalize_drafter`: a `dflash` sidecar goes to `dflash::normalize_beside`; otherwise it adapts a sidecar's private and shared converter headers through the registry callback after tokenizer equality.
   It validates before it swaps headers, keeps private globals under the MTP namespace, fills a complete PLE omission and restores only the legacy zero compression prefix.
   File spans, tensor order, offsets and payload owners are unchanged.
 

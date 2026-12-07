@@ -325,8 +325,10 @@ def check_kept_drafts(directory):
         line = re.search(rb"^drafts kept:((?: \d+/\d+)+)$", common.cli_stdout(run.stdout), re.M)
         counts = [tuple(int(n) for n in c.split(b"/")) for c in line[1].split()] if line else []
         assert counts and all(kept == fed for kept, fed in counts), "the model's own greedy drafts at --draft-max %s were not all kept: %s" % (k, counts)
-        # 59 tokens follow the first pick, and every verify generates its drafts and one more.
-        assert sum(fed for _, fed in counts) >= 59 * int(k) // (int(k) + 1) - int(k), "at --draft-max %s only %d drafts were fed of 59 tokens" % (k, sum(fed for _, fed in counts))
+        # generate's first two verifies (spec::kPriced) feed the cap before it prices drafts, which may rest a drafter as slow as its model for 16 tokens.
+        assert len(counts) == int(k) and counts[-1][1] >= 2, "at --draft-max %s the first two verifies did not feed the cap: %s" % (k, counts)
+        # A rest ends in two verifies at the cap (Acceptance::unpaid), which 59 tokens hold below 16 drafts, so every verify feeds the first position.
+        assert int(k) == 16 or counts[0][1] >= 4, "at --draft-max %s drafting did not resume after its first rest: %s" % (k, counts)
 
 
 def check_serve(directory):

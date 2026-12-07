@@ -287,7 +287,7 @@ void paired_loader(Fixture& f, const std::vector<uint32_t>& prompt, const std::v
             auto wrong_tokenizer = gguf::read_gguf(draft_path);
             wrong_tokenizer.tensors.back().ne[1]++;
             for (auto& item : wrong_tokenizer.kv) if (item.first == "tokenizer.ggml.tokens") item.second.arr[0] = string("changed");
-            refuses([&] { infer::spec::pair(target_header, model_path, wrong_tokenizer, draft_path); }, "tokenizer.ggml.tokens is");
+            refuses([&] { infer::spec::pair(target_header, model_path, wrong_tokenizer, draft_path); }, "tokenizer.ggml.tokens entry 0 is 'changed' where the model has");
             require(wrong_tokenizer.tensors.back().name == "output.weight", "tokenizer refusal precedes normalization");
             auto bad_shape = gguf::read_gguf(draft_path);
             bad_shape.tensors.back().ne[1]++;

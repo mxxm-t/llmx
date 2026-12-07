@@ -123,7 +123,7 @@ def tap_conv(x, dyn, base, side, taps, group):
 
 
 def dflash2_block(side, tgt, taps, anchor):
-    """A DFlash2 drafter's block: non-causal attention over the window, the convolution of side 0 into each attention and feed-forward and of side 1 out of it, then the selector's scores over each draft's top K candidates and their walk."""
+    """A DFlash2 drafter's block: attention over the window, causal where dflash.attention.causal is true and else not, the convolution of side 0 into each attention and feed-forward and of side 1 out of it, then the selector's scores over each draft's top K candidates and their walk."""
     m = lambda k: side.kv["dflash." + k]
     L, B, W, K = m("block_count"), m("block_size"), m("attention.sliding_window"), m("selector_top_k")
     H, KV, D, THETA = m("attention.head_count"), m("attention.head_count_kv"), m("attention.key_length"), float(m("rope.freq_base"))
@@ -139,6 +139,8 @@ def dflash2_block(side, tgt, taps, anchor):
     ctx_k, ctx_v = [], []
     kpos = np.concatenate([kpos_ctx, bpos])
     mask = kpos[None, :] > bpos[:, None] - W
+    if side.kv.get("dflash.attention.causal", False):
+        mask &= kpos[None, :] <= bpos[:, None]
     for l in range(L):
         p = "blk.%d." % l
         xn = rmsnorm(x, v(p + "attn_norm.weight"), EPS)

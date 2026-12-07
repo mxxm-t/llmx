@@ -69,7 +69,7 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const 
 }
 
 // The router roles past qwen35's: each loop sublayer's 8 x 2E F32 product and its 8 biases.
-enum Role : uint16_t { hc_attn_fn = qwen35::dflash_layers, hc_attn_base, hc_ffn_fn, hc_ffn_base, role_count };
+enum Role : uint16_t { hc_attn_fn = qwen35::dflash_roles + dflash::Drafter::layer_roles, hc_attn_base, hc_ffn_fn, hc_ffn_base, role_count };
 // A visit's kind: qwen35's linear or full, and whether it is in the loop, copies X0 to X1 before its mixer, or merges the streams after its feed-forward block.
 enum Kind : uint8_t { in_loop = 2, enters = 4, leaves = 8 };
 

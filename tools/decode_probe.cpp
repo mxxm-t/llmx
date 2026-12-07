@@ -49,6 +49,8 @@ int main(int argc, char** argv) {
         request.drafter = draft != nullptr && !drafter_file;
         infer::ModelOptions options;
         options.kv_tokens = 4096;
+        // A verify retracted inside a mark needs a mark slot saving the rows of a verify pass of at most 64.
+        if (fixture.get("verify")) options.mark_slots = 1, options.mark_rows = 64;
         if (const jmini::Value* cache = fixture.get("cache")) {
             if (!cache->isString()) throw std::runtime_error("cache is not a cache type");
             options.kv_k = options.kv_v = backend::kv_type_of(cache->asString());
@@ -75,6 +77,26 @@ int main(int argc, char** argv) {
             std::printf(" forced %u %.6f\n", forced[s], logits[forced[s]]);
             const float* p = model.step((int)forced[s]);
             logits.assign(p, p + model.n_vocab());
+        }
+        // A fixture's `verify` ids are fed as one verify inside a mark and retracted to the first `keep` of them, as a partly accepted draft is; the last kept row's logits go on.
+        if (const jmini::Value* verify = fixture.get("verify")) {
+            const jmini::Value* keep = fixture.get("keep");
+            if (!verify->isArray() || verify->asArray().empty() || !keep || !keep->isNumber() || keep->asNumber() != std::floor(keep->asNumber()) || keep->asNumber() < 1 ||
+                keep->asNumber() > (double)verify->asArray().size())
+                throw std::runtime_error("verify is not a list of ids beside a keep from 1 to its length");
+            std::vector<uint32_t> chain;
+            for (size_t i = 0; i < verify->asArray().size(); ++i) chain.push_back(fixture_id(verify->asArray()[i], "verify", i, vocab));
+            const size_t kept = (size_t)keep->asNumber(), length = prompt_ids.size() + forced.size() + kept;
+            // As generate does, a draft runs before the mark, so the verify's rows fall over rows a block already wrote.
+            if (draft) {
+                std::vector<uint32_t> before;
+                model.draft(best(1)[0].id, (size_t)draft->asNumber(), before);
+            }
+            if (!model.mark()) throw std::runtime_error("the model refused a mark before the verify");
+            const float* rows = model.step(chain.data(), chain.size());
+            logits.assign(rows + (kept - 1) * model.n_vocab(), rows + kept * model.n_vocab());
+            if (model.retract(length) != length) throw std::runtime_error("the retract did not reach the kept length");
+            std::printf("verify %zu ids, %zu kept\n", chain.size(), kept);
         }
         std::printf("step %zu best", forced.size());
         for (const auto& t : best(5)) std::printf(" %u %.6f", t.id, logits[t.id]);

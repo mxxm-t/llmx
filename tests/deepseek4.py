@@ -253,10 +253,11 @@ def dspark(fork, directory, args, state, engram):
 
 def dfly2_group_refused(fork, sidecar):
     """A tensor group refuses to draft with a DFly2 sidecar, by the message it ends with, so a group that comes to run it fails here until check_drafts holds its ids."""
-    p = common.run_process(["generate", fork, "ababab", "-n", "40", "--ignore-eos", "--temp", "0", "--drafter", sidecar, "--draft-max", "4"], text=True)
+    p = common.run_process(["generate", fork, "ababab", "-n", "40", "--ignore-eos", "--temp", "0", "--drafter", sidecar, "--draft-max", "4"])
+    err = p.stderr.decode("utf-8", "replace")
     assert p.returncode != 0, "deepseek4: a tensor group drafts with DFly2 now, so hold its ids with check_drafts instead of this refusal"
-    lines = p.stderr.strip().splitlines()
-    assert p.returncode == 1 and lines and lines[-1].endswith(DFLY2_GROUP), "deepseek4: DFly2 on a tensor group exited %d, not refused with %r: %s" % (p.returncode, DFLY2_GROUP, p.stderr)
+    lines = err.strip().splitlines()
+    assert p.returncode == 1 and lines and lines[-1].endswith(DFLY2_GROUP), "deepseek4: DFly2 on a tensor group exited %d, not refused with %r: %s" % (p.returncode, DFLY2_GROUP, err)
     print("deepseek4: info lists the DFly2 sidecar, and a tensor group refuses to draft with it")
 
 

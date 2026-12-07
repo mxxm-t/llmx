@@ -574,6 +574,21 @@ void pass_price() {
     require(!t.cost().known && close_to(t.cost().seen_rows, 8, 1e-3), "passes of one width do not give that width as the rows seen");
 }
 
+// generate's rounds (spec::RoundTimes) on Qwen4-35B-A3B Q8_0 at width 2: a verify of 7 drafts took 43.7, 119.6, 44.2 and 27.4 ms and settles near 26 ms, a plain step near 8.5 ms.
+// A cell falls to a faster round at once and rises an eighth of the way to a slower one, so the early stall does not price the next verifies.
+void round_price() {
+    infer::spec::RoundTimes t;
+    for (double ms : {11.5, 19.1, 17.3, 17.0}) t.round(1, ms);
+    for (double ms : {43.7, 119.6, 44.2, 27.4}) t.round(8, ms);
+    const infer::spec::PassCost c = t.cost(7);
+    require(c.known && close_to(c.rows_ms[1], 17.0, 1e-9) && close_to(c.rows_ms[8], 27.4, 1e-9), "a cell did not fall to its fastest round past the first");
+    t.round(8, 400.0);
+    require(close_to(t.cost(7).rows_ms[8], 27.4 + 27.4 / 8.0, 1e-9), "a stall did not move a cell an eighth of the way to twice the cell");
+    t.round(1, 8.5);
+    t.round(1, 9.3);
+    require(close_to(t.cost(7).rows_ms[1], 8.5 + 0.8 / 8.0, 1e-9), "a slower plain step did not move its cell an eighth of the way");
+}
+
 // Production's passes on Qwen3.8-Flash-Next UD-Q4_K_XL int8, ROCm 2x2 (docs/STATUS.md, Draft price outliers): 1 to 4 rows took 16.07, 22.03, 26.86 and 30.19 ms, a server's first pass 487 ms and one stall 273 ms.
 // The first pass is not taken and the stall is bounded, so the line keeps a row's cost, and a line clamped at a slope of 0 does not give every request its cap where the table prices the widths.
 void outlier_passes() {
@@ -1232,6 +1247,7 @@ int main() {
         vector_scans();
         acceptance();
         acceptance_rest();
+        round_price();
         pass_price();
         censored_depth();
         outlier_passes();

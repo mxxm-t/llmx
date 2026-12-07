@@ -72,7 +72,7 @@ struct Run {
     size_t drafted = 0;        // the drafts its verifies fed
     size_t deepest = 0;        // the most drafts one verify fed, its passes counted as one
     size_t own = 0, own_kept = 0;   // those of them its own history gave ahead of the proposer, and the ones kept
-    bool rested = false;       // whether the proposer's acceptance ended resting
+    size_t kept = 0;           // the proposer's drafts kept
 };
 
 // The tensor width every model here is placed at (docs/TENSOR-SPLIT.md): above 1 each stage is a group of that many CPU backends, and a run is held to the run on one such group, since a group gives its own bits.
@@ -127,12 +127,12 @@ Run generate(const gguf::GGUFModel& weights, size_t stages, const std::vector<ui
         std::vector<size_t> fed, kept;
         drafting->record.tally(infer::spec::Source::proposer, fed, kept);
         for (size_t n : fed) r.drafted += n;
+        for (size_t n : kept) r.kept += n;
         r.deepest = fed.size();
         drafting->record.tally(infer::spec::Source::lookup, fed, kept);
         r.deepest = std::max(r.deepest, fed.size());
         for (size_t n : fed) r.drafted += n, r.own += n;
         for (size_t n : kept) r.own_kept += n;
-        r.rested = drafting->record.proposer.resting();
     }
     r.passes = submits - prefilled;
     r.fed = model->n_tokens();
@@ -189,10 +189,11 @@ void rounds(const std::string& name, const gguf::GGUFModel& plain, size_t vocab,
                             oracle.miss = miss;
                             const Run got = generate(*w, st, prompt, gp, &oracle, k);
                             same(want, got, at + ", " + std::to_string(st) + " stages, " + std::to_string(k) + " drafts missing at " + std::to_string((int64_t)miss));
-                            // Drafts that are all kept are verified, so the reply takes fewer passes than tokens.
+                            // Drafts that are all kept are verified, so after the plain steps generate times first the reply takes fewer passes than tokens.
+                            constexpr size_t plain = infer::spec::kPlainSteps;
                             if (miss == SIZE_MAX && k == 16 && want.ids.size() > 8)
-                                require(got.passes * 4 < want.passes, at + ": " + std::to_string(got.passes) + " passes with drafts all kept, " +
-                                                                          std::to_string(want.passes) + " without");
+                                require(got.passes >= plain && (got.passes - plain) * 4 < want.passes - plain,
+                                        at + ": " + std::to_string(got.passes) + " passes with drafts all kept, " + std::to_string(want.passes) + " without");
                         }
                     }
                     Random random;
@@ -509,6 +510,15 @@ void lookup_first(const std::string& name, const gguf::GGUFModel& plain, size_t 
             misleading.insert(misleading.end(), want.ids.begin() + (std::ptrdiff_t)j, want.ids.begin() + (std::ptrdiff_t)(j + 8));
             misleading.push_back((want.ids[j + 8] + 1) % (uint32_t)vocab);
         }
+        // Where the reply repeats itself its own earlier tokens draft the truth, so the turn misleads up to the first such position, which the reply alone decides; that turn's reply ends there.
+        std::vector<uint32_t> seen = misleading, out;
+        seen.insert(seen.end(), prompt.begin(), prompt.end());
+        infer::GenParams misled = gp;
+        for (misled.max_tokens = 0; (size_t)misled.max_tokens < want.ids.size(); seen.push_back(want.ids[(size_t)misled.max_tokens++])) {
+            infer::spec::Lookup::convincing(seen, 3, out);
+            if (!out.empty() && out[0] == want.ids[(size_t)misled.max_tokens]) break;
+        }
+        const Run until = generate(plain, 1, prompt, misled, nullptr, 0);
         for (size_t st : stages) {
             const std::string at = name + ", sampler " + std::to_string(s) + ", " + std::to_string(st) + " stages";
             Oracle wrong, right;
@@ -535,10 +545,11 @@ void lookup_first(const std::string& name, const gguf::GGUFModel& plain, size_t 
             right.prompt = misleading.size() + prompt.size();
             Behind behind;
             behind.inner = &right;
-            const Run got = generate(plain, st, prompt, gp, &behind, 3, false, &misleading);
-            same(want, got, at + ", a misleading turn shown");
+            const Run got = generate(plain, st, prompt, misled, &behind, 3, false, &misleading);
+            same(until, got, at + ", a misleading turn shown");
             require(got.own >= 11 && got.own_kept == 0, at + ": " + std::to_string(got.own_kept) + " of " + std::to_string(got.own) + " misleading drafts kept");
-            require(behind.calls > 0 && !got.rested && got.drafted > got.own, at + ": lookup's misses stopped the proposer, asked " + std::to_string(behind.calls) + " times");
+            require(behind.calls > 0 && got.drafted > got.own && got.kept == got.drafted - got.own,
+                    at + ": lookup's misses stopped the proposer or were charged to it, asked " + std::to_string(behind.calls) + " times, " + std::to_string(got.kept) + " of its " + std::to_string(got.drafted - got.own) + " drafts kept");
         }
     }
     // A stop text and each limit inside a draft of the reply's own continuation, and an end token inside one.

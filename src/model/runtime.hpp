@@ -305,7 +305,7 @@ struct Pass {
     std::vector<backend::Ticket> sent_members;         // on a tensor split, after the last stage each member of the head's group's, whose copies of its logits rows the pass's logits wait for
     bool in_flight = false;                            // a slot's pass between begin_pass and end_pass or abort_pass
     std::vector<backend::Ticket> tickets;              // per device, its stage's submission there, which its histories take as their last
-    std::vector<backend::Ticket> draft_tickets;        // per device, a drafter's stages apart's context rows' submission there, which the last stage's commit gives its histories
+    std::vector<backend::Ticket> draft_tickets;        // per device, a drafter's context rows' submission there, which the last stage's commit gives its histories
     size_t ran = 0;                                    // the stages run_pass_stage has recorded
     size_t scratch = 0;                                // the scratch set its parts run in: 0 the context's, 1 the replies' (ExecContext::replies), a replies' pass's so it records between another pass's groups
     bool open = false;                                 // a stage partly recorded, in layer groups (record_pass_stage)
@@ -1470,8 +1470,10 @@ public:
         return ctx_.argmax ? nullptr : ctx_.logits(0);
     }
     // A plain argmax decode one pass ahead (Model::feeds): the id after `y`, fed here unless the pass ahead fed it, with the pass after it already recorded and fed that id on the device.
-    // `skip` is the id the argmax passes over (BatchEntry::skip); where the device gives no id, the vocabulary size, `row` gets the row and no pass is ahead.
-    uint32_t step_ahead(uint32_t y, uint32_t skip, const float** row);
+    // `skip` is the id the argmax passes over (BatchEntry::skip); where the device gives no id, the vocabulary size, `row` gets the row and no pass is ahead, as without `more`, which ends the chain on this id.
+    uint32_t step_ahead(uint32_t y, uint32_t skip, const float** row, bool more = true);
+    // Whether a pass step_ahead recorded is ahead, to be taken by the next step_ahead or end_ahead.
+    bool has_ahead() const { return ahead_ != SIZE_MAX; }
     // The pass ahead, if any, ends: kept where `keep` (the reply ends on the id it fed), else abandoned and its row undone. False where no pass was ahead.
     bool end_ahead(bool keep);
     // The passes step_ahead recorded ahead since the model was made, and those of them abandoned (generate --verbose's ahead line).

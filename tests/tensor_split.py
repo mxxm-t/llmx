@@ -152,10 +152,13 @@ def held_to_hf(label, meta, rows, fixture, family=None):
     return worst, abs(nll - want)
 
 
-def drafts(tool, model, directory, devices, width, sidecar=None, count=2):
-    """The drafter's pick and `count` drafts after each of four prompts of `model` on `devices`, the embedded one or the sidecar file, as llmx-decode-probe prints them with f32 caches: per prompt the pick, the drafted ids and each draft row's logits."""
+PROMPTS = ("a", "ab", "hello", "The quick br")
+
+
+def drafts(tool, model, directory, devices, width, sidecar=None, count=2, prompts=PROMPTS):
+    """The drafter's pick and `count` drafts after each of `prompts` of `model` on `devices`, the embedded one or the sidecar file, as llmx-decode-probe prints them with f32 caches: per prompt the pick, the drafted ids and each draft row's logits."""
     out = []
-    for prompt in ("a", "ab", "hello", "The quick br"):
+    for prompt in prompts:
         fixture = {"prompt": prompt, "ids": [], "tokens": [0, 1], "draft": count, "cache": "f32"}
         if sidecar:
             fixture["drafter_file"] = sidecar
@@ -168,31 +171,71 @@ def drafts(tool, model, directory, devices, width, sidecar=None, count=2):
     return out
 
 
+def write_even_qwen4exp(directory):
+    """The qwen4exp HF reference's model with its shared expert widened from 7 rows to 8 by a zero row of gate and up and a zero column of down, the same function, so a group of two splits it."""
+    import fixture_dspine
+    import qwen4exp
+    doc = fixture_dspine.reference()
+    config, state = dict(doc["config"]), qwen4exp.state_from_document(doc)
+    shared = config["shared_expert_intermediate_size"]
+    config["shared_expert_intermediate_size"] = shared + 1
+    for name, (shape, values) in list(state.items()):
+        if ".mlp.shared_expert.gate_proj." in name or ".mlp.shared_expert.up_proj." in name:
+            state[name] = ((shape[0] + 1, shape[1]), values + [0.0] * shape[1])
+        elif ".mlp.shared_expert.down_proj." in name:
+            state[name] = ((shape[0], shape[1] + 1), [v for r in range(shape[0]) for v in values[r * shape[1]:(r + 1) * shape[1]] + [0.0]])
+    path = os.path.join(directory, "qwen4exp-even.gguf")
+    qwen4exp.write_qwen4exp(path, config, state)
+    return path
+
+
+def distinct(devices):
+    """Whether a device list names each device once, as the CLI's --device takes it (backend::device_specs); the tools take one CPU listed several times."""
+    return len(set(devices.split(","))) == devices.count(",") + 1
+
+
 def check_drafter(directory, single, widths, require):
-    """The qwen35 and qwen35moe fixtures with an MTP block as an embedded drafter over a group (docs/TENSOR-SPLIT.md, step 6), and the qwen35 one with each sidecar variant of tests/fixture_dspine.py (DSpine, DFlash2 and DFlash), each of which runs whole on the group's first member: from four prompts, the pick and the drafts must be one device's, whose drafts the qwen35 and drafters components hold to their references on their own fixtures, and every draft row's logits within the F32 bound of one device's.
-    Returns the largest difference, or None with a skip line where the tool is not beside the executable."""
+    """The qwen35 and qwen35moe fixtures with an MTP block as an embedded drafter over a group (docs/TENSOR-SPLIT.md, step 6), the qwen35 one with each sidecar variant of tests/fixture_dspine.py (DSpine, DFlash2, causal DFlash2 and DFlash) and the qwen4exp one with the causal DFlash2 sidecar, each of which runs whole on the group's first member: from four prompts, the pick and the drafts must be one device's, whose drafts the qwen35 and drafters components hold to their references on their own fixtures, and every draft row's logits within the F32 bound of one device's.
+    The qwen4exp fixture's two attention heads split over groups of two only; on those, generate with its sidecar prints the ids and text it prints without drafts, where the group is distinct devices the CLI takes, since the CPU backends here are one device listed several times.
+    Returns the largest difference, the groups qwen4exp ran on and those generate ran on, or None with a skip line where the tool is not beside the executable."""
     tool = decode_probe.tool_path()
     if not os.path.exists(tool):
         assert not require, "tensor-split: llmx-decode-probe is not beside the executable, and --require-tools asks for it"
         print("tensor-split: SKIP the drafter over a group - llmx-decode-probe is not beside the executable")
         return None
     import fixture_dspine
-    worst = 0.0
+    worst, grouped, generated = 0.0, [], []
     plain = qwen35.write_fixture(directory, dict(QWEN35, config=dict(QWEN35["config"], context_length=128)), tokens=TOKENS)
-    cases = [(qwen35.write_fixture(directory, dict(spec, config=dict(spec["config"], context_length=128)), tokens=TOKENS), spec["name"], None, 2)
+    block = fixture_dspine.SIDECAR["block_size"] - 1
+    cases = [(qwen35.write_fixture(directory, dict(spec, config=dict(spec["config"], context_length=128)), tokens=TOKENS), spec["name"], None, 2, PROMPTS, None)
              for spec in (dict(QWEN35, name="split-mtp", mtp=True), dict(QWEN35MOE, name="split-moe-mtp", mtp=True))]
     for variant in fixture_dspine.VARIANTS:
         sidecar = os.path.join(directory, "split-%s.gguf" % variant)
         fixture_dspine.write_sidecar(sidecar, plain, 1, variant)
-        cases.append((plain, "split with %s" % variant, sidecar, fixture_dspine.SIDECAR["block_size"] - 1))
-    for model, name, drafter, count in cases:
-        one = drafts(tool, model, directory, single, 1, drafter, count)
+        cases.append((plain, "split with %s" % variant, sidecar, block, PROMPTS, None))
+    with open(fixture_dspine.golden_path("qwen4exp", "dflash2c"), encoding="utf-8") as f:
+        doc = json.load(f)
+    tapped = write_even_qwen4exp(directory)
+    sidecar = os.path.join(directory, "split-qwen4exp-dflash2c.gguf")
+    fixture_dspine.write_sidecar(sidecar, tapped, doc["seed"], doc.get("variant", "dflash2c"))
+    spec = fixture_dspine.TARGETS["qwen4exp"]
+    cases.append((tapped, "qwen4exp with dflash2c", sidecar, block, spec["prompts"], 2))
+    for model, name, drafter, count, prompts, most in cases:
+        one = drafts(tool, model, directory, single, 1, drafter, count, prompts)
         for width, devices in widths:
-            for (pick, ids, rows), (want_pick, want_ids, want_rows) in zip(drafts(tool, model, directory, devices, width, drafter, count), one):
+            if most and width > most:
+                continue
+            if model == tapped:
+                grouped.append(devices)
+            if model == tapped and distinct(devices):
+                generated.append(devices)
+                common.check_drafts("tensor-split %s on %s as width %d" % (name, devices, width), model, prompt=3 * spec["short"], drafter=drafter,
+                                    flags=["--device", devices, "--tensor-width", str(width)])
+            for (pick, ids, rows), (want_pick, want_ids, want_rows) in zip(drafts(tool, model, directory, devices, width, drafter, count, prompts), one):
                 assert pick == want_pick and ids == want_ids,                     "tensor-split: a group of %d drafts %s after %d on %s, one device %s after %d" % (width, ids, pick, name, want_ids, want_pick)
                 worst = max(worst, max(abs(a - b) for row, want in zip(rows, want_rows) for a, b in zip(row, want)))
     assert worst < common.F32_HF_LOGIT_BOUND, "tensor-split: a group's draft logits %.8f from one device's" % worst
-    return worst
+    return worst, grouped, generated
 
 
 def check_uneven(tool, directory, ids, single, widths):
@@ -238,7 +281,7 @@ def run(require=False):
         drafted = check_drafter(directory, single, widths, require)
     print("tensor-split: the qwen3 fixtures, tied and untied, the qwen3moe one in F32 and in Q8_0 with covering blocks, and the qwen35 and qwen35moe fixtures on %s against HF, max logit error %.8f and NLL error %.8f, and against %s by the device-reference criterion, as is a qwen3 head of %d vocabulary rows split unevenly%s  [ok]"
           % (" and ".join("%s as width %d" % (devices, width) for width, devices in widths), worst_logit, worst_nll, single, UNEVEN_VOCAB,
-             "" if drafted is None else "; the MTP drafters' and the DSpine, DFlash2 and DFlash sidecars' picks and drafts those of %s, draft logits within %.8f" % (single, drafted)))
+             "" if drafted is None else "; the MTP drafters' and the DSpine, DFlash2 and DFlash sidecars' picks and drafts those of %s, draft logits within %.8f, qwen4exp's with its causal DFlash2 sidecar on %s as width 2%s" % (single, drafted[0], " and ".join(drafted[1]), "".join(", and its generate on %s as without drafts" % d for d in drafted[2]))))
     return True
 
 

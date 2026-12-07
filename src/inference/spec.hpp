@@ -250,6 +250,7 @@ public:
     void verified(size_t kept, size_t fed) {
         average_ += ((double)kept - average_) / kWeight;
         if (average_ < kBreakEven) rest_ = kRest;
+        probes_ -= std::min<size_t>(probes_, 1);
         if (drafted_.size() < fed) drafted_.resize(fed), kept_.resize(fed), reached_.resize(fed), kept_w_.resize(fed), reached_w_.resize(fed);
         for (size_t i = 0; i < kept_w_.size(); ++i) kept_w_[i] *= kForget, reached_w_[i] *= kForget;
         for (size_t i = 0; i < fed; ++i) {
@@ -262,6 +263,18 @@ public:
     }
     // `n` tokens generated without this acceptance's drafts.
     void stepped(size_t n = 1) { rest_ -= std::min(rest_, n); }
+    // Drafts that would not pay for their round's cost (paid_depth): a rest of the span, which doubles to kSpanMost, then kProbes verifies at the cap, the figures they read weighing at most kProbeWeight verifies so a probe moves them.
+    void unpaid() {
+        rest_ = std::max(rest_, span_);
+        span_ = std::min(2 * span_, kSpanMost);
+        probes_ = kProbes;
+        const double w = reached_at(0), scale = w > kProbeWeight ? kProbeWeight / w : 1.0;
+        for (size_t i = 0; i < kept_w_.size(); ++i) kept_w_[i] *= scale, reached_w_[i] *= scale;
+    }
+    // Drafts that pay: the next rest is the shortest span.
+    void paid() { span_ = kSpan; }
+    // Whether verifies after a rest still probe at the cap, which the cost rule does not decide.
+    bool probing() const { return probes_ > 0; }
     bool resting() const { return rest_ > 0; }
     const std::vector<size_t>& drafted() const { return drafted_; }
     const std::vector<size_t>& kept() const { return kept_; }
@@ -280,12 +293,12 @@ public:
     }
 
 private:
-    static constexpr double kBreakEven = 0.5, kWeight = 8.0, kPrior = 4.0;
-    static constexpr size_t kRest = 16;
+    static constexpr double kBreakEven = 0.5, kWeight = 8.0, kPrior = 4.0, kProbeWeight = 2.0;
+    static constexpr size_t kRest = 16, kSpan = 16, kSpanMost = 512, kProbes = 2;
     double kept_at(size_t i) const { return i < kept_w_.size() ? kept_w_[i] : 0.0; }
     double reached_at(size_t i) const { return i < reached_w_.size() ? reached_w_[i] : 0.0; }
     double average_ = 2.0;
-    size_t rest_ = 0;
+    size_t rest_ = 0, span_ = kSpan, probes_ = 0;
     std::vector<size_t> drafted_, kept_, reached_;   // by position, the drafts fed, those kept and those fed after every draft before them was kept
     std::vector<double> kept_w_, reached_w_;          // the kept and reached the chances read, each verify weighing kForget of the next
 };
@@ -501,6 +514,74 @@ inline void draft_depths(const PassCost& c, size_t decoders, const std::vector<s
     if (best_depth) take(best_depth, best_chain, &takes);
 }
 
+// One request's rounds as generate times them on the host (docs/SPECULATIVE.md, section 3): a plain step, and a verify of k proposer drafts with its draft call, by rows.
+// A cell falls to a faster round at once and rises 1/kMean of the way to a slower one, at most kOutlier times the cell; its first round, which pays one-time costs, is skipped.
+class RoundTimes {
+public:
+    void round(size_t rows, double ms) {
+        if (cells_.size() <= rows) cells_.resize(rows + 1);
+        Cell& c = cells_[rows];
+        if (c.seen++ == 0) return;
+        if (c.ms <= 0 || ms < c.ms) c.ms = ms;
+        else c.ms += (std::min(ms, kOutlier * c.ms) - c.ms) / (double)kMean;
+    }
+    // The cost draft_depths reads for one request's verifies of up to `cap` drafts, measured cells as they are and other widths drawn from them (docs/src/inference-spec.md).
+    // It is known where the plain step and some verify width are measured.
+    PassCost cost(size_t cap) const {
+        PassCost c;
+        c.rows_ms.assign(cap + 2, 0.0);
+        std::vector<size_t> measured;
+        for (size_t r = 2; r < c.rows_ms.size() && r < cells_.size(); ++r)
+            if (cells_[r].ms > 0) measured.push_back(r);
+        c.known = cells_.size() > 1 && cells_[1].ms > 0 && !measured.empty();
+        if (!c.known) return c;
+        c.rows_ms[1] = cells_[1].ms;
+        const size_t lo = measured.front(), hi = measured.back();
+        const size_t below = measured.size() > 1 ? measured[measured.size() - 2] : hi;
+        c.row_ms = hi > below ? std::max(0.0, (cells_[hi].ms - cells_[below].ms) / (double)(hi - below)) : 0.0;
+        for (size_t r = 2, m = 0; r < c.rows_ms.size(); ++r) {
+            while (m + 1 < measured.size() && measured[m + 1] <= r) ++m;
+            const size_t a = measured[m];
+            if (r <= lo) c.rows_ms[r] = cells_[lo].ms;
+            else if (r >= hi) c.rows_ms[r] = cells_[hi].ms + c.row_ms * (double)(r - hi);
+            else {
+                const size_t b = measured[m + 1];
+                c.rows_ms[r] = cells_[a].ms + (cells_[b].ms - cells_[a].ms) * (double)(r - a) / (double)(b - a);
+            }
+        }
+        c.base_ms = c.rows_ms[1];
+        return c;
+    }
+
+private:
+    static constexpr size_t kMean = 8;
+    struct Cell {
+        double ms = 0;
+        size_t seen = 0;
+    };
+    std::vector<Cell> cells_;   // by rows: 1 a plain step, 1 + k a verify of k drafts
+};
+
+// The plain steps generate times after the prompt before its proposer drafts, the step its drafts are priced against.
+inline constexpr size_t kPlainSteps = 4;
+
+// The drafts of a proposer's next verify within its cap `k` that pay for their round (docs/SPECULATIVE.md, section 3), or `k` while the cost is unknown, the record is short or verifies probe.
+// No depth paying rests the acceptance (Acceptance::unpaid), and one paying ends the backoff.
+inline constexpr size_t kPriced = 2;
+inline size_t paid_depth(Acceptance& a, const RoundTimes& times, size_t k) {
+    if (!k || a.probing() || a.drafted().empty() || a.drafted()[0] < kPriced) return k;
+    const PassCost c = times.cost(k);
+    if (!c.known) return k;
+    static const Acceptance fresh;
+    std::vector<std::vector<double>> keeps(1, std::vector<double>(k));
+    for (size_t j = 0; j < k; ++j) keeps[0][j] = a.keeps(j, fresh);
+    std::vector<size_t> takes;
+    draft_depths(c, 1, keeps, takes);
+    if (takes[0]) a.paid();
+    else a.unpaid();
+    return takes[0];
+}
+
 // A request's drafting: its proposer, its most drafts a verify, the tokens its history held before it generated, and its record.
 struct Drafting {
     Proposer* proposer = nullptr;
@@ -508,6 +589,7 @@ struct Drafting {
     std::vector<uint32_t> history;
     ImageRows images;   // the history's image rows
     Record record;
+    RoundTimes times;        // generate's rounds, which price the proposer's drafts (paid_depth)
     size_t device_fed = 0;   // generate's verifies that took the proposer's drafts on the device
 };
 

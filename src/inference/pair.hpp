@@ -38,6 +38,19 @@ inline bool same(const gguf::MetaValue* a, const gguf::MetaValue* b) {
     return a && b ? gguf::detail::equal_value(*a, *b) : a == b;
 }
 
+// Whether a token type is a whole-token special, control (3) or user-defined (4), which the tokenizer reads alike (tokenizer/tokenizer.hpp).
+inline bool special(const gguf::MetaValue& e) {
+    const uint64_t v = e.vtype == gguf::V_INT8 || e.vtype == gguf::V_INT16 || e.vtype == gguf::V_INT32 || e.vtype == gguf::V_INT64 ? uint64_t(e.i) : e.u;
+    return v == 3 || v == 4;
+}
+
+// The first entry at which two arrays of one length differ to pairing, or their length when they match; token types may differ between the two kinds of special.
+inline size_t first_difference(const std::string& key, const gguf::MetaValue& a, const gguf::MetaValue& b) {
+    size_t i = 0;
+    while (i < a.arr.size() && (gguf::detail::equal_value(a.arr[i], b.arr[i]) || (key == "tokenizer.ggml.token_type" && special(a.arr[i]) && special(b.arr[i])))) ++i;
+    return i;
+}
+
 inline std::string architecture(const gguf::GGUFModel& m) {
     const auto* a = m.find("general.architecture");
     return a && a->vtype == gguf::V_STRING ? a->s : std::string();
@@ -51,13 +64,24 @@ inline DrafterKind pair(const gguf::GGUFModel& target, const std::string& target
     const auto refuse = [&](const std::string& what) {
         return std::runtime_error("inference: the drafter " + drafter_path + " does not pair with " + target_path + ": " + what);
     };
+    // Two arrays of one length are refused at the first entry that differs, any other values by both values.
     const auto differs = [&](const std::string& key, const gguf::MetaValue* t, const gguf::MetaValue* d) {
+        if (t && d && t->vtype == gguf::V_ARRAY && d->vtype == gguf::V_ARRAY && t->arr.size() == d->arr.size()) {
+            const size_t i = detail::first_difference(key, *t, *d);
+            if (i < t->arr.size())
+                return refuse(key + " entry " + std::to_string(i) + " is " + detail::shown(&d->arr[i]) + " where the model has " + detail::shown(&t->arr[i]));
+        }
         return refuse(key + " is " + detail::shown(d) + " where the model has " + detail::shown(t));
     };
     for (const char* key : {"tokenizer.ggml.model", "tokenizer.ggml.pre", "tokenizer.ggml.tokens", "tokenizer.ggml.token_type", "tokenizer.ggml.merges",
                             "tokenizer.ggml.eos_token_id"}) {
         const auto *t = target.find(key), *d = drafter.find(key);
-        if (!detail::same(t, d)) throw differs(key, t, d);
+        if (detail::same(t, d)) continue;
+        // Token types that differ only between control and user-defined specials pair, as the target's tokenizer reads both drafter and model.
+        if (t && d && t->vtype == gguf::V_ARRAY && d->vtype == gguf::V_ARRAY && t->arr.size() == d->arr.size() &&
+            detail::first_difference(key, *t, *d) == t->arr.size())
+            continue;
+        throw differs(key, t, d);
     }
     const ArchEntry& entry = architecture_of(target);
     // The target's hook sees every drafter file, so a sidecar of another layout is rewritten into the target's blocks by the module that reads it; a file it does not recognise it leaves as it is.

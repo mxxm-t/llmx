@@ -271,15 +271,17 @@ def generate_text(stdout):
     return frame[1]
 
 
-def check_drafts(name, model, prompt="ababab", n=9, chat=False, drafter="lookup", device_fed=False):
+def check_drafts(name, model, prompt="ababab", n=9, chat=False, drafter="lookup", device_fed=False, flags=(), chained=False):
     """Speculative decoding leaves output as it was (docs/SPECULATIVE.md, section 3): generate, greedy and seeded, with `--drafter lookup`, or the `drafter` given, at `--draft-max` 1, 4, 8 and 16 prints the bytes and the ids generate prints with drafts off, and feeds drafts with any drafter but lookup, and with `chat` so does a chat of two turns; `n` tokens after `prompt` fit the model's context.
-    With `device_fed`, an embedded drafter on one device, some verify takes its drafts on the device (docs/SPECULATIVE.md, section 7)."""
+    With `device_fed`, an embedded drafter on one device, some verify takes its drafts on the device (docs/SPECULATIVE.md, section 7); `flags`, such as a component's own devices, go to every generate.
+    No run abandons a pass ahead, its reply ending fed; with `chained`, a drafter whose rows are KV alone, a greedy run with drafts records passes ahead through its timed plain steps wherever the run without records any (docs/SPECULATIVE.md, section 3)."""
     one_device = "," not in os.environ.get("LLMX_DEVICE", "")
     for sampling in (["--temp", "0"], ["--temp", "0.8", "--seed", "3"]):
-        base = ["generate", model, prompt, "-n", str(n), "--ignore-eos", "--verbose"] + sampling
+        base = ["generate", model, prompt, "-n", str(n), "--ignore-eos", "--verbose"] + sampling + list(flags)
         off = run_process(base + ["--drafter", "off"])
         assert off.returncode == 0, "%s generate failed: %s" % (name, off.stderr.decode("utf-8", "replace"))
         want = (generate_text(off.stdout), re.search(rb"^ids:.*$", cli_stdout(off.stdout), re.M)[0])
+        ahead = lambda p: [int(v) for v in re.search(rb"^ahead: (\d+) passes recorded ahead, (\d+) abandoned$", cli_stdout(p.stdout), re.M).groups()]
         for k in ("1", "4", "8", "16"):
             on = run_process(base + ["--drafter", drafter, "--draft-max", k])
             assert on.returncode == 0, "%s generate with drafts failed: %s" % (name, on.stderr.decode("utf-8", "replace"))
@@ -289,6 +291,9 @@ def check_drafts(name, model, prompt="ababab", n=9, chat=False, drafter="lookup"
             on_device = re.search(rb"^verifies fed on the device: (\d+)$", cli_stdout(on.stdout), re.M)
             assert not (device_fed and one_device) or on_device and int(on_device[1]) > 0, "%s: no verify with the drafter %s took its drafts on the device" % (name, drafter)
             assert got == want, "%s: generate %s with --draft-max %s gave %r, without drafts %r" % (name, sampling, k, got, want)
+            recorded, abandoned = ahead(on)
+            assert abandoned == 0, "%s: generate with --draft-max %s abandoned %d passes ahead of a reply that ends fed" % (name, k, abandoned)
+            assert not (chained and sampling[1] == "0" and ahead(off)[0]) or recorded >= 4, "%s: generate with --draft-max %s recorded %d passes ahead, not its plain steps" % (name, k, recorded)
     if not chat:
         return
     turns = (prompt + "\n" + prompt[::-1] + "\n").encode("utf-8")

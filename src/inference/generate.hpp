@@ -3,6 +3,7 @@
 #include <string>
 #include <vector>
 #include <algorithm>
+#include <chrono>
 #include <functional>
 
 #include "model/runtime.hpp"
@@ -52,13 +53,29 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
     };
     static const spec::Acceptance fresh;
     const bool argmax = infer::plain_argmax(gp);
-    // Plain argmax decode without a drafter runs a pass ahead where the model feeds; under ignore_eos the device passes over the end token.
-    const bool ahead = argmax && !drafting && model.feeds();
+    // Plain argmax decode runs a pass ahead where the model feeds, with a drafter only through rounds known to be plain (plain_next); under ignore_eos the device passes over the end token.
+    const bool chain = argmax && model.feeds();
+    bool chained = false;   // a pass is ahead, so this round is plain
     const uint32_t skip = gp.ignore_eos && tok.eos_id >= 0 ? uint32_t(tok.eos_id) : UINT32_MAX;
+    // Rounds are timed to price the proposer's drafts (spec::paid_depth): spec::kPlainSteps plain steps after the prompt, and one wherever kAged tokens passed without one.
+    // Where a pass can run ahead, a plain step is timed only with one ahead of it, from the id before, so it costs what a resting run's steps cost.
+    constexpr size_t kAged = 256;
+    size_t plain_due = spec::kPlainSteps, timed_at = 0;
+    using clock = std::chrono::steady_clock;
+    const auto since = [](clock::time_point t) { return std::chrono::duration<double, std::milli>(clock::now() - t).count(); };
+    clock::time_point ready = clock::now();   // when the last step_ahead gave its id
+    // The next round is plain whatever it reads: no drafter, or its proposer rests or a timed plain step is due, and no lookup of the history can draft.
+    const auto plain_next = [&] {
+        if (!drafting) return true;
+        if (drafting->proposer->after_lookup() && !drafting->record.lookup_resting()) return false;
+        return plain_due > 0 || drafting->record.proposer.resting();
+    };
     while (going) {
         // y is the last pick, not yet fed.
         size_t k = 0;
         bool on_device = false;   // the verify takes the proposer's drafts on the device (Model::draft_verify)
+        bool priced = false;      // the round is a verify of the proposer's drafts with its draft call, which its time prices
+        const clock::time_point round_start = clock::now();
         if (drafting) {
             // One request alone: its verify is the pass, so every column its kernels hold is its own.
             const size_t left = (size_t)gp.max_tokens - gen.size(), room = model.positions() - std::min(model.positions(), (size_t)model.n_tokens());
@@ -67,7 +84,7 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
                 drafts.swap(rest);
                 rest.clear();
                 k = spec::draft_length(drafts.size(), left, room, drafts.size(), SIZE_MAX, fresh);
-            } else {
+            } else if (!chained) {
                 record.drafted = spec::Source::proposer;
                 const bool first = drafting->proposer->after_lookup();
                 if (first || (!record.proposer.resting() && !drafting->proposer->feeds_verify())) {
@@ -76,10 +93,12 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
                 }
                 // The history's own convincing continuation is the draft where it has one, and the proposer is not run that round.
                 if (first) k = spec::lookup_first(record, drafting->draft_max, left, room, drafting->draft_max, history, drafts, drafting->images);
-                if (!k) {
+                if (gen.size() >= timed_at + kAged) plain_due = std::max<size_t>(plain_due, 1);
+                if (!k && !plain_due) {
                     k = spec::draft_length(drafting->draft_max, left, room, drafting->proposer->on_device() ? pass_drafts : drafting->draft_max,
                                            drafting->proposer->block(), record.proposer);
-                    k = drafting->proposer->fit(k, room);
+                    k = drafting->proposer->fit(spec::paid_depth(record.proposer, drafting->times, k), room);
+                    priced = k > 0;
                     on_device = k && drafting->proposer->feeds_verify();
                     if (k && !on_device) drafting->proposer->draft(nullptr, history, k, drafts, drafting->images);
                 }
@@ -90,6 +109,7 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
             if (!on_device) k = std::min(k, drafts.size());
             if (!on_device && k > pass_drafts) rest.assign(drafts.begin() + (std::ptrdiff_t)pass_drafts, drafts.begin() + (std::ptrdiff_t)k);
             k = std::min(k, pass_drafts);
+            priced = priced && k && rest.empty();
         }
         const size_t start = (size_t)model.n_tokens();
         // On the device the verify is queued behind the chain before the host reads the drafts, of which it keeps those inside the vocabulary.
@@ -99,10 +119,15 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
                 rest.clear();
                 drafting->record.stepped();
             }
-            if (ahead) {
-                // The pass after y's id is recorded before that id comes back, so the devices run on while the host takes it (Model::step_ahead).
+            const bool timed = drafting && !k && (chained || !chain);
+            if (timed) plain_due -= std::min<size_t>(plain_due, 1);
+            if (chain && (chained || plain_next())) {
+                // The pass after y's id is recorded before that id comes back, so the devices run on while the host takes it (Model::step_ahead), unless the next round may draft.
                 const float* back = nullptr;
-                const uint32_t id = model.step_ahead(y, skip, &back);
+                const uint32_t id = model.step_ahead(y, skip, &back, plain_next());
+                const clock::time_point was = std::exchange(ready, clock::now());
+                if (timed) drafting->times.round(1, std::chrono::duration<double, std::milli>(ready - was).count());
+                chained = model.has_ahead();
                 y = back ? infer::sample(back, n_vocab, gp, tok.eos_id, gen, rng) : id;
                 try {
                     going = take(y);
@@ -110,12 +135,17 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
                     model.end_ahead(false);
                     throw;
                 }
+                if (timed) timed_at = gen.size();
                 if (!going && !model.end_ahead(end == End::fed) && end == End::fed) model.step((int)y);
                 continue;
             }
             row = model.step((int)y);   // predict the token after y
             y = infer::sample(row, n_vocab, gp, tok.eos_id, gen, rng);
             going = take(y);
+            if (timed) {
+                drafting->times.round(1, since(round_start));
+                timed_at = gen.size();
+            }
             if (end == End::fed) model.step((int)y);
             continue;
         }
@@ -144,6 +174,7 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
             rest.clear();
         }
         if (rest.empty()) chain_end();
+        if (priced) drafting->times.round(1 + k, since(round_start));
         if (end == End::fed && !last_fed) model.step((int)y);
     }
     return gen;

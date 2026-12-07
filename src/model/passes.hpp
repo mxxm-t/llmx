@@ -327,9 +327,9 @@ inline std::vector<size_t> Model::abort_pass(ExecContext& ctx, size_t slot) {
     return later;
 }
 
-// The pass after `y` is in flight (recorded here, or ahead by the call before); the pass after it is recorded fed its argmax on the device before that id is read.
+// The pass after `y` is in flight (recorded here, or ahead by the call before); with `more`, the pass after it is recorded fed its argmax on the device before that id is read.
 // A failure abandons the pass after `y` and the pass it feeds, so the history ends where the call found it.
-inline uint32_t Model::step_ahead(uint32_t y, uint32_t skip, const float** row) {
+inline uint32_t Model::step_ahead(uint32_t y, uint32_t skip, const float** row, bool more) {
     if (!feeds()) throw std::logic_error("inference: a decode a pass ahead on a model that takes no fed passes");
     ExecContext& ctx = ahead_ctx_;
     if (!ctx.slots) reserve_passes(ctx, 2, 1, 2);
@@ -346,7 +346,7 @@ inline uint32_t Model::step_ahead(uint32_t y, uint32_t skip, const float** row) 
     try {
         // The pass ahead takes a position past the pass in flight, where the context has one.
         const bool argmax = argmax_pass(ctx, cur);
-        if (argmax && history(seq_) < positions_) {
+        if (argmax && more && history(seq_) < positions_) {
             e.fed_slot = cur;
             begin_pass(ctx, 1 - cur, &e, 1, 1 - cur);
             run_pass_stage(ctx, 1 - cur, 0);
@@ -1019,7 +1019,6 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
     } else {
         const size_t o = (size_t)place_.output_device;
         if (o != cur) { cross(ctx, p, cur, o, 0, p.rows, (int)plan_.layers.size()); cur = o; }
-        if (plan_.drafter) draft_context(ctx, p, s);
         if (p.want) {
             backend::Buffer* const rows = p.argmax ? ctx.argmax_logits.get() : ctx.logits_buf.get();
             arch_->head(HeadStep{part(ctx, p, cur, pass_.data(), 0, 0, p.rows, all), p.pick.data(), p.want,
@@ -1033,6 +1032,7 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
         }
     }
     stage_submit(ctx, p, s, cur);
+    if (s + 1 == stages_.size() && plan_.drafter) draft_context(ctx, p, s);
 }
 
 // What a group's stage takes of its histories and their pool before any device work: each entry's blocks and its views on every member, and its state's slots, the same on every member, each of which keeps the state of its own heads there.
@@ -1221,7 +1221,6 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
     p.layer = end;
     if (end < st.end) return stage_submit(ctx, p, s, g);
     p.open = false;
-    if (s + 1 == stages_.size() && plan_.drafter) draft_context(ctx, p, s);
     if (s + 1 < stages_.size()) {
         send(ctx, p, g, handoff_buffer(p, s, g), 0, p.rows, stages_[s + 1].first);
         p.at = g;
@@ -1252,6 +1251,7 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
         }
     }
     stage_submit(ctx, p, s, g);
+    if (s + 1 == stages_.size() && plan_.drafter) draft_context(ctx, p, s);
 }
 
 // Where a pass of kCutRows rows or more, a routed model's smaller part above kRoutedWholeRows, has both parts' sums copy beside the work on every group stage, the row each cuts it at, or 0 (docs/TENSOR-SPLIT.md, section 4.3).
@@ -1499,7 +1499,7 @@ inline void Model::stage_commit(Pass& p, size_t s) {
         for (size_t e = 0; e < p.entries.size(); ++e) release_media(*p.entries[e].seq);
 }
 
-// An embedded drafter's context rows of the pass after the last stage (Architecture::draft_rows), on a tensor group each member over its own heads, in parts on their devices where stages sit apart (docs/SPECULATIVE.md, section 9).
+// An embedded drafter's context rows of the pass (Architecture::draft_rows), recorded behind the last stage's submission so the head waits for none of them; their submissions are the pass's draft tickets (docs/SPECULATIVE.md, section 9).
 // Where it carries a row (carries_row), each entry's first row reads its sequence's carried row or a zero row, its last normed row is carried into the slot its state is written to, and a marked entry's rows are saved (save_h).
 inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
     const size_t E = plan_.residual, K = plan_.draft_picks, n = p.entries.size(), o = (size_t)place_.output_device;
@@ -1510,6 +1510,13 @@ inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
     }
     const backend::RowRuns all{p.runs.data(), p.runs.size()};
     ctx.carry.resize(n);
+    // The first `members` devices from d submitted, each submission the pass's draft ticket there.
+    const auto submit = [&](size_t d, size_t members) {
+        for (size_t m = d; m < d + members; ++m) {
+            p.draft_tickets[m] = devices_[m]->b->submit();
+            ctx.tickets[m] = std::max(ctx.tickets[m], p.draft_tickets[m]);
+        }
+    };
     // Part `phase` on member m of the group at device d.
     const auto call = [&](size_t d, size_t m, int phase) {
         Device& dev = *devices_[d + m];
@@ -1548,22 +1555,19 @@ inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
         const int all_layers = (int)plan_.layers.size();
         for (size_t m = 0; m < draft_members(); ++m) call(o, m, 0);
         send(ctx, p, o, handoff_buffer(p, stages_.size() - 1, o), 0, p.rows, all_layers, &draft_rows_slots_);
-        backend::Ticket sent = 0;
-        for (size_t m = 0; m < draft_members(); ++m) {
-            const backend::Ticket t = devices_[o + m]->b->submit();
-            if (!m) sent = t;
-        }
         p.draft_tickets.assign(devices_.size(), 0);
+        submit(o, draft_members());
+        const backend::Ticket sent = p.draft_tickets[o];
         for (size_t d : draft_devices_) {
             const Recording held(*this, d, d == o ? 0 : width_);
             for (size_t m = 0; d != o && m < draft_members(); ++m) receive(ctx, p, o, handoff_buffer(p, stages_.size() - 1, o), sent, d + m, 0, p.rows, all_layers, &draft_rows_slots_);
+            bool recorded = d != o;
             for (size_t st = 0; st < draft_route_size(); ++st)
-                if (draft_stage_device(st) == d)
+                if (draft_stage_device(st) == d) {
+                    recorded = true;
                     for (size_t m = 0; m < draft_members(); ++m) call(d, m, int(1 + st));
-            for (size_t m = 0; d != o && m < draft_members(); ++m) {
-                p.draft_tickets[d + m] = devices_[d + m]->b->submit();
-                ctx.tickets[d + m] = std::max(ctx.tickets[d + m], p.draft_tickets[d + m]);
-            }
+                }
+            if (recorded) submit(d, draft_members());
         }
         return;
     }
@@ -1585,6 +1589,8 @@ inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
         }
     }
     if (carries) save_h(ctx, p);
+    p.draft_tickets.assign(devices_.size(), 0);
+    submit(o, carries ? width_ : draft_members());
 }
 
 // After the last stage: where the logits are and the ticket that says they are ready, the pass's own head's.
@@ -1628,9 +1634,10 @@ inline backend::BufferPtr Model::alloc_arena(backend::Backend& b, const std::vec
 }
 
 inline bool Model::feeds() const {
-    // A state model feeds where every layer keeping a slot keeps rings a fed pass's abort undoes by length (rewind_by_length).
+    // A state model feeds where every layer keeping a slot keeps rings a fed pass's abort undoes by length (rewind_by_length), and a drafter where its rows are KV the abort truncates, not a carried row or a slot.
+    const bool drafter_slot = plan_.drafter && (carries_row(plan_) || keeps_slot(*plan_.drafter));
     if (!arch_->embeds_fed() || (width_ > 1 && embedding_split(plan_)) || stages_.size() != 1 || place_.embed_device != place_.output_device ||
-        (keeps_state() && !entries_headroom_) || token_width_ || plan_.drafter || plan_.text_position_images || !options_.argmax_rows || !argmax_devices())
+        (keeps_state() && !entries_headroom_) || token_width_ || drafter_slot || plan_.text_position_images || !options_.argmax_rows || !argmax_devices())
         return false;
     return std::none_of(plan_.layers.begin(), plan_.layers.end(), [](const LayerPlan& l) { return l.lookup || l.token_history; });
 }

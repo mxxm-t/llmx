@@ -326,6 +326,52 @@
 - **Left:** nothing for this change; it landed with the landing stack land-20261207c, whose gates are recorded there (Landing stack land-20261207c, below). No hosted runner has a device, so the MI50 runs above are the hand check; `rocm-isa` runs in the hosted ROCm build without a device.
 - **Gotchas:** an output offset that is not a multiple of four floats takes the scalar stores silently; the model's prompt time is the witness that the 16-byte ones run there.
 ## Q8_0 hyper-connection mix stream blocks first (2026-12-07, branch perf/hc-mix-stream-first on main fc1adf9a2; lands by fast-forward)
+## Q8_0 hyper-connection mix of 2 to 8 columns (2026-12-07, branch perf/hc-mix-multirow on perf/hc-mix-stream-first 9b00393ce; lands as two commits, the failing test and then the change, by fast-forward after it)
+
+- **Goal:** decode of 2 to 8 sequences and drafted verify run the Q8_0 hyper-connection mix as `llmx_hc_mix8`, whose Q8_0 path spills at 128 VGPRs; give those columns the one-column build's structure with the same bits.
+- **Depends on:** perf/hc-mix-stream-first (PR 876, the block below), which it is based on and lands after.
+- **Done:** `llmx_hc_mix_q8c` (`hc_mix_q8c`, `kernels/int16.gpu`) takes 2 to 8 columns wherever `hc_q8_fits` takes one; `hc_mix_q8`'s body is unchanged, so `llmx_hc_mix_q8` and every other symbol of the int16dot gfx906 (869 symbols), int16 gfx906 (772) and int16 gfx942 (772) modules were opcode-identical to the base when measured on 6d9fb1870, the base before its write-back fix, and the new build has 3137 instructions at 107 VGPRs on gfx906 (115 on gfx942) with no spill or scratch.
+  The column and low-rank bounds are `gpu_shape::kHcQ8Cols` and `kHcQ8Low` (`kernels/shapes.h`); `backend-rocm`'s `hyper_mix_bits` expects one `llmx_hc_mix_q8c` launch per 8 columns at the fitting shapes, and `rocm-isa` holds both builds to a code prefetch to their stop function and no scratch or spill.
+- **Measured build:** 360e888b4 (`llmx 0.2.1+g360e888b4d9e`, sha256 2db8cbe40df00241...) against its base 9c8729c45 (`0.2.1+g9c8729c4538b`, a3e792729099b600...), main fc1adf9a2 (`0.2.1+gfc1adf9a2461`, 926b11e8aaff2e58...) and the layout control 1faa2a073 (main with an unused declaration), all built R from git trees the same way; the landing head adds the base's `hc_take_late` check and docs lines only.
+- **CTest on gfx906** (two MI50s, `^(backend-rocm.*|rocm-isa)$`): 5 of 5 pass at the landing head, `hc_take_late` included.
+- **Kernel time, one MI50, Qwen4-35B-A3B shape (4 x 2048, low 256, inject; us a launch over 30 rounds of 80 launches, head's code):** every output byte of `llmx_hc_mix_q8` equals `llmx_hc_mix`'s and of `llmx_hc_mix_q8c` equals `llmx_hc_mix8`'s at 2, 4 and 8 columns, 0 mismatched bytes over 40 sets each.
+
+  | columns | `llmx_hc_mix8` p10 / p50 / p90 | `llmx_hc_mix_q8c` p10 / p50 / p90 | change at p50 |
+  |---|---|---|---|
+  | 1 (`llmx_hc_mix` / `llmx_hc_mix_q8`, unchanged) | 25.84 / 25.88 / 25.95 | 17.53 / 17.55 / 17.59 | -32% |
+  | 2 | 34.21 / 34.44 / 34.49 | 25.80 / 25.83 / 25.86 | -25% |
+  | 4 | 47.93 / 47.98 / 48.02 | 35.93 / 35.96 / 36.00 | -25% |
+  | 8 | 72.57 / 72.66 / 72.74 | 56.18 / 56.24 / 56.29 | -23% |
+
+- **Witness** (`bench --profile`, Qwen4-35B-A3B Q8_0, `rocm:0,rocm:1`, tensor width 2, int8, `--lookup-storage device`, `--ubatch` = P, build 76cc27736; at 360e888b4 `--seqs 4` at P 512 again launches `llmx_hc_mix_q8c` in batched tg, 14.67 and 15.54 ms on the two cards):
+
+  | run | P | phase | rocm:0 | rocm:1 |
+  |---|---|---|---|---|
+  | `--seqs 1` | 512 | tg | `llmx_hc_mix_q8` 8.09 ms | 8.07 ms |
+  | `--seqs 1` | 2048 | tg | `llmx_hc_mix_q8` 8.13 ms | 8.16 ms |
+  | `--seqs 4` | 512 | batched tg | `llmx_hc_mix_q8c` 14.27 ms (20.4% of device time) | 14.22 ms (20.5%) |
+  | `--seqs 4` | 512 | pp | `llmx_hc_mix` 0.04 ms, no `llmx_hc_mix_q8c` | the same |
+  | `--seqs 4` | 2048 | - | out of device memory before the prompt rate, on the base too (below) | |
+
+  A prompt pass is not generated rows, so its mix takes `llmx_hc_mix` and neither Q8_0 build, as before; batched decode no longer launches `llmx_hc_mix8`'s Q8_0 path.
+  `--seqs 4` at P 2048 stops with `error: rocm: malloc failed with hipErrorOutOfMemory` after the load on the base 6d9fb1870 as on the head: `bench --seqs` gives its batched decode a second activation arena the fit never planned, which fix/fit-pass-scratch (PR 877) removes, so the 2048-row cell waits for that fix and is not this branch's.
+- **Serve and generate** (Qwen4-35B-A3B Q8_0, two MI50s, tensor width 2, int8, `--lookup-storage device`, `serve` prompt 512 and 256 tokens, `generate` 256 tokens; 3 rounds, order of the four arms rotated per round, one timing lane, host load 31 to 44; generated text equal to main's in every run), median tok/s, aggregate decode for `serve`:
+
+  | run | main | base | head (rounds) | control | head over base | head over main |
+  |---|---|---|---|---|---|---|
+  | `serve` 1 request | 111.7 | 119.4 | 117.7 (117.5, 117.7, 118.8) | 116.2 | -1.4% | +5.4% |
+  | `serve` 2 requests | 175.3 | 177.0 | 191.8 (191.8, 192.0, 188.7) | 176.7 | +8.4% | +9.4% |
+  | `serve` 4 requests | 258.4 | 259.2 | 276.3 (276.3, 272.7, 280.3) | 260.6 | +6.6% | +6.9% |
+  | `generate` after 512 | 117.45 | 122.73 | 122.40 (122.43, 121.43, 122.40) | 118.37 | -0.3% | +4.2% |
+  | `generate` after 2048 | 111.26 | 115.77 | 113.22 (113.22, 114.81, 110.53) | 112.13 | -2.2% | +1.8% |
+
+  Scaling over one request goes from 1.48 to 1.63 at 2 requests and from 2.17 to 2.35 at 4.
+  One sequence runs `llmx_hc_mix_q8`, whose code the change leaves alone, so its -1.4% and -2.2% against the base sit inside the code layout band (AGENTS.md, Principles); the main-plus-declaration control moved one served request by +4.0% over main.
+  An earlier run of 76cc27736 against the base 6d9fb1870 measured +8.9% at 2 requests and +7.8% at 4 with one request flat.
+- **Left:** none for this branch's own gates; it is stacked after perf/hc-mix-stream-first and takes that stack's landing gates. No hosted runner has a device, so the MI50 runs above are the hand check.
+- **Gotchas:** a template of `hc_mix_q8` over the column count changed the one-column build's code (374 opcodes in int16dot gfx906), so the columns build is its own body.
+
+## Q8_0 hyper-connection mix stream blocks first (2026-12-07, branch perf/hc-mix-stream-first on main 84a262c69; lands by fast-forward)
 
 - **Goal:** in `llmx_hc_mix_q8` the four stream blocks, whose norm, twin and inject chain are the longest work before each grid barrier, were the last blocks of the grid and so the last dispatched, after the down blocks had issued their row loads, and each normed and twinned its whole stream alone.
 - **Done:** blocks 0 to 3 take the stream roles, blocks 4 to 31 norm roles and block B from 32 the role of block B - 32 of the down-first order (`kernels/int16.gpu`); every down and up role keeps its work, including the up rows stream blocks take where dim / 32 exceeds the down blocks.

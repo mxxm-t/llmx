@@ -4702,6 +4702,8 @@ struct HalfLoads {
             }
         }
     }
+    // DT is word_dot's tag: signed char is the module's 8-bit dot, dot8 the four-way instruction wherever the target has it.
+    template <typename DT = signed char>
     __device__ void dots(const signed char* q, const float* dx, unsigned b, unsigned blocks, unsigned hl, float (&acc)[R]) const {
         int4 xq[NS];
         float xd[NS];
@@ -4721,10 +4723,10 @@ struct HalfLoads {
             for (int j = 0; j < R; ++j) {
                 const unsigned t0 = t4[d][j].x, t1 = t4[d][j].y, t2 = t4[d][j].z, t3 = t4[d][j].w, tv = t5[d][j];
                 const unsigned u0 = next ? t1 : t0, u1 = next ? t2 : t1, u2 = next ? t3 : t2, u3 = next ? tv : t3, n = s0 & 3;
-                int s = word_dot((int)byte_align(u1, u0, n), xq[d].x, 0, (signed char)0);
-                s = word_dot((int)byte_align(u2, u1, n), xq[d].y, s, (signed char)0);
-                s = word_dot((int)byte_align(u3, u2, n), xq[d].z, s, (signed char)0);
-                s = word_dot((int)byte_align(tv, u3, n), xq[d].w, s, (signed char)0);
+                int s = word_dot((int)byte_align(u1, u0, n), xq[d].x, 0, DT{});
+                s = word_dot((int)byte_align(u2, u1, n), xq[d].y, s, DT{});
+                s = word_dot((int)byte_align(u3, u2, n), xq[d].z, s, DT{});
+                s = word_dot((int)byte_align(tv, u3, n), xq[d].w, s, DT{});
                 const int own = (int)(t0 >> (8 * sh)) & 0xffff;
                 const int partner = pair_lane(own);
                 const float dw = __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)));
@@ -5268,6 +5270,44 @@ __device__ inline void hc_mix(const HcMix& a) {
 }
 constexpr int kHcUpHeld = 8;   // the up rows a lane holds: a wave's four teams take 8 outputs of each stream
 static_assert(kHcUpHeld * (kThreads / 64) == 32, "a block's waves hold one twin block of outputs");
+// A down wave's low value of one column: its held row against the column's twin q, qd on the four-way dot, through the silu, written to low.
+template <int NS>
+__device__ __forceinline__ void hc_q8_low(const HcMix& a, const HalfLoads<NS, 1>& dl, const signed char* q, const float* qd, float* low, unsigned lane, unsigned blocks) {
+    float acc[1] = {0.0f};
+    dl.template dots<dot8>(q, qd, lane >> 1, blocks, lane & 1, acc);
+    const float v = wave_sum(acc[0]);
+    if (lane == 0) {
+        const float vs = v * a.scale;
+        *low = vs / (1.0f + expf(-vs));
+    }
+}
+// One column of an up block: its held rows' gates against the column's twinned low rows on the four-way dot go to a.gates at go and to gl, then wave 0 mixes the normed streams nn by their silu into out at o.
+__device__ __forceinline__ void hc_q8_mix(const HcMix& a, const HalfLoads<1, kHcUpHeld>& ul, const signed char* lq, const float* ld, float* gl, const float (&nn)[4], unsigned go, unsigned o, unsigned t) {
+    const unsigned lane = t % 64, wv = t / 64, p = lane % 16, tm = lane / 16;
+    float acc[kHcUpHeld];
+#pragma unroll
+    for (int j = 0; j < kHcUpHeld; ++j) acc[j] = 0.0f;
+    ul.template dots<dot8>(lq, ld, p >> 1, a.lowr / 32, p & 1, acc);
+#pragma unroll
+    for (int j = 0; j < kHcUpHeld; ++j) {
+        const float g = wave_sum(acc[j] + 0.0f, 8);
+        if (p == 0) {
+            a.gates[go + (unsigned)j] = g;
+            gl[tm * 32 + wv * kHcUpHeld + (unsigned)j] = g;
+        }
+    }
+    __syncthreads();
+    if (wv == 0) {
+        float sum = 0.0f;
+#pragma unroll
+        for (unsigned s = 0; s < 4; ++s) sum = fmaf(nn[s], 1.0f / (1.0f + expf(-gl[s * 32 + t % 32])), sum);
+        const float v = sum / 4.0f, am = twin_amax(v);
+        if (t < 32) {
+            a.out[o] = v;
+            if (a.oq) (void)twin_value<signed char, 127>(v, am, a.oq + o, a.od + o / 32, (int)t);
+        }
+    }
+}
 // One column of four streams' Q8_0 mix on two grid barriers, with hc_mix<1>'s bits: the stream and norm blocks norm, the stream blocks inject, a down row a wave, a block an output twin block of each stream.
 // J takes the pending join (llmx_hc_join_q8), each stream and norm block injecting own + peer with llmx_inject_streams' expression before its squares; inlined, no call, spill or scratch (docs/src/backends-gpu.md).
 template <bool J>
@@ -5444,6 +5484,114 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcJoin* jn) {
     }
 #endif
 }
+// Two to gpu_shape::kHcQ8Cols columns of hc_mix_q8's mix on two grid barriers, each with hc_mix<1>'s bits: a down row a wave held in registers across the columns, a block an output twin block of each stream of every column.
+// A column's four stream blocks, the last 4 blocks a column, norm and inject it; inlined into its entry, with no call or scratch (docs/src/backends-gpu.md).
+__device__ __forceinline__ void hc_mix_q8c(const HcMix& a) {
+#if GPU_WAVE == 64
+    constexpr unsigned H = 4, C = gpu_shape::kHcQ8Cols, LQ = gpu_shape::kHcQ8Low;
+    constexpr int NS = 8;   // 256 blocks at dim 2048
+    __shared__ float lds[kThreads];
+    __shared__ __attribute__((aligned(16))) signed char lq[C][LQ];
+    __shared__ float ld[C][LQ / 32];
+    const unsigned G = gridDim.x, B = blockIdx.x, t = threadIdx.x, lane = t % 64, wv = t / 64;
+    const unsigned E = a.dim, L = a.lowr, R = H * E, N = a.cols, blocks = R / 32, DB = G - H * N;
+    const unsigned wave = B * (kThreads / 64) + wv;
+    const bool down = B < DB && wave < L, stream = B >= DB;
+    // Each thread reads one line of the cold code into L2, held until the first barrier waits for every load anyway.
+    const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_hc_mix_q8c_stop, B + G * t, 1024u);
+    HalfLoads<NS, 1> dl;
+    if (down) {
+        const unsigned* w[1] = {(const unsigned*)(a.down + (unsigned long long)wave * blocks * kQ8)};
+        dl.load(w, lane >> 1, blocks, lane & 1);
+    }
+    if (stream) {
+        // A stream block norms its whole stream, its x, normed and twin rows at s0 * E.
+        const unsigned s0 = B - DB;
+        const float* xs = a.x + s0 * E;
+        const float* ws = a.norm_w + (s0 % H) * E;
+        float xv[kHcJoinA], nw[kHcJoinA];
+#pragma unroll
+        for (unsigned k = 0; k < kHcJoinA; ++k) {
+            const unsigned i = t + k * kThreads;
+            if (i < E) xv[k] = xs[i], nw[k] = ws[i];
+        }
+        float s = 0.0f;
+#pragma unroll
+        for (unsigned k = 0; k < kHcJoinA; ++k)
+            if (t + k * kThreads < E) s = fmaf(xv[k], xv[k], s);
+        const float r = 1.0f / sqrtf(block_sum<kThreads>(s, lds) / (float)E + a.eps);
+        if (t == 0) a.rr[s0] = r;
+        float v[kHcJoinA], am[kHcJoinA];
+#pragma unroll
+        for (unsigned k = 0; k < kHcJoinA; ++k) v[k] = t + k * kThreads < E ? xv[k] * (r * nw[k]) : 0.0f;
+        twin_amax_n(v, am);
+#pragma unroll
+        for (unsigned k = 0; k < kHcJoinA; ++k) {
+            const unsigned i = t + k * kThreads, e = s0 * E + i;
+            if (i < E) {
+                float d;
+                a.normed[e] = v[k];
+                a.nq[e] = (signed char)twin_code8(v[k], am[k], d);
+                if (e % 32 == 0) a.nd[e / 32] = d;
+            }
+        }
+    }
+    code_keep(pf);
+    hc_bar(a.bar, G);
+    if (stream) {
+        const unsigned s0 = B - DB, c = s0 / H, so = s0 % H;
+        lds[t] = hc_chain(a.inj + (unsigned long long)so * R, a.normed + c * R, t, R, 0.0f);
+        __syncthreads();
+        for (int h = kThreads / 2; h > 0; h >>= 1) {
+            if ((int)t < h) lds[t] = lds[t] + lds[t + h];
+            __syncthreads();
+        }
+        if (t == 0) a.injg[s0] = lds[0];
+    } else {
+        // A down wave sums its held row against each column in turn.
+#pragma unroll 1
+        for (unsigned c = 0; c < N; ++c)
+            if (down) hc_q8_low<NS>(a, dl, a.nq + c * R, a.nd + c * blocks, a.low + c * L + wave, lane, blocks);
+    }
+    const unsigned p = lane % 16, tm = lane / 16, ublocks = L / 32, urow = ublocks * kQ8, nb = E / 32;
+    const bool up = B < nb;
+    const unsigned ob = tm * E + B * 32 + wv * kHcUpHeld;
+    HalfLoads<1, kHcUpHeld> ul;
+    if (up) {
+        const unsigned* w[kHcUpHeld];
+#pragma unroll
+        for (int j = 0; j < kHcUpHeld; ++j) w[j] = (const unsigned*)(a.up + (unsigned long long)(ob + (unsigned)j) * urow);
+        ul.load(w, p >> 1, ublocks, p & 1);
+    }
+    hc_bar(a.bar, 2 * G);
+    if (up) {
+        const unsigned d = B * 32 + t % 32;
+        // An up lane twins the low rows of every column into LDS once, then runs the columns in turn.
+        for (unsigned i = t; i < L * N; i += kThreads) {
+            const unsigned c = i / L, k = i % L;
+            const float y = a.low[i];
+            (void)twin_value<signed char, 127>(y, twin_amax(y), lq[c] + k, ld[c] + k / 32, (int)(k % 32));
+        }
+        __syncthreads();
+        // The gates of a column go through half of lds, so a column's writes never meet the mix still reading the column before it.
+        static_assert(H * 32 <= kThreads / 2, "a column's gates fit half of lds");
+        float nn[H];
+#pragma unroll 1
+        for (unsigned c = 0; c < N; ++c) {
+            if (wv == 0) {
+#pragma unroll
+                for (unsigned s = 0; s < H; ++s) nn[s] = a.normed[c * R + s * E + d];
+            }
+            hc_q8_mix(a, ul, lq[c], ld[c], lds + (c & 1) * (kThreads / 2), nn, c * R + ob, c * E + d, t);
+        }
+    }
+    __syncthreads();
+    if (t == 0 && atomicAdd(a.bar + 1, 1u) == G - 1) {
+        atomicExch(a.bar, 0u);
+        atomicExch(a.bar + 1, 0u);
+    }
+#endif
+}
 } // namespace
 // Four streams of at most 2048 with an F32 inject and a low rank of at most 256, one column (backend_core.hpp, hc_q8_fits).
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q8(HcMix a) { hc_mix_q8<false>(a, nullptr); }
@@ -5451,6 +5599,9 @@ GPU_CODE_STOP(llmx_hc_mix_q8_stop)
 // The same column with the pending join in its stream blocks (backend_core.hpp, hyper_mix's joins).
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_join_q8(HcJoin a) { hc_mix_q8<true>(a.m, &a); }
 GPU_CODE_STOP(llmx_hc_join_q8_stop)
+// Two to gpu_shape::kHcQ8Cols such columns a launch (backend_core.hpp, hyper_mix).
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q8c(HcMix a) { hc_mix_q8c(a); }
+GPU_CODE_STOP(llmx_hc_mix_q8c_stop)
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix(HcMix a) { hc_mix<1>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix8(HcMix a) { hc_mix<8>(a); }
 

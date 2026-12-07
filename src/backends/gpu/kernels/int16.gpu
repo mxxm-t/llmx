@@ -6285,6 +6285,66 @@ LLMX_STEP(q5_0, rq::Q5_0, signed char)
 LLMX_STEP(q5_1, rq::Q5_1, signed char)
 // Q8_0, whose wave takes a row, keeps its half-block loops and one build (backend_core.hpp TwinKernels step_up and step_down).
 LLMX_STEP_UP_CN(q8_0, rq::Q8_0, 1, signed char)
+// Q8_0's gate and up 2048 wide with a Q8_0 shared expert: two rows a wave, both steps of a row's 64 blocks in one load, h's twin read from global memory (docs/src/backends-gpu.md, moe_step).
+// A lane sums its two half blocks in block order and the wave by wave_sum, as half_block_rows does, so every row and act has the generic build's bits.
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_q8_0_n(MfGateUpS as) {
+    constexpr unsigned W = 4, NB = 64, RB = NB * kQ8;
+    constexpr int R = 2;
+    // The launch finds its code cold after the route: each thread reads one line of it into L2, as every step build does.
+    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_n_stop);
+    __shared__ float sv[64];
+    const MfGateUp& a = as.g;
+    const unsigned y = blockIdx.x, c0 = blockIdx.y * 32;
+    const bool sh = y < as.s.rows;
+    RowCall rc;
+    unsigned long long col;
+    if (sh) rc = as.s.sc, col = y;
+    else if (!routed_entry(a.rc, rc, col, y)) return;
+    const unsigned ff = (unsigned)rc.nout[0];
+    const signed char* q = (sh ? as.s.sq : a.q) + col * NB * 32;
+    const float* dx = (sh ? as.s.sdx : a.dx) + col * NB;
+    // The slice's first gate and up rows; its 32 rows of each follow them, all of one projection.
+    const Row rg = row_of(rc, first_lane(c0), RB), ru = row_of(rc, first_lane(ff + c0), RB);
+    const unsigned lane = threadIdx.x % 64, wave = first_lane(threadIdx.x / 64), hl = lane & 1;
+#pragma unroll 1
+    for (unsigned it = 0; it < 64 / (R * W); ++it) {
+        const unsigned rb = (it * W + wave) * R;
+        const unsigned* w[R];
+#pragma unroll
+        for (int j = 0; j < R; ++j) w[j] = (const unsigned*)(rb + j < 32 ? rg.w + (rb + j) * RB : ru.w + (rb + j - 32) * RB);
+        float acc[R] = {};
+        unsigned b = lane >> 1;
+        half_steps<2, R>(w, q, dx, b, NB, hl, acc);
+#pragma unroll
+        for (int j = 0; j < R; ++j) {
+            const float v = wave_sum(acc[j]);
+            const unsigned lr = rb + j;
+            if (lane == 0) {
+                const Row& r = lr < 32 ? rg : ru;
+                r.y[(lr < 32 ? lr : lr - 32) + (sh ? y * r.nout : 0)] = v;
+                sv[lr] = v;
+            }
+        }
+    }
+    __syncthreads();
+    code_keep(pf);
+    if (threadIdx.x < 32) {
+        const unsigned t = threadIdx.x;
+        const float g = sv[t], u = sv[32 + t];
+        const float o = g / (1.0f + expf(-g)) * u;
+        if (sh) {
+            const float v = o * (1.0f / (1.0f + expf(-as.s.rg[y])));
+            const unsigned long long i = (unsigned long long)y * ff + c0 + t;
+            as.s.sact[i] = v;
+            (void)twin_value<signed char, 127>(v, twin_amax(v), as.s.stq + i, as.s.std_ + i / 32, (int)t);
+            return;
+        }
+        const unsigned long long i = (a.rc.first + y) * ff + c0 + t;
+        a.act[i] = o;
+        (void)twin_value<signed char, 127>(o, twin_amax(o), a.aq + i, a.ad + i / 32, (int)t);
+    }
+}
+GPU_CODE_STOP(llmx_moe_step_up_q8_0_n_stop)
 LLMX_STEP_DOWN_CN(q8_0, rq::Q8_0, 1, signed char)
 // Q4_K's down of a 256-value row with a typed shared expert, at most 8 picks a row: a block 64 output rows on k + 1 waves (backend_core.hpp moe_step).
 extern "C" __global__ void __launch_bounds__(576) llmx_moe_step_down1_q4_k(MfDown a) { down_rows1<rq::Q4_K, signed char>(a); }

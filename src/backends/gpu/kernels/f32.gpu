@@ -6284,18 +6284,23 @@ static_assert(offsetof(MfRoute, gw) == 40 && offsetof(MfRoute, wide) == 108 && o
               "host packs MfRoute by these offsets");
 
 // Blocks 0 to nout / 4 - 1 four router rows each, the next the row gate; the first blocks also the twin of h, 8 twin blocks each; the last router block out routes.
-// RW and GW are the router's and the row gate's exact decoders, a build each pair, so a build holds the registers of its own decoders alone (docs/DEVICE-TUNING.md).
-template <class RW, class GW, class Prefetch>
+// RW and GW are the router's and the row gate's exact decoders, a build each pair; J above 0 builds one row of 64 J experts with no row loops (docs/src/backends-gpu.md, moe_step).
+template <class RW, class GW, unsigned J, class Prefetch>
 __device__ inline void step_route(const MfRoute& a, Prefetch prefetch) {
     // The expert products before the route leave its code in neither cache, so each thread first loads one 64 B line of it into L2 (docs/src/backends-gpu.md, delta_step).
     const unsigned pf = prefetch(blockIdx.x + gridDim.x * threadIdx.x);
     __shared__ unsigned last;
-    const unsigned b = blockIdx.x, w = threadIdx.x / 64, rb = (unsigned)(a.nout / 4);
+    const unsigned b = blockIdx.x, w = threadIdx.x / 64, rb = J ? 16 * J : (unsigned)(a.nout / 4);
     // Each row of h on its own, in the one-row step's order, so a row keeps its bits at any row count.
-    for (unsigned r = 0; r < a.rows; ++r)
-        if (b < rb) exact_row<RW>(a.w, a.x + r * a.nin, a.scores + r * a.nout, a.nin, 4ull * b + w, 0);
-    if (b >= rb)
-        for (unsigned r = w; r < a.rows; r += 4) exact_row<GW>(a.gw, a.x + r * a.nin, a.rg + r, a.nin, 0, 0);
+    if constexpr (J > 0) {
+        if (b < rb) exact_row<RW>(a.w, a.x, a.scores, a.nin, 4ull * b + w, 0);
+        else if (w == 0) exact_row<GW>(a.gw, a.x, a.rg, a.nin, 0, 0);
+    } else {
+        for (unsigned r = 0; r < a.rows; ++r)
+            if (b < rb) exact_row<RW>(a.w, a.x + r * a.nin, a.scores + r * a.nout, a.nin, 4ull * b + w, 0);
+        if (b >= rb)
+            for (unsigned r = w; r < a.rows; r += 4) exact_row<GW>(a.gw, a.x + r * a.nin, a.rg + r, a.nin, 0, 0);
+    }
     for (unsigned long long tb = (unsigned long long)b * 8 + threadIdx.x / 32; tb < a.hblocks; tb += (unsigned long long)gridDim.x * 8) {
         const int lane = threadIdx.x % 32;
         const float v = a.x[tb * 32 + lane];
@@ -6313,19 +6318,23 @@ __device__ inline void step_route(const MfRoute& a, Prefetch prefetch) {
     __threadfence();
     if (threadIdx.x == 0) *a.counter = 0;
     static_assert(kStepExperts == 8 * 64, "mf_route's builds below take 1 to 8 keys a lane");
-    for (unsigned r = w; r < a.rows; r += 4) {
-        const float* s = a.scores + r * a.nout;
-        unsigned* ids = a.ids + r * a.k;
-        float* wt = a.weights + r * a.k;
-        switch (a.n_expert / 64) {
-        case 1: mf_route<1>(s, ids, wt, a.k, a.normalize); break;
-        case 2: mf_route<2>(s, ids, wt, a.k, a.normalize); break;
-        case 3: mf_route<3>(s, ids, wt, a.k, a.normalize); break;
-        case 4: mf_route<4>(s, ids, wt, a.k, a.normalize); break;
-        case 5: mf_route<5>(s, ids, wt, a.k, a.normalize); break;
-        case 6: mf_route<6>(s, ids, wt, a.k, a.normalize); break;
-        case 7: mf_route<7>(s, ids, wt, a.k, a.normalize); break;
-        default: mf_route<8>(s, ids, wt, a.k, a.normalize); break;
+    if constexpr (J > 0) {
+        if (w == 0) mf_route<J>(a.scores, a.ids, a.weights, a.k, a.normalize);
+    } else {
+        for (unsigned r = w; r < a.rows; r += 4) {
+            const float* s = a.scores + r * a.nout;
+            unsigned* ids = a.ids + r * a.k;
+            float* wt = a.weights + r * a.k;
+            switch (a.n_expert / 64) {
+            case 1: mf_route<1>(s, ids, wt, a.k, a.normalize); break;
+            case 2: mf_route<2>(s, ids, wt, a.k, a.normalize); break;
+            case 3: mf_route<3>(s, ids, wt, a.k, a.normalize); break;
+            case 4: mf_route<4>(s, ids, wt, a.k, a.normalize); break;
+            case 5: mf_route<5>(s, ids, wt, a.k, a.normalize); break;
+            case 6: mf_route<6>(s, ids, wt, a.k, a.normalize); break;
+            case 7: mf_route<7>(s, ids, wt, a.k, a.normalize); break;
+            default: mf_route<8>(s, ids, wt, a.k, a.normalize); break;
+            }
         }
     }
 }
@@ -6335,7 +6344,7 @@ __device__ inline void step_route(const MfRoute& a, Prefetch prefetch) {
 // The fused step's route, a build for each pair of the router's and the row gate's float types, in the order of backend_core.hpp's TypeKernels::step_route (moe_step).
 #define LLMX_MOE_STEP_ROUTE(name, RW, GW)                                                                                                \
     extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route##name(MfRoute a) {                                             \
-        step_route<RW, GW>(a, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route##name##_stop, line, 448u); });        \
+        step_route<RW, GW, 0>(a, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route##name##_stop, line, 448u); });        \
     }                                                                                                                                    \
     GPU_CODE_STOP(llmx_moe_step_route##name##_stop)
 LLMX_MOE_STEP_ROUTE(, ExactF32, ExactF32)
@@ -6347,6 +6356,11 @@ LLMX_MOE_STEP_ROUTE(_f16_bf16, ExactDecoded<rq::F16>, ExactDecoded<rq::BF16>)
 LLMX_MOE_STEP_ROUTE(_bf16_f32, ExactDecoded<rq::BF16>, ExactF32)
 LLMX_MOE_STEP_ROUTE(_bf16_f16, ExactDecoded<rq::BF16>, ExactDecoded<rq::F16>)
 LLMX_MOE_STEP_ROUTE(_bf16_bf16, ExactDecoded<rq::BF16>, ExactDecoded<rq::BF16>)
+// One row of 256 experts of the F32 pair, a decode step of Qwen4-35B-A3B's routed layers (backend_core.hpp moe_step).
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_j4(MfRoute a) {
+    step_route<ExactF32, ExactF32, 4>(a, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route_j4_stop, line, 448u); });
+}
+GPU_CODE_STOP(llmx_moe_step_route_j4_stop)
 
 // DeepSeek-V4.1's layer ops (docs/DEEPSEEK4.md, section 4.2) as first forms, in the CPU backend's order where one value is formed, so a value without an exponential is the CPU's bits.
 

@@ -259,6 +259,48 @@
 - **Left:** it landed with the landing stack land-20261208b, whose gates are recorded there (Landing stack land-20261208b, below). (1) The single stall per arrival: at both shares a reply waits about 530 ms once while the prompt reads, against 130 to 250 ms on main, past `kMaxStepGapMs`; find which pass and stage and remove it. (2) The replay of `server-passes` (`--load`, `--replay`) does not model the share, so its one-pass figures are the gap rule's.
 - **Gotchas:** an unpriced slice gives `Plan::alone` 0, so the first chunks of a new class or band go as before; a share binds only where half the replies' rate meets `kReplyTokensPerSecond`, so on slow devices the gap rule still decides.
 
+## Dense Q8_0 past 16 columns in one launch (2026-12-08, branch products/q8-rows-grid on main bbffe43e9)
+
+- **Goal:** an int8 Q8_0 dense product of 17 to 128 columns (drafting verify, batched decode) launched `llmx_q8_0_half8_16` or `_r4` once for every 16 columns, each launch a short grid that left the card underfilled between launches.
+- **Done:** `chunk_columns` (`gpu/backend_core.hpp`) gives a call of the half-block order past 16 columns one launch of `llmx_q8_0_half8_16y` or `llmx_q8_0_half8_16y_r4` (`kernels/int16.gpu`), the grid's y its 16-column chunk and each chunk the 16-column build's body, so every column has the bits it had.
+  A last chunk of 9 to 15 columns goes inside the launch and 1 to 8 left over keep today's narrower build after it, as measured below; the four-row or two-row choice is `row_build`'s as before, and a twin whose chunks do not lie row after row keeps a launch a chunk.
+  `q8_columns_bits` (docs/TESTS.md) runs 17 to 128 columns against the one-column call bit for bit and requires the launches; it fails on main.
+- **Microbench, gfx906, one MI50** (MULTI28's `wide.hip`, the dense Qwen4-35B-A3B shapes a pass calls: 30 of 2048x4096 qkv and gate, 10 qsa, 40 each of 2048 and 4096 out, 40 shared-expert gate-up and 40 down; ms a pass, 0 bit differences against the per-chunk build and the one-column build; same-binary repeats -3.3 to +4.3% a cell):
+
+  | columns | a launch a chunk | one launch | change |
+  |---|---|---|---|
+  | 16 | 6.37 | 6.37 | 0% |
+  | 17 | 8.65 | 8.63 | -0.2% |
+  | 24 | 10.25 | 9.50 | -7.3% |
+  | 32 | 12.75 | 10.28 | -19.4% |
+  | 33 | 14.91 | 12.50 | -16.2% |
+  | 48 | 19.07 | 13.92 | -27.0% |
+  | 64 | 25.34 | 17.71 | -30.1% |
+  | 96 | 38.00 | 25.10 | -33.9% |
+  | 128 | 50.34 | 32.55 | -35.3% |
+
+  The two-row chunked form was slower than the four-row one in every cell, so the choice between them stays `row_build`'s; one launch over a 1 to 8 column tail lost up to 18% at 17 columns on the qkv shape, so such a tail keeps its own build.
+- **Checked** (head code `31855dcaa` before the rebase, over main `3e7290c0a`; the rebase onto bbffe43e9 changed no source file of this change, only STATUS and CHANGELOG conflicted):
+  `q8_columns_bits` (CTest `backend-rocm`) fails on the test commit 09864c639 over main's build ("25/31/32/33/48 columns: runs llmx_q8_0_half8_16y once", the build has none) and passes on the head; CTest R 107/107 on the head with no launch-count expectation shifted; CTest C 95/95 (1 skipped) and `backend-rocm` PASS on renderD130+131 (including `q8_columns_bits`), both on the rebased head `0.2.1+g9a0a829437f7`; ids against main PASS (all 8 kinds, tw2 int8 Q8_0, renderD128-135 sets); `dead-code` passes and `docs` pass on the head (its covmat note is left, no covmat input changed).
+  The docs component asks the covmat table be regenerated or mentioned: this change touches no covmat input and the table is left as it is.
+- **ISA** (`isa.sh` in the image on the head's R build): `llmx_q8_0_half8_16y_r4` is 128 VGPRs with no scratch on int16dot and 177 on int16, the 16-column four-row build's own count; `llmx_q8_0_half8_16y` is 86 on int16dot.
+  The first form of the kernel took 227 VGPRs and 136 B of scratch on int16dot (profile 51/58/68 ms a pass at 32/64/128 sequences); unrolling the y offset in `LLMX_HALF_CHUNKS` removed both.
+- **Witness and profile** (wit30, Qwen4-35B-A3B Q8_0, tw2 int8): `llmx_q8_0_half8_16y_r4` launches at 32, 64 and 128 sequences, 21.9, 22.1 and 24.8 ms a pass, against 51, 58 and 68 ms with the spilled first form; `llmx_q8_0_half8_16y` 2.2 ms.
+- **Decode, `bench --seqs N --p 32 --n 32 --r 2`, Qwen4-35B-A3B Q8_0, two MI50 (renderD130/131), tw2 int8, ABBA main/head/head/main, host load 12 to 46 from other jobs** (tg tok/s, main `0.2.1+g3e7290c0ab6d`, head `0.2.1+g31855dcaa9f3`):
+
+  | seqs | main | head | change |
+  |---|---|---|---|
+  | 16 | 385.6, 387.1 | 389.8, 387.9 | +0.6% |
+  | 32 | 382.7, 380.0 | 389.1, 388.6 | +2.0% |
+  | 64 | 399.7, 404.7 | 421.1, 417.9 | +4.3% |
+
+- **16k cell** (generate, `--drafter lookup`, 14646-token prompt, lookup storage device, cards 130/131, host load 50 to 60): draft-max 63 main 315.0, 331.7 and head 327.9, 336.0 tok/s (+4.1%, +1.3%), ids equal in all four runs; draft-max 31 main 281.0, 257.3 and head 173.7 (an outlier), 254.5.
+- **Code-prompt generate rounds** (`p4-code-nothink`, 384 tokens, greedy, draft-max 63, tw2 int8): 6 rounds each of main and head on renderD130/131 gave identical ids (md5 0716b7) in all 12 runs.
+- **Divergence, not this change:** one head run on renderD132+133 differed from main at generated token 12 (63713 against 314).
+  DIVBUG2 found greedy divergences only on the card pair renderD132+133, on main at draft-max 63 and on the head at draft-max 15, which never takes the one-launch path; the pairs 130/131 and 134/135 are clean.
+  It is a card or pair fault investigated separately (ledger row greedy-divergence), and checks of this change run on clean pairs.
+- **Left:** landing with the next stack, whose gates run once at its head.
+- **Gotchas:** the 17 to 24 column cells keep a launch a chunk; a test that counts `llmx_q8_0_half8_16` launches past 16 columns now sees `llmx_q8_0_half8_16y`; a first form of the kernel spilled to scratch and lost most of its gain, so any edit to its chunk body is checked for VGPRs and scratch with `isa.sh`.
 ## Model bench's batched decode in the model's own context (2026-12-07, branch fix/fit-pass-scratch on main 84a262c69; landed with land-20261207c by fast-forward)
 
 - **Goal:** `bench --model --seqs 2 --p 2048` on Qwen4-35B-A3B Q8_0 over two MI50s at tensor width 2, int8, ran out of device memory after its prompt test, though the fit was right: the batched decode ran `Model::forward` on a context the CLI made, and `Model::ensure` gave it a second activation arena of 933.69 MiB a card, sized to the whole 2048-token prompt, where 636 MiB was free. `serve` reserves its passes and was not affected.

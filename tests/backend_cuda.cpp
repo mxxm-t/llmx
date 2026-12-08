@@ -370,7 +370,7 @@ void deepseek4(Backend& g) {
         require(ds4::check_sparse_shapes(p, {}, true) > 0, "deepseek4 sparse attention with SinkTerms against the CPU");
     });
     guarded("sparse_tile_pair", [&] { ds4::sparse_tile_pair(g, cuda_caps, cuda_take_launches, require); });
-    guarded("sparse_grouped", [&] { ds4::sparse_grouped(g, cuda_caps, cuda_take_launches, require); });
+    guarded("sparse_grouped", [&] { ds4::sparse_grouped(g, cuda_caps, cuda_profile, cuda_take_launches, require); });
     guarded("router", [&] { ds4::router(g, cuda_caps, cuda_take_launches, require); });
 }
 

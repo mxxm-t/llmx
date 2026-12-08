@@ -6288,7 +6288,7 @@ extern "C" __global__ void llmx_kv_index_all(unsigned* ids, unsigned hist, unsig
 
 // llmx_kv_index_select over slices of 1024 groups, a block a (slice, row) of at most 16 rows and five launches by `stage`: histograms of 11, 11 and 10 bits into `state`, each slice's greater and equal counts, their emission.
 // Per row `state` holds the three histograms (2048, 2048 and 1024 bins, zero between calls), then the bits and rank found; every row's slice counts follow the 16 rows.
-constexpr unsigned kSelectSlice = 1024, kSelectRowWords = 5122, kSelectPrefix = 5120, kSelectRank = 5121, kSelectRows = 16;
+constexpr unsigned kSelectSlice = 1024, kSelectRowWords = 5124, kSelectPrefix = 5120, kSelectRank = 5121, kSelectRows = 16, kSelectBarWords = 16;
 __device__ const unsigned kSelectShift[3] = {21, 10, 0}, kSelectWidth[3] = {2048, 2048, 1024}, kSelectAt[3] = {0, 2048, 4096};
 
 // The digit of pass k holding the rank left, from that pass's histogram, which counts only the scores matching the digits before it.
@@ -6358,7 +6358,7 @@ extern "C" __global__ void llmx_kv_index_select_wide(const float* scores, unsign
             if (bins[i]) atomicAdd(&st[kSelectAt[stage] + i], bins[i]);
         return;
     }
-    unsigned* counts = state + kSelectRows * kSelectRowWords + (unsigned long long)r * slices * 2u;
+    unsigned* counts = state + kSelectRows * (kSelectRowWords + kSelectBarWords) + (unsigned long long)r * slices * 2u;
     if (stage == 3u) {
         // The take-th largest score's bits and the equals left to take, then each slice's greater and equal scores; the first slice also writes the row's tail and padding.
         if (!all)
@@ -6410,6 +6410,184 @@ extern "C" __global__ void llmx_kv_index_select_wide(const float* scores, unsign
     __syncthreads();
     for (unsigned i = slice * kThreads + lid; i < kSelectPrefix; i += slices * kThreads) st[i] = 0u;
     emit_groups(sc, out, first, end, pre, left, all, compression, skip, emitted, equals, sa, sa + kThreads);
+}
+
+
+// Vectorized digit pick for llmx_kv_index_select_coop: reads aligned uint4 runs of bins in reverse rank order.
+__device__ __forceinline__ void select_pick_coop(const unsigned* state, unsigned k, unsigned* sa, unsigned& prefix, unsigned& mask, unsigned& rank) {
+    __shared__ unsigned found_prefix, found_mask, found_rank;
+    const unsigned n = kSelectWidth[k], per = n / kThreads, lid = threadIdx.x;
+    const unsigned* st = state + kSelectAt[k];
+    if (lid == 0u) { found_prefix = prefix; found_mask = mask; found_rank = rank; }
+    const unsigned base_bin = n - (lid + 1u) * per;
+    unsigned h0[8];
+    unsigned sum = 0u;
+    if (per == 8u) {
+        uint4 a = ((const uint4*)st)[base_bin / 4u];
+        uint4 b = ((const uint4*)st)[base_bin / 4u + 1u];
+        h0[0] = b.w; h0[1] = b.z; h0[2] = b.y; h0[3] = b.x;
+        h0[4] = a.w; h0[5] = a.z; h0[6] = a.y; h0[7] = a.x;
+        sum = a.x + a.y + a.z + a.w + b.x + b.y + b.z + b.w;
+    } else {
+        uint4 a = ((const uint4*)st)[base_bin / 4u];
+        h0[0] = a.w; h0[1] = a.z; h0[2] = a.y; h0[3] = a.x;
+        sum = a.x + a.y + a.z + a.w;
+    }
+    unsigned upto = sum, unused = 0u;
+    scan2(upto, unused, sa, sa + kThreads);
+    const unsigned from = upto - sum;
+    unsigned left = rank;
+    if (left >= from && left < upto) {
+        left -= from;
+        const unsigned top = n - 1u - lid * per;
+        for (unsigned j = 0u; j < per; ++j) {
+            const unsigned h = h0[j];
+            if (left < h) {
+                found_prefix = prefix | (top - j) << kSelectShift[k];
+                found_mask = mask | (n - 1u) << kSelectShift[k];
+                found_rank = left;
+                break;
+            }
+            left -= h;
+        }
+    }
+    __syncthreads();
+    prefix = found_prefix;
+    mask = found_mask;
+    rank = found_rank;
+}
+
+// One-launch cooperative multi-block top-k selection (11-11-10 radix + wave-reduced slice counts + emission) over resident slices (<= 32/row).
+// Histograms (5120 words/row in kSelectRowWords-aligned rows) and per-row barriers (kSelectBarWords/row) start and end zero.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_kv_index_select_coop(
+    const float* scores, unsigned* ids, unsigned* state, unsigned hist, unsigned groups,
+    unsigned compression, unsigned budget, unsigned stride, unsigned slice_sz, unsigned slices, unsigned skip) {
+    __shared__ unsigned bins[2048], sa[2 * kThreads];
+    __shared__ unsigned w_gt[8], w_eq[8];
+    const unsigned slice = blockIdx.x, r = blockIdx.y, lid = threadIdx.x;
+    const unsigned visible = hist + r + 1u;
+    const unsigned count = visible > skip ? (visible - skip) / compression : 0u;
+    const unsigned take = min(count, budget / compression);
+    const float* sc = scores + (unsigned long long)r * groups;
+    unsigned* out = ids + (unsigned long long)r * stride;
+    unsigned* st = state + (unsigned long long)r * kSelectRowWords;
+    unsigned* bar = state + kSelectRows * kSelectRowWords + (unsigned long long)r * kSelectBarWords;
+    unsigned* counts = state + kSelectRows * (kSelectRowWords + kSelectBarWords) + (unsigned long long)r * slices * 2u;
+    const bool all = count == take;
+    const unsigned first = slice * slice_sz, end = min(count, first + slice_sz);
+    unsigned prefix = 0u, mask = 0u, rank = take ? take - 1u : 0u;
+    const bool first_wave = lid < GPU_WAVE;
+
+    // Hold up to 2 scores/thread in registers when slice_sz <= 512 (covers up to 16384 groups = 64k context at 32 slices).
+    unsigned reg_bits[2];
+    const bool hold = (slice_sz <= 512u);
+    if (hold) {
+        const unsigned i0 = first + lid, i1 = first + lid + kThreads;
+        reg_bits[0] = i0 < end ? __float_as_uint(sc[i0]) : 0u;
+        reg_bits[1] = (slice_sz > 256u && i1 < end) ? __float_as_uint(sc[i1]) : 0u;
+    }
+
+    auto barrier = [&](unsigned target) {
+        if (slices == 1u) return;
+        stores_sync();
+        if (first_wave) { grid_arrive(bar); grid_wait(bar, target); }
+        acquire_sync();
+    };
+
+    for (unsigned stage = 0u; stage < 3u; ++stage) {
+        if (!all) {
+            if (stage > 0u) select_pick_coop(st, stage - 1u, sa, prefix, mask, rank);
+            const unsigned shift = kSelectShift[stage], n = kSelectWidth[stage];
+            for (unsigned i = lid; i < n; i += kThreads) bins[i] = 0u;
+            __syncthreads();
+            if (hold) {
+                const unsigned i0 = first + lid, i1 = first + lid + kThreads;
+                if (i0 < end && (reg_bits[0] & mask) == prefix) atomicAdd(&bins[(reg_bits[0] >> shift) & (n - 1u)], 1u);
+                if (slice_sz > 256u && i1 < end && (reg_bits[1] & mask) == prefix) atomicAdd(&bins[(reg_bits[1] >> shift) & (n - 1u)], 1u);
+            } else {
+                for (unsigned i = first + lid; i < end; i += kThreads) {
+                    const unsigned bits = __float_as_uint(sc[i]);
+                    if ((bits & mask) == prefix) atomicAdd(&bins[(bits >> shift) & (n - 1u)], 1u);
+                }
+            }
+            __syncthreads();
+            for (unsigned i = lid; i < n; i += kThreads)
+                if (bins[i]) atomicAdd(&st[kSelectAt[stage] + i], bins[i]);
+        }
+        barrier((stage + 1u) * slices);
+    }
+
+    if (!all) select_pick_coop(st, 2u, sa, prefix, mask, rank);
+    if (slice == 0u) {
+        const unsigned from = skip + count * compression, tail = visible > from ? visible - from : 0u;
+        for (unsigned i = take * compression + lid; i < stride; i += kThreads)
+            out[i] = i < take * compression + tail ? from + (i - take * compression) : 0xffffffffu;
+    }
+    if (slices > 1u) {
+        unsigned g_cnt = 0u, e_cnt = 0u;
+        if (hold) {
+            const unsigned i0 = first + lid, i1 = first + lid + kThreads;
+            if (i0 < end) { g_cnt += (all || reg_bits[0] > prefix); e_cnt += (!all && reg_bits[0] == prefix); }
+            if (slice_sz > 256u && i1 < end) { g_cnt += (all || reg_bits[1] > prefix); e_cnt += (!all && reg_bits[1] == prefix); }
+        } else {
+            for (unsigned i = first + lid; i < end; i += kThreads) {
+                const unsigned bits = __float_as_uint(sc[i]);
+                if (all || bits > prefix) ++g_cnt;
+                else if (bits == prefix) ++e_cnt;
+            }
+        }
+        for (int o = GPU_WAVE / 2; o > 0; o >>= 1) {
+            g_cnt += shuffle_xor(g_cnt, o);
+            e_cnt += shuffle_xor(e_cnt, o);
+        }
+        const unsigned wv = lid / GPU_WAVE, ln = lid % GPU_WAVE, nwaves = kThreads / GPU_WAVE;
+        if (ln == 0u) { w_gt[wv] = g_cnt; w_eq[wv] = e_cnt; }
+        __syncthreads();
+        if (lid == 0u) {
+            unsigned tg = 0u, te = 0u;
+            for (unsigned w = 0u; w < nwaves; ++w) { tg += w_gt[w]; te += w_eq[w]; }
+            counts[2u * slice] = tg;
+            counts[2u * slice + 1u] = te;
+        }
+        barrier(4u * slices);
+    }
+
+    unsigned emitted = 0u, equals = 0u;
+    if (slices > 1u) {
+        unsigned ga = 0u, eb = 0u;
+        for (unsigned s = lid; s < slice; s += kThreads) { ga += counts[2u * s]; eb += counts[2u * s + 1u]; }
+        scan2(ga, eb, sa, sa + kThreads);
+        emitted = sa[kThreads - 1] + min(sa[2 * kThreads - 1], rank + 1u);
+        equals = sa[2 * kThreads - 1];
+        __syncthreads();
+    }
+    if (hold) {
+        const unsigned passes = slice_sz > 256u ? 2u : 1u;
+        for (unsigned p = 0u; p < passes; ++p) {
+            const unsigned i = first + p * kThreads + lid, bits = reg_bits[p];
+            unsigned a = i < end && (all || bits > prefix) ? 1u : 0u;
+            unsigned b = i < end && !all && bits == prefix ? 1u : 0u;
+            scan2(a, b, sa, sa + kThreads);
+            const unsigned room = rank + 1u - min(equals, rank + 1u), allowed = min(b, room);
+            if (i < end && (all || bits > prefix || (bits == prefix && equals + b <= rank + 1u))) {
+                const unsigned slot = emitted + a + allowed - 1u;
+                for (unsigned t = 0u; t < compression; ++t) out[slot * compression + t] = skip + i * compression + t;
+            }
+            emitted += sa[kThreads - 1] + min(sa[2 * kThreads - 1], room);
+            equals += sa[2 * kThreads - 1];
+            __syncthreads();
+        }
+    } else {
+        emit_groups(sc, out, first, end, prefix, rank, all, compression, skip, emitted, equals, sa, sa + kThreads);
+    }
+    const unsigned clear_words = kSelectPrefix;
+    const unsigned c0 = ((slice * clear_words) / slices) & ~3u;
+    const unsigned c1 = (slice + 1u == slices) ? clear_words : (((slice + 1u) * clear_words) / slices) & ~3u;
+    for (unsigned i = c0 / 4u + lid; i < c1 / 4u; i += kThreads) ((uint4*)st)[i] = make_uint4(0u, 0u, 0u, 0u);
+    if (slices > 1u) {
+        stores_sync();
+        if (lid == 0u && atomicAdd(bar, 1u) == 5u * slices - 1u) atomicExch(bar, 0u);
+    }
 }
 
 // The id of each row's largest logit, ties to the lowest (Backend::argmax_rows), or `n` where a slice saw a NaN or an infinity or the largest is -inf; the id `skip` is passed over, `n` for none.

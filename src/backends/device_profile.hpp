@@ -120,6 +120,8 @@ struct DeviceProfile {
     size_t qtile_narrow_per_expert = 16, qtile_narrow_per_expert_8bit = 16;
     // Complete groups from which the indexer's selection takes its wide form, where the two forms cross; both give the same ids (docs/VULKAN.md).
     size_t select_wide_from = 4096;
+    // Complete groups from which the one-launch cooperative multi-block selection runs on the GPU core when co-resident (~size_t(0) for off).
+    size_t select_coop_from = ~size_t(0);
     // Logits a block of argmax_rows reduces before a merge a row takes the slices' results; the id is exact at any slice (docs/STATUS.md).
     size_t argmax_slice = 4096;
     // Scores a block of topk_rows selects from before a merge over the blocks' picks, 0 for a block a row; the ids are the same at any chunk (docs/STATUS.md).
@@ -170,6 +172,7 @@ inline const TunedDevice* tuned_devices(size_t& count) {
              p.exact_cols_upto = SIZE_MAX;
          }},
         {"MI60 / MI50", "HIP", [](DeviceProfile& p) {
+             p.select_coop_from = 512;
              p.prompt_rows_below = 9;
              p.gated_shared_from = 2049;
              p.stand_in_rows_from = 32;

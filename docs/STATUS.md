@@ -79,6 +79,33 @@
   Free host RAM after load: file 29 to 36 GB, device 36 to 39 GB, host storage 9 to 11 GB; every arm loaded.
 - **Left:** the stack's own merge gates (the suite on a device, the Radeon VII check) run at the landing head; Qwen4 chat still shows plain steps with the branch, to look at after this lands.
 - **Gotchas:** `sum_ms` is the host's time in sum calls, which may grow with rows on a tensor group; if Qwen4 at tensor width 2 is slower, leave out only the lookup waits.
+## One-launch cooperative multi-block QSA top-k selection (2026-12-08, branch perf/kv-index-select-coop on main 3e7290c0a)
+
+- **Goal:** replace the launch-bound 5-dispatch wide selection (`llmx_kv_index_select_wide`) and single-block 8-pass selection (`llmx_kv_index_select`) at depth with a one-launch cooperative multi-block 11-11-10 radix top-k kernel on gfx906 (`DeviceProfile::select_coop_from`).
+- **Done:**
+  - `src/backends/gpu/kernels/f32.gpu`: added `llmx_kv_index_select_coop` (`30 VGPR, 74 SGPR, 0 B scratch, 0 spills` on gfx906) using vectorized `uint4` bin reads (`select_pick_coop`), register-held score bits up to 512 groups/slice, wave-reduced greater/equal counts, and `port.h` cooperative grid barriers across up to 32 co-resident slices/row; aligned `kSelectRowWords` to 5124 with 16-word per-row barriers (`kSelectBarWords`) inside `select_state_` (zero between calls, zero new buffers).
+  - `src/backends/gpu/backend_core.hpp`, `src/backends/device_profile.hpp`: added `DeviceProfile::select_coop_from` (`512` on MI50/MI60 HIP, off elsewhere), co-residency check via `resident()`, `select_state_` scratch reservation, and `positional(k)` entry for `kKvIndexSelectCoop`.
+  - `tests/kv_selection.cpp`: verified `llmx_kv_index_select_coop` crossover, multi-row views and tied-score cuts bit-exact against `llmx_kv_index_select`.
+- **Unit, ISA and Witness checks on gfx906:**
+  - `rocm_isa.py` PASS (`llmx_kv_index_select_coop`: `30 VGPR, 74 SGPR, 0 B scratch, 0 spills`).
+  - `llmx-kv-selection-test --device rocm:0` PASS (`1,220,827` checks).
+  - `dead-code` and `docs` PASS.
+  - Witness (Qwen4-35B-A3B Q8_0, 2x MI50, `tw2`, `int8`, `P=64`, `n=4`): at `d8192`, `pp` `1.980 -> 1.114 ms` (`-43.7%`) and `tg` `1.957 -> 1.224 ms` (`-37.4%`, `-183 us/tok`); at `d16384`, `pp` `3.952 -> 1.225 ms` (`-69.0%`) and `tg` `3.975 -> 1.313 ms` (`-67.0%`, `-666 us/tok`), with zero `llmx_kv_index_select` or `llmx_kv_index_select_wide` launches.
+- **Timing** (Qwen4-35B-A3B Q8_0, 2x MI50, `tw2`, `--dtype int8 --lookup-storage device`, 3 interleaved rounds per cell against main `0.2.1+g3e7290c0ab6d` and same-file layout control `0.2.1+gc472110e852d`; candidate `0.2.1+g98299c51872a`; balanced contention: median lidle M 61% / B 62% / C 62%):
+
+  | cell | metric | main (tok/s) | control (tok/s) | candidate (tok/s) | vs main | vs control | rounds B>M / B>C |
+  |---|---|---|---|---|---|---|---|
+  | `d16384` (`pp64`, `tg128`) | `tg` | 107.40 | 108.31 (+0.85%) | 119.49 | +11.26% | +10.32% | 3/3 / 3/3 |
+  | `d16384` (`pp64`, `tg128`) | `pp` | 842.74 | 842.25 (-0.06%) | 861.87 | +2.27% | +2.33% | 3/3 / 3/3 |
+  | `d8192` (`pp64`, `tg128`) | `tg` | 110.90 | 111.99 (+0.98%) | 122.21 | +10.20% | +9.13% | 3/3 / 3/3 |
+  | `d8192` (`pp64`, `tg128`) | `pp` | 885.40 | 885.13 (-0.03%) | 901.74 | +1.85% | +1.88% | 3/3 / 3/3 |
+  | `d2200` (`pp64`, `tg128`) | `tg` | 116.18 | 114.89 (-1.11%) | 123.13 | +5.98% | +7.17% | 3/3 / 3/3 |
+  | `d2200` (`pp64`, `tg128`) | `pp` | 927.52 | 930.13 (+0.28%) | 937.31 | +1.06% | +0.77% | 3/3 / 2/3 |
+
+  Note: on `main 3e7290c0a`, marking `kKvIndexSelectCoop` positional also prevents QSA graph rebuilds (partially overlapping `perf/qsa-c1-small-ops` at `d2200`), while the `-183 us/tok` (`d8192`) and `-666 us/tok` (`d16384`) kernel reductions are additive.
+  Greedy token IDs over a >2051-token prompt (256 generated tokens) are 256/256 byte-identical between main and candidate.
+- **Left:** landing qualification.
+- **Gotchas:** cooperative grid barriers require co-residency (`slices * rows <= resident(select_coop_per_cu_, kKvIndexSelectCoop)`); calls that do not fit fall back to `llmx_kv_index_select_wide` or `llmx_kv_index_select`.
 
 ## Model bench's batched decode in the model's own context (2026-12-07, branch fix/fit-pass-scratch on main 84a262c69; landed with land-20261207c by fast-forward)
 

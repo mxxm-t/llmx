@@ -34,6 +34,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - `--lookup-storage auto` keeps a table the GPUs cannot hold in host memory where it fits ([usage](docs/USAGE.md)).
+- Qwen4-35B-A3B Q8_0 decodes 6 to 11% faster at 2k-16k depth on two MI50s via one-launch cooperative top-k selection ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B decodes up to about 2% faster at int8 on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes 5 to 10% faster at int8 on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B prompts of 269 and 512 tokens read 11 to 27% faster on two MI50s at tensor width 2 ([tensor split](docs/TENSOR-SPLIT.md)).

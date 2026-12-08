@@ -636,18 +636,50 @@ void wide_crossover(Backend& device, const std::string& name) {
         ids.push_back(tied.run(device, tied.tokens - 17, 17, "a prompt view whose cut falls in equal scores across a slice boundary"));
         return ids;
     };
+#if LLMX_HAS_BACKEND_ROCM || LLMX_HAS_BACKEND_CUDA
+    size_t saved_coop = std::numeric_limits<size_t>::max();
+    if (gpu_core_hooks::on(name)) {
+        auto& prof = gpu_core_hooks::profile(device, name);
+        saved_coop = prof.select_coop_from;
+        prof.select_coop_from = std::numeric_limits<size_t>::max();
+    }
+#endif
     const auto natural = cases(true);
 #if LLMX_HAS_BACKEND_ROCM || LLMX_HAS_BACKEND_CUDA
     if (gpu_core_hooks::on(name)) {
-        size_t& from = gpu_core_hooks::profile(device, name).select_wide_from;
+        auto& prof = gpu_core_hooks::profile(device, name);
+        size_t& from = prof.select_wide_from;
         const size_t kept = from;
         from = std::numeric_limits<size_t>::max();
         launches(device, name);
         const auto normal = cases(false);
         const auto ran = launches(device, name);
         from = kept;
-        require(!ran.count("llmx_kv_index_select_wide") && ran.count("llmx_kv_index_select"), "the wide selection ran with it turned off on " + name);
+        require(!ran.count("llmx_kv_index_select_wide") && !ran.count("llmx_kv_index_select_coop") && ran.count("llmx_kv_index_select"),
+                "the wide selection ran with it turned off on " + name);
         require(normal == natural, "the normal selection's ids differ from the profile's forms on " + name);
+
+        // Cooperative 1-launch multi-block selection: check crossover above whole (512*4=2048<=2051 takes llmx_kv_index_all), multi-row, and tied cuts against normal bit for bit.
+        prof.select_coop_from = 600;
+        for (const size_t g : {size_t(599), size_t(600), size_t(2048), size_t(4096)}) {
+            if (g > groups) continue;
+            launches(device, name);
+            const auto got = distinct.run(device, g * 4, 1, "coop decode at " + std::to_string(g) + " groups");
+            const auto r2 = launches(device, name);
+            const bool want_coop = g >= 600;
+            require(r2.count("llmx_kv_index_select_coop") == size_t(want_coop),
+                    "coop selection dispatch mismatch at " + std::to_string(g) + " groups on " + name);
+            prof.select_coop_from = std::numeric_limits<size_t>::max();
+            from = std::numeric_limits<size_t>::max();
+            const auto ref = distinct.run(device, g * 4, 1, "normal decode ref at " + std::to_string(g) + " groups");
+            from = kept;
+            prof.select_coop_from = 600;
+            require(got == ref, "coop selection ids differ from normal at " + std::to_string(g) + " groups on " + name);
+        }
+        prof.select_coop_from = 512;
+        const auto coop_all = cases(false);
+        prof.select_coop_from = saved_coop;
+        require(coop_all == normal, "coop selection multi-row/tied ids differ from normal on " + name);
     }
 #endif
 }

@@ -92,6 +92,26 @@
 - **Left:** lands with the next landing stack; the measured build 698df8cb7 differs from this commit in docs, three comments and message only.
 - **Gotchas:** one value with low bits in the router or the row gate keeps `llmx_moe_step_route_j4` for good; whole-token tok/s on the rig cannot see a 1% change, so time a decode kernel of this size by its device time in `bench --profile`.
 
+## Barrier-free 4-kernel Q8_0 hyper-connection path for 16 to 128 columns (2026-12-09, branch perf/hc-q8-wide-rows on perf/hc-q8-overlap-rows 3a89c3eb1)
+
+- **Goal:** eliminate grid-barrier overhead and under-occupancy of persistent `llmx_hc_mix_q8c` at 16 to 128 Q8_0 hyper-connection columns (`s16..s128` batched decode and `verify 63`/`128` speculative passes) while keeping bit-exact outputs.
+- **Done:** adds four barrier-free kernels (`llmx_hc_wide_prep`, `llmx_hc_wide_injg`, `llmx_hc_wide_down` staging two columns in LDS, and 512-thread `llmx_hc_wide_up_mix` mixing eight columns in parallel) in `src/backends/gpu/kernels/int16.gpu`, threshold `kHcQ8WideFrom = 16` in `src/backends/gpu/kernels/shapes.h`, and host dispatch in `src/backends/gpu/backend_core.hpp` for 16 to 128 Q8_0 columns where `hc_q8_fits` holds (1 to 15 columns keep `llmx_hc_mix_q8` / `llmx_hc_mix_q8c`). `tests/backend_rocm.cpp` extends `hyper_mix_bits` to require the 4-kernel launch path at 16 to 128 columns bit for bit, `tests/rocm_isa.py` checks all four kernels for 0 scratch and 0 spills on `gfx906`, and `docs/src/backends-gpu.md` and `docs/TESTS.md` document the path.
+- **Checked:** `rocm-isa` fails on PR #918 and passes on head (`0` scratch, `0` spills on `gfx906` for all four `llmx_hc_wide_*` symbols in both `int16.hipfb` and `int16dot.hipfb`); CTest `backend-rocm twins` (`hyper_mix_bits` 2 to 128 columns + `hc_take_late`) PASS on MI50 (`renderD131`, 0-bit difference); Qwen4-35B-A3B Q8_0 plain and `--drafter lookup --draft-max 63` greedy IDs match `main` identically (`ebfc0a585d86e0d4`); `--profile` on Qwen4-35B-A3B Q8_0 confirms all four `llmx_hc_wide_*` kernels launch and cut HC device time by 21.9% (`s16`), 33.5% (`s32`), 43.3% (`s64`), and 49.5% (`s128`) vs PR #918; all 9/9 `d16k_v63` timing arms produce identical generated text (`a7bd908904928f8f`); `dead-code` and `docs` pass.
+- **Measured (Qwen4-35B-A3B Q8_0, two MI50s `renderD132+133`, ROCm, tensor width 2, `--dtype int8`, 3 rotated rounds per cell comparing `C` `main` layout control `0.2.1+gc9f9a4c919b6` sha `0b8a23e02e7f4e25`, `B0` PR #918 `0.2.1+gd095727d81cd` sha `fbf7c9d109af07d3`, and `B3` head `0.2.1+g8c3cc1b8e1cf` sha `7794d21e32f13b8d` [code-identical to head]; host 1m load 15.3 to 44.5, all samples retained):**
+
+  | cell | C (med, tok/s) | B0 PR #918 (med, tok/s) | B3 head (med, tok/s) | B3 vs B0 | B3 vs C | rounds (B3>B0) |
+  |---|---:|---:|---:|---:|---:|---|
+  | `b512` `pp512` | 2600.09 | 2593.88 | 2597.00 | +0.12% | -0.12% | 3/3 |
+  | `b512` `tg128` | 137.03 | 138.40 | 139.09 | +0.50% | +1.50% | 3/3 |
+  | `bench s16` (`x16 tg64`) | 402.12 | 448.52 | 469.14 | +4.60% | +16.67% | 3/3 |
+  | `bench s32` (`x32 tg64`) | 404.99 | 421.97 | 453.53 | +7.48% | +11.99% | 3/3 |
+  | `bench s64` (`x64 tg16`) | 438.81 | 461.24 | 513.26 | +11.28% | +16.97% | 3/3 |
+  | `bench s128` (`x128 tg16`) | 493.70 | 525.69 | 596.40 | +13.45% | +20.80% | 3/3 |
+  | `d16k_v63` `pp` (17136t) | 2272.60 | 2273.67 | 2272.76 | -0.04% | +0.01% | 1/3 |
+  | `d16k_v63` `tg64` (lookup63) | 33.36 | 34.79 | 36.96 | +6.24% | +10.79% | 3/3, 9/9 identical text |
+
+- **Left:** stacked on PR #918 (`perf/hc-q8-overlap-rows`, `3a89c3eb1`); combines cleanly with PR #919 (`perf/moe-q8-grouped-step`) and PR #910 (`products/q8-rows-grid`).
+
 ## Q8_0 hyper-connection overlap and 2 to 128 column coverage (2026-12-08, branch perf/hc-q8-overlap-rows on main bbffe43e9)
 
 - **Goal:** overlap the Q8_0 hyper-connection mix/join grid barriers across independent column/stream work and extend `llmx_hc_mix_q8c` with a folded pending inject from 2 to 8 columns up to 128 columns (eliminating `llmx_hc_mix8`'s 128-VGPR spills across batched decode and speculative verify passes, and joining one-row Q4_K inject into `llmx_hc_join_q4_k`).

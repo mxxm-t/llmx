@@ -2604,6 +2604,92 @@ void moe_step_bits(Backend& g) {
     }
 }
 
+// A decode moe_step of one row of 256 experts 2048 wide whose F32 router and row gate a load marked (repack_matrix) takes llmx_moe_step_route_j4_bf16 once their packs are done, every value BF16-exact.
+// Its picks, weights, scores, row gate and output are the bits of the F32 route (llmx_moe_step_route_j4); one inexact value in either matrix keeps the F32 route, as does a device without the fused step.
+void moe_route_bf16(Backend& g) {
+    const size_t nin = 2048, ne = 256, k = 8, ff = 512, few = 24;
+    const bool fused = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0 && rocm_device(used[0]).caps.subgroup_size == 64;
+    const auto exact = [](float v) {
+        uint32_t u;
+        std::memcpy(&u, &v, 4);
+        u &= 0xffff0000u;
+        std::memcpy(&v, &u, 4);
+        return v;
+    };
+    std::vector<float> h = row_classes::values(nin, 181), rgw = row_classes::values(nin, 182, 0.01f);
+    for (float& v : rgw) v = exact(v);
+    double hh = 0;
+    for (float v : h) hh += double(v) * v;
+    std::vector<float> router(ne * nin);
+    for (size_t e = 0; e < ne; ++e) {
+        const double score = e < few ? 1.0 + 0.17 * double((e * 7) % few) : -10.0;
+        for (size_t i = 0; i < nin; ++i) router[e * nin + i] = exact(float(h[i] * score / hh));
+    }
+    const std::vector<float> zero(nin, 0.0f);
+    auto hb = g.adopt(h.data(), nin * 4), zb = g.adopt(zero.data(), nin * 4);
+    const std::vector<uint8_t> wgate = q8_matrix(nin, ff * ne, 183), wup = q8_matrix(nin, ff * ne, 184), wdown = q8_matrix(ff, nin * ne, 185);
+    const std::vector<uint8_t> sg = q8_matrix(nin, ff, 186), su = q8_matrix(nin, ff, 187), sd = q8_matrix(ff, nin, 188);
+    auto wg = g.adopt(wgate.data(), wgate.size()), wu = g.adopt(wup.data(), wup.size()), wd = g.adopt(wdown.data(), wdown.size());
+    auto sgb = g.adopt(sg.data(), sg.size()), sub = g.adopt(su.data(), su.size()), sdb = g.adopt(sd.data(), sd.size());
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0, f32 = quant::GGML_TYPE_F32;
+    struct Run {
+        std::map<std::string, size_t> launches;
+        std::vector<float> scores, ids, weights, rg, y;
+        bool marked = true;
+    };
+    // One decode step on router and row gate buffers of these values, marked as a load marks them where `mark`, after a sync that sees their packs done.
+    const auto run = [&](const std::vector<float>& rv, const std::vector<float>& gv, bool mark) {
+        auto rb = g.adopt(rv.data(), rv.size() * 4), gb = g.adopt(gv.data(), nin * 4);
+        Run r;
+        if (mark) r.marked = g.repack_matrix({f32, {rb.get(), 0}}, nin, ne) && g.repack_matrix({f32, {gb.get(), 0}}, nin, 1);
+        g.sync();
+        BufferPtr scores = g.alloc(ne * 4), ids = g.alloc(k * 4), weights = g.alloc(k * 4), gate = g.alloc(k * ff * 4), up = g.alloc(k * ff * 4), act = g.alloc(k * ff * 4);
+        BufferPtr sgate = g.alloc(ff * 4), sup = g.alloc(ff * 4), sact = g.alloc(ff * 4), rg = g.alloc(4), y = g.alloc(nin * 4);
+        std::vector<RowRun> scratch;
+        MoeShared sh{Projection{{q8, {sgb.get(), 0}}, {sgate.get(), 0}, ff}, Projection{{q8, {sub.get(), 0}}, {sup.get(), 0}, ff}, {q8, {sdb.get(), 0}}, {sact.get(), 0},
+                     Projection{{f32, {gb.get(), 0}}, {rg.get(), 0}, 1}};
+        MoeStep st{Projection{{f32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
+                   Projection{{q8, {wg.get(), 0}}, {gate.get(), 0}, ff}, Projection{{q8, {wu.get(), 0}}, {up.get(), 0}, ff}, {q8, {wd.get(), 0}}, {act.get(), 0}, &sh, zb.get(), &scratch};
+        const RowRun decode[1] = {{1, 1}};
+        rocm_take_launches(g);
+        g.moe_step(st, {hb.get(), 0}, {y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
+        r.launches = rocm_take_launches(g);
+        r.scores = read(g, *scores, ne), r.ids = read(g, *ids, k), r.weights = read(g, *weights, k), r.rg = read(g, *rg, 1), r.y = read(g, *y, nin);
+        return r;
+    };
+    const auto same_run = [](const Run& a, const Run& b) { return same(a.scores, b.scores) && same(a.ids, b.ids) && same(a.weights, b.weights) && same(a.rg, b.rg) && same(a.y, b.y); };
+    // An int8 run with the tuned kernels, as a load of Qwen4-35B-A3B at --dtype int8 sets it; the test's default is the generic kernels at f16.
+    g.set_run_dtype(Dtype::int8, true);
+    g.generic_kernels(false);
+    const Run base = run(router, rgw, false), copied = run(router, rgw, true);
+    if (!fused) {
+        require(!copied.marked, "a device without the fused step keeps no BF16 copy of an F32 router");
+        require(same_run(base, copied), "a marked F32 router gives the unmarked one's bits on a device without the fused step");
+        g.generic_kernels(true);
+        g.set_run_dtype(Dtype::f16, true);
+        return;
+    }
+    require(base.launches.count("llmx_moe_step_route_j4") && !base.launches.count("llmx_moe_step_route_j4_bf16"), "an unmarked F32 router of one row of 256 experts takes llmx_moe_step_route_j4");
+    require(copied.marked, "a load keeps a BF16 copy of an F32 router and row gate of one row of 256 experts 2048 wide");
+    require(copied.launches.count("llmx_moe_step_route_j4_bf16") && !copied.launches.count("llmx_moe_step_route_j4"), "a BF16-exact marked router and row gate take llmx_moe_step_route_j4_bf16");
+    require(same_run(base, copied), "the BF16 route's scores, picks, weights, row gate and output are the F32 route's bits");
+    // One value with low bits in the router, then in the row gate: the F32 route with its own bits.
+    for (const bool in_router : {true, false}) {
+        std::vector<float> rv = router, gv = rgw;
+        float& v = in_router ? rv[3 * nin + 17] : gv[17];
+        uint32_t u;
+        std::memcpy(&u, &v, 4);
+        u |= 1;
+        std::memcpy(&v, &u, 4);
+        const std::string what = in_router ? "router" : "row gate";
+        const Run plain = run(rv, gv, false), kept = run(rv, gv, true);
+        require(kept.launches.count("llmx_moe_step_route_j4") && !kept.launches.count("llmx_moe_step_route_j4_bf16"), "a marked " + what + " with an inexact value keeps llmx_moe_step_route_j4");
+        require(same_run(plain, kept), "a marked " + what + " with an inexact value gives the F32 route's bits");
+    }
+    g.generic_kernels(true);
+    g.set_run_dtype(Dtype::f16, true);
+}
+
 // moe_step's times, printed, never asserted: Qwen3.6-35B-A3B's layer (2048 wide, 8 of 256 experts, ff 512, Q8_0 shared expert) at its gate, up and down types, fused and through the base's ops.
 // h cycles through eight sets of rows so the picks move among 64 filled experts, about 120 MB of rows, outside the L2 cache; each arm prints its median us a step and its launches.
 void moe_rates(Backend& g) {
@@ -8355,6 +8441,7 @@ int main(int argc, char** argv) {
         // `step` runs only the fused moe_step's bit checks against the base's ops.
         if (argc > 1 && std::string(argv[1]) == "step") {
             moe_step_bits(*g);
+            moe_route_bf16(*g);
             moe_rows_bits(*g);
             std::cout << (failures ? "backend-rocm step: FAIL\n" : "backend-rocm step: PASS\n");
             return failures ? 1 : 0;
@@ -8509,6 +8596,7 @@ int main(int argc, char** argv) {
         if (rocm_devices(2).size() == 2) hyper_mix_bits(*rocm_backend(1), g.get());
         hc_join_bits(*g);
         moe_step_bits(*g);
+        moe_route_bf16(*g);
         twin_checks::delta_step_bits(*g, rocm_device(used[0]).caps, rocm_take_launches, require);
         moe_rows_bits(*g);
         walk_rows_bits(*g);

@@ -192,6 +192,20 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Left:** nothing for this change; it landed with the landing stack land-20261209, whose gates are recorded there (Landing stack land-20261209, below).
 - **Gotchas:** none.
 
+## Bit-exact sparse attention vector and merge optimization on ROCm (2026-12-09, branch perf/sparse-vec-opt on main bbffe43e9)
+
+- **Goal:** accelerate QSA per-row sparse attention (`llmx_sparse_attention_vec256_g4`, `llmx_sparse_attention_vec256`, `llmx_sparse_attention_vec_merge256`) on MI50/gfx906 without changing split count (`nsplit`) or merge order so every output matches `main` bit-for-bit.
+- **Done:** in `src/backends/gpu/kernels/f32.gpu`, staged sparse slot offsets in LDS once per 256-slot tile in `sparse_vec_grouped` (using shift/mask when `bt == 64`), replaced `shuffle_xor` reductions with `group_xor<LANES>`, used one branchless `expf` per token, parallelized stream-merge weights in `attention_vec` and `sparse_vec_grouped`, and parallelized split-maximum reduction with `wave_fmax` + unroll-4 in `attention_vec_merge`.
+- **Checked:** `tests/rocm_isa.py` passes on the build host (`0` scratch, `0` spill on `gfx906`); `llmx-sparse-attention-test` passes `409,060` bit-exact checks on MI50 ROCm; `dead-code` and `docs` pass on the build host.
+- **Measured** (Qwen4-35B-A3B Q8_0, two MI50s, `--tensor-width 2 --dtype int8 --max-seqs 32 --ctx-size 163840`, 3 rotated rounds on pinned timing lane 1, `R1`/`R3` `renderD130+131`, `R2` `renderD128+129`, distinct real C++ source prompts per request, 128 greedy output tokens; `M` `0.2.1+ge52dfb0208de` sha `c5679850`, same-file `f32.gpu` layout control `C` `0.2.1+g444a4b6c9793` sha `6a12c5d3`, candidate `B` `0.2.1+g623a12ae6370` sha `8fabc083`, `src/` byte-identical to HEAD; 12/12 greedy output SHA-256 hashes identical per cell: `c1_d8k` `624bbe5e`, `c16_d2k` `f4ff78d0`, `c16_d4k` `617768ef`, `c32_d4k` `4bc49895`):
+
+  | cell | R1 M/C/B wall (s) | R2 M/C/B wall (s) | R3 M/C/B wall (s) | 3-round med M / C / B | B vs M / vs C (wins) | decode `ms/pass` B vs M / C | TTFT B vs M / C |
+  |---|---|---|---|---|---|---|---|
+  | `c1@7.8k` | 5.134 / 5.120 / 4.873 | 5.150 / 5.127 / 4.911 | 5.123 / 5.125 / 4.868 | 5.134 / 5.125 / 4.873 | +5.36% / +5.18% (3/3, 3/3) | +2.33% / +2.21% | -5.75% / -5.59% |
+  | `c16@2.3k` | 31.069 / 31.173 / 30.625 | 31.231 / 31.143 / 30.841 | 31.098 / 31.118 / 30.701 | 31.098 / 31.143 / 30.701 | +1.29% / +1.44% (3/3, 3/3) | +0.09% / +0.23% | -1.18% / -1.35% |
+  | `c16@4.5k` | 53.813 / 53.713 / 51.833 | 56.597 / 55.879 / 50.870 | 53.864 / 54.470 / 51.501 | 53.864 / 54.470 / 51.501 | +4.59% / +5.76% (3/3, 3/3) | +2.89% / +2.96% | -3.27% / -5.02% |
+  | `c32@4.5k` | 126.998 / 126.983 / 123.400 | 127.274 / 127.470 / 124.392 | 126.966 / 127.814 / 118.925 | 126.998 / 127.470 / 123.400 | +2.92% / +3.30% (3/3, 3/3) | +2.28% / +2.15% | -3.13% / -3.52% |
+
 ## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
 
 - **Goal:** a user's Qwen3.8-Flash-Next serve on four MI50s read every pass's rows of its 28.8 GB lookup table from the file, and `auto` does the same wherever no device holds the table, as at `--layer-shares 1,1`; by owner decision 2026-12-07 `auto` keeps a table on the devices whenever it fits there beside the fitted KV budget (the Qwen4 Q8_0 serve on two MI50s stays on the devices), else holds it whole in host memory where the host's free memory less `--host-cache-bytes` holds it, else reads it from the file.

@@ -3642,7 +3642,7 @@ __device__ inline void attention_vec(const float* Q, float* O, const void* kc, c
                                      float* partials, void* tq, float* td, void* ts, int tlevel, const TwinMap* tm, const unsigned* ids, int stride, unsigned shift, int groups,
                                      const int* starts = nullptr) {
     constexpr int LANES = DIM / 8, STREAMS = kThreads / LANES;
-    __shared__ float ms[STREAMS], ls[STREAMS];
+    __shared__ float ms[STREAMS], ls[STREAMS], ws[STREAMS];
     __shared__ float accs[STREAMS * DIM];
     const int split = blockIdx.x % nsplit, ch = blockIdx.x / nsplit, h = ch % n_head, r = SPARSE ? ch / n_head : rows[ch / n_head];
     const int len = ends[r];
@@ -3658,19 +3658,25 @@ __device__ inline void attention_vec(const float* Q, float* O, const void* kc, c
     int chunk = chunk0;
     while (!SPARSE && (len + chunk - 1) / chunk > max_parts) chunk *= 2;
     const int span = SPARSE ? stride : len, start = min(split * chunk, span), end = start + min(chunk, span - start);
+    const bool pow64 = bt == 64;
     for (int slot = start + stream; slot < end; slot += STREAMS) {
         const unsigned id = SPARSE ? slot_token(row_ids, shift, slot, len) : 0u;
         if (SPARSE && id >= (unsigned)len) continue;
         const int t = SPARSE ? (int)id : (WINDOW ? starts[r] : 0) + slot;
-        const unsigned long long at = (((unsigned long long)blocks[t / bt] * heads_kv + kvh) * bt + t % bt) * DIM + d0;
+        const int blk = pow64 ? blocks[t >> 6] : blocks[t / bt];
+        const int pos = pow64 ? (t & 63) : (t % bt);
+        const unsigned long long at = (((unsigned long long)blk * heads_kv + kvh) * bt + pos) * DIM + d0;
         float k8[8], v8[8];
         load8(kc, at, k_half, k8);
         load8(vc, at, v_half, v8);
         float part = 0.0f;
         for (int e = 0; e < 8; ++e) part = fmaf(qv[e], k8[e], part);
-        for (int o = LANES / 2; o > 0; o /= 2) part += shuffle_xor(part, o, LANES);
-        const float sc = part * scale, mn = fmaxf(m, sc);
-        const float corr = expf(m - mn), w = expf(sc - mn);
+        for (int o = LANES / 2; o > 0; o /= 2) part += group_xor<LANES>(part, o);
+        const float sc = part * scale;
+        const bool gt = sc > m;
+        const float mn = gt ? sc : m;
+        const float ex = expf(gt ? (m - mn) : (sc - mn));
+        const float corr = gt ? ex : 1.0f, w = gt ? 1.0f : ex;
         // The fused products are written out, so where this is inlined cannot choose which product the compiler fuses.
         l = fmaf(l, corr, w);
         for (int e = 0; e < 8; ++e) acc[e] = fmaf(w, v8[e], acc[e] * corr);
@@ -3682,14 +3688,20 @@ __device__ inline void attention_vec(const float* Q, float* O, const void* kc, c
     }
     for (int e = 0; e < 8; ++e) accs[stream * DIM + d0 + e] = acc[e];
     __syncthreads();
+    if (lid < STREAMS) {
+        float M = ms[0];
+        for (int i = 1; i < STREAMS; ++i) M = fmaxf(M, ms[i]);
+        ws[lid] = isinf(ms[lid]) ? -1.0f : expf(ms[lid] - M);
+        if (lid == 0) ms[0] = M;
+    }
+    __syncthreads();
     if (lid >= DIM) return;
-    float M = ms[0];
-    for (int i = 1; i < STREAMS; ++i) M = fmaxf(M, ms[i]);
+    const float M = ms[0];
     float L = 0.0f, A = 0.0f;
     // A stream that saw no token holds -inf and zeros and adds nothing; exp(-inf - -inf) must never be formed.
     for (int i = 0; i < STREAMS; ++i) {
-        if (isinf(ms[i])) continue;
-        const float c = expf(ms[i] - M);
+        const float c = ws[i];
+        if (c < 0.0f) continue;
         L = fmaf(ls[i], c, L);
         A = fmaf(accs[i * DIM + lid], c, A);
     }
@@ -3757,8 +3769,9 @@ __device__ inline void sparse_vec_grouped(const float* Q, float* O, const void* 
                                           int heads_kv, int bt, int k_half, int v_half, float scale, int nsplit, int chunk, float* partials, const unsigned* ids,
                                           int stride, unsigned shift, int groups) {
     constexpr int LANES = DIM / 8, STREAMS = kThreads / LANES;
-    __shared__ float ms[G][STREAMS], ls[G][STREAMS];
+    __shared__ float ms[G][STREAMS], ls[G][STREAMS], ws[STREAMS];
     __shared__ float accs[STREAMS * DIM];
+    __shared__ unsigned long long offs[kThreads];
     const int split = blockIdx.x % nsplit, rg = blockIdx.x / nsplit, r = rg / (n_head / G), h0 = rg % (n_head / G) * G, kvh = h0 / (n_head / heads_kv);
     const int len = ends[r];
     if (len == 0) return;
@@ -3777,25 +3790,43 @@ __device__ inline void sparse_vec_grouped(const float* Q, float* O, const void* 
         l[g] = 0.0f;
     }
     const int start = min(split * chunk, stride), end = start + min(chunk, stride - start);
-    for (int slot = start + stream; slot < end; slot += STREAMS) {
-        const unsigned id = slot_token(row_ids, shift, slot, len);
-        if (id >= (unsigned)len) continue;
-        const int t = (int)id;
-        const unsigned long long at = (((unsigned long long)blocks[t / bt] * heads_kv + kvh) * bt + t % bt) * DIM + d0;
-        float k8[8], v8[8];
-        load8(kc, at, k_half, k8);
-        load8(vc, at, v_half, v8);
-#pragma unroll
-        for (int g = 0; g < G; ++g) {
-            float part = 0.0f;
-            for (int e = 0; e < 8; ++e) part = fmaf(qv[g][e], k8[e], part);
-            for (int o = LANES / 2; o > 0; o /= 2) part += shuffle_xor(part, o, LANES);
-            const float sc = part * scale, mn = fmaxf(m[g], sc);
-            const float corr = expf(m[g] - mn), w = expf(sc - mn);
-            l[g] = fmaf(l[g], corr, w);
-            for (int e = 0; e < 8; ++e) acc[g][e] = fmaf(w, v8[e], acc[g][e] * corr);
-            m[g] = mn;
+    const bool pow64 = bt == 64;
+    for (int base = start; base < end; base += kThreads) {
+        const int lim = min(kThreads, end - base);
+        unsigned long long off = ~0ull;
+        if (lid < lim) {
+            const unsigned id = slot_token(row_ids, shift, base + lid, len);
+            if (id < (unsigned)len) {
+                const int blk = pow64 ? blocks[id >> 6] : blocks[id / (unsigned)bt];
+                const int pos = pow64 ? (int)(id & 63u) : (int)(id % (unsigned)bt);
+                off = (((unsigned long long)blk * heads_kv + kvh) * bt + pos) * DIM;
+            }
         }
+        offs[lid] = off;
+        __syncthreads();
+        for (int s = stream; s < lim; s += STREAMS) {
+            const unsigned long long base_at = offs[s];
+            if (base_at == ~0ull) continue;
+            const unsigned long long at = base_at + d0;
+            float k8[8], v8[8];
+            load8(kc, at, k_half, k8);
+            load8(vc, at, v_half, v8);
+#pragma unroll
+            for (int g = 0; g < G; ++g) {
+                float part = 0.0f;
+                for (int e = 0; e < 8; ++e) part = fmaf(qv[g][e], k8[e], part);
+                for (int o = LANES / 2; o > 0; o /= 2) part += group_xor<LANES>(part, o);
+                const float sc = part * scale;
+                const bool gt = sc > m[g];
+                const float mn = gt ? sc : m[g];
+                const float ex = expf(gt ? (m[g] - mn) : (sc - mn));
+                const float corr = gt ? ex : 1.0f, w = gt ? 1.0f : ex;
+                l[g] = fmaf(l[g], corr, w);
+                for (int e = 0; e < 8; ++e) acc[g][e] = fmaf(w, v8[e], acc[g][e] * corr);
+                m[g] = mn;
+            }
+        }
+        if (base + kThreads < end) __syncthreads();
     }
     if (lid == stream * LANES)
 #pragma unroll
@@ -3807,14 +3838,19 @@ __device__ inline void sparse_vec_grouped(const float* Q, float* O, const void* 
     for (int g = 0; g < G; ++g) {
         for (int e = 0; e < 8; ++e) accs[stream * DIM + d0 + e] = acc[g][e];
         __syncthreads();
-        if (lid < DIM) {
-            const unsigned long long rh = (unsigned long long)r * n_head + h0 + g;
+        if (lid < STREAMS) {
             float M = ms[g][0];
             for (int i = 1; i < STREAMS; ++i) M = fmaxf(M, ms[g][i]);
+            ws[lid] = isinf(ms[g][lid]) ? -1.0f : expf(ms[g][lid] - M);
+            if (lid == 0) ms[g][0] = M;
+        }
+        __syncthreads();
+        if (lid < DIM) {
+            const unsigned long long rh = (unsigned long long)r * n_head + h0 + g;
             float L = 0.0f, A = 0.0f;
             for (int i = 0; i < STREAMS; ++i) {
-                if (isinf(ms[g][i])) continue;
-                const float c = expf(ms[g][i] - M);
+                const float c = ws[i];
+                if (c < 0.0f) continue;
                 L = fmaf(ls[g][i], c, L);
                 A = fmaf(accs[i * DIM + lid], c, A);
             }
@@ -3824,7 +3860,7 @@ __device__ inline void sparse_vec_grouped(const float* Q, float* O, const void* 
                 float* out = partials + (rh * nsplit + split) * (DIM + 2);
                 out[2 + lid] = A;
                 if (lid == 0) {
-                    out[0] = M;
+                    out[0] = ms[g][0];
                     out[1] = L;
                 }
             }
@@ -4043,21 +4079,39 @@ __device__ inline void attention_vec_merge(const float* partials, float* O, cons
     const int ch = blockIdx.x, h = ch % n_head, r = SPARSE ? ch / n_head : rows[ch / n_head], lid = threadIdx.x;
     const unsigned long long rh = (unsigned long long)r * n_head + h;
     const float* base = partials + (unsigned long long)ch * nsplit * (DIM + 2);
-    float M = -INFINITY;
-    for (int i = 0; i < nsplit; ++i) M = fmaxf(M, base[i * (DIM + 2)]);
-    if (lid < nsplit) {
-        const float mi = base[lid * (DIM + 2)];
-        sw[lid] = isinf(mi) ? 0.0f : expf(mi - M);
-        sl[lid] = base[lid * (DIM + 2) + 1];
+    if (lid < GPU_WAVE) {
+        float m_loc = -INFINITY;
+        for (int i = lid; i < nsplit; i += GPU_WAVE) {
+            const float mi = base[i * (DIM + 2)];
+            sw[i] = mi;
+            sl[i] = base[i * (DIM + 2) + 1];
+            m_loc = fmaxf(m_loc, mi);
+        }
+        const float M = wave_fmax(m_loc);
+        for (int i = lid; i < nsplit; i += GPU_WAVE) {
+            const float mi = sw[i];
+            sw[i] = isinf(mi) ? 0.0f : expf(mi - M);
+        }
     }
     __syncthreads();
     if (lid >= DIM) return;
     float L = 0.0f, A = 0.0f;
-    for (int i = 0; i < nsplit; ++i) {
+    const float* col = base + 2 + lid;
+    int i = 0;
+    for (; i + 3 < nsplit; i += 4) {
+        const float v0 = col[(i + 0) * (DIM + 2)], v1 = col[(i + 1) * (DIM + 2)];
+        const float v2 = col[(i + 2) * (DIM + 2)], v3 = col[(i + 3) * (DIM + 2)];
+        const float c0 = sw[i], c1 = sw[i + 1], c2 = sw[i + 2], c3 = sw[i + 3];
+        if (c0 != 0.0f) { L = fmaf(sl[i], c0, L); A = fmaf(v0, c0, A); }
+        if (c1 != 0.0f) { L = fmaf(sl[i + 1], c1, L); A = fmaf(v1, c1, A); }
+        if (c2 != 0.0f) { L = fmaf(sl[i + 2], c2, L); A = fmaf(v2, c2, A); }
+        if (c3 != 0.0f) { L = fmaf(sl[i + 3], c3, L); A = fmaf(v3, c3, A); }
+    }
+    for (; i < nsplit; ++i) {
         const float c = sw[i];
         if (c == 0.0f) continue;
         L = fmaf(sl[i], c, L);
-        A = fmaf(base[i * (DIM + 2) + 2 + lid], c, A);
+        A = fmaf(col[i * (DIM + 2)], c, A);
     }
     const float o = SPARSE && !(L > 0.0f) ? 0.0f : A / L;
     O[rh * DIM + lid] = o;

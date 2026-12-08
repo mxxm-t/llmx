@@ -823,7 +823,7 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
                                 throw std::runtime_error("a KV buffer of " + std::to_string(n) + " bytes passes " + device.name + "'s largest allocation of " +
                                                          std::to_string(*device.allocation_limit) + " bytes");
                 split_layers(fp, group_budgets(budgets, request.width, sum_width(plan)), rows, request.shares, host_room,
-                             std::max<size_t>(1, request.slots), logits, reply_rows(request), request.rounds);
+                             std::max<size_t>(1, request.slots), logits, reply_rows(request), request.rounds, request.decode_rows);
                 return true;
             } catch (const std::runtime_error& e) {
                 why = e.what();
@@ -1307,7 +1307,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             try {
                 selected = split_layers(lookup_footprint(), group_budgets(budgets, request.width, sum_width(plan)), fitted_rows(request), request.shares,
                                         host_room, std::max<size_t>(1, request.slots), request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt,
-                                        reply_rows(request), request.rounds);
+                                        reply_rows(request), request.rounds, request.decode_rows);
                 return true;
             } catch (const std::runtime_error& e) {
                 selected.reset();
@@ -1470,7 +1470,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             if (unbounded)
                 for (DeviceBudget& b : at) b.bytes.reset();
             return split_layers(fp, at, rows, request.shares, room, request.slots, request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt,
-                                reply_rows(request), request.rounds);
+                                reply_rows(request), request.rounds, request.decode_rows);
         };
         auto fit = [&] {
             try {

@@ -100,7 +100,7 @@ struct DeviceBudget {
     std::vector<char> serves;   // per device of the list, whether this one's crossings to it are ordered on the devices (Backend::handoff), with no host round trip
 };
 
-// The layers a stage round takes at least: where every crossing is served on the devices, a device running k layers takes them in max(1, k / kRunLayers) runs (split_layers, docs/MULTI-DEVICE.md).
+// The layers a stage round takes at least: where every crossing is served on the devices and no server serves several requests at once, a device running k layers takes them in max(1, k / kRunLayers) runs (split_layers, docs/MULTI-DEVICE.md).
 // The landing timing round set it, at four rounds a device of 16 layers (docs/STATUS.md, Stage rounds).
 inline constexpr int kRunLayers = 4;
 
@@ -248,7 +248,7 @@ inline void check_split(size_t devices, const std::vector<int>& shares) {
 // `shares`, when given, is each device's proportion of the layers in place of the balance, still checked against the budgets, and `logit_rows` the logits rows kept where the head runs, in place of one for each of a pass's `rows`.
 inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudget>& devices, size_t rows, const std::vector<int>& shares = {},
                                std::optional<size_t> host_free = std::nullopt, size_t slots = 1, std::optional<size_t> logit_rows = std::nullopt, size_t reply_rows = 0,
-                               size_t rounds = 0) {
+                               size_t rounds = 0, size_t requests = 0) {
     if (devices.empty()) throw std::runtime_error("split: no devices");
     // Every arena a device keeps at once: a pass's, the model's own context's and a server's replies' (Model::reserve_passes), each with its activations, lookup rows and host indices.
     const size_t arena_rows = backend::size_add(backend::size_add(rows, fp.context_rows), reply_rows);
@@ -546,14 +546,14 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
     out.embed_device = (int)used.front();
     out.output_device = (int)used.back();
     // Stage rounds (docs/MULTI-DEVICE.md, Placement and balance): R runs of layers a device, `rounds` where given and else the rule, at least a layer a run and fewer where a device or the host does not hold them.
-    // The rule takes rounds only where every crossing between the used devices is served on the devices, since a host round trip a crossing is what decode cannot pay; with one device there is nothing to take turns with.
+    // The rule takes rounds only where every crossing is served on the devices and no server serves several requests at once (`requests`, --max-seqs).
     int least = INT32_MAX;
     for (size_t d : used) least = std::min(least, count[d]);
     bool served = true;
     for (size_t a : used)
         for (size_t b : used)
             served = served && (a == b || (b < devices[a].serves.size() && devices[a].serves[b]));
-    size_t R = rounds ? rounds : served ? (size_t)std::max(1, least / kRunLayers) : 1;
+    size_t R = rounds ? rounds : served && requests < 2 ? (size_t)std::max(1, least / kRunLayers) : 1;
     R = used.size() > 1 ? std::min(R, (size_t)least) : 1;
     // What device d holds running `runs`, its parts written into `st`.
     const auto hold = [&](size_t d, const std::vector<std::pair<int, int>>& runs, const Host& h, LayerSplit::Stage& st) {

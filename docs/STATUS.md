@@ -149,6 +149,31 @@
   - Deterministic no-MTP `generate` (`1400` prompt tok, `64` gen tok): 64/64 greedy token IDs byte-identical between M and B.
 - **Left:** landing qualification.
 - **Gotchas:** file storage remains bounded by the first slice's cold read and per-step decode reads on slow disks; single-slice cold prompts gain only during queue wait under load.
+## Contiguous stages for servers (2026-12-08, branch perf/contiguous-stages on main 3e7290c0a)
+
+- **Goal:** stage rounds (Stage rounds, 2026-11-16) were tuned on one request's prompt over a 4x1 layer split; a server keeps several passes in flight, which fill the stages themselves, and pays R times the crossings for nothing. Use each where it is stronger.
+- **Done:** `split_layers` (`src/model/layer_split.hpp`), the one owner of R, takes the rounds rule except for a split placed for a server of several requests at once (`requests`, from `PlacementRequest::decode_rows`, `--max-seqs` above 1); bench, generate, perplexity and `serve --max-seqs 1` keep the rule whatever `--passes` is, since a lone request's prompt loses 11 to 12% at one round. `PlacementRequest::rounds` still overrides both. `stage_rounds` in `tests/placement.cpp` holds a served pair, a pair of tensor groups and four devices of 4 `kRunLayers` layers each at one round for 16 requests and by the rule for one request or none, three or five passes or not.
+- **Evidence for the rule** (four MI50s, ROCm, `--dtype int8`, arms main 3e7290c0a `0.2.1+g3e7290c0ab6d` and c7d9a647 `0.2.1+gc7d9a6479b05`, which sets `kRunLayers` to 1 << 20 and so R = 1 everywhere; 2 alternating rounds through cardsched lane 0, host load 14 to 25; greedy ids identical in every cell; agg decode tok/s, `serve --max-seqs 8 --kv-tokens 20480`, 512-token prompts, 256 tokens):
+
+  | cell | main (R by rule) r1 / r2 | R = 1 r1 / r2 | change |
+  |---|---|---|---|
+  | Qwen4-35B-A3B Q4_K_M 2x2 serve c1 | 103.9 / 106.4 | 107.1 / 106.6 | +1.6% |
+  | Qwen4-35B-A3B Q4_K_M 2x2 serve c4 | 260.4 / 253.6 | 318.4 / 310.6 | +22% |
+  | Qwen4-35B-A3B Q4_K_M 2x2 serve c8 | 307.1 / 306.9 | 453.3 / 452.3 | +47% |
+  | Flash-Next UD-Q4_K_XL 2x2 host lookup serve c4 | 154.2 / 153.1 | 188.7 / 182.7 | +21% |
+  | Qwen3.8-27B Q8_0 4x1 serve c1 | 26.3 / 26.3 | 26.0 / 26.0 | -1% |
+  | Qwen3.8-27B Q8_0 4x1 serve c4 | 81.9 / 78.0 | 96.1 / 96.2 | +20% |
+  | Qwen3.8-27B Q8_0 2x2 serve c4 | 136.3 / 136.0 | 157.2 / 158.0 | +16% |
+  | Qwen3.8-27B Q8_0 4x1 bench pp2048 | 1327.3 / 1320.1 | 1170.7 / 1171.3 | -11.6% |
+  | Qwen3.8-27B Q8_0 4x1 bench tg128 | 27.02 / 27.02 | 26.30 / 26.46 | -2.4% |
+  | Qwen4-35B-A3B Q8_0 2x2 bench pp2048 | 4167.1 / 4472.9 | 3783.9 / 3783.5 | -12.4% |
+  | Qwen4-35B-A3B Q8_0 2x2 bench tg128 | 110.49 / 111.50 | 110.34 / 112.23 | +0.3% |
+
+  Server time to first token was faster or level at R = 1 in every model. One request's prompt keeps winning at R > 1 on single devices and on tensor groups alike, so single-request runs keep the rule.
+- **Gates** (head 4bbffc53c on main 3e7290c0a, Qwen4-35B-A3B Q8_0 2x2 at int8 and Qwen3.8-27B Q8_0 4x1, four MI50s, one round, host load 11 to 24; main `0.2.1+g3e7290c0ab6d`, branch `0.2.1+g4bbffc53cceb`): serve decode tok/s main / branch, Q8_0 2x2 c1 106.9 / 105.3 (-1.5%), c4 286.5 / 319.9 (+11.7%), c8 347.8 / 493.7 (+42%); 27B 4x1 c1 26.4 / 26.2 (-0.8%), c4 82.2 / 96.0 (+16.8%); 27B 4x1 bench pp2048 1329.0 / 1356.5 (+2.1%) and tg128 26.57 / 27.10 (+2.0%), both on the rounds rule's own path. Serve stages 10 and 16 on main, 2 and 4 on the branch. ids against main: 16 of 16 lines SAME over both cells (logits, per-token, generate, short prompts), `landing_gate.py --revision 4bbffc53cceb --main-revision 3e7290c0ab6d`. CTest: build C 95 of 95 passed (server-resume-device skipped), build R on four MI50s 108 of 108 passed (server-resume-device skipped). `docs` and `dead-code` pass. The stack lands by fast-forward.
+- **Gates for the max-seqs rule** (Qwen4-35B-A3B Q8_0 2x2 at int8, tensor width 2, four MI50s, host load 15 to 24, no monitor beyond the load average; main `0.2.1+g3e7290c0ab6d`, the earlier slots rule `0.2.1+g4bbffc53cceb`, this rule built at 6aad83090, which the landing head differs from in two comments and a docs heading): ids against main PASS through `tools/landing_gate.py` on cards 132 to 135, CTest C and CTest R (108 of 108, on cards 132 to 135) pass, `docs` and `dead-code` pass at the landing head, and the new test fails to build on the slots rule's signature. `serve --max-seqs 1` c1 p2048 time to first token, 2 prompts in each of 2 rotated rounds, mean ms: main 1040.7 (10 stages), slots rule 774.6 (2 stages), this rule 971.6 (10 stages, -6.6% against main, inside the round-to-round spread of 868 to 1185); default `--max-seqs` c4 p512 aggregate decode tok/s, 2 rounds: slots rule 279.6 / 286.9, this rule 279.8 / 283.1 (-0.6%), 2 stages and identical ids in both.
+- **Left:** the stack; the change lands by fast-forward.
+- **Gotchas:** the 27B 4x1 serve c1 cell is 1% slower at one round; a lone request on a server of `--max-seqs` above 1 does not get the rounds a bench run would, since the split is fixed at load for several; `serve --max-seqs 1` does.
 
 ## Model bench's batched decode in the model's own context (2026-12-07, branch fix/fit-pass-scratch on main 84a262c69; landed with land-20261207c by fast-forward)
 

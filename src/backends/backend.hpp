@@ -1285,6 +1285,13 @@ public:
                                   size_t /*dense*/ = 0) {
         lacks(Op::sparse_attention);
     }
+    // Sparse attention whose output is then gated in place by sigmoid_mul over g.rows rows, matching gated_attention; a backend may fuse the gate and its activation twin into the merge.
+    virtual void gated_sparse_attention(CSlice Q, size_t layer, const KVView* views, size_t n_views, CSlice ids, size_t id_stride, Slice out,
+                                        int n_head, int n_head_kv, int head_dim, const OutputGate& g,
+                                        size_t groups = 1, size_t block_size = 1, size_t dense = 0) {
+        sparse_attention(Q, layer, views, n_views, ids, id_stride, out, n_head, n_head_kv, head_dim, groups, block_size, dense);
+        output_gate(out, (size_t)n_head, (size_t)head_dim, g);
+    }
 
     // dst[i] = src[i] * rsqrt(mean(src^2) + eps) * w[i]  (RMS norm), the one-row case of rms_norm_rows.
     void rms_norm(Slice dst, CSlice src, CSlice w, size_t n, float eps) {
@@ -1323,6 +1330,37 @@ public:
         norm_rope_partial(q, q, rows, q_stride, dim, n_head, dim, dim, q_w, rope.eps, rope.cos, rope.sin, rope.pos, backend::RopeForm{});
         norm_rope_partial(k, k, rows, kv_stride, dim, n_head_kv, dim, dim, k_w, rope.eps, rope.cos, rope.sin, rope.pos, backend::RopeForm{});
         kv_write(layer, views, n_views, k, v);
+    }
+    // Partial norm-rope on strided Q, dense K, and an optional indexer query (when n_head_iq > 0), plus kv_write with optional auxiliary rows.
+    struct NormRopeKvAux {
+        Slice q;
+        CSlice q_src;
+        size_t q_src_stride, q_src_head_stride;
+        size_t n_head, head_dim;
+        CSlice q_w;
+        Slice k;
+        CSlice v;
+        size_t n_head_kv;
+        CSlice k_w;
+        Slice iq;
+        size_t n_head_iq, iq_dim;
+        CSlice iq_w;
+        CSlice auxiliary;
+        size_t rope_dim;
+        float eps;
+        CSlice cos, sin;
+        const uint32_t* pos;
+        RopeStreams streams;
+    };
+    virtual void norm_rope_kv_aux(const NormRopeKvAux& a, size_t rows, size_t layer, const KVView* views, size_t n_views) {
+        norm_rope_partial(a.q, a.q_src, rows, a.q_src_stride, a.q_src_head_stride, a.n_head, a.head_dim, a.rope_dim,
+                          a.q_w, a.eps, a.cos, a.sin, a.pos, RopeForm{}, a.streams);
+        norm_rope_partial(a.k, a.k, rows, a.n_head_kv * a.head_dim, a.head_dim, a.n_head_kv, a.head_dim, a.rope_dim,
+                          a.k_w, a.eps, a.cos, a.sin, a.pos, RopeForm{}, a.streams);
+        if (a.n_head_iq)
+            norm_rope_partial(a.iq, a.iq, rows, a.n_head_iq * a.iq_dim, a.iq_dim, a.n_head_iq, a.iq_dim, a.rope_dim,
+                              a.iq_w, a.eps, a.cos, a.sin, a.pos, RopeForm{}, a.streams);
+        kv_write(layer, views, n_views, a.k, a.v, a.auxiliary);
     }
 
     // The vision encoder's ops (docs/VISION.md, section 3), which a backend declares through implements.

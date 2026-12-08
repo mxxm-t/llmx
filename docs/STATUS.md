@@ -1,5 +1,35 @@
 # llmx - Development Status
 
+## Qwen4 QSA single-row fusions and HIP graph caching (2026-12-08, branch perf/qsa-c1-small-ops on main fc1adf9a2)
+
+- **Goal:** cut single-stream decode overhead in Qwen4 QSA layers on ROCm gfx906 (fusing sparse merge+gate+twin, q/k/index-query norm+RoPE+KV+aux write, and 1-row BF16 projection groups, while keeping QSA decode passes inside cached HIP graph runs).
+- **Done:**
+  - `Backend::gated_sparse_attention` (default calls `sparse_attention` + `output_gate`); GPU core fuses output gate and optional twin into `llmx_sparse_attention_vec_merge_gated` and `llmx_sparse_attention_vec_merge256_gated` (`25 VGPR, 35 SGPR, 0 B scratch, 0 spills` on gfx906).
+  - `Backend::norm_rope_kv_aux` (`NormRopeKvAux`, default calls `norm_rope_partial` x2/x3 + `kv_write`); GPU core fuses q/k/optional index-query norm+RoPE with KV and raw auxiliary key writes into `llmx_norm_rope_kv_aux` (`14 VGPR, 60 SGPR, 0 B scratch, 0 spills`).
+  - GPU core `project_group` fuses 1-row BF16 projection groups on one input into `llmx_matmul_group_bf16` (`80 VGPR, 32 SGPR, 0 B scratch, 0 spills`, `exact_wave` bits).
+  - `llmx_kv_index_all` reads each view's history length from the pass-argument buffer (`pass_arg`), and `positional(k)` covers `kKvIndexScores`, `kKvIndexSelect` and `kKvIndexSelectWide`, so QSA decode passes stay in cached HIP graph runs (1200/15 graphs at p512 tg64 and 1952/0 rebuilds at d2200 tg64 vs main's 1000/88 and 1034/74).
+  - `qwen4exp` QSA layers call `norm_rope_kv_aux` and `gated_sparse_attention`.
+- **Unit and ISA checks on gfx906:** `rocm_isa.py` PASS (all 4 new kernels 0 B scratch, 0 spills); `llmx-kv-selection-test --device rocm:0` PASS; `llmx-backend-rocm-test attention` (`fused_norm_rope_kv_aux`, `gated_sparse_attention_bits`) and `types` (`grouped_bf16_1row_bits`) PASS with bit-exact outputs and required launch counts; `dead-code` and `docs` PASS.
+- **Witness** (Qwen4-35B-A3B Q8_0, two MI50s, tensor width 2, int8, d2200 8 tokens): total dispatches drop from 4,316 to 3,772 (-68 dispatches/token, -12.6%), with `llmx_sigmoid_mul`, unfused QSA `norm_rope`/`kv_write`/aux `copy`, and unfused `llmx_matmul_bf16` at 0 ms; `merge256+sigmoid_mul` -30.1%, `norm_rope+kv_write+copy` -72.1%, `matmul_bf16 -> matmul_group_bf16` -40.2%.
+- **Timing** (Qwen4-35B-A3B Q8_0, two MI50s, tensor width 2, `--dtype int8 --lookup-storage device`, 3 interleaved rounds against main `fc1adf9a2` `0.2.1+gfc1adf9a2461` and same-file layout control `d8db5c75` `0.2.1+gd8db5c75e0d8`; candidate `0.2.1+gb90cda7a4ace`; host contention balanced across arms, median local idle 74%/72%/73% for M/B/C):
+
+  | cell | metric | main (tok/s) | control (tok/s) | candidate (tok/s) | vs main | vs control | rounds B>M / B>C |
+  |---|---|---|---|---|---|---|---|
+  | `gl` (`pp1499`, `tg256`) | `tg` | 117.50 | 117.58 (+0.07%) | 126.06 | +7.29% | +7.21% | 3/3 / 3/3 |
+  | `gl` (`pp1499`, `tg256`) | `pp` | 2963.60 | 2967.29 (+0.12%) | 2964.63 | +0.03% | -0.09% | 2/3 / 2/3 |
+  | `gs` (`pp269`, `tg256`) | `tg` | 118.32 | 117.27 (-0.89%) | 122.80 | +3.79% | +4.72% | 2/3 / 3/3 |
+  | `gs` (`pp269`, `tg256`) | `pp` | 1684.96 | 1684.54 (-0.02%) | 1665.20 | -1.17% | -1.15% | 0/3 / 1/3 |
+  | `d2200` (`pp64`, `tg128 @ d2200`) | `tg` | 114.29 | 114.04 (-0.22%) | 122.50 | +7.18% | +7.42% | 3/3 / 3/3 |
+  | `d2200` (`pp64`, `tg128 @ d2200`) | `pp` | 899.43 | 898.70 (-0.08%) | 905.62 | +0.69% | +0.77% | 3/3 / 3/3 |
+  | `b2048` (`pp2048`, `tg128`) | `tg` | 127.31 | 128.04 (+0.57%) | 137.18 | +7.75% | +7.14% | 3/3 / 3/3 |
+  | `b2048` (`pp2048`, `tg128`) | `pp` | 3125.73 | 3130.11 (+0.14%) | 3131.99 | +0.20% | +0.06% | 3/3 / 2/3 |
+  | `b512` (`pp512`, `tg16`) | `tg` | 127.44 | 128.49 (+0.82%) | 137.01 | +7.51% | +6.63% | 3/3 / 3/3 |
+  | `b512` (`pp512`, `tg16`) | `pp` | 2256.75 | 2263.87 (+0.32%) | 2257.93 | +0.05% | -0.26% | 2/3 / 1/3 |
+
+  Greedy token IDs are 18/18 byte-identical across M, B and C on `gl` (9/9) and `gs` (9/9).
+- **Left:** landing stack qualification on current main (`3e7290c0a`; merges cleanly).
+- **Gotchas:** removing `write_aux`'s host D2D copy without keeping `llmx_kv_index_all`'s `hist` in `pass_arg` lets per-step `v.length` split every QSA graph run; both the `pass_arg` read and `positional(k)` entries are required together.
+
 ## Qwen4 MTP update (2026-12-08, branch qwen4/mtp-update-r on main bbffe43e9)
 
 - **Goal:** Qwen4-35B-A3B drafts with the updated official MTP head as unsloth publishes it, `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (Apache-2.0, Hub sha256 09ee7bbe...), which main refuses: it leaves out `qwen4exp.expert_weights_norm` and `qwen4exp.ssm.output_gate_activation`. It also types ids 248060 to 248065 control (3) where llmx's conversion types them user defined (4), which main's pairing already admits, as the tokenizer reads both kinds of special alike.

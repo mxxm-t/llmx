@@ -3974,6 +3974,137 @@ void fused_norm_rope_kv(Backend& g) {
     require(ok, "the fused norm_rope_kv gives q, k and both KV sides of the ops one at a time, bit for bit");
 }
 
+// Fused norm_rope_kv_aux against the base's separate norm_rope_partial + kv_write + write_aux: bit for bit on Q, K, IQ, KV caches, and auxiliary storage, in one launch.
+void fused_norm_rope_kv_aux(Backend& g) {
+    const size_t n_head = 8, n_head_kv = 1, dim = 256, n_head_iq = 4, iq_dim = 128, rope_dim = 64, half = rope_dim / 2, aux_w = 128, ctx = 256;
+    const size_t qw = n_head * dim, raw_w = 2 * qw, kvw = n_head_kv * dim, iqw = n_head_iq * iq_dim;
+    const std::vector<float> cosv = row_classes::values(ctx * half, 61), sinv = row_classes::values(ctx * half, 62);
+    const std::vector<float> qwt = row_classes::values(dim, 63), kwt = row_classes::values(dim, 64), iqwt = row_classes::values(iq_dim, 65);
+    bool ok = true;
+    for (KVType kt : {KVType::f16, KVType::f32})
+        for (bool with_iq : {false, true})
+            for (size_t rows_each : {size_t(1), size_t(3)}) {
+                const size_t total = rows_each * 2;
+                const std::vector<float> raw = row_classes::values(total * raw_w, 66, 3.0f), k = row_classes::values(total * kvw, 67, 3.0f),
+                                         v = row_classes::values(total * kvw, 68), iq = row_classes::values(total * iqw, 69, 3.0f),
+                                         aux = row_classes::values(total * aux_w, 70);
+                auto cb = g.adopt(cosv.data(), cosv.size() * 4), sb = g.adopt(sinv.data(), sinv.size() * 4);
+                auto qwb = g.adopt(qwt.data(), qwt.size() * 4), kwb = g.adopt(kwt.data(), kwt.size() * 4), iqwb = g.adopt(iqwt.data(), iqwt.size() * 4);
+                std::vector<float> outs[2][3];
+                std::vector<uint8_t> caches[2][3];
+                for (int fused = 0; fused < 2; ++fused) {
+                    auto rawb = g.adopt(raw.data(), raw.size() * 4), qb = g.alloc(total * qw * 4);
+                    auto kb = g.adopt(k.data(), k.size() * 4), vb = g.adopt(v.data(), v.size() * 4);
+                    auto iqb = g.adopt(iq.data(), iq.size() * 4), auxb = g.adopt(aux.data(), aux.size() * 4);
+                    auto st = g.kv_alloc(1, n_head_kv, dim, 512, kt, kt, {aux_w}, {AuxiliaryPool{4, aux_w}});
+                    infer::BlockPool pool;
+                    pool.configure(st->max_blocks());
+                    infer::KVSequence s1(&pool, g.kv_layout().block_tokens), s2(&pool, g.kv_layout().block_tokens);
+                    for (infer::KVSequence* s : {&s1, &s2}) { s->prepare(19); s->commit(); }
+                    s1.prepare(rows_each); s2.prepare(rows_each);
+                    const KVView views[2] = {s1.view(st.get()), s2.view(st.get())};
+                    std::vector<uint32_t> pos(total);
+                    for (size_t r = 0; r < total; ++r) pos[r] = (uint32_t)(19 + r % rows_each + 5 * (r / rows_each));
+                    const Backend::NormRopeKvAux arg{
+                        {qb.get(), 0}, {rawb.get(), 0}, raw_w, 2 * dim, n_head, dim, {qwb.get(), 0},
+                        {kb.get(), 0}, {vb.get(), 0}, n_head_kv, {kwb.get(), 0},
+                        with_iq ? Slice{iqb.get(), 0} : Slice{}, with_iq ? n_head_iq : size_t(0), iq_dim, with_iq ? CSlice{iqwb.get(), 0} : CSlice{},
+                        {auxb.get(), 0}, rope_dim, 1e-6f, {cb.get(), 0}, {sb.get(), 0}, pos.data(), RopeStreams{}};
+                    rocm_take_launches(g);
+                    if (fused) g.norm_rope_kv_aux(arg, total, 0, views, 2);
+                    else g.Backend::norm_rope_kv_aux(arg, total, 0, views, 2);
+                    const auto ran = rocm_take_launches(g);
+                    if (fused)
+                        ok = ok && ran.count("llmx_norm_rope_kv_aux") && ran.at("llmx_norm_rope_kv_aux") == 1 && !ran.count("llmx_norm_rope") && !ran.count("llmx_kv_write");
+                    outs[fused][0] = read(g, *qb, total * qw);
+                    outs[fused][1] = read(g, *kb, total * kvw);
+                    outs[fused][2] = read(g, *iqb, total * iqw);
+                    auto* bs = dynamic_cast<BlockKVStorage*>(st.get());
+                    for (int side = 0; side < 3; ++side) {
+                        const Buffer& buf = side == 0 ? *bs->k_buffer(0) : side == 1 ? *bs->v_buffer(0) : *bs->auxiliary_buffer(0);
+                        caches[fused][side].resize(buf.size());
+                        g.read(buf, 0, caches[fused][side].data(), buf.size());
+                    }
+                    s1.abort(); s2.abort();
+                }
+                ok = ok && same(outs[0][0], outs[1][0]) && same(outs[0][1], outs[1][1]) && same(outs[0][2], outs[1][2]) &&
+                     caches[0][0] == caches[1][0] && caches[0][1] == caches[1][1] && caches[0][2] == caches[1][2];
+            }
+    require(ok, "the fused norm_rope_kv_aux matches separate norm_rope_partial + kv_write + auxiliary bit for bit in one launch");
+}
+
+// Gated sparse attention against sparse_attention + sigmoid_mul: bit-identical output and kept activation twin, with zero llmx_sigmoid_mul launches when split-merged.
+void gated_sparse_attention_bits(Backend& g) {
+    bool ok = true;
+    for (int head_dim : {128, 256})
+        for (size_t rows : {size_t(1), size_t(3)})
+            for (size_t stride : {size_t(300), size_t(64)}) {
+                const int n_head = 8, n_head_kv = 1;
+                const size_t qw = (size_t)n_head * (size_t)head_dim, kvw = (size_t)n_head_kv * (size_t)head_dim, hist = 320;
+                const std::vector<float> kh = row_classes::values(hist * kvw, 71), vh = row_classes::values(hist * kvw, 72);
+                const std::vector<float> qv = row_classes::values(rows * qw, 73), raw = row_classes::values(rows * 2 * qw, 74, 2.0f);
+                const std::vector<float> w_out = row_classes::values(16 * qw, 75);
+                std::vector<uint8_t> wq8(quant::row_bytes(quant::GGML_TYPE_Q8_0, qw, 16));
+                quant::quantize_row_q8_0(w_out.data(), wq8.data(), qw * 16 / 32);
+                std::vector<uint32_t> ids(rows * stride, 0xffffffffu);
+                for (size_t r = 0; r < rows; ++r)
+                    for (size_t i = 0; i < std::min(stride, hist - 5); ++i) ids[r * stride + i] = (uint32_t)i;
+                auto st = g.kv_alloc(1, (size_t)n_head_kv, (size_t)head_dim, 512, KVType::f16, KVType::f16);
+                infer::BlockPool pool;
+                pool.configure(st->max_blocks());
+                infer::KVSequence seq(&pool, g.kv_layout().block_tokens);
+                seq.prepare(hist);
+                const KVView init = seq.view(st.get());
+                auto khb = g.adopt(kh.data(), kh.size() * 4), vhb = g.adopt(vh.data(), vh.size() * 4);
+                g.kv_write(0, &init, 1, {khb.get(), 0}, {vhb.get(), 0});
+                seq.commit();
+                seq.prepare(rows);
+                const KVView view = seq.view(st.get());
+                auto qb = g.adopt(qv.data(), qv.size() * 4), ib = g.adopt(ids.data(), ids.size() * 4), rawb = g.adopt(raw.data(), raw.size() * 4);
+                auto ob1 = g.alloc(rows * qw * 4), ob2 = g.alloc(rows * qw * 4), yb1 = g.alloc(rows * 16 * 4), yb2 = g.alloc(rows * 16 * 4);
+                auto wb = g.adopt(wq8.data(), wq8.size());
+                const WeightView wv{quant::GGML_TYPE_Q8_0, {wb.get(), 0}};
+                const Backend::OutputGate gate{{rawb.get(), (size_t)head_dim}, rows, 2 * qw, 2 * (size_t)head_dim, {}};
+
+                g.sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {ob1.get(), 0}, n_head, n_head_kv, head_dim);
+                g.sigmoid_mul({ob1.get(), 0}, {ob1.get(), 0}, gate.gate, rows, (size_t)n_head, (size_t)head_dim, gate.stride, gate.head_stride);
+                g.matmul(wv, {ob1.get(), 0}, {yb1.get(), 0}, qw, 16, rows, {}, Dtype::int8);
+
+                rocm_take_launches(g);
+                g.gated_sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {ob2.get(), 0}, n_head, n_head_kv, head_dim, gate);
+                const auto ran = rocm_take_launches(g);
+                g.matmul(wv, {ob2.get(), 0}, {yb2.get(), 0}, qw, 16, rows, {}, Dtype::int8);
+                const auto after = rocm_take_launches(g);
+
+                const std::string mk = head_dim == 256 ? "llmx_sparse_attention_vec_merge256_gated" : "llmx_sparse_attention_vec_merge_gated";
+                if (stride > 256)
+                    ok = ok && ran.count(mk) && ran.at(mk) == 1 && !ran.count("llmx_sigmoid_mul") && !after.count("llmx_twin8");
+                ok = ok && same(read(g, *ob1, rows * qw), read(g, *ob2, rows * qw)) && same(read(g, *yb1, rows * 16), read(g, *yb2, rows * 16));
+                seq.abort();
+            }
+    require(ok, "gated_sparse_attention matches sparse_attention + sigmoid_mul and its kept int8 twin bit for bit");
+}
+
+// Grouped one-row BF16 matmul_group against separate matmul calls: bit for bit in one llmx_matmul_group_bf16 launch.
+void grouped_bf16_1row_bits(Backend& g) {
+    const size_t nin = 2048, n0 = 512, n1 = 128;
+    const std::vector<float> xv = row_classes::values(nin, 81), w0f = row_classes::values(n0 * nin, 82), w1f = row_classes::values(n1 * nin, 83);
+    std::vector<uint16_t> w0(n0 * nin), w1(n1 * nin);
+    for (size_t i = 0; i < w0.size(); ++i) w0[i] = f32_to_bf16(w0f[i]);
+    for (size_t i = 0; i < w1.size(); ++i) w1[i] = f32_to_bf16(w1f[i]);
+    auto xb = g.adopt(xv.data(), xv.size() * 4), w0b = g.adopt(w0.data(), w0.size() * 2), w1b = g.adopt(w1.data(), w1.size() * 2);
+    auto y0a = g.alloc(n0 * 4), y1a = g.alloc(n1 * 4), y0b = g.alloc(n0 * 4), y1b = g.alloc(n1 * 4);
+    const WeightView wv0{quant::GGML_TYPE_BF16, {w0b.get(), 0}}, wv1{quant::GGML_TYPE_BF16, {w1b.get(), 0}};
+    g.matmul(wv0, {xb.get(), 0}, {y0a.get(), 0}, nin, n0, 1, {}, Dtype::int8);
+    g.matmul(wv1, {xb.get(), 0}, {y1a.get(), 0}, nin, n1, 1, {}, Dtype::int8);
+    rocm_take_launches(g);
+    g.matmul_group({{wv0, {y0b.get(), 0}, n0}, {wv1, {y1b.get(), 0}, n1}}, {xb.get(), 0}, nin, 1, {}, Dtype::int8);
+    const auto ran = rocm_take_launches(g);
+    const bool ok = ran.count("llmx_matmul_group_bf16") && ran.at("llmx_matmul_group_bf16") == 1 && !ran.count("llmx_matmul_bf16") &&
+                    same(read(g, *y0a, n0), read(g, *y0b, n0)) && same(read(g, *y1a, n1), read(g, *y1b, n1));
+    require(ok, "one-row BF16 matmul_group matches separate matmul calls bit for bit in one launch");
+}
+
 // Attention's output twin: a product of the output gives the bits of a product of its copy, whose twin llmx_twin8 or llmx_twin16 makes, at one split and at several, and with a row on the tile kernel, which writes none.
 void attention_twins(Backend& g, Dtype dt) {
     const int n_head = 8, n_head_kv = 2, head_dim = 128;
@@ -8244,6 +8375,8 @@ int main(int argc, char** argv) {
             attention_chunks(*g);
             sparse_dense_route(*g);
             sparse_dense_mixed(*g);
+            fused_norm_rope_kv_aux(*g);
+            gated_sparse_attention_bits(*g);
             attention_tiles::check(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g));
             attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
             tile_twin(*g);
@@ -8296,6 +8429,7 @@ int main(int argc, char** argv) {
             exact_rows(*g);
             staged_rows_bits(*g);
             f32_group_bits(*g);
+            grouped_bf16_1row_bits(*g);
             tile_checks(*g);
             twin_types(*g, *c);
             biased_edges(*g);
@@ -8316,6 +8450,7 @@ int main(int argc, char** argv) {
         exact_rows(*g);
         staged_rows_bits(*g);
         f32_group_bits(*g);
+        grouped_bf16_1row_bits(*g);
         normed_product_launches(*g);
         q4k_tile8(*g);
         q4k_tile8_wide(*g);
@@ -8361,6 +8496,8 @@ int main(int argc, char** argv) {
         moe().combine4(*g);
         pair_rows_bits(*g);
         fused_norm_rope_kv(*g);
+        fused_norm_rope_kv_aux(*g);
+        gated_sparse_attention_bits(*g);
         attention_twins(*g, Dtype::f16);
         attention_twins(*g, Dtype::int8);
         gated_attention_bits(*g, Dtype::f16);

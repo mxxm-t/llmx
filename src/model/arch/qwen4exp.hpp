@@ -1129,24 +1129,26 @@ private:
             s.b.matmul_group({blocks::projection(w[index_q], s.slot(index_query)),
                               blocks::projection(w[index_k], s.slot(index_key))}, s.slot(mixed), E, s.rows, s.runs, s.dtype);
         s.b.unordered(false);
-        s.b.norm_rope_partial(s.slot(query), s.slot(raw), s.rows, 2 * H * D, 2 * D, H, D, R,
-                              w[attn_q_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
-        s.b.norm_rope_partial(s.slot(conv), s.slot(conv), s.rows, HK * D, D, HK, D, R,
-                              w[attn_k_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
         const backend::Slice qraw = s.slot(raw);
         const backend::CSlice gate{qraw.buffer, qraw.offset + D};
         if (s.kind == dense_kind) {
+            s.b.norm_rope_partial(s.slot(query), s.slot(raw), s.rows, 2 * H * D, 2 * D, H, D, R,
+                                  w[attn_q_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
+            s.b.norm_rope_partial(s.slot(conv), s.slot(conv), s.rows, HK * D, D, HK, D, R,
+                                  w[attn_k_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
             s.b.kv_write(s.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(value_gate));
             s.b.gated_attention(s.slot(query), s.kv_layer, s.views, s.n_views, s.slot(recurrent), int(H), int(HK), int(D), {gate, s.rows, 2 * H * D, 2 * D, s.runs});
         } else {
-            if (!every)
-                s.b.norm_rope_partial(s.slot(index_query), s.slot(index_query), s.rows, IH * I, I, IH, I, R,
-                                      w[index_q_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
-            s.b.kv_write(s.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(value_gate), s.slot(index_key));
+            const backend::Backend::NormRopeKvAux prep{
+                s.slot(query), s.slot(raw), 2 * H * D, 2 * D, H, D, w[attn_q_norm].slice(),
+                s.slot(conv), s.slot(value_gate), HK, w[attn_k_norm].slice(),
+                every ? backend::Slice{} : s.slot(index_query), every ? size_t(0) : IH, I, every ? backend::CSlice{} : w[index_q_norm].slice(),
+                s.slot(index_key), R, cfg_.rms_eps, cos, sin, s.pos, s.streams};
+            s.b.norm_rope_kv_aux(prep, s.rows, s.kv_layer, s.views, s.n_views);
             s.b.select_kv(s.slot(index_query), s.kv_layer, s.views, s.n_views, s.slot(selected), args, w[index_k_norm].slice(), cos, sin, s.group_pos);
             const size_t stride = size_t(cfg_.indexer_budget) + compression - 1;
-            s.b.sparse_attention(s.slot(query), s.kv_layer, s.views, s.n_views, s.slot(selected), stride, s.slot(recurrent), int(H), int(HK), int(D), 1, 1, args.whole());
-            s.b.sigmoid_mul(s.slot(recurrent), s.slot(recurrent), gate, s.rows, H, D, 2 * H * D, 2 * D, s.runs);
+            s.b.gated_sparse_attention(s.slot(query), s.kv_layer, s.views, s.n_views, s.slot(selected), stride, s.slot(recurrent), int(H), int(HK), int(D),
+                                       {gate, s.rows, 2 * H * D, 2 * D, s.runs}, 1, 1, args.whole());
         }
         s.b.matmul(w[attn_output].operand(), s.slot(recurrent), s.x, H * D, E, s.rows, s.runs, s.dtype);
     }

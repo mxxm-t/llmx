@@ -4733,8 +4733,9 @@ public:
         if (m.rule.score != RouteRule::Score::softmax || m.rule.bias.buffer || m.rule.scale != 1.0f || m.glu.limit != 0.0f || m.glu.form != GluForm::silu || s.glu.form != GluForm::silu) return false;
         const size_t ne = m.router.rows;
         if (!ne || ne % 64 || ne > kStepExperts || !m.k || m.k > kStepPicks || !nin || nin % 256 || nin > kStepIn) return false;
-        // An even block count, since the shared Q8_0 down takes the half-block order at any width where the base's quarter layout holds an odd one.
-        if (!ff || ff % 64 || ff > kStepFf || m.up.rows != ff || s.gate.rows != ff || s.up.rows != ff) return false;
+        // Whole blocks; a routed Q8_0 down of an odd block count takes the base's quarter layout, which the step's half-block rows do not give, while the shared one takes it in the step (kernels/int16.gpu, q8_quarter_lane).
+        if (!ff || ff % 32 || ff > kStepFf || m.up.rows != ff || s.gate.rows != ff || s.up.rows != ff) return false;
+        if (dt == quant::GGML_TYPE_Q8_0 && ff / 32 % 2) return false;
         // The router and the row gate in a type with a route decoder (TypeKernels::step_route), each row as the one-row product gives it.
         // Several rows of a type with a half tile take it in the base (product), whose bits exact_row does not give.
         for (const uint32_t t : {m.router.weight.type, s.row_gate.weight.type}) {

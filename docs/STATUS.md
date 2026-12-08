@@ -106,6 +106,34 @@
   Greedy token IDs over a >2051-token prompt (256 generated tokens) are 256/256 byte-identical between main and candidate.
 - **Left:** landing qualification.
 - **Gotchas:** cooperative grid barriers require co-residency (`slices * rows <= resident(select_coop_per_cu_, kKvIndexSelectCoop)`); calls that do not fit fall back to `llmx_kv_index_select_wide` or `llmx_kv_index_select`.
+## Fused MoE step at odd per-card widths (2026-12-08, branch perf/tw4-moe-step on main 3e7290c0a)
+
+- **Goal:** Flash-Next at `--tensor-width 4` has 160-wide routed experts a card, 5 blocks of 32, and the fused MoE step (`llmx_moe_step_*`) refused every odd block count, so its decode ran the base's ops on four MI50s; take odd counts in the step with the base's bits.
+- **Done:** `fused_step` (backend_core.hpp) takes a routed width that is a whole number of 32-value blocks up to 640, and refuses an odd count only when the routed down is Q8_0, whose step rows take the half-block order where the base takes the quarter layout. The shared Q8_0 down of an odd count takes the quarter layout in `llmx_moe_step_down_*` through `q8_quarter_lane` (int16.gpu), which sums with the bits of `llmx_q8_0_rows8_1`. `backend-rocm step` adds the width 160 at Flash-Next's shape. docs/src/backends-gpu.md (moe_step) and docs/TESTS.md describe the rule and the check.
+- **Failing test first:** `backend-rocm step` (`moe_step_bits` at ff 160) fails on main 3e7290c0a with 9 checks, all launch expectations at 544 and 160 wide, and passes on the change.
+- **Gates (builds `0.2.1+g00dd692a86ed` for gfx906 from the head 00dd692a8, main code `0.2.1+gce0195780212`, which is main 3e7290c0a plus the test; the landed head differs from the gated one in this line only):** CTest on a CPU build 0 failures and the `docs` and `dead-code` components pass; `ctest-rocm` on four MI50s passes 108 of 108 tests, `backend-rocm` (319.68 s), `-sixteen`, `-queues` and `-scratch` among them, and its gate reports 2 faults, the `rocm-isa` skips of gfx942 and gfx1151, which this gfx906-only build does not hold; the step builds sit in the gfx906 int16dot module alone. Greedy ids and logits identical to main (`tools/landing_gate.py ids`, kinds logits and generate, `--dtype int8`): Flash-Next UD-Q4_K_XL on four MI50s at tensor width 4 with lookup rows on the device, and Qwen4-35B-A3B Q8_0 on two at tensor width 2. The numerics id differs from main's (`df1d396d433a1110` against `0fa85b83d5b0e12c`), as kernel text changed.
+- **Compiled code (gfx906, the only target of the step products, which sit in the int16dot module; main `0.2.1+gce0195780212` against `0.2.1+gef1826072c55`, the same build route):** only the 30 `llmx_moe_step_down_*` builds (every routed type, c1, c2, c4, k16 and q8_0) change; every up, route, `down1` and `down_q8_0_p16` build and the other 847 kernels of the module keep their instruction text, and a layout control with main's text matches main in every kernel; int16.hipfb is md5-identical and f32.hipfb has identical code. Each down build keeps its VGPRs (q5_1 58, q8_0 58, q4_k 71), gains one SGPR, has no vector or scalar spill and no private segment, keeps its LDS, and grows by 760 to 790 B (q5_1 10580 -> 11348 B), the largest, `q5_k16_c4`, at 13476 B under the prefetch cap of 28672. The diff is the inserted quarter branch, about 160 instructions; the routed hot loops have the same counts, except that q5_1's second routed loop copy gains one `s_nop` (265 -> 266). The step kernels after the downs move by up to 17 KB, and the Qwen4 Q8_0 prompt kernels do not move.
+- **Witness:** Flash-Next UD-Q4_K_XL, four MI50s, tensor width 4, int8: `llmx_moe_step_route`, `_up_q4_k_c2_w` and `_down_q5_1` launch on all four cards; a tg128 run launches 4155 kernels against main's 7547, and the busy time of `rocm:0` falls from 32.70 to 19.68 ms a token. Sums and the walk are unchanged.
+- **Timing, Flash-Next UD-Q4_K_XL, four MI50s (renderD132-135), tensor width 4, `--dtype int8`, lookup rows on the device, `bench` ubatch 320, 2 alternating rounds on a timing lane (tok/s):**
+
+  | Cell | main | change | layout control |
+  |---|---|---|---|
+  | pp2048 | 1308.71 / 1307.46 | 1308.35 / 1307.27 | 1308.28 / 1308.97 |
+  | tg128 | 79.63 / 79.43 | 85.13 / 85.09 (+7.0%) | 78.45 / 79.76 |
+
+  Serving (`serve` with the lookup and MTP drafters, a cold chat of 649 prompt and 272 generated tokens, then a cold tool request of 620 and 256, 2 rounds each, end to end including the prompt) reads 66.8 / 68.9 tok/s on main, 62.6 / 75.0 on the change and 64.6 / 61.9 on the control for the chat, and 54.9 / 69.3, 71.9 / 59.9 and 65.2 / 57.5 for the tool request; the drafted text varies between runs, the arms overlap, and the rate is not a decode measurement.
+  Qwen4-35B-A3B Q8_0 at tensor width 2, two MI50s (renderD128/129), int8, `bench` ubatch 512, 2 rounds in the order main, change, control, control, change, main, a width of an even block count, where the change adds no kernel:
+
+  | Cell | main | change | layout control |
+  |---|---|---|---|
+  | pp512 | 2414.58 / 2397.01 | 2407.45 / 2403.95 | 2409.34 / 2393.51 |
+  | pp2048 | 2347.41 / 2352.75 | 2063.58 (one slow slice, median slice 2351.15) / 2347.86 | 2348.98 / 2345.40 |
+  | tg128 after pp512 | 122.38 / 123.08 | 127.66 / 126.64 | 127.65 / 125.96 |
+
+  The earlier single cell's pp512 -0.8% (2419.69 against 2400.37) is not reproduced: the means of the two rounds are 2405.8, 2405.7 and 2401.4, level inside the control's 0.7% spread. The control reads the same tg128 as the change in those cells, 125.96 to 127.65 against main's 122.38 and 123.08, while main's tg128 after the pp2048 cell is 127.93, so that difference follows the run order and not the change.
+  Greedy ids (`generate -n 128 --temp 0`) are identical to main on Flash-Next at tensor width 4 and on Qwen4 Q8_0 at tensor width 2, both `--dtype int8`. Comparison columns (other runtimes, measured hardware limit) were not measured.
+- **Left:** the pushed sums at tensor width 4 (item 2 of the Flash-Next tw4 plan, a separate branch); a width of 160 with a Q8_0 routed down still runs the base's ops.
+- **Gotchas:** an odd block count a card needs the quarter layout in any Q8_0 row the step sums, and the routed Q8_0 down's half-block rows do not give it, so the step stays refused there; a new width goes into the `moe_step_bits` list, not into a second test.
 
 ## Model bench's batched decode in the model's own context (2026-12-07, branch fix/fit-pass-scratch on main 84a262c69; landed with land-20261207c by fast-forward)
 

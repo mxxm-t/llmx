@@ -6037,6 +6037,20 @@ __device__ inline float q8_half_row(const unsigned* w, const signed char* q, con
     return wave_sum(q8_half_lane(w, (const int4*)q, dx, sl >> 1, blocks, sl & 1) + 0.0f, 16);
 }
 
+// A 64-lane wave's lane of a Q8_0 row in the quarter layout, four lanes a block and lane + 64 the next part, which the wave's xor tree sums with llmx_q8_0_rows8_1's bits (q8_0_rows), the order the base takes at an odd block count.
+__device__ inline float q8_quarter_lane(const unsigned char* w, const signed char* q, const float* dx, unsigned blocks, unsigned lane) {
+    float acc = 0.0f;
+    for (unsigned u = lane; u < blocks * 4; u += 64) {
+        const unsigned k = u / 4, part = u % 4;
+        const unsigned char* block = w + (unsigned long long)k * kQ8;
+        const unsigned short* wp = (const unsigned short*)(block + 2 + part * 8);
+        const int2 x = *(const int2*)(q + k * 32 + part * 8);
+        const int isum = word_dot((int)wp[2] | (int)wp[3] << 16, x.y, word_dot((int)wp[0] | (int)wp[1] << 16, x.x, 0, (signed char)0), (signed char)0);
+        acc = fmaf(__half2float(__ushort_as_half(*(const unsigned short*)block)) * dx[k], (float)isum, acc);
+    }
+    return acc;
+}
+
 // Routed gate and up of one entry's 32 outputs a block, then silu(gate) * up and its block-int8 twin, as llmx_silu_mul_twin8 makes them.
 struct MfGateUp {
     RoutedCall rc;
@@ -6290,7 +6304,14 @@ __device__ inline void down(const MfDown& a) {
         }
     } else {
         const unsigned sl = lane % 32, hw = threadIdx.x / 32, sb = (unsigned)(a.snin / 32);
-        if (sb <= 16) {
+        if (sb % 2) {
+            // An odd block count, whose base row takes the quarter layout: a wave a row.
+            for (unsigned rr = threadIdx.x / 64; rr < RB; rr += 4) {
+                const Row r = row_of(a.sc, o0 + rr, sb * kQ8);
+                const float v = wave_sum(q8_quarter_lane(r.w, sq, sdx, sb, lane));
+                if (lane == 0) shv[rr] = v;
+            }
+        } else if (sb <= 16) {
             for (unsigned rr = hw; rr < RB; rr += 8) {
                 const Row r = row_of(a.sc, o0 + rr, sb * kQ8);
                 const float s = q8_half_row((const unsigned*)r.w, sq, sdx, sb, sl);

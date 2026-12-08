@@ -2454,17 +2454,17 @@ void moe_step_bits(Backend& g) {
             g.write(*b, 0, m.data(), m.size());
             return b;
         };
-        // At Flash-Next's shape also a width of 17 blocks, an odd count the fused step refuses for either down type.
+        // At Flash-Next's shape also odd block counts, 17 and 5 (its member's width at --tensor-width 4), which the fused step takes unless the routed down is Q8_0.
         const bool flash = nin == 2560 && ne == 512 && k == 10;
         // At Qwen3.6-35B-A3B's shape the widths of whole Q5_K blocks, 16 lane units and 8.
         std::vector<size_t> widths = nin == 2048 ? std::vector<size_t>{512, 256, 128} : std::vector<size_t>{320, 640};
-        if (flash) widths.push_back(544);
+        if (flash) widths.insert(widths.end(), {544, 160});
         for (const size_t ff : widths)
             for (const uint32_t gt : {quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_Q8_0})
                 for (const uint32_t dt : {quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_K})
                     for (const bool typed_shared : {false, true})
                         for (const Dtype dtype : {Dtype::int8, Dtype::f16}) {
-                            if (ff == 544 && gt != quant::GGML_TYPE_Q4_K) continue;
+                            if ((ff == 544 || ff == 160) && gt != quant::GGML_TYPE_Q4_K) continue;
                             // Four blocks (ff 128) for the Q8_0 down alone, whose 16-lane build then holds half blocks past the row.
                             if (ff == 128 && dt != quant::GGML_TYPE_Q8_0) continue;
                             // A down's rows hold whole blocks of its type, so a K-type down has no row of 320 or 640 values in any file.
@@ -2537,8 +2537,8 @@ void moe_step_bits(Backend& g) {
                             const bool q8n = dtype == Dtype::int8 && !typed_shared && gt == quant::GGML_TYPE_Q8_0 && nin == 2048;
                             const std::string up = q8n ? step_name("up", gt) + "_n" : step_name("up", gt) + (dtype == Dtype::f16 ? "16" : ""),
                                               down = rows1 ? step_name("down1", dt) : p16 ? step_name("down", dt) + "_p16" : step_name("down", dt) + (dtype == Dtype::f16 ? "16" : "");
-                            // An odd block count (544) runs the base's ops, and so does every step at f16, which keeps main's ops until its builds match them.
-                            if (fused && ff != 544 && dtype == Dtype::int8) {
+                            // An odd block count runs the base's ops under a routed Q8_0 down, and so does every step at f16, which keeps main's ops until its builds match them.
+                            if (fused && (ff / 32 % 2 == 0 || dt != quant::GGML_TYPE_Q8_0) && dtype == Dtype::int8) {
                                 require(step.size() == 3 && step.count(route) && (step.count(up) || (!q8n && step.count(up + "_w"))) && step.count(down), "moe_step is the three fused launches, " + at);
                                 require(unkept.size() == 3 && unkept.count(route) && twins == 0, "with h's twin not kept the route launch makes it, " + at);
                             } else {

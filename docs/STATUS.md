@@ -134,6 +134,21 @@
   Greedy ids (`generate -n 128 --temp 0`) are identical to main on Flash-Next at tensor width 4 and on Qwen4 Q8_0 at tensor width 2, both `--dtype int8`. Comparison columns (other runtimes, measured hardware limit) were not measured.
 - **Left:** the pushed sums at tensor width 4 (item 2 of the Flash-Next tw4 plan, a separate branch); a width of 160 with a Q8_0 routed down still runs the base's ops.
 - **Gotchas:** an odd block count a card needs the quarter layout in any Q8_0 row the step sums, and the routed Q8_0 down's half-block rows do not give it, so the step stays refused there; a new width goes into the `moe_step_bits` list, not into a second test.
+## File-backed lookup lock split and one-slice-ahead prompt read-ahead (2026-12-08, branch perf/lookup-row-readahead on main 3e7290c0a)
+
+- **Goal:** hide file-backed lookup table read latency on multi-slice cold prompts without stalling foreground decode/verify reads or reducing KV pool capacity (`--lookup-storage file`).
+- **Done:**
+  - `WeightRows` (`src/model/weight_rows.hpp`): split `Readers::m` into `store_m` (leaf lock for hot-row lookups/publishes only, never held across file I/O), `io_m` (reader threads/windows with foreground priority yield), and `prefetch_m` (single-slot cooperative background prefetch worker reading in `kPrefetchBatch = 64`-span batches and publishing each batch into the hot-row store immediately). Added `can_prefetch()`, `prefetch(ids, count)` and `cancel_prefetch()`.
+  - `Model::prefetch_lookups` / `cancel_lookup_prefetch` (`src/model/runtime.hpp`, `src/model/passes.hpp`): computes lookup row IDs for an upcoming prompt slice and dispatches advisory prefetch; wired into `Model::prefill` / `Model::run_chunks` and `Scheduler` (`src/server/scheduler.hpp`) at admission (when busy) and after `begin_pass` for the next unread prompt slice, with cancellation on `abort_all`.
+  - No edits to `src/model/place.hpp`; host memory and KV pool budget are unchanged.
+- **Unit checks:** `llmx-weight-rows-test` PASS (`23,540` checks, direct reads 128 KiB granule), including `prefetch_checks` (store warming served from memory after file rewrite, concurrent prefetch + 4 foreground `start()` readers, cancel/supersede, `hold(0)`/`hold_all()` drain, short-file error resilience); `dead-code` and `docs` PASS.
+- **Measurements** (Qwen3.8-Flash-Next UD-Q4_K_XL, 4x MI50, `tw2`, `--dtype int8 --lookup-storage file`, ABBA `M1/B1/B2/M2`; main `0.2.1+g3e7290c0ab6d` vs candidate `0.2.1+g5ec431541a4b`):
+  - `bench --p 4096 --n 16 --r 1` (3 slices): `pp4096` mean `2157.0 -> 2282.4 tok/s` (`+5.8%`; M `2031.3`/`2282.8`, B `2227.1`/`2337.6`), `tg16` `64.88 -> 72.30 tok/s` (`+11.4%`).
+  - `serve` with `--host-cache-bytes 12g --drafter lookup,MTP --draft-max 63`: `long-cold` (`5632` prompt tok, 3 slices, `md5` 4/4 identical) ABBA mean TTFT `5.300 -> 4.162 s` (`-21.5%`; matched cold-disk pair `M1 6.506 s` vs `B2 4.392 s`, `-32.5%`); `conc-long` (`4271` tok during active decode, `md5` 4/4 identical) TTFT `3.752 -> 3.514 s` (`-6.3%`); single-slice `chat-cold` (`591` tok, `md5` 4/4 identical) flat (`68.35 -> 67.81 tok/s`). KV pool (`786432`-`788224` tok) and hot-row store (`2430 MiB`) unchanged.
+  - `serve` unique-seed cold ~6.4k prompts (no drafter, `/v1/health` `lookup_wait_ms`): M `[1974, 371]` ms (mean `1172.5 ms`) -> B `[88, 325]` ms (mean `206.5 ms`, `-82.4%`); TTFT mean `5.237 -> 4.835 s` (`-7.7%`).
+  - Deterministic no-MTP `generate` (`1400` prompt tok, `64` gen tok): 64/64 greedy token IDs byte-identical between M and B.
+- **Left:** landing qualification.
+- **Gotchas:** file storage remains bounded by the first slice's cold read and per-step decode reads on slow disks; single-slice cold prompts gain only during queue wait under load.
 
 ## Model bench's batched decode in the model's own context (2026-12-07, branch fix/fit-pass-scratch on main 84a262c69; landed with land-20261207c by fast-forward)
 

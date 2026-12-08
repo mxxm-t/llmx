@@ -1155,7 +1155,7 @@ public:
     }
 
     // Defined in model/passes.hpp, the owner of a pass and its stages.
-    void forward(ExecContext& ctx, const BatchEntry* entries, size_t n_entries);
+    void forward(ExecContext& ctx, const BatchEntry* entries, size_t n_entries, const BatchEntry* ahead = nullptr);
 
     // Passes in flight: a caller keeps several passes of different sequences in one context and runs their stages itself, so on a pipelined split every stage works while the host samples another (docs/MULTI-DEVICE.md, passes in flight).
     // Each pass's stages run in order, and passes interleave as the caller likes: each device runs the stages recorded on it in that order, and a pass keeps its own handoff buffer, logits rows and ticket.
@@ -1204,6 +1204,8 @@ public:
     // Defined in model/passes.hpp, the owner of a pass and its stages.
     void reserve_passes(ExecContext& ctx, size_t slots, size_t rows, size_t logit_rows, size_t reply_rows = 0);
     void begin_pass(ExecContext& ctx, size_t slot, const BatchEntry* entries, size_t n_entries, size_t logits_base, bool replies = false);
+    void prefetch_lookups(const uint32_t* tokens, size_t count, const uint32_t* prev = nullptr, size_t prev_count = 0) const;
+    void cancel_lookup_prefetch() const;
     void run_pass_stage(ExecContext& ctx, size_t slot, size_t s, const std::function<void()>& before_undo = {});
     void prepare_pass_stage(ExecContext& ctx, size_t slot, size_t s);
     bool record_pass_stage(ExecContext& ctx, size_t slot, size_t s, size_t layers = 0);
@@ -1528,7 +1530,8 @@ public:
             if (!pipelined_) {
                 for (size_t c = 0; c < chunks; ++c) {
                     const BatchEntry entry = chunk(c);
-                    forward(ctx_, &entry, 1);
+                    const BatchEntry next = c + 1 < chunks ? chunk(c + 1) : BatchEntry{};
+                    forward(ctx_, &entry, 1, c + 1 < chunks ? &next : nullptr);
                 }
                 return;
             }
@@ -1543,6 +1546,7 @@ public:
         try {
             scoped(0, work);
         } catch (...) {
+            cancel_lookup_prefetch();
             retire();
             rewind(s, start);
             throw;

@@ -10,11 +10,16 @@ namespace infer {
 
 // One pass over every entry: each sequence's tokens at their own positions through their own history, the logits after each wanting entry's last token landing in the context in entry order.
 // Its stages run in a row, each submitting its own work and committing the blocks of the storage it writes; a failure anywhere returns every history to where the pass found it.
-inline void Model::forward(ExecContext& ctx, const BatchEntry* entries, size_t n_entries) {
+inline void Model::forward(ExecContext& ctx, const BatchEntry* entries, size_t n_entries, const BatchEntry* ahead) {
     if (ctx.slots) throw std::logic_error("inference: a context reserved for passes runs them through begin_pass");
     if (ctx.passes.empty()) ctx.passes.resize(1);
     Pass& p = ctx.passes[0];
     begin(ctx, p, entries, n_entries);
+    if (ahead && ahead->n) {
+        const Sequence* q = ahead->seq;
+        const uint32_t* prev = q && q->formed_tail_.size() == token_width_ ? q->formed_tail_.data() : nullptr;
+        prefetch_lookups(ahead->ids, ahead->n, prev, prev ? token_width_ : 0);
+    }
     try {
         for (size_t s = 0; s < stages_.size(); ++s) run_stage(ctx, p, s);
     } catch (...) {
@@ -679,6 +684,12 @@ inline std::vector<std::chrono::steady_clock::time_point> Model::run_chunks(Exec
                 if (s == 0) {
                     const BatchEntry entry = chunk(c);
                     begin(ctx, p, &entry, 1);
+                    if (c + 1 < chunks) {
+                        const BatchEntry ahead = chunk(c + 1);
+                        const Sequence* q = ahead.seq;
+                        const uint32_t* prev = q && q->formed_tail_.size() == token_width_ ? q->formed_tail_.data() : nullptr;
+                        prefetch_lookups(ahead.ids, ahead.n, prev, prev ? token_width_ : 0);
+                    }
                     p.handoff = c % 2;
                 }
                 prepare_stage(p, s);
@@ -853,6 +864,61 @@ inline void Model::start_lookups(ExecContext& ctx, Pass& p, size_t rows) {
         }
     } catch (const std::exception&) {
         // An id the table refuses or memory the read could not take, bad_alloc included: the layer's stage starts its read again and throws there.
+    }
+}
+
+// Advise file-backed lookup tables to warm their hot-row store for an upcoming prompt slice [tokens, tokens + count) following `prev`.
+inline void Model::prefetch_lookups(const uint32_t* tokens, size_t count, const uint32_t* prev, size_t prev_count) const {
+    if (!count || !tokens) return;
+    const size_t L = plan_.layers.size();
+    bool any = false;
+    for (size_t l = 0; l < L && !any; ++l) {
+        const auto& lookup = plan_.layers[l].lookup;
+        if (lookup && home_[l][lookup->role].row_source && home_[l][lookup->role].row_source->can_prefetch()) any = true;
+    }
+    if (!any) return;
+    const size_t W = token_width_;
+    std::vector<uint32_t> previous(W, token_padding_);
+    if (W && prev && prev_count) {
+        const size_t take = std::min(prev_count, W);
+        std::copy_n(prev + (prev_count - take), take, previous.data() + (W - take));
+    }
+    backend::StateView view{};
+    view.nq = count;
+    try {
+        for (size_t l = 0; l < L; ++l) {
+            const auto& lookup = plan_.layers[l].lookup;
+            if (!lookup) continue;
+            const WeightRows* src = home_[l][lookup->role].row_source.get();
+            if (!src || !src->can_prefetch()) continue;
+            const LayerPlan& layer = plan_.layers[l];
+            const size_t group = size_t(place_.mixer_device[l]);
+            const size_t id_count = backend::size_mul(count, layer.lookup->rows);
+            std::vector<uint32_t> ids(id_count);
+            Step step{*devices_[group]->b, nullptr, nullptr, {}, count, {}, home_row(devices_[group]->member, l), layer.kind, nullptr, 1, 0, nullptr, nullptr, nullptr};
+            step.layer = int(l);
+            step.states = &view;
+            step.n_views = 1;
+            step.indices = ids.data();
+            step.indices_size = ids.size();
+            if (layer.token_history) {
+                step.tokens = tokens;
+                step.previous_tokens = previous.data();
+                step.previous_count = W;
+            }
+            arch_->lookup_ids(step);
+            src->prefetch(ids.data(), id_count);
+        }
+    } catch (const std::exception&) {
+        // Advisory prefetch swallows lookup/allocation errors; the real pass surfaces any fault.
+    }
+}
+
+inline void Model::cancel_lookup_prefetch() const {
+    const size_t L = plan_.layers.size();
+    for (size_t l = 0; l < L; ++l) {
+        const auto& lookup = plan_.layers[l].lookup;
+        if (lookup && home_[l][lookup->role].row_source) home_[l][lookup->role].row_source->cancel_prefetch();
     }
 }
 

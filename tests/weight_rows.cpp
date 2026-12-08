@@ -9,6 +9,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <chrono>
 #include <thread>
 #include <vector>
 
@@ -179,6 +180,87 @@ void store_checks(const std::filesystem::path& dir) {
 }
 
 // A whole table held in plain host memory (--lookup-storage host): read once over several chunks from an unaligned offset, counted as host bytes, then every row copied from memory.
+
+// Background prefetch warms the hot-row store, yields to foreground start() reads, handles cancel/supersede/errors and drains cleanly on hold/destruction.
+void prefetch_checks(const std::filesystem::path& dir) {
+    const size_t rows = 4096, row_bytes = quant::row_bytes(quant::GGML_TYPE_Q8_0, 160);
+    auto v1 = payload(rows, row_bytes);
+    auto v2 = v1;
+    for (auto& b : v2) b ^= 0xff;
+    const auto path = dir / "weight-rows-prefetch.bin";
+    save(path, v1);
+    auto reader = std::make_shared<const format::FileReader>(path.u8string());
+    const infer::WeightRows table(quant::GGML_TYPE_Q8_0, 160, rows, reader, 0, v1.size());
+
+    require(!table.can_prefetch(), "a table without a store should not report can_prefetch");
+    const size_t budget = infer::WeightRows::store_bytes_for(512, row_bytes);
+    table.hold(budget);
+    require(table.can_prefetch(), "a held table should report can_prefetch");
+
+    std::vector<uint32_t> pref;
+    for (uint32_t r = 0; r < 200; ++r) pref.push_back(r * 3 + 1);
+    table.prefetch(pref.data(), pref.size());
+#if !defined(_WIN32)
+    // Wait until background prefetch populates the store (36 KiB in page cache), then overwrite the file and verify every row hits memory.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    save(path, v2);
+    require(rows_of(read_now(table, pref), v1, pref, row_bytes) == pref.size(),
+            "prefetched rows were not served from the hot-row store");
+    save(path, v1);
+#endif
+
+    // Concurrent prefetch waves + foreground start() readers (both cached and uncached) must all read exact rows without races or duplicate store keys.
+    table.hold(infer::WeightRows::store_bytes_for(1024, row_bytes));
+    std::vector<uint32_t> wave1, wave2;
+    for (uint32_t r = 0; r < 400; ++r) wave1.push_back(r * 5);
+    for (uint32_t r = 0; r < 400; ++r) wave2.push_back(r * 5 + 2);
+    table.prefetch(wave1.data(), wave1.size());
+    std::vector<std::thread> threads;
+    std::vector<int> ok(4, 0);
+    for (size_t t = 0; t < ok.size(); ++t) {
+        threads.emplace_back([&, t] {
+            try {
+                for (int iter = 0; iter < 4; ++iter) {
+                    if (t == 0 && iter == 1) table.prefetch(wave2.data(), wave2.size());
+                    if (t == 0 && iter == 2) table.cancel_prefetch();
+                    std::vector<uint32_t> ids;
+                    for (uint32_t r = 0; r < 80; ++r) ids.push_back(uint32_t((r * 13 + t * 17 + iter * 7) % rows));
+                    const auto got = read_now(table, ids);
+                    if (rows_of(got, v1, ids, row_bytes) != ids.size()) return;
+                }
+                ok[t] = 1;
+            } catch (...) {}
+        });
+    }
+    for (auto& th : threads) th.join();
+    for (int k : ok) require(k == 1, "concurrent prefetch + foreground start disagreed");
+
+    // Supersede + hold(0) / hold_all() drain cleanly and disable prefetch.
+    table.prefetch(wave1.data(), wave1.size());
+    table.hold(0);
+    require(!table.can_prefetch(), "hold(0) must disable can_prefetch");
+    table.hold_all();
+    require(!table.can_prefetch(), "hold_all must disable can_prefetch");
+    table.prefetch(wave1.data(), wave1.size()); // no-op
+
+#if !defined(_WIN32)
+    // Advisory prefetch swallows I/O errors; foreground start/finish still surfaces them.
+    const auto short_path = dir / "weight-rows-prefetch-short.bin";
+    save(short_path, v1);
+    auto short_reader = std::make_shared<const format::FileReader>(short_path.u8string());
+    const infer::WeightRows short_table(quant::GGML_TYPE_Q8_0, 160, rows, short_reader, 0, v1.size());
+    short_table.hold(budget);
+    std::filesystem::resize_file(short_path, v1.size() - 1);
+    std::vector<uint32_t> bad_ids{uint32_t(rows - 1)};
+    short_table.prefetch(bad_ids.data(), bad_ids.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    bool threw = false;
+    try { read_now(short_table, bad_ids); }
+    catch (const std::runtime_error&) { threw = true; }
+    require(threw, "foreground start/finish must still report a short file read after advisory prefetch");
+#endif
+}
+
 void whole_checks(const std::filesystem::path& dir, bool direct) {
     const size_t row_bytes = quant::row_bytes(quant::GGML_TYPE_Q8_0, 160), rows = 2 * infer::WeightRows::kWholeChunk / row_bytes + 77;
     const auto v1 = payload(rows, row_bytes);
@@ -354,6 +436,7 @@ int main(int argc, char** argv) {
         }
 
         store_checks(dir);
+        prefetch_checks(dir);
         whole_checks(dir, false);
 
         // Many spans, more than the read threads, each read into its own place: a table of 600 rows asked for every third row and some twice.

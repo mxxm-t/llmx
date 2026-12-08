@@ -2991,6 +2991,114 @@ void moe_rows_bits(Backend& g) {
     if (fused) require(routes_run.size() == 10, "each of the ten route builds ran, " + std::to_string(routes_run.size()) + " did");
 }
 
+// Expert-grouped fused Q8_0 moe_step over 2 to 128 generated rows at nin 2048 against the base's ops (Backend::moe_step) bit for bit.
+void moe_grouped_q8_bits(Backend& g) {
+    const size_t nin = 2048, few = 24;
+    const bool fused = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0 && rocm_device(used[0]).caps.subgroup_size == 64;
+    struct Shape { size_t ne, k, ff; };
+    const Shape shapes[] = {{256, 8, 256}, {256, 6, 128}, {64, 8, 256}};
+    const size_t row_counts[] = {1, 2, 4, 16, 32, 64, 128};
+    const size_t max_rows = 128;
+    for (const Shape& sh : shapes) {
+        const size_t ne = sh.ne, k = sh.k, ff = sh.ff;
+        const auto spot = [&](size_t e) { return ne == 64 ? e : e / 2 + (e % 2) * (ne - 64); };
+        const std::vector<float> h0 = row_classes::values(nin, 211), noise = row_classes::values(max_rows * nin, 212, 0.25f), rgw = row_classes::values(nin, 213, 0.01f);
+        const std::vector<float> rnoise = row_classes::values(few * nin, 214, 0.02f);
+        std::vector<float> h(max_rows * nin);
+        for (size_t i = 0; i < h.size(); ++i) h[i] = h0[i % nin] + noise[i];
+        double hh = 0;
+        for (float v : h0) hh += double(v) * v;
+        std::vector<float> router(ne * nin);
+        for (size_t e = 0; e < ne; ++e)
+            for (size_t i = 0; i < nin; ++i) router[e * nin + i] = float(h0[i] * -10.0 / hh);
+        for (size_t e = 0; e < few; ++e) {
+            const size_t t = e == 10 ? 17 : e == 21 ? 20 : e;
+            const double score = 1.0 + 0.17 * double((t * 7) % few);
+            for (size_t i = 0; i < nin; ++i) router[spot(e) * nin + i] = float(h0[i] * score / hh) + rnoise[t * nin + i];
+        }
+        const std::vector<float> zero(max_rows * nin, 0.0f);
+        auto hb = g.adopt(h.data(), h.size() * 4), zb = g.adopt(zero.data(), zero.size() * 4);
+        auto rb = g.adopt(router.data(), router.size() * 4), gb = g.adopt(rgw.data(), rgw.size() * 4);
+        const auto stack = [&](size_t width, size_t rows, uint32_t seed) {
+            const std::vector<uint8_t> m = q8_matrix(width, few * rows, seed);
+            const size_t eb = quant::row_bytes(quant::GGML_TYPE_Q8_0, width, rows);
+            BufferPtr b = g.alloc(quant::row_bytes(quant::GGML_TYPE_Q8_0, width, ne * rows));
+            for (size_t e = 0; e < few; ++e) g.write(*b, spot(e) * eb, m.data() + e * eb, eb);
+            return b;
+        };
+        const BufferPtr wg = stack(nin, ff, 215), wu = stack(nin, ff, 216), wd = stack(ff, nin, 217);
+        const std::vector<uint8_t> sg = q8_matrix(nin, ff, 218), su = q8_matrix(nin, ff, 219), sd = q8_matrix(ff, nin, 220);
+        auto sgb = g.adopt(sg.data(), sg.size()), sub = g.adopt(su.data(), su.size()), sdb = g.adopt(sd.data(), sd.size());
+        for (const size_t rows : row_counts) {
+            const std::string at = "grouped Q8_0 " + std::to_string(rows) + " rows, " + std::to_string(k) + " of " + std::to_string(ne) + " experts, ff " + std::to_string(ff);
+            const size_t entries = rows * k;
+            struct Out {
+                BufferPtr scores, ids, weights, gate, up, act, sgate, sup, sact, rg, y;
+                std::vector<RowRun> scratch;
+            };
+            const auto outs = [&] {
+                return Out{g.alloc(rows * ne * 4), g.alloc(entries * 4), g.alloc(entries * 4), g.alloc(entries * ff * 4), g.alloc(entries * ff * 4), g.alloc(entries * ff * 4),
+                           g.alloc(rows * ff * 4), g.alloc(rows * ff * 4), g.alloc(rows * ff * 4), g.alloc(rows * 4), g.alloc(rows * nin * 4), {}};
+            };
+            Out o[3] = {outs(), outs(), outs()};
+            MoeShared shr[3];
+            MoeStep st[3];
+            for (int a = 0; a < 3; ++a) {
+                shr[a] = MoeShared{Projection{{quant::GGML_TYPE_Q8_0, {sgb.get(), 0}}, {o[a].sgate.get(), 0}, ff},
+                                   Projection{{quant::GGML_TYPE_Q8_0, {sub.get(), 0}}, {o[a].sup.get(), 0}, ff}, {quant::GGML_TYPE_Q8_0, {sdb.get(), 0}}, {o[a].sact.get(), 0},
+                                   Projection{{quant::GGML_TYPE_F32, {gb.get(), 0}}, {o[a].rg.get(), 0}, 1}};
+                st[a] = MoeStep{Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {o[a].scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {o[a].ids.get(), 0},
+                                {o[a].weights.get(), 0}, Projection{{quant::GGML_TYPE_Q8_0, {wg.get(), 0}}, {o[a].gate.get(), 0}, ff}, Projection{{quant::GGML_TYPE_Q8_0, {wu.get(), 0}}, {o[a].up.get(), 0}, ff},
+                                {quant::GGML_TYPE_Q8_0, {wd.get(), 0}}, {o[a].act.get(), 0}, &shr[a], zb.get(), &o[a].scratch};
+            }
+            const RowRun generated[1] = {{rows, 1}};
+            rocm_take_launches(g);
+            g.Backend::moe_step(st[0], {hb.get(), 0}, {o[0].y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
+            const auto base = rocm_take_launches(g);
+            bool glued = false;
+            for (const auto& [name, n] : base) glued = glued || (name.size() > 4 && name.compare(name.size() - 4, 4, "_glu") == 0);
+            g.moe_step(st[1], {hb.get(), 0}, {o[1].y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
+            const auto step = one_chain(rocm_take_launches(g));
+            const bool unkept_arm = rows == 2 || rows == 128;
+            std::map<std::string, size_t> unkept;
+            if (unkept_arm) {
+                g.write(*hb, 0, h.data(), rows * nin * 4);
+                rocm_take_launches(g);
+                g.moe_step(st[2], {hb.get(), 0}, {o[2].y.get(), 0}, nin, rows, {generated, 1}, Dtype::int8);
+                unkept = rocm_take_launches(g);
+            }
+            size_t step_twins = 0, unkept_twins = 0;
+            for (const auto& [name, n] : step) step_twins += name.rfind("llmx_twin", 0) == 0 ? n : 0;
+            for (const auto& [name, n] : unkept) unkept_twins += name.rfind("llmx_twin", 0) == 0 ? n : 0;
+            if (fused && rows >= 2) {
+                const std::string up_k = rows > 64 ? "llmx_moe_step_up_q8_0_g2" : "llmx_moe_step_up_q8_0_g";
+                require(step.size() == 4 && step.count("llmx_moe_step_route_g") == 1 && step.count(up_k) == 1 &&
+                        step.count("llmx_moe_step_down_q8_0_g") == 1 && step.count("llmx_moe_combine4_shared") == 1 && step_twins == 0,
+                        "grouped Q8_0 moe_step is the four expert-grouped fused launches with no twin launch, " + at);
+                if (unkept_arm)
+                    require(unkept.size() == 4 && unkept.count("llmx_moe_step_route_g") == 1 && unkept_twins == 0,
+                            "grouped Q8_0 moe_step with h twin unkept builds it in route_g, " + at);
+            }
+            for (int a = 1; a < (unkept_arm ? 3 : 2); ++a) {
+                const std::string of = std::string(a == 2 ? "h twin unkept, " : "") + at;
+                require(same(read(g, *o[0].ids, entries), read(g, *o[a].ids, entries)), "grouped ids match base, " + of);
+                require(same(read(g, *o[0].weights, entries), read(g, *o[a].weights, entries)), "grouped weights match base, " + of);
+                require(same(read(g, *o[0].scores, rows * ne), read(g, *o[a].scores, rows * ne)), "grouped scores match base, " + of);
+                require(same(read(g, *o[0].rg, rows), read(g, *o[a].rg, rows)), "grouped row_gate matches base, " + of);
+                if (!glued) {
+                    require(same(read(g, *o[0].gate, entries * ff), read(g, *o[a].gate, entries * ff)), "grouped gate matches base, " + of);
+                    require(same(read(g, *o[0].up, entries * ff), read(g, *o[a].up, entries * ff)), "grouped up matches base, " + of);
+                }
+                require(same(read(g, *o[0].act, entries * ff), read(g, *o[a].act, entries * ff)), "grouped act matches base, " + of);
+                require(same(read(g, *o[0].sgate, rows * ff), read(g, *o[a].sgate, rows * ff)), "grouped sgate matches base, " + of);
+                require(same(read(g, *o[0].sup, rows * ff), read(g, *o[a].sup, rows * ff)), "grouped sup matches base, " + of);
+                require(same(read(g, *o[0].sact, rows * ff), read(g, *o[a].sact, rows * ff)), "grouped sact matches base, " + of);
+                require(same(read(g, *o[0].y, rows * nin), read(g, *o[a].y, rows * nin)), "grouped y matches base, " + of);
+            }
+        }
+    }
+}
+
 // A one-column Q8_0 group of four to six projections in one pair launch (kernels/int16.gpu, LLMX_PAIR), each output the bits of its projection's own matmul: Inkling-2-Mini's attention groups at 2304 values and a small group at 512.
 // int8 takes the held pair build at 2304 values, and at 512, whose int8 build has no pair, a launch a three, with the same bits (`pair` and the full run).
 void pair_rows_bits(Backend& g) {
@@ -8479,6 +8587,7 @@ int main(int argc, char** argv) {
             moe_step_bits(*g);
             moe_route_bf16(*g);
             moe_rows_bits(*g);
+            moe_grouped_q8_bits(*g);
             std::cout << (failures ? "backend-rocm step: FAIL\n" : "backend-rocm step: PASS\n");
             return failures ? 1 : 0;
         }
@@ -8540,6 +8649,7 @@ int main(int argc, char** argv) {
             hc_join_bits(*g);
             moe_step_bits(*g);
             moe_rows_bits(*g);
+            moe_grouped_q8_bits(*g);
             std::cout << (failures ? "backend-rocm twins: FAIL\n" : "backend-rocm twins: PASS\n");
             return failures ? 1 : 0;
         }
@@ -8635,6 +8745,7 @@ int main(int argc, char** argv) {
         moe_route_bf16(*g);
         twin_checks::delta_step_bits(*g, rocm_device(used[0]).caps, rocm_take_launches, require);
         moe_rows_bits(*g);
+            moe_grouped_q8_bits(*g);
         walk_rows_bits(*g);
         walk_half8_combine_bits(*g);
         moe().combine4(*g);

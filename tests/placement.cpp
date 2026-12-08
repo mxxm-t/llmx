@@ -2802,6 +2802,25 @@ void stage_rounds() {
     const infer::LayerSplit on_devices = infer::split_layers(fp, pair(true), 2), on_host = infer::split_layers(fp, pair(false), 2);
     const infer::LayerSplit asked = infer::split_layers(fp, pair(false), 2, {}, std::nullopt, 1, std::nullopt, 0, 3);
     require(on_devices.rounds == 2 && on_host.rounds == 1 && asked.rounds == 3, "the stage rounds rule: a served pair of 2 * kRunLayers layers each not in two rounds, a host pair not in one, or an asked count not taken");
+    // A split placed for a server of several requests takes one round; a single request, or a server of --max-seqs 1 whatever its passes, keeps the rule.
+    auto groups = pair(true);
+    for (auto& g : groups) g.collective_per_row = 64;
+    const infer::LayerSplit served = infer::split_layers(fp, pair(true), 2, {}, std::nullopt, 3, std::nullopt, 0, 0, 16), grouped = infer::split_layers(fp, groups, 2),
+                           grouped_served = infer::split_layers(fp, groups, 2, {}, std::nullopt, 3, std::nullopt, 0, 0, 16),
+                           one_seq = infer::split_layers(fp, pair(true), 2, {}, std::nullopt, 3, std::nullopt, 0, 0, 1);
+    const auto deep = tiny_qwen(16 * K, 2 * 128, true);
+    const infer::ModelWeights deep_views = infer::gguf_weights(deep);
+    const infer::Footprint deep_fp = infer::footprint(deep_views, infer::plan_model(deep_views), options);
+    std::vector<infer::DeviceBudget> four(4);
+    for (size_t d = 0; d < 4; ++d) {
+        four[d].name = std::string(1, (char)('a' + d));
+        four[d].serves = {1, 1, 1, 1};
+        four[d].serves[d] = 0;
+    }
+    const infer::LayerSplit single4 = infer::split_layers(deep_fp, four, 2), served4 = infer::split_layers(deep_fp, four, 2, {}, std::nullopt, 5, std::nullopt, 0, 0, 16),
+                           one_seq4 = infer::split_layers(deep_fp, four, 2, {}, std::nullopt, 5, std::nullopt, 0, 0, 1);
+    require(served.rounds == 1 && grouped.rounds == 2 && grouped_served.rounds == 1 && single4.rounds == 4 && served4.rounds == 1 && one_seq.rounds == 2 && one_seq4.rounds == 4,
+            "the stage rounds rule: a split for a server of several requests not in one round, a server of one request with several passes not by kRunLayers, or a single request's split on devices or tensor groups not by kRunLayers");
     require(on_devices.stages[0].runs == std::vector<std::pair<int, int>>{{0, K}, {2 * K, K}} && on_devices.stages[1].runs == std::vector<std::pair<int, int>>{{K, K}, {3 * K, K}},
             "two rounds of a served pair do not interleave the devices' runs");
     // Every device sends a residual in every round, the last device's first round too, a pass's two buffers each (Model::ensure).

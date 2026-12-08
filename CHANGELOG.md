@@ -123,6 +123,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `llmx logits` reserves KV for its prompt, not the whole context, which ran Qwen3-8B out of memory on a Radeon VII ([CLI](docs/src/cli-main.md)).
 - A request paused inside a block on a hybrid model and evicted to host memory comes back without recomputing its history ([Server](docs/SERVER.md)).
 - `serve` drafting no longer switches itself off after a slow pass ([server](docs/SERVER.md)).
+
+- A DeepSeek-V4.1 DFly2 sidecar on a tensor group is refused at load, before any output, not at the first draft ([USAGE](docs/USAGE.md)).
 - `bench --model --seqs N` no longer runs out of device memory at long prompts ([CLI](docs/src/cli-main.md)).
 - An idle `serve` no longer holds its lock while it takes host cache memory ahead, which kept new requests waiting up to 42 s ([server](docs/src/server.md)).
 - Decode over two R9700 cards on Windows no longer runs at the idle clock ([Vulkan backend](docs/src/backends-vulkan.md)).

@@ -237,6 +237,8 @@ struct ModelPlan {
     size_t draft_window = 0;
     // Whether a draft call's rows attend causally; a non-causal drafter's rows each see the whole block (KVView::causal).
     bool draft_causal = true;
+    // Whether the drafter runs on a tensor group; shard::check_plan refuses a width above 1 for one that does not, at load.
+    bool draft_groups = true;
     // The positions at a history's start the drafter keeps no row for, which its views carry (KVView::first) and its pooled groups count from.
     size_t draft_first = 0;
     // A paired drafter's target layer for each stage, none where it keeps its own cache: a stage's parts read that layer's KV and state views of the history on the head's device, as they stand (DraftStep).

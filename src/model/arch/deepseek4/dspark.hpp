@@ -315,6 +315,7 @@ inline void DeepSeek41::plan_dfly2(const TensorIndex& tensors, ModelPlan& p, Lay
     p.draft_block = A - 1;
     p.draft_anchor = 1;
     p.draft_causal = false;
+    p.draft_groups = false;
     p.draft_window = W;
     p.draft_sums = 2 * stages;
     p.draft_pairs.assign(c.taps.begin(), c.taps.end());
@@ -350,7 +351,7 @@ inline void DeepSeek41::dfly2_draft(const DraftStep& s) const {
     const Config& c = cfg_;
     const size_t E = size_t(c.n_embd), H = size_t(c.hc_count), R = s.rows, B = s.ids, A = B + 1, n = backend::size_mul(R, A), stages = size_t(c.n_nextn), sums = 2 * stages;
     const size_t T = size_t(c.index_top_k), heads = size_t(c.n_head), residual = H * E, carried = residual + stages * T;
-    if (s.width > 1) throw std::runtime_error("inference: the DFly2 drafter does not run on a tensor group yet");
+    if (s.width > 1) throw std::logic_error("inference: DFly2 drafts on no tensor group, which shard::check_plan refuses at load (ModelPlan::draft_groups)");
     if (s.stride != R || A != size_t(c.draft_block) || (s.phase >= 0 && size_t(s.phase) >= sums + B) || !s.prev_rows)
         throw std::logic_error("inference: a DFly2 draft is one block call over its sequences, reading their carried rows");
     using Lookup = DraftStep::Lookup;

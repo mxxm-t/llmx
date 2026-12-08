@@ -62,6 +62,14 @@
 - **Left:** nothing; no user-visible change, so no CHANGELOG line.
 - **Gotchas:** a new wave64-only tile kernel added to `TILE_KERNELS` fails `wave_findings` until it is listed in `WAVE64_TILES`.
 
+## DFly2 refused on a tensor group at load (2026-12-08, branch fix/dfly2-group-refusal-up-front on main bbffe43e9)
+
+- **Goal:** `generate`, `chat` and `serve` with a DFly2 sidecar at `--tensor-width` above 1 refuse at load, before any output; main refused only at the first draft call, after printing the first pick (land-20261208's follow-up).
+- **Done:** `ModelPlan::draft_groups` (true by default) says whether the drafter runs on a tensor group; DFly2's plan sets it false, and `shard::check_plan`, which both the fit and the model's load call, refuses a width above 1 with "a tensor width of N does not run this model's drafter". The draft step's old refusal is now an internal `logic_error`.
+  Failing test first: `llmx-arch-deepseek4-test --dfly2-split` loads the pair on a group of two CPUs and requires that refusal (the suite's `deepseek4` on the CPU runs it), and `dfly2_group_refused` requires it and an empty stdout from `generate` on a device group.
+- **Left:** gates (CPU CTest, focused test on main and on the change, `docs` and `dead-code`), then the stack.
+- **Gotchas:** the CLI check runs only on two devices at tensor width 2, since the command line lists a CPU once; the CPU check is the C++ tool's.
+
 ## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
 ## backend-rocm busy times under host load (2026-11-25, INKCORE11, branch tests/busy-wait-calibration on main 63657ff21)
 

@@ -90,7 +90,7 @@ inline std::vector<Span> spans(const Role& role, size_t width, size_t member) {
 }
 
 // Whether a model of `plan` over `views` splits at `width`: each role's tensor by its declaration, every section by its units, and on the column axis every member's span on whole blocks of its storage type, refused by name otherwise.
-// A state layer's saved row the width does not divide, and an embedded drafter's block as a layer's, are refused likewise.
+// A state layer's saved row the width does not divide, an embedded drafter's block as a layer's, and a drafter that runs on no group (ModelPlan::draft_groups) are refused likewise.
 inline void check_plan(const ModelPlan& plan, const std::vector<TensorView>& views, size_t width) {
     if (!width) throw std::logic_error("shard: a group of no members");
     if (width == 1) return;
@@ -99,6 +99,7 @@ inline void check_plan(const ModelPlan& plan, const std::vector<TensorView>& vie
     for (const LayerPlan& layer : plan.layers)
         for (const Role& role : layer.roles) split = split || role.shard.axis != Axis::none;
     if (!split) throw std::runtime_error("inference: a tensor width of " + std::to_string(width) + " needs layers that split a role over the group, and this model's split none");
+    if (plan.drafter && !plan.draft_groups) throw std::runtime_error("inference: a tensor width of " + std::to_string(width) + " does not run this model's drafter");
     auto each = [&](const std::vector<Role>& roles) {
         for (const Role& role : roles) {
             if (!role.tensor || role.shard.axis == Axis::none) continue;

@@ -137,7 +137,7 @@ Such a kernel reads its own code into L2 at entry, before its first loads: port.
 The bound is either an asm label at the kernel's last statement (`GPU_CODE_END`, read by `GPU_CODE_PREFETCH`) or, where the compiler does not place that statement last, the empty hidden function `GPU_CODE_STOP` defines right after the kernel (read by `GPU_CODE_PREFETCH_TO`), whose lines end at the kernel's symbol end exactly; no read passes the kernel's end.
 CUDA has no read of a kernel's own code, so there the macros give 0 and place nothing.
 The kernels that take it: `llmx_delta_step` and its row build, attention's lanes builds `llmx_attention_rel_lanes_g3` and `_g4`, `llmx_route_step_f32` and `_bf16` (end label), `llmx_conv_ring_mix4`, `llmx_conv_ring_sum` and `llmx_query_mix4`, and the Q4_K 8-bit prompt tiles `llmx_q4_k_tile8`, `llmx_q4_kt_tile8` and `llmx_q4_k_routed_tile8` in both int16 modules (stop function, line blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x of at most 1024), which a prompt pass finds cold behind the other tile kernels and the weights streamed since their last call; the others are described with their kernels (Kernel notes, below).
-The CTest `rocm-isa` holds every bound on every built target, the tiles in `int16.hipfb` and on gfx906 in `int16dot.hipfb` (docs/TESTS.md).
+The CTest `rocm-isa` holds every bound on every built target, the tiles in `int16.hipfb` and on gfx906 in `int16dot.hipfb`, except `llmx_q4_kt_tile8`, which only wave64 targets build and gfx1151 does not (docs/TESTS.md).
 Measured results, wins and the places it lost (a warm norm, the held Q8_0 products, the pre-expert chain) are in docs/DEVICE-TUNING.md.
 
 ## Kernel notes

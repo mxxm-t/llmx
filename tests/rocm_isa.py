@@ -14,6 +14,8 @@ KERNELS = ["llmx_delta_step", "llmx_attention_rel_lanes_g3", "llmx_attention_rel
 TILE_KERNELS = ["llmx_q4_k_tile8", "llmx_q4_kt_tile8", "llmx_q4_k_routed_tile8"]
 TILE_BUNDLES = ["int16.hipfb", "int16dot.hipfb"]
 WAVE32 = ["gfx1151"]
+# The lt8 tile reads the Q4_K repack, which only wave64 targets build.
+WAVE64_TILES = ["llmx_q4_kt_tile8"]
 INT16_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "backends", "gpu", "kernels", "int16.gpu")
 # Those bounded by a stop function after the kernel, whose prefetch ends at the symbol end exactly.
 STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"] + TILE_KERNELS
@@ -792,7 +794,7 @@ def planted():
 
 
 def tile_kernels(t):
-    return TILE_KERNELS
+    return [k for k in TILE_KERNELS if t not in WAVE32 or k not in WAVE64_TILES]
 
 
 def wave64_only(text, name):

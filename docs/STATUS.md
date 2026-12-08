@@ -54,6 +54,14 @@
 - **Left:** nothing for this change; it landed with the landing stack land-20261208b, whose gates are recorded there (Landing stack land-20261208b, below).
 - **Gotchas:** a pairing rule that admits a released file must still refuse what changes the target's text handling; the types the tokenizer reads alike are the only ones that may differ.
 
+## rocm-isa reads gfx1151 for what it builds (2026-12-08, branch ci/isa-gfx1151-q4kt on main bbffe43e9; lands by fast-forward)
+
+- **Goal:** the CTest `rocm-isa` passes on a ROCm build for every target; it failed with "gfx1151 int16.hipfb: 0 llmx_q4_kt_tile8 symbols" on main fc1adf9a2 and later.
+- **Cause:** `llmx_q4_kt_tile8` reads the Q4_K repack, which only wave64 targets build (`#if GPU_WAVE == 64` in `int16.gpu`), and gfx1151 is wave32; the test asked every target the int16 bundle holds for it. The test was wrong, not the build: no gfx1151 path launches the lt8 tile.
+- **Done:** `tile_kernels` leaves `llmx_q4_kt_tile8` out for gfx1151, and `wave_findings` reads the source guard and fails any kernel the test reads on a wave32 target that the source builds for wave64 alone; the first commit has that check failing on main.
+- **Left:** nothing; no user-visible change, so no CHANGELOG line.
+- **Gotchas:** a new wave64-only tile kernel added to `TILE_KERNELS` fails `wave_findings` until it is listed in `WAVE64_TILES`.
+
 ## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
 
 - **Goal:** a user's Qwen3.8-Flash-Next serve on four MI50s read every pass's rows of its 28.8 GB lookup table from the file, and `auto` does the same wherever no device holds the table, as at `--layer-shares 1,1`; by owner decision 2026-12-07 `auto` keeps a table on the devices whenever it fits there beside the fitted KV budget (the Qwen4 Q8_0 serve on two MI50s stays on the devices), else holds it whole in host memory where the host's free memory less `--host-cache-bytes` holds it, else reads it from the file.

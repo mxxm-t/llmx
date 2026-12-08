@@ -1596,7 +1596,7 @@ struct Bits {
         return acc[0];
     }
 
-    // A Q8_0 int8 decode call of 2 to 16 columns against each column computed alone, bit for bit, by the build it names, over rows of 1024 values (one block step a lane) and 2560 (several).
+    // A Q8_0 int8 decode call of 2 to 128 columns against each column computed alone, bit for bit, by the build it names, over rows of 1024 values (one block step a lane) and 2560 (several).
     // The build each column count and output count takes is listed in docs/TESTS.md (backend-rocm).
     void q8_columns_bits_at(Backend& g, size_t nin) {
         const size_t edge = size_t(4) * profile_of(g).row_four_waves_per_cu * caps.compute_units;
@@ -1604,43 +1604,63 @@ struct Bits {
         // The rule is rows_a_cluster at a whole subgroup and a cap of four.
         require(rows_a_cluster(caps, edge - 1, caps.subgroup_size, 4, waves) < 4 && rows_a_cluster(caps, edge, caps.subgroup_size, 4, waves) == 4,
                 "rows_a_cluster at a whole subgroup takes four rows from row_build's edge on and fewer one row below it");
-        const size_t big = std::max<size_t>(edge, 4097);
+        const size_t big = std::max<size_t>(edge, 4097), most = 128;
         const std::vector<uint8_t> w = q8_matrix(nin, big, 27);
         auto wb = g.adopt(w.data(), w.size());
-        const std::vector<float> x = row_classes::values(nin * 16, 28);
+        const std::vector<float> x = row_classes::values(nin * most, 28);
         std::vector<BufferPtr> xs;
-        for (size_t c = 0; c < 16; ++c) xs.push_back(g.adopt(x.data() + c * nin, nin * 4));
+        for (size_t c = 0; c < most; ++c) xs.push_back(g.adopt(x.data() + c * nin, nin * 4));
         // The output past a call's columns holds a sentinel, which the build's padding columns must not overwrite.
-        const std::vector<float> fill(big * 16, -12345.0f);
-        auto xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(big * 16 * 4);
-        for (const size_t n : {size_t(33), edge - 1, edge, big})
+        const std::vector<float> fill(big * most, -12345.0f);
+        auto xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(big * most * 4);
+        // One call's Q8_0 kernels by name, its output past its columns, and every column against the one-column call.
+        const auto call = [&](size_t n, size_t cols, const std::string& what) {
+            const RowRun rr{cols, 1};
+            g.write(*yb, 0, fill.data(), n * most * 4);
+            launches(g);
+            g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, n, cols, {&rr, 1}, Dtype::int8);
+            std::map<std::string, size_t> ran;
+            for (const auto& [k, v] : launches(g))
+                if (k.rfind("llmx_q8_0", 0) == 0) ran[k] = v;
+            const std::vector<float> y = read(g, *yb, n * most);
+            require(std::memcmp(y.data() + n * cols, fill.data(), n * (most - cols) * 4) == 0, what + ": the output past its columns unchanged");
+            bool ok = true;
+            for (size_t c = 0; c < cols; ++c) {
+                const RowRun one{1, 1};
+                g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xs[c].get(), 0}, {yb.get(), 0}, nin, n, 1, {&one, 1}, Dtype::int8);
+                const std::vector<float> y1 = read(g, *yb, n);
+                ok = ok && std::memcmp(y1.data(), y.data() + c * n, n * 4) == 0;
+            }
+            require(ok, what + ": every column the one-column call's bits");
+            return ran;
+        };
+        for (const size_t n : {size_t(33), edge - 1, edge, big}) {
+            const std::string r4 = n >= edge ? "_r4" : "";
             for (size_t cols = 2; cols <= 16; ++cols) {
                 if (cols > 8 && cols < 16 && n != big) continue;
-                const RowRun rr{cols, 1};
-                g.write(*yb, 0, fill.data(), n * 16 * 4);
-                launches(g);
-                g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, n, cols, {&rr, 1}, Dtype::int8);
+                const std::string what = "a Q8_0 int8 decode call of " + std::to_string(cols) + " columns, " + std::to_string(n) + " outputs";
                 std::string ran;
-                for (const auto& [k, v] : launches(g))
-                    if (k.rfind("llmx_q8_0", 0) == 0) ran += k;
-                const std::vector<float> y = read(g, *yb, n * cols);
+                for (const auto& [k, v] : call(n, cols, what)) ran += k;
                 // 9 and 10 columns take the 11-column build (docs/STATUS.md, ROCm wide decode columns).
                 const size_t build = cols <= 2 ? 2 : cols <= 4 ? 4 : cols <= 8 ? 8 : std::max<size_t>(cols, 11);
                 const bool four = build == 2 || build == 4 || build == 8 || build == 16;
-                const std::string want = "llmx_q8_0_half8_" + std::to_string(build) + (four && n >= edge ? "_r4" : "");
-                const std::string what = "a Q8_0 int8 decode call of " + std::to_string(cols) + " columns, " + std::to_string(n) + " outputs";
+                const std::string want = "llmx_q8_0_half8_" + std::to_string(build) + (four ? r4 : "");
                 require(ran == want, what + " runs " + want + " (ran " + ran + ")");
-                const std::vector<float> past = read(g, *yb, n * 16);
-                require(std::memcmp(past.data() + n * cols, fill.data(), n * (16 - cols) * 4) == 0, what + ": the output past its columns unchanged");
-                bool ok = true;
-                for (size_t c = 0; c < cols; ++c) {
-                    const RowRun one{1, 1};
-                    g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xs[c].get(), 0}, {yb.get(), 0}, nin, n, 1, {&one, 1}, Dtype::int8);
-                    const std::vector<float> y1 = read(g, *yb, n);
-                    ok = ok && std::memcmp(y1.data(), y.data() + c * n, n * 4) == 0;
-                }
-                require(ok, what + ": every column the one-column call's bits");
             }
+            // Past 16 columns one launch takes every 16-column chunk, a last chunk of 9 to 15 columns inside it, and 1 to 8 columns left over their own build.
+            for (const size_t cols : std::initializer_list<size_t>{17, 24, 25, 31, 32, 33, 48, 64, 100, 127, 128}) {
+                const std::string what = "a Q8_0 int8 decode call of " + std::to_string(cols) + " columns, " + std::to_string(n) + " outputs";
+                std::map<std::string, size_t> ran = call(n, cols, what);
+                const size_t tail = cols % 16;
+                const bool one = cols / 16 > 1 || tail > 8;
+                const std::string wide = "llmx_q8_0_half8_16y" + r4, chunk = "llmx_q8_0_half8_16" + r4;
+                size_t total = 0;
+                for (const auto& kv : ran) total += kv.second;
+                const size_t want = 1 + (tail > 0 && tail <= 8);
+                require(ran[wide] == (one ? 1u : 0u) && ran[chunk] == (one ? 0u : 1u) && total == want,
+                        what + " runs " + (one ? wide : chunk) + " once and " + std::to_string(want) + " launches in all");
+            }
+        }
     }
 
     void q8_columns_bits(Backend& g) {

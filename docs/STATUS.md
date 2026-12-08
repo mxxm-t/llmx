@@ -92,6 +92,30 @@
 - **Left:** lands with the next landing stack; the measured build 698df8cb7 differs from this commit in docs, three comments and message only.
 - **Gotchas:** one value with low bits in the router or the row gate keeps `llmx_moe_step_route_j4` for good; whole-token tok/s on the rig cannot see a 1% change, so time a decode kernel of this size by its device time in `bench --profile`.
 
+## Q8_0 hyper-connection overlap and 2 to 128 column coverage (2026-12-08, branch perf/hc-q8-overlap-rows on main bbffe43e9)
+
+- **Goal:** overlap the Q8_0 hyper-connection mix/join grid barriers across independent column/stream work and extend `llmx_hc_mix_q8c` with a folded pending inject from 2 to 8 columns up to 128 columns (eliminating `llmx_hc_mix8`'s 128-VGPR spills across batched decode and speculative verify passes, and joining one-row Q4_K inject into `llmx_hc_join_q4_k`).
+- **Done:** `hc_mix_q8`, `hc_join_q8` and `hc_mix_q8c` (`src/backends/gpu/kernels/int16.gpu`) overlap barrier waits with independent work and fold pending residual injects into `llmx_hc_mix_q8c` over 2 to 128 columns (`kHcQ8WideCols = 128` in `src/backends/gpu/kernels/shapes.h`); `backend_core.hpp` routes 2 to 128 Q8_0 columns through `llmx_hc_mix_q8c` and joins one-row Q4_K inject into `llmx_hc_join_q4_k`. `tests/backend_rocm.cpp` extends `hyper_mix_bits` to 2 to 128 columns with folded inject and one-row Q4_K join, and `tests/rocm_isa.py` checks `llmx_hc_mix_q8c` with allowed SGPR-to-VGPR lane spills (`0` scratch, `0` vector spills).
+- **Checked:** `rocm-isa` fails on `main` and passes on head (`0` scratch, `0` vector spills on `gfx906`); CTest `backend-rocm twins` (including `hyper_mix_bits` 2 to 128 columns + `hc_take_late`) PASS on MI50; Qwen4-35B-A3B Q8_0 and Q4_K_M greedy IDs match `main` identically; all `serve` cells have 1 unique reply MD5 across all 9 arms, and all `d16k_v63` lookup-verify runs produce identical generated text across all arms; `dead-code` and `docs` pass.
+- **Measured (Qwen4-35B-A3B Q8_0, two MI50s, ROCm, tensor width 2, `--dtype int8`, 3 rotated rounds per cell comparing `M` `0.2.1+ge52dfb0208de` sha `c5679850fc92367c` [code-identical to `bbffe43e9`], `B` `0.2.1+gd095727d81cd` sha `fbf7c9d109af07d3` [code-identical to head], and same-file layout control `C` `0.2.1+gc9f9a4c919b6` sha `0b8a23e02e7f4e25`; host load logged throughout, all samples retained):**
+
+  | cell | M (med, tok/s) | C (med, tok/s) | B (med, tok/s) | B vs M | B vs C | notes |
+  |---|---:|---:|---:|---:|---:|---|
+  | `serve c1` (p512, 256t) | 125.30 | 125.50 | 126.90 | +1.28% | +1.12% | 3/3, md5 1/1 |
+  | `serve c2` (p512, 256t) | 195.80 | 195.60 | 194.00 | -0.92% | -0.82% | B r3 load spike 167.1 (other 2: 196.8, 194.0); md5 1/1 |
+  | `serve c4` (p512, 256t) | 291.20 | 292.20 | 287.40 | -1.30% | -1.64% | md5 1/1 |
+  | `serve c8` (p512, 256t) | 377.00 | 374.50 | 380.10 | +0.82% | +1.50% | md5 1/1 |
+  | `bench s16` (`x16 tg64`) | 400.15 | 401.18 | 446.63 | +11.62% | +11.33% | 3/3 |
+  | `bench s32` (`x32 tg64`) | 402.25 | 402.37 | 419.30 | +4.24% | +4.21% | |
+  | `b512` `pp512` / `tg128` | 2585.34 / 135.98 | 2556.29 / 134.54 | 2597.92 / 138.49 | +0.49% / +1.85% | +1.63% / +2.94% | |
+  | `b2048` `pp2048` / `tg128` | 3387.39 / 114.79 | 3378.90 / 105.86 | 3353.93 / 106.13 | -0.99% / -7.54% | -0.74% / +0.26% | heavy host load ~45-50 on C and B |
+  | `d2200` `pp64` / `tg128` | 954.98 / 122.00 | 947.96 / 122.14 | 940.22 / 123.43 | -1.55% / +1.17% | -0.82% / +1.06% | |
+  | `d16k_s1` (`tg32 @ d16384`) | 111.43 | 112.41 | 114.86 | +3.08% | +2.18% | |
+  | `d16k_draft63` (`tg8 @ d16384`) | 109.09 | 106.32 | 106.46 | -2.41% | +0.13% | B r1 host pause 2.55 at load 50.44 (other 2: 107.99, 106.46) |
+  | `d16k_v63` (17136t + lookup63 `tg64`) | 33.30 | 33.01 | 34.53 | +3.71% | +4.60% | 2/2 matched rounds, identical output text |
+
+- **Left:** follow-up `perf/hc-q8-wide-rows` replaces the 16 to 128 column path with a 4-kernel barrier-free path for an additional +7.6 to +13.4% at 32 to 128 rows.
+
 ## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
 ## backend-rocm busy times under host load (2026-11-25, INKCORE11, branch tests/busy-wait-calibration on main 63657ff21)
 

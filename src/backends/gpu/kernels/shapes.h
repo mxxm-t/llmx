@@ -87,5 +87,7 @@ constexpr unsigned terms_parts(unsigned n, unsigned parts, unsigned groups) { re
 constexpr unsigned kHcQ8NormBlocks = 28;
 // The columns and the low rank at most of llmx_hc_mix_q8c, hc_mix_q8c (kernels/int16.gpu), which the host's hc_q8_fits and column count hold to.
 constexpr unsigned kHcQ8Cols = 8, kHcQ8Low = 256;
+// The columns at most of one llmx_hc_mix_q8c launch, whose stream roles loop over the blocks past the down blocks (kernels/int16.gpu, hc_mix_q8c).
+constexpr unsigned kHcQ8Rows = 128;
 
 }  // namespace gpu_shape

@@ -13,6 +13,8 @@ KERNELS = ["llmx_delta_step", "llmx_attention_rel_lanes_g3", "llmx_attention_rel
 # The int16 modules' kernels that prefetch their code, in the plain module on every target and in the dot module on gfx906.
 TILE_KERNELS = ["llmx_q4_k_tile8", "llmx_q4_kt_tile8", "llmx_q4_k_routed_tile8"]
 TILE_BUNDLES = ["int16.hipfb", "int16dot.hipfb"]
+WAVE32 = ["gfx1151"]
+INT16_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "backends", "gpu", "kernels", "int16.gpu")
 # Those bounded by a stop function after the kernel, whose prefetch ends at the symbol end exactly.
 STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"] + TILE_KERNELS
 # The fused hyper-connection mixes of one and of 2 to 8 columns, built in the int16 modules, read their code to a stop function too and hold no scratch.
@@ -789,6 +791,37 @@ def planted():
     return bad
 
 
+def tile_kernels(t):
+    return TILE_KERNELS
+
+
+def wave64_only(text, name):
+    """Whether the kernel's definition in the source sits inside an `#if GPU_WAVE == 64` region."""
+    stack = []
+    for line in text.splitlines():
+        w = line.strip()
+        if w.startswith("#if"):
+            stack.append(w)
+        elif w.startswith("#else") and stack:
+            stack[-1] = "#else of " + stack[-1]
+        elif w.startswith("#endif") and stack:
+            stack.pop()
+        elif "void" in w and (" " + name + "(") in w:
+            return any(c.replace(" ", "") == "#ifGPU_WAVE==64" for c in stack)
+    return False
+
+
+def wave_findings():
+    """A kernel read on a wave32 target must be one the source builds there."""
+    text = open(INT16_SRC, encoding="utf-8").read()
+    found = []
+    for t in WAVE32:
+        for k in tile_kernels(t):
+            if wave64_only(text, k):
+                found.append("%s: %s is built for wave64 alone and is read on a wave32 target" % (t, k))
+    return found
+
+
 def main():
     if len(sys.argv) != 3:
         print("usage: rocm_isa.py <build>/generated/rocm <ROCm llvm bin dir>")
@@ -797,6 +830,11 @@ def main():
     bad = planted()
     if bad:
         print("FAIL planted cases not reported right: %s" % ", ".join(bad))
+        return 1
+    wave = wave_findings()
+    for why in wave:
+        print("FAIL " + why)
+    if wave:
         return 1
     bundle = os.path.join(gen, "f32.hipfb")
     tool = lambda n: os.path.join(bin_dir, n)
@@ -844,7 +882,7 @@ def main():
             mco = os.path.join(tmp.name, t + "-" + file + ".co")
             subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + path, "--targets=" + triple, "--output=" + mco], check=True)
             msym = subprocess.run([tool("llvm-readelf"), "-s", mco], capture_output=True, text=True, check=True).stdout
-            for kernel in TILE_KERNELS:
+            for kernel in tile_kernels(t):
                 fails += read_kernel(tool, mco, msym, t + " " + file, kernel, lambda d, s, n: prefetch_finding(d, s, n, 0), "code prefetch to the kernel's end")
         for kernel, want in WIDTHS.items():
             why = width_finding(notes, kernel, want)

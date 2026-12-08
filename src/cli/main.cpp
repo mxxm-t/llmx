@@ -885,18 +885,22 @@ void Drafts::attach(const infer::LoadedModel& loaded, const ExecOptions& exec, b
     proposer = std::make_unique<infer::spec::DraftModel>(*beside->model, lookup_first);
 }
 
+// The history a prompt's command holds, which the fit budgets in place of the context (PlacementRequest::histories): the text's tokens, raw or in the chat template, encoded into `ids`, and `more` after them.
+// An image prompt has none, since its tokens are known only once its encoder reads it, so its fit budgets the whole context.
+std::function<size_t(const infer::LoadedModel&)> prompt_history(const std::string& prompt, bool as_chat, bool images, size_t more, std::vector<uint32_t>& ids) {
+    if (images) return {};
+    return [&prompt, as_chat, more, &ids](const infer::LoadedModel& l) {
+        ids = l.tok->encode(as_chat ? chat_prompt(l.chat, prompt) : prompt);
+        return ids.size() + more;
+    };
+}
+
 int cmd_generate(const std::string& model_path, const std::string& prompt, bool as_chat, const infer::GenParams& gp, const ExecOptions& exec,
                  Drafts& drafts, const Images& images = {}) {
     const std::vector<std::string> image_bytes = images.read("generate");
     const bool progress = show_progress(exec);
-    // A text prompt's history is its tokens and -n more, which the fit budgets in place of the context; an image's tokens are known only once its encoder reads it.
     std::vector<uint32_t> text_ids;
-    std::function<size_t(const infer::LoadedModel&)> history;
-    if (image_bytes.empty())
-        history = [&](const infer::LoadedModel& l) {
-            text_ids = l.tok->encode(as_chat ? chat_prompt(l.chat, prompt) : prompt);
-            return text_ids.size() + (size_t)gp.max_tokens;
-        };
+    const auto history = prompt_history(prompt, as_chat, !image_bytes.empty(), (size_t)gp.max_tokens, text_ids);
     const auto loaded = open_model(model_path, exec, progress, exec.threads, drafts.logit_rows(), 0, exec.verbose, nullptr, 0, 0, false, 0, drafts.mark_rows(), drafts.embedded, drafts.file, {},
                                    std::nullopt, {}, true, history, image_bytes.empty() ? std::string() : images.mmproj, images.max_tokens);
     bpe::Tokenizer& tok = *loaded->tok;
@@ -978,19 +982,19 @@ struct LogitsRun {
     std::unique_ptr<infer::LoadedModel> loaded;
     infer::ImagePrompt turn;
 };
+// The --then-ids file is read and its ids counted before the load, which budgets them, and checked against the model's vocabulary after it.
 LogitsRun open_logits(const std::string& model_path, const std::string& text, bool as_chat, const ExecOptions& exec, const std::string& then_ids, const Images& images) {
     const std::vector<std::string> image_bytes = images.read("logits");
+    const std::string then_text = then_ids.empty() ? std::string() : read_text_file(then_ids, "logits");
     LogitsRun run;
+    const auto history = prompt_history(text, as_chat, !image_bytes.empty(), token_ids(then_text, size_t(1) << 32).size(), run.turn.ids);
     run.loaded = open_model(model_path, exec, false, exec.threads, 0, 0, exec.verbose, nullptr, 0, 0, false, 0, 0, false, {}, {}, std::nullopt, {},
-                            false, {}, image_bytes.empty() ? std::string() : images.mmproj, images.max_tokens);
+                            false, history, image_bytes.empty() ? std::string() : images.mmproj, images.max_tokens);
     const infer::LoadedModel& loaded = *run.loaded;
     loaded.chat.refuse_image_text(text);
     if (!image_bytes.empty()) run.turn = image_turn(loaded, images, image_bytes, text);
-    else run.turn.ids = loaded.tok->encode(as_chat ? chat_prompt(loaded.chat, text) : text);
-    if (!then_ids.empty()) {
-        const std::vector<uint32_t> more = token_ids(read_text_file(then_ids, "logits"), loaded.model->n_vocab());
-        run.turn.ids.insert(run.turn.ids.end(), more.begin(), more.end());
-    }
+    const std::vector<uint32_t> more = token_ids(then_text, loaded.model->n_vocab());
+    run.turn.ids.insert(run.turn.ids.end(), more.begin(), more.end());
     if (run.turn.ids.empty()) throw std::runtime_error("logits: empty prompt");
     return run;
 }

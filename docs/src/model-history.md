@@ -46,8 +46,10 @@ The blocks, slots and holds these operations move are `model/kv_cache.hpp`'s ([K
 - On a tensor group each member's storage is copied on its own, its KV blocks and the state slot of its own heads; `restore_host` takes the blocks from the pool on the group's first member, before the others, which copy into the same blocks.
 - On a tensor group a rerun runs on each member over the inputs that member saved, at its share of each width, with no sum.
 - `save_host(sequence, length, out, limit)` and `restore_host(host)`: a
-  history's first `length` tokens, whole blocks of every storage, copied
-  into a `HostHistory` in host memory and back (`docs/SPECULATIVE.md`,
+  history's first `length` tokens, whole blocks of every storage on a model
+  without a state, and on one with a state also a length inside a block, whose
+  tail block is copied with the whole ones and restored as the history's last,
+  copied into a `HostHistory` in host memory and back (`docs/SPECULATIVE.md`,
   section 2, Host tier): each KV storage's blocks, read through
   `BlockKVStorage`'s buffers in runs of consecutive blocks, and on a model
   that keeps a state its checkpoint's slot, which must be at `length`, from

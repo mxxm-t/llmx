@@ -477,13 +477,40 @@ public:
         std::vector<size_t> need = pools_.blocks_for(kGrowth.entry(history_tokens(*r), r->params_.until_limit, (size_t)r->params_.max_tokens, r->gen_.size()));
         size_t shared = 0;
         size_t d = own_donor(*r);
-        const bool take = d < donors_.size();
         const Request* from = nullptr;
         // A message boundary is pinned while room is made, so nothing that room drops is the one chosen, and renewed once the request is admitted.
         struct Unpin {
             uint64_t& id;
             ~Unpin() { id = 0; }
         } unpin{pinned_bound_};
+        std::vector<uint64_t> skip;
+        // A host copy goes back to the devices as a donor of its own and the question is asked again; a request finding no room waits, at most kWaitBound, rather than computing rows a copy holds (P2), a job never.
+        const auto promoted = [&](size_t h, size_t tokens, const char* what) -> std::optional<bool> {
+            // A job takes spare device time as it takes spare room: its promotion's copies run on the requests' stream, so it waits while a request runs (docs/SERVER.md, Protocol).
+            if (r->job_ && requests(active)) return std::nullopt;
+            // A copy whose parts are still queued is promoted in a later round, so the round never waits for them; its parts report as they run, which wakes it (a review ruling of 2026-10-30).
+            // On a model that keeps a state the restore reads the copy's token tail on the host, so the copy must also have retired on its devices, which the round looks at again a millisecond on (next_disk_bound).
+            if (!model_.host_settle(host_[h].history, false)) return std::nullopt;
+            if (model_.keeps_state() && !model_.copies_retired(host_[h].history.tickets)) {
+                promotion_waits_ = true;
+                return std::nullopt;
+            }
+            bool room = true;
+            const uint64_t id = host_[h].id;
+            if (promote(active, h, r->job_, &room, r)) return true;
+            if (!room && !r->job_ && waits_for_room(*r, tokens, what)) return std::nullopt;
+            skip.push_back(id);
+            return false;
+        };
+        // A pause inside a block left the request's own copy in host memory, which nothing else forks: it is promoted and taken back whole.
+        for (size_t h = 0; d == donors_.size() && r->donor_ && h < host_.size(); ++h)
+            if (host_[h].own && host_[h].id == r->donor_) {
+                const std::optional<bool> p = promoted(h, host_[h].history.length, "its own copy in host memory");
+                if (!p) return false;
+                if (*p) d = own_donor(*r);
+                break;
+            }
+        const bool take = d < donors_.size();
         if (!take) {
             const auto ask = asked(*r);
             const std::vector<uint32_t>& mine = ask.first;
@@ -496,27 +523,8 @@ public:
                 if (r->job_ && source && a->seq_.in_flight() && !a->classes_.empty() && shareable(*r, a->job_ ? a->prompt_ : history(*a), a->classes_, a->seq_) > held) return false;
             }
             // The holder serving most is used, and one that fails is passed over and the question asked again, once a holder (docs/CACHE-PLAN.md, section 4).
-            std::vector<uint64_t> skip;
             for (;;) {
                 const Served s = served(mine, own, r.get(), &active, skip, &hashes);
-                // A host copy goes back to the devices as a donor of its own and the question is asked again; a request finding no room waits, at most kWaitBound, rather than computing rows a copy holds (P2), a job never.
-                const auto promoted = [&](size_t h, size_t tokens, const char* what) -> std::optional<bool> {
-                    // A job takes spare device time as it takes spare room: its promotion's copies run on the requests' stream, so it waits while a request runs (docs/SERVER.md, Protocol).
-                    if (r->job_ && requests(active)) return std::nullopt;
-                    // A copy whose parts are still queued is promoted in a later round, so the round never waits for them; its parts report as they run, which wakes it (a review ruling of 2026-10-30).
-                    // On a model that keeps a state the restore reads the copy's token tail on the host, so the copy must also have retired on its devices, which the round looks at again a millisecond on (next_disk_bound).
-                    if (!model_.host_settle(host_[h].history, false)) return std::nullopt;
-                    if (model_.keeps_state() && !model_.copies_retired(host_[h].history.tickets)) {
-                        promotion_waits_ = true;
-                        return std::nullopt;
-                    }
-                    bool room = true;
-                    const uint64_t id = host_[h].id;
-                    if (promote(active, h, r->job_, &room, r)) return true;
-                    if (!room && !r->job_ && waits_for_room(*r, tokens, what)) return std::nullopt;
-                    skip.push_back(id);
-                    return false;
-                };
                 if (s.kind == Served::Kind::host) {
                     if (!promoted(s.index, s.tokens, "a copy in host memory")) return false;
                     continue;
@@ -531,7 +539,7 @@ public:
                         if (std::find(skip.begin(), skip.end(), donors_[i].id) == skip.end() && holds(bound, donors_[i].tokens, donors_[i].classes, donors_[i].seq.length())) k = i;
                     if (k == donors_.size()) {
                         for (size_t h = 0; h < host_.size(); ++h)
-                            if (std::find(skip.begin(), skip.end(), host_[h].id) == skip.end() && holds(bound, host_[h].tokens, host_[h].classes, host_[h].history.length)) {
+                            if (!host_[h].own && std::find(skip.begin(), skip.end(), host_[h].id) == skip.end() && holds(bound, host_[h].tokens, host_[h].classes, host_[h].history.length)) {
                                 if (!promoted(h, s.tokens, "a copy in host memory under a message boundary")) return false;
                                 break;
                             }
@@ -707,6 +715,7 @@ public:
             Donor d;
             d.id = id = ++donor_ids_;
             d.back = back;
+            d.own = least != 0;
             d.tokens.assign(h.begin(), h.begin() + (std::ptrdiff_t)std::min(h.size(), held));
             d.classes = clip(r->classes_, held);
             d.tails = tails_below(r->tails_, r->media_, held);
@@ -717,8 +726,8 @@ public:
             for (Donor& o : donors_) o.superseded = o.superseded || (r->paused_as_ && o.on_host == r->paused_as_);
             donors_.push_back(std::move(d));
             moved(Move::parked);
-            // A donor holding a block that no copy can take (copy_length 0) is counted and said; by construction only a request paused inside a block, usable for its own take-back alone, makes one.
-            if (held >= model_.kv_block_tokens() && !copy_length(donors_.back())) {
+            // A donor holding a block that no copy can take (copy_length 0) is counted and said; a paused request's own inside a block is copied whole for its take-back alone (tail_length).
+            if (held >= model_.kv_block_tokens() && !copy_length(donors_.back()) && !tail_length(donors_.back())) {
                 ++uncopyable_;
                 std::fprintf(stderr, "server: cache: a donor of %zu tokens whose checkpoint no copy can take: it stays on the devices only\n", held);
             }
@@ -779,7 +788,7 @@ public:
         if (const auto by = to.by.lock(); by && by->cancel_.load() && !by->admission_) return false;
         const auto holds = [&](const std::vector<uint32_t>& t) { return t.size() >= to.tokens.size() && std::equal(to.tokens.begin(), to.tokens.end(), t.begin()); };
         return std::any_of(donors_.begin(), donors_.end(), [&](const Donor& d) { return holds(d.tokens); }) ||
-               std::any_of(host_.begin(), host_.end(), [&](const HostDonor& h) { return holds(h.tokens); }) ||
+               std::any_of(host_.begin(), host_.end(), [&](const HostDonor& h) { return !h.own && holds(h.tokens); }) ||
                std::any_of(active.begin(), active.end(), [&](const std::shared_ptr<Request>& a) { return !a->job_ && holds(a->prompt_); });
     }
     // Whether job j may take `fresh` blocks and still leave free the room of each kept conversation it gave way to (docs/SERVER.md, Protocol); under the lock.
@@ -1220,6 +1229,7 @@ private:
         const Request* promoted_for = nullptr;   // the request its promotion was for, the one that may take or fork it while its copies land
         bool superseded = false;      // a job's donor holds what its conversation's next turn needs, so this one is kept only while room allows, as a regenerate's
         bool back = false;            // its conversation came back: the request it holds, or the one a job read the reply of, forked a history a tier kept
+        bool own = false;             // a paused request's own (Cache::park with `least`), or promoted from its own copy inside a block (HostDonor::own)
         size_t keep = std::numeric_limits<size_t>::max();   // what its next turn's ids share with it, past which nothing is copied or written (trim)
         mutable std::vector<std::string> digests;   // as HostDonor::digests, of what its cache holds
         std::vector<ImageTail> tails;               // its images' last rows (Request::tails_)
@@ -1245,6 +1255,7 @@ private:
         infer::HostHistory history;
         bool superseded = false;   // as Donor::superseded
         bool back = false;         // as Donor::back
+        bool own = false;          // a paused request's own copy ending inside a block (tail_length), which only that request takes back, whole
         uint64_t disk = 0;         // the file that makes the same history whole on disk (DiskTier::on_disk), 0 while part of it is not there
         mutable std::vector<std::string> digests;   // its whole blocks' digests, once asked for (digests_of)
         bool from_disk = false;    // read back from disk, so a promotion of it completes a restore from disk
@@ -1279,6 +1290,7 @@ private:
     bool host_room_for(size_t bytes, const Rank& above);
     bool holds(const Boundary& b, const HeldTokens& t, const std::vector<RowClass>& classes, size_t held) const;
     size_t copy_length(const Donor& d) const;
+    size_t tail_length(const Donor& d) const;
     bool write_back(Donor& d, bool beside = false, std::shared_ptr<const infer::HostPending>* pending = nullptr, std::vector<backend::Ticket>* tickets = nullptr);
     bool written_soon(bool boundary, uint64_t id) const;
     void drop_host(size_t i);
@@ -1827,10 +1839,10 @@ inline void Cache::host_pressure() {
     host_growing_ = !freed && now >= host_quiet_ && now >= grow_after_;
 }
 
-// A resumed request's own donor, the one its pause left, when nothing has evicted it; donors_.size() when there is none.
+// A resumed request's own donor, the one its pause left or one promoted from its own copy inside a block, when nothing has evicted it; donors_.size() when there is none.
 inline size_t Cache::own_donor(const Request& r) const {
     for (size_t d = 0; r.donor_ && d < donors_.size(); ++d)
-        if (donors_[d].id == r.donor_) return d;
+        if (donors_[d].id == r.donor_ || (donors_[d].own && donors_[d].on_host == r.donor_)) return d;
     return donors_.size();
 }
 
@@ -2053,7 +2065,7 @@ inline Cache::Rank Cache::rank(const HostDonor& h) const {
 
 inline Cache::Rank Cache::rank(const Boundary& b) const {
     const bool rows = std::any_of(donors_.begin(), donors_.end(), [&](const Donor& d) { return holds(b, d.tokens, d.classes, d.seq.length()); }) ||
-                      std::any_of(host_.begin(), host_.end(), [&](const HostDonor& h) { return holds(b, h.tokens, h.classes, h.history.length); });
+                      std::any_of(host_.begin(), host_.end(), [&](const HostDonor& h) { return !h.own && holds(b, h.tokens, h.classes, h.history.length); });
     return {b.superseded || b.disk || !rows || b.tail ? 0 : b.back ? 2 : 1, b.used};
 }
 
@@ -2139,6 +2151,8 @@ inline Cache::Served Cache::served_of(const uint32_t* tokens, size_t size, const
     }
     for (size_t h = 0; h < host_.size(); ++h) {
         const HostDonor& x = host_[h];
+        // A copy inside a block is its paused request's own alone (enter).
+        if (x.own) continue;
         const size_t len = x.history.length;
         holders.push_back({Served::Kind::host, h, &x.tokens, len, &x.classes, model_.keeps_state() ? std::optional<size_t>(len) : std::nullopt, passed(x.id)});
     }
@@ -2150,7 +2164,7 @@ inline Cache::Served Cache::served_of(const uint32_t* tokens, size_t size, const
     const auto rows = [&](size_t i) {
         const Boundary& b = bounds_[i];
         return std::any_of(donors_.begin(), donors_.end(), [&](const Donor& d) { return !passed(d.id) && holds(b, d.tokens, d.classes, d.seq.length()); }) ||
-               std::any_of(host_.begin(), host_.end(), [&](const HostDonor& h) { return !passed(h.id) && holds(b, h.tokens, h.classes, h.history.length); });
+               std::any_of(host_.begin(), host_.end(), [&](const HostDonor& h) { return !h.own && !passed(h.id) && holds(b, h.tokens, h.classes, h.history.length); });
     };
     const ReuseAsked q{tokens, size, held, &classes, hashes && hashes->size() >= size / bt ? hashes->data() : nullptr, self && model_.keeps_state()};
     Served best = reuse_answer(
@@ -2195,7 +2209,8 @@ inline void Cache::note_miss(const Request& r, size_t shared) {
     };
     std::vector<HeldHistory> held;
     for (const Donor& d : donors_) held.push_back({&d.tokens.ids(), alike_of(d.classes), state_of(model_.checkpoint(d.seq))});
-    for (const HostDonor& h : host_) held.push_back({&h.tokens.ids(), alike_of(h.classes), state_of(h.history.length)});
+    for (const HostDonor& h : host_)
+        if (!h.own) held.push_back({&h.tokens.ids(), alike_of(h.classes), state_of(h.history.length)});
     for (const Boundary& b : bounds_) held.push_back({&b.tokens.ids(), alike_of(b.classes), state_of(b.state.length)});
     last_miss_ = reuse_miss(r.prompt_, shared, held, model_.kv_block_tokens(), r.spans_);
     ++misses_;
@@ -2241,6 +2256,13 @@ inline size_t Cache::copy_length(const Donor& d) const {
         n = kept && *kept <= n && *kept % bt == 0 ? *kept : 0;
     }
     return n;
+}
+
+// A paused request's own donor whose checkpoint ends inside a block, past what copy_length takes: its whole history, tail block and all, copied for its own take-back alone (HostDonor::own); 0 otherwise.
+inline size_t Cache::tail_length(const Donor& d) const {
+    if (!d.own || d.superseded || !model_.keeps_state() || copy_length(d)) return 0;
+    const std::optional<size_t> kept = model_.checkpoint(d.seq);
+    return kept && *kept == d.seq.length() && *kept == d.tokens.size() && *kept <= d.keep && *kept % model_.kv_block_tokens() ? *kept : 0;
 }
 
 // What write_back does with a copy of `n` tokens ranked `mine`, the one owner of whether a copy is kept: the room it takes below its own rank, and host memory for its new slabs.
@@ -2294,11 +2316,13 @@ inline Cache::HostRoom Cache::host_room(size_t n, const Rank& mine, size_t tails
 // Whether the copy was enqueued, its pending record and tickets then in `pending` and `tickets` where given, taken before anything else can drop the entry.
 inline bool Cache::write_back(Donor& d, bool beside, std::shared_ptr<const infer::HostPending>* pending, std::vector<backend::Ticket>* tickets) {
     if (!host_cap_ || d.superseded) return false;
-    const size_t n = copy_length(d);
+    const size_t whole = copy_length(d), n = whole ? whole : tail_length(d);
     if (!n) return false;
+    // A copy inside a block (tail_length) has no files on disk.
+    const auto on_disk = [&] { return whole && disk_ && disk_->on_disk(digests(d), model_.kv_block_tokens(), n, model_.keeps_state()); };
     // A donor that leaves with no copy is lost unless its files are whole on disk.
     const auto uncopied = [&] {
-        if (disk_ && !disk_->on_disk(digests(d), model_.kv_block_tokens(), n, model_.keeps_state())) lost();
+        if (disk_ && !on_disk()) lost();
     };
     for (size_t i = 0; i < host_.size(); ++i) {
         const HostDonor& h = host_[i];
@@ -2318,10 +2342,10 @@ inline bool Cache::write_back(Donor& d, bool beside, std::shared_ptr<const infer
     if (plan.why == HostRoom::Why::larger) {
         // Too large for the host tier: it is kept only where its files are already whole on disk, and otherwise lost, which is counted and said.
         uncopied();
-        const bool whole = disk_ && disk_->on_disk(digests(d), model_.kv_block_tokens(), n, model_.keeps_state());
+        const bool written = on_disk();
         // Whole on disk, a conversation that came back is read back to the devices by a job once room is spare, so its next turn waits for no read.
-        if (whole && d.back && !stopping_) restore_later(d.tokens, n);
-        if (whole) moved(Move::not_to_host);
+        if (written && d.back && !stopping_) restore_later(d.tokens, n);
+        if (written) moved(Move::not_to_host);
         else gone(d.tokens, Move::not_to_host, held_below(d.tokens, d.classes, n, d.id), n, "server: a history of %zu tokens left the devices with no copy: %.1f MiB is more than the host tier holds%s\n", n, (double)model_.host_bytes(n) / (1 << 20), disk_ ? " and its files were not yet whole on disk" : "");
         return false;
     }
@@ -2358,6 +2382,7 @@ inline bool Cache::write_back(Donor& d, bool beside, std::shared_ptr<const infer
     try {
         h.id = d.id ? d.id : ++donor_ids_;
         h.back = d.back;
+        h.own = !whole;
         // The copy takes the donor's last use, not its own making, so the ranking keeps its place.
         h.used = d.used;
         h.tokens.assign(d.tokens.begin(), d.tokens.begin() + (std::ptrdiff_t)n);
@@ -2405,7 +2430,8 @@ inline void Cache::drop_host(size_t i) {
     // A superseded copy is no loss, a newer one of its conversation standing for it.
     const bool gone = !host_[i].disk && !host_[i].superseded;
     if (gone) lost();
-    if (gone && disk_ && !stopping_) this->gone(host_[i].tokens, Move::host_lost, 0, host_[i].history.length, "server: cache: a copy of %zu tokens left host memory with no file\n", host_[i].history.length);
+    // A paused request's own copy inside a block never has a file, so its drop is no loss of the disk tier's.
+    if (gone && disk_ && !stopping_ && !host_[i].own) this->gone(host_[i].tokens, Move::host_lost, 0, host_[i].history.length, "server: cache: a copy of %zu tokens left host memory with no file\n", host_[i].history.length);
     // Without a disk tier the copy is a restore point gone all the same, given with its history so a loss is told from work never done.
     else if (gone && !stopping_) this->gone(host_[i].tokens, Move::host_dropped, 0, host_[i].history.length);
     else moved(Move::host_dropped);
@@ -2516,7 +2542,7 @@ inline const std::vector<std::string>& Cache::digests(const Donor& d) const { re
 // Under the lock.
 inline void Cache::refresh_disk() {
     const size_t bt = model_.kv_block_tokens();
-    for (HostDonor& h : host_) h.disk = disk_->on_disk(digests(h), bt, h.history.length, model_.keeps_state());
+    for (HostDonor& h : host_) h.disk = h.own ? 0 : disk_->on_disk(digests(h), bt, h.history.length, model_.keeps_state());
     for (Boundary& b : bounds_) b.disk = disk_->state_on_disk(digests(b), bt, b.state.length);
 }
 
@@ -2620,7 +2646,8 @@ inline void Cache::flush_disk(const Lines& lines, std::condition_variable& cv) {
     for (const Donor& d : donors_)
         said(digests(d), std::min(d.seq.length(), d.tokens.size()) / bt * bt,
              d.superseded ? "superseded by a newer copy of its conversation" : !copy_length(d) ? "its checkpoint no copy can take" : flush_reason, "on the devices");
-    for (const HostDonor& h : host_) said(digests(h), h.history.length, h.superseded ? "superseded by a newer copy of its conversation" : flush_reason, "in host memory");
+    for (const HostDonor& h : host_)
+        if (!h.own) said(digests(h), h.history.length, h.superseded ? "superseded by a newer copy of its conversation" : flush_reason, "in host memory");
     sync_disk();
 }
 
@@ -2638,7 +2665,7 @@ inline uint64_t Cache::unwritten_bytes() const {
     for (const Donor& d : donors_)
         if (!d.superseded) add(digests(d), std::min(d.seq.length(), d.tokens.size()) / bt * bt, true);
     for (const HostDonor& h : host_)
-        if (!h.superseded) add(digests(h), h.history.length, true);
+        if (!h.superseded && !h.own) add(digests(h), h.history.length, true);
     for (const Boundary& b : bounds_) add(digests(b), b.state.length, false);
     return bytes;
 }
@@ -2665,7 +2692,7 @@ inline bool Cache::write_owed() {
             if (b.id == id && !b.disk && !b.superseded) return write_from(b);
     } else {
         for (const HostDonor& h : host_)
-            if (h.id == id && !h.disk && !h.superseded) return write_from(h);
+            if (h.id == id && !h.disk && !h.superseded && !h.own) return write_from(h);
     }
     return false;
 }
@@ -2733,7 +2760,7 @@ inline bool Cache::flush_one(std::vector<uint64_t>& tried, bool beyond) {
         // With `beyond`, only the device donors the host tier cannot keep (beyond_host), each asked until it is whole on disk or refused, then left in `tried` while it lives.
         if (beyond || first) continue;
         for (size_t i = host_.size(); i-- > 0;)
-            if (!host_[i].disk && !host_[i].superseded && host_[i].back == back && write_from(host_[i])) return true;
+            if (!host_[i].disk && !host_[i].superseded && !host_[i].own && host_[i].back == back && write_from(host_[i])) return true;
         for (size_t i = bounds_.size(); back && i-- > 0;)
             if (!bounds_[i].disk && write_from(bounds_[i])) return true;
     }
@@ -3282,7 +3309,7 @@ inline void Cache::write_ahead() {
     if (!disk_->can_write()) return;
     size_t unwritten = 0;
     for (const HostDonor& h : host_)
-        if (!h.disk && !h.superseded) unwritten += h.history.held;
+        if (!h.disk && !h.superseded && !h.own) unwritten += h.history.held;
     for (const Boundary& b : bounds_)
         if (!b.disk) unwritten += b.state.held;
     if (unwritten <= host_cap_ / 4 * 3) return;
@@ -3292,7 +3319,7 @@ inline void Cache::write_ahead() {
                 if (b.id == id && !b.disk && !b.superseded && write_from(b)) return;
         } else {
             for (const HostDonor& h : host_)
-                if (h.id == id && !h.disk && !h.superseded && write_from(h)) return;
+                if (h.id == id && !h.disk && !h.superseded && !h.own && write_from(h)) return;
         }
     }
 }
@@ -3367,6 +3394,7 @@ inline bool Cache::promote(const std::vector<std::shared_ptr<Request>>& active, 
     }
     d.id = ++donor_ids_;
     d.on_host = h->id;
+    d.own = h->own;
     d.tails = h->tails;
     d.promoted_for = r.get();
     d.back = h->back;

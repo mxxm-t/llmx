@@ -28,6 +28,27 @@
 - **Gates:** Windows Release build with Vulkan, `--version` llmx 0.2.1+g7648cf8664e1 (the head differs from it by one CHANGELOG line); CTest 124 of 125 first run, `vulkan-lifetime` failed its hold timing at `-j4` beside other work and passed alone under the Radeon VII lock; suite `docs,dead-code` pass; `llmx logits` of Qwen3-8B-Q8_0 on the Radeon VII exits 0 where main 3e7290c0a fails; landing_gate ids against main on Qwen3-0.6B-Q8_0 (vulkan:0, auto) every row SAME, 8B generate SAME at 8 and 2158 tokens, 8B logits main fails and the fix prints them. It lands by fast-forward.
 - **Left:** a follow-up: `build_fitted` (src/model/place.hpp) could rebuild with fewer KV tokens when the default whole-context budget fails to allocate, so a command without a history degrades rather than fails where a driver overstates its budget; not done here.
 - **Gotchas:** `perplexity` also opens its model without a history and so budgets the whole context; its windows of `--ctx-size` would be its history, a follow-up not taken here.
+## A paused request's own copy inside a block (2026-12-08, branch fix/cache-tail-copy on main 3e7290c0a)
+
+- **Goal:** on a model that keeps a state, a request paused inside a block and evicted had no host copy (`copy_length` takes whole blocks), so its resume recomputed its whole history; `resumed_by_fork` at the 550th pass recomputed 851 tokens on main.
+- **Done:** `Model::save_host` and `restore_host` take a length inside a block on a model with a state, copying the tail block with the whole ones (docs/src/model-history.md). The cache copies a paused request's own donor whole (`tail_length`, `Donor::own`, `HostDonor::own`), and `enter` promotes that copy and takes it back whole; no lookup, boundary, reuse miss or disk write reads it (docs/SERVER.md, docs/src/server.md). Tests: `host_tail_round_trip` in `llmx-arch-qwen35-test`, the qwen4exp host snapshot cut inside a block, `resumed_by_fork` at passes 50 and 550.
+- **Gates** (gated head 4c458cb4a, whose tree differs from this branch head in two shortened comments, one in history.hpp and one in server_spec.cpp; main 3e7290c0a; builds of both are `0.2.1+g4c458cb46bdc` and `0.2.1+g3e7290c0ab6d`; gate containers had 4 CPUs, Vulkan runs one MI50 each, renderD128 to renderD134, never renderD137):
+
+  | check | result |
+  |---|---|
+  | failing test first, on main | `host_tail_round_trip` (3 checks), the qwen4exp cut inside a block and `resumed_by_fork` at pass 550 (851 tokens recomputed) fail on main 3e7290c0a and pass on the fix |
+  | `llmx-arch-qwen35-test`, `reference-consumer`, `llmx-server-spec-test` | pass; server-spec 160739 checks, `resumed_by_fork` at 550 recomputes 0 tokens |
+  | CTest, CPU build | 95 of 95 pass, every skip listed |
+  | CTest, Vulkan build | 124 of 124 pass in two runs, tests 1 to 117 (117 passed, none skipped) and 117 to 124 (8 passed); one run's 1450 s limit ended it as test 118 started |
+  | suite `server` on an MI50 with `--device vulkan:0` | PASS in 193.8 s, 0 skips |
+  | server-spec three times, CPU | pass all three |
+  | Qwen3-0.6B Q8_0 against main, greedy ids, logits, per-token, lookup, 4 short prompts and a 2158-token prompt | SAME in every line on cpu f32, cpu auto, vulkan:0 f16 and vulkan:0 auto |
+  | `docs` and `dead-code` on this head (CPU build of 4c458cb4a, as only comments differ) | both PASS, 0 findings |
+  | share3b check (share3b b48dca2b with this change's two commits cherry-picked in a scratch clone, conflicts in server_spec.cpp, TESTS.md and STATUS.md resolved to the new test) | `resumed_by_fork` recomputes 0 tokens at pass 50 with a 641-token b prompt and at pass 550 |
+
+  No per-pass code changes, so no timing round was taken: the change is in `Model::save_host`, `restore_host` and the cache's eviction and promotion, which run at a pause and a resume.
+- **Left:** the PR, labeled ready for stack178; SHARE6's reshaping of `resumed_by_fork` to avoid the recompute is no longer needed once this lands.
+- **Gotchas:** an own host copy keeps the request's donor id; its promoted device donor takes a new id and is found by `own_donor` through `on_host`.
 
 ## Model bench's batched decode in the model's own context (2026-12-07, branch fix/fit-pass-scratch on main 84a262c69; landed with land-20261207c by fast-forward)
 

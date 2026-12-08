@@ -305,7 +305,7 @@ inline std::vector<size_t> Model::host_copy_bytes(size_t length, bool blocks, si
     for (size_t i = 0; i < devices_.size(); ++i) {
         const Device& d = *devices_[i];
         if (const auto* st = blocks ? dynamic_cast<const backend::BlockKVStorage*>(d.storage.get()) : nullptr)
-            bytes[i] = (length - first) / st->block_tokens() * st->total_block_bytes();
+            bytes[i] = (backend::blocks_for(length, st->block_tokens()) - first / st->block_tokens()) * st->total_block_bytes();
         if (state && d.states)
             for (size_t l = 0; l < d.states->layers(); ++l) bytes[i] = backend::size_add(bytes[i], d.states->slot_bytes(l));
         if (state && d.carry && state_layers_) bytes[i] += carry_bytes(plan_);
@@ -502,7 +502,7 @@ inline void Model::settled_whole(const HostHistory& h) {
     if (!h.error.empty()) throw std::runtime_error("inference: a copy to host memory failed (" + h.error + ")");
 }
 
-// The history's first `length` tokens (whole blocks of every storage) copied to host memory, with its checkpoint's slot at `length` on a model that keeps a state; without `blocks` only the state is copied.
+// The history's first `length` tokens copied to host memory (whole blocks of every storage, or on a model that keeps a state any length, with its checkpoint's slot at `length`); without `blocks` only the state is copied.
 // Slabs stay within `limit` and the host's reserve and `out` is whole or released on failure; with `defer` the device parts go to the stages' threads (copy_out) and `out` is whole once host_settle has taken them.
 inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_t limit, bool blocks, const Defer& defer, bool beside) {
     settle(s, "a copy to host memory");
@@ -515,7 +515,7 @@ inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_
     if (!blocks && !state_layers_) throw std::logic_error("inference: a state alone copied to host memory on a model whose layers keep none");
     for (const Device* d : storages_) {
         if (!dynamic_cast<const backend::BlockKVStorage*>(d->storage.get())) throw std::runtime_error("inference: a KV storage that cannot be copied to host memory");
-        if (length % d->b->kv_layout().block_tokens) throw std::logic_error("inference: a copy to host memory takes whole blocks of the history");
+        if (!state_layers_ && length % d->b->kv_layout().block_tokens) throw std::logic_error("inference: a copy to host memory takes whole blocks of the history");
     }
     HostHistory h;
     if (defer) {
@@ -532,7 +532,7 @@ inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_
             }
             if (const auto* st = blocks ? dynamic_cast<const backend::BlockKVStorage*>(d.storage.get()) : nullptr) {
                 const int32_t* b = s.kv_[(size_t)d.storage_index].view(nullptr).blocks;
-                ids[i].assign(b, b + length / st->block_tokens());
+                ids[i].assign(b, b + backend::blocks_for(length, st->block_tokens()));
             }
         }
         copy_out(h, fresh, std::move(ids), std::move(tail), tail_at, state_layers_ ? s.kept_.slot() : 0, true, defer, beside);
@@ -549,7 +549,7 @@ inline void Model::save_host(Sequence& s, size_t length, HostHistory& out, size_
             if (token_width_ && i == stages_[token_stage_].device)
                 span.tokens(token_tails_.data() + s.kept_.slot() * token_width_, token_width_, h.device_bytes[i] - token_width_ * sizeof(uint32_t));
             auto* st = blocks ? dynamic_cast<backend::BlockKVStorage*>(d.storage.get()) : nullptr;
-            if (st) span.blocks(*st, s.kv_[(size_t)d.storage_index].view(nullptr).blocks, length / st->block_tokens());
+            if (st) span.blocks(*st, s.kv_[(size_t)d.storage_index].view(nullptr).blocks, backend::blocks_for(length, st->block_tokens()));
             if (d.states) span.slot(*d.states, s.kept_.slot());
             // An embedded drafter's carried row goes with the checkpoint it sits beside, so the history promoted back drafts as one never evicted.
             if (d.carry && state_layers_) span.copy(*d.carry, s.kept_.slot() * carry_bytes(plan_), carry_bytes(plan_));
@@ -619,7 +619,7 @@ inline std::vector<HostRange> Model::host_ranges(const HostHistory& h, size_t fi
     for (size_t i = 0; i < devices_.size(); ++i) {
         const auto* st = dynamic_cast<const backend::BlockKVStorage*>(devices_[i]->storage.get());
         if (!st) continue;
-        const size_t bt = st->block_tokens(), held = (h.length - h.first) / bt, skip = (first - h.first) / bt, n = (length - first) / bt;
+        const size_t bt = st->block_tokens(), held = backend::blocks_for(h.length, bt) - h.first / bt, skip = (first - h.first) / bt, n = (length - first) / bt;
         if (first % bt || length % bt) throw std::logic_error("inference: a range of a host history takes whole blocks");
         size_t at = 0;
         for (size_t l = 0; l < st->layers(); ++l)
@@ -639,7 +639,7 @@ inline std::vector<HostRange> Model::host_state_ranges(const HostHistory& h) con
     for (size_t i = 0; i < devices_.size(); ++i) {
         size_t blocks = 0;
         if (const auto* st = h.blocks ? dynamic_cast<const backend::BlockKVStorage*>(devices_[i]->storage.get()) : nullptr)
-            blocks = (h.length - h.first) / st->block_tokens() * st->total_block_bytes();
+            blocks = (backend::blocks_for(h.length, st->block_tokens()) - h.first / st->block_tokens()) * st->total_block_bytes();
         if (h.device_bytes[i] > blocks) out.push_back(HostRange{i, blocks, h.device_bytes[i] - blocks});
     }
     return out;
@@ -788,7 +788,7 @@ inline Sequence Model::restore_host(HostHistory& h, const Defer& defer) {
             if ((st || d.states) && h.slabs[i].empty()) throw std::logic_error("inference: a host history of another layout");
             if (!st) continue;
             // A tensor group's members copy into the blocks its first member, before them, took from the pool they share.
-            const size_t n = h.length / st->block_tokens();
+            const size_t n = backend::blocks_for(h.length, st->block_tokens());
             KVSequence& kv = s.kv_[(size_t)d.storage_index];
             if (!d.member) kv.prepare(h.length);
             const int32_t* blocks = kv.view(nullptr).blocks;
@@ -817,7 +817,7 @@ inline Sequence Model::restore_host(HostHistory& h, const Defer& defer) {
                 span.tokens(token_tails_.data() + slot * token_width_, token_width_, h.device_bytes[i] - token_width_ * sizeof(uint32_t));
             if (st) {
                 // A tensor group's members copy into the blocks its first member, before them, took from the pool they share.
-                const size_t n = h.length / st->block_tokens();
+                const size_t n = backend::blocks_for(h.length, st->block_tokens());
                 KVSequence& kv = s.kv_[(size_t)d.storage_index];
                 if (!d.member) kv.prepare(h.length);
                 const int32_t* blocks = kv.view(nullptr).blocks;

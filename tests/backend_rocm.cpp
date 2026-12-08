@@ -3453,7 +3453,7 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
         Dtype dt = Dtype::int8;
     };
     // Widths of a multiple of 1280 mix under the entry rule (hc_entry_rows), so the widest shapes here sit just beside it, and Q4_K rows take the same launches with the row kernels' bits (k_rows at the row's cluster).
-    // A Q8_0 column that hc_q8_fits takes is one llmx_hc_mix_q8 launch and 2 to 8 such columns one llmx_hc_mix_q8c launch; Q8_0 rows of an odd block count run the chain, whose rows take the quarter order (docs/src/backends-gpu.md).
+    // A Q8_0 column that hc_q8_fits takes is one llmx_hc_mix_q8 launch and 2 to 128 such columns one llmx_hc_mix_q8c launch; Q8_0 rows of an odd block count run the chain, whose rows take the quarter order (docs/src/backends-gpu.md).
     const Shape shapes[] = {{4, 2304, 320, true}, {4, 2304, 320, false}, {2, 512, 64, true}, {2, 256, 64, true}, {4, 2048, 256, true}, {4, 512, 64, true}, {4, 2048, 256, false},
                             {4, 576, 64, true}, {4, 2048, 288, true}, {4, 384, 32, true}, {3, 352, 64, true}, {4, 2048, 256, true, quant::GGML_TYPE_Q4_K}, {4, 2048, 256, false, quant::GGML_TYPE_Q4_K}, {2, 512, 256, true, quant::GGML_TYPE_Q4_K},
                             {4, 2048, 256, true, quant::GGML_TYPE_Q4_K, Dtype::f16}, {4, 2048, 256, false, quant::GGML_TYPE_Q4_K, Dtype::f16},
@@ -3461,7 +3461,7 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
     // The fused mix runs on a 64-lane wave at int8 alone (hyper_mix's fit); other waves and the f16 class run the chain, which those calls must then launch.
     const bool wave64 = rocm_device(used[other ? 1 : 0]).caps.subgroup_size == 64;
     for (const Shape& sh : shapes)
-        for (size_t rows : {1, 2, 3, 4, 5, 8, 9, 13, 16}) {
+        for (size_t rows : {1, 2, 3, 4, 5, 8, 9, 13, 16, 64, 128, 129}) {
             const size_t width = sh.streams * sh.dim, nout = 64;
             const bool q8 = sh.type == quant::GGML_TYPE_Q8_0, fuses = wave64 && sh.dt == Dtype::int8 && (!q8 || (width / 32 % 2 == 0 && sh.low / 32 % 2 == 0));
             const std::vector<uint8_t> down = q8 ? q8_matrix(width, sh.low, 151) : typed_matrix(sh.type, width, sh.low, 151),
@@ -3502,19 +3502,20 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             const auto alone = rocm_take_launches(g);
             size_t launches = 0, wanted = 0;
             for (const auto& [k, v] : fused) launches += k.rfind("llmx_hc_mix", 0) == 0 ? v : 0;
-            for (size_t left = rows; left; left -= std::min<size_t>(left, 8)) ++wanted;
+            const bool q8_one = q8 && sh.streams == 4 && sh.inject && sh.dim <= 2048 && sh.low <= 256 && sh.dim / 32 <= (sh.low + 3) / 4 + 4;
+            const size_t per = q8_one ? 128 : 8;
+            for (size_t left = rows; left; left -= std::min<size_t>(left, per)) ++wanted;
             const std::string at = std::string(quant::storage_type(sh.type)->name) + (sh.dt == Dtype::f16 ? " f16 " : " ") + std::to_string(sh.streams) + "x" + std::to_string(sh.dim) + " low " + std::to_string(sh.low) + (sh.inject ? " with inject gates" : "") + ", " +
                                    std::to_string(rows) + " rows";
             require(chain_fused == 0, "the hyper mix's chain launches no llmx_hc_mix, " + at);
             // A type's builds: llmx_hc_mix and llmx_hc_mix8 for Q8_0, llmx_hc_mix_q8 and llmx_hc_mix_q8c where hc_q8_fits, the type's name after them for a K type (llmx_hc_mix_q4_k).
             std::string suffix = q8 ? "" : "_" + std::string(quant::storage_type(sh.type)->name) + (sh.dt == Dtype::f16 ? "16" : "");
             for (char& ch : suffix) ch = (char)std::tolower((unsigned char)ch);
-            const bool q8_one = q8 && sh.streams == 4 && sh.inject && sh.dim <= 2048 && sh.low <= 256 && sh.dim / 32 <= (sh.low + 3) / 4 + 4;
             const std::string one = q8_one ? "llmx_hc_mix_q8" : "llmx_hc_mix" + suffix, eight = q8_one ? "llmx_hc_mix_q8c" : "llmx_hc_mix8" + suffix;
-            if (fuses && q8_one && rows > 1) require((fused.count(one) != 0) == (rows % 8 == 1), "a lone last column is llmx_hc_mix_q8 where its shape fits, " + at);
+            if (fuses && q8_one && rows > 1) require((fused.count(one) != 0) == (rows % per == 1), "a lone last column is llmx_hc_mix_q8 where its shape fits, " + at);
             const size_t wide = fused.count(eight) ? fused.at(eight) : 0;
             if (!fuses) require(launches == 0 && std::none_of(alone.begin(), alone.end(), [](const auto& kv) { return kv.first.rfind("llmx_hc_mix", 0) == 0; }), "the hyper mix off a 64-lane wave, at f16 or on Q8_0 rows of an odd block count launches no llmx_hc_mix, " + at);
-            if (fuses) require(launches == wanted && wide == rows / 8 + (rows % 8 > 1) && (rows > 1 || fused.count(one)), "the hyper mix is launches of 8 columns at most of " + eight + " and " + one + " for one, " + at);
+            if (fuses) require(launches == wanted && wide == rows / per + (rows % per > 1) && (rows > 1 || fused.count(one)), "the hyper mix is launches of " + std::to_string(per) + " columns at most of " + eight + " and " + one + " for one, " + at);
             for (const auto& [k, v] : fused) require(!fuses || k.rfind("llmx_hc_mix", 0) == 0, "the fused hyper mix launches " + k + ", " + at);
             require(!fuses || (alone.size() == 1 && alone.count(one) && alone.at(one) == rows), "a column alone is one llmx_hc_mix launch, " + at);
             require(!fuses || twins == 0, "a product of the fused mix's output reads its kept twin, " + at);
@@ -3532,6 +3533,28 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
                 if (sh.inject) require(same(read(g, *s[0].injg, rows * sh.streams), read(g, *s[k].injg, rows * sh.streams)), says("inject gates"));
             }
             require(same(read(g, *s[0].y, rows * nout), read(g, *s[1].y, rows * nout)), "a product of the fused mix's output and twin is the chain's, " + at);
+            if (!sh.inject) continue;
+            // Generated rows' inject before the mix, which one llmx_hc_mix_q8c launch takes where the width joins, with the bits of llmx_inject_streams before the chain.
+            const std::vector<float> blk = row_classes::values(rows * sh.dim, 157), gin = row_classes::values(rows * sh.streams, 158);
+            auto bb = g.adopt(blk.data(), blk.size() * 4), gb = g.adopt(gin.data(), gin.size() * 4);
+            BufferPtr xs[2] = {g.adopt(x.data(), x.size() * 4), g.adopt(x.data(), x.size() * 4)};
+            Slots j[2] = {slots(), slots()};
+            g.inject_streams({xs[0].get(), 0}, {bb.get(), 0}, {gb.get(), 0}, rows, sh.streams, sh.dim);
+            g.Backend::hyper_mix({j[0].out.get(), 0}, {xs[0].get(), 0}, mix(j[0], 0), rows, sh.streams, sh.dim, sh.low, 1e-6f, {generated, 1}, sh.dt);
+            rocm_take_launches(g);
+            g.inject_streams({xs[1].get(), 0}, {bb.get(), 0}, {gb.get(), 0}, rows, sh.streams, sh.dim);
+            g.hyper_mix({j[1].out.get(), 0}, {xs[1].get(), 0}, mix(j[1], 0), rows, sh.streams, sh.dim, sh.low, 1e-6f, {generated, 1}, sh.dt);
+            const auto folded = rocm_take_launches(g);
+            // One row's inject joins llmx_hc_join_q8 at the same widths, and llmx_hc_join_q4_k on 4 Q4_K streams of whole blocks of 256 up to 2048.
+            const bool q4_join = fuses && sh.type == quant::GGML_TYPE_Q4_K && sh.streams == 4 && sh.dim <= 2048 && rows == 1;
+            const bool folds = (fuses && q8_one && rows <= per && sh.dim % 256 == 0) || (q4_join && sh.dim % 256 == 0);
+            require(folded.count("llmx_inject_streams") == (folds ? 0u : 1u) && (!folds || rows == 1 || folded.count(eight) == 1), "the inject before " + std::to_string(rows) + " joining columns folds into the mix, " + at);
+            require(same(read(g, *xs[0], rows * width), read(g, *xs[1], rows * width)), "the injected streams are llmx_inject_streams', " + at);
+            require(same(read(g, *j[0].out, rows * sh.dim), read(g, *j[1].out, rows * sh.dim)), "the mix after an inject has the chain's outputs, " + at);
+            require(same(read(g, *j[0].normed, rows * width), read(g, *j[1].normed, rows * width)), "the mix after an inject has the chain's normed streams, " + at);
+            require(same(read(g, *j[0].low, rows * sh.low), read(g, *j[1].low, rows * sh.low)), "the mix after an inject has the chain's low rows, " + at);
+            require(same(read(g, *j[0].gates, rows * width), read(g, *j[1].gates, rows * width)), "the mix after an inject has the chain's gates, " + at);
+            require(same(read(g, *j[0].injg, rows * sh.streams), read(g, *j[1].injg, rows * sh.streams)), "the mix after an inject has the chain's inject gates, " + at);
         }
 }
 

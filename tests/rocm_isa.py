@@ -19,10 +19,10 @@ WAVE64_TILES = ["llmx_q4_kt_tile8"]
 INT16_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "backends", "gpu", "kernels", "int16.gpu")
 # Those bounded by a stop function after the kernel, whose prefetch ends at the symbol end exactly.
 STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"] + TILE_KERNELS
-# The fused hyper-connection mixes of one and of 2 to 8 columns, built in the int16 modules, read their code to a stop function too and hold no scratch.
+# The fused hyper-connection mixes of one and of 2 to 128 columns, built in the int16 modules, read their code to a stop function too and hold no scratch.
 MIXES, MIX_BUNDLES = ["llmx_hc_mix_q8", "llmx_hc_join_q8", "llmx_hc_mix_q8c"], ["int16.hipfb", "int16dot.hipfb"]
-# The joining mix keeps its spilled scalar registers in vector lanes, so it is held to no scratch and no vector spill alone.
-LANE_SPILLS = ["llmx_hc_join_q8"]
+# The mixes that take a pending inject keep their spilled scalar registers in vector lanes, so they are held to no scratch and no vector spill alone.
+LANE_SPILLS = ["llmx_hc_join_q8", "llmx_hc_mix_q8c"]
 # The 64-lane targets, the only ones its body is built for.
 MIX_TARGETS = ["gfx906", "gfx942"]
 # A routed tile thread writes its four adjacent outputs of a row as one 16-byte store, one a row it holds (4 in a tile, 2 in a mid), beside the scalar twin (kernels/int16.gpu, quad_store).

@@ -158,9 +158,10 @@ private:
     static constexpr size_t kLive = SIZE_MAX;
     std::vector<size_t> from_;            // per stage, the slot its state is read from: the live slot (kLive) or a checkpoint's
     // A mark (Model::mark): its hold on a buffer and maybe a slot, the history at `pos`, whose state is read from `from` on each stage while one pass runs past it, and whether that pass has been planned.
+    // `in_place` where the pass writes the live slot itself, every slot layer keeping entries, so a retract into it sets lengths alone.
     struct Mark {
         MarkHold hold;
-        bool ran = false;
+        bool ran = false, in_place = false;
         size_t pos = 0;
         std::vector<size_t> from;
         bool held() const { return hold.held(); }
@@ -305,6 +306,7 @@ struct Pass {
     std::vector<backend::Ticket> sent_members;         // on a tensor split, after the last stage each member of the head's group's, whose copies of its logits rows the pass's logits wait for
     bool in_flight = false;                            // a slot's pass between begin_pass and end_pass or abort_pass
     std::vector<backend::Ticket> tickets;              // per device, its stage's submission there, which its histories take as their last
+    bool carried = false;                              // whether the pass wrote its entries' carried rows (Model::draft_context)
     std::vector<backend::Ticket> draft_tickets;        // per device, a drafter's context rows' submission there, which the last stage's commit gives its histories
     size_t ran = 0;                                    // the stages run_pass_stage has recorded
     size_t scratch = 0;                                // the scratch set its parts run in: 0 the context's, 1 the replies' (ExecContext::replies), a replies' pass's so it records between another pass's groups
@@ -811,12 +813,14 @@ public:
                 for (size_t d : draft_devices_)
                     if (!devices_[d]->mixer_layers) throw std::runtime_error("inference: an embedded drafter's stage runs on a device that holds no layers");
             }
+            carry_undo_ = carries_row(plan_) && !paired && entries_headroom_ && !draft_apart_;
             if (keeps_kv(*plan_.drafter)) {
                 if (!plan_.draft_kv_layers) throw std::logic_error("inference: a KV drafter keeps no KV layer");
                 Device& head = *devices_[(size_t)place_.output_device];
                 drafter_kv_ = (size_t)head.kv_layers;
                 head.kv_layers += (int)plan_.draft_kv_layers;
-                kv_drafter_ = backend::size_mul(plan_.draft_kv_layers, kv_bytes_per_position(draft_kv_shape(plan_), options_));
+                // Each member of a group keeps a drafter of its own shape whole.
+                kv_drafter_ = backend::size_mul(backend::size_mul(plan_.draft_kv_layers, kv_bytes_per_position(draft_kv_shape(plan_), options_)), plan_.draft_kv.heads ? width_ : 1);
             }
             drafter_state_.assign(devices_.size(), SIZE_MAX);
             for (size_t d : draft_devices_) {
@@ -929,10 +933,11 @@ public:
                         pools[k] = {plan_.drafter->kv_pool, shard::pool_width(*plan_.drafter, width_)};
                     }
                 }
-                // A drafter whose KV layers have a shape of their own, or one that runs whole on a group's first member, gives each layer of the head's storage its shape.
+                // A drafter whose KV layers have a shape of their own, or one that runs whole on a group's first member, gives each layer of the head's storage its shape, on every member of the head's group where it does not run whole.
                 std::vector<backend::KVShape> shapes;
+                const size_t at = (size_t)(&dp - devices_.data());
                 if ((plan_.draft_kv.heads || (width_ > 1 && drafts_whole(plan_))) && plan_.drafter && keeps_kv(*plan_.drafter) &&
-                    (size_t)(&dp - devices_.data()) == (size_t)place_.output_device) {
+                    (drafts_whole(plan_) ? at == (size_t)place_.output_device : at / width_ == (size_t)place_.output_device / width_)) {
                     shapes.assign((size_t)d.kv_layers, backend::KVShape{shard::kv_heads(plan_, width_), plan_.head_dim});
                     std::fill(shapes.begin() + (std::ptrdiff_t)drafter_kv_, shapes.begin() + (std::ptrdiff_t)(drafter_kv_ + plan_.draft_kv_layers), draft_kv_shape(plan_));
                 }
@@ -997,6 +1002,8 @@ public:
                 const size_t slots = backend::size_add(backend::size_add(options_.state_slots, options_.checkpoint_slots), options_.mark_slots);
                 const size_t row = carry_bytes(plan_);
                 o.carry = o.b->alloc(backend::size_mul(slots, row));
+                // A pass undone by length puts the record back (rewind_by_length), only beside entries layers with the drafter on the head's device.
+                if (carry_undo_) o.carry_before = o.b->alloc(backend::size_mul(slots, row));
                 o.zero = o.b->alloc(row);
                 if (options_.mark_slots) o.saved_h = o.b->alloc(backend::size_mul(backend::size_mul(options_.mark_slots, options_.mark_rows), row));
             }
@@ -1712,6 +1719,7 @@ private:
         size_t rerun_base = 0;                   // where the rerun's rooms start in `saved`, in floats
         size_t rerun_floats = 0;                 // a row of one state layer's room (recur_floats)
         backend::BufferPtr carry, zero, saved_h; // on the head's device with an embedded drafter: its carried record (carry_bytes) a state slot, a zero record, and per mark and row the normed rows of the pass after it, then their picks
+        backend::BufferPtr carry_before;         // per state slot the carried record before the last pass wrote it, which a pass undone by length puts back, where one may be
         std::mutex recording;                    // held while recording on it where a drafter's stages sit apart from the head or it runs several stages (Model::Recording)
         size_t rounds = 0;                       // the stages that record on it
         // Where it runs several stages, the pass whose stage holds each scratch set (Pass::scratch) from its first group to its last, under `recording`, and the wake of a stage waiting for its turn.
@@ -1809,6 +1817,7 @@ private:
     std::vector<size_t> drafter_state_;          // per group's first device, its state layer in that device's storage, SIZE_MAX where it holds none
     std::vector<size_t> draft_devices_;          // the devices its stages run on in stage order, each once, the head's where they run with it
     bool draft_apart_ = false;                   // some stage runs on a device other than the head's
+    bool carry_undo_ = false;                    // an unpaired carried row beside entries layers on the head's device: a mark writes in place and a failed pass puts the row back (docs/src/model-history.md, mark)
     size_t stage_devices_ = 0;                   // the devices stages record on, fewer than the stages where a device runs several
     // The last draft's ids per member of the head's group, the last picks first, host visible, and each member's logits of its own vocabulary rows for every row of every step, on its device.
     std::vector<backend::BufferPtr> draft_ids_, draft_logits_;
@@ -2140,7 +2149,7 @@ private:
     // Defined in model/history.hpp, the owner of a sequence's history (docs/SPECULATIVE.md, section 1).
     void settle(Sequence& s, const char* what);
     size_t rewind(Sequence& s, size_t length, const Defer* defer = nullptr) noexcept;
-    bool rewind_by_length(Sequence& s, size_t length, size_t rows, const uint32_t* tail) noexcept;
+    bool rewind_by_length(Sequence& s, size_t length, size_t rows, const uint32_t* tail, bool carried) noexcept;
     size_t saved_at(const Device& d, const LayerPlan& lp, size_t buffer, size_t layer, size_t item) const;
     bool direct_save(const Pass& p, const LayerPlan& lp) const noexcept;
     void bind_saved(Step& s, ExecContext& ctx, const Pass& p, size_t dev, int l) const;

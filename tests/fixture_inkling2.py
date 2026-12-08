@@ -241,3 +241,55 @@ def write_inkling2(path, config, state):
         raise
     return path
 
+
+# A DSpark sidecar beside the fixture (docs/INKLING2.md, section 9): 2 layers of 2 query heads and 1 KV head 4 wide, a block of 4 rows, a Markov rank of 3, the first layer windowed.
+DSPARK = {"block_count": 2, "block_size": 4, "attention.head_count": 2, "attention.head_count_kv": 1, "attention.key_length": 4, "feed_forward_length": 8,
+          "attention.sliding_window": 3, "dspark.markov_rank": 3}
+
+
+def write_dspark(path, config, seed):
+    """Write a DSpark sidecar of seeded F32 weights beside the fixture of `config`, its shared keys and tokenizer the target's, tapping execution layers 1 and 10 and the final normed row."""
+    import random
+    rng = random.Random(seed)
+    meta, a, q = _metadata(config), "inkling2_loop.", "dflash."
+    E, V, L, D, F, M = config["hidden_size"], config["vocab_size"], DSPARK["block_count"], DSPARK["attention.key_length"], DSPARK["feed_forward_length"], DSPARK["dspark.markov_rank"]
+    H, KV = DSPARK["attention.head_count"], DSPARK["attention.head_count_kv"]
+    start, end = config["loop_layer_index_start"], config["loop_layer_index_end"]
+    visits = start + config["loop_num_passes"] * (end - start) + config["num_hidden_layers"] - end
+    taps = [1, 10, visits]
+    u32 = lambda v: (GGUF_UINT32, v)
+    md = {"general.architecture": (STRING, "dflash"), q + "context_length": u32(config["max_position_embeddings"]),
+          q + "attention.value_length": u32(D), q + "rope.dimension_count": u32(D), q + "rope.freq_base": (GGUF_FLOAT32, 10000.0),
+          q + "attention.causal": (GGUF_BOOL, False), q + "sample_from_anchor": (GGUF_BOOL, False), q + "has_confidence_head": (GGUF_BOOL, False),
+          q + "attention.sliding_window_pattern": (ARRAY, (GGUF_BOOL, [True, False])), q + "target_layers": (ARRAY, (GGUF_UINT32, taps)),
+          "tokenizer.ggml.mask_token_id": u32(config["unpadded_vocab_size"] - 1)}
+    md.update({q + k: u32(v) for k, v in DSPARK.items()})
+    for key in ("embedding_length", "vocab_size", "vocab_size_unpadded", "attention.layer_norm_rms_epsilon", "final_logit_softcapping"):
+        md[q + key] = meta[a + key]
+    md.update({k: v for k, v in meta.items() if k.startswith("tokenizer.")})
+    tensors = []
+
+    def matrix(name, n_in, n_out):
+        tensors.append(_f32(name, (n_out, n_in), [rng.gauss(0.0, 1.0) / math.sqrt(n_in) for _ in range(n_in * n_out)]))
+
+    def norm(name, n, spread=0.1):
+        tensors.append(_f32(name, (n,), [1.0 + spread * rng.gauss(0.0, 1.0) for _ in range(n)]))
+
+    tensors.append(_f32("dspark_fuse.weight", (L + 1, len(taps)), [rng.uniform(-1.0, 1.0) for _ in range((L + 1) * len(taps))]))
+    for name in ("dspark_norm.weight", "output_norm.weight", "mask_embd.weight"):
+        norm(name, E)
+    matrix("markov_w1.weight", M, V)
+    matrix("joint_proj.weight", 2 * M + 2 * E, 3 * M)
+    norm("joint_proj.bias", 3 * M, 1.0)
+    matrix("dspark_hidden_out.weight", M, E)
+    norm("dspark_hidden_out.bias", E, 1.0)
+    for l in range(L):
+        p = "blk.%d." % l
+        for name, n in (("attn_norm", E), ("attn_q_norm", D), ("attn_k_norm", D), ("ffn_norm", E), ("attn_k_ctx_norm", D), ("dflare_norm", E)):
+            norm(p + name + ".weight", n)
+        for name, n_in, n_out in (("attn_q", E, H * D), ("attn_k", E, KV * D), ("attn_v", E, KV * D), ("attn_output", H * D, E), ("ffn_gate", E, F), ("ffn_up", E, F),
+                                  ("ffn_down", F, E), ("attn_k_ctx", E, KV * D), ("attn_v_ctx", E, KV * D)):
+            matrix(p + name + ".weight", n_in, n_out)
+    write_gguf(path, md, tensors)
+    return path
+

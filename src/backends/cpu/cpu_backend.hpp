@@ -1096,7 +1096,7 @@ public:
                 float* scores = attention_scores_.data() + (size_t)h * sequence;
                 for (int b = 0; b < nbatch; ++b) {
                     const size_t own = view.length + (size_t)b + 1, end = view.causal ? own : sequence;
-                    const size_t begin = std::max(view.first, view.window && own > view.window ? own - view.window : 0);
+                    const size_t anchor = view.tail_window && !view.causal ? sequence : own, begin = std::max(view.first, view.window && anchor > view.window ? anchor - view.window : 0);
                     const float* q = Q + (size_t)b * q_stride + (size_t)h * hd;
                     float max_score = -std::numeric_limits<float>::infinity();
                     for (size_t t0 = begin - begin % bt; t0 < end; t0 += bt) {
@@ -2820,23 +2820,26 @@ public:
         if (!rows) return;
         gate_downs(items, rows, width, eps, runs);
         gate_products(items, rows, runs);
-        for (const GateMixItem& it : items) gate_mix(it.out, it.h, it.m, it.f, it.g, rows, width, out_stride, h_stride, m_stride, runs, it.norm, eps);
+        for (const GateMixItem& it : items) gate_mix(it.out, it.h, it.m, it.f, it.g, rows, width, out_stride, h_stride, m_stride, it.form, runs, it.norm, eps);
     }
-    void gate_mix(Slice out_s, CSlice h_s, CSlice m_s, CSlice f_s, CSlice g_s, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs,
-                  CSlice norm, float eps) {
+    void gate_mix(Slice out_s, CSlice h_s, CSlice m_s, CSlice f_s, CSlice g_s, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, MixForm form,
+                  RowRuns runs, CSlice norm, float eps) {
+        const bool lerp = form == MixForm::sigmoid_lerp;
         const auto strided = [&](size_t stride) { return size_mul(size_add(size_mul(rows - 1, stride), width), sizeof(float)); };
         const size_t packed = size_mul(size_mul(rows, width), sizeof(float));
         span(*out_s.buffer, out_s.offset * sizeof(float), strided(out_stride));
         span(*h_s.buffer, h_s.offset * sizeof(float), strided(h_stride));
         span(*m_s.buffer, m_s.offset * sizeof(float), strided(m_stride));
         span(*f_s.buffer, f_s.offset * sizeof(float), packed);
-        span(*g_s.buffer, g_s.offset * sizeof(float), packed);
+        if (!lerp) span(*g_s.buffer, g_s.offset * sizeof(float), packed);
         float* out = at(out_s);
-        const float *h = at(h_s), *m = at(m_s), *f = at(f_s), *g = at(g_s);
+        const float *h = at(h_s), *m = at(m_s), *f = at(f_s), *g = lerp ? nullptr : at(g_s);
         spread(rows, [&](size_t r) {
             for (size_t d = 0; d < width; ++d) {
                 const size_t i = r * width + d;
-                out[r * out_stride + d] = (1.0f - std::tanh(f[i])) * h[r * h_stride + d] + std::tanh(g[i]) * m[r * m_stride + d];
+                // The interpolation rounds as the pin graph does: the difference, its product with the gate, then the sum.
+                if (lerp) out[r * out_stride + d] = m[r * m_stride + d] + sigmoid_of(f[i]) * (h[r * h_stride + d] - m[r * m_stride + d]);
+                else out[r * out_stride + d] = (1.0f - std::tanh(f[i])) * h[r * h_stride + d] + std::tanh(g[i]) * m[r * m_stride + d];
             }
         });
         if (norm.buffer) rms_norm_rows(out_s, out_s, norm, rows, width, out_stride, eps, runs);

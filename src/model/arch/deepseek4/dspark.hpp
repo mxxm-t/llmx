@@ -216,7 +216,7 @@ inline void DeepSeek41::draft(const DraftStep& s) const {
         s.b.gather_rows(s.slot(block_out), rows, E, s.indices, n);
         s.b.matmul_logits(out.operand(), s.slot(block_out), s.logits, E, V, n, x.runs, s.dtype);
     }
-    for (size_t j = 0; j < B; ++j) {
+    for (size_t j = 0; j < (s.drafts ? std::min(s.drafts, B) : B); ++j) {
         if (!runs(sums + j)) continue;
         const backend::CSlice ids = j ? backend::CSlice{s.next.buffer, s.next.offset + (j - 1) * R} : s.id;
         const backend::Slice logits{s.logits.buffer, s.logits.offset + j * R * V};
@@ -562,16 +562,6 @@ inline void normalize_drafter(const gguf::GGUFModel& target, gguf::GGUFModel& si
     (void)read_config(header, p, vocab);
 
     // A stage's experts that begin as the target's same block's do were copied from the trunk (the converter's F21): the first bytes of each stack are compared.
-    const auto sample = [](const gguf::GGUFModel& m, size_t i, size_t n) {
-        std::vector<uint8_t> out(std::min(n, m.tensor_bytes(i)));
-        if (m.segments.empty()) {
-            std::copy_n(m.blob.data() + m.offsets[i], out.size(), out.begin());
-        } else {
-            const format::FileSpan span = m.span(i);
-            if (format::FileReader(span.file).read(span.offset, out.data(), out.size()) != out.size()) throw std::runtime_error("inference: short read of " + span.file);
-        }
-        return out;
-    };
     for (size_t i = 0; i < side.tensors.size(); ++i) {
         const auto block = gguf::block_of(side.tensors[i].name);
         if (!block || side.tensors[i].name.find("_exps.") == std::string::npos) continue;
@@ -579,7 +569,7 @@ inline void normalize_drafter(const gguf::GGUFModel& target, gguf::GGUFModel& si
         for (size_t j = 0; j < target.tensors.size(); ++j) {
             if (target.tensors[j].name != twin || target.tensors[j].type != side.tensors[i].type) continue;
             const size_t n = std::min({size_t(65536), target.tensor_bytes(j), side.tensor_bytes(i)});
-            if (sample(target, j, n) == sample(side, i, n)) throw refuse("experts " + side.tensors[i].name + " are the target's " + twin);
+            if (dflash::tensor_head(target, j, n) == dflash::tensor_head(side, i, n)) throw refuse("experts " + side.tensors[i].name + " are the target's " + twin);
         }
     }
     side.kv.swap(kv);

@@ -46,7 +46,7 @@ inline const ArchEntry kArchitectures[] = {
     {"qwen4exp", qwen4exp::open, backend::Dtype::bf16, qwen4exp::normalize_drafter},
     {"deepseek41", deepseek4::open_v41, backend::Dtype::bf16, deepseek4::normalize_drafter, nullptr, true},
     {"minimax-m3", minimax_m3::open, backend::Dtype::bf16},
-    {"inkling2_loop", inkling2::open, backend::Dtype::bf16, nullptr, nullptr, true},
+    {"inkling2_loop", inkling2::open, backend::Dtype::bf16, inkling2::normalize_drafter, nullptr, true},
     {"sensenova_loop", sensenova_loop::open, backend::Dtype::bf16},
 };
 

@@ -1689,12 +1689,15 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_norm(Query
 
 // A thread a float of `width` and blockIdx.y a row, stepping by the grid's height: out = (1 - tanh f) h + tanh(g) m, out, h and m `stride` apart a row and f and g `width`.
 extern "C" __global__ void llmx_tanh_gate_mix(float* out, const float* h, const float* m, const float* f, const float* g, unsigned long long rows, unsigned width,
-                                              unsigned long long out_stride, unsigned long long h_stride, unsigned long long m_stride) {
+                                              unsigned long long out_stride, unsigned long long h_stride, unsigned long long m_stride, int lerp) {
     const unsigned j = blockIdx.x * kThreads + threadIdx.x;
     if (j >= width) return;
     for (unsigned long long r = blockIdx.y; r < rows; r += gridDim.y) {
         const unsigned long long i = r * width + j;
-        out[r * out_stride + j] = tanh_gate(f[i], g[i], h[r * h_stride + j], m[r * m_stride + j]);
+        const float hv = h[r * h_stride + j], mv = m[r * m_stride + j];
+        // MixForm::sigmoid_lerp rounds as the CPU does: the difference, its product with the gate, then the sum, unfused.
+        if (lerp) out[r * out_stride + j] = __fadd_rn(mv, __fmul_rn(1.0f / (1.0f + expf(-f[i])), __fsub_rn(hv, mv)));
+        else out[r * out_stride + j] = tanh_gate(f[i], g[i], hv, mv);
     }
 }
 
@@ -2434,13 +2437,16 @@ struct NormItems {
     const float *src0[3], *src1[3], *w;
     unsigned groups, dim, split;
     float eps;
+    unsigned long long st[3], st2[3];   // each item's source row strides, blockIdx.z the row
 };
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_normed_f32(unsigned long long nout, NormItems a) {
     // The item by ternaries, which keep the argument loads scalar where an index would go through scratch.
     const unsigned y = blockIdx.y;
+    const unsigned long long r = blockIdx.z;
     const unsigned char* W = y == 0 ? a.W[0] : y == 1 ? a.W[1] : a.W[2];
-    float* Y = y == 0 ? a.Y[0] : y == 1 ? a.Y[1] : a.Y[2];
-    const NormIn n{y == 0 ? a.src0[0] : y == 1 ? a.src0[1] : a.src0[2], y == 0 ? a.src1[0] : y == 1 ? a.src1[1] : a.src1[2], a.w, a.groups, a.dim, a.split, a.eps};
+    float* Y = (y == 0 ? a.Y[0] : y == 1 ? a.Y[1] : a.Y[2]) + r * nout;
+    const NormIn n{(y == 0 ? a.src0[0] : y == 1 ? a.src0[1] : a.src0[2]) + r * (y == 0 ? a.st[0] : y == 1 ? a.st[1] : a.st[2]),
+                   (y == 0 ? a.src1[0] : y == 1 ? a.src1[1] : a.src1[2]) + r * (y == 0 ? a.st2[0] : y == 1 ? a.st2[1] : a.st2[2]), a.w, a.groups, a.dim, a.split, a.eps};
     if constexpr (kWave == 64)
         if (blockDim.x < kThreads) switch (n.dim / kThreads) {
             case 1: return n.groups == 1 ? normed_held<1, 1>(W, Y, nout, n) : normed_held<1, 2>(W, Y, nout, n);
@@ -2601,7 +2607,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_normed_gate_mix(Gate
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_normed_gate_mix_twin16(GateSteps a) { normed_gate_mix_any<short, 32767>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_normed_gate_mix_twin8(GateSteps a) { normed_gate_mix_any<signed char, 127>(a); }
 LLMX_EXACT(q8_0, ExactQ8)
-// Up to six F32 products of one row each in one launch, blockIdx.y the projection reading its own row x, each output the bits of llmx_matmul_f32's.
+// Up to six F32 products in one launch, blockIdx.y the projection reading its own rows x and blockIdx.z the row, each output the bits of llmx_matmul_f32's.
 struct ExactGroup {
     const unsigned char* w[6];
     float* y[6];
@@ -2653,8 +2659,11 @@ __device__ void exact_narrow(const unsigned char* W, const float* X, float* Y, u
 }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_group_f32(ExactGroup g, unsigned long long nin) {
     const unsigned lanes = exact_lanes(ExactF32::units(nin));
-    if (lanes < kWave) return exact_narrow<ExactF32>(g.w[blockIdx.y], g.x[blockIdx.y], g.y[blockIdx.y], nin, g.nout[blockIdx.y], lanes);
-    exact_wave<ExactF32>(g.w[blockIdx.y], g.x[blockIdx.y], g.y[blockIdx.y], nin, g.nout[blockIdx.y], 0);
+    const unsigned long long r = blockIdx.z, nout = g.nout[blockIdx.y];
+    const float* x = g.x[blockIdx.y] + r * nin;
+    float* y = g.y[blockIdx.y] + r * nout;
+    if (lanes < kWave) return exact_narrow<ExactF32>(g.w[blockIdx.y], x, y, nin, nout, lanes);
+    exact_wave<ExactF32>(g.w[blockIdx.y], x, y, nin, nout, 0);
 }
 // A column kernel's body for its block's matrix, which it passes as scalars so the many-row build keeps its registers (docs/DEVICE-TUNING.md).
 template <class D, int R, int G, int WB, bool FULL>

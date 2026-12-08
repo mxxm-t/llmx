@@ -1,7 +1,7 @@
 #version 450
-// out = (1 - tanh(f)) h + tanh(g) m over rows of width floats, rows of out, h and m their own stride apart, f and g packed; out may be h or m of the same stride.
+// out = (1 - tanh(f)) h + tanh(g) m, or at lerp m + sigmoid(f) (h - m) rounded step by step with g unread, over rows of width floats, rows of out, h and m their own stride apart, f and g packed; out may be h or m of the same stride.
 layout(local_size_x = 256) in;
-layout(push_constant) uniform P { uint rows; uint width; uint os; uint hs; uint ms; } p;
+layout(push_constant) uniform P { uint rows; uint width; uint os; uint hs; uint ms; uint lerp; } p;
 layout(set = 0, binding = 0) buffer O { float o[]; };
 layout(set = 0, binding = 1) readonly buffer H { float h[]; };
 layout(set = 0, binding = 2) readonly buffer M { float m[]; };
@@ -12,6 +12,14 @@ void main() {
     uint i = gl_GlobalInvocationID.x;
     if (i >= p.rows * p.width) return;
     uint r = i / p.width, d = i - r * p.width;
-    const precise float y = (1.0 - tanh_of(f[i])) * h[r * p.hs + d] + tanh_of(g[i]) * m[r * p.ms + d];
+    const float hv = h[r * p.hs + d], mv = m[r * p.ms + d];
+    precise float y;
+    if (p.lerp != 0u) {
+        precise float diff = hv - mv;
+        precise float scaled = (1.0 / (1.0 + exp(-f[i]))) * diff;
+        y = mv + scaled;
+    } else {
+        y = (1.0 - tanh_of(f[i])) * hv + tanh_of(g[i]) * mv;
+    }
     o[r * p.os + d] = y;
 }

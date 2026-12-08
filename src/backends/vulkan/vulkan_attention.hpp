@@ -146,6 +146,7 @@ inline void VulkanBackend::attention(CSlice Q, size_t layer, const KVView* views
         if (pv.view->causal == full) throw std::runtime_error("vulkan: causal and non-causal views in one attention call");
         windowed = windowed || pv.view->window;
         firsts = firsts || pv.view->first;
+        if (pv.view->tail_window != placed.front().view->tail_window) throw std::runtime_error("vulkan: tail and plain windowed views in one attention call");
     }
     // A non-causal call is windowed in every view or none, so a view's build does not follow the batch beside it.
     for (const Placed& pv : placed)
@@ -235,13 +236,13 @@ inline void VulkanBackend::narrow_attention(CSlice Q, size_t layer, const std::v
     ViewTable t = view_table(layer, views, false);
     VulkanKVStorage& s = *t.storage;
     // A non-causal call over a window runs the window builds, its rows read through the block's last row (`open`).
-    const bool open = !views.front().view->causal && window, full = !views.front().view->causal && !window;
+    const bool open = !views.front().view->causal && window, full = !views.front().view->causal && !window, tail = open && views.front().view->tail_window;
     const size_t qstride = (size_t)n_head * head_dim, n = rows * qstride;
     // A windowed row's splits cover its span alone, which an open row's block rows past it lengthen.
     size_t longest = 0;
     for (const Placed& pv : views) {
         const size_t end = size_add(pv.view->length, pv.view->nq);
-        longest = std::max(longest, window ? std::min(open ? window + pv.view->nq - 1 : window, end) : end);
+        longest = std::max(longest, window ? std::min(open && !tail ? window + pv.view->nq - 1 : window, end) : end);
     }
     const size_t pairs = t.rows * (size_t)n_head;
     const DeviceProfile& prof = dev_->profile;
@@ -255,7 +256,7 @@ inline void VulkanBackend::narrow_attention(CSlice Q, size_t layer, const std::v
     // The window builds' `open` and `first` follow, past what the other builds declare, which the fixed push range allows.
     struct { uint32_t rows, n_head, n_head_kv, dim, bt; float scale; uint32_t nsplit, chunk, quant, max_parts, hg, wg0, xrows, open, first; }
         pc{u32(t.rows), (uint32_t)n_head, (uint32_t)n_head_kv, (uint32_t)head_dim, u32(kVkBlockTokens),
-           1.0f / std::sqrt((float)head_dim), u32(nsplit), u32(chunk), quant ? 1u : 0u, u32(split_max), hg, 0u, u32(rows), open ? 1u : 0u, u32(first)};
+           1.0f / std::sqrt((float)head_dim), u32(nsplit), u32(chunk), quant ? 1u : 0u, u32(split_max), hg, 0u, u32(rows), tail ? 2u : open ? 1u : 0u, u32(first)};
     const VkDescriptorBufferInfo scratch = scratch_
         ? VkDescriptorBufferInfo{scratch_->handle(), 0, VK_WHOLE_SIZE} : bind(out);
     // Heads 128 wide take the kernel whose 16 lanes read a token's row in one load each, several tokens a subgroup, and heads 256 wide its build of 32 lanes a token (shaders/attention_vec.comp).

@@ -5,6 +5,8 @@ The fixture of tests/fixture_inkling2.py is written from the committed golden's 
 Greedy `generate` after the golden's prompt gives HF's ids, and no router or greedy pick of the golden sits within 2e-5 of a tie.
 `generate --drafter lookup` gives the ids it gives with drafts off (`common.check_drafts`), at draft counts past the 5 rows of headroom the fixture's window leaves its rings.
 On a configured device whose backend lacks one of the model's ops the file is refused at load by the op's name, and the component reports SKIP.
+A seeded DSpark sidecar (fixture_inkling2.write_dspark) drafts through llmx-decode-probe in the unpadded vocabulary, the same pick, drafts and draft logits on one CPU backend and on a tensor group of two.
+On a Vulkan device the sidecar runs through the same ops and gives the CPU's pick and drafts.
 """
 import hashlib
 import json
@@ -15,6 +17,7 @@ import sys
 import tempfile
 
 import common
+import decode_probe
 import fixture_inkling2
 from minimax import nll, rows
 
@@ -124,6 +127,99 @@ def cut(path, directory, golden, require):
           % (CUT_ROWS, group, n, worst[0], worst[1], apart, LOGIT_BOUND))
 
 
+def drafter(path, directory, golden, require):
+    """The seeded DSpark sidecar beside the fixture through llmx-decode-probe: on one CPU backend and a group of two the same pick, drafts and draft logits, and on a Vulkan device the CPU's pick and drafts."""
+    tool = decode_probe.tool_path()
+    if not os.path.exists(tool):
+        assert not require, "inkling2: llmx-decode-probe is not beside the executable, and --require-tools asks for it"
+        print("inkling2: SKIP the DSpark drafter - llmx-decode-probe is not beside the executable")
+        return
+    side = fixture_inkling2.write_dspark(os.path.join(directory, "dspark.gguf"), golden["config"], golden["seed"])
+    count, vocab = fixture_inkling2.DSPARK["block_size"] - 1, golden["config"]["unpadded_vocab_size"]
+    fixture = {"prompt": golden["prompt"], "ids": [], "tokens": [0, 1], "draft": count, "cache": "f32", "drafter_file": side}
+    configured = os.environ.get("LLMX_DEVICE", "cpu")
+    on_vulkan = configured.startswith("vulkan:") and "," not in configured
+    runs = []
+    for devices, width in (("cpu", 1), ("cpu,cpu", 2)):
+        p = decode_probe.probe(tool, path, directory, fixture, devices, width)
+        assert p.returncode == 0, "inkling2: the DSpark drafter on %s at width %d failed: %s" % (devices, width, (p.stdout + p.stderr)[-1500:])
+        pick = re.search(r"^draft pick (\d+), (\d+) drafts$", p.stdout, re.M)
+        found = re.findall(r"^draft (\d+) (\d+):((?: \S+)+)$", p.stdout, re.M)
+        assert pick and int(pick.group(2)) == count and len(found) == count, "inkling2: the DSpark drafter on %s gave no block of %d drafts: %s" % (devices, count, p.stdout[-800:])
+        ids = [int(pick.group(1))] + [int(r[1]) for r in found]
+        assert all(i < vocab for i in ids), "inkling2: a DSpark draft on %s outside the unpadded vocabulary of %d: %s" % (devices, vocab, ids)
+        runs.append((ids, [[float(v) for v in r[2].split()] for r in found]))
+    (ids, logits), (group_ids, group_logits) = runs
+    assert group_ids == ids, "inkling2: the DSpark drafts on a group of two %s, on one backend %s" % (group_ids, ids)
+    assert all(len(a) == len(b) == vocab for a, b in zip(logits, group_logits)), "inkling2: DSpark draft rows of another width than the unpadded vocabulary"
+    worst = max(abs(a - b) for x, y in zip(logits, group_logits) for a, b in zip(x, y))
+    assert worst <= LOGIT_BOUND, "inkling2: DSpark draft logits on a group of two %.3g from one backend's (bound %g)" % (worst, LOGIT_BOUND)
+    print("inkling2: the DSpark drafter's pick and %d drafts %s the same on one CPU backend and a group of two, draft logits within %.3g (bound %g)" % (count, ids, worst, LOGIT_BOUND))
+    if on_vulkan:
+        p = decode_probe.probe(tool, path, directory, fixture)
+        assert p.returncode == 0, "inkling2: the DSpark drafter on %s failed: %s" % (configured, (p.stdout + p.stderr)[-1500:])
+        pick = re.search(r"^draft pick (\d+), (\d+) drafts$", p.stdout, re.M)
+        found = re.findall(r"^draft (\d+) (\d+):((?: \S+)+)$", p.stdout, re.M)
+        assert pick and [int(pick.group(1))] + [int(r[1]) for r in found] == ids, "inkling2: the DSpark drafts on %s are not the CPU's %s: %s" % (configured, ids, p.stdout[-800:])
+        worst = max(abs(a - float(b)) for x, r in zip(logits, found) for a, b in zip(x, r[2].split()))
+        assert worst <= LOGIT_BOUND, "inkling2: DSpark draft logits on %s %.3g from the CPU's (bound %g)" % (configured, worst, LOGIT_BOUND)
+        print("inkling2: %s gives the DSpark drafter's pick and drafts the CPU's, draft logits within %.3g (bound %g)" % (configured, worst, LOGIT_BOUND))
+
+
+def drafted_ahead(path, directory, golden):
+    """Greedy generate with the DSpark sidecar gives the plain decode's ids, and where the plain decode runs a pass ahead (Model::step_ahead) its rounds without drafts keep running one."""
+    side = fixture_inkling2.write_dspark(os.path.join(directory, "dspark.gguf"), golden["config"], golden["seed"])
+
+    def decode(flags):
+        p = common.run_process(["generate", path, golden["prompt"], "-n", str(len(golden["greedy"])), "--temp", "0", "--ignore-eos", "--verbose"] + F32 + flags)
+        assert p.returncode == 0, "inkling2: generate %s failed: %s" % (" ".join(flags), p.stderr.decode("utf-8", "replace")[-800:])
+        out = common.cli_stdout(p.stdout)
+        line, ahead = re.search(rb"^ids:(.*)$", out, re.M), re.search(rb"^ahead: (\d+) passes recorded ahead", out, re.M)
+        assert line and ahead, "inkling2: generate %s printed no ids or ahead line" % " ".join(flags)
+        return [int(i) for i in line[1].replace(b",", b" ").split()], int(ahead[1])
+    (plain, plain_ahead), (drafted, drafted_ahead_passes) = decode([]), decode(["--drafter", side])
+    assert drafted == plain, "inkling2: greedy ids with the DSpark drafter %s, without it %s" % (drafted, plain)
+    if not plain_ahead:
+        print("inkling2: the DSpark drafter's greedy ids are the plain decode's; SKIP its pass ahead - the plain decode runs none on this device")
+        return
+    assert drafted_ahead_passes, "inkling2: the plain decode ran %d passes ahead and the drafted decode none, so a round without drafts waits on its pick" % plain_ahead
+    print("inkling2: the DSpark drafter's greedy ids are the plain decode's, with %d passes ahead against the plain decode's %d" % (drafted_ahead_passes, plain_ahead))
+
+
+def drafted_stop(path, directory, golden):
+    """A greedy generate with the DSpark sidecar whose reply ends at a stop text, its pass ahead abandoned, keeps the history up to the stop (Model::rewind_by_length) rather than rewinding it to its kept state."""
+    side = os.path.join(directory, "dspark.gguf")
+    n = len(golden["greedy"])
+
+    def decode(flags):
+        p = common.run_process(["generate", path, golden["prompt"], "-n", str(n), "--temp", "0", "--verbose", "--drafter", side] + F32 + flags)
+        assert p.returncode == 0, "inkling2: generate %s failed: %s" % (" ".join(flags), p.stderr.decode("utf-8", "replace")[-800:])
+        out = common.cli_stdout(p.stdout)
+        lines = (rb"^prompt tokens: (\d+)$", rb"^pp: [^\n]*\n(.*)\ntg: ", rb"^kv: .* used (\d+) bytes(?:,.*)?$", rb"^ahead: (\d+) passes recorded ahead, (\d+) abandoned$", rb"^ids:(.*)$")
+        found = [re.search(x, out, re.M | re.S) if i == 1 else re.search(x, out, re.M) for i, x in enumerate(lines)]
+        assert all(found), "inkling2: generate %s printed no prompt, text, kv, ahead or ids line" % " ".join(flags)
+        prompt, text, used, ahead, ids = found
+        return int(prompt[1]), text[1], int(used[1]), int(ahead[1]), int(ahead[2]), len(ids[1].replace(b",", b" ").split())
+    prompt, text, used, ahead, _, _ = decode([])
+    if not ahead:
+        print("inkling2: SKIP the drafted stop - the drafted decode runs no pass ahead on this device, so no stop abandons one")
+        return
+    assert used and used % (prompt + n) == 0, "inkling2: a drafted decode of %d positions uses %d bytes of KV" % (prompt + n, used)
+    row = used // (prompt + n)
+    # The stops are placeholders at their first appearance after the reply's first token, and the first whose stop abandons a pass ahead is checked.
+    marks = [m for m in re.finditer(rb"<\|extra_\d+\|>", text) if m.start() and text.find(m[0]) == m.start()]
+    # Whether the stop lands in a round with a pass ahead follows the draft depth the round timing picks, so each stop is tried a few times.
+    for m in [m for m in marks for _ in range(6)]:
+        _, _, stopped, _, abandoned, kept = decode(["--stop", m[0].decode()])
+        if not abandoned or kept >= n:
+            continue
+        want = (prompt + kept - 1) * row
+        assert stopped == want, "inkling2: a drafted reply stopped at %s after %d ids, its pass ahead abandoned, keeps %d bytes of KV, not the %d of its %d positions" % (m[0].decode(), kept, stopped, want, prompt + kept - 1)
+        print("inkling2: a drafted reply stopped at %s abandons its pass ahead and keeps its %d positions" % (m[0].decode(), prompt + kept - 1))
+        return
+    print("inkling2: SKIP the drafted stop - no placeholder stop abandons a pass ahead")
+
+
 def run(require=False):
     if common.tensor_width_skip("inkling2") or common.f32_cache_skip("inkling2"):
         return common.SKIPPED
@@ -149,4 +245,7 @@ def run(require=False):
         common.check_drafts("inkling2", path)
         import server
         server.check_served_ids("inkling2", path, SERVED)
+        drafter(path, directory, golden, require)
+        drafted_ahead(path, directory, golden)
+        drafted_stop(path, directory, golden)
     return True

@@ -86,17 +86,19 @@ inline size_t Model::retract(Sequence& s, size_t length, const Defer& defer) {
 inline bool Model::can_draft(const Sequence& s) const { return s.length() && (!keeps_state() || s.state_.held()); }
 
 // Keep the sequence's state at its current length while one pass runs past it, so a retract into that pass reaches any of its rows exactly (docs/SPECULATIVE.md, section 1): a verify of drafts marks its history first.
-// On a model that keeps a state the live slot becomes the mark's and the pass writes a fresh one, saving its rows' recurrent inputs; false when no mark is free, and a second mark is refused.
+// On a model that keeps a state the live slot becomes the mark's and the pass writes a fresh one, or the live slot in place where every slot layer keeps entries (docs/src/model-history.md, mark); false when no mark is free.
 inline bool Model::mark(Sequence& s) {
     settle(s, "a mark");
     if (s.mark_.held()) throw std::logic_error("inference: a second mark");
     if (!state_layers_) return true;
     // Everything that may throw first, then the holds, which do not.
     const bool live = s.state_.held();
-    std::vector<size_t> from = live ? std::vector<size_t>(stages_.size(), s.state_.slot()) : s.from_;
-    if (!s.mark_.hold.take(slots_, live, live ? s.state_.slot() : 0)) return false;
-    if (live) s.state_.forget();
+    const bool in_place = carry_undo_ && live && entries_headroom_ >= std::max<size_t>(1, options_.mark_rows) && !token_width_ && std::all_of(s.from_.begin(), s.from_.end(), [](size_t f) { return f == Sequence::kLive; });
+    std::vector<size_t> from = in_place ? s.from_ : live ? std::vector<size_t>(stages_.size(), s.state_.slot()) : s.from_;
+    if (!s.mark_.hold.take(slots_, live && !in_place, live ? s.state_.slot() : 0)) return false;
+    if (live && !in_place) s.state_.forget();
     s.mark_.ran = false;
+    s.mark_.in_place = in_place;
     s.mark_.pos = s.length();
     std::copy(from.begin(), from.end(), s.from_.begin());
     s.mark_.from.swap(from);
@@ -1141,8 +1143,8 @@ inline void Model::settle(Sequence& s, const char* what) {
 // A history back to `length`, or on a model that keeps a state to its checkpoint at or below it, else 0, returning the length reached: every stage and storage at it, the blocks and a checkpoint beyond it returned.
 // The state is then the checkpoint's, or zero, so the live slot goes back too, and the next pass takes one: a donor parked at its checkpoint holds none of the slots admission counts on.
 inline size_t Model::rewind(Sequence& s, size_t length, const Defer* defer) noexcept {
-    // At or past a mark the state is the mark's, and the history goes back to its position; below it the mark is not needed.
-    if (s.mark_.held() && length >= s.mark_.pos) {
+    // At or past a mark the state is the mark's, and the history goes back to its position; below it the mark is not needed, nor where its pass wrote in place over the carried row the position needs.
+    if (s.mark_.held() && length >= s.mark_.pos && !(s.mark_.in_place && s.mark_.ran && carries_row(plan_))) {
         const size_t to = s.mark_.pos;
         restore_mark(s);
         for (size_t& n : s.length_) n = std::min(n, to);
@@ -1164,10 +1166,22 @@ inline size_t Model::rewind(Sequence& s, size_t length, const Defer* defer) noex
 }
 
 // A failed pass's `rows` from `length` undone by lengths alone, its state and the token tail it found (`tail`) kept, where docs/DEEPSEEK4.md, section 4.3 allows it; false leaves the history to rewind.
-inline bool Model::rewind_by_length(Sequence& s, size_t length, size_t rows, const uint32_t* tail) noexcept {
-    if (!entries_headroom_ || rows > entries_headroom_ || !length || carries_row(plan_) || s.mark_.held() || !s.state_.held() ||
+// A drafter's carried record the pass wrote (`carried`) is put back from the record it held before.
+inline bool Model::rewind_by_length(Sequence& s, size_t length, size_t rows, const uint32_t* tail, bool carried) noexcept {
+    if (!entries_headroom_ || rows > entries_headroom_ || !length || (carries_row(plan_) && !carry_undo_) || s.mark_.held() || !s.state_.held() ||
         std::any_of(s.from_.begin(), s.from_.end(), [](size_t f) { return f != Sequence::kLive; }))
         return false;
+    if (carried && carry_undo_) {
+        const size_t row = carry_bytes(plan_), at = s.state_.slot() * row;
+        try {
+            for (size_t m = 0; m < width_; ++m) {
+                Device& d = *devices_[(size_t)place_.output_device + m];
+                d.b->copy(*d.carry, at, *d.carry_before, at, row);
+            }
+        } catch (...) {
+            return false;
+        }
+    }
     if (tail) std::copy_n(tail, token_width_, token_tails_.data() + s.state_.slot() * token_width_);
     for (size_t& n : s.length_) n = std::min(n, length);
     for (auto& kv : s.kv_) kv.truncate(length);
@@ -1394,18 +1408,18 @@ inline void Model::restore_mark(Sequence& s) noexcept {
     if (m.hold.owns()) {
         s.state_.adopt(slots_, m.hold.give_slot());
         std::fill(s.from_.begin(), s.from_.end(), Sequence::kLive);
-    } else {
+    } else if (!m.in_place) {
         s.state_.release();
         std::copy(m.from.begin(), m.from.end(), s.from_.begin());
     }
     m.hold.release();
-    m.ran = false;
+    m.ran = m.in_place = false;
 }
 
 // The mark gone with its slot, the state staying where the passes after it left it.
 inline void Model::drop_mark(Sequence& s) noexcept {
     s.mark_.hold.release();
-    s.mark_.ran = false;
+    s.mark_.ran = s.mark_.in_place = false;
 }
 
 // Up to `k` drafts of the tokens after `last`, each history's last pick not yet fed, from an embedded drafter (docs/SPECULATIVE.md, section 7), in `out`, for every sequence asked, a step a draft (draft_record).
@@ -1631,6 +1645,9 @@ inline void Model::draft_record(Chain& c, bool read) {
     // A server records the chain beside a deferred rerun's parts on other stages, which share the context.
     std::lock_guard<std::mutex> context(context_m_);
     c.sent.assign(devices_.size(), 0);
+    // The drafts of step m the chain reads, the longest ask's past the steps before it, and the parts that give them where a call runs in parts: a part after the sums gives one draft.
+    const auto drafts = [&](size_t m) { return std::min(B, c.drafts - m * B); };
+    const auto P = [&](size_t m) { return int(plan_.draft_sums + drafts(m)); };
     try {
         const auto rows_of = [&](size_t d) {
             std::vector<backend::Slice> x(W);
@@ -1669,7 +1686,7 @@ inline void Model::draft_record(Chain& c, bool read) {
             step.pos = &c.pos[m * R * c.call_rows];
             if (!c.group_at.empty()) step.group_pos = backend::GroupPositions{c.group_pos.data() + c.group_at[m], {3, plan_.image_streams.data()}};
             step.ids = B;
-            step.drafts = std::min(B, c.drafts - m * B);
+            step.drafts = drafts(m);
             step.stride = R;
             step.phase = phase;
             step.lookup = lookup;
@@ -1694,7 +1711,7 @@ inline void Model::draft_record(Chain& c, bool read) {
             for (size_t g = 0; g < W; ++g)
                 devices_[o + g]->b->argmax_pick({draft_ids_[g].get(), (j + 1) * R}, ctx_.collectives[o]->partial(g), rows, W, V, {draft_ids_[g].get(), j * R});
         };
-        const int P = int(plan_.draft_sums + B), L = int(plan_.layers.size());
+        const int L = int(plan_.layers.size());
         if (!draft_apart_) {
             // One device runs a call whole; a group, or a paired drafter whose stages each read their own target layer, runs it in parts (DraftStep).
             const bool parts = W > 1 || !plan_.draft_pairs.empty();
@@ -1702,7 +1719,7 @@ inline void Model::draft_record(Chain& c, bool read) {
             const Recording held(*this, o, W);
             for (size_t g = 0; g < W; ++g) devices_[o + g]->b->write(*draft_ids_[g], 0, c.last.data(), R * sizeof(uint32_t));
             for (size_t m = 0; m < steps; ++m)
-                for (int phase = parts ? 0 : -1; phase < (parts ? P : 0); ++phase) {
+                for (int phase = parts ? 0 : -1; phase < (parts ? P(m) : 0); ++phase) {
                     for (size_t g = 0; g < W; ++g) call(o, g, m, phase);
                     after(o, m, phase);
                 }
@@ -1727,7 +1744,7 @@ inline void Model::draft_record(Chain& c, bool read) {
                 }
             };
             for (size_t m = 0; m < steps; ++m)
-                for (int phase = 0; phase < P;) {
+                for (int phase = 0, P_m = P(m); phase < P_m;) {
                     if (!phase && lookup_apart) {
                         const Recording held(*this, table, W);
                         for (size_t g = 0; from != SIZE_MAX && g < W; ++g) receive(ctx_, 0, from, 0, sent, table + g, 0, moved, L, crossing);
@@ -1744,7 +1761,7 @@ inline void Model::draft_record(Chain& c, bool read) {
                     }
                     const size_t d = draft_part_device(size_t(phase));
                     int end = phase;
-                    while (end < P && draft_part_device(size_t(end)) == d) ++end;
+                    while (end < P_m && draft_part_device(size_t(end)) == d) ++end;
                     const Recording held(*this, d, W);
                     for (size_t g = 0; from != SIZE_MAX && g < W; ++g) receive(ctx_, 0, from, 0, sent, d + g, 0, moved, L, crossing);
                     from = SIZE_MAX;
@@ -1753,10 +1770,10 @@ inline void Model::draft_record(Chain& c, bool read) {
                         for (size_t g = 0; g < W; ++g) call(d, g, m, ph, lookup_apart && !ph ? DraftStep::Lookup::crossed : DraftStep::Lookup::with);
                         after(d, m, ph);
                     }
-                    const size_t next = end < P ? draft_part_device(size_t(end)) : m + 1 < steps ? lookup_apart ? table : draft_route(0) : d;
+                    const size_t next = end < P_m ? draft_part_device(size_t(end)) : m + 1 < steps ? lookup_apart ? table : draft_route(0) : d;
                     phase = end;
                     if (next == d) continue;
-                    if (end < P) {
+                    if (end < P_m) {
                         send(ctx_, 0, d, 0, 0, c.rows[m] * c.call_rows, L, &draft_step_slots_);
                         crossing = &draft_step_slots_;
                         moved = c.rows[m] * c.call_rows;

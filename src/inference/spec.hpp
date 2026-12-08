@@ -206,7 +206,7 @@ public:
         // The last token is fed again where the history holds no more, since its logits are what the first draft is drawn from.
         shared = std::min(shared, h.size() - 1);
         if (shared < fed_.size()) fed_.resize(model_.retract(shared));
-        if (h.size() + k > (size_t)model_.context_length()) return;
+        if (h.size() + k > model_.positions()) return;
         const std::vector<uint32_t> rest(h.begin() + (std::ptrdiff_t)fed_.size(), h.end());
         // What a verify kept and its pick, at most a verify's rows, go in as generated tokens through the decode kernels; a longer rest, a new prompt, goes through the prompt path.
         const size_t n_vocab = model_.n_vocab();

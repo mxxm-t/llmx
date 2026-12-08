@@ -139,6 +139,12 @@ The blocks, slots and holds these operations move are `model/kv_cache.hpp`'s ([K
   that keeps no state it does nothing, since its caches reach every
   length; on one that does, the live slot moves to the pool's mark side
   and becomes the next pass's `src`, the pass writing a fresh live slot,
+  except where an unpaired drafter's carried row sits beside entries layers
+  on the head's device (`carry_undo_`, Inkling's DSpark), their rings hold
+  `mark_rows` past what their rows read (`entries_headroom_`) and no token
+  tail moves with the slot: there the pass
+  writes the live slot in place (`Sequence::Mark::in_place`), a retract sets
+  lengths and only the carried row is restored, so a verify copies no ring;
   and after each state layer's mixer the pass copies the marked entry's
   rows of the inputs its update read (`LayerPlan::saved`) into the mark's
   buffer. For declared token history, the owner stage also saves the pass's

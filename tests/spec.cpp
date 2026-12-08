@@ -79,6 +79,12 @@ struct Run {
 size_t group_width = 1;
 // Whether the backends play a device, so a verify of plain argmax draws takes its ids on the output device (Model::argmax_id).
 bool play_device = false;
+// The KV pool's tokens every model here is placed with, 0 for its context; under the context a history reaches the pool's positions alone (Model::positions).
+size_t kv_budget = 0;
+// The model the last generate placed, which a test proposer reads the positions left from.
+const infer::Model* running = nullptr;
+// Whether generate's verifies are priced at no cost, so every drafted depth pays whatever the host's measured steps (RoundTimes keeps a cell at its fastest round).
+bool free_verifies = false;
 
 // A model of `weights` placed over `stages` stages of one-thread CPU backends, with a mark of up to 17 rows where it keeps a state and with `drafter` the file's embedded drafter; `submits`, when given, counts the first backend's submissions.
 std::unique_ptr<infer::Model> placed(const gguf::GGUFModel& weights, size_t stages, size_t* submits = nullptr, bool drafter = false) {
@@ -94,6 +100,7 @@ std::unique_ptr<infer::Model> placed(const gguf::GGUFModel& weights, size_t stag
     options.mark_slots = 1;
     options.mark_rows = 32;
     options.argmax_rows = 32;
+    options.kv_tokens = kv_budget;
     return std::move(infer::place_model(infer::gguf_weights(weights), std::move(backends), request, options).model);
 }
 
@@ -103,6 +110,7 @@ Run generate(const gguf::GGUFModel& weights, size_t stages, const std::vector<ui
              Proposer* proposer, size_t draft_max, bool embedded = false, const std::vector<uint32_t>* shown = nullptr, bool behind = false) {
     size_t submits = 0;
     auto model = placed(weights, stages, &submits, embedded);
+    running = model.get();
     const std::vector<float> logits = model->prefill(prompt);
     const size_t prefilled = submits;
     bpe::Tokenizer tok(weights);
@@ -120,6 +128,8 @@ Run generate(const gguf::GGUFModel& weights, size_t stages, const std::vector<ui
         drafting->draft_max = draft_max;
         if (shown) drafting->history = *shown;
         drafting->history.insert(drafting->history.end(), prompt.begin(), prompt.end());
+        for (size_t rows = 2; free_verifies && rows <= draft_max + 1; ++rows)
+            for (int seen = 0; seen < 2; ++seen) drafting->times.round(rows, 1e-9);
     }
     Run r;
     r.ids = infer::generate(*model, tok, gp, rng, logits, {}, drafting.get());
@@ -326,6 +336,58 @@ void embedded(const gguf::GGUFModel& plain, const gguf::GGUFModel& mtp, size_t v
                 require(got.own_kept > 0 && got.drafted > got.own, at + ": " + std::to_string(got.own_kept) + " drafts of the reply's own continuation kept of " + std::to_string(got.drafted) + " fed");
             }
         }
+}
+
+// The oracle's drafts as a block drafter of 7 drafts and one anchor row would give them, counting each chain asked for past the positions the running model's history has left, which Model::draft refuses.
+struct Blocks final : Proposer {
+    Oracle* inner = nullptr;
+    size_t past = 0, positions = 0, context = 0;
+    mutable size_t short_asks = 0;   // the rounds asked with fewer positions left than a call's rows, which show a round reached the pool's end
+    static const infer::ModelPlan& plan() {
+        static const infer::ModelPlan p = [] {
+            infer::ModelPlan q;
+            q.draft_block = 7, q.draft_anchor = 1;
+            return q;
+        }();
+        return p;
+    }
+    void draft(infer::Sequence* seq, const std::vector<uint32_t>& h, size_t k, std::vector<uint32_t>& out, const infer::spec::ImageRows& = {}) override {
+        positions = running->positions(), context = (size_t)running->context_length();
+        if (k && positions - (size_t)running->n_tokens() < infer::draft_calls(plan(), k) * infer::draft_call_rows(plan())) ++past;
+        inner->draft(seq, h, k, out);
+    }
+    size_t block() const override { return plan().draft_block; }
+    // A non-causal block drafter's chain takes its whole block and anchor rows, so it fits whole or not at all (Model::draft_fit).
+    size_t fit(size_t k, size_t left) const override {
+        if (left < infer::draft_call_rows(plan())) ++short_asks;
+        return left < infer::draft_call_rows(plan()) ? 0 : k;
+    }
+};
+
+// A pool smaller than the context, as generate sizes it for the prompt and the reply, leaves a history fewer positions than the context: a block drafter is asked for no chain past them.
+void draft_fit_under_pool(const gguf::GGUFModel& dense, size_t vocab) {
+    const std::vector<uint32_t> prompt = prompt_of(3, 10, (uint32_t)vocab);
+    infer::GenParams gp;
+    gp.temp = 0;
+    // A pool of one CPU block of 128 tokens, filled by the prompt, the reply and the row Run::next steps.
+    kv_budget = 128;
+    gp.max_tokens = (int)(kv_budget - prompt.size() - 1);
+    const Run want = generate(dense, 1, prompt, gp, nullptr, 0);
+    Oracle oracle;
+    oracle.truth = &want.ids, oracle.prompt = prompt.size(), oracle.vocab = vocab;
+    Blocks blocks;
+    blocks.inner = &oracle;
+    // A verify priced from a slow round on a loaded host rests the drafter, which may then not reach the pool's end.
+    free_verifies = true;
+    const Run got = generate(dense, 1, prompt, gp, &blocks, 7);
+    free_verifies = false;
+    kv_budget = 0;
+    const std::string at = "a block drafter under a pool of " + std::to_string(blocks.positions) + " positions in a context of " + std::to_string(blocks.context);
+    require(blocks.positions < blocks.context, at + ": the pool covers the context");
+    same(want, got, at);
+    require(got.drafted > 0, at + ": no draft was fed");
+    require(!blocks.past, at + ": " + std::to_string(blocks.past) + " chains asked for past the positions the history has left");
+    require(blocks.short_asks > 0, at + ": no round was asked with fewer positions left than a call's rows");
 }
 
 // Lookup::convincing and spec::Record on their own: the latest earlier occurrence of the last eight tokens, a run that repeats into its own draft, and each source's rest apart.
@@ -791,6 +853,7 @@ int main() {
     try {
         const gguf::GGUFModel dense = served(kCpu), hybrid = served_hybrid(kHybrid);
         const gguf::GGUFModel routed = with_tokens(tiny_qwen_moe(3, 512, false), 16);
+        draft_fit_under_pool(dense, (size_t)kCpu.vocab);
         convincing_rule();
         lookup_first("the dense model behind lookup", dense, (size_t)kCpu.vocab, {1, 2});
         lookup_first("the hybrid model behind lookup", hybrid, (size_t)kHybrid.vocab, {1, 2, 4});

@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -8,6 +9,7 @@
 #include <vector>
 
 #include "format/gguf.hpp"
+#include "model/arch/dflash.hpp"
 #include "model/arch/metadata.hpp"
 
 // Inkling-2-Mini's configuration (`inkling2_loop`): its keys read from a file, the rules it is held to and the execution layers its loop runs (docs/INKLING2.md).
@@ -24,6 +26,10 @@ struct Config {
     float rms_eps = 0, expert_scale = 0, gate_softcap = 0, up_softcap = 0, logit_softcap = 0, qk_clip = 0, rel_clip = 0, log_scale_alpha = 0;
     // The id every row of an image holds, the processor's image_token, where the vocabulary has it (docs/VISION.md, section 12).
     std::optional<uint32_t> image_id;
+    // A DSpark sidecar joined to the file (dspark.hpp): its DFlash layers, the tap weights of each layer's context and of the Markov context after them, softmaxed, and the Markov rank.
+    std::optional<dflash::Config> dflash;
+    std::vector<float> fuse;
+    int markov_rank = 0;
 };
 
 // The rules a configuration is held to, each refused by its text.
@@ -101,6 +107,27 @@ inline Config read_config(const gguf::GGUFModel& m) {
     c.log_scale_alpha = real("attention.log_scale_alpha");
     check_config(c);
     c.image_id = metadata::token_id(m, "<|unused_200054|>");
+    if (m.find(p + "dflash.block_count")) {
+        c.dflash = dflash::read_config(m, p);
+        // A DSpark block's rows see each other both ways, and a windowed layer's rows all read the window before the block (dflash::Config::tail).
+        if (c.dflash->kind != dflash::Kind::dflash) throw std::runtime_error("inference: unsupported metadata " + p + "dflash.attention.causal");
+        c.dflash->causal.assign(size_t(c.dflash->layers), false);
+        c.dflash->tail = true;
+        c.markov_rank = integer(m, p + "dflash.dspark.markov_rank");
+        const std::vector<double> fuse = metadata::reals(m, p + "dflash.dspark.fuse");
+        const size_t T = c.dflash->taps.size();
+        if (fuse.size() != T * size_t(c.dflash->layers + 1)) throw std::runtime_error("inference: unsupported metadata " + p + "dflash.dspark.fuse");
+        // Each row softmaxed in float as the pin's ggml_soft_max does: less its largest, exponentiated, summed in order and divided.
+        for (size_t r = 0; r < fuse.size(); r += T) {
+            float top = float(fuse[r]), sum = 0.0f;
+            for (size_t t = 1; t < T; ++t) top = std::max(top, float(fuse[r + t]));
+            for (size_t t = 0; t < T; ++t) {
+                c.fuse.push_back(std::exp(float(fuse[r + t]) - top));
+                sum += c.fuse.back();
+            }
+            for (size_t t = 0; t < T; ++t) c.fuse[r + t] /= sum;
+        }
+    }
     return c;
 }
 

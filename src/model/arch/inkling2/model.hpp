@@ -32,9 +32,9 @@ enum Role : uint16_t {
     role_count
 };
 
-// An execution layer's kind, the flags LayerPlan::kind hands back.
+// An execution layer's kind, the flags LayerPlan::kind hands back; writes_tap on a layer whose entering hidden row a DSpark drafter reads.
 enum Kind : uint8_t {
-    global = 1, block_boundary = 2, second_pass = 4, third_pass = 8, opens_pass = 16, reads_block_query = 32, in_loop = 64
+    global = 1, block_boundary = 2, second_pass = 4, third_pass = 8, opens_pass = 16, reads_block_query = 32, in_loop = 64, writes_tap = 128
 };
 
 // The rows of the residual bundle: the hidden row and the states of the attention-residual blocks (docs/INKLING2.md, section 3).
@@ -54,6 +54,8 @@ class Inkling2 final : public Architecture {
 public:
     Inkling2(const Config& cfg, const rope::Request& request) : cfg_(cfg), rope_(rope::none(request)) {
         check_config(cfg_);
+        if (cfg_.dflash)
+            draft_rope_ = rope::bind({}, {rope::Base::negative_power, cfg_.dflash->rope_theta, size_t(cfg_.dflash->head_dim), size_t(cfg_.context_length)});
         const std::vector<int> run = execution_layers(cfg_);
         const int loop_layers = cfg_.loop_end - cfg_.loop_start;
         for (size_t e = 0; e < run.size(); ++e) {
@@ -234,9 +236,12 @@ public:
     const rope::Policy& rope_policy() const override { return rope_; }
 
     // The zero and ones rows, then each physical layer's relative bias turned from the file's [extent][R] into [R][extent], from the first execution layer that reads it.
+    // A DSpark drafter's rope over its whole head follows in the last two tables (plan_drafter).
     void fill_tables(std::vector<std::vector<float>>& tables, const std::vector<TensorView>& sources) const override {
         std::fill(tables[zeros].begin(), tables[zeros].end(), 0.0f);
         std::fill(tables[ones].begin(), tables[ones].end(), 1.0f);
+        const size_t rope_table = rel_tables + size_t(cfg_.n_layer);
+        if (tables.size() > rope_table) rope::fill(draft_rope_, tables[rope_table], tables[rope_table + 1]);
         if (sources.size() != run_.size()) throw std::logic_error("inference: the Inkling-2 relative bias sources are not one an execution layer");
         const size_t R = size_t(cfg_.rel_length);
         for (size_t e = 0; e < run_.size(); ++e) {
@@ -298,6 +303,7 @@ public:
         const size_t E = size_t(c.n_embd), S = kBundleRows * E, rows = s.rows, H = size_t(c.heads[size_t(l)]) / s.width, HK = kv_share(size_t(c.kv_heads[size_t(l)]), s.width);
         const size_t D = size_t(glob ? c.head_dim : c.head_dim_swa), HD = H * D, KD = HK * D, R = size_t(c.rel_length), K = size_t(c.conv_taps);
         const size_t nq = glob ? 3 : 1;
+        if (s.kind & writes_tap) tap(s);
         // The message mix of the later passes and the residual mix, in one call where both run; a first-pass sliding layer's one mix is normed into its plane in the call.
         const Weight* norms[3] = {glob ? &w[attn_q_inp_norm] : &w[attn_norm], glob ? &w[attn_k_inp_norm] : &w[attn_norm], glob ? &w[attn_v_inp_norm] : &w[attn_norm]};
         const bool normed = l != 0 && !msgs && (!glob || rows == 1);
@@ -429,7 +435,9 @@ public:
     }
 
     // On a tensor group, the summed rows of the part just run, the attention's or the experts', closed as one device closes its own.
+    // The drafter sums nothing on a group (plan_drafter sets draft_sums to 0), so a join always has a target layer.
     void join(const Step& s) const override {
+        if (s.layer < 0) throw std::logic_error("inference: an Inkling-2 join without a target layer");
         if (s.joins == Part::mixer) close_mixer(s, s.partial);
         else close_ffn(s, s.partial);
     }
@@ -448,7 +456,18 @@ public:
         s.b.rows_product(src, {{{out.operand(), s.logits, out.nout}, logits}}, out.nin, s.want, s.head_runs, s.dtype);
     }
 
+    // The DSpark drafter a joined sidecar carries (dspark.hpp).
+    void plan_drafter(const TensorIndex& tensors, ModelPlan& p) const override;
+    void draft_rows(const DraftRowsStep& s) const override;
+    void draft(const DraftStep& s) const override;
+
 private:
+    rope::Policy draft_rope_;   // a DSpark drafter's rope over its whole head (the last two tables)
+    // The drafter's first arena slot, after the model's.
+    static size_t draft_slot() { return size_t(head_rows) + 1; }
+    void tap(const Step& s) const;
+    // A draft call's block of rows through the drafter's layers, before its first draft (dspark.hpp).
+    void block(const DraftStep& s, const Step& x) const;
     // Where a layer's rings start in its slot and how many rows each holds: the [k|v] window ring of a sliding layer, then the convolution rings.
     struct Rings {
         size_t window = 0, conv = 0, rows = 0;
@@ -592,3 +611,5 @@ inline std::shared_ptr<const Architecture> open(const gguf::GGUFModel& m, const 
 }
 
 } // namespace infer::inkling2
+
+#include "model/arch/inkling2/dspark.hpp"

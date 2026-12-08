@@ -587,7 +587,7 @@ void layer_shapes() {
 }
 
 // A window (KVView::window) over histories either side of a block edge: row b at position p attends positions above p - window, against a double reference, and a window at or above the row's whole extent gives the bits of none.
-// A non-causal row's window runs from its own position through the view's last row, as a DFlash2 drafter's block reads.
+// A non-causal row's window runs from its own position through the view's last row, as a DFlash2 drafter's block reads, or, on a tail view (KVView::tail_window), is the view's last `window` positions for every row, as a DSpark block reads.
 void attention_window() {
     backend::CpuBackend cpu;
     cpu.set_threads(2);
@@ -609,11 +609,13 @@ void attention_window() {
         backend::KVView all = seq.view(st.get());
         const auto Kb = cpu.adopt(K.data(), K.size() * sizeof(float)), Vb = cpu.adopt(V.data(), V.size() * sizeof(float)), Qb = cpu.adopt(Q.data(), Q.size() * sizeof(float));
         cpu.kv_write(0, &all, 1, {Kb.get(), 0}, {Vb.get(), 0});
-        for (const bool causal : {true, false}) {
+        for (const int mode : {0, 1, 2}) {
+            const bool causal = mode == 0, tail = mode == 2;
             backend::KVView view = all;
             view.length = n_past;
             view.nq = (size_t)nbatch;
             view.causal = causal;
+            view.tail_window = tail;
             const auto run = [&](size_t window) {
                 view.window = window;
                 std::vector<float> out(Q.size(), 0.0f);
@@ -623,13 +625,13 @@ void attention_window() {
             };
             const std::vector<float> whole = run(0);
             require(run(sequence) == whole && run(sequence + 7) == whole, "a window past the history changed the result");
-            for (size_t window : {size_t(1), size_t(2), bt - 1, bt, bt + 2}) {
+            for (size_t window : {size_t(1), size_t(2), bt - 1, bt, bt + 2, sequence - 1}) {
                 const std::vector<float> got = run(window);
                 const double scale = 1.0 / std::sqrt((double)head_dim);
                 for (int b = 0; b < nbatch; ++b)
                     for (int h = 0; h < n_head; ++h) {
                         const int kvh = h / (n_head / n_head_kv);
-                        const size_t own = n_past + (size_t)b + 1, end = causal ? own : sequence, begin = own > window ? own - window : 0;
+                        const size_t own = n_past + (size_t)b + 1, end = causal ? own : sequence, anchor = tail ? sequence : own, begin = anchor > window ? anchor - window : 0;
                         std::vector<double> sc(end, 0.0);
                         double mx = -1e300, sum = 0.0;
                         for (size_t t = begin; t < end; ++t) {

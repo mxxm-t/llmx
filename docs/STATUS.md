@@ -3584,6 +3584,52 @@ The full server component on one Vulkan MI50 passed at 2c5984d4a with the publis
 - A three-request run returned three rows while two requests remained. Before the fix Chrome reported stale counts at 390 and 1440 px for both arrivals and completions. The browser regression covers both transitions, pause and recovery.
 - Across the ready Monitor and CI changes, all 25 dashboard tests passed with a browser required. JavaScript parsed, docs reported zero findings and dead-code matched its list. The change lands by fast-forward.
 
+## Inkling-2-Mini DSpark drafter (branch inkdport/inkling-draft-r on main 322d131e0, first assembled on main bbffe43e9)
+
+- **Goal:** `--drafter dspark-Inkling-2-Mini-Q8_0.gguf` drafts up to 7 tokens a block for Inkling-2-Mini through the DFlash drafter owner (`src/model/arch/dflash.hpp`), on the CPU, ROCm and Vulkan, at width 1 and on tensor groups, with greedy output identical to drafting off and every other drafter's ids and decisions main's.
+- **Done (lands):** the drafter (`src/model/arch/inkling2/dspark.hpp`, docs/INKLING2.md section 9): context rows from taps 5, 23, 41 and the final norm fused per layer (`mix_rows`), a non-causal block over the view's tail window (`KVView::tail_window`, set by `dflash::layer_views` from the sidecar's causality), the Markov head through `tanh_gate_mix`'s sigmoid-lerp form (`backend::MixForm`, CPU, the GPU core and `shaders/tanh_gate_mix.comp`) and one head product then `argmax_rows`.
+  A chain run in parts takes `draft_sums` plus its step's drafts as parts (`DraftStep::drafts`); a verify of 2 to 8 rows takes the grouped and normed F32 products as one launch a layer, a row a block (`kGroupRows`), only where every row keeps its one-row bits (`f32_rows_exact`); a tensor group keeps the drafter's KV layers whole on every member of the head's group and runs the drafter with a width of 1.
+  Depth is main's: the PR's own pricing of a drafter's chain and its estimator changes are dropped, and `generate`, chat and the server choose Inkling's depth by main's `RoundTimes` and `paid_depth` as for every drafter.
+- **Gating rule:** `Model::carry_undo_` = `carries_row(plan_)` with no paired chain (`draft_pairs` empty), entries headroom and the drafter on the head's device (`!draft_apart_`); only Inkling's DSpark (unpaired, KV) sets it, as DeepSeek's DFly2 is paired and DeepSeek's DSpark carries no row.
+  It gates four sites, each main's code where it is false: the `carry_before` record (runtime.hpp), the in-place mark (`Model::mark`, history.hpp), `rewind_by_length`'s refusal of a carried row and its restore of the record (history.hpp), and the fed verify's `drafter_held` (passes.hpp), so a carried row is undone by length only where its record exists (docs/src/model-history.md, mark).
+- **Gates on main bbffe43e9 (066ddb281; branch builds `0.2.1+g066ddb281af2` against main `0.2.1+gbbffe43e965a`; the branch's ROCm build ran on a second builder after a host reboot, same image and flags):**
+
+  | gate | result |
+  |---|---|
+  | CTest on the CPU build | 95/95 pass |
+  | CTest on the ROCm build, one MI50 | 108/108 pass: tests 1 to 96 in one run, then `backend-rocm` and tests 98 to 108 apart after the first run met its 1500 s limit in `backend-rocm` |
+  | DeepSeek-V4.1 tiny fork with DFly2, fixtures with and without engram, CPU and rocm:0, drafting off and `--draft-max` 1, 4, 8, 16, greedy and `--temp 0.8 --seed 7`, 40 runs a backend | ids and drafts kept equal to main's in every run |
+  | Inkling-2-Mini Q8_0, tw2 on two MI50s, 256 tokens greedy: int8 poem and compiler prompts, f16 poem | branch plain and branch drafted (`--draft-max 7`) ids equal to main plain in all 6 cells |
+  | `llmx-spec-test` three times on the landing commit's CPU build (`0.2.1+gef6463400fa7`, which differs from the landing commit in one comment) | 40478 checks pass each time |
+  | `docs` and `dead-code` on the landing tree | pass |
+
+- **Timing** (Inkling-2-Mini Q8_0, tw2 on two MI50s, `--dtype int8`, `generate` of 256 tokens greedy on the poem prompt, 4 rounds in rotated order (main, branch, branch drafted, then reversed) on renderD128 and renderD129 after a host restart, host load average 10 to 29; decode tok/s, median of rounds):
+
+  | arm | rounds (tok/s) | median | vs main plain |
+  |---|---|---|---|
+  | main plain | 99.47, 99.70, 99.34, 99.47 | 99.47 | - |
+  | branch plain | 99.00, 99.48, 99.19, 99.11 | 99.15 | -0.3% |
+  | branch drafted, `--draft-max 7` | 90.75, 91.74, 91.67, 91.66 | 91.67 | -7.8% |
+
+  Branch plain is level with main: a first round of 3 under heavier load read 97.10 to 98.22 against 97.74 to 99.00, and this rerun puts the branch 0.3% below main against main's own 0.36 tok/s spread.
+  `bench --profile` on the same model, two alternated rounds a build, gives main 88.47 and 88.54 and the branch 88.71 and 87.98 tok/s with device time a pass level, and `llmx_matmul_normed_f32` and `llmx_matmul_group_f32`, the F32 kernels the branch changes, do not run in plain decode.
+
+- **Gates on main 322d131e0** (the commit rebased, conflicts in the Backend op list, `backend_core.hpp`, `tests/backend_cuda.cpp`, two docs/src pages and a `shard.hpp` comment resolved by keeping both sides): CTest on the CPU build 96/96 pass; `llmx-spec-test` 40478 checks pass in 3 of 3 runs; the suite's `docs`, `dead-code`, `inkling2` and `drafters` components pass. The branch's CPU, ROCm and Vulkan builds compile.
+- **Timing on main 322d131e0** (Inkling-2-Mini Q8_0, tw2 on two MI50s, `--dtype int8`, `generate` of 256 tokens greedy on the chat code prompt "Write a C function that reverses a singly linked list, with comments.", 3 rounds in rotated order, host load average 28 to 36; decode tok/s):
+
+  | arm | rounds (tok/s) | median | vs main plain |
+  |---|---|---|---|
+  | main plain | 100.99, 98.31, 100.73 | 100.73 | - |
+  | branch plain | 100.74, 101.17, 100.88 | 100.88 | +0.1% |
+  | branch drafted, `--draft-max 7` | 97.89, 97.89, 99.87 | 97.89 | -2.8% |
+
+  Ids are equal in all 9 runs. Plain decode is level with main, and the plain path is unchanged; drafting is opt-in with `--drafter`.
+  Drafted decode on this prompt is 1.0 to 3.2% below branch plain round for round: 8 verifies kept 8/8 6/8 4/8 2/8 1/8 1/8 1/8 by position, 23 of 56 fed drafts, and with that acceptance the depth rule rests the drafter for the rest of the reply.
+
+- **Left:** drafted decode is below plain on the poem prompt (91.67 against 99.15 tok/s, -7.5%, and -9.3% against main in the first round) and 1.0 to 3.2% below it on the code prompt on main 322d131e0, where the verifies kept 4 of 56 fed drafts (3 of 8 at the first position) and a drafter's context rows run on every pass; the open speed gate is recorded, the drafter being opt-in with `--drafter`, and a depth choice that sees the context rows' cost is the next lever. Stages apart from the head are not run (docs/INKLING2.md section 9).
+- **Gotchas:** the Inkling target keeps no KV layer of its own (all rings), so a KV drafter there is the first beside a ring-only target and `p.draft_kv` must be set unconditionally; the Markov context is f_rnn of the last kept position, which must survive a partial reject; the block K and V use `attn_k` and `attn_v`, the context rows `attn_k_ctx` and `attn_v_ctx`; one call a chain caps a block at 7 drafts.
+  A gate on `carries_row` alone reaches DeepSeek's paired DFly2 and its DSpark: `carry_undo_` is the only switch of the in-place mark and the carried-row undo.
+
 ## CUDA sm_90 spill of the pushing held Q8_0 build (2026-11-23, SASS1, branch fix/cuda-sm90-held-push on main bfb7f517e)
 
 - **Goal:** the CUDA CTest `cuda-sass` passes on main again. It failed with `no kernel spills to local memory outside the listed families: llmx_q8_0_half8_1h4p on sm_90`.

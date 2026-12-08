@@ -174,6 +174,17 @@ void tanh_gate_mix() {
         BufferPtr hb = upload(cpu, h), mb = upload(cpu, m), fb = upload(cpu, f), gb = upload(cpu, g);
         cpu.tanh_gate_mix({{{hb.get(), 0}, {hb.get(), 0}, {mb.get(), 0}, {fb.get(), 0}, {gb.get(), 0}}}, rows, width, stride, stride, stride);
         close(download(cpu, *hb, rows * stride), want, 1e-6, "tanh_gate_mix");
+        // The sigmoid interpolation (the DSpark head's state update), g unread and its buffer absent, saturated gates included.
+        std::vector<float> s = random(rows * stride, -3.0f, 3.0f);
+        std::vector<double> lerp(s.begin(), s.end());
+        for (size_t r = 0; r < rows; ++r)
+            for (size_t d = 0; d < width; ++d) {
+                const size_t o = r * stride + d;
+                lerp[o] = m[o] + (s[o] - double(m[o])) / (1.0 + std::exp(-double(f[r * width + d])));
+            }
+        BufferPtr sb = upload(cpu, s);
+        cpu.tanh_gate_mix({{{sb.get(), 0}, {sb.get(), 0}, {mb.get(), 0}, {fb.get(), 0}, {}, {}, backend::MixForm::sigmoid_lerp}}, rows, width, stride, stride, stride);
+        close(download(cpu, *sb, rows * stride), lerp, 1e-6, "tanh_gate_mix sigmoid_lerp");
     }
 }
 
@@ -427,7 +438,9 @@ void attention_terms_case(backend::KVType type, size_t W, int nt, int mode, back
     std::unique_ptr<backend::KVStorage> kv = cpu.kv_alloc(1, kv_heads, D, 512, type, type);
     const std::vector<std::vector<int32_t>> blocks = {{2, 0, 1}, {3}};
     std::vector<float> table = random(R * extent, -1.0f, 1.0f);
+    // Rank 0 of the table is 0.5 at distance 0 and 0 past it, so the extreme rows' -400 on rank 0 reaches only each row's own key and keeps the other scores at their F32 bound.
     table[0] = 0.5f;
+    for (size_t d = 1; d < extent; ++d) table[d] = 0.0f;
     BufferPtr tb = upload(cpu, table);
     std::vector<std::vector<float>> hist[2];
     const auto stored = [&](float x) { return type == backend::KVType::f16 ? f16_to_f32(f32_to_f16(x)) : x; };
@@ -803,6 +816,22 @@ void device_ops(backend::Backend& dev) {
         p.cpu.tanh_gate_mix({{{out.first.get(), 0}, {src.first.get(), 0}, {src.first.get(), 3}, {f.first.get(), 0}, {g.first.get(), 0}}}, rows, width, width, stride, width + 5);
         p.dev.tanh_gate_mix({{{out.second.get(), 0}, {src.second.get(), 0}, {src.second.get(), 3}, {f.second.get(), 0}, {g.second.get(), 0}}}, rows, width, width, stride, width + 5);
         p.same(out, rows * width, 1e-6, "tanh_gate_mix packed out");
+        // The sigmoid interpolation in place over the state with packed candidates, as the DSpark head updates its state; g absent; held to the CPU.
+        // Chained over seven steps as the head runs its drafts, saturated gates included.
+        std::vector<float> fl = random(rows * width, -4.0f, 4.0f);
+        fl[1] = 30.0f, fl[2] = -30.0f, fl[width + 7] = 100.0f;
+        auto st = p.put(random(rows * width, -3.0f, 3.0f)), gl = p.put(fl);
+        for (int step = 0; step < 7; ++step) {
+            auto cand = p.put(random(rows * width, -1.0f, 1.0f));
+            p.cpu.tanh_gate_mix({{{st.first.get(), 0}, {st.first.get(), 0}, {cand.first.get(), 0}, {gl.first.get(), 0}, {}, {}, backend::MixForm::sigmoid_lerp}}, rows, width, width, width, width);
+            p.dev.tanh_gate_mix({{{st.second.get(), 0}, {st.second.get(), 0}, {cand.second.get(), 0}, {gl.second.get(), 0}, {}, {}, backend::MixForm::sigmoid_lerp}}, rows, width, width, width, width);
+        }
+        p.same(st, rows * width, 1e-6, "tanh_gate_mix sigmoid_lerp chained");
+        // Strided out, h and m rows.
+        auto ls = p.put(random(rows * stride, -3.0f, 3.0f)), lo = p.put(std::vector<float>(rows * width, 0.0f));
+        p.cpu.tanh_gate_mix({{{lo.first.get(), 0}, {ls.first.get(), 0}, {ls.first.get(), 5}, {gl.first.get(), 0}, {}, {}, backend::MixForm::sigmoid_lerp}}, rows, width, width, stride, width + 9);
+        p.dev.tanh_gate_mix({{{lo.second.get(), 0}, {ls.second.get(), 0}, {ls.second.get(), 5}, {gl.second.get(), 0}, {}, {}, backend::MixForm::sigmoid_lerp}}, rows, width, width, stride, width + 9);
+        p.same(lo, rows * width, 1e-6, "tanh_gate_mix sigmoid_lerp strided");
     }
     // With a norm, the device gives the bits of its mix then its norm in place: one row, several and more rows than compute units, and a width the fused build does not take.
     for (size_t width : {size_t(2304), size_t(1000)})
@@ -869,11 +898,16 @@ void device_ops(backend::Backend& dev) {
                 "tanh_gate_mix computing its products in place over " + std::to_string(rows) + " rows has the bits of the products then the mix");
     }
     // A grouped norm with its product gives the bits of the norm then the matmul, on the device and on the CPU: the message gate's two sources, offsets off 16 bytes, a dim not a multiple of 4, and rows the fused build does not take or hold.
+    // Generated rows up to the fused build's 8 take it and 9 do not; prompt rows take it only where the product's F32 tile does not, and 5 and 8 of them meet the product's row block past its column builds.
+    const backend::RowRun gen[9] = {{1, 1}, {2, 1}, {3, 1}, {4, 1}, {5, 1}, {6, 1}, {7, 1}, {8, 1}, {9, 1}};
     for (size_t dim : {size_t(2304), size_t(1001), size_t(4500)})
         for (size_t off : {size_t(0), size_t(1)})
-            for (size_t rows : {size_t(1), size_t(2)})
+            for (const std::pair<size_t, bool> rk : {std::pair<size_t, bool>{1, false}, {2, false}, {5, false}, {8, false}, {2, true}, {8, true}, {9, true}})
                 for (size_t nout : {size_t(64), size_t(63), size_t(1)}) {
-                    const size_t hs = 3 * dim + 4, ms = 4 * dim, width = 2 * dim;
+                    const size_t rows = rk.first;
+                    const backend::RowRuns rr = rk.second ? backend::RowRuns{gen, rows} : backend::RowRuns{};
+                    // Two generated rows read a source stride off 16 bytes, which the held build, whose rows load four floats at once, must not take.
+                    const size_t hs = 3 * dim + (rk.second && rows == 2 ? 5 : 4), ms = 4 * dim, width = 2 * dim;
                     std::vector<float> hv = random(off + rows * hs, -3.0f, 3.0f), mv = random(off + rows * ms, -3.0f, 3.0f);
                     hv[off] = -0.0f, mv[off + 1] = 0.0f;
                     for (backend::Backend* b : {static_cast<backend::Backend*>(&p.cpu), &p.dev}) {
@@ -881,12 +915,12 @@ void device_ops(backend::Backend& dev) {
                         BufferPtr normed = upload(*b, std::vector<float>(rows * width)), fused = upload(*b, std::vector<float>(rows * nout)), apart = upload(*b, std::vector<float>(rows * nout));
                         const backend::WeightView wv{quant::GGML_TYPE_F32, {w.get(), 0}};
                         const backend::NormSource from{{m.get(), off}, 1, hs, ms};
-                        b->group_rms_norm({normed.get(), 0}, {h.get(), off}, {nw.get(), 0}, rows, 2, dim, 1e-6f, {}, from, {wv, {fused.get(), 0}, nout, backend::Dtype::f16});
-                        b->group_rms_norm({normed.get(), 0}, {h.get(), off}, {nw.get(), 0}, rows, 2, dim, 1e-6f, {}, from);
-                        b->matmul(wv, {normed.get(), 0}, {apart.get(), 0}, width, nout, rows, {}, backend::Dtype::f16);
+                        b->group_rms_norm({normed.get(), 0}, {h.get(), off}, {nw.get(), 0}, rows, 2, dim, 1e-6f, rr, from, {wv, {fused.get(), 0}, nout, backend::Dtype::f16});
+                        b->group_rms_norm({normed.get(), 0}, {h.get(), off}, {nw.get(), 0}, rows, 2, dim, 1e-6f, rr, from);
+                        b->matmul(wv, {normed.get(), 0}, {apart.get(), 0}, width, nout, rows, rr, backend::Dtype::f16);
                         b->sync();
                         require(!std::memcmp(download(*b, *fused, rows * nout).data(), download(*b, *apart, rows * nout).data(), rows * nout * sizeof(float)),
-                                std::string(b == &p.dev ? "device" : "cpu") + " group_rms_norm into a product over " + std::to_string(rows) + " rows of 2 x " + std::to_string(dim) + " at offset " +
+                                std::string(b == &p.dev ? "device" : "cpu") + " group_rms_norm into a product over " + std::to_string(rows) + (rk.second ? " generated" : "") + " rows of 2 x " + std::to_string(dim) + " at offset " +
                                     std::to_string(off) + " to " + std::to_string(nout) + " has the bits of the norm then the matmul");
                     }
                 }

@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "format/file_reader.hpp"
 #include "format/gguf.hpp"
 #include "backends/backend.hpp"
 #include "model/weights.hpp"
@@ -53,6 +54,8 @@ struct Config {
     int heads = 0, kv_heads = 0, head_dim = 0, ff = 0;
     float rope_theta = 0.0f, rms_eps = 0.0f;
     uint32_t mask = 0;
+    // Whether a windowed non-causal layer's rows all read the view's last `window` positions rather than each its own window (KVView::tail_window), which the target's reader sets.
+    bool tail = false;
     // The positions before its own that a row of layer `l` attends, 0 for all (KVView::window).
     size_t layer_window(size_t l) const { return windowed[l] ? size_t(window) : 0; }
 };
@@ -112,35 +115,140 @@ inline rope::Policy bind_rope(const rope::Policy& pol, const Config& d, size_t c
     return rope::bind(pol, {rope::Base::negative_power, d.rope_theta, size_t(d.head_dim), context});
 }
 
-// A DFlash sidecar beside its target, renamed under `dflash.*` names so pairing joins it as the target's drafter (docs/src/model-arch-dflash.md).
-// Its width and norm epsilon must be the target's and its taps the target's decoder layers; its own context is ignored, as the target's bounds the drafter's.
-inline void normalize_beside(const gguf::GGUFModel& target, gguf::GGUFModel& side) {
-    if (!sidecar(side)) return;
-    const auto* arch = target.find("general.architecture");
-    const std::string p = arch->s + ".", q = "dflash.";
-    const auto refuse = [](const std::string& text) { return std::runtime_error("inference: DFlash sidecar " + text); };
-    if (target.find(p + q + "block_count")) throw refuse("beside a model that carries a DFlash drafter already");
-    const std::set<std::string> own{"block_count", "feed_forward_length", "attention.head_count", "attention.head_count_kv", "attention.key_length",
-                                    "attention.value_length", "rope.freq_base", "rope.dimension_count", "rope.dimension_sections", "block_size", "target_layers",
-                                    "attention.sliding_window", "attention.sliding_window_pattern", "attention.causal", "selector_top_k",
-                                    "conv_kernel_size", "conv_group_size", "selector_rank", "logit_scale", "context_length"};
-    const gguf::MetaValue mask = check_sidecar(target, side, p, own, "DFlash");
-    const int layers = metadata::integer(target, p + "block_count") - metadata::count(target, p + "nextn_predict_layers", 0);
-    const std::vector<int> taps = metadata::counts(side, q + "target_layers");
-    for (size_t i = 0; i < taps.size(); ++i)
-        if (taps[i] < 0 || taps[i] >= layers || (i && taps[i] <= taps[i - 1])) throw refuse("target_layers must be ascending distinct layers of the model");
-    if (taps.empty()) throw refuse("names no target_layers");
-    if (side.tensors.empty()) throw refuse("holds no tensors");
+// The first `n` bytes of tensor `i` of `m`, at most its size, read from its mapping or its file.
+inline std::vector<uint8_t> tensor_head(const gguf::GGUFModel& m, size_t i, size_t n) {
+    std::vector<uint8_t> out(std::min(n, m.tensor_bytes(i)));
+    if (m.segments.empty()) {
+        std::copy_n(m.blob.data() + m.offsets[i], out.size(), out.begin());
+    } else {
+        const format::FileSpan span = m.span(i);
+        if (format::FileReader(span.file).read(span.offset, out.data(), out.size()) != out.size()) throw std::runtime_error("inference: short read of " + span.file);
+    }
+    return out;
+}
 
+// The taps of a sidecar's target_layers: ascending distinct values below `limit`, refused by name otherwise.
+inline void check_taps(const gguf::GGUFModel& side, int limit, const std::string& name) {
+    const std::vector<int> taps = metadata::counts(side, "dflash.target_layers");
+    for (size_t i = 0; i < taps.size(); ++i)
+        if (taps[i] < 0 || taps[i] >= limit || (i && taps[i] <= taps[i - 1]))
+            throw std::runtime_error("inference: " + name + " sidecar target_layers must be ascending distinct layers of the model");
+    if (taps.empty()) throw std::runtime_error("inference: " + name + " sidecar names no target_layers");
+    if (side.tensors.empty()) throw std::runtime_error("inference: " + name + " sidecar holds no tensors");
+}
+
+// The sidecar renamed under `dflash.*` names beside the target's keys under `p`, with `extra` keys added, so pairing joins it as the target's drafter.
+inline void join_beside(const gguf::GGUFModel& target, gguf::GGUFModel& side, const std::string& p, std::vector<std::pair<std::string, gguf::MetaValue>> extra) {
+    const std::string q = "dflash.";
     std::vector<std::pair<std::string, gguf::MetaValue>> kv;
     for (const auto& item : side.kv) {
         if (!item.first.compare(0, q.size(), q)) kv.push_back({p + item.first, item.second});
         else if (item.first.compare(0, p.size(), p) && item.first != "general.architecture") kv.push_back(item);
     }
-    kv.push_back({"general.architecture", *arch});
-    kv.push_back({p + q + "mask_token_id", mask});
+    kv.push_back({"general.architecture", *target.find("general.architecture")});
+    for (auto& item : extra) kv.push_back(std::move(item));
     side.kv.swap(kv);
     for (auto& tensor : side.tensors) tensor.name = q + tensor.name;
+}
+
+// A DFlash sidecar beside its target, renamed under `dflash.*` names so pairing joins it as the target's drafter (docs/src/model-arch-dflash.md).
+// Its width and norm epsilon must be the target's and its taps the target's decoder layers; its own context is ignored, as the target's bounds the drafter's.
+inline void normalize_beside(const gguf::GGUFModel& target, gguf::GGUFModel& side) {
+    if (!sidecar(side)) return;
+    const std::string p = target.find("general.architecture")->s + ".", q = "dflash.";
+    if (target.find(p + q + "block_count")) throw std::runtime_error("inference: DFlash sidecar beside a model that carries a DFlash drafter already");
+    const std::set<std::string> own{"block_count", "feed_forward_length", "attention.head_count", "attention.head_count_kv", "attention.key_length",
+                                    "attention.value_length", "rope.freq_base", "rope.dimension_count", "rope.dimension_sections", "block_size", "target_layers",
+                                    "attention.sliding_window", "attention.sliding_window_pattern", "attention.causal", "selector_top_k",
+                                    "conv_kernel_size", "conv_group_size", "selector_rank", "logit_scale", "context_length"};
+    const gguf::MetaValue mask = check_sidecar(target, side, p, own, "DFlash");
+    check_taps(side, metadata::integer(target, p + "block_count") - metadata::count(target, p + "nextn_predict_layers", 0), "DFlash");
+    join_beside(target, side, p, {{p + q + "mask_token_id", mask}});
+}
+
+// A drafter layer's roles in order from the layer's first id, which the architecture gives (layer_roles); an architecture's own roles of a layer follow them.
+enum LayerRole : uint16_t { lr_norm, lr_q, lr_k, lr_v, lr_q_norm, lr_k_norm, lr_output, lr_ffn_norm, lr_gate, lr_up, lr_down, lr_count };
+
+// The tensors of a drafter layer in LayerRole order.
+inline constexpr const char* kLayerTensors[lr_count] = {"attn_norm.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight", "attn_q_norm.weight", "attn_k_norm.weight",
+                                                        "attn_output.weight", "ffn_norm.weight", "ffn_gate.weight", "ffn_up.weight", "ffn_down.weight"};
+
+// Layer roles under `pre` from id `first` on: the attention norm, q, k and v with their norms, the output projection, and the SwiGLU block (kLayerTensors).
+inline void layer_roles(std::vector<Role>& roles, uint16_t first, const std::string& pre, const Config& d, uint64_t E) {
+    const uint64_t D = uint64_t(d.head_dim), Q = uint64_t(d.heads) * D, KV = uint64_t(d.kv_heads) * D, F = uint64_t(d.ff);
+    const auto role = [&](LayerRole r, RoleKind kind, uint64_t in, uint64_t out = 1) {
+        roles.push_back({uint16_t(first + r), Part::draft, kind, pre + kLayerTensors[r], "", in, out});
+    };
+    role(lr_norm, RoleKind::norm, E);
+    role(lr_q, RoleKind::matrix, E, Q);
+    role(lr_k, RoleKind::matrix, E, KV);
+    role(lr_v, RoleKind::matrix, E, KV);
+    role(lr_q_norm, RoleKind::norm, D);
+    role(lr_k_norm, RoleKind::norm, D);
+    role(lr_output, RoleKind::matrix, Q, E);
+    role(lr_ffn_norm, RoleKind::norm, E);
+    role(lr_gate, RoleKind::matrix, E, F);
+    role(lr_up, RoleKind::matrix, E, F);
+    role(lr_down, RoleKind::matrix, F, E);
+}
+
+// The drafter's cache in the plan: a KV layer per drafter layer with its heads where they differ from the target's, and `block - 1` drafts after an anchor row.
+// The views are windowed where every layer is and causal for DSpine, whose block takes the cut to its longest chain, and a layer that attends otherwise takes its own (layer_views); a layer over all its context makes every context row read.
+inline void plan_cache(ModelPlan& p, const Config& d, size_t target_kv_heads, size_t target_head_dim) {
+    p.draft_kv_layers = size_t(d.layers);
+    if (size_t(d.kv_heads) != target_kv_heads || size_t(d.head_dim) != target_head_dim) p.draft_kv = {size_t(d.kv_heads), size_t(d.head_dim)};
+    p.draft_window = std::find(d.windowed.begin(), d.windowed.end(), false) == d.windowed.end() ? size_t(d.window) : 0;
+    p.draft_causal = d.kind == Kind::dspine;
+    p.draft_block = size_t(d.block) - 1;
+    p.draft_anchor = 1;
+}
+
+// The views drafter layer `l` attends through: the call's where they carry its causality and window, else copies that do in `own`, which outlives the layer's attention.
+// A windowed non-causal layer of a tail drafter reads the window before its block and the block's own rows past it (KVView::tail_window).
+inline const backend::KVView* layer_views(const Config& d, size_t l, const backend::KVView* views, size_t n, std::vector<backend::KVView>& own) {
+    const bool causal = d.causal[l], tail = d.tail && !causal && d.windowed[l];
+    const size_t window = d.layer_window(l);
+    const auto own_window = [&](const backend::KVView& v) { return tail ? window + v.nq : window; };
+    if (!n || (views[0].causal == causal && views[0].window == own_window(views[0]) && views[0].tail_window == tail)) return views;
+    own.assign(views, views + n);
+    for (backend::KVView& v : own) {
+        v.window = own_window(v);
+        v.causal = causal;
+        v.tail_window = tail;
+    }
+    return own.data();
+}
+
+// Layer `l`'s context K and V of `ctx`'s rows: k and v projected, k normed per head and rotated over the whole head by the drafter's rope (cos, sin), both written to the layer's cache.
+inline void context_kv(const Step& s, size_t l, const Weight& wk, const Weight& wv, const Weight& k_norm, backend::CSlice ctx, const Config& d, float eps,
+                       backend::CSlice cos, backend::CSlice sin, backend::Slice k, backend::Slice v) {
+    const size_t D = size_t(d.head_dim), Hkv = size_t(d.kv_heads);
+    s.b.matmul_group({blocks::projection(wk, k), blocks::projection(wv, v)}, ctx, wk.nin, s.rows, s.runs, s.dtype);
+    s.b.norm_rope_partial(k, k, s.rows, Hkv * D, D, Hkv, D, D, k_norm.slice(), eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
+    s.b.kv_write(s.kv_layer + l, s.views, s.n_views, k, v);
+}
+
+// The working rows of a block layer: q, k, v and the attention output, and the SwiGLU block's gate, up and product rows.
+struct LayerRows {
+    backend::Slice q, k, v, att, gate, up, act;
+};
+
+// Layer `l` over the block's rows of `s`, `h` holding them normed by the layer's attention norm and `s.x` their residual, its weights `lw` in LayerRole order.
+// Every row's K and V are written before any row attends, so no row reads a stale row of an earlier block at its position, and the layer attends as it does (layer_views).
+inline void block_layer(const Step& s, size_t l, const Weight* lw, const Config& d, float eps, backend::CSlice cos, backend::CSlice sin, backend::Slice h, const LayerRows& r) {
+    backend::Backend& b = s.b;
+    const size_t D = size_t(d.head_dim), H = size_t(d.heads), Hkv = size_t(d.kv_heads), E = lw[lr_q].nin, n = s.rows;
+    b.matmul_group({blocks::projection(lw[lr_q], r.q), blocks::projection(lw[lr_k], r.k), blocks::projection(lw[lr_v], r.v)}, h, E, n, s.runs, s.dtype);
+    b.norm_rope_partial(r.q, r.q, n, H * D, D, H, D, D, lw[lr_q_norm].slice(), eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
+    b.norm_rope_partial(r.k, r.k, n, Hkv * D, D, Hkv, D, D, lw[lr_k_norm].slice(), eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
+    b.kv_write(s.kv_layer + l, s.views, s.n_views, r.k, r.v);
+    std::vector<backend::KVView> own;
+    const backend::KVView* views = layer_views(d, l, s.views, s.n_views, own);
+    b.attention(r.q, s.kv_layer + l, views, s.n_views, r.att, int(H), int(Hkv), int(D));
+    // The output projection joins the residual, then the feed-forward norm into `h` and the SwiGLU block's output into the residual.
+    b.matmul_add(lw[lr_output].operand(), r.att, s.x, H * D, E, n, s.runs, s.dtype);
+    b.rms_norm_rows(h, s.x, lw[lr_ffn_norm].slice(), n, E, E, eps, s.runs);
+    blocks::swiglu(s, lw[lr_gate], lw[lr_up], lw[lr_down], h, r.gate, r.up, r.act);
 }
 
 // A joined drafter's graph over its target's arena and roles: its plan, its context rows and its block of drafts, which the target calls with its own ids and slots.
@@ -150,6 +258,7 @@ struct Drafter {
     enum Role : uint16_t { fc, hidden_norm, output_norm, codebook, gate, gate_bias, pred_gate, prev, selector_hidden, selector_prev, selector_next, layer_roles };
     enum LayerRole : uint16_t { df_norm, df_q, df_k, df_v, df_q_norm, df_k_norm, df_output, df_ffn_norm, df_gate, df_up, df_down, df_read, df_write, df_attn_conv,
                                 df_attn_conv_base, df_ffn_conv, df_ffn_conv_base, df_roles };
+    static_assert(df_norm == lr_norm && df_q_norm == lr_q_norm && df_output == lr_output && df_down == lr_down && df_read == lr_count);
     // The target's working slots the drafter's layers borrow: the normed rows, q, k, v, attention's output and the feed-forward's gate, up and activation.
     enum : size_t { work_h = 1, work_q, work_k, work_v, work_att = 6, work_gate, work_up, work_act };
 
@@ -196,17 +305,7 @@ struct Drafter {
             const auto add = [&](LayerRole r, RoleKind kind, const char* name, uint64_t in, uint64_t out = 1) {
                 dl.roles.push_back({role(l, r), Part::draft, kind, pre + name, "", in, out});
             };
-            add(df_norm, RoleKind::norm, "attn_norm.weight", E);
-            add(df_q, RoleKind::matrix, "attn_q.weight", E, Q);
-            add(df_k, RoleKind::matrix, "attn_k.weight", E, KV);
-            add(df_v, RoleKind::matrix, "attn_v.weight", E, KV);
-            add(df_q_norm, RoleKind::norm, "attn_q_norm.weight", D);
-            add(df_k_norm, RoleKind::norm, "attn_k_norm.weight", D);
-            add(df_output, RoleKind::matrix, "attn_output.weight", Q, E);
-            add(df_ffn_norm, RoleKind::norm, "ffn_norm.weight", E);
-            add(df_gate, RoleKind::matrix, "ffn_gate.weight", E, F);
-            add(df_up, RoleKind::matrix, "ffn_up.weight", E, F);
-            add(df_down, RoleKind::matrix, "ffn_down.weight", F, E);
+            dflash::layer_roles(dl.roles, role(l, df_norm), pre, d, E);
             if (dflash2) {
                 add(df_attn_conv, RoleKind::matrix, "attn_conv_proj.weight", E, CW);
                 add(df_attn_conv_base, RoleKind::table, "attn_conv_base", E, 2 * uint64_t(d.conv_taps));
@@ -247,20 +346,14 @@ struct Drafter {
         p.table_steps.resize(rope_table, 0);
         p.table_steps.resize(rope_table + 2, size_t(D / 2));
         p.role_ids = role(size_t(d.layers), df_norm);
-        p.draft_kv_layers = size_t(d.layers);
-        if (size_t(d.kv_heads) != p.kv_heads || size_t(d.head_dim) != p.head_dim) p.draft_kv = {size_t(d.kv_heads), size_t(d.head_dim)};
-        // The views are windowed where every layer is and causal for DSpine, whose block takes the cut to its longest chain, and a layer that attends otherwise takes its own (draft_views); a layer over all its context makes every context row read.
-        p.draft_window = std::find(d.windowed.begin(), d.windowed.end(), false) == d.windowed.end() ? size_t(d.window) : 0;
-        p.draft_causal = spine;
-        p.draft_block = size_t(d.block) - 1;
-        p.draft_anchor = 1;
+        plan_cache(p, d, p.kv_heads, p.head_dim);
         p.drafter = std::move(dl);
     }
 
     // The context rows of a pass: the taps of each row side by side through fc and its norm, then each layer's K and V of them, normed and rotated over the whole head by the drafter's own rope, in that layer's cache.
     void rows(const DraftRowsStep& s) const {
         const Weight* w = s.w;
-        const size_t T = d.taps.size(), D = (size_t)d.head_dim, Hkv = (size_t)d.kv_heads, rows = s.rows;
+        const size_t T = d.taps.size(), rows = s.rows;
         if (s.width > 1) throw std::logic_error("inference: a DFlash drafter runs whole on a tensor group's first member (Model::draft_members)");
         if (!s.indices || s.indices_size < backend::size_mul(rows, T)) throw std::runtime_error("inference: the DFlash context rows' index scratch is too small");
         for (size_t r = 0; r < rows; ++r)
@@ -270,28 +363,12 @@ struct Drafter {
         s.b.matmul(w[role(fc)].operand(), side, ctx, T * E, E, rows, s.runs, s.dtype);
         s.b.rms_norm_rows(ctx, ctx, w[role(hidden_norm)].slice(), rows, E, E, d.rms_eps, s.runs);
         const backend::CSlice cos{s.tables[rope_table].get(), 0}, sin{s.tables[rope_table + 1].get(), 0};
-        for (size_t l = 0; l < size_t(d.layers); ++l) {
-            s.b.matmul_group({blocks::projection(w[role(l, df_k)], k), blocks::projection(w[role(l, df_v)], v)}, ctx, E, rows, s.runs, s.dtype);
-            s.b.norm_rope_partial(k, k, rows, Hkv * D, D, Hkv, D, D, w[role(l, df_k_norm)].slice(), d.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
-            s.b.kv_write(s.kv_layer + l, s.views, s.n_views, k, v);
-        }
+        for (size_t l = 0; l < size_t(d.layers); ++l)
+            context_kv(s, l, w[role(l, df_k)], w[role(l, df_v)], w[role(l, df_k_norm)], ctx, d, d.rms_eps, cos, sin, k, v);
     }
 
     // A block of drafts a sequence: DSpine's, or DFlash's and DFlash2's.
     void draft(const DraftStep& s) const { return d.kind == Kind::dspine ? dspine_block(s) : dflash2_block(s); }
-
-    // The views drafter layer `l` attends through: the call's where they carry its causality and window, else copies that do in `own`, which outlives the layer's attention.
-    const backend::KVView* draft_views(const DraftStep& s, size_t l, std::vector<backend::KVView>& own) const {
-        const bool causal = d.causal[l];
-        const size_t window = d.layer_window(l);
-        if (!s.n_views || (s.views[0].causal == causal && s.views[0].window == window)) return s.views;
-        own.assign(s.views, s.views + s.n_views);
-        for (backend::KVView& v : own) {
-            v.causal = causal;
-            v.window = window;
-        }
-        return own.data();
-    }
 
     // A DSpine block of each sequence (tools/dspine_reference.py, block): its last pick then mask rows at the next positions through the drafter's layers, each layer's code bridge passing row r - 1's code to row r.
     // The target's head over the final-normed rows past the first gives each draft's logits and its top_k candidates, and the refinement tail scores each candidate after each of the step before's, which chain_pick walks.
@@ -299,7 +376,7 @@ struct Drafter {
         backend::Backend& b = s.b;
         const Weight* w = s.w;
         const auto lw = [&](size_t l, LayerRole r) -> const Weight& { return w[role(l, r)]; };
-        const size_t D = (size_t)d.head_dim, H = (size_t)d.heads, Hkv = (size_t)d.kv_heads, L = (size_t)d.layers;
+        const size_t L = (size_t)d.layers;
         const size_t B = s.ids, A = B + 1, K = (size_t)d.top_k, R = s.rows, n = R * A;
         const Weight &embd = w[embd_role], &head = w[head_role], &book = w[role(codebook)];
         const size_t C = book.nin, G = w[role(gate)].nout, V = head.nout;
@@ -308,7 +385,7 @@ struct Drafter {
         if (s.stride != R || !B || A > (size_t)d.block || s.phase >= 0) throw std::logic_error("inference: a DFlash draft is one call over its sequences' blocks");
         if (!s.indices || s.indices_size < 2 * std::max(n, R * K)) throw std::runtime_error("inference: the DFlash draft's index scratch is too small");
         const size_t base = first_slot;
-        const backend::Slice h = s.slot(work_h), q = s.slot(work_q), k = s.slot(work_k), v = s.slot(work_v), att = s.slot(work_att), codes = s.slot(base + 3),
+        const backend::Slice h = s.slot(work_h), codes = s.slot(base + 3),
                              qg = s.slot(base + 4), sg = s.slot(base + 5), vg = s.slot(base + 6), msg = s.slot(base + 7), rms = s.slot(base + 8), raw = s.slot(base + 9),
                              refined = s.slot(base + 10), score = s.slot(base + 11), cand = s.slot(base + 12), lens = s.slot(base + 13);
         const auto at = [](backend::Slice x, size_t floats) { return backend::Slice{x.buffer, x.offset + floats}; };
@@ -323,17 +400,9 @@ struct Drafter {
         b.gather_rows(s.x, h, E, first, n);
         b.rms_norm_rows(h, s.x, lw(0, df_norm).slice(), n, E, E, eps, x.runs);
         const backend::CSlice cos{s.tables[rope_table].get(), 0}, sin{s.tables[rope_table + 1].get(), 0};
-        std::vector<backend::KVView> own;
+        const LayerRows work{s.slot(work_q), s.slot(work_k), s.slot(work_v), s.slot(work_att), s.slot(work_gate), s.slot(work_up), s.slot(work_act)};
         for (size_t l = 0; l < L; ++l) {
-            b.matmul_group({blocks::projection(lw(l, df_q), q), blocks::projection(lw(l, df_k), k), blocks::projection(lw(l, df_v), v)}, h, E, n, x.runs, s.dtype);
-            b.norm_rope_partial(q, q, n, H * D, D, H, D, D, lw(l, df_q_norm).slice(), eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
-            b.norm_rope_partial(k, k, n, Hkv * D, D, Hkv, D, D, lw(l, df_k_norm).slice(), eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
-            // Every row's K and V are written before any row attends, so no row reads a stale row of an earlier block at its position.
-            b.kv_write(s.kv_layer + l, s.views, s.n_views, k, v);
-            b.attention(q, s.kv_layer + l, draft_views(s, l, own), s.n_views, att, int(H), int(Hkv), int(D));
-            b.matmul_add(lw(l, df_output).operand(), att, s.x, H * D, E, n, x.runs, s.dtype);
-            b.rms_norm_rows(h, s.x, lw(l, df_ffn_norm).slice(), n, E, E, eps, x.runs);
-            blocks::swiglu(x, lw(l, df_gate), lw(l, df_up), lw(l, df_down), h, s.slot(work_gate), s.slot(work_up), s.slot(work_act));
+            block_layer(x, l, &lw(l, df_norm), d, eps, cos, sin, h, work);
             // The code bridge: each row's unit code, the anchor's from the codebook after the block's rows, and row r's message from row r - 1's code, none for an anchor row.
             b.unit_rows(h, rms, s.x, n, E, 1.0f, eps, backend::RowScale::rms);
             b.matmul(lw(l, df_read).operand(), h, codes, E, C, n, x.runs, s.dtype);
@@ -381,7 +450,7 @@ struct Drafter {
         b.chain_pick(s.next, score, cand, R, B, K);
     }
 
-    // A DFlash or DFlash2 block: its last pick then mask rows through the drafter's layers, each attending as its layer does (draft_views), DFlash2 convolving side 0 into each attention and feed-forward and side 1 out.
+    // A DFlash or DFlash2 block: its last pick then mask rows through the drafter's layers, each attending as its layer does (layer_views), DFlash2 convolving side 0 into each attention and feed-forward and side 1 out.
     // The target's head over the final-normed rows past the first gives each draft's logits; a DFlash drafter takes each one's argmax, and DFlash2's selector scores each top_k candidate after each of the step before's for chain_pick.
     void dflash2_block(const DraftStep& s) const {
         backend::Backend& b = s.b;
@@ -417,24 +486,21 @@ struct Drafter {
             for (size_t t = 0; t < CK; ++t) taps[r * CK + t] = r % A >= t ? uint32_t(r - t) : UINT32_MAX;
         const backend::CSlice cos{s.tables[rope_table].get(), 0}, sin{s.tables[rope_table + 1].get(), 0}, coeff_in{dyn.buffer, dyn.offset},
                               coeff_out{dyn.buffer, dyn.offset + CK * (E / group)};
+        const LayerRows work{q, k, v, att, s.slot(work_gate), s.slot(work_up), s.slot(work_act)};
         std::vector<backend::KVView> own;
         for (size_t l = 0; l < L; ++l) {
             b.rms_norm_rows(h, s.x, lw(l, df_norm).slice(), n, E, E, eps, x.runs);
-            if (conv) {
-                b.matmul(lw(l, df_attn_conv).operand(), h, dyn, E, CW, n, x.runs, s.dtype);
-                b.tap_weighted_rows(cv, h, E, taps, n, CK, side(lw(l, df_attn_conv_base), 0), coeff_in, CW, group, false);
+            if (!conv) {
+                block_layer(x, l, &lw(l, df_norm), d, eps, cos, sin, h, work);
+                continue;
             }
+            b.matmul(lw(l, df_attn_conv).operand(), h, dyn, E, CW, n, x.runs, s.dtype);
+            b.tap_weighted_rows(cv, h, E, taps, n, CK, side(lw(l, df_attn_conv_base), 0), coeff_in, CW, group, false);
             b.matmul_group({blocks::projection(lw(l, df_q), q), blocks::projection(lw(l, df_k), k), blocks::projection(lw(l, df_v), v)}, cv, E, n, x.runs, s.dtype);
             b.norm_rope_partial(q, q, n, H * D, D, H, D, D, lw(l, df_q_norm).slice(), eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
             b.norm_rope_partial(k, k, n, Hkv * D, D, Hkv, D, D, lw(l, df_k_norm).slice(), eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
             b.kv_write(s.kv_layer + l, s.views, s.n_views, k, v);
-            b.attention(q, s.kv_layer + l, draft_views(s, l, own), s.n_views, att, int(H), int(Hkv), int(D));
-            if (!conv) {
-                b.matmul_add(lw(l, df_output).operand(), att, s.x, H * D, E, n, x.runs, s.dtype);
-                b.rms_norm_rows(h, s.x, lw(l, df_ffn_norm).slice(), n, E, E, eps, x.runs);
-                blocks::swiglu(x, lw(l, df_gate), lw(l, df_up), lw(l, df_down), h, s.slot(work_gate), s.slot(work_up), s.slot(work_act));
-                continue;
-            }
+            b.attention(q, s.kv_layer + l, layer_views(d, l, s.views, s.n_views, own), s.n_views, att, int(H), int(Hkv), int(D));
             b.matmul(lw(l, df_output).operand(), att, h, H * D, E, n, x.runs, s.dtype);
             b.tap_weighted_rows(s.x, h, E, taps, n, CK, side(lw(l, df_attn_conv_base), 1), coeff_out, CW, group, true);
             b.rms_norm_rows(h, s.x, lw(l, df_ffn_norm).slice(), n, E, E, eps, x.runs);

@@ -326,7 +326,7 @@ void refusals(Backend& g) {
     require(throws([&] { g.matmul({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, 48, 4, 1); }), "a Q8_0 row ending inside a block is refused");
     // The ops ROCm implements are its `implements`, which the kernel checks below reach one by one: every op but the ones it lacks.
     // The loop ends at Op's last enumerator (backend.hpp), so an Op appended there moves this end with it.
-    for (int i = 0; i <= int(Op::attention_first); ++i) {
+    for (int i = 0; i <= int(Op::gate_mix_sigmoid_lerp); ++i) {
         const Op op = Op(i);
         const bool lacked = op == Op::mixed_experts;
         require(g.implements(op) != lacked, std::string("the backend reports ") + backend::op_name(op) + (lacked ? ", which it lacks" : " as it lacks it"));
@@ -536,7 +536,7 @@ moe_checks::Moe& moe() {
     static moe_checks::Moe m{rocm_device(used[0]).caps.subgroup_size, rocm_take_launches, rocm_route_only, require};
     return m;
 }
-// Two and three F32 projections of one row take one launch, each output the bits of its own matmul, at a wide row and at the narrow rows that take 16 or 32 lanes an output.
+// Two and three F32 projections of a row, or of three rows keeping one-row bits, take one launch and three prompt rows of a wide weight take the matmul's tile, each output its matmul's bits, at a wide row and at 16 or 32 lanes an output.
 // Row 0 of the second projection has every product underflow to a signed zero, so a narrow output keeps the +0 the wave's zero lanes give it.
 void f32_group_bits(Backend& g, size_t nin);
 void f32_group_bits(Backend& g) {
@@ -614,18 +614,55 @@ void f32_group_bits(Backend& g, size_t nin) {
     for (size_t p = 0; p < 3; ++p)
         require(bits(*yb[p], *sb[p], nouts[p]) && bits(*y2[p], *s2[p], nouts[p]),
                 "grouped F32 projection " + std::to_string(p) + " of six, on either input, is its matmul's bits");
+    const size_t rows = 3;
+    const std::vector<float> xr = row_classes::values(rows * nin, 84);
+    auto xrb = g.adopt(xr.data(), xr.size() * 4);
+    const RowRun gen[rows] = {{1, 1}, {2, 1}, {3, 1}};
+    struct Case { bool generated, wide; };
+    for (const Case c : {Case{true, false}, {false, false}, {true, true}, {false, true}}) {
+        const RowRuns rr = c.generated ? RowRuns{gen, rows} : RowRuns{};
+        WeightView wv[2] = {{quant::GGML_TYPE_F32, {wb[0].get(), 0}}, {quant::GGML_TYPE_F32, {wb[1].get(), 0}}};
+        for (WeightView& v : wv) v.wide = c.wide;
+        std::vector<std::shared_ptr<Buffer>> yr, sr;
+        for (size_t p = 0; p < 2; ++p) {
+            yr.push_back(g.alloc(rows * nouts[p] * 4));
+            sr.push_back(g.alloc(rows * nouts[p] * 4));
+            g.matmul(wv[p], {xrb.get(), 0}, {sr[p].get(), 0}, nin, nouts[p], rows, rr, Dtype::f16);
+        }
+        rocm_take_launches(g);
+        g.matmul_group({{wv[0], {yr[0].get(), 0}, nouts[0]}, {wv[1], {yr[1].get(), 0}, nouts[1]}}, {xrb.get(), 0}, nin, rows, rr, Dtype::f16);
+        const std::map<std::string, size_t> l = rocm_take_launches(g);
+        const std::string what = std::string(c.generated ? "generated" : "prompt") + " rows of " + std::to_string(nin) + (c.wide ? " of a wide weight" : "");
+        // Rows the column builds take stay on them (exact_group); others keeping one-row bits take the grouped one-row product.
+        const size_t one = (l.count("llmx_matmul_group_f32") ? l.at("llmx_matmul_group_f32") : 0) + (l.count("llmx_matmul_cols_few_f32") ? l.at("llmx_matmul_cols_few_f32") : 0);
+        if (c.generated || !c.wide || nin % 32)
+            require(l.size() == 1 && one == 1, "a group of two F32 projections of three " + what + " takes one launch");
+        else
+            require(!one, "a group of two F32 projections of three " + what + " takes the matmul's tile");
+        for (size_t p = 0; p < 2; ++p)
+            require(bits(*yr[p], *sr[p], rows * nouts[p]), "grouped F32 projection " + std::to_string(p) + " of three " + what + " is its matmul's bits");
+    }
 }
-// A grouped norm of one row into an F32 product takes one launch, llmx_matmul_normed_f32, as do three in a list; inkling2_checks.hpp holds the bits. Two rows take the norm and then the product.
+// A grouped norm of one row or of up to 8 generated rows into an F32 product takes one launch, llmx_matmul_normed_f32, as do three in a list; inkling2_checks.hpp holds the bits.
+// Two prompt rows of a weight without the wide tile keep one-row bits and take it too; two prompt rows of a wide weight, which take its F32 tile, and 9 generated rows take the norm and then the product.
 void normed_product_launches(Backend& g) {
     const size_t dim = 2304, width = 2 * dim, nout = 64;
-    const std::vector<float> x = row_classes::values(2 * width, 91), w = row_classes::values(width * nout, 92), ones(width, 1.0f);
-    auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), nb = g.adopt(ones.data(), ones.size() * 4), normed = g.alloc(2 * width * 4), yb = g.alloc(2 * nout * 4);
-    for (size_t rows : {size_t(1), size_t(2)}) {
+    const std::vector<float> x = row_classes::values(9 * width, 91), w = row_classes::values(width * nout, 92), ones(width, 1.0f);
+    auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), nb = g.adopt(ones.data(), ones.size() * 4), normed = g.alloc(9 * width * 4), yb = g.alloc(9 * nout * 4);
+    const RowRun gen[9] = {{1, 1}, {2, 1}, {3, 1}, {4, 1}, {5, 1}, {6, 1}, {7, 1}, {8, 1}, {9, 1}};
+    struct Case { size_t rows; bool generated, wide; };
+    for (const Case c : {Case{1, false, false}, {2, false, false}, {8, false, false}, {2, false, true}, {2, true, false}, {8, true, false}, {9, true, false}}) {
+        const size_t rows = c.rows;
         rocm_take_launches(g);
-        g.group_rms_norm({normed.get(), 0}, {xb.get(), 0}, {nb.get(), 0}, rows, 2, dim, 1e-6f, {}, {}, {{quant::GGML_TYPE_F32, {wb.get(), 0}}, {yb.get(), 0}, nout, Dtype::f16});
+        WeightView weight{quant::GGML_TYPE_F32, {wb.get(), 0}};
+        weight.wide = c.wide;
+        g.group_rms_norm({normed.get(), 0}, {xb.get(), 0}, {nb.get(), 0}, rows, 2, dim, 1e-6f, c.generated ? RowRuns{gen, rows} : RowRuns{}, {},
+                         {weight, {yb.get(), 0}, nout, Dtype::f16});
         const std::map<std::string, size_t> l = rocm_take_launches(g);
-        if (rows == 1) require(l.size() == 1 && l.count("llmx_matmul_normed_f32") && l.at("llmx_matmul_normed_f32") == 1, "a grouped norm of one row into an F32 product takes one launch");
-        else require(l.count("llmx_group_rms_norm") && !l.count("llmx_matmul_normed_f32"), "a grouped norm of two rows into a product takes the norm and then the product");
+        const std::string what = std::to_string(rows) + (c.generated ? " generated" : "") + (rows == 1 ? " row" : " rows") + (c.wide ? " of a wide weight" : "");
+        if (rows == 1 || (rows <= 8 && (c.generated || !c.wide)))
+            require(l.size() == 1 && l.count("llmx_matmul_normed_f32") && l.at("llmx_matmul_normed_f32") == 1, "a grouped norm of " + what + " into an F32 product takes one launch");
+        else require(l.count("llmx_group_rms_norm") && !l.count("llmx_matmul_normed_f32"), "a grouped norm of " + what + " into a product takes the norm and then the product");
     }
     // Three such norms of one list call take one launch.
     auto y3 = g.alloc(3 * nout * 4);
@@ -8646,6 +8683,7 @@ int main(int argc, char** argv) {
         // `dspine` runs only a DSpine drafter's ops, windowed attention and the four of its block.
         if (argc > 1 && std::string(argv[1]) == "dspine") {
             dspine_checks::window(*g, *c, rocm_take_launches, require);
+            dspine_checks::window_noncausal(*g, *c, rocm_take_launches, require);
             dspine_checks::ops(*g, *c, require, {1, 4, 1}); dspine_checks::dflash2_ops(*g, *c, require, 0, 1);
             std::cout << (failures ? "backend-rocm dspine: FAIL\n" : "backend-rocm dspine: PASS\n");
             return failures ? 1 : 0;
@@ -8669,6 +8707,7 @@ int main(int argc, char** argv) {
             attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
             tile_twin(*g);
             dspine_checks::window(*g, *c, rocm_take_launches, require);
+            dspine_checks::window_noncausal(*g, *c, rocm_take_launches, require);
             vec_bits(*g);
             ds4::sparse_grouped(*g, rocm_caps, rocm_profile, rocm_take_launches, require);
             std::cout << (failures ? "backend-rocm attention: FAIL\n" : "backend-rocm attention: PASS\n");
@@ -8803,6 +8842,7 @@ int main(int argc, char** argv) {
         attention_tiles::check_long(*g, rocm_take_launches, require, tile_halves(*g), tile256_halves(*g)); attention_tiles::check_full(*g, rocm_take_launches, require);
         tile_twin(*g);
         dspine_checks::window(*g, *c, rocm_take_launches, require);
+        dspine_checks::window_noncausal(*g, *c, rocm_take_launches, require);
         dspine_checks::ops(*g, *c, require, {1, 4, 1}); dspine_checks::dflash2_ops(*g, *c, require, 0, 1);
         vec_bits(*g);
         ds4::sparse_grouped(*g, rocm_caps, rocm_profile, rocm_take_launches, require);

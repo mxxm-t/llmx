@@ -461,6 +461,8 @@ struct KVView {
     size_t window = 0;
     // The positions at the view's start that hold no row: no row attends them, and a pooled layer's groups count from here (Op::attention_first, pooled_groups).
     size_t first = 0;
+    // On a non-causal windowed view every row reads the view's last `window` positions, as a DSpark block reads its context and its own rows, where otherwise a row's window starts below its own position.
+    bool tail_window = false;
 };
 
 // The complete groups of `c` positions among a view's first `n`, counted from its first held position (KVView::first).
@@ -624,14 +626,14 @@ enum class ZeroSign : uint8_t { none, kept };
 // How hc_expand reads a row's hc x hc mix: comb[source][dest] (deepseek4) or comb[dest][source] (sensenova_loop).
 enum class CombOrder : uint8_t { source_dest, dest_source };
 // The ops some backends lack, which a model's plan names for each part that issues one, so a backend without one refuses the model at load rather than in a pass (Backend::implements).
-// sqrt_softplus_routing to sparse_attention_blocks and glu_softcap are modes of other calls, each named in docs/src/backends-backend.md beside the call it changes.
+// sqrt_softplus_routing to sparse_attention_blocks, glu_softcap and gate_mix_sigmoid_lerp are modes of other calls, each named in docs/src/backends-backend.md beside the call it changes.
 enum class Op : uint8_t { causal_conv_silu, gated_delta_rule, gated_rms_norm, norm_rope_partial, sigmoid_mul, routed_experts, mixed_experts, argmax_rows, embed_ids,
                           group_rms_norm, silu_scaled, mix_streams, inject_streams, signed_sqrt_gate, depthwise_conv, select_kv, sparse_attention,
                           layer_norm, gelu, add_bias, mix_rows, rope_streams, attention_full, hc_coeffs, hc_collapse_norm, hc_expand,
                           sparse_attention_sink, topk_rows, candidate_blocks, compress_pool, indexer_scores, model_format_qdq, model_format_pack, pool_write,
                           sqrt_softplus_routing, silu_mul_clamp, rope_forms, sigmoid_routing, glu_quick_gelu, raw_index_scores, sparse_attention_blocks, attention_window,
                           unit_rows, sigmoid_gate_rows, matmul_at_ids, chain_pick, tap_weighted_rows,
-                          l2_clip, query_mix, tanh_gate_mix, depthwise_conv_ring, attention_rel_sink, glu_softcap, softcap, expert_window, copy_rows, attention_first, tanh_gate_add };
+                          l2_clip, query_mix, tanh_gate_mix, depthwise_conv_ring, attention_rel_sink, glu_softcap, softcap, expert_window, copy_rows, attention_first, tanh_gate_add, gate_mix_sigmoid_lerp };
 inline const char* op_name(Op op) {
     switch (op) {
         case Op::causal_conv_silu: return "causal_conv_silu";
@@ -692,6 +694,7 @@ inline const char* op_name(Op op) {
         case Op::chain_pick: return "chain_pick";
         case Op::tap_weighted_rows: return "tap_weighted_rows";
         case Op::tanh_gate_add: return "tanh_gate_add";
+        case Op::gate_mix_sigmoid_lerp: return "gate_mix_sigmoid_lerp";
     }
     return "an unknown op";
 }
@@ -826,12 +829,15 @@ struct NormRows {
     NormSource from;
     NormProduct into;
 };
-// An item of tanh_gate_mix: its out, h and m rows, its packed f and g, and the norm its out then takes, if any.
+// The gate of Op::tanh_gate_mix: a tanh forget and gain, or a sigmoid interpolation (Backend::tanh_gate_mix).
+enum class MixForm : uint8_t { tanh, sigmoid_lerp };
+// An item of tanh_gate_mix: its out, h and m rows, its packed f and g (no g for sigmoid_lerp), the norm its out then takes, if any, and its gate.
 // Where forget names a weight, the call computes f and g first as forget's and gain's outputs, each of its own input of `rank` values a row in `dtype`, that input being down's grouped norm product where down is set (Backend::gate_downs).
 struct GateMixItem {
     Slice out;
     CSlice h, m, f, g;
     CSlice norm = {};
+    MixForm form = MixForm::tanh;
     Projection forget = {}, gain = {};
     size_t rank = 0;
     Dtype dtype = Dtype::f16;
@@ -1597,8 +1603,8 @@ public:
         lacks(Op::copy_rows);
     }
 
-    // Tanh-gated mixes, each item out = (1 - tanh(f)) * h + tanh(g) * m over width floats a row, rows of out, h and m their own stride apart and f and g packed; out may be h or m of the same stride.
-    // With a norm, an item's out is then rms_norm_rows of itself against it, as that call in place with these runs gives it; no item's out meets another item's operands.
+    // Gated mixes over width floats a row, out = (1 - tanh(f)) * h + tanh(g) * m (MixForm::tanh) or m + sigmoid(f) * (h - m) without g (MixForm::sigmoid_lerp), out, h and m their own stride apart, f and g packed, out maybe h or m.
+    // With a norm, an item's out is then rms_norm_rows of itself as that call in place gives it; no item's out meets another item's operands.
     virtual void tanh_gate_mix(std::initializer_list<GateMixItem> /*items*/, size_t /*rows*/, size_t /*width*/, size_t /*out_stride*/, size_t /*h_stride*/, size_t /*m_stride*/,
                                RowRuns /*runs*/ = {}, float /*eps*/ = 0.0f) {
         lacks(Op::tanh_gate_mix);

@@ -8,6 +8,10 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ## [Unreleased]
 
+### Added
+
+- Inkling-2-Mini drafts with its DSpark drafter (`--drafter FILE`) on the CPU, ROCm and Vulkan ([speculative decoding](docs/SPECULATIVE.md)).
+
 ### Changed
 
 - Grouped Q8_0 MoE steps split gate+up to 8 channels a block with inline down quantization on ROCm ([backends-gpu](docs/src/backends-gpu.md)).

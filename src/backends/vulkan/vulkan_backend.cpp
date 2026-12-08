@@ -1150,7 +1150,7 @@ public:
             case Op::rope_streams: case Op::attention_full: case Op::hc_coeffs: case Op::hc_collapse_norm: case Op::hc_expand: case Op::sparse_attention_sink:
             case Op::topk_rows: case Op::candidate_blocks: case Op::compress_pool: case Op::indexer_scores: case Op::pool_write: case Op::sqrt_softplus_routing: case Op::sigmoid_routing:
             case Op::silu_mul_clamp: case Op::rope_forms: case Op::glu_quick_gelu: case Op::raw_index_scores: case Op::sparse_attention_blocks: case Op::attention_window:
-            case Op::chain_pick: case Op::tap_weighted_rows: case Op::attention_first:
+            case Op::chain_pick: case Op::tap_weighted_rows: case Op::attention_first: case Op::gate_mix_sigmoid_lerp:
             case Op::l2_clip: case Op::query_mix: case Op::tanh_gate_mix: case Op::depthwise_conv_ring: case Op::attention_rel_sink:
             case Op::glu_softcap: case Op::softcap: case Op::expert_window: case Op::copy_rows: return true;
             default: return false;
@@ -1923,16 +1923,17 @@ public:
         if (!rows) return;
         gate_downs(items, rows, width, eps, runs);
         gate_products(items, rows, runs);
-        for (const GateMixItem& it : items) gate_mix(it.out, it.h, it.m, it.f, it.g, rows, width, out_stride, h_stride, m_stride, runs, it.norm, eps);
+        for (const GateMixItem& it : items) gate_mix(it.out, it.h, it.m, it.f, it.g, rows, width, out_stride, h_stride, m_stride, it.form, runs, it.norm, eps);
     }
-    void gate_mix(Slice out, CSlice h, CSlice m, CSlice f, CSlice g, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs, CSlice norm,
-                  float eps) {
+    void gate_mix(Slice out, CSlice h, CSlice m, CSlice f, CSlice g, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, MixForm form, RowRuns runs,
+                  CSlice norm, float eps) {
+        const bool lerp = form == MixForm::sigmoid_lerp;
         const auto strided = [&](size_t stride) { return size_add(size_mul(rows - 1, stride), width); };
         const size_t packed = size_mul(rows, width);
-        if (floats_from(out) < strided(out_stride) || floats_from(h) < strided(h_stride) || floats_from(m) < strided(m_stride) || floats_from(f) < packed || floats_from(g) < packed)
+        if (floats_from(out) < strided(out_stride) || floats_from(h) < strided(h_stride) || floats_from(m) < strided(m_stride) || floats_from(f) < packed || (!lerp && floats_from(g) < packed))
             throw std::runtime_error("vulkan: gate mix operand outside its allocation");
-        const uint32_t pc[5] = {u32(rows), u32(width), u32(out_stride), u32(h_stride), u32(m_stride)};
-        dispatch(K_TANH_GATE_MIX, {bind(out), bind(h), bind(m), bind(f), bind(g)}, pc, sizeof(pc), groups(packed, 256), 1, 0, {strided(out_stride)});
+        const uint32_t pc[6] = {u32(rows), u32(width), u32(out_stride), u32(h_stride), u32(m_stride), lerp ? 1u : 0u};
+        dispatch(K_TANH_GATE_MIX, {bind(out), bind(h), bind(m), bind(f), bind(lerp ? f : g)}, pc, sizeof(pc), groups(packed, 256), 1, 0, {strided(out_stride)});
         if (norm.buffer) rms_norm_rows(out, out, norm, rows, width, out_stride, eps, runs);
     }
 

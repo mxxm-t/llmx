@@ -392,6 +392,7 @@ inline void Model::begin(ExecContext& ctx, Pass& p, const BatchEntry* entries, s
     if (!entries || !n_entries) throw std::runtime_error("inference: empty batch");
     // A stage left open by a failed recording closes here, so the slot's next pass starts afresh.
     p.open = false;
+    p.carried = false;
     size_t rows = 0, want = 0;
     for (size_t e = 0; e < n_entries; ++e) {
         const BatchEntry& en = entries[e];
@@ -1052,10 +1053,10 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
     for (int l = p.layer; l < end; l++) {
         if (st.device != cur) { cross(ctx, p, cur, st.device, 0, p.rows, l); cur = st.device; }
         finish_lookup(ctx, p, cur, 1, l);
-        Step mixed = mixer_part(ctx, p, cur, l);
-        if (plan_.layers[(size_t)l].cache == Cache::state) bind_saved(mixed, ctx, p, cur, l);
-        stream_rows(mixed);
-        arch_->mixer(mixed);
+        Step mixer = mixer_part(ctx, p, cur, l);
+        if (plan_.layers[(size_t)l].cache == Cache::state) bind_saved(mixer, ctx, p, cur, l);
+        stream_rows(mixer);
+        arch_->mixer(mixer);
         if (plan_.layers[(size_t)l].cache == Cache::state) save(ctx, p, cur, l);
         if (p.long_runs && stream_device_[(size_t)l] == (int)cur) {
             ffn_split(ctx, p, cur, l);
@@ -1651,10 +1652,12 @@ inline void Model::draft_context(ExecContext& ctx, Pass& p, size_t s) {
         const backend::Slice hn = slot(ctx, p, o + m, plan_.draft_h), pk = K ? slot(ctx, p, o + m, plan_.draft_picks_slot) : backend::Slice{};
         for (size_t e = 0; e < n; ++e) {
             const Sequence& q = *p.entries[e].seq;
-            const size_t dst = p.kept[e].held() ? p.kept[e].slot() : q.state_.slot(), last = p.runs[e].end - 1;
-            d.b->copy(*d.carry, dst * carry_bytes(plan_), *hn.buffer, (hn.offset + last * E) * sizeof(float), E * sizeof(float));
-            if (K) d.b->copy(*d.carry, dst * carry_bytes(plan_) + E * sizeof(float), *pk.buffer, (pk.offset + last * K) * sizeof(float), K * sizeof(float));
+            const size_t dst = p.kept[e].held() ? p.kept[e].slot() : q.state_.slot(), last = p.runs[e].end - 1, at = dst * carry_bytes(plan_);
+            if (d.carry_before) d.b->copy(*d.carry_before, at, *d.carry, at, carry_bytes(plan_));
+            d.b->copy(*d.carry, at, *hn.buffer, (hn.offset + last * E) * sizeof(float), E * sizeof(float));
+            if (K) d.b->copy(*d.carry, at + E * sizeof(float), *pk.buffer, (pk.offset + last * K) * sizeof(float), K * sizeof(float));
         }
+        p.carried = p.carried || d.carry_before;
     }
     if (carries) save_h(ctx, p);
     p.draft_tickets.assign(devices_.size(), 0);
@@ -1681,7 +1684,8 @@ inline void Model::roll_back(Pass& p, const size_t* ends) noexcept {
         // The token stage's snapshot is the tail the pass found, once that stage committed and advanced it.
         const uint32_t* tail = token_width_ && p.committed > token_stage_ ? p.previous_tokens.data() + e * token_width_ : nullptr;
         const size_t rows = !ends ? p.entries[e].n : std::max(p.entries[e].n, ends[e] - p.start[e]);
-        if (!rewind_by_length(*p.entries[e].seq, p.start[e], rows, tail)) rewind(*p.entries[e].seq, p.start[e]);
+        const bool carried = p.carried && !(e < p.kept.size() && p.kept[e].held());
+        if (!rewind_by_length(*p.entries[e].seq, p.start[e], rows, tail, carried)) rewind(*p.entries[e].seq, p.start[e]);
     }
     p.kept.clear();
 }
@@ -1702,10 +1706,10 @@ inline backend::BufferPtr Model::alloc_arena(backend::Backend& b, const std::vec
 }
 
 inline bool Model::feeds() const {
-    // A state model feeds where every layer keeping a slot keeps rings a fed pass's abort undoes by length (rewind_by_length), and a drafter where its rows are KV the abort truncates, not a carried row or a slot.
-    const bool drafter_slot = plan_.drafter && (carries_row(plan_) || keeps_slot(*plan_.drafter));
+    // A state model feeds where every layer keeping a slot keeps rings a fed pass's abort undoes by length (rewind_by_length), and a drafter where its rows are KV the abort truncates or a carried row it restores (carry_undo_).
+    const bool drafter_held = plan_.drafter && (keeps_slot(*plan_.drafter) || (carries_row(plan_) && !carry_undo_));
     if (!arch_->embeds_fed() || (width_ > 1 && embedding_split(plan_)) || stages_.size() != 1 || place_.embed_device != place_.output_device ||
-        (keeps_state() && !entries_headroom_) || token_width_ || drafter_slot || plan_.text_position_images || !options_.argmax_rows || !argmax_devices())
+        (keeps_state() && !entries_headroom_) || token_width_ || drafter_held || plan_.text_position_images || !options_.argmax_rows || !argmax_devices())
         return false;
     return std::none_of(plan_.layers.begin(), plan_.layers.end(), [](const LayerPlan& l) { return l.lookup || l.token_history; });
 }

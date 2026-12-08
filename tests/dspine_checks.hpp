@@ -26,6 +26,8 @@ inline const WindowBuilds kGpuWindowBuilds{"llmx_attention_chunk_window", "llmx_
 // A drafter block's 16 rows after `hist` positions under windows below, at and past the history, with a DFlash2 drafter's 2048 past 2100 and a block crossing 2048, heads 64 (chunk kernel), 128 and 256 wide (per-row kernels).
 // Also the block's rows each seeing the whole block, as a DFlash2 drafter's do, and with no window, as a DFlash drafter's full layer does, against the CPU.
 inline void window(Backend& g, Backend& c, const Launches& take, const Require& require, const WindowBuilds& builds = kGpuWindowBuilds) {
+    // A backend that runs windowed attention reports it, or a model whose plan names the op is refused at load (Backend::implements).
+    require(g.implements(backend::Op::attention_window), "the backend reports attention_window, which its windowed attention runs");
     const int n_head = 4, n_head_kv = 2;
     const size_t rows = 16;
     for (const bool causal : {true, false})
@@ -93,6 +95,115 @@ inline void window(Backend& g, Backend& c, const Launches& take, const Require& 
                 }
                 require(twin_checks::f32_close(out[0], out[1]), what + ", against the CPU");
             }
+}
+
+// A non-causal drafter block's 8 rows after `hist` positions under a window, every row reading the view's last `win` positions (KVView::window), as a DFlash block anchored at the history's end reads its context.
+// Histories 1023 to 1025 under a window of 1032, f16 and f32 caches, held to the CPU, to the window's positions alone unwindowed, and as two views of one call each to itself alone.
+inline void window_noncausal(Backend& g, Backend& c, const Launches& take, const Require& require, const WindowBuilds& builds = kGpuWindowBuilds, const WindowBuilds* f32_builds = nullptr) {
+    const int n_head = 4, n_head_kv = 2;
+    const size_t rows = 8;
+    for (const KVType type : {KVType::f16, KVType::f32})
+    for (const int dim : {64, 128, 256})
+        for (const auto& [hist, win] : std::initializer_list<std::pair<size_t, size_t>>{{1023, 1032}, {1024, 1032}, {1025, 1032}, {40, 9}, {40, 1000}}) {
+            const size_t qw = size_t(n_head) * dim, kvw = size_t(n_head_kv) * dim, end = hist + rows, begin = end > win ? end - win : 0, n = end - begin;
+            const std::vector<float> keys = row_classes::values(end * kvw, 81), vals = row_classes::values(end * kvw, 82);
+            const std::vector<float> q = row_classes::values(rows * qw, 83, 4.0f);
+            const std::string what = std::string(type == KVType::f32 ? "f32" : "f16") + " non-causal windowed attention, heads " + std::to_string(dim) + " wide, history " + std::to_string(hist) + ", window " + std::to_string(win);
+            std::vector<std::vector<float>> out(2);
+            Backend* bs[2] = {&g, &c};
+            for (int k = 0; k < 2; ++k) {
+                Backend& b = *bs[k];
+                auto kb = b.adopt(keys.data(), keys.size() * 4), vb = b.adopt(vals.data(), vals.size() * 4);
+                auto qb = b.adopt(q.data(), q.size() * 4), ob = b.alloc(rows * qw * 4), o2 = b.alloc(rows * qw * 4);
+                // Room for the history and the window's positions alone, about 2k tokens each.
+                auto st = b.kv_alloc(1, n_head_kv, dim, 4096, type, type);
+                infer::BlockPool pool;
+                pool.configure(st->max_blocks());
+                infer::KVSequence s(&pool, b.kv_layout().block_tokens), span(&pool, b.kv_layout().block_tokens);
+                s.prepare(end);
+                KVView all = s.view(st.get());
+                b.kv_write(0, &all, 1, {kb.get(), 0}, {vb.get(), 0});
+                KVView v = all;
+                v.length = hist;
+                v.nq = rows;
+                v.extent = rows;
+                v.window = win;
+                v.tail_window = true;
+                v.causal = false;
+                if (k == 0) take(b);
+                b.attention({qb.get(), 0}, 0, &v, 1, {ob.get(), 0}, n_head, n_head_kv, dim);
+                out[k] = read(b, *ob, rows * qw);
+                if (k == 0) {
+                    const auto ran = take(b);
+                    const std::string& body = (type == KVType::f32 && f32_builds ? *f32_builds : builds)[dim == 64 ? 0 : dim == 128 ? 1 : 2];
+                    // Vulkan, which names its f32 builds apart, runs a non-causal view's window build where every row starts at 0 too.
+                    require(f32_builds ? (begin == 0 || ran.count(body)) : ran.count(body) == (begin > 0), what + (begin ? " runs its window build" : " runs no window build, since every row starts at 0"));
+                }
+                // The same rows over the window's positions alone, unwindowed, give the same values: every row reads exactly positions begin to end.
+                // Vulkan has no unwindowed non-causal build over f16 sides.
+                if (!(f32_builds && type != KVType::f32)) {
+                    span.prepare(n);
+                    KVView sv = span.view(st.get());
+                    b.kv_write(0, &sv, 1, {kb.get(), begin * kvw}, {vb.get(), begin * kvw});
+                    sv.length = n - rows;
+                    sv.nq = rows;
+                    sv.extent = rows;
+                    sv.causal = false;
+                    b.attention({qb.get(), 0}, 0, &sv, 1, {o2.get(), 0}, n_head, n_head_kv, dim);
+                    require(twin_checks::f32_close(out[k], read(b, *o2, rows * qw)), what + ": the rows equal their window's positions alone");
+                    span.abort();
+                }
+                s.abort();
+            }
+            require(twin_checks::f32_close(out[0], out[1]), what + ", against the CPU");
+        }
+    // Two views in one call, one whose window starts past 0 and one whose rows all start at 0, each held to the same view called alone and to the CPU.
+    for (const KVType type : {KVType::f16, KVType::f32}) {
+        const int dim = 128;
+        const size_t win = 1032, qw = size_t(n_head) * dim, hist[2] = {1025, 40};
+        const std::string what = std::string(type == KVType::f32 ? "f32" : "f16") + " non-causal windowed attention over two views, histories 1025 and 40, window 1032";
+        std::vector<std::vector<float>> out(2);
+        Backend* bs[2] = {&g, &c};
+        const std::vector<float> q = row_classes::values(2 * rows * qw, 93, 4.0f);
+        for (int k = 0; k < 2; ++k) {
+            Backend& b = *bs[k];
+            auto qb = b.adopt(q.data(), q.size() * 4), ob = b.alloc(2 * rows * qw * 4), o1 = b.alloc(rows * qw * 4);
+            auto st = b.kv_alloc(1, n_head_kv, dim, 4096, type, type);
+            infer::BlockPool pool;
+            pool.configure(st->max_blocks());
+            infer::KVSequence s0(&pool, b.kv_layout().block_tokens), s1(&pool, b.kv_layout().block_tokens);
+            infer::KVSequence* seqs[2] = {&s0, &s1};
+            KVView views[2];
+            std::vector<std::vector<float>> keys(2), vals(2);
+            std::vector<backend::BufferPtr> held;
+            for (size_t i = 0; i < 2; ++i) {
+                const size_t end = hist[i] + rows, kvw = size_t(n_head_kv) * dim;
+                keys[i] = row_classes::values(end * kvw, 94 + uint32_t(i)), vals[i] = row_classes::values(end * kvw, 96 + uint32_t(i));
+                held.push_back(b.adopt(keys[i].data(), keys[i].size() * 4));
+                held.push_back(b.adopt(vals[i].data(), vals[i].size() * 4));
+                seqs[i]->prepare(end);
+                KVView all = seqs[i]->view(st.get());
+                b.kv_write(0, &all, 1, {held[2 * i].get(), 0}, {held[2 * i + 1].get(), 0});
+                views[i] = all;
+                views[i].length = hist[i];
+                views[i].nq = rows;
+                views[i].extent = rows;
+                views[i].window = win;
+                views[i].tail_window = true;
+                views[i].causal = false;
+            }
+            b.attention({qb.get(), 0}, 0, views, 2, {ob.get(), 0}, n_head, n_head_kv, dim);
+            out[k] = read(b, *ob, 2 * rows * qw);
+            for (size_t i = 0; i < 2; ++i) {
+                b.attention({qb.get(), i * rows * qw}, 0, &views[i], 1, {o1.get(), 0}, n_head, n_head_kv, dim);
+                const std::vector<float> alone = read(b, *o1, rows * qw), both(out[k].begin() + std::ptrdiff_t(i * rows * qw), out[k].begin() + std::ptrdiff_t((i + 1) * rows * qw));
+                require(twin_checks::f32_close(both, alone), what + ": view " + std::to_string(i) + " equals the view called alone");
+            }
+            s0.abort();
+            s1.abort();
+        }
+        require(twin_checks::f32_close(out[0], out[1]), what + ", against the CPU");
+    }
 }
 
 // The largest distance in units of the last place between two runs' floats, the same bits 0; a NaN on either side counts as far.

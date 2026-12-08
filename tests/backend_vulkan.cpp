@@ -578,6 +578,8 @@ void check_dspine() {
     };
     const twin_checks::Require req = [](bool ok, const std::string& what) { require(ok, what.c_str()); };
     dspine_checks::window(vk, cpu, take, req, {"attention_kv16_window", "attention_vec_kv16_window", "attention_vec_d256_kv16_window"});
+    const dspine_checks::WindowBuilds f32_builds{"attention_window", "attention_vec_window", "attention_vec_d256_window"};
+    dspine_checks::window_noncausal(vk, cpu, take, req, {"attention_kv16_window", "attention_vec_kv16_window", "attention_vec_d256_kv16_window"}, &f32_builds);
     if (!vk.implements(backend::Op::unit_rows)) {
         std::cout << "backend-vulkan: the DSpine ops in double skipped: the device has no shaderFloat64\n";
         return;
@@ -3982,7 +3984,7 @@ size_t check_half_weights(backend::Backend& vk) {
 size_t check_refusals(backend::Backend& vk) {
     require(!vk.implements(backend::Op::mixed_experts), "Vulkan advertises unsupported mixed routed projections");
     // An op the backend does not list, as a new op is until it is, is refused.
-    require(!vk.implements(backend::Op(uint8_t(backend::Op::attention_first) + 1)), "Vulkan advertises an op it does not list");
+    require(!vk.implements(backend::Op(uint8_t(backend::Op::gate_mix_sigmoid_lerp) + 1)), "Vulkan advertises an op it does not list");
     // DeepSeek-V4.1's ops and modes, which ds4::check_ops holds to the CPU.
     for (backend::Op op : {backend::Op::sqrt_softplus_routing, backend::Op::silu_mul_clamp, backend::Op::rope_forms, backend::Op::hc_coeffs, backend::Op::pool_write})
         require(vk.implements(op), (std::string("Vulkan lacks ") + backend::op_name(op)).c_str());

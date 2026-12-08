@@ -944,7 +944,7 @@ public:
                op == Op::unit_rows || op == Op::sigmoid_gate_rows || op == Op::matmul_at_ids || op == Op::chain_pick ||
                op == Op::copy_rows || op == Op::softcap || op == Op::glu_softcap || op == Op::expert_window || op == Op::l2_clip ||
                op == Op::query_mix || op == Op::tanh_gate_mix || op == Op::depthwise_conv_ring || op == Op::attention_rel_sink || op == Op::tap_weighted_rows || op == Op::attention_first ||
-               op == Op::tanh_gate_add;
+               op == Op::tanh_gate_add || op == Op::gate_mix_sigmoid_lerp;
     }
     // A generated token is a class; a prompt's extent is classed by the tiles it reaches, product, routed and attention (docs/src/backends-gpu.md, batch invariance).
     size_t row_class(size_t extent) const override {
@@ -1348,7 +1348,7 @@ public:
         const Projection* end() const { return first + n; }
         size_t size() const { return n; }
     };
-    // F32 projections of one row take one exact launch whatever their inputs; other projections of own inputs (Projection::in) take one launch where inputs_list holds them.
+    // F32 projections of up to kGroupRows rows keeping one-row bits take one exact launch; other projections of own inputs (Projection::in) take one launch where inputs_list holds them.
     // Else each run of one input is a group of that input, until the rest of the group is one launch.
     void matmul_group(std::initializer_list<Projection> projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) override {
         const Items all{projections.begin(), projections.size()};
@@ -1364,13 +1364,16 @@ public:
         }
     }
     static bool same_input(CSlice a, CSlice b) { return a.buffer == b.buffer && a.offset == b.offset; }
-    // Two to six F32 projections of one row, each of X or its own input, take one launch of the one-row product, each output the bits of its own call.
-    // A prompt's one-row tail joins only where none of its projections takes a prompt tile (prompt_tile).
+    // Two to six F32 projections of up to kGroupRows rows that keep their one-row bits (f32_rows_exact), each of X or its own input, take one launch of the one-row product a row, each output the bits of its own call.
     bool exact_group(Items projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) {
-        bool exact = projections.size() > 1 && projections.size() <= 6 && nin && nbatch == 1;
+        bool exact = projections.size() > 1 && projections.size() <= 6 && nin && nbatch && nbatch <= kGroupRows;
+        // Rows the column builds take stay on them where up to three projections of X share their launch (project_group), which loads each weight once for every row.
+        bool own = false;
+        for (const Projection& p : projections) own = own || p.in.buffer;
+        exact = exact && (nbatch == 1 || own || projections.size() > 3 || !on_columns(*type_kernels(quant::GGML_TYPE_F32), nbatch, nin));
         for (const Projection& p : projections)
             exact = exact && p.weight.data.buffer && p.weight.type == quant::GGML_TYPE_F32 && p.rows && !as_gpu<Api>(*p.out.buffer).host_ptr() && input_of(p, X).buffer &&
-                    prompt_tile(*type_kernels(p.weight.type), p.weight, bytes(p.weight.data), f32(input_of(p, X)), nin, nbatch, runs, dtype) == kKernels;
+                    f32_rows_exact(p.weight, nin, nbatch, runs, dtype);
         if (!exact) return false;
         ExactGroup g{};
         size_t n = 0, most = 0;
@@ -1378,9 +1381,9 @@ public:
             const CSlice x = input_of(p, X);
             check_weight(p.weight, nin, "matrix", 1);
             check_grid(p.weight, nin, p.rows, 1);
-            span(*x.buffer, x.offset * sizeof(float), size_mul(nin, sizeof(float)));
+            span(*x.buffer, x.offset * sizeof(float), size_mul(size_mul(nbatch, nin), sizeof(float)));
             span(*p.weight.data.buffer, p.weight.data.offset * sizeof(float), quant::row_bytes(p.weight.type, nin, p.rows));
-            span(*p.out.buffer, p.out.offset * sizeof(float), size_mul(p.rows, sizeof(float)));
+            span(*p.out.buffer, p.out.offset * sizeof(float), size_mul(size_mul(nbatch, p.rows), sizeof(float)));
             g.w[n] = bytes(p.weight.data), g.y[n] = f32(p.out), g.x[n] = f32(x), g.nout[n++] = p.rows;
             most = std::max(most, p.rows);
         }
@@ -1390,9 +1393,9 @@ public:
         const size_t wave = dev_.caps.subgroup_size, chains = kThreads / wave, lanes = nin <= 16 * chains ? 16 : nin <= 32 * chains && wave > 32 ? 32 : wave;
         const size_t per = kThreads / lanes;
         const auto kept = kept_;
-        launch(kMatmulGroupF32, (unsigned)((most + per - 1) / per), (unsigned)n, args);
+        launch(kMatmulGroupF32, (unsigned)((most + per - 1) / per), (unsigned)n, args, (unsigned)nbatch);
         kept_ = kept;
-        for (size_t i = 0; i < n; ++i) forget_written(g.y[i], g.nout[i]);
+        for (size_t i = 0; i < n; ++i) forget_written(g.y[i], nbatch * g.nout[i]);
         record_matrix_path(MatrixPath::f32);
         return true;
     }
@@ -1766,7 +1769,7 @@ public:
         for (size_t i = 0; i < n; ++i) {
             const GateMixItem& g = it[i];
             const NormProduct& d = g.down.into;
-            if (!d.weight.data.buffer || d.weight.type != quant::GGML_TYPE_F32 || d.nout != kGateRank || !d.y.buffer || as_gpu<Api>(*d.y.buffer).host_ptr() ||
+            if (g.form != MixForm::tanh || !d.weight.data.buffer || d.weight.type != quant::GGML_TYPE_F32 || d.nout != kGateRank || !d.y.buffer || as_gpu<Api>(*d.y.buffer).host_ptr() ||
                 !same_input(g.down_w, it[0].down_w) || !g.forget.weight.data.buffer || !g.gain.weight.data.buffer || g.forget.weight.type != quant::GGML_TYPE_F32 ||
                 g.gain.weight.type != quant::GGML_TYPE_F32 || g.rank != kGateRank || g.forget.rows != width || g.gain.rows != width || !same_input(g.forget.in, d.y) ||
                 !same_input(g.gain.in, d.y) || !g.norm.buffer != !normed || as_gpu<Api>(*g.out.buffer).host_ptr())
@@ -1834,6 +1837,7 @@ public:
         return true;
     }
     // With norms, rows of up to 4096 values lying row after row and apart from every item's inputs take the held norm with the mix as its values, up to three items whose outputs lie one after another a launch (kernels/f32.gpu, llmx_tanh_norm_16).
+    // A sigmoid_lerp item runs unfused (llmx_tanh_gate_mix's lerp form, then rms_norm_rows).
     void tanh_gate_mix(std::initializer_list<GateMixItem> items, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs, float eps) override {
         if (!width || width > UINT32_MAX || out_stride < width || h_stride < width || m_stride < width) throw std::runtime_error(Api::prefix + "invalid gate mix dimensions");
         if (!rows) return;
@@ -1841,7 +1845,8 @@ public:
         const size_t packed = size_mul(rows, width);
         for (const GateMixItem& it : items) {
             floats(it.out, strided(out_stride)), floats(it.h, strided(h_stride)), floats(it.m, strided(m_stride));
-            for (const CSlice& v : {it.f, it.g}) floats(v, packed);
+            floats(it.f, packed);
+            if (it.form == MixForm::tanh) floats(it.g, packed);
             if (it.norm.buffer) floats(it.norm, width);
         }
         if (gate_steps(items, rows, width, runs, eps)) return;
@@ -1851,7 +1856,7 @@ public:
         const TwinMap map = twin_map(runs, rows, width);
         bool held = out_stride == width && width % 32 == 0 && width <= 16 * kThreads && (!map.regions || map.flat());
         for (const GateMixItem& it : items) {
-            held = held && it.norm.buffer;
+            held = held && it.norm.buffer && it.form == MixForm::tanh;
             for (const GateMixItem& o : items)
                 held = held && !overlaps(it.out, packed, o.h, strided(h_stride)) && !overlaps(it.out, packed, o.m, strided(m_stride)) && !overlaps(it.out, packed, o.f, packed) &&
                        !overlaps(it.out, packed, o.g, packed) && (&o == &it || !overlaps(it.out, packed, o.out, packed));
@@ -1867,7 +1872,7 @@ public:
             for (const GateMixItem& it : items) held_mix(&it, 1, rows, width, h_stride, m_stride, runs, eps);
             return;
         }
-        for (const GateMixItem& it : items) gate_mix(it.out, it.h, it.m, it.f, it.g, rows, width, out_stride, h_stride, m_stride, runs, it.norm, eps);
+        for (const GateMixItem& it : items) gate_mix(it.out, it.h, it.m, it.f, it.g, rows, width, out_stride, h_stride, m_stride, it.form, runs, it.norm, eps);
     }
     // Items whose forget and gain are wide F32 weights of one input take f32_tile's mix build on prompt runs the tile cannot split, without writing f or g.
     // Their norms then run in place in item order after every mix, so the k and v twins take the two slots as the held pair's do (kernels/int16.gpu, llmx_f32_tile_mix).
@@ -1880,7 +1885,7 @@ public:
         for (const GateMixItem& it : items) {
             const Projection &f = it.forget, &g = it.gain;
             const size_t nblk = it.rank / 32;
-            tile = tile && f.weight.data.buffer && g.weight.data.buffer && f.weight.type == quant::GGML_TYPE_F32 && g.weight.type == quant::GGML_TYPE_F32 && f.weight.wide && g.weight.wide && f.rows == width &&
+            tile = tile && it.form == MixForm::tanh && f.weight.data.buffer && g.weight.data.buffer && f.weight.type == quant::GGML_TYPE_F32 && g.weight.type == quant::GGML_TYPE_F32 && f.weight.wide && g.weight.wide && f.rows == width &&
                    g.rows == width && nblk && it.rank % 32 == 0 && f.in.buffer && same_input(f.in, g.in) && !as_gpu<Api>(*it.out.buffer).host_ptr() &&
                    split_blocks(dev_.profile, dev_.caps, 1, nblk, dev_.profile.float_tile_split_per_cu) == nblk && !overlaps(it.out, packed, f.in, size_mul(rows, it.rank));
         }
@@ -1930,13 +1935,14 @@ public:
         launch_writing({{g[0].dst, size_mul(n, packed)}}, k, (unsigned)rows, (unsigned)n, args, 1, kNormThreads);
         if (t.q) keep_twin({g[0].dst, size_mul(n, packed), t.int8, t.map, t.slot, t.s != nullptr, true});
     }
-    void gate_mix(Slice out, CSlice h, CSlice m, CSlice f, CSlice g, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, RowRuns runs, CSlice norm,
-                  float eps) {
+    void gate_mix(Slice out, CSlice h, CSlice m, CSlice f, CSlice g, size_t rows, size_t width, size_t out_stride, size_t h_stride, size_t m_stride, MixForm form, RowRuns runs,
+                  CSlice norm, float eps) {
         const auto strided = [&](size_t stride) { return size_add(size_mul(rows - 1, stride), width); };
+        const int lerp = form == MixForm::sigmoid_lerp;
         float* o = f32(out);
         unsigned long long nr = rows, os = out_stride, hs = h_stride, ms = m_stride;
         unsigned wd = (unsigned)width;
-        const Args args(o, f32(h), f32(m), f32(f), f32(g), nr, wd, os, hs, ms);
+        const Args args(o, f32(h), f32(m), f32(f), lerp ? nullptr : f32(g), nr, wd, os, hs, ms, lerp);
         launch_writing({{o, strided(out_stride)}}, kTanhGateMix, u32((width + kThreads - 1) / kThreads), (unsigned)std::min<size_t>(rows, 65535), args);
         if (norm.buffer) rms_norm_rows(out, out, norm, rows, width, out_stride, eps, runs);
     }
@@ -2370,6 +2376,10 @@ public:
         for (size_t r = 0; r < runs.n; ++r) generated = generated && runs.runs[r].extent == 1;
         return generated;
     }
+    // Whether F32 products of `weight` over these rows take each row's one-row bits: no prompt row takes an F32 tile (product, half_product), whose alignment is assumed met.
+    bool f32_rows_exact(const WeightView& weight, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
+        return prompt_tile(*type_kernels(quant::GGML_TYPE_F32), weight, nullptr, nullptr, nin, rows, runs, dtype) == kKernels || generated_rows(rows, runs);
+    }
     // How llmx_delta_step takes alpha and beta (kernels/f32.gpu, DeltaStepArgs form): summed in-kernel in the order the base's products take, or, form 3, read from those products.
     // F32 rows that ask for no wide tile and the F32 class's Q8_0 rows take exact_sum, the int8 class's generated Q8_0 rows of an even block count the row kernel's half-block order, and every other type and class form 3.
     static int delta_form(const DeltaStep& d, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {
@@ -2420,9 +2430,9 @@ public:
             NormPlan p[3];
             for (size_t j = 0; j < k; ++j) p[j] = norm_plan(items[i + j], w, rows, groups, dim);
             size_t m = 0;
-            while (m < k && norm_inside(items + i, p, m, w, rows, groups * dim)) ++m;
+            while (m < k && norm_inside(items + i, p, m, w, rows, groups * dim, runs)) ++m;
             if (m) {
-                normed_products(items + i, p, m, w, groups, dim, eps);
+                normed_products(items + i, p, m, w, rows, groups, dim, eps);
             } else {
                 norm_rows(items[i], p[0], w, rows, groups, dim, eps, runs);
                 m = 1;
@@ -2465,23 +2475,25 @@ public:
         p.rest = f.rest, p.st = f.stride, p.st2 = f.rest_stride, p.split = unsigned(f.split);
         return p;
     }
-    // Whether item m's product runs the norm inside it beside items 0 to m - 1: one row, an F32 product the shared memory fits, item 0's nout and split.
+    // Whether item m's product runs the norm inside it beside items 0 to m - 1: up to kGroupRows rows that keep their one-row bits (f32_rows_exact), an F32 product the shared memory fits, item 0's nout and split.
     // Its y lies on the device apart from w, every other y and every source, since the launch reads them while it writes.
-    bool norm_inside(const NormRows* items, const NormPlan* p, size_t m, CSlice w, size_t rows, size_t width) {
+    bool norm_inside(const NormRows* items, const NormPlan* p, size_t m, CSlice w, size_t rows, size_t width, RowRuns runs) {
         const NormProduct& into = items[m].into;
-        if (!into.weight.data.buffer || rows != 1 || into.weight.type != quant::GGML_TYPE_F32 || width > kNormWidth || !into.y.buffer || as_gpu<Api>(*into.y.buffer).host_ptr() ||
-            overlaps(into.y, into.nout, w, width) || (m && (into.nout != items[0].into.nout || p[m].split != p[0].split)))
+        const size_t yn = size_mul(rows, into.nout);
+        if (!into.weight.data.buffer || !rows || rows > kGroupRows || into.weight.type != quant::GGML_TYPE_F32 || !f32_rows_exact(into.weight, width, rows, runs, into.dtype) || width > kNormWidth ||
+            !into.y.buffer || as_gpu<Api>(*into.y.buffer).host_ptr() || overlaps(into.y, yn, w, width) || (m && (into.nout != items[0].into.nout || p[m].split != p[0].split)))
             return false;
         for (size_t j = 0; j <= m; ++j) {
             const NormProduct& o = items[j].into;
-            if ((p[j].an && overlaps(into.y, into.nout, items[j].src, p[j].an)) || (p[j].bn && overlaps(into.y, into.nout, p[j].rest, p[j].bn))) return false;
-            if (j < m && ((overlaps(o.y, o.nout, into.y, into.nout)) || (p[m].an && overlaps(o.y, o.nout, items[m].src, p[m].an)) || (p[m].bn && overlaps(o.y, o.nout, p[m].rest, p[m].bn))))
+            const size_t on = size_mul(rows, o.nout);
+            if ((p[j].an && overlaps(into.y, yn, items[j].src, p[j].an)) || (p[j].bn && overlaps(into.y, yn, p[j].rest, p[j].bn))) return false;
+            if (j < m && ((overlaps(o.y, on, into.y, yn)) || (p[m].an && overlaps(o.y, on, items[m].src, p[m].an)) || (p[m].bn && overlaps(o.y, on, p[m].rest, p[m].bn))))
                 return false;
         }
         return true;
     }
-    // Up to three items' products in one launch of llmx_matmul_normed_f32, blockIdx.y the item: every block forms its item's normed row in shared memory and leaves dst unwritten (kernels/f32.gpu).
-    void normed_products(const NormRows* items, const NormPlan* p, size_t n, CSlice w, size_t groups, size_t dim, float eps) {
+    // Up to three items' products in one launch of llmx_matmul_normed_f32, blockIdx.y the item and blockIdx.z the row: every block forms its item's normed row in shared memory and leaves dst unwritten (kernels/f32.gpu).
+    void normed_products(const NormRows* items, const NormPlan* p, size_t n, CSlice w, size_t rows, size_t groups, size_t dim, float eps) {
         const size_t width = groups * dim, nout = items[0].into.nout;
         for (size_t i = 0; i < n; ++i) {
             check_weight(items[i].into.weight, width, "matrix", 1);
@@ -2493,17 +2505,19 @@ public:
         for (size_t i = 0; i < n; ++i) {
             const NormProduct& into = items[i].into;
             span(*into.weight.data.buffer, into.weight.data.offset * sizeof(float), quant::row_bytes(into.weight.type, width, nout));
-            span(*into.y.buffer, into.y.offset * sizeof(float), size_mul(nout, sizeof(float)));
-            a.W[i] = bytes(into.weight.data), a.Y[i] = f32(into.y), a.src0[i] = p[i].s, a.src1[i] = p[i].s2;
+            span(*into.y.buffer, into.y.offset * sizeof(float), size_mul(size_mul(rows, nout), sizeof(float)));
+            a.W[i] = bytes(into.weight.data), a.Y[i] = f32(into.y), a.src0[i] = p[i].s, a.src1[i] = p[i].s2, a.st[i] = p[i].st, a.st2[i] = p[i].st2;
             bits |= (uintptr_t)p[i].s | (uintptr_t)p[i].s2 | (uintptr_t)a.W[i];
+            if (rows > 1) bits |= uintptr_t(p[i].st | p[i].st2) * sizeof(float);
         }
         a.w = f32(w), a.groups = unsigned(groups), a.dim = unsigned(dim), a.split = p[0].split, a.eps = eps;
         unsigned long long no = nout;
         const Args args(no, a);
-        // At most 2 groups of up to kNormHeldSteps * 256 floats on aligned rows take the held form, two waves a block (kernels/f32.gpu, normed_held).
+        // At most 2 groups of up to kNormHeldSteps * 256 floats on aligned rows, every row's source on 16 bytes, take the held form, two waves a block (kernels/f32.gpu, normed_held).
         const bool held = dev_.caps.subgroup_size == 64 && groups <= 2 && dim % kThreads == 0 && dim / kThreads <= kNormHeldSteps && bits % 16 == 0;
         const size_t waves = held ? 2 : kThreads / dev_.caps.subgroup_size;
-        launch_writing({{a.Y[0], nout}, {a.Y[1], n > 1 ? nout : 0}, {a.Y[2], n > 2 ? nout : 0}}, kMatmulNormedF32, (unsigned)((nout + waves - 1) / waves), unsigned(n), args, 1,
+        const size_t yn = size_mul(rows, nout);
+        launch_writing({{a.Y[0], yn}, {a.Y[1], n > 1 ? yn : 0}, {a.Y[2], n > 2 ? yn : 0}}, kMatmulNormedF32, (unsigned)((nout + waves - 1) / waves), unsigned(n), args, unsigned(rows),
                        held ? unsigned(2 * 64) : kThreads, held ? 0u : u32(size_mul(width, sizeof(float))));
         for (size_t i = 0; i < n; ++i) record_matrix_path(MatrixPath::f32);
     }
@@ -3457,11 +3471,11 @@ public:
             const Kernel lanes = gq == 3 ? (relaxed_ ? kAttentionRelLanesG3Wide : kAttentionRelLanesG3) : (relaxed_ ? kAttentionRelLanesG4Wide : kAttentionRelLanesG4);
             launch(gq == 1 ? kAttentionRelSink : lanes, u32(std::min(slice, rows - g0)), u32(heads / gq), args, u32(most), gq == 1 ? kThreads : lane_threads);
         }
-        // A row chunk a workgroup beside the row's column blocks, at most kStoreChunks, so a prompt's rows store in parallel.
+        // A row chunk a workgroup beside the row's column blocks, at most kStoreChunks, so a prompt's rows store in parallel; a ring moving to another slot copies every row, chunked as those.
         constexpr size_t kStoreChunks = 64;
         if (!in_place) {
             size_t longest = 1;
-            for (size_t i = 0; i < n_views; ++i) longest = std::max<size_t>(longest, tab[7 * i + 1]);
+            for (size_t i = 0; i < n_views; ++i) longest = std::max<size_t>(longest, rings && rings[i].src != rings[i].dst ? ring_rows : tab[7 * i + 1]);
             const unsigned cols = u32((row_w + kThreads - 1) / kThreads), chunks = u32(std::min(longest, kStoreChunks));
             launch(kRelSinkStore, cols * chunks, u32(n_views), Args(a, cols, chunks));
         }
@@ -4333,7 +4347,7 @@ public:
             // A windowed row's end is its span, the positions from its start, the later of its window's start and the view's first held position, through its own or a non-causal view's last (CpuBackend::attention).
             for (size_t b = 0; b < view.nq; ++b) {
                 if (!tiled) narrow_rows.push_back((int32_t)firsts.size());
-                const size_t own = view.length + b + 1, end = view.causal ? own : view.length + view.nq, begin = std::max(view.first, view.window && own > view.window ? own - view.window : 0);
+                const size_t own = view.length + b + 1, end = view.causal ? own : view.length + view.nq, anchor = view.tail_window && !view.causal ? view.length + view.nq : own, begin = std::max(view.first, view.window && anchor > view.window ? anchor - view.window : 0);
                 firsts.push_back(first);
                 ends.push_back(tiled ? 0 : (int32_t)(end - begin));
                 starts.push_back((int32_t)begin);
@@ -6116,8 +6130,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         const float *src0[3], *src1[3], *w;
         unsigned groups, dim, split;
         float eps;
+        unsigned long long st[3], st2[3];
     };
-    static_assert(sizeof(NormItems) == 120 && offsetof(NormItems, eps) == 116, "NormItems is the kernel's layout");
+    static_assert(sizeof(NormItems) == 168 && offsetof(NormItems, eps) == 116 && offsetof(NormItems, st2) == 144, "NormItems is the kernel's layout");
+    // The most rows the grouped and normed one-row products take a row a block (exact_group, norm_inside), a verify's; more rows take the products that share weight loads across rows.
+    static constexpr size_t kGroupRows = 8;
     static constexpr size_t kNormWidth = 8192;
     static constexpr size_t kNormHeldSteps = 9;   // kernels/f32.gpu, llmx_matmul_normed_f32's held forms
     // The host's copy of the tile kernel's call (kernels/int16.gpu, TileCall), field for field.

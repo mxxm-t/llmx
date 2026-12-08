@@ -96,6 +96,11 @@ As in HF, only the second and third entries of `rope.dimension_sections` place r
 The indexer's head count and width come from the metadata, 16 heads of 256 on the dense default.
 A file may store a norm or a convolution table, such as `ple_conv1d`, in BF16 or F16, as ggml-org's Qwen4-35B-A3B conversion stores `ple_conv1d` in BF16; the loader widens it exactly to F32, so it runs with the values an F32 file holds ([load](src/inference-load.md)).
 
+Qwen4-35B-A3B drafts with the official MTP head as unsloth publishes it, `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (Apache-2.0), given as `--drafter FILE` beside the model.
+That file marks token ids 248060 to 248065 control where llmx's conversion marks them user defined, and leaves out `expert_weights_norm` and `ssm.output_gate_activation`; it pairs as published, since the two kinds of special tokenize alike and the joined block runs under the target's configuration ([pair](src/inference-pair.md)).
+The recommended setting is the default, `--draft-max 3`, under which each request's draft length already follows its own acceptance by position and the pass cost (docs/SPECULATIVE.md, section 3).
+For information, on two MI50s at tensor width 2 and `--dtype int8`, greedy over 384 tokens, plain decode reads about 119 tok/s and drafting with this file reads 178.9 tok/s on code at depth 3, 143.6 on chat at depth 2 and 131.4 at depth 3, and 127.2 on prose at depth 2 and 118.7 at depth 3, one prompt each (docs/STATUS.md, Qwen4 MTP update).
+
 Names and stored shapes below use GGUF order (input dimensions first).
 The standard embedding, output, attention, GDN and MoE weights use the existing Qwen mappings.
 Architecture-specific tensors are:

@@ -466,6 +466,9 @@ inline void normalize_drafter(const gguf::GGUFModel& target, gguf::GGUFModel& si
     const auto is_ple = [&](const std::string& key) { return key.compare(0, (p + "ple.").size(), p + "ple.") == 0 || key == p + "embedding_length_per_layer_input"; };
     const bool side_ple = std::any_of(side.kv.begin(), side.kv.end(), [&](const auto& item) { return is_ple(item.first); });
     if (!side_ple) for (const auto& item : target.kv) if (is_ple(item.first)) normalized.push_back(item);
+    // A scalar key the export omits, such as expert_weights_norm, takes the target's value, the only one `check` admits where the export carries the key; an omitted array stays refused, as a per-block one has the export's own MTP entry.
+    for (const auto& item : target.kv)
+        if (!item.first.compare(0, p.size(), p) && item.second.vtype != gguf::V_ARRAY && !is_ple(item.first) && !side.find(item.first)) normalized.push_back(item);
     auto find = [&](const std::string& key) -> gguf::MetaValue* {
         for (auto& item : normalized) if (item.first == key) return &item.second;
         return nullptr;

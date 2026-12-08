@@ -53,7 +53,7 @@ Legal widths depend on the plan's head, vocabulary and quant-block spans.
   A tap is the attention-side mix of the streams entering a tap layer, the PLE layer's after its lookup is added to them (`slot(mixed)`, which the layer's attention or GDN block reads and leaves, the feed-forward mix coming later in `ffn`): the mixer copies it into the layer's plane after it injects the block, only when a sidecar is joined, so a run without one is untouched.
   The sidecar's `target_layers` are those 0-based layer indices; `tests/fixture_dspine.py` holds this mix to the HF reference's captured mixed input and the PLE layer's entering streams to its captured PLE input (`tap_proof`), and adds the reference's captured PLE output to that layer's streams before it mixes them.
 - `normalize_drafter`: a `dflash` sidecar goes to `dflash::normalize_beside`; otherwise it adapts a sidecar's private and shared converter headers through the registry callback after tokenizer equality.
-  It validates before it swaps headers, keeps private globals under the MTP namespace, fills a complete PLE omission and restores only the legacy zero compression prefix.
+  It validates before it swaps headers, keeps private globals under the MTP namespace, fills a complete PLE omission and any other omitted scalar key from the target, which the pairing check would require to equal the target's anyway, and restores only the legacy zero compression prefix.
   File spans, tensor order, offsets and payload owners are unchanged.
 
 The model takes resident PLE tables and explicit file-backed row sources.

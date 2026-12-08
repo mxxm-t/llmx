@@ -1,5 +1,22 @@
 # llmx - Development Status
 
+## Qwen4 MTP update (2026-12-08, branch qwen4/mtp-update-r on main bbffe43e9)
+
+- **Goal:** Qwen4-35B-A3B drafts with the updated official MTP head as unsloth publishes it, `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (Apache-2.0, Hub sha256 09ee7bbe...), which main refuses: it leaves out `qwen4exp.expert_weights_norm` and `qwen4exp.ssm.output_gate_activation`. It also types ids 248060 to 248065 control (3) where llmx's conversion types them user defined (4), which main's pairing already admits, as the tokenizer reads both kinds of special alike.
+- **Done:** Qwen4Exp's `normalize_drafter` takes a scalar key a released export omits from the target, which the joined model reads anyway; an omitted array stays refused, as a per-block array carries the export's own MTP entry. `qwen4exp-mtp` covers both and fails on main (the test commit). This replaces PR 895 (branch qwen4/mtp-update on main 3e7290c0a), which also dropped `tokenizer.ggml.token_type` from the pairing; main's DFlash2 change since then compares the types with control and user-defined interchangeable, which admits this file and still refuses a token that turns from ordinary to special, so the comparison stays (a read-only review agreed: an ordinary-to-special change marks another vocabulary revision, and the tokenizer reads it differently). 895's refusal wording for arrays is likewise superseded by main's, which names the first differing entry with both values.
+- **Measured** (MTPUP1, 2026-12-07; Qwen4-35B-A3B Q8_0, llmx's conversion, two MI50s, ROCm, `--tensor-width 2 --dtype int8 --lookup-storage device`, generate greedy `--ignore-eos`, 384 tokens, median of 3 rotated rounds; every arm main fc1adf9a2, `llmx 0.2.1+gfc1adf9a2461`, sha256 926b11e8...; the new head through a copy whose metadata only was aligned, since main refused the file; no contention monitor ran):
+
+  | prompt | plain tok/s | old head, depth 2 / 3 | new head, depth 2 / 3 / 4 | new at default depth 3 / plain | mean accepted at depth 3, old -> new |
+  |---|---|---|---|---|---|
+  | code | 118.9 | 149.7 / 137.4 | 169.2 / 178.9 / 175.5 | 1.50x | 2.62 -> 3.38 |
+  | chat | 119.0 | 124.9 / 116.7 | 143.6 / 131.4 / 123.3 | 1.10x | 2.23 -> 2.50 |
+  | prose | 120.1 | 119.1 / 106.7 | 127.2 / 118.7 / 98.0 | 0.99x | 2.02 -> 2.26 |
+
+  The old head is llmx's sidecar of the earlier official `mtp.*` weights. Every drafted reply's ids equal plain's in all 63 runs. The default `--draft-max` stays 3 by the owner's decision of 2026-12-08: the draft length already adapts to each request's acceptance, and 3 is mostly better on coding; docs/QWEN38-FLASH.md (1.4 Qwen4 files) recommends the default and gives these figures as information only.
+- **Gates:** `qwen4exp-mtp` fails on the test commit's CPU build (`llmx 0.2.1+g1979ea92f09b`, sha256 7365300f...) with "Qwen4Exp MTP sidecar incompatible metadata qwen4exp.expert_weights_norm" and passes on the change. At the change's CPU build, `llmx 0.2.1+g7c6b5f7bf614`, sha256 c8c55d96... (the head differs from it only in this STATUS entry and its commit message), CTest passes 95/95 (server-resume-device skips without a device) and the suite's `drafters`, `docs` and `dead-code` pass. On two MI50s (`--device rocm:0,rocm:1 --tensor-width 2 --dtype int8 --lookup-storage device`, greedy `--ignore-eos`, 128 tokens), the ROCm build of the same revision, sha256 3d2761e4..., loads the original unsloth file (sha256 09ee7bbe...) and the drafted text equals plain's on code, chat and prose at `--draft-max` 2 and 3, all 9 runs exiting 0.
+- **Left:** the landing stack's gates; the branch is ready to land.
+- **Gotchas:** a pairing rule that admits a released file must still refuse what changes the target's text handling; the types the tokenizer reads alike are the only ones that may differ.
+
 ## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
 
 - **Goal:** a user's Qwen3.8-Flash-Next serve on four MI50s read every pass's rows of its 28.8 GB lookup table from the file, and `auto` does the same wherever no device holds the table, as at `--layer-shares 1,1`; by owner decision 2026-12-07 `auto` keeps a table on the devices whenever it fits there beside the fitted KV budget (the Qwen4 Q8_0 serve on two MI50s stays on the devices), else holds it whole in host memory where the host's free memory less `--host-cache-bytes` holds it, else reads it from the file.

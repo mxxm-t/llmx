@@ -136,6 +136,32 @@
 
 - **Left:** follow-up `perf/hc-q8-wide-rows` replaces the 16 to 128 column path with a 4-kernel barrier-free path for an additional +7.6 to +13.4% at 32 to 128 rows.
 
+## Expert-grouped Q8_0 fused MoE step for 2 to 128+ generated rows (2026-12-08, branch perf/moe-q8-grouped-step on main bbffe43e9)
+
+- **Goal:** eliminate per-row MoE launch and weight-reload overhead across batched decode (`c2..c8`, `s16..s128`) and speculative verify passes (`verify 63` / `128`) on Qwen4-35B-A3B Q8_0 by grouping `2..128+` generated rows by expert inside the fused MoE step (`route_g`, `up_g`/`up_g2`, `down_g`, `combine4_shared`).
+- **Done:** added `llmx_moe_step_route_g`, `llmx_moe_step_combine4_shared` (`src/backends/gpu/kernels/f32.gpu`), `llmx_moe_step_up_q8_0_g`, `llmx_moe_step_up_q8_0_g2`, `llmx_moe_step_down_q8_0_g` (`src/backends/gpu/kernels/int16.gpu`) and host dispatch in `src/backends/gpu/backend_core.hpp` for multi-row `extent == 1` Q8_0 MoE steps (covering single- and multi-sequence batched decode and speculative verify alike, keeping the 1-row step untouched). `tests/backend_rocm.cpp` adds `moe_grouped_q8_bits` (bit-exact comparison against generic MoE over 2 to 128 generated rows) and `tests/rocm_isa.py` checks code prefetch and 0 scratch / 0 spills on `gfx906`.
+- **Checked:** `rocm-isa` fails on `main` and passes on head (`0` scratch, `0` spills on `gfx906`); CTest `backend-rocm step` and `twins` PASS on MI50 (0-bit difference across 2..128 rows); Qwen4-35B-A3B Q8_0 plain, Q4_K_M plain, and Q8_0 `--drafter lookup --draft-max 63` greedy IDs all match `main` identically; `serve c1..c8` reply MD5s are 1/1 identical across all 9 arms; all 9/9 `d16k_v63` arms produce identical generated text (`93d0c03903fde048`); `dead-code` and `docs` pass.
+- **Measured (Qwen4-35B-A3B Q8_0, two MI50s, ROCm, tensor width 2, `--dtype int8`, 3 rotated rounds per cell comparing `M` `0.2.1+ge52dfb0208de` sha `c5679850fc92367c` [code-identical to `bbffe43e9`], `B` `0.2.1+g7d060cc033ab` sha `adbe7d8ac82cef31` [code-identical to head], and same-file layout control `C` `0.2.1+gf5e310e1d207` sha `4290ec9144d03337`; all samples retained):**
+
+  | cell | M (med, tok/s) | C (med, tok/s) | B (med, tok/s) | B vs M | B vs C | notes |
+  |---|---:|---:|---:|---:|---:|---|
+  | `serve c1` (p512, 256t) | 125.40 | 126.00 | 125.90 | +0.40% | -0.08% | md5 1/1 |
+  | `serve c2` (p512, 256t) | 196.20 | 195.90 | 200.50 | +2.19% | +2.35% | 3/3, md5 1/1 |
+  | `serve c4` (p512, 256t) | 292.40 | 293.40 | 298.90 | +2.22% | +1.87% | 3/3, md5 1/1 |
+  | `serve c8` (p512, 256t) | 377.50 | 375.70 | 408.20 | +8.13% | +8.65% | 3/3, md5 1/1 |
+  | `bench s16` (`x16 tg64`) | 401.01 | 399.86 | 492.79 | +22.89% | +23.24% | 3/3 |
+  | `bench s32` (`x32 tg64`) | 404.63 | 401.71 | 592.43 | +46.41% | +47.48% | 3/3 |
+  | `bench s64` (`x64 tg16`) | 436.27 | 433.15 | 636.24 | +45.84% | +46.89% | 3/3 (C: 1 matched run; 2 pre-upgrade C runs OOM'd) |
+  | `bench s128` (`x128 tg16`) | 492.29 | 489.33 | 639.05 | +29.81% | +30.60% | 3/3 (C: 1 matched run) |
+  | `b512` `pp512` / `tg128` | 2601.11 / 136.29 | 2593.39 / 136.07 | 2592.72 / 136.86 | -0.32% / +0.42% | -0.03% / +0.58% | |
+  | `b2048` `pp2048` / `tg128` | 3346.67 / 135.83 | 3359.66 / 135.72 | 3350.94 / 136.16 | +0.13% / +0.24% | -0.26% / +0.32% | |
+  | `d2200` `pp64` / `tg128` | 969.39 / 123.71 | 970.98 / 123.20 | 969.38 / 123.94 | -0.00% / +0.19% | -0.16% / +0.60% | |
+  | `d16k_s1` (`tg32 @ d16384`) | 111.74 | 112.76 | 113.03 | +1.15% | +0.24% | |
+  | `d16k_draft63` (`tg8 @ d16384`) | 105.59 | 107.46 | 109.08 | +3.31% | +1.51% | |
+  | `d16k_v63` (17136t + lookup63 `tg64`) | 33.00 | 32.99 | 42.19 | +27.85% | +27.89% | 3/3, 9/9 identical text |
+
+- **Left:** combines cleanly with `perf/hc-q8-overlap-rows` (PR #918), `perf/hc-q8-wide-rows`, and dense one-launch verify (`products/q8-rows-grid`, PR #910) for 32/64/128-row depth-context scaling.
+
 ## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
 ## backend-rocm busy times under host load (2026-11-25, INKCORE11, branch tests/busy-wait-calibration on main 63657ff21)
 

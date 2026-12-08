@@ -6121,6 +6121,43 @@ extern "C" __global__ void llmx_moe_combine4(float* y, const float* part, const 
     *(float4*)(y + (unsigned long long)q * 4) = make_float4(b.x + s.x, b.y + s.y, b.z + s.z, b.w + s.w);
 }
 
+// llmx_moe_combine4 adding the shared expert's down output after (y0 + routed), keeping llmx_moe_step_down_q8_0_p16's and Backend::moe_step's exact float order.
+extern "C" __global__ void llmx_moe_combine4_shared(float* y, const float* part, const float* sh_out, const float* weights, const unsigned* ids,
+                                                    unsigned long long rows, unsigned long long n, unsigned k,
+                                                    const float* y0, unsigned long long y0_stride) {
+    const unsigned nn = (unsigned)n, q = blockIdx.x * kThreads + threadIdx.x;
+    if ((unsigned long long)q * 4 >= rows * n) return;
+    const unsigned r = q * 4 / nn, o = q * 4 - r * nn;
+    float4 s = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    unsigned j = 0;
+    for (; j + 8 <= k; j += 8) {
+        unsigned id[8];
+        float w[8];
+        float4 p[8];
+#pragma unroll
+        for (unsigned u = 0; u < 8; ++u) id[u] = ids[r * k + j + u], w[u] = weights[r * k + j + u];
+#pragma unroll
+        for (unsigned u = 0; u < 8; ++u) p[u] = id[u] != kNoExpert ? *(const float4*)(part + (r * k + j + u) * nn + o) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+#pragma unroll
+        for (unsigned u = 0; u < 8; ++u)
+            if (id[u] != kNoExpert) {
+                const float4 product = make_float4(w[u] * p[u].x, w[u] * p[u].y, w[u] * p[u].z, w[u] * p[u].w);
+                s = j + u == 0 ? product : make_float4(s.x + product.x, s.y + product.y, s.z + product.z, s.w + product.w);
+            }
+    }
+    for (; j < k; ++j)
+        if (ids[r * k + j] != kNoExpert) {
+            const float w = weights[r * k + j];
+            const float4 p = *(const float4*)(part + (r * k + j) * nn + o);
+            const float4 product = make_float4(w * p.x, w * p.y, w * p.z, w * p.w);
+            s = j == 0 ? product : make_float4(s.x + product.x, s.y + product.y, s.z + product.z, s.w + product.w);
+        }
+    const float4 b = *(const float4*)(y0 + (unsigned long long)r * y0_stride + o);
+    const float4 sh = *(const float4*)(sh_out + (unsigned long long)r * nn + o);
+    const float4 c = make_float4(b.x + s.x, b.y + s.y, b.z + s.z, b.w + s.w);
+    *(float4*)(y + (unsigned long long)q * 4) = make_float4(c.x + sh.x, c.y + sh.y, c.z + sh.z, c.w + sh.w);
+}
+
 // A grouped routed call's groups in the Vulkan grouping, a block an expert, the layout of `tab` in docs/src/backends-gpu.md, Kernel notes.
 // The grouping orders the work only: an entry's outputs are its one-column product in any group.
 extern "C" __global__ void llmx_moe_group(const unsigned* ids, unsigned* tab, unsigned entries, unsigned n_expert, unsigned max_groups, unsigned chunk) {
@@ -6976,6 +7013,191 @@ extern "C" __global__ void llmx_pack_bf16_exact(const unsigned* src, unsigned sh
     dst[i] = (unsigned short)(v >> 16);
     if (v & 0xffffu) *inexact = 1u;
 }
+
+// Multi-row F32 router + row gate + h twin + top-k + 1-block expert grouper (tab/order) for Q8_0 expert-grouped fused MoE steps (nin = 2048, ne <= 512, wave64).
+// Each wave holds its 2048-float F32 router row once in 32 VGPRs (8 float4s per lane) and sums every row in exact_sum<ExactF32>'s exact 4-chain and shuffle_down order.
+struct MfRouteG {
+    MfRoute r;
+    unsigned* tab;
+    unsigned* order;
+    unsigned max_groups;
+    unsigned chunk;
+};
+static_assert(offsetof(MfRouteG, tab) == 128 && offsetof(MfRouteG, order) == 136 && offsetof(MfRouteG, max_groups) == 144 && offsetof(MfRouteG, chunk) == 148 &&
+                  sizeof(MfRouteG) == 152,
+              "host packs MfRouteG by these offsets");
+
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_g(MfRouteG ag) {
+    const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_moe_step_route_g_stop, blockIdx.x + gridDim.x * threadIdx.x, 448u);
+#if GPU_WAVE == 64
+    const MfRoute& a = ag.r;
+    __shared__ unsigned last;
+    const unsigned b = blockIdx.x, t = threadIdx.x, w = t / 64, lane = t % 64, rb = (unsigned)(a.nout / 4);
+    if (b < rb) {
+        const unsigned long long o = 4ull * b + w;
+        const float* const row = (const float*)a.w + o * 2048ull;
+        const bool aligned = (((unsigned long long)row | (unsigned long long)a.x) & 15ull) == 0ull;
+        if (aligned) {
+            float4 w4[8];
+#pragma unroll
+            for (unsigned m = 0; m < 8u; ++m) w4[m] = ((const float4*)row)[lane + m * 64u];
+            for (unsigned r = 0; r < a.rows; ++r) {
+                const float4* const x4 = (const float4*)(a.x + (unsigned long long)r * 2048ull);
+                float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+#pragma unroll
+                for (unsigned m = 0; m < 8u; ++m) {
+                    const float4 xv = x4[lane + m * 64u];
+                    s0 = fmaf(w4[m].x, xv.x, s0);
+                    s1 = fmaf(w4[m].y, xv.y, s1);
+                    s2 = fmaf(w4[m].z, xv.z, s2);
+                    s3 = fmaf(w4[m].w, xv.w, s3);
+                }
+#pragma unroll
+                for (int h = 32; h >= 1; h >>= 1) {
+                    s0 += shuffle_down(s0, h, 64);
+                    s1 += shuffle_down(s1, h, 64);
+                    s2 += shuffle_down(s2, h, 64);
+                    s3 += shuffle_down(s3, h, 64);
+                }
+                s0 += s2;
+                s1 += s3;
+                s0 += s1;
+                if (lane == 0) a.scores[(unsigned long long)r * a.nout + o] = s0;
+            }
+        } else {
+            for (unsigned r = 0; r < a.rows; ++r) exact_row<ExactF32>(a.w, a.x + (unsigned long long)r * a.nin, a.scores + (unsigned long long)r * a.nout, a.nin, o, 0);
+        }
+    } else {
+        const float* const row = (const float*)a.gw;
+        const bool aligned = (((unsigned long long)row | (unsigned long long)a.x) & 15ull) == 0ull;
+        if (aligned) {
+            float4 w4[8];
+#pragma unroll
+            for (unsigned m = 0; m < 8u; ++m) w4[m] = ((const float4*)row)[lane + m * 64u];
+            for (unsigned r = w; r < a.rows; r += 4u) {
+                const float4* const x4 = (const float4*)(a.x + (unsigned long long)r * 2048ull);
+                float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+#pragma unroll
+                for (unsigned m = 0; m < 8u; ++m) {
+                    const float4 xv = x4[lane + m * 64u];
+                    s0 = fmaf(w4[m].x, xv.x, s0);
+                    s1 = fmaf(w4[m].y, xv.y, s1);
+                    s2 = fmaf(w4[m].z, xv.z, s2);
+                    s3 = fmaf(w4[m].w, xv.w, s3);
+                }
+#pragma unroll
+                for (int h = 32; h >= 1; h >>= 1) {
+                    s0 += shuffle_down(s0, h, 64);
+                    s1 += shuffle_down(s1, h, 64);
+                    s2 += shuffle_down(s2, h, 64);
+                    s3 += shuffle_down(s3, h, 64);
+                }
+                s0 += s2;
+                s1 += s3;
+                s0 += s1;
+                if (lane == 0) a.rg[r] = s0;
+            }
+        } else {
+            for (unsigned r = w; r < a.rows; r += 4u) exact_row<ExactF32>(a.gw, a.x + (unsigned long long)r * a.nin, a.rg + r, a.nin, 0, 0);
+        }
+    }
+    for (unsigned long long tb = (unsigned long long)b * 8 + t / 32; tb < a.hblocks; tb += (unsigned long long)gridDim.x * 8) {
+        const int l32 = (int)(t % 32);
+        const float v = a.x[tb * 32 + l32];
+        (void)twin_value<signed char, 127>(v, block_amax(v), a.hq + tb * 32 + l32, a.hd + tb, l32);
+    }
+    code_keep(pf);
+    if (b >= rb) return;
+    __threadfence();
+    __syncthreads();
+    if (t == 0) last = atomicAdd(a.counter, 1u) == rb - 1;
+    __syncthreads();
+    if (!last) return;
+    __threadfence();
+    if (t == 0) *a.counter = 0;
+    for (unsigned r = w; r < a.rows; r += 4u) {
+        const float* sc = a.scores + (unsigned long long)r * a.nout;
+        unsigned* ids = a.ids + (unsigned long long)r * a.k;
+        float* wt = a.weights + (unsigned long long)r * a.k;
+        switch (a.n_expert / 64) {
+        case 1: mf_route<1>(sc, ids, wt, a.k, a.normalize); break;
+        case 2: mf_route<2>(sc, ids, wt, a.k, a.normalize); break;
+        case 3: mf_route<3>(sc, ids, wt, a.k, a.normalize); break;
+        case 4: mf_route<4>(sc, ids, wt, a.k, a.normalize); break;
+        case 5: mf_route<5>(sc, ids, wt, a.k, a.normalize); break;
+        case 6: mf_route<6>(sc, ids, wt, a.k, a.normalize); break;
+        case 7: mf_route<7>(sc, ids, wt, a.k, a.normalize); break;
+        default: mf_route<8>(sc, ids, wt, a.k, a.normalize); break;
+        }
+    }
+    __threadfence_block();
+    __syncthreads();
+    // 1-block expert grouper over up to kStepExperts (512) experts: shared chunks first (0..sg-1), then active routed chunks of <= ag.chunk entries.
+    __shared__ unsigned hist[kStepExperts], off_e[kStepExperts], wc[4], wg[4];
+    const unsigned ne = a.n_expert, entries = a.rows * a.k, chunk = ag.chunk;
+    for (unsigned e = t; e < kStepExperts; e += 256u) hist[e] = 0u;
+    __syncthreads();
+    for (unsigned i = t; i < entries; i += 256u) {
+        const unsigned e = a.ids[i];
+        if (e < ne) atomicAdd(&hist[e], 1u);
+    }
+    __syncthreads();
+    const unsigned e0 = 2u * t, e1 = 2u * t + 1u;
+    const unsigned c0 = e0 < ne ? hist[e0] : 0u, c1 = e1 < ne ? hist[e1] : 0u;
+    const unsigned ng0 = (c0 + chunk - 1u) / chunk, ng1 = (c1 + chunk - 1u) / chunk;
+    unsigned s_cnt = c0 + c1, s_ng = ng0 + ng1;
+#pragma unroll
+    for (int d = 1; d < 64; d <<= 1) {
+        const unsigned pc = __shfl_up(s_cnt, d, 64), pg = __shfl_up(s_ng, d, 64);
+        if (lane >= (unsigned)d) s_cnt += pc, s_ng += pg;
+    }
+    if (lane == 63) wc[w] = s_cnt, wg[w] = s_ng;
+    __syncthreads();
+    unsigned base_c = 0u, base_g = 0u;
+    for (unsigned u = 0; u < w; ++u) base_c += wc[u], base_g += wg[u];
+    const unsigned excl_c0 = base_c + s_cnt - (c0 + c1), excl_g0 = base_g + s_ng - (ng0 + ng1);
+    const unsigned sg = (a.rows + chunk - 1u) / chunk;
+    if (e0 < ne) off_e[e0] = excl_c0;
+    if (e1 < ne) off_e[e1] = excl_c0 + c0;
+    if (t < sg) {
+        const unsigned r0 = t * chunk;
+        ag.tab[4u * t + 0u] = 0xffffffffu;
+        ag.tab[4u * t + 1u] = r0;
+        ag.tab[4u * t + 2u] = min(chunk, a.rows - r0);
+        ag.tab[4u * t + 3u] = 0u;
+    }
+    if (c0 > 0u) {
+        const unsigned g0 = sg + excl_g0;
+        for (unsigned j = 0; j < ng0; ++j) {
+            ag.tab[4u * (g0 + j) + 0u] = e0;
+            ag.tab[4u * (g0 + j) + 1u] = excl_c0 + j * chunk;
+            ag.tab[4u * (g0 + j) + 2u] = min(chunk, c0 - j * chunk);
+            ag.tab[4u * (g0 + j) + 3u] = 0u;
+        }
+    }
+    if (c1 > 0u) {
+        const unsigned g1 = sg + excl_g0 + ng0;
+        for (unsigned j = 0; j < ng1; ++j) {
+            ag.tab[4u * (g1 + j) + 0u] = e1;
+            ag.tab[4u * (g1 + j) + 1u] = excl_c0 + c0 + j * chunk;
+            ag.tab[4u * (g1 + j) + 2u] = min(chunk, c1 - j * chunk);
+            ag.tab[4u * (g1 + j) + 3u] = 0u;
+        }
+    }
+    const unsigned total_g = sg + wg[0] + wg[1] + wg[2] + wg[3];
+    for (unsigned g = total_g + t; g < ag.max_groups; g += 256u)
+        ag.tab[4u * g + 0u] = ag.tab[4u * g + 1u] = ag.tab[4u * g + 2u] = ag.tab[4u * g + 3u] = 0u;
+    __syncthreads();
+    for (unsigned i = t; i < entries; i += 256u) {
+        const unsigned e = a.ids[i];
+        if (e < ne) ag.order[atomicAdd(&off_e[e], 1u)] = i;
+    }
+#else
+    (void)ag;
+    code_keep(pf);
+#endif
+}
+GPU_CODE_STOP(llmx_moe_step_route_g_stop)
 
 // DeepSeek-V4.1's layer ops (docs/DEEPSEEK4.md, section 4.2) as first forms, in the CPU backend's order where one value is formed, so a value without an exponential is the CPU's bits.
 

@@ -6979,6 +6979,314 @@ extern "C" __global__ void __launch_bounds__(320) llmx_moe_step_down_q8_0_p16(Mf
     code_keep(pf);
 }
 GPU_CODE_STOP(llmx_moe_step_down_q8_0_p16_stop)
+
+// Expert-grouped Q8_0 fused MoE gate+up+SiLU+twin (2..128+ generated rows, nin = 2048, Q8_0 shared expert; docs/src/backends-gpu.md).
+struct MfUpG {
+    const unsigned char* wg;
+    const unsigned char* wu;
+    const unsigned char* swg;
+    const unsigned char* swu;
+    const signed char* hq;
+    const float* hd;
+    const unsigned* tab;
+    const unsigned* order;
+    const float* rg;
+    float* g_out;
+    float* u_out;
+    float* act;
+    signed char* aq;
+    float* ad;
+    float* sg_out;
+    float* su_out;
+    float* sact;
+    signed char* sq;
+    float* sd;
+    unsigned long long g_stride;
+    unsigned long long u_stride;
+    unsigned ff;
+    unsigned k;
+};
+static_assert(offsetof(MfUpG, g_stride) == 152 && offsetof(MfUpG, u_stride) == 160 && offsetof(MfUpG, ff) == 168 && offsetof(MfUpG, k) == 172 && sizeof(MfUpG) == 176,
+              "host packs MfUpG by these offsets");
+
+struct Q8HalfUnpacked {
+    int4 q;
+    float d;
+};
+__device__ __forceinline__ Q8HalfUnpacked q8_unpack_half(const HalfWords& h, unsigned bd, unsigned hl) {
+    const unsigned start = bd * kQ8 + 18u * hl, sh = start & 2u, s0 = sh + 2u * (1u - hl);
+    const unsigned t0 = h.t[0], t1 = h.t[1], t2 = h.t[2], t3 = h.t[3], t4 = h.t[4];
+    const bool next = (s0 == 4u);
+    const unsigned u0 = next ? t1 : t0, u1 = next ? t2 : t1, u2 = next ? t3 : t2, u3 = next ? t4 : t3, n = s0 & 3u;
+    Q8HalfUnpacked r;
+    r.q = make_int4((int)byte_align(u1, u0, n), (int)byte_align(u2, u1, n), (int)byte_align(u3, u2, n), (int)byte_align(t4, u3, n));
+    const int own = (int)(t0 >> (8u * sh)) & 0xffff;
+    const int partner = pair_lane(own);
+    r.d = __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)));
+    return r;
+}
+__device__ __forceinline__ float q8_unpacked_dot_fma(const Q8HalfUnpacked& w, const int4& xq, float xd, float acc) {
+    int s = word_dot(w.q.x, xq.x, 0, (signed char)0);
+    s = word_dot(w.q.y, xq.y, s, (signed char)0);
+    s = word_dot(w.q.z, xq.z, s, (signed char)0);
+    s = word_dot(w.q.w, xq.w, s, (signed char)0);
+    return fmaf(w.d * xd, (float)s, acc);
+}
+__device__ __forceinline__ float q8_unpacked_dot(const Q8HalfUnpacked& w, const int4& xq, float xd) {
+    int s = word_dot(w.q.x, xq.x, 0, (signed char)0);
+    s = word_dot(w.q.y, xq.y, s, (signed char)0);
+    s = word_dot(w.q.z, xq.z, s, (signed char)0);
+    s = word_dot(w.q.w, xq.w, s, (signed char)0);
+    return (w.d * xd) * (float)s;
+}
+
+template <bool PAIR>
+__device__ __forceinline__ void moe_step_up_q8_g(const MfUpG& a) {
+    constexpr unsigned CHUNK = 8, W = 4, NB = 64, NIN = 2048, RB = NB * kQ8;
+    const unsigned c0 = blockIdx.x * 32u, grp = blockIdx.y;
+    const unsigned cnt = a.tab[4u * grp + 2u];
+    if (cnt == 0u) return;
+    const unsigned exp_id = a.tab[4u * grp + 0u];
+    const unsigned first  = a.tab[4u * grp + 1u];
+    const bool sh = (exp_id == 0xffffffffu);
+    const unsigned ff = a.ff, k_picks = a.k;
+    const unsigned t = threadIdx.x, lane = t & 63u, wave = t >> 6, hl = lane & 1u, b0 = lane >> 1;
+    const unsigned char* rg_w = sh ? a.swg + (unsigned long long)c0 * RB : a.wg + (unsigned long long)exp_id * a.g_stride + (unsigned long long)c0 * RB;
+    const unsigned char* ru_w = sh ? a.swu + (unsigned long long)c0 * RB : a.wu + (unsigned long long)exp_id * a.u_stride + (unsigned long long)c0 * RB;
+
+    __shared__ int4 l_hq[CHUNK][NIN / 16];
+    __shared__ float l_hd[CHUNK][NB];
+    __shared__ float s_g[CHUNK][32];
+    __shared__ float s_u[CHUNK][32];
+    __shared__ unsigned s_ent[CHUNK];
+    __shared__ unsigned s_row[CHUNK];
+
+    if (cnt == 1u) {
+        const unsigned ent = sh ? first : a.order[first];
+        const unsigned row = sh ? first : ent / k_picks;
+        const int4* xq = (const int4*)(a.hq + (unsigned long long)row * NIN);
+        const float* xd = a.hd + (unsigned long long)row * NB;
+        const int4 qa0 = xq[b0 * 2u + hl], qa1 = xq[(b0 + 32u) * 2u + hl];
+        const float da0 = xd[b0], da1 = xd[b0 + 32u];
+        if constexpr (PAIR) {
+#pragma unroll 1
+            for (unsigned it = 0; it < 8u; ++it) {
+                const unsigned lr = it * W + wave;
+                const unsigned* wg_p = (const unsigned*)(rg_w + (unsigned long long)lr * RB);
+                const unsigned* wu_p = (const unsigned*)(ru_w + (unsigned long long)lr * RB);
+                const HalfWords hg0 = half_words(wg_p, b0, hl), hg1 = half_words(wg_p, b0 + 32u, hl);
+                const HalfWords hu0 = half_words(wu_p, b0, hl), hu1 = half_words(wu_p, b0 + 32u, hl);
+                const float ga = wave_sum(half_word_dot(hg1, qa1, da1, b0 + 32u, hl, half_word_dot(hg0, qa0, da0, b0, hl, 0.0f)));
+                const float ua = wave_sum(half_word_dot(hu1, qa1, da1, b0 + 32u, hl, half_word_dot(hu0, qa0, da0, b0, hl, 0.0f)));
+                if (lane == 0u) s_g[0][lr] = ga, s_u[0][lr] = ua;
+            }
+        } else {
+#pragma unroll 1
+            for (unsigned it = 0; it < 16u; ++it) {
+                const unsigned lr = it * W + wave;
+                const bool is_u = lr >= 32u;
+                const unsigned r32 = is_u ? (lr - 32u) : lr;
+                const unsigned* wp = (const unsigned*)((is_u ? ru_w : rg_w) + (unsigned long long)r32 * RB);
+                const HalfWords h0 = half_words(wp, b0, hl), h1 = half_words(wp, b0 + 32u, hl);
+                const float v = wave_sum(half_word_dot(h1, qa1, da1, b0 + 32u, hl, half_word_dot(h0, qa0, da0, b0, hl, 0.0f)));
+                if (lane == 0u) {
+                    if (is_u) s_u[0][r32] = v;
+                    else s_g[0][r32] = v;
+                }
+            }
+        }
+        __syncthreads();
+        if (t < 32u) {
+            const float g = s_g[0][t], u = s_u[0][t];
+            float v = g / (1.0f + expf(-g)) * u;
+            const unsigned long long idx = (unsigned long long)ent * ff + c0 + t;
+            if (sh) {
+                a.sg_out[idx] = g;
+                a.su_out[idx] = u;
+                v *= (1.0f / (1.0f + expf(-a.rg[ent])));
+                a.sact[idx] = v;
+                (void)twin_value<signed char, 127>(v, twin_amax(v), a.sq + idx, a.sd + idx / 32u, (int)t);
+            } else {
+                a.g_out[idx] = g;
+                a.u_out[idx] = u;
+                a.act[idx] = v;
+                (void)twin_value<signed char, 127>(v, twin_amax(v), a.aq + idx, a.ad + idx / 32u, (int)t);
+            }
+        }
+        return;
+    }
+
+    if (t < cnt) {
+        if (sh) s_ent[t] = first + t, s_row[t] = first + t;
+        else {
+            const unsigned ent = a.order[first + t];
+            s_ent[t] = ent;
+            s_row[t] = ent / k_picks;
+        }
+    }
+    __syncthreads();
+    for (unsigned i = t; i < cnt * (NIN / 16u); i += 256u) {
+        const unsigned ci = i / (NIN / 16u), k4 = i % (NIN / 16u);
+        l_hq[ci][k4] = ((const int4*)(a.hq + (unsigned long long)s_row[ci] * NIN))[k4];
+    }
+    for (unsigned i = t; i < cnt * NB; i += 256u) {
+        const unsigned ci = i / NB, kb = i % NB;
+        l_hd[ci][kb] = a.hd[(unsigned long long)s_row[ci] * NB + kb];
+    }
+    __syncthreads();
+
+    const unsigned k0 = b0 * 2u + hl, k1 = (b0 + 32u) * 2u + hl;
+    if constexpr (PAIR) {
+#pragma unroll 1
+        for (unsigned it = 0; it < 8u; ++it) {
+            const unsigned lr = it * W + wave;
+            const unsigned* wg_p = (const unsigned*)(rg_w + (unsigned long long)lr * RB);
+            const unsigned* wu_p = (const unsigned*)(ru_w + (unsigned long long)lr * RB);
+            const HalfWords hg0 = half_words(wg_p, b0, hl), hg1 = half_words(wg_p, b0 + 32u, hl);
+            const HalfWords hu0 = half_words(wu_p, b0, hl), hu1 = half_words(wu_p, b0 + 32u, hl);
+            const Q8HalfUnpacked ug0 = q8_unpack_half(hg0, b0, hl), ug1 = q8_unpack_half(hg1, b0 + 32u, hl);
+            const Q8HalfUnpacked uu0 = q8_unpack_half(hu0, b0, hl), uu1 = q8_unpack_half(hu1, b0 + 32u, hl);
+            for (unsigned ci = 0; ci < cnt; ++ci) {
+                const int4 qa0 = l_hq[ci][k0], qa1 = l_hq[ci][k1];
+                const float da0 = l_hd[ci][b0], da1 = l_hd[ci][b0 + 32u];
+                const float ga = wave_sum(q8_unpacked_dot_fma(ug1, qa1, da1, q8_unpacked_dot_fma(ug0, qa0, da0, 0.0f)));
+                const float ua = wave_sum(q8_unpacked_dot_fma(uu1, qa1, da1, q8_unpacked_dot_fma(uu0, qa0, da0, 0.0f)));
+                if (lane == 0u) s_g[ci][lr] = ga, s_u[ci][lr] = ua;
+            }
+        }
+    } else {
+#pragma unroll 1
+        for (unsigned it = 0; it < 16u; ++it) {
+            const unsigned lr = it * W + wave;
+            const bool is_u = lr >= 32u;
+            const unsigned r32 = is_u ? (lr - 32u) : lr;
+            const unsigned* wp = (const unsigned*)((is_u ? ru_w : rg_w) + (unsigned long long)r32 * RB);
+            const HalfWords h0 = half_words(wp, b0, hl), h1 = half_words(wp, b0 + 32u, hl);
+            const Q8HalfUnpacked u0 = q8_unpack_half(h0, b0, hl), u1 = q8_unpack_half(h1, b0 + 32u, hl);
+            for (unsigned ci = 0; ci < cnt; ++ci) {
+                const int4 qa0 = l_hq[ci][k0], qa1 = l_hq[ci][k1];
+                const float da0 = l_hd[ci][b0], da1 = l_hd[ci][b0 + 32u];
+                const float v = wave_sum(q8_unpacked_dot_fma(u1, qa1, da1, q8_unpacked_dot_fma(u0, qa0, da0, 0.0f)));
+                if (lane == 0u) {
+                    if (is_u) s_u[ci][r32] = v;
+                    else s_g[ci][r32] = v;
+                }
+            }
+        }
+    }
+    __syncthreads();
+    const unsigned sw = t >> 5, l32 = t & 31u;
+    for (unsigned ci = sw; ci < cnt; ci += 8u) {
+        const float g = s_g[ci][l32], u = s_u[ci][l32];
+        float v = g / (1.0f + expf(-g)) * u;
+        const unsigned e0 = s_ent[ci];
+        const unsigned long long idx = (unsigned long long)e0 * ff + c0 + l32;
+        if (sh) {
+            a.sg_out[idx] = g;
+            a.su_out[idx] = u;
+            v *= (1.0f / (1.0f + expf(-a.rg[e0])));
+            a.sact[idx] = v;
+            (void)twin_value<signed char, 127>(v, twin_amax(v), a.sq + idx, a.sd + idx / 32u, (int)l32);
+        } else {
+            a.g_out[idx] = g;
+            a.u_out[idx] = u;
+            a.act[idx] = v;
+            (void)twin_value<signed char, 127>(v, twin_amax(v), a.aq + idx, a.ad + idx / 32u, (int)l32);
+        }
+    }
+}
+
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_q8_0_g(MfUpG a) {
+    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_g_stop);
+    moe_step_up_q8_g<false>(a);
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_moe_step_up_q8_0_g_stop)
+
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_up_q8_0_g2(MfUpG a) {
+    LLMX_STEP_CODE(llmx_moe_step_up_q8_0_g2_stop);
+    moe_step_up_q8_g<true>(a);
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_moe_step_up_q8_0_g2_stop)
+
+// Expert-grouped 16-lane Q8_0 down for ff <= 256 (<= 8 Q8_0 blocks) and nin % 64 == 0: 16 sub-waves x 4 outputs/sub-wave (64 outputs/block),
+// weights loaded once per active expert group and reused across <= 8 entries staged in LDS, float4 coalesced stores to moe_out/sh_out.
+struct MfDownG {
+    const unsigned char* wd;
+    const unsigned char* swd;
+    const signed char* aq;
+    const float* ad;
+    const signed char* sq;
+    const float* sd;
+    const unsigned* tab;
+    const unsigned* order;
+    float* moe_out;
+    float* sh_out;
+    unsigned ff;
+    unsigned nin;
+};
+static_assert(offsetof(MfDownG, ff) == 80 && offsetof(MfDownG, nin) == 84 && sizeof(MfDownG) == 88, "host packs MfDownG by these offsets");
+
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_down_q8_0_g(MfDownG a) {
+    constexpr unsigned CHUNK = 8, FFM = 256, R_OUT = 4, SUBS = 16, BLK_OUT = SUBS * R_OUT;
+    LLMX_STEP_CODE(llmx_moe_step_down_q8_0_g_stop);
+    const unsigned o0 = blockIdx.x * BLK_OUT, grp = blockIdx.y;
+    const unsigned cnt = a.tab[4u * grp + 2u];
+    if (cnt > 0u) {
+        const unsigned exp_id = a.tab[4u * grp + 0u];
+        const unsigned first  = a.tab[4u * grp + 1u];
+        const bool sh = (exp_id == 0xffffffffu);
+        const unsigned ff = a.ff, nin = a.nin, nb = ff / 32u, n4 = ff / 16u, row_bytes = nb * kQ8;
+        const unsigned t = threadIdx.x, sub = t >> 4, p = t & 15u, bd = p >> 1, hl = p & 1u;
+        const unsigned char* wbase = sh ? a.swd + (unsigned long long)o0 * row_bytes
+                                        : a.wd  + ((unsigned long long)exp_id * nin + o0) * row_bytes;
+        HalfWords hw_raw[R_OUT];
+        if (bd < nb) {
+#pragma unroll
+            for (unsigned r = 0; r < R_OUT; ++r)
+                hw_raw[r] = half_words((const unsigned*)(wbase + (unsigned long long)(sub * R_OUT + r) * row_bytes), bd, hl);
+        }
+        __shared__ int4 lq[CHUNK * (FFM / 16)];
+        __shared__ float ld[CHUNK * (FFM / 32)];
+        __shared__ unsigned s_ent[CHUNK];
+        const signed char* src_q = sh ? a.sq : a.aq;
+        const float* src_d = sh ? a.sd : a.ad;
+        float* dst = sh ? a.sh_out : a.moe_out;
+        if (t < cnt) s_ent[t] = sh ? (first + t) : a.order[first + t];
+        __syncthreads();
+        for (unsigned i = t; i < cnt * n4; i += 256u) {
+            const unsigned ci = i / n4, k4 = i % n4;
+            lq[i] = ((const int4*)(src_q + (unsigned long long)s_ent[ci] * ff))[k4];
+        }
+        for (unsigned i = t; i < cnt * nb; i += 256u) {
+            const unsigned ci = i / nb, kb = i % nb;
+            ld[i] = src_d[(unsigned long long)s_ent[ci] * nb + kb];
+        }
+        Q8HalfUnpacked hw[R_OUT];
+        if (bd < nb) {
+#pragma unroll
+            for (unsigned r = 0; r < R_OUT; ++r) hw[r] = q8_unpack_half(hw_raw[r], bd, hl);
+        }
+        __syncthreads();
+        for (unsigned ci = 0; ci < cnt; ++ci) {
+            const int4 xq = bd < nb ? lq[ci * n4 + bd * 2u + hl] : make_int4(0, 0, 0, 0);
+            const float xd = bd < nb ? ld[ci * nb + bd] : 0.0f;
+            const unsigned ent = s_ent[ci];
+            float sv[R_OUT];
+#pragma unroll
+            for (unsigned r = 0; r < R_OUT; ++r) {
+                float s = (bd < nb ? q8_unpacked_dot(hw[r], xq, xd) : 0.0f) + 0.0f;
+#pragma unroll
+                for (int m = 8; m > 0; m >>= 1) s += lane_xor(s, m);
+                sv[r] = s;
+            }
+            if (p == 0u) *(float4*)(dst + (unsigned long long)ent * nin + o0 + sub * 4u) = make_float4(sv[0], sv[1], sv[2], sv[3]);
+        }
+    }
+    code_keep(pf);
+}
+GPU_CODE_STOP(llmx_moe_step_down_q8_0_g_stop)
 // The f16 class's builds of the K-quants, the types a fixture reaches: the int16 twin of h and of the acts, staged at two bytes a value (backend_core.hpp TwinKernels step_up16).
 LLMX_STEP(q4_k16, rq::Q4_K, short)
 LLMX_STEP(q5_k16, rq::Q5_K, short)

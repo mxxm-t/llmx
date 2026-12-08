@@ -38,6 +38,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - Qwen4-35B-A3B Q8_0 wide hyper-connections speed up 16-128 row decode +12% to +21% and 16k verify +10.8% on MI50 ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes 16-row batches +11.6% and 16k lookup verify +3.7% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
+
+- Qwen4-35B-A3B Q8_0 decodes 8-128 row batches +8% to +46% and 16k lookup verify +28% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
 - `--lookup-storage auto` keeps a table the GPUs cannot hold in host memory where it fits ([usage](docs/USAGE.md)).
 - Qwen4-35B-A3B Q8_0 decodes 6 to 11% faster at 2k-16k depth on two MI50s via one-launch cooperative top-k selection ([GPU kernels](docs/src/backends-gpu.md)).
 - Flash-Next decodes about 7% faster on four MI50s at `--tensor-width 4` ([GPU kernels](docs/src/backends-gpu.md)).

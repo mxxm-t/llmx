@@ -1759,6 +1759,79 @@ void cold_start(const gguf::GGUFModel& weights, uint32_t vocab) {
     }
 }
 
+// The reply share on one pass in flight (docs/SERVER.md, The service rule): beside a long prompt three replies get about half the priced time, the prompt finishes and every reply matches its run alone.
+void reply_share(const gguf::GGUFModel& weights, uint32_t vocab) {
+    const bpe::Tokenizer tok(weights);
+    const size_t pool = 32 * kBlock;
+    constexpr int kWide = 256;
+    const Make one = on(weights, [] { return cpus(1); });
+    const std::vector<Req> replies{{prompt_of(55, 4, vocab), 400}, {prompt_of(56, 4, vocab), 400}, {prompt_of(57, 4, vocab), 400}};
+    const Req late{prompt_of(58, 1500, vocab), 4};
+    const std::vector<Reply> own = alone(one, tok, pool, replies), own_late = alone(one, tok, pool, {late});
+    const std::string where = "three replies beside a long prompt on one pass in flight";
+    auto model = one(pool, kWide);
+    server::Scheduler sched(*model, tok, kSeqs, 64, 1);
+    const auto chunk_ms = [](size_t rows) { return 23 + 0.47 * (double)rows; };
+    sched.stage_ms = [&chunk_ms](size_t, const server::PassWork& w) {
+        size_t rows = 0;
+        for (const auto& c : w.chunks) rows += c.rows;
+        return (w.decode_rows ? 12.6 : 0.0) + (rows ? chunk_ms(rows) : 0.0);
+    };
+    std::shared_ptr<server::Request> prompt;
+    std::atomic<bool> sent{false};
+    // Each retired pass: whether replies rode it and the prompt rows it read; the prompt is submitted once every reply decodes.
+    std::vector<std::pair<bool, size_t>> passes;
+    sched.on_retire = [&](const server::Scheduler::Retired& t) {
+        bool replying = false;
+        size_t rows = 0;
+        for (size_t e = 0; e < t.requests.size(); ++e) {
+            if (prompt && t.requests[e] == prompt.get()) rows += t.from[e] < prompt->prompt_tokens() ? std::min(t.rows[e], prompt->prompt_tokens() - t.from[e]) : 0;
+            else replying = true;
+        }
+        passes.push_back({replying, rows});
+        if (passes.size() == 4 && !sent.load()) {
+            prompt = sched.submit(late.prompt, params_of(late));
+            sent.store(true);
+        }
+    };
+    std::vector<std::shared_ptr<server::Request>> handles;
+    for (const Req& r : replies) handles.push_back(sched.submit(r.prompt, params_of(r)));
+    std::thread runner([&] { sched.run(); });
+    std::vector<Reply> got;
+    Reply got_late;
+    try {
+        for (auto& h : handles) got.push_back(drain(*h));
+        while (!sent.load()) std::this_thread::yield();
+        got_late = drain(*prompt);
+    } catch (...) {
+        sched.stop();
+        runner.join();
+        throw;
+    }
+    sched.stop();
+    runner.join();
+    for (size_t i = 0; i < replies.size(); ++i) same(own[i], got[i], where + ", reply " + std::to_string(i));
+    same(own_late[0], got_late, where + ", the prompt");
+    size_t first = passes.size(), last = 0, last_reply = 0, read = 0, lone = 0;
+    for (size_t i = 0; i < passes.size(); ++i) {
+        if (passes[i].second) first = std::min(first, i), last = i;
+        if (passes[i].first) last_reply = i;
+    }
+    require(first < passes.size() && last_reply > last, where + ": the replies did not decode through the prompt's reading");
+    double replies_ms = 0, prompt_ms = 0;
+    for (size_t i = first; i <= last; ++i) {
+        replies_ms += passes[i].first ? 12.6 : 0.0;
+        prompt_ms += passes[i].second ? chunk_ms(passes[i].second) : 0.0;
+        read += passes[i].second;
+        lone += passes[i].first && !passes[i].second;
+    }
+    const double got_share = replies_ms / (replies_ms + prompt_ms);
+    std::cout << "  reply share: " << got_share << " of the priced time, " << lone << " replies-only passes of " << (last - first + 1) << "\n";
+    require(read == late.prompt.size(), where + ": the prompt read " + std::to_string(read) + " rows");
+    require(lone > 0 && got_share >= 0.4 && got_share <= 0.6, where + ": the replies had " + std::to_string(got_share) + " of the priced time");
+    ++checks;
+}
+
 // The passes in flight follow the queue (docs/SERVER.md, The service rule), on two slow devices at the default S + 1 slots.
 // Four replies alone keep at most one pass a stage in flight, and a reply beside a long prompt uses the one more.
 void passes_choice(const gguf::GGUFModel& weights, uint32_t vocab) {
@@ -2035,6 +2108,7 @@ int main() {
         shared_drafts(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
         cold_start(served(kSplit), (uint32_t)kSplit.vocab);
         prompt_beside_replies(served(kSplit), (uint32_t)kSplit.vocab);
+        reply_share(served(kSplit), (uint32_t)kSplit.vocab);
         continued(served(kSplit), (uint32_t)kSplit.vocab);
         boundary_continued(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
         fitted_reservation(served(kSplit));

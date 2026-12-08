@@ -280,6 +280,8 @@ private:
         // A pass recorded between the stage's groups retires inside it and moves that start past them, so the time is the device time of its own submissions where the device keeps times, or its recording past the start if longer.
         const double host = std::max(0.0, std::chrono::duration<double, std::milli>(r.recorded - from).count());
         const double ms = priced ? priced(r.stage, r.work) : busy >= 0 ? std::max(busy, host) : std::max(0.0, std::chrono::duration<double, std::milli>(end - from).count());
+        // The price leaves out the host's waits for lookup rows and in sums, which a read from a file or a slow peer stretches by far more than the width does; the time reported keeps them.
+        const double price_ms = !priced && busy >= 0 ? std::max(busy, std::max(0.0, host - r.lookup_ms - r.sum_ms)) : ms;
         StageRecord& st = stages_[r.stage];
         ++st.passes;
         st.measured_ms += ms;
@@ -294,7 +296,7 @@ private:
             st.error_ms += std::abs(ms - r.predicted_ms);
             st.over += ms > r.predicted_ms;
         }
-        st.prices.observe(r.work, ms);
+        st.prices.observe(r.work, price_ms);
         st.recent.push_back({r.pass, ms, r.predicted_ms, r.work});
         if (st.recent.size() > StageRecord::kRecentPasses) st.recent.pop_front();
     }

@@ -533,12 +533,15 @@ void pass_price() {
     infer::spec::PassTimes t;
     for (int i = 0; i < 20; ++i) t.pass(1, 44);
     require(!t.cost().known, "passes of one width priced a row");
-    // A width's first pass is not taken, so each new width runs twice.
+    // A width's first pass is not taken and the next two are taken as their lesser, so each new width runs three times.
     t.pass(4, 74);
     t.pass(8, 114);
     require(!t.cost().known, "the first passes of two new widths were taken");
-    t.pass(4, 74);
+    t.pass(4, 90);
     t.pass(8, 114);
+    require(!t.cost().known, "the second passes of two new widths were taken alone");
+    t.pass(4, 74);
+    t.pass(8, 130);
     for (int i = 0; i < 20; ++i) t.chain(3, 1 + i % 3, 3 * (4.0 + (1 + i % 3)));
     const infer::spec::PassCost c = t.cost();
     require(c.known && close_to(c.base_ms, 34, 1e-6) && close_to(c.row_ms, 10, 1e-6) && close_to(c.step_ms, 4, 1e-6) && close_to(c.step_row_ms, 1, 1e-6),
@@ -771,7 +774,7 @@ void rotation_offset() {
 }
 
 // Production's case (docs/STATUS.md, Draft price at depth): a lone reply verified 22 drafts every pass on two stages, the narrower widths' cells left at old stalls' prices and the plain pass's at an old dear one.
-// Aged cells are priced as widths not measured, the plain width ages so a plain pass measures it again, and an aged cell's price starts again at its next measure, so the depth is the one the stages' costs give.
+// Aged cells are priced as widths not measured, the plain width ages so a plain pass measures it again, and an aged cell's price starts again at the lesser of its next two measures, so the depth is the one the stages' costs give.
 void aged_cells() {
     const double host = 1.0;
     const auto ms = [](size_t, size_t rows) { return 10.0 + 2.0 * (double)rows; };
@@ -799,8 +802,10 @@ void aged_cells() {
     require(st.tables[0].decode_aged(0, 1) && st.tables[0].decode_aged(0, 10) && !st.tables[0].decode_aged(0, 23), "cells not measured for the horizon's passes did not age");
     require(st.curve(23, 1)[10] == 0, "an aged cell was priced");
     st.run(1, ms, 1, host);
+    require(st.tables[1].decode_aged(0, 1), "one plain pass after its cell aged priced it alone");
+    st.run(1, ms, 1, host);
     require(!st.tables[1].decode_aged(0, 1) && close_to(st.curve(23, 1)[1], 2 * ms(0, 1), 1e-9),
-            "a plain pass after its cell aged priced it at " + std::to_string(st.curve(23, 1)[1]) + ", not its measure");
+            "two plain passes after their cell aged priced it at " + std::to_string(st.curve(23, 1)[1]) + ", not their measure");
     require(close_to(st.curve(23, 1)[10], 2 * ms(0, 10), 1e-9), "a width between fresh cells was not priced on the line through them");
     size_t best = 0;
     double rate = 1 / (2 * ms(0, 1) + host), tokens = 1;
@@ -812,7 +817,7 @@ void aged_cells() {
     require(best < 22 && takes[0] == best, "fresh prices took " + std::to_string(takes[0]) + " drafts, where the stages' costs give " + std::to_string(best));
     // No width is read dearer than the cheapest fresh wider cell.
     server::PriceTable t;
-    for (int round = 0; round < 2; ++round)
+    for (int round = 0; round < 3; ++round)
         for (const auto& [rows, x] : std::vector<std::pair<size_t, double>>{{2, 30}, {5, 50}, {8, 40}}) {
             server::PassWork w;
             w.decode(rows, 0);
@@ -823,8 +828,7 @@ void aged_cells() {
 }
 
 // A verify width's first priced measure stalled on every stage, a host cache job running beside it (docs/STATUS.md, Flash-Next serve price lockout).
-// Taken alone it priced drafting out, and a width priced out is not measured again until its cell ages: Qwen3.8-Flash-Next over four MI50s ran plain steps for about 100 passes at a time.
-// A cell is priced from the lesser of two measures, so drafts resume within a few passes.
+// Taken alone it priced drafting out until the cell aged, so a cell is priced from the lesser of two measures and drafts resume within a few passes.
 void stalled_first_price() {
     const double host = 1.0;
     const auto ms = [](size_t, size_t rows) { return 2.4 + 0.3 * (double)(rows - 1); };
@@ -864,7 +868,7 @@ void inverted_widest() {
     infer::spec::draft_depths(st.cost(12, 1), 1, {keeps}, takes);
     require(takes[0] < keeps.size(), "inverted widest cells took the widest depth, " + std::to_string(takes[0]) + " drafts");
     server::PriceTable t;
-    for (int round = 0; round < 2; ++round)
+    for (int round = 0; round < 3; ++round)
         for (const auto& [rows, x] : std::vector<std::pair<size_t, double>>{{2, 30}, {5, 40}, {8, 25}}) {
             server::PassWork w;
             w.decode(rows, 0);
@@ -875,7 +879,7 @@ void inverted_widest() {
 }
 
 // A decode cell's first measure pays its width's one-time costs, as a kernel build made on first use did for 2 rows on an MI50 (docs/STATUS.md): 1 to 4 rows cost 49, 55, 92 and 97 ms, the first 2-row pass 96.
-// That pass alone must not price 2 rows, which would move a request kept at 0.6 and 0.3 from one draft to two and keep it from ever measuring 2 rows again; a second 2-row pass prices them.
+// That pass alone must not price 2 rows, which would move a request kept at 0.6 and 0.3 from one draft to two and keep it from ever measuring 2 rows again; the next two 2-row passes price them at the lesser.
 void first_measure() {
     const auto ms = [](size_t rows) { return rows == 1 ? 49.0 : rows == 2 ? 55.0 : rows == 3 ? 92.0 : 97.0; };
     const std::vector<std::vector<double>> keeps = {{0.6, 0.3, 0.15}};
@@ -902,8 +906,10 @@ void first_measure() {
     infer::spec::draft_depths(cost(), 1, keeps, takes);
     require(takes[0] == 1, "one dear first 2-row pass moved the depth to " + std::to_string(takes[0]) + " drafts, where 1 to 4 rows at 49, 55, 92 and 97 ms give one");
     run(2, ms(2));
+    require(!priced(table, 2), "a second 2-row pass priced 2 rows alone");
+    run(2, 70.0);
     const infer::spec::PassCost c = cost();
-    require(close_to(c.rows_ms[2], ms(2), 1e-6), "a second 2-row pass priced 2 rows at " + std::to_string(c.rows_ms[2]) + ", not its 55 ms");
+    require(close_to(c.rows_ms[2], ms(2), 1e-6), "a second and third 2-row pass priced 2 rows at " + std::to_string(c.rows_ms[2]) + ", not the lesser of their 55 and 70 ms");
 }
 
 // Cheaper passes never draft shallower at equal chances: every width cheaper by one factor keeps the depth, and a cheaper row at the same fixed cost never lowers it.

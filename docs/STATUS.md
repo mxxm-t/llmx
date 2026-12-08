@@ -49,6 +49,19 @@
   No per-pass code changes, so no timing round was taken: the change is in `Model::save_host`, `restore_host` and the cache's eviction and promotion, which run at a pause and a resume.
 - **Left:** the PR, labeled ready for stack178; SHARE6's reshaping of `resumed_by_fork` to avoid the recompute is no longer needed once this lands.
 - **Gotchas:** an own host copy keeps the request's donor id; its promoted device donor takes a new id and is found by `own_donor` through `on_host`.
+## Flash-Next serve price lockout (2026-12-08, branch fix/price-clamp-every-cell on main 3e7290c0a; lands as two commits, the failing test and then the fix, by fast-forward)
+
+- **Goal:** the user's Qwen3.8-Flash-Next serve over four MI50s (lookup and MTP drafting, `--lookup-storage file`) ran plain steps for about 100 passes at a time: a verify width's first priced measure stalled, a host cache job or a lookup read running beside it, the price table took it alone and priced drafting out, and a width priced out is not measured again until its cell ages.
+- **Done:** a decode price cell is priced from the lesser of its second and third measures, and an aged cell again from the lesser of its next two (`PriceTable::observe`, `Cell::held`); later measures keep the `kOutlier` clamp. `spec::PassTimes::pass` takes a width's second and third passes as their lesser by the same rule, since one stalled pass gave the line a slope that priced wider passes out on its own. A stage's price leaves out the recording's waits for lookup rows and in sums, never below its device time, and the time reported keeps them (`ServiceRecord::measure`). A band whose plain width aged now runs two plain passes to price it again. sampler `stalled_first_price` and `price_without_waits` fail on main and pass with the fix; `first_measure`, `aged_cells`, `pass_price`, `inverted_widest` and server-passes `service_by_hand` take the third measure.
+- **Gates:** CPU CTest on the branch build 95 of 95 (server-passes-cpu included, server-resume-device skipped); sampler on the failing-test commit fails (stalled_first_price: 30 of 30 passes plain after the stalls) and passes on the branch; the suite's server component passes with --device vulkan:0 on an MI50 (Vulkan build of the branch); dead-code passes and docs passes on the tree that lands.
+  Serve timing under a host load of about 25 on 16 cores that was not ours, so the figures carry that noise: the four-MI50 Flash-Next serve (the user's flags, tensor width 2, int8, lookup and MTP, cold chat then tool) and Qwen4-35B-A3B Q8_0 over two MI50s, 3 interleaved rounds main against branch (2 for the host and device storage arms).
+  Flash-Next mean tok/s main to branch: file chat 62.2 to 64.1, tool 63.1 to 86.9 (main's round 1 tool ran at 24.0 tok/s, 163 ms a pass); host chat 65.1 to 70.8, tool 77.1 to 81.1; device chat 63.0 to 67.3, tool 90.0 to 92.2.
+  Plain steps a request on main reached 114 and 223 (host), 92 and 84 (device), 11 (file); on the branch no Flash-Next request had more than 5.
+  Qwen4 Q8_0 chat 48.3 to 55.2 tok/s and tool 71.6 to 93.0; main ran 75, 223 and 206 plain steps on chat, the branch 87, 47 and 37, still more than Flash-Next.
+  The chat text is identical (same md5) in every arm and round; the tool request is sampled, so its text differs between runs of one arm.
+  Free host RAM after load: file 29 to 36 GB, device 36 to 39 GB, host storage 9 to 11 GB; every arm loaded.
+- **Left:** the stack's own merge gates (the suite on a device, the Radeon VII check) run at the landing head; Qwen4 chat still shows plain steps with the branch, to look at after this lands.
+- **Gotchas:** `sum_ms` is the host's time in sum calls, which may grow with rows on a tensor group; if Qwen4 at tensor width 2 is slower, leave out only the lookup waits.
 
 ## Model bench's batched decode in the model's own context (2026-12-07, branch fix/fit-pass-scratch on main 84a262c69; landed with land-20261207c by fast-forward)
 

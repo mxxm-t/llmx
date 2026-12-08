@@ -415,13 +415,16 @@ inline double pass_ms(const PassCost& c, size_t rows) {
 // A line is known while its inputs spread by half a unit or more, an unknown chain line being its mean step.
 class PassTimes {
 public:
-    // A width's first pass pays its one-time costs, such as kernel builds made on first use, and is not taken, as a price table cell's first measure is not; a pass past kOutlier times the line's prediction, a stall, is taken as that.
+    // A width's first pass pays its one-time costs, such as kernel builds made on first use, and is not taken, and the next two are taken as the lesser, as a price table cell's are, so one stall does not price the width out.
+    // Past those a pass past kOutlier times the line's prediction, a stall, is taken as that.
     void pass(size_t rows, double ms) {
-        if (seen_.size() <= rows) seen_.resize(rows + 1, 0);
-        if (!seen_[rows]) {
-            seen_[rows] = 1;
+        if (seen_.size() <= rows) seen_.resize(rows + 1, 0), held_.resize(rows + 1, 0.0);
+        if (seen_[rows] < 2) {
+            held_[rows] = ms;
+            ++seen_[rows];
             return;
         }
+        if (seen_[rows] == 2) ms = std::min(ms, held_[rows]), seen_[rows] = 3;
         double at0 = 0, slope = 0;
         if (passes_.fit(at0, slope)) ms = std::min(ms, kOutlier * (at0 + slope * (double)rows));
         passes_.add((double)rows, ms);
@@ -468,7 +471,8 @@ private:
         }
     };
     Line passes_, chains_, stages_;
-    std::vector<uint8_t> seen_;   // by rows, whether a pass of them has run
+    std::vector<uint8_t> seen_;   // by rows, the passes of them run, counted to 3
+    std::vector<double> held_;    // by rows, the last pass of them not yet taken
 };
 
 // The drafts each of a pass's drafting requests verifies (docs/SPECULATIVE.md, section 3), from the pass cost `c`, the pass's `decoders` and each request's chance of keeping each draft its cap allows (`keeps[i]`), into `takes`.

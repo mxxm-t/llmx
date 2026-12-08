@@ -411,6 +411,7 @@ struct PriceTable {
     struct Cell {
         double ms = 0, last_ms = 0;
         uint64_t samples = 0, at = 0;
+        bool held = false;   // a decode cell's last measure waits for the next to price it
     };
     std::map<std::pair<size_t, size_t>, Cell> decode;              // by (band, rows)
     std::map<size_t, uint64_t> decode_passes;                      // by band, the decode passes it measured
@@ -426,8 +427,9 @@ struct PriceTable {
         if (rows_alone) {
             uint64_t& n = decode_passes[w.decode_band];
             c = &decode[{w.decode_band, w.decode_rows}];
-            aged = c->samples && !fresh(n, c->at);
-            c->at = ++n;
+            aged = c->ms > 0 && !fresh(n, c->at);
+            ++n;
+            if (!aged) c->at = n;
         } else if (w.chunks.size() == 1) {
             // A slice beside decode rows already priced takes what remains, so a prompt riding the replies' pass learns its price.
             const double d = w.decode_rows ? decode_ms(w.decode_band, w.decode_rows) : 0;
@@ -436,10 +438,15 @@ struct PriceTable {
             c = &chunks[{w.chunks[0].cls, w.chunks[0].band, step_of(w.chunks[0].rows)}];
         }
         if (!c) return false;
-        // A decode measure past spec::kOutlier times its cell's mean, a stall such as a 273 ms pass among 17 ms ones, moves the mean as kOutlier times it would; its last measure keeps it.
-        // A decode cell's first measure pays its width's one-time costs, such as kernel builds made on first use (vulkan_dispatch.hpp), so its price starts at the second; an aged cell's starts again at this measure.
-        if (aged) c->ms = ms;
-        else if (c->samples || !rows_alone) c->ms = forget(c->ms, rows_alone && c->ms > 0 ? std::min(ms, infer::spec::kOutlier * c->ms) : ms);
+        // A decode cell's first measure pays its width's one-time costs, such as kernel builds made on first use (vulkan_dispatch.hpp), so its price starts at the lesser of the next two, as an aged cell's starts again.
+        // One stalled measure would price its width out, and a width priced out is not measured again until it ages (docs/SERVER.md, The price table).
+        if (rows_alone && c->samples && (aged || !(c->ms > 0))) {
+            if (c->held) c->ms = std::min(c->last_ms, ms), c->at = decode_passes[w.decode_band];
+            c->held = !c->held;
+        } else if (c->samples || !rows_alone) {
+            // A decode measure past spec::kOutlier times its cell's mean, a stall such as a 273 ms pass among 17 ms ones, moves the mean as kOutlier times it would; its last measure keeps it.
+            c->ms = forget(c->ms, rows_alone ? std::min(ms, infer::spec::kOutlier * c->ms) : ms);
+        }
         c->last_ms = ms;
         ++c->samples;
         return true;

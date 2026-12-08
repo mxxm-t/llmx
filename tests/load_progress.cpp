@@ -40,6 +40,7 @@ struct CopyingBackend : backend::CpuBackend {
     int writes = 0, fail_write = 0, foreign = 0, copies = 0;
     int slow = 0;   // fills still to take two milliseconds each, so the stream's readers run ahead and fill the ring
     bool wraps = true;
+    size_t wrapped = 0;   // the largest host memory the stream asked to wrap
     std::vector<backend::BufferPtr> weights;
     std::vector<std::pair<const backend::Buffer*, size_t>> written;
     bool reads_in_place() const override { return false; }
@@ -56,7 +57,10 @@ struct CopyingBackend : backend::CpuBackend {
         weights.push_back(buffer);
         return buffer;
     }
-    backend::BufferPtr wrap_host(void* memory, size_t bytes) override { return wraps ? backend::CpuBackend::wrap_host(memory, bytes) : nullptr; }
+    backend::BufferPtr wrap_host(void* memory, size_t bytes) override {
+        wrapped = std::max(wrapped, bytes);
+        return wraps ? backend::CpuBackend::wrap_host(memory, bytes) : nullptr;
+    }
     void write(backend::Buffer& dst, size_t off, const void* src, size_t bytes) override {
         fill(dst, off);
         backend::CpuBackend::write(dst, off, src, bytes);
@@ -1253,6 +1257,29 @@ void stream_checks(const std::string& path) {
             try { infer::detail::stream(pieces, readers, destinations, {}, times); } catch (const std::runtime_error& e) { error = e.what(); }
             require(failure > 0 ? error == "injected write failure" : error.empty() && holds_tensors(late->weights, source) && (late->copies == 0) == (failure == -1),
                     "a stream of many reads through the ring lost bytes, a late fill's failure, or refilled a slot before the copies out of it ran");
+        }
+        // A made piece far larger than the reads, as a whole composite is, gets no slot of its size: the host memory the stream wraps stays at the reads' size, and the piece still arrives.
+        {
+            auto pieces = infer::detail::plan_pieces(order, spans, file_of, {64}, 64);
+            const size_t made = size_t(1) << 20, t = file.tensors.size();
+            infer::detail::Piece big{0, 0, made, {{t, 0, 0, made}}};
+            big.make = [made](uint8_t* into) {
+                for (size_t k = 0; k < made; ++k) into[k] = uint8_t(k * 7 + 1);
+            };
+            pieces.push_back(std::move(big));
+            auto wrapping = std::make_shared<CopyingBackend>();
+            std::vector<infer::Upload> copies;
+            for (size_t i = 0; i < t; ++i) copies.push_back({i, wrapping.get(), wrapping->alloc_weight(file.tensor_bytes(i)), {}});
+            copies.push_back({t, wrapping.get(), wrapping->alloc_weight(made), {}});
+            std::vector<std::vector<const infer::Upload*>> destinations(t + 1);
+            for (const auto& u : copies) destinations[u.tensor].push_back(&u);
+            infer::LoadTimes times;
+            infer::detail::stream(pieces, readers, destinations, {}, times);
+            std::vector<uint8_t> want(made);
+            for (size_t k = 0; k < made; ++k) want[k] = uint8_t(k * 7 + 1);
+            bool same = std::memcmp(copies.back().buffer->host_ptr(), want.data(), made) == 0;
+            for (size_t i = 0; i < t; ++i) same = same && std::memcmp(copies[i].buffer->host_ptr(), source.tensor_data(i), source.tensor_bytes(i)) == 0;
+            require(wrapping->wrapped > 0 && wrapping->wrapped < made && same, "a made piece larger than the reads sized the slots the stream wraps, or a piece did not arrive");
         }
         // Two members of a tensor group take their shards of every role (model/shard.hpp), runs crossing the 64-byte reads, by copies, by writes and by copies that run only when waited for: each member's storage holds its packed shard and no poison.
         {

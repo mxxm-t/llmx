@@ -1614,6 +1614,11 @@ void service_by_hand() {
     const server::ChunkPlan drafting = server::chunk_plan(16, 20, 2), edge = server::chunk_plan(4, 20, 2);
     require(drafting.capped && drafting.gap_ms == server::kMaxStepGapMs && drafting.budget_ms == 230 && !edge.capped && edge.gap_ms == 500 && edge.budget_ms == 230,
             "a drafting reply's gap was not held to the step gap's maximum");
+    // The reply share: it binds where half the replies' rate meets the objective, and a 265 ms chunk beside 12.6 ms replies gives them 20 passes alone.
+    require(server::kReplyShare == 0.5 && server::share_holds(1, 12.6) && server::share_holds(1, 62.5) && !server::share_holds(1, 63) && server::share_holds(2, 120) && !server::share_holds(1, 0),
+            "the reply share bound where it should not, or not where it should");
+    require(server::replies_alone(265, 12.6) == 20 && server::replies_alone(10, 12.6) == 0 && server::replies_alone(0, 12.6) == 0 && server::replies_alone(265, 0) == 0,
+            "the replies' passes alone under the reply share were counted wrongly");
     // The lap (pipeline_layout): on one slot a chunk rides the replies' pass and takes chunk_budget; one reply over two stages at 20 ms a stage beside two chunk passes leaves chunk_budget too.
     // `slices(fixed, ms)` prices a slice of n steps of kPieceStep rows at fixed + n * ms; the layout takes the smallest at its price where none fits the budget.
     const auto flat = [](size_t S, double ms) { return [=](size_t) { return std::vector<double>(S, ms); }; };

@@ -992,6 +992,7 @@ private:
         double budget_ms = std::numeric_limits<double>::infinity(), gap_ms = 0;
         double wait_ms = std::numeric_limits<double>::infinity();   // a reply's wait at each stage (Layout::wait_ms), where a layout reads
         size_t rows = 0;                  // the layout's slice (Layout::rows), which a chunk formed where it reads takes
+        size_t alone = 0;                 // under the reply share, the replies-only passes after each chunk pass (replies_alone)
         std::vector<std::shared_ptr<Request>> order;
     };
     Plan plan(const std::vector<std::shared_ptr<Request>>& active) {
@@ -1027,8 +1028,15 @@ private:
         // The replies' pass packed, the slowest stage's; before it is measured no budget binds.
         if (p.overlap && slowest(packed_share(decoders, p.packed)) > 0) {
             // The lap is priced (pipeline_layout); where no slice fits the objective's gap prompts still read every round at the smallest slice.
-            const ChunkPlan c = chunk_plan(fewest, slowest(packed_share(decoders, p.packed)), S);
+            // On one pass in flight where the reply share holds, the chunk takes the step gap's cap and replies-only passes follow it (replies_alone).
+            const double replies = slowest(packed_share(decoders, p.packed));
+            const bool sharing = passes_ == 1 && share_holds(fewest, replies);
+            const ChunkPlan c = chunk_plan(fewest, replies, S, sharing ? 0.0 : kReplyTokensPerSecond);
             const Layout l = layout(*prompts.front(), decoders, band, c.gap_ms);
+            if (sharing && l.passes && l.rows) {
+                const Request& r = *prompts.front();
+                p.alone = replies_alone(slice_price(class_id(class_at(r.classes_, r.seq_.length()).extent), depth_band(r.seq_.length()), l.rows), replies);
+            }
             p.priced = true;
             p.met = l.met;
             p.reading = l.passes > 0;
@@ -1181,11 +1189,14 @@ private:
         for (const Slot& s : slots_) replying += s.live && s.decoders;
         // No pass forms behind one held at the first stage, but a replies' pass forms beside a chunk recorded there in groups, which takes it as the urgent post.
         const auto held = [&](Rows r) { return first_stage_held() && !(r == Rows::generated && first_stage_paced()); };
+        if (!p.overlap || !p.alone) alone_left_ = 0;
         for (size_t k = free_slot(); k < slots_.size() && flights_live() < p.limit; k = free_slot()) {
             Rows rows = Rows::all;
             if (p.overlap && passes_ > 1) rows = replying < p.packed && ready_decoders(active) ? Rows::generated : Rows::prompt;
             // Cold, on one pass in flight the replies go alone first, so their pass is measured before a chunk rides it.
             if (p.overlap && !p.priced && passes_ == 1 && ready_decoders(active)) rows = Rows::generated;
+            // Under the reply share the replies go alone the plan's passes after each chunk pass.
+            if (p.overlap && p.priced && passes_ == 1 && alone_left_ && ready_decoders(active)) rows = Rows::generated;
             // A replies' pass takes the quick prompt every other time.
             const auto riding = [&](Rows r) { return (r == Rows::generated || (r == Rows::all && p.overlap)) && p.quick && quick_turn_ && ready_decoders(active) ? Rows::quick : r; };
             rows = riding(rows);
@@ -1202,6 +1213,8 @@ private:
             if (p.priced) record_.objective(p.gap_ms, p.met, p.capped);
             size_t prompts = 0;
             for (size_t e = slots_[k].decoders; e < slots_[k].members.size(); ++e) ++prompts;
+            if (prompts && slots_[k].decoders) alone_left_ = p.alone;
+            else if (!prompts && slots_[k].decoders && alone_left_) --alone_left_;
             rule_replies_ += slots_[k].decoders && !prompts;
             rule_chunks_ += prompts && !slots_[k].decoders;
             rule_mixed_ += (slots_[k].decoders && prompts) || prompts > 1;
@@ -2985,6 +2998,7 @@ private:
     ServiceRecord record_{model_.stage_count()};     // before the recorders' lanes, whose threads post to it
     std::vector<std::unique_ptr<std::mutex>> locks_;   // the recorders' lanes' locks; before the recorders, which refer to them
     bool quick_turn_ = true;   // the scheduler thread's: whether the next replies' pass may take the quick prompt, every other one
+    size_t alone_left_ = 0;    // the scheduler thread's: replies-only passes still owed after the last chunk pass under the reply share (Plan::alone)
     std::atomic<uint64_t> rule_replies_{0}, rule_chunks_{0}, rule_mixed_{0}, rule_jobs_{0};   // written by the scheduler thread, read by stats(): Stats::rule_*
     std::vector<std::unique_ptr<Recorder>> recorders_;   // per stage, one where stage_threaded; before the lanes, whose threads use them
     infer::StageLanes lanes_;   // the recorders' threads (Recorder::cv, quit); last, so they end before anything they record on

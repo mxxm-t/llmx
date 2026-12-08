@@ -255,6 +255,18 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Left:** the remaining registered buffers are MB-scale (host ring, logits rows, collective areas); the pull request records the serve gate and the CTest results.
 - **Gotchas:** an ordinary read still fills a registered slot; only a made piece takes plain memory, which the device copy path reads without the slot's registered view.
 
+## Automatic lookup storage keeps the layer split even (2026-12-08, branch perf/lookup-auto-balance on main b8a6a1664)
+
+- **Goal:** Qwen4-35B-A3B Q8_0 over two pairs of MI50s at tensor width 2 placed its 16.6 GiB lookup table on the first pair under `--lookup-storage auto`, so the fit gave that pair 11 layers and the other 29, and serving 4 and 8 requests ran at the slow pair's pace (the same serve at 20/20 ran 4 and 8 requests faster than at 11/29).
+- **Done:** after the lookup storage is chosen, `plan_placement` probes each table on the devices in host memory; under `auto`, where the host holds it and the split with it on the devices has a busiest stage past `pace_cap` of the split with it in host memory (one layer or 5% more, whichever is more), the table goes to host memory, the KV budget fills again and `lookup_why` names both splits. A named `device` keeps the table and its load line names both splits. `pace_cap` sits beside `kRunLayers` in `layer_split.hpp`, with `LayerSplit::busiest` and `LayerSplit::counts`. One stage, or a table that leaves the split even, changes nothing.
+  `lookup_keeps_pace` (CTest `placement`) checks 1/7 moved to 4/4 with both splits named, 1/7 kept where the host cannot hold the table, 3/5 kept inside the band, and a named device kept at 1/7 with its reason.
+- **Checked:** serve on Qwen4-35B-A3B Q8_0 over four MI50s at tensor width 2 and int8, a 512-token prompt, `--lookup-storage auto`, aggregate decode tok/s, main bbffe43e9 (table on the devices, 11/29, 1.39M KV tokens) against the change (table in host memory, 20/20, 2.72M KV tokens), four rounds with the arm order alternated.
+  In the three rounds at host load below 30, 4 requests ran 262.1 / 308.5, 261.2 / 320.2 (+22.6%) and 263.7 / 319.0 (+21.0%), 8 requests 378.5 / 378.9, 379.3 / 394.4 (+4.0%) and 382.1 / 390.0 (+2.1%), and one request was level (-1% to +1%).
+  The first round, at host load about 46 with the change run second, lost at every concurrency (4 requests 224.2 / 179.7), which is contention; an earlier single figure of +36% at 4 and +47% at 8 requests did not reproduce.
+  Greedy ids are identical across the arms; CTest, the suites and greedy ids against main run with the landing stack.
+- **Left:** land with the next stack.
+- **Gotchas:** the comparison is at the KV budget the device choice filled, so it isolates the table; a refill that fails after the move keeps the earlier budget, as the fill's own fallback does. Explicit `host` and `file` storage are untouched.
+
 ## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
 
 - **Goal:** a user's Qwen3.8-Flash-Next serve on four MI50s read every pass's rows of its 28.8 GB lookup table from the file, and `auto` does the same wherever no device holds the table, as at `--layer-shares 1,1`; by owner decision 2026-12-07 `auto` keeps a table on the devices whenever it fits there beside the fitted KV budget (the Qwen4 Q8_0 serve on two MI50s stays on the devices), else holds it whole in host memory where the host's free memory less `--host-cache-bytes` holds it, else reads it from the file.

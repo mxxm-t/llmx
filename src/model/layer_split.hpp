@@ -104,6 +104,9 @@ struct DeviceBudget {
 // The landing timing round set it, at four rounds a device of 16 layers (docs/STATUS.md, Stage rounds).
 inline constexpr int kRunLayers = 4;
 
+// The most layers a stage may run and still keep the pace of a split whose busiest stage runs `balanced`: one layer more, or 5% more where that is more, the fit's measured residual (docs/MULTI-DEVICE.md, Placement and balance).
+inline int pace_cap(int balanced) { return std::max(balanced + 1, (balanced * 105 + 99) / 100); }
+
 // The activation arenas a device makes (Model::ensure): a pass's `rows`, the model's own context's rows and a server's replies' rows, each a buffer as `allocated` gives what it takes there.
 inline size_t arena_bytes(const Footprint& fp, size_t rows, size_t reply_rows, const std::function<size_t(size_t)>& allocated) {
     size_t n = 0;
@@ -186,6 +189,19 @@ struct LayerSplit {
     int embed_device = 0, output_device = 0;
     std::vector<int> draft_device;   // each drafter stage's device
     size_t host = 0;   // what the host holds besides mapped weights: logits rows, position tables, the handoff between devices and the used backends' own host memory
+
+    // The most layers one stage runs, which sets a pipeline's pace.
+    int busiest() const {
+        int most = 0;
+        for (const Stage& st : stages) most = std::max(most, st.count);
+        return most;
+    }
+    // Each stage's layer count in device order, "11/29".
+    std::string counts() const {
+        std::string s;
+        for (const Stage& st : stages) s += (s.empty() ? "" : "/") + std::to_string(st.count);
+        return s;
+    }
 
     bool operator==(const LayerSplit& o) const {
         return rounds == o.rounds && stages == o.stages && embed_device == o.embed_device && output_device == o.output_device && draft_device == o.draft_device && host == o.host;

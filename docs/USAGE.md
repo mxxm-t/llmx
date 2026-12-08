@@ -604,7 +604,7 @@ All three give the same model, bit for bit. With `--verbose`, and always with `b
 Every model command accepts `--lookup-storage auto|device|file|host` for the immutable lookup tables an architecture declares; a model without such tables refuses `device`, `file` and `host`, which would place nothing.
 `device` keeps the whole table on the devices that run its layers; where it fits only with less KV room the KV budget is cut to fit, and where it does not fit at all the load is refused.
 `file` reads each pass's rows from the model file on the table's own reader threads and uploads only those packed rows: buffered reads in `--load-mode auto` and `mapped`, and direct reads in `direct`. Lookup reads do not use a mapping or keep the whole table in host memory.
-`auto` keeps the table on the devices where it fits beside the fitted KV budget; otherwise it holds the table in host memory, as `host` does, where the host's free memory less `--host-cache-bytes` holds it, and otherwise reads it from the file.
+`auto` keeps the table on the devices where it fits beside the fitted KV budget and where keeping it there leaves the layer split about as even as with it in host memory, its busiest device running at most one layer, or 5%, more than the busiest one would with the table in host memory; otherwise it holds the table in host memory, as `host` does, where the host's free memory less `--host-cache-bytes` holds it, and otherwise reads it from the file.
 Host memory for a whole table is counted against the memory the host can still take at load (inside a container, what its memory limit leaves), not against `--host-cache-bytes`, whose rule of at most half for hot rows applies only to a table read from its file; `auto` leaves the `--host-cache-bytes` given for evicted prefixes beside the table, and `host` does not read it at all.
 `host` holds the whole table in ordinary host memory, read from the file once at load and counted against the host's free memory, and copies each pass's rows from it to the devices as `file` does from the file, so the devices keep their memory for weights and KV and no row is read from the file after the load. The memory is never registered with a device, so the kernel can move its pages without stopping the devices. A host without room for the table refuses the load, naming the storage.
 On a tensor group (`--tensor-width` above 1) a table kept on the devices is a whole copy on each member where that fits and is otherwise split by rows, each member holding a share, so `auto` keeps a table on the group that no single member holds; the load prints each table's storage (`lookup table NAME: file`, `host`, `device` or `device, rows split over the tensor group`).
@@ -856,7 +856,10 @@ A model with lookup tables places them first, under `auto` or `device`
 storage: each table goes to the devices where it fits beside a pool of the
 model's context or 8192 tokens, whichever is fewer, else to its file, and
 the pool then takes what the tables leave; the `lookup table` load line
-names that floor.
+names that floor. Under `auto` a table on the devices then moves to host
+memory where the host holds it and keeping it on the devices would leave
+the layer split uneven, as above, and the pool fills again; the load line
+gives both splits, as `device` does when it keeps a table there.
 Either budget is also held so that no one KV buffer passes the largest
 allocation a device states, such as a Vulkan driver's `maxMemoryAllocationSize`.
 The default follows the free memory at start, so a server beside other work

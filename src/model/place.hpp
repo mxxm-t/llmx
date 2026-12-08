@@ -1419,7 +1419,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             split_rows(i, false);
         }
         // The automatic budget then fills what the chosen tables leave; the floor stands where it cannot be fitted again.
-        if (tables_first) {
+        const auto fill = [&] {
             ModelWeights chosen = *bounded;
             for (size_t i = 0; i < candidates.size(); ++i) store_lookup(chosen.tensors[candidates[i].tensor], placed.lookups[i], candidates[i].file);
             const ModelOptions floored = options;
@@ -1448,7 +1448,35 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             for (size_t i = 0; i < candidates.size(); ++i)
                 if (placed.lookups[i] == LookupStorage::device && placed.lookup_why[i].empty())
                     placed.lookup_why[i] = "placed before the automatic KV budget, beside a floor of " + std::to_string(kv_tokens(plan, floored)) + " tokens";
+        };
+        if (tables_first) fill();
+        // A table on the devices whose stage then runs more layers than the pace band of the split with it in host memory goes there under `automatic`, where the host holds it (docs/MULTI-DEVICE.md, Placement and balance).
+        // A named `device` keeps it, and the load line gives both splits.
+        bool moved = false, probed = false;
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            if (placed.lookups[i] != LookupStorage::device) continue;
+            probed = true;
+            if (!fits()) throw std::logic_error("placement: an unchanged device lookup fit failed");
+            const LayerSplit with = *selected;
+            placed.lookups[i] = LookupStorage::host;
+            split_rows(i, false);
+            candidates[i].file->hold_all();
+            if (host_fits(fits) && with.busiest() > pace_cap(selected->busiest())) {
+                const std::string splits = "a layer split of " + with.counts() + " with it on the devices and " + selected->counts() + " with it in host memory";
+                if (placed.lookup_why.size() != candidates.size()) placed.lookup_why.assign(candidates.size(), {});
+                if (request.lookup_storage == LookupStorage::automatic) {
+                    placed.lookup_why[i] = "host memory holds it, and the devices would run " + splits;
+                    moved = true;
+                    continue;
+                }
+                placed.lookup_why[i] = "as --lookup-storage device names, at " + splits;
+            }
+            placed.lookups[i] = LookupStorage::device;
+            candidates[i].file->hold(0);
+            if (!on_devices(i)) throw std::logic_error("placement: an unchanged device lookup fit failed");
         }
+        if (moved && tables_first) fill();
+        if (probed && !fits()) throw std::logic_error("placement: the chosen lookup storage does not fit");
     }
     const bool experts_host = adds_host_for_experts(backends, request);
     if (backends.size() > 1 || !request.shares.empty()) {

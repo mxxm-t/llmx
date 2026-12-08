@@ -973,27 +973,38 @@ void show_pass_threads(const ExecOptions& exec, bool per_token, const infer::Mod
     if (exec.verbose) std::cerr << "threads: " << (per_token ? "decode " : "prefill ") << model.threads_available() << "\n";
 }
 
+// A logits run's model, opened as the flags ask, and the prompt it reads: the text's tokens, raw or in the chat template, or its turn with the images, then the ids the `then_ids` file lists.
+struct LogitsRun {
+    std::unique_ptr<infer::LoadedModel> loaded;
+    infer::ImagePrompt turn;
+};
+LogitsRun open_logits(const std::string& model_path, const std::string& text, bool as_chat, const ExecOptions& exec, const std::string& then_ids, const Images& images) {
+    const std::vector<std::string> image_bytes = images.read("logits");
+    LogitsRun run;
+    run.loaded = open_model(model_path, exec, false, exec.threads, 0, 0, exec.verbose, nullptr, 0, 0, false, 0, 0, false, {}, {}, std::nullopt, {},
+                            false, {}, image_bytes.empty() ? std::string() : images.mmproj, images.max_tokens);
+    const infer::LoadedModel& loaded = *run.loaded;
+    loaded.chat.refuse_image_text(text);
+    if (!image_bytes.empty()) run.turn = image_turn(loaded, images, image_bytes, text);
+    else run.turn.ids = loaded.tok->encode(as_chat ? chat_prompt(loaded.chat, text) : text);
+    if (!then_ids.empty()) {
+        const std::vector<uint32_t> more = token_ids(read_text_file(then_ids, "logits"), loaded.model->n_vocab());
+        run.turn.ids.insert(run.turn.ids.end(), more.begin(), more.end());
+    }
+    if (run.turn.ids.empty()) throw std::runtime_error("logits: empty prompt");
+    return run;
+}
+
 // These logits support the external correctness gate in docs/ROADMAP.md #8.
 int cmd_logits(const std::string& model_path, const std::string& text, bool as_chat,
                int topn, const ExecOptions& exec, const std::string& then_ids = "", size_t last = 0, bool per_token = false, const Images& images = {}) {
-    const std::vector<std::string> image_bytes = images.read("logits");
-    const auto loaded = open_model(model_path, exec, false, exec.threads, 0, 0, exec.verbose, nullptr, 0, 0, false, 0, 0, false, {}, {}, std::nullopt, {},
-                                   false, {}, image_bytes.empty() ? std::string() : images.mmproj, images.max_tokens);
-    bpe::Tokenizer& tok = *loaded->tok;
-    infer::Model& model = *loaded->model;
+    const LogitsRun opened = open_logits(model_path, text, as_chat, exec, then_ids, images);
+    infer::LoadedModel& loaded = *opened.loaded;
+    infer::Model& model = *loaded.model;
+    const infer::ImagePrompt& turn = opened.turn;
+    const std::vector<uint32_t>& ids = turn.ids;
 
     show_pass_threads(exec, per_token, model);
-
-    infer::ImagePrompt turn;
-    loaded->chat.refuse_image_text(text);
-    if (!image_bytes.empty()) turn = image_turn(*loaded, images, image_bytes, text);
-    else turn.ids = tok.encode(as_chat ? chat_prompt(loaded->chat, text) : text);
-    std::vector<uint32_t>& ids = turn.ids;
-    if (!then_ids.empty()) {
-        const std::vector<uint32_t> more = token_ids(read_text_file(then_ids, "logits"), model.n_vocab());
-        ids.insert(ids.end(), more.begin(), more.end());
-    }
-    if (ids.empty()) throw std::runtime_error("logits: empty prompt");
 
     // Ranked by the top list the server's log-probabilities take, a tie to the lower id; the values printed are the raw logits.
     auto top = [&](const float* logits) { return infer::top_logprobs(logits, model.n_vocab(), 0.0, (size_t)topn); };
@@ -1021,7 +1032,7 @@ int cmd_logits(const std::string& model_path, const std::string& text, bool as_c
     }
     if (!last)
         for (const auto& t : top(lp)) printf("%u %.6f\n", t.id, lp[t.id]);
-    matrix_record(*loaded);
+    matrix_record(loaded);
     return 0;
 }
 

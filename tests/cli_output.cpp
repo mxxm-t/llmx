@@ -346,6 +346,47 @@ bool bench_ids_span() {
     return *std::max_element(small.begin(), small.end()) < 16 && bench_ids(4242u, 0, 151936).empty();
 }
 
+// A logits run's KV is sized to its prompt and the ids --then-ids adds, as generate's is to its prompt and -n, not to the model's whole context, which a device may not hold beside what else it serves.
+// The CPU backs the fitted budget whole at load, so what its storage allocated is the budget the fit gave.
+bool logits_kv_fits_prompt() {
+    gguf::GGUFModel m = infer::synthetic_model({2, 256, 1024, 8, 2, 32, 512, 12345u});
+    gguf::MetaValue tokens;
+    tokens.vtype = gguf::V_ARRAY;
+    tokens.u = gguf::V_STRING;
+    const auto encoder = bpe::build_byte_encoder();
+    for (size_t i = 0; i < 512; ++i) {
+        gguf::MetaValue token;
+        token.vtype = gguf::V_STRING;
+        token.s = i < 256 ? encoder.at((uint8_t)i) : "<filler" + std::to_string(i) + ">";
+        tokens.arr.push_back(token);
+    }
+    gguf::MetaValue eos;
+    eos.vtype = gguf::V_UINT32;
+    eos.u = 511;
+    m.kv.push_back({"tokenizer.ggml.tokens", tokens});
+    m.kv.push_back({"tokenizer.ggml.eos_token_id", eos});
+    const auto dir = std::filesystem::temp_directory_path();
+    const std::string path = (dir / "llmx-cli-logits-kv.gguf").u8string(), ids_path = (dir / "llmx-cli-logits-kv.ids").u8string();
+    gguf::write_gguf(m, path);
+    std::ofstream(std::filesystem::u8path(ids_path), std::ios::binary) << "1 2 3";
+    bool ok = false;
+    try {
+        const ExecOptions exec;
+        const LogitsRun run = open_logits(path, "abc", false, exec, ids_path, {});
+        const auto whole = open_model(path, exec, false, 0, 0);
+        const size_t tokens_read = run.turn.ids.size(), budget = run.loaded->model->kv_tokens_total(), context = whole->model->kv_tokens_total();
+        const size_t held = run.loaded->model->kv_allocated_bytes(), full = whole->model->kv_allocated_bytes();
+        ok = tokens_read == 6 && budget >= tokens_read && budget < context && held < full;
+        if (!ok)
+            std::cerr << "logits of " << tokens_read << " tokens: KV budget " << budget << " tokens, " << held << " B; the context's " << context << " tokens, " << full << " B\n";
+    } catch (const std::exception& e) {
+        std::cerr << "logits load: " << e.what() << "\n";
+    }
+    std::filesystem::remove(std::filesystem::u8path(path));
+    std::filesystem::remove(std::filesystem::u8path(ids_path));
+    return ok;
+}
+
 int main() {
     OutputBuffer output;
     auto* saved = std::cout.rdbuf(&output);
@@ -414,6 +455,10 @@ int main() {
         std::cerr << "CLI token id lists not read as comma or whitespace separated ids within the vocabulary\n";
         return 1;
     }
-    std::cout << "CLI output: each byte chunk flushed immediately; device lists canonical; cache types, load modes and lookup-storage policies read by name; a second value for a flag refused and a switch given again taken; pull's cache default from hub; -tb read only where asked; numbers and token ids read strictly; the bench's timed steps allocate nothing; its batched decode runs in the model's reserved context\n";
+    if (!logits_kv_fits_prompt()) {
+        std::cerr << "a logits load budgets KV for the model's whole context rather than its prompt and --then-ids\n";
+        return 1;
+    }
+    std::cout << "CLI output: each byte chunk flushed immediately; device lists canonical; cache types, load modes and lookup-storage policies read by name; a second value for a flag refused and a switch given again taken; pull's cache default from hub; -tb read only where asked; numbers and token ids read strictly; the bench's timed steps allocate nothing; its batched decode runs in the model's reserved context; a logits load budgets KV for its prompt\n";
     return 0;
 }

@@ -800,6 +800,53 @@ void host_round_trip() {
     model.release_host(h);
 }
 
+// A hybrid history kept inside a block, copied to host memory and restored, decodes 64 single tokens with the bits of a history never interrupted.
+void host_tail_round_trip() {
+    const gguf::GGUFModel m = tiny([](gguf::GGUFModel& g) { set(g, "context_length", 1024); });
+    const infer::ModelWeights w = infer::gguf_weights(m);
+    const size_t cut = 850, steps = 64;
+    std::vector<uint32_t> ids(cut + steps);
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = (uint32_t)((i * 7 + 3) % VOCAB);
+    infer::ModelOptions options;
+    options.state_slots = 2;
+    options.checkpoint_slots = 1;
+    infer::Model model(w, backend::make_cpu_backend(), options);
+    require(cut % model.kv_block_tokens() != 0, "the tail round trip's cut falls inside a block");
+    infer::ExecContext ctx;
+    const auto run = [&](infer::Sequence& s, std::vector<float>& out) {
+        for (size_t j = 0; j < steps; ++j) {
+            infer::BatchEntry e{&s, &ids[cut + j], 1, true};
+            e.extent = ids.size();
+            model.forward(ctx, &e, 1);
+            out.insert(out.end(), ctx.logits(0), ctx.logits(0) + VOCAB);
+        }
+    };
+    std::vector<float> want, got;
+    {
+        infer::Sequence a = model.make_sequence();
+        infer::BatchEntry p{&a, ids.data(), cut, false};
+        p.extent = ids.size();
+        model.forward(ctx, &p, 1);
+        run(a, want);
+        model.reset(a);
+    }
+    infer::Sequence a = model.make_sequence();
+    infer::BatchEntry p{&a, ids.data(), cut, false};
+    p.extent = ids.size();
+    model.forward(ctx, &p, 1);
+    require(model.keep(a), "a history kept inside a block");
+    infer::HostHistory h;
+    model.save_host(a, cut, h, std::numeric_limits<size_t>::max());
+    require(h.length == cut && h.held == model.host_bytes(cut), "a copy kept inside a block holds its tail block");
+    model.reset(a);
+    infer::Sequence r = model.restore_host(h);
+    require(model.checkpoint(r) == std::optional<size_t>(cut) && r.length() == cut, "a history restored inside a block keeps its length");
+    run(r, got);
+    require(got.size() == want.size() && !std::memcmp(got.data(), want.data(), want.size() * sizeof(float)), "a history restored inside a block decodes other bits than one never interrupted");
+    model.reset(r);
+    model.release_host(h);
+}
+
 // A hybrid history restored piece by piece over two CPU stages (Model::restore_into), each device's image copied run by run in pieces of 1 KiB, continues the prompt with the bits of the prompt read in one.
 void split_restore_into() {
     const gguf::GGUFModel file = tiny([](gguf::GGUFModel& g) { set(g, "context_length", 512); });
@@ -3009,6 +3056,7 @@ int main(int argc, char** argv) {
             token_history_restores();
             checkpoints();
             host_round_trip();
+            host_tail_round_trip();
             host_restore_submit_failure();
             fork_submit_failure();
             split_restore_into();

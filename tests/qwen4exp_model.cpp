@@ -629,77 +629,83 @@ void host_snapshot_restore_parity(const infer::ModelWeights& base,
     if (!has_token_history || !has_qsa_aux)
         throw std::runtime_error(name + ": host restore fixture plan lacks PLE history or QSA auxiliary KV");
 
-    infer::Model model(weights, backends, placement, model_options(1, 1));
-    const size_t block = model.kv_block_tokens();
-    if (!block || block > 256 || seed.empty() || seed.size() > block || 2 * block > size_t(model.context_length()))
-        throw std::runtime_error(name + ": unexpected KV block size for host restore check");
-    std::vector<uint32_t> tokens(2 * block);
-    for (size_t i = 0; i < tokens.size(); ++i) tokens[i] = seed[i % seed.size()];
-    const std::vector<uint32_t> prefix(tokens.begin(), tokens.begin() + block);
-    const std::vector<uint32_t> suffix(tokens.begin() + block, tokens.end());
+    // The copy is taken at a whole block and inside the next one, where the tail block's rows are copied with the whole blocks.
+    for (const bool inside : {false, true}) {
+        infer::Model model(weights, backends, placement, model_options(1, 1));
+        const size_t block = model.kv_block_tokens();
+        if (block < 8 || block > 256 || seed.empty() || seed.size() > block || 2 * block > size_t(model.context_length()))
+            throw std::runtime_error(name + ": unexpected KV block size for host restore check");
+        std::vector<uint32_t> tokens(2 * block);
+        for (size_t i = 0; i < tokens.size(); ++i) tokens[i] = seed[i % seed.size()];
+        const size_t cut = inside ? block + block / 2 + 3 : block;
+        const std::vector<uint32_t> prefix(tokens.begin(), tokens.begin() + cut);
+        const std::vector<uint32_t> suffix(tokens.begin() + cut, tokens.end());
 
-    infer::Sequence source = model.make_sequence();
-    infer::ExecContext source_ctx;
-    infer::BatchEntry source_prefix{&source, prefix.data(), prefix.size(), true};
-    source_prefix.every_logits = true;
-    source_prefix.extent = tokens.size();
-    source_prefix.keep = true;
-    model.forward(source_ctx, &source_prefix, 1);
-    if (model.checkpoint(source) != std::optional<size_t>(block))
-        throw std::runtime_error(name + ": host snapshot prefix did not keep its state");
-    compare(slice_rows(logits(source_ctx, 0, block, vocab), vocab, 0, seed.size()),
-            hf_logits, name + " host snapshot prefix HF logits");
+        infer::Sequence source = model.make_sequence();
+        infer::ExecContext source_ctx;
+        infer::BatchEntry source_prefix{&source, prefix.data(), prefix.size(), true};
+        source_prefix.every_logits = true;
+        source_prefix.extent = tokens.size();
+        source_prefix.keep = !inside;
+        model.forward(source_ctx, &source_prefix, 1);
+        // A pass checkpoints only at whole blocks; inside one the state is kept between passes, as a paused request keeps it.
+        if (inside && !model.keep(source)) throw std::runtime_error(name + ": host snapshot prefix kept no state inside a block");
+        if (model.checkpoint(source) != std::optional<size_t>(cut))
+            throw std::runtime_error(name + ": host snapshot prefix did not keep its state");
+        compare(slice_rows(logits(source_ctx, 0, cut, vocab), vocab, 0, seed.size()),
+                hf_logits, name + " host snapshot prefix HF logits");
 
-    infer::HostHistory snapshot;
-    model.save_host(source, block, snapshot, model.host_bytes(block));
-    if (snapshot.length != block || !snapshot.blocks || !snapshot.state ||
-        snapshot.held != model.host_bytes(block))
-        throw std::runtime_error(name + ": host snapshot omitted model history storage");
-    model.reset(source);
+        infer::HostHistory snapshot;
+        model.save_host(source, cut, snapshot, model.host_bytes(cut));
+        if (snapshot.length != cut || !snapshot.blocks || !snapshot.state ||
+            snapshot.held != model.host_bytes(cut))
+            throw std::runtime_error(name + ": host snapshot omitted model history storage");
+        model.reset(source);
 
-    std::vector<uint32_t> other(tokens.size());
-    for (size_t i = 0; i < other.size(); ++i) other[i] = (tokens[i] + 1) % uint32_t(vocab);
-    infer::Sequence clobber = model.make_sequence();
-    infer::ExecContext clobber_ctx;
-    infer::BatchEntry other_prefix{&clobber, other.data(), block, false};
-    other_prefix.extent = tokens.size();
-    other_prefix.keep = true;
-    model.forward(clobber_ctx, &other_prefix, 1);
-    infer::BatchEntry other_tail{&clobber, other.data() + block, block, false};
-    other_tail.extent = tokens.size();
-    model.forward(clobber_ctx, &other_tail, 1);
-    if (clobber.length() != tokens.size())
-        throw std::runtime_error(name + ": replacement history did not overwrite the released state slot");
-    model.reset(clobber);
+        std::vector<uint32_t> other(tokens.size());
+        for (size_t i = 0; i < other.size(); ++i) other[i] = (tokens[i] + 1) % uint32_t(vocab);
+        infer::Sequence clobber = model.make_sequence();
+        infer::ExecContext clobber_ctx;
+        infer::BatchEntry other_prefix{&clobber, other.data(), block, false};
+        other_prefix.extent = tokens.size();
+        other_prefix.keep = true;
+        model.forward(clobber_ctx, &other_prefix, 1);
+        infer::BatchEntry other_tail{&clobber, other.data() + block, block, false};
+        other_tail.extent = tokens.size();
+        model.forward(clobber_ctx, &other_tail, 1);
+        if (clobber.length() != tokens.size())
+            throw std::runtime_error(name + ": replacement history did not overwrite the released state slot");
+        model.reset(clobber);
 
-    infer::Sequence restored = model.restore_host(snapshot);
-    if (restored.length() != block)
-        throw std::runtime_error(name + ": host restore returned the wrong prefix length");
-    model.release_host(snapshot);
-    model.trim_host(0);
-    if (model.host_allocated()) throw std::runtime_error(name + ": released host snapshot still holds slabs");
-    infer::ExecContext restored_ctx;
-    infer::BatchEntry restored_tail{&restored, suffix.data(), suffix.size(), true};
-    restored_tail.every_logits = true;
-    restored_tail.extent = tokens.size();
-    model.forward(restored_ctx, &restored_tail, 1);
-    const std::vector<float> restored_logits = logits(restored_ctx, 0, block, vocab);
+        infer::Sequence restored = model.restore_host(snapshot);
+        if (restored.length() != cut)
+            throw std::runtime_error(name + ": host restore returned the wrong prefix length");
+        model.release_host(snapshot);
+        model.trim_host(0);
+        if (model.host_allocated()) throw std::runtime_error(name + ": released host snapshot still holds slabs");
+        infer::ExecContext restored_ctx;
+        infer::BatchEntry restored_tail{&restored, suffix.data(), suffix.size(), true};
+        restored_tail.every_logits = true;
+        restored_tail.extent = tokens.size();
+        model.forward(restored_ctx, &restored_tail, 1);
+        const std::vector<float> restored_logits = logits(restored_ctx, 0, suffix.size(), vocab);
 
-    infer::Model fresh(weights, backends, placement, model_options(1));
-    infer::Sequence reference = fresh.make_sequence();
-    infer::ExecContext fresh_ctx;
-    infer::BatchEntry fresh_prefix{&reference, prefix.data(), prefix.size(), true};
-    fresh_prefix.every_logits = true;
-    fresh_prefix.extent = tokens.size();
-    fresh.forward(fresh_ctx, &fresh_prefix, 1);
-    infer::BatchEntry fresh_tail{&reference, suffix.data(), suffix.size(), true};
-    fresh_tail.every_logits = true;
-    fresh_tail.extent = tokens.size();
-    fresh.forward(fresh_ctx, &fresh_tail, 1);
-    const std::vector<float> fresh_logits = logits(fresh_ctx, 0, block, vocab);
-    compare(restored_logits, fresh_logits, name + " host snapshot restored continuation", 0.0f);
-    if (std::memcmp(restored_logits.data(), fresh_logits.data(), fresh_logits.size() * sizeof(float)))
-        throw std::runtime_error(name + ": restored continuation differs in its logit bits");
+        infer::Model fresh(weights, backends, placement, model_options(1));
+        infer::Sequence reference = fresh.make_sequence();
+        infer::ExecContext fresh_ctx;
+        infer::BatchEntry fresh_prefix{&reference, prefix.data(), prefix.size(), true};
+        fresh_prefix.every_logits = true;
+        fresh_prefix.extent = tokens.size();
+        fresh.forward(fresh_ctx, &fresh_prefix, 1);
+        infer::BatchEntry fresh_tail{&reference, suffix.data(), suffix.size(), true};
+        fresh_tail.every_logits = true;
+        fresh_tail.extent = tokens.size();
+        fresh.forward(fresh_ctx, &fresh_tail, 1);
+        const std::vector<float> fresh_logits = logits(fresh_ctx, 0, suffix.size(), vocab);
+        compare(restored_logits, fresh_logits, name + (inside ? " host snapshot inside a block" : " host snapshot") + " restored continuation", 0.0f);
+        if (std::memcmp(restored_logits.data(), fresh_logits.data(), fresh_logits.size() * sizeof(float)))
+            throw std::runtime_error(name + ": restored continuation differs in its logit bits");
+    }
 }
 
 std::vector<float> score(infer::Model& model, const std::vector<uint32_t>& prompt) {

@@ -419,8 +419,8 @@ std::vector<Req> requests(const Make& plain, const bpe::Tokenizer& tok, uint32_t
 }
 
 // A request resumed by a fork of its whole history drafts nothing until a pass has fed it, and nobody ends with an error (docs/SPECULATIVE.md, section 3).
-// Two uncapped requests on 4096 tokens with a host tier take turns, each resume a fork of a copy promoted from host memory, the second submitted from the scheduler's thread at the first's 50th sampled pass; nothing is recomputed.
-void resumed_by_fork(const Make& plain, const Make& drafting, const MakeProposer& proposer, const bpe::Tokenizer& tok, uint32_t vocab, const std::string& what) {
+// Two uncapped requests on 4096 tokens with a host tier take turns, each resumed from a copy promoted from host memory, the second submitted at the first's sampled pass `at`; nothing is recomputed, on a whole block or inside one.
+void resumed_by_fork(const Make& plain, const Make& drafting, const MakeProposer& proposer, const bpe::Tokenizer& tok, uint32_t vocab, size_t at, const std::string& what) {
     const Req a{prompt_of(1, 2306, vocab)}, b{prompt_of(2, 641, vocab)};
     std::vector<Reply> alone;
     for (const Req& r : {a, b}) {
@@ -436,7 +436,7 @@ void resumed_by_fork(const Make& plain, const Make& drafting, const MakeProposer
     sched.on_retire = [&](const server::Scheduler::Retired& t) {
         std::lock_guard<std::mutex> lock(m);
         for (size_t i = 0; i < t.requests.size(); ++i)
-            if (t.requests[i] == ha.get() && t.want[i] && ++sampled == 50) hb = sched.submit(b.prompt, params_of(b));
+            if (t.requests[i] == ha.get() && t.want[i] && ++sampled == at) hb = sched.submit(b.prompt, params_of(b));
     };
     {
         std::lock_guard<std::mutex> lock(m);
@@ -450,7 +450,7 @@ void resumed_by_fork(const Make& plain, const Make& drafting, const MakeProposer
         got_a = collect(*ha);
         {
             std::lock_guard<std::mutex> lock(m);
-            require(hb != nullptr, what + ": the first request ended before its 50th sampled pass");
+            require(hb != nullptr, what + ": the first request ended before its sampled pass " + std::to_string(at));
         }
         got_b = collect(*hb);
         end_a = ha->finish() + " " + ha->error();
@@ -1217,8 +1217,9 @@ int main(int argc, char** argv) {
         }
         host_saves(q8, q8_tok, q8_vocab, false);
         host_saves(q8, q8_tok, q8_vocab, true);
-        resumed_by_fork(on(hybrid, [] { return cpus(1); }, 4, 3), on(hybrid, [] { return wide(1); }, 4, 3, 4, kDraftMax + 1, true), embedded, hybrid_tok, hybrid_vocab,
-                        "a request resumed by a fork of its whole history, the hybrid model with its embedded drafter");
+        for (const size_t at : {size_t(50), size_t(550)})
+            resumed_by_fork(on(hybrid, [] { return cpus(1); }, 4, 3), on(hybrid, [] { return wide(1); }, 4, 3, 4, kDraftMax + 1, true), embedded, hybrid_tok, hybrid_vocab, at,
+                            "a request resumed by a fork of its whole history at pass " + std::to_string(at) + ", the hybrid model with its embedded drafter");
         drafts_while_one_waits(on(q8, [] { return cpus(1); }), on(q8, [] { return wide(1); }, 8, 0, 4, kDraftMax + 1), lookup, q8_tok, q8_vocab, "drafts while a request waits, Q8_0 with lookup");
         chain_room(q8, q8_tok, q8_vocab);
         columns_to_likelier(on(q8, [] { return cpus(1); }), on(q8, [] { return wide(1); }, 8, 0, 4, 15), q8_tok, q8_vocab);

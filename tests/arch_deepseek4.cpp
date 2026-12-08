@@ -2390,6 +2390,25 @@ void dfly2_split(const std::string& trunk, const std::string& sidecar) {
         require(plan.find("layers 0-5 and drafter stages 0, ") != std::string::npos && plan.find("layers 6-7 and drafter stages 1,2, ") != std::string::npos,
                 "DFly2's stage 0 goes beside target layer 5 on the first CPU and stages 1 and 2 to the head's: " + plan);
     }
+    // A group of two CPUs refuses the sidecar at load, before a pass could print a token (ModelPlan::draft_groups).
+    {
+        infer::PlacementRequest request;
+        request.dtype = backend::Dtype::f32;
+        request.names = {"cpu", "cpu"};
+        request.width = 2;
+        infer::ModelOptions options;
+        options.dtype = backend::Dtype::f32;
+        options.kv_k = options.kv_v = backend::KVType::f32;
+        std::vector<backend::BackendPtr> devices;
+        for (size_t i = 0; i < 2; ++i) devices.push_back(backend::make_cpu_backend());
+        std::string what;
+        try {
+            infer::load_model(trunk, std::move(devices), request, options, {}, infer::LoadMode::mapped, sidecar);
+        } catch (const std::runtime_error& e) {
+            what = e.what();
+        }
+        require(what.find("a tensor width of 2 does not run this model's drafter") != std::string::npos, "a group of two CPUs refuses the DFly2 sidecar at load: " + what);
+    }
     infer::Model &one = *loaded[0]->model, &two = *loaded[1]->model, &moe = *loaded[2]->model;
     size_t rows = 0;
     for (size_t position = prefill; position < prefill + 12 && position + 1 < sequence.size(); ++position) {
@@ -2410,7 +2429,7 @@ void dfly2_split(const std::string& trunk, const std::string& sidecar) {
         rows += B;
     }
     std::cout << "arch-deepseek4: DFly2 on two CPUs with stage 0 beside layer 5 on the first, and on two devices with the experts on the CPU, gave the one CPU's drafts and " << rows
-              << " draft rows' logits bit for bit\n";
+              << " draft rows' logits bit for bit, and a group of two CPUs refused it at load\n";
 }
 
 // tools/dfly2_reference.py's filled(): exact F32 values from an integer hash, so the paired cases' state is written here as the reference reads it.

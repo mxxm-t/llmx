@@ -30,7 +30,7 @@ VISION = os.path.join(common.ROOT, "tests", "data", "deepseek41_vision_reference
 # The refusal of the image marker typed as text (chat::ChatFormat::refuse_image_text).
 MARKER = "which only an image part gives"
 UPSTREAM = "inference: unsupported metadata deepseek41.ple.layers"
-DFLY2_GROUP = "the DFly2 drafter does not run on a tensor group yet"
+DFLY2_GROUP = "does not run this model's drafter"
 DEVICE = common.DEVICE_REFUSAL
 F32 = ["--cache-type-k", "f32", "--cache-type-v", "f32"]
 NATIVE = ["--cache-type-k", "native", "--cache-type-v", "native"]
@@ -252,13 +252,14 @@ def dspark(fork, directory, args, state, engram):
 
 
 def dfly2_group_refused(fork, sidecar):
-    """A tensor group refuses to draft with a DFly2 sidecar, by the message it ends with, so a group that comes to run it fails here until check_drafts holds its ids."""
+    """A tensor group refuses a DFly2 sidecar at load, by the message it ends with and before it prints a token, so a group that comes to run it fails here until check_drafts holds its ids."""
     p = common.run_process(["generate", fork, "ababab", "-n", "40", "--ignore-eos", "--temp", "0", "--drafter", sidecar, "--draft-max", "4"])
     err = p.stderr.decode("utf-8", "replace")
     assert p.returncode != 0, "deepseek4: a tensor group drafts with DFly2 now, so hold its ids with check_drafts instead of this refusal"
     lines = err.strip().splitlines()
     assert p.returncode == 1 and lines and lines[-1].endswith(DFLY2_GROUP), "deepseek4: DFly2 on a tensor group exited %d, not refused with %r: %s" % (p.returncode, DFLY2_GROUP, err)
-    print("deepseek4: info lists the DFly2 sidecar, and a tensor group refuses to draft with it")
+    assert not common.cli_stdout(p.stdout).strip(), "deepseek4: DFly2 on a tensor group printed output before its refusal: %r" % p.stdout
+    print("deepseek4: info lists the DFly2 sidecar, and a tensor group refuses it at load, before any output")
 
 
 def dfly2(fork, directory, args, state, engram, require=False):

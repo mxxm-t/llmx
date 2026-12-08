@@ -3500,23 +3500,35 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             // Each column alone, as a decode row.
             for (size_t r = 0; r < rows; ++r) g.hyper_mix({s[2].out.get(), r * sh.dim}, {xb.get(), r * width}, mix(s[2], r), 1, sh.streams, sh.dim, sh.low, 1e-6f, {decode, 1}, sh.dt);
             const auto alone = rocm_take_launches(g);
-            size_t launches = 0, wanted = 0;
-            for (const auto& [k, v] : fused) launches += k.rfind("llmx_hc_mix", 0) == 0 ? v : 0;
+            size_t launches = 0, wanted = 0, wide_chunks = 0, mid_chunks = 0;
+            for (const auto& [k, v] : fused) launches += (k.rfind("llmx_hc_mix", 0) == 0 || k.rfind("llmx_hc_wide_", 0) == 0) ? v : 0;
             const bool q8_one = q8 && sh.streams == 4 && sh.inject && sh.dim <= 2048 && sh.low <= 256 && sh.dim / 32 <= (sh.low + 3) / 4 + 4;
             const size_t per = q8_one ? 128 : 8;
-            for (size_t left = rows; left; left -= std::min<size_t>(left, per)) ++wanted;
+            for (size_t left = rows; left;) {
+                const size_t n = std::min<size_t>(left, per);
+                left -= n;
+                if (q8_one && n >= 16) wanted += 4, ++wide_chunks;
+                else {
+                    ++wanted;
+                    if (n > 1) ++mid_chunks;
+                }
+            }
             const std::string at = std::string(quant::storage_type(sh.type)->name) + (sh.dt == Dtype::f16 ? " f16 " : " ") + std::to_string(sh.streams) + "x" + std::to_string(sh.dim) + " low " + std::to_string(sh.low) + (sh.inject ? " with inject gates" : "") + ", " +
                                    std::to_string(rows) + " rows";
             require(chain_fused == 0, "the hyper mix's chain launches no llmx_hc_mix, " + at);
-            // A type's builds: llmx_hc_mix and llmx_hc_mix8 for Q8_0, llmx_hc_mix_q8 and llmx_hc_mix_q8c where hc_q8_fits, the type's name after them for a K type (llmx_hc_mix_q4_k).
+            // A type's builds: llmx_hc_mix and llmx_hc_mix8 for Q8_0, llmx_hc_mix_q8 / llmx_hc_mix_q8c / llmx_hc_wide_* where hc_q8_fits, the type's name after them for a K type.
             std::string suffix = q8 ? "" : "_" + std::string(quant::storage_type(sh.type)->name) + (sh.dt == Dtype::f16 ? "16" : "");
             for (char& ch : suffix) ch = (char)std::tolower((unsigned char)ch);
             const std::string one = q8_one ? "llmx_hc_mix_q8" : "llmx_hc_mix" + suffix, eight = q8_one ? "llmx_hc_mix_q8c" : "llmx_hc_mix8" + suffix;
             if (fuses && q8_one && rows > 1) require((fused.count(one) != 0) == (rows % per == 1), "a lone last column is llmx_hc_mix_q8 where its shape fits, " + at);
-            const size_t wide = fused.count(eight) ? fused.at(eight) : 0;
+            const size_t mid = fused.count(eight) ? fused.at(eight) : 0;
+            const size_t wp = fused.count("llmx_hc_wide_prep") ? fused.at("llmx_hc_wide_prep") : 0,
+                         wi = fused.count("llmx_hc_wide_injg") ? fused.at("llmx_hc_wide_injg") : 0,
+                         wd = fused.count("llmx_hc_wide_down") ? fused.at("llmx_hc_wide_down") : 0,
+                         wu = fused.count("llmx_hc_wide_up_mix") ? fused.at("llmx_hc_wide_up_mix") : 0;
             if (!fuses) require(launches == 0 && std::none_of(alone.begin(), alone.end(), [](const auto& kv) { return kv.first.rfind("llmx_hc_mix", 0) == 0; }), "the hyper mix off a 64-lane wave, at f16 or on Q8_0 rows of an odd block count launches no llmx_hc_mix, " + at);
-            if (fuses) require(launches == wanted && wide == rows / per + (rows % per > 1) && (rows > 1 || fused.count(one)), "the hyper mix is launches of " + std::to_string(per) + " columns at most of " + eight + " and " + one + " for one, " + at);
-            for (const auto& [k, v] : fused) require(!fuses || k.rfind("llmx_hc_mix", 0) == 0, "the fused hyper mix launches " + k + ", " + at);
+            if (fuses) require(launches == wanted && mid == mid_chunks && wp == wide_chunks && wi == wide_chunks && wd == wide_chunks && wu == wide_chunks && (rows > 1 || fused.count(one)), "the hyper mix is launches of " + std::to_string(per) + " columns at most of " + eight + " / llmx_hc_wide_* and " + one + " for one, " + at);
+            for (const auto& [k, v] : fused) require(!fuses || k.rfind("llmx_hc_mix", 0) == 0 || k.rfind("llmx_hc_wide_", 0) == 0, "the fused hyper mix launches " + k + ", " + at);
             require(!fuses || (alone.size() == 1 && alone.count(one) && alone.at(one) == rows), "a column alone is one llmx_hc_mix launch, " + at);
             require(!fuses || twins == 0, "a product of the fused mix's output reads its kept twin, " + at);
             for (int k = 1; k < 3; ++k) {
@@ -3548,7 +3560,8 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             // One row's inject joins llmx_hc_join_q8 at the same widths, and llmx_hc_join_q4_k on 4 Q4_K streams of whole blocks of 256 up to 2048.
             const bool q4_join = fuses && sh.type == quant::GGML_TYPE_Q4_K && sh.streams == 4 && sh.dim <= 2048 && rows == 1;
             const bool folds = (fuses && q8_one && rows <= per && sh.dim % 256 == 0) || (q4_join && sh.dim % 256 == 0);
-            require(folded.count("llmx_inject_streams") == (folds ? 0u : 1u) && (!folds || rows == 1 || folded.count(eight) == 1), "the inject before " + std::to_string(rows) + " joining columns folds into the mix, " + at);
+            const std::string fold_k = (q8_one && rows >= 16) ? "llmx_hc_wide_prep" : eight;
+            require(folded.count("llmx_inject_streams") == (folds ? 0u : 1u) && (!folds || rows == 1 || folded.count(fold_k) == 1), "the inject before " + std::to_string(rows) + " joining columns folds into the mix, " + at);
             require(same(read(g, *xs[0], rows * width), read(g, *xs[1], rows * width)), "the injected streams are llmx_inject_streams', " + at);
             require(same(read(g, *j[0].out, rows * sh.dim), read(g, *j[1].out, rows * sh.dim)), "the mix after an inject has the chain's outputs, " + at);
             require(same(read(g, *j[0].normed, rows * width), read(g, *j[1].normed, rows * width)), "the mix after an inject has the chain's normed streams, " + at);

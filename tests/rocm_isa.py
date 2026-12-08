@@ -21,6 +21,8 @@ INT16_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"
 STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"] + TILE_KERNELS
 # The fused hyper-connection mixes of one and of 2 to 128 columns, built in the int16 modules, read their code to a stop function too and hold no scratch.
 MIXES, MIX_BUNDLES = ["llmx_hc_mix_q8", "llmx_hc_join_q8", "llmx_hc_mix_q8c"], ["int16.hipfb", "int16dot.hipfb"]
+# Wide multi-row Q8_0 hyper-connection kernels (16 to 128 columns), no scratch and no spill.
+HC_WIDE = ["llmx_hc_wide_prep", "llmx_hc_wide_injg", "llmx_hc_wide_down", "llmx_hc_wide_up_mix"]
 # The mixes that take a pending inject keep their spilled scalar registers in vector lanes, so they are held to no scratch and no vector spill alone.
 LANE_SPILLS = ["llmx_hc_join_q8", "llmx_hc_mix_q8c"]
 # The 64-lane targets, the only ones its body is built for.
@@ -945,6 +947,10 @@ def main():
                 why = prefetch_finding(dis, int(found[0][0], 16), int(found[0][1], 0), 0) or spill_finding(notes, mix, lanes)
                 held = "no scratch and no vector spill" if lanes else "no scratch and no spill"
                 print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, mix, why or "code prefetch to the kernel's end, " + held))
+                fails += why is not None
+            for wk in HC_WIDE:
+                why = spill_finding(notes, wk)
+                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, wk, why or "no scratch and no spill"))
                 fails += why is not None
     # Each held routed tile is built for every target the int16 modules hold, and each dense one for its target.
     for kernel in QUAD_HELD + QUAD_DENSE:

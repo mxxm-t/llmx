@@ -34,18 +34,17 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - `--lookup-storage auto` keeps a table the GPUs cannot hold in host memory where it fits ([usage](docs/USAGE.md)).
 - Qwen4-35B-A3B decodes up to about 2% faster at int8 on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
-- Qwen4-35B-A3B Q8_0 decodes about 3 to 4% faster at int8 on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
-- Qwen4-35B-A3B and Inkling-2-Mini prompts read up to 14% faster on two MI50s at tensor width 2 ([tensor split](docs/TENSOR-SPLIT.md)).
+- Qwen4-35B-A3B Q8_0 decodes 5 to 10% faster at int8 on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
+- Qwen4-35B-A3B prompts of 269 and 512 tokens read 11 to 27% faster on two MI50s at tensor width 2 ([tensor split](docs/TENSOR-SPLIT.md)).
 - Short Qwen4-35B-A3B Q8_0 prompts on MI50 recover by gating staged F32 row products to winning boxes ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B reads prompts faster after a long context on two MI50s at int8, about 15% at 16k tokens ([GPU kernels](docs/src/backends-gpu.md)).
 - Linear-attention prefill on ROCm removes `llmx_gated_delta_rule` spills (+1.5 to 1.8% on long Qwen4 prompts) ([GPU kernels](docs/src/backends-gpu.md)).
-- Qwen4-35B-A3B Q8_0 decodes 2 or 4 parallel requests 7 to 8% faster at int8 on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
+- Qwen4-35B-A3B Q8_0 decodes 4 parallel requests about 10% faster at int8 on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B prompts of 1500 to 2048 tokens read 11 to 17% faster at int8 on two MI50s over ROCm ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q4_K_M prompts read up to 5% faster on two MI50s at `--dtype int8` ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes about 3% faster on two MI50s at `--dtype int8` ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes about 6% faster again on two MI50s at `--dtype int8` ([GPU kernels](docs/src/backends-gpu.md)).
-- Serving Qwen4-35B-A3B Q8_0 on two MI50s is about 17% faster ([plain host memory](docs/src/backends-gpu.md)).
-- Qwen4-35B-A3B Q8_0 decodes about 4% faster once more on two MI50s at `--dtype int8` ([GPU kernels](docs/src/backends-gpu.md)).
+- Serving Qwen4-35B-A3B Q8_0 on two MI50s reads prompts about 36% faster ([plain host memory](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q4_K_M decodes about 36% faster on two MI50s, and Qwen3.6-35B-A3B Q4_K_M about 23% ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q4_K_M prompts read 2 to 4.5% faster at int8 on two MI50s over ROCm, with wider routed expert stores ([kernel](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 prompts read 6 to 8% faster at int8 on two MI50s over ROCm ([kernel](docs/src/backends-gpu.md)).

@@ -1866,6 +1866,55 @@ void repacked_matrices_priced() {
     checked += 3;
 }
 
+// Under `auto` a table on layer 0 that leaves its device too few layers goes to host memory where the host holds it, keeping the split within pace_cap of the one with it there.
+// A named `device` keeps it, and the load line of either names both splits.
+void lookup_keeps_pace() {
+    const size_t columns = 16, rows = size_t(1) << 18;   // a 16 MiB F32 table
+    std::vector<float> table(columns * rows);
+    // At 2 MiB of KV a layer, a first device of 22.5 MiB holds the table and 1 of 8 layers, and one of 27 MiB the table and 3.
+    const auto placed = [&](size_t first_room, infer::LookupStorage storage, std::optional<size_t> host_room) {
+        const auto file = tiny_qwen(8, uint64_t(1) << 17, true);
+        infer::ModelWeights weights = infer::gguf_weights(file);
+        weights.arch = std::make_shared<LookupArchitecture>(weights.arch);
+        const size_t tensor = weights.tensors.size();
+        weights.tensors.push_back({"placement.lookup", {columns, rows}, quant::GGML_TYPE_F32, reinterpret_cast<const uint8_t*>(table.data()), table.size() * sizeof(float)});
+        const std::vector<infer::LookupCandidate> candidates{{tensor, table_source(quant::GGML_TYPE_F32, columns, rows, weights.tensors[tensor].data, weights.tensors[tensor].bytes)}};
+        std::vector<backend::BackendPtr> devices;
+        for (size_t room : {first_room, size_t(256) << 20}) {
+            auto device = std::make_shared<SizedDevice>();
+            device->room = room;
+            device->copying = true;
+            device->set_threads(1);
+            devices.push_back(device);
+        }
+        infer::PlacementRequest request;
+        request.names = {"a", "b"};
+        request.ubatch = 2;
+        request.lookup_storage = storage;
+        auto planned = infer::plan_placement(weights, devices, request, infer::ModelOptions{}, candidates, false, host_room);
+        std::vector<int> layers(2);
+        for (int d : planned.placement.mixer_device) ++layers.at(size_t(d));
+        return std::make_pair(std::move(planned), layers);
+    };
+    const size_t uneven = size_t(45) << 19, even = size_t(27) << 20;
+    const std::optional<size_t> roomy = size_t(1) << 32;
+    const auto [moved, moved_layers] = placed(uneven, infer::LookupStorage::automatic, roomy);
+    require(moved.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::host} && moved_layers == std::vector<int>{4, 4},
+            ("auto kept a lookup table on the devices at a split outside the pace band: " + std::to_string(moved_layers[0]) + "/" + std::to_string(moved_layers[1])).c_str());
+    require(moved.lookup_why.size() == 1 && moved.lookup_why[0].find("1/7") != std::string::npos && moved.lookup_why[0].find("4/4") != std::string::npos,
+            "the load line of a table moved to keep the pace does not name both splits");
+    const auto [short_host, short_layers] = placed(uneven, infer::LookupStorage::automatic, size_t(12) << 20);
+    require(short_host.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && short_layers == std::vector<int>{1, 7},
+            "auto did not keep a table the host cannot hold on the devices");
+    const auto [named, named_layers] = placed(uneven, infer::LookupStorage::device, roomy);
+    require(named.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && named_layers == std::vector<int>{1, 7} &&
+                named.lookup_why.size() == 1 && named.lookup_why[0].find("--lookup-storage device") != std::string::npos,
+            "a named device lookup storage was not obeyed, or its load line does not say why the split is uneven");
+    const auto [kept, kept_layers] = placed(even, infer::LookupStorage::automatic, roomy);
+    require(kept.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && kept_layers == std::vector<int>{3, 5},
+            ("auto moved a lookup table whose split stays inside the pace band: " + std::to_string(kept_layers[0]) + "/" + std::to_string(kept_layers[1])).c_str());
+}
+
 // Automatic storage keeps a table on the devices where they hold it, else in host memory where the host's free memory holds it beside the given host budget, and in its file otherwise.
 void lookup_storage_auto_host() {
     const auto file = fixture();
@@ -4196,7 +4245,7 @@ int main() {
     try {
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
         std::vector<std::future<void>> waiting;
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_keeps_pace, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         routed_cut_floor();

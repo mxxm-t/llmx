@@ -245,6 +245,16 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Left:** the pricing of narrower verifies (separate); a tensor group (stages and correction sharded as the target's QSA layers); Vulkan `tanh_gate_add` and 256-wide terms.
 - **Gotchas:** `drafts kept a/b` in `generate` counts by draft position over all verifies, not a block; the first 4 steps are plain (`spec::kPlainSteps`). `std::tanh` and the device `tanhf` differ by an ulp, which x + tanh(g) y turns into 4096 ulps near cancellation, hence `tanh_exact`.
 
+## Load stream slots no larger than a read (2026-12-08, branch fix/host-evictions on main bbffe43e9; lands by fast-forward)
+
+- **Goal:** no GB-scale buffer registered with `hipHostRegister` (userptr memory the kernel may migrate, which evicts the process's queues), after evictions seen in one serve and one load were suspected on the registered load ring.
+- **Done:** `stream` in `src/inference/load.hpp` sizes its ring slots by the largest non-made piece, so a made piece, a whole composite such as `hf_quant`, `weight_scales` or `hf::transform` output, no longer grows all 16 slots to a tensor; a made piece larger than a slot is made in plain memory of its own, written, and freed after its parts.
+  CTest `load-progress` checks a made piece larger than the reads: it fails on bbffe43e9 with "a made piece larger than the reads sized the slots the stream wraps" and passes on the change.
+  A GGUF has no made pieces, so Qwen4 serving does not reach the changed path.
+- **Checked:** a sampler over 2 rounds on main bbffe43e9 at `--lookup-storage host` and with the device table found 0 ms of eviction in every arm, so the earlier evictions are not reproduced and their cause is reasoned from the code, not proven by an arm; the placed host area is `hipHostMalloc` on ROCm (`registered_coherent=false`), not registered.
+- **Left:** the remaining registered buffers are MB-scale (host ring, logits rows, collective areas); the pull request records the serve gate and the CTest results.
+- **Gotchas:** an ordinary read still fills a registered slot; only a made piece takes plain memory, which the device copy path reads without the slot's registered view.
+
 ## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
 
 - **Goal:** a user's Qwen3.8-Flash-Next serve on four MI50s read every pass's rows of its 28.8 GB lookup table from the file, and `auto` does the same wherever no device holds the table, as at `--layer-shares 1,1`; by owner decision 2026-12-07 `auto` keeps a table on the devices whenever it fits there beside the fitted KV budget (the Qwen4 Q8_0 serve on two MI50s stays on the devices), else holds it whole in host memory where the host's free memory less `--host-cache-bytes` holds it, else reads it from the file.

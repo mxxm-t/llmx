@@ -345,11 +345,18 @@ inline void stream(const std::vector<Piece>& pieces, const std::vector<std::shar
                    const std::vector<std::vector<const Upload*>>& destinations, const std::function<void(size_t, size_t)>& streamed,
                    LoadTimes& times) {
     if (pieces.empty()) return;
+    // The slots hold the reads; a made piece larger than them, a whole composite, is made in plain memory of its own and written, so no slot a backend registers grows to a tensor.
     size_t slot_bytes = 0;
-    for (const Piece& p : pieces) slot_bytes = std::max(slot_bytes, p.bytes);
+    for (const Piece& p : pieces)
+        if (!p.make) slot_bytes = std::max(slot_bytes, p.bytes);
+    std::vector<std::unique_ptr<uint8_t[]>> own(pieces.size());
     ReadRing ring(pieces.size(), slot_bytes, [&](size_t k, uint8_t* into) {
         const Piece& p = pieces[k];
         if (p.make) {
+            if (p.bytes > slot_bytes) {
+                own[k].reset(new uint8_t[p.bytes]);
+                into = own[k].get();
+            }
             p.make(into);
             return p.bytes;
         }
@@ -393,7 +400,7 @@ inline void stream(const std::vector<Piece>& pieces, const std::vector<std::shar
             times.wait += seconds_since(w0);
             const size_t n = full.bytes, slot = full.slot;
             const Piece& p = pieces[k];
-            const uint8_t* data = p.into ? p.into : ring.pages(slot).data();
+            const uint8_t* data = p.into ? p.into : own[k] ? own[k].get() : ring.pages(slot).data();
             const auto t0 = std::chrono::steady_clock::now();
             size_t bytes = 0;
             for (const Piece::Part& part : p.parts) {
@@ -404,7 +411,7 @@ inline void stream(const std::vector<Piece>& pieces, const std::vector<std::shar
                     // `count` bytes of the part from `from` in the tensor, to `to` in the storage.
                     auto send = [&](size_t from, size_t to, size_t count) {
                         const size_t at = part.piece_offset + (from - part.tensor_offset);
-                        if (!p.into && !views[t].empty()) {
+                        if (!p.into && !own[k] && !views[t].empty()) {
                             u->backend->copy(*u->buffer, to, *views[t][slot], at, count);
                             copying[slot][t] = 1;
                             times.copied += count;
@@ -421,6 +428,7 @@ inline void stream(const std::vector<Piece>& pieces, const std::vector<std::shar
                 }
                 bytes += part.bytes;
             }
+            own[k].reset();
             for (size_t t = 0; t < targets.size(); ++t)
                 if (copying[slot][t]) copying[slot][t] = targets[t]->submit();
             // The device copies this piece while this thread queues the next, so the slot of the piece before is the one waited for here.

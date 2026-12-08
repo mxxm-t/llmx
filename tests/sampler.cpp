@@ -822,6 +822,31 @@ void aged_cells() {
     require(c[5] == 40 && c[4] == 40 && close_to(c[3], 30 + 20.0 / 3, 1e-9) && c[7] == 40, "a width was read dearer than a fresh wider cell");
 }
 
+// A verify width's first priced measure stalled on every stage, a host cache job running beside it (docs/STATUS.md, Flash-Next serve price lockout).
+// Taken alone it priced drafting out, and a width priced out is not measured again until its cell ages: Qwen3.8-Flash-Next over four MI50s ran plain steps for about 100 passes at a time.
+// A cell is priced from the lesser of two measures, so drafts resume within a few passes.
+void stalled_first_price() {
+    const double host = 1.0;
+    const auto ms = [](size_t, size_t rows) { return 2.4 + 0.3 * (double)(rows - 1); };
+    std::vector<double> keeps(8);
+    double chance = 1;
+    for (double& k : keeps) chance *= 0.8, k = chance;
+    Stages st(2);
+    for (int i = 0; i < 3; ++i) st.run(1, ms, 1, host);
+    std::vector<size_t> seen(keeps.size() + 2, 0);
+    size_t plain = 0;
+    for (int pass = 0; pass < 40; ++pass) {
+        std::vector<size_t> takes;
+        infer::spec::draft_depths(st.cost(keeps.size() + 1, 1), 1, {keeps}, takes);
+        const size_t rows = 1 + takes[0];
+        // Each verify width's second measure, the first its cell is priced from, stalls at six times its cost.
+        const bool stall = rows > 1 && ++seen[rows] == 2;
+        st.run(rows, [&](size_t s, size_t r) { return (stall ? 6.0 : 1.0) * ms(s, r); }, 1, host);
+        if (pass >= 10) plain += rows == 1;
+    }
+    require(plain <= 3, std::to_string(plain) + " of 30 passes after the stalls ran plain, where the stages' costs draft in every one");
+}
+
 // Inverted widest cells do not price the widths past them flat, which would take the widest depth (docs/SERVER.md, The price table).
 void inverted_widest() {
     const double host = 1.0;
@@ -1232,6 +1257,22 @@ void stage_cut_in() {
     require(chunk_ms >= 30.0 && chunk_ms < 60.0, "a chunk's stage with a reply retired inside it measured " + std::to_string(chunk_ms) + " ms, not its groups' 30");
 }
 
+// A stage's recording that waited on lookup rows is priced without the wait, which a read from a file stretched, while the time reported keeps it (ServiceRecord::measure).
+void price_without_waits() {
+    using Clock = std::chrono::steady_clock;
+    HeldDevice d;
+    server::ServiceRecord record(1);
+    server::PassWork w;
+    w.decode(1, 0);
+    const Clock::time_point now = Clock::now();
+    record.post({1, 0, w, 0.0, now - std::chrono::milliseconds(40), now, 35.0, 0.0, &d, 0, 1});
+    for (int i = 0; i < 2000 && record.snapshot().stages[0].passes < 1; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    const auto snap = record.snapshot();
+    const double whole = snap.stages[0].recent.back().measured_ms, price = snap.stages[0].prices.decode.at({0, 1}).last_ms;
+    require(whole >= 40.0, "a stage that waited 35 of its 40 ms on lookup rows reported " + std::to_string(whole) + " ms, not its whole time");
+    require(price >= 3.0 && price < 15.0, "a stage that waited 35 of its 40 ms on lookup rows was priced at " + std::to_string(price) + " ms, not its 5 without the wait");
+}
+
 int main() {
     try {
         temperature_zero();
@@ -1256,6 +1297,8 @@ int main() {
         lone_pass_two_stages();
         rotation_offset();
         aged_cells();
+        stalled_first_price();
+        price_without_waits();
         inverted_widest();
         cheaper_not_shallower();
         frontier_relaxes();

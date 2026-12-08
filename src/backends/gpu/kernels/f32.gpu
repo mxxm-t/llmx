@@ -3350,7 +3350,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_attention_rel_tile(c
     attention_tile<128, true>(Q, O, nullptr, nullptr, nullptr, nullptr, nviews, n_head, heads_kv, 0, 0, 0, scale, rt);
 }
 
-// v of lane (this lane xor M) within its row of 16 lanes, M = 1, 2, 7 or 8.
+// v of lane (this lane xor M) within its row of 16 lanes, M = 1, 2, 4, 7 or 8.
 template <int M> __device__ __forceinline__ float row_xor(float v) {
     if constexpr (M == 1 || M == 2) return __int_as_float(lane_xor_quad<M>(__float_as_int(v)));
     else return __int_as_float(lane_xor_row<M>(__float_as_int(v)));
@@ -3779,6 +3779,200 @@ __device__ inline void sparse_vec_grouped(const float* Q, float* O, const void* 
     }
 LLMX_SPARSE_VEC_GROUPED(llmx_sparse_attention_vec_g4, 128, 4)
 LLMX_SPARSE_VEC_GROUPED(llmx_sparse_attention_vec256_g4, 256, 4)
+
+// Eight K or V values of a row as stored, loaded ahead of their use; the f32 form takes both words.
+struct SparseRaw {
+    uint4 a, b;
+};
+template <bool HALF> __device__ __forceinline__ SparseRaw sparse_raw(const void* base, unsigned long long i) {
+    SparseRaw w;
+    if (HALF) w.a = *(const uint4*)((const __half*)base + i);
+    else w.a = *(const uint4*)((const float*)base + i), w.b = *(const uint4*)((const float*)base + i + 4);
+    return w;
+}
+template <bool HALF> __device__ __forceinline__ void sparse_cvt(const SparseRaw& w, float v[8]) {
+    const unsigned a[4] = {w.a.x, w.a.y, w.a.z, w.a.w}, b[4] = {w.b.x, w.b.y, w.b.z, w.b.w};
+    for (int k = 0; k < 4; ++k) {
+        if (HALF) {
+            v[2 * k] = __half2float(__ushort_as_half((unsigned short)(a[k] & 0xffff)));
+            v[2 * k + 1] = __half2float(__ushort_as_half((unsigned short)(a[k] >> 16)));
+        } else {
+            v[k] = __uint_as_float(a[k]);
+            v[4 + k] = __uint_as_float(b[k]);
+        }
+    }
+}
+// sparse_vec_grouped<256, 4> in phases over a split of at most kThreads slots, with its bits (docs/src/backends-gpu.md, Kernel notes).
+// Lane p of a 32-lane stream holds dims 8 * bitrev5(p) and its heads in the order g ^ hx, so the reference's xor 16, 8, 4, 2, 1 levels become one transposed tree of xor 1, 2, 4, 8, 16.
+template <bool KH, bool VH>
+__device__ inline void sparse_vec_phased(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* firsts, const int* ends, int n_head,
+                                         int heads_kv, int bt, float scale, int nsplit, int chunk, float* partials, const unsigned* ids, int stride, unsigned shift,
+                                         int groups, float* pool, unsigned* rows, float (*ms)[8], float (*ls)[8]) {
+    constexpr int DIM = 256, G = 4, LANES = 32, STREAMS = kThreads / LANES, SLOTS = kThreads;
+    float* sc_l = pool;                            // [G][SLOTS]
+    float2* cw_l = (float2*)(pool + G * SLOTS);   // [SLOTS][G]
+    const int split = blockIdx.x % nsplit, rg = blockIdx.x / nsplit, r = rg / (n_head / G), h0 = rg % (n_head / G) * G, kvh = h0 / (n_head / heads_kv);
+    const int len = ends[r];
+    const int lid = threadIdx.x, stream = lid / LANES, p = lid % LANES, hx = ((p & 1) << 1) | ((p >> 1) & 1);
+    const int d0 = (((p & 1) << 4) | ((p & 2) << 2) | (p & 4) | ((p & 8) >> 2) | ((p & 16) >> 4)) * 8;
+    const int start = min(split * chunk, stride), n = min(chunk, stride - start);
+    {
+        unsigned row = ~0u;
+        if (lid < n) {
+            const unsigned id = slot_token(slot_ids(ids, r, kvh, heads_kv, groups, stride, shift), shift, start + lid, len);
+            if (id < (unsigned)len) row = ((unsigned)table[firsts[r] + id / bt] * heads_kv + kvh) * bt + id % bt;
+        }
+        rows[lid] = row;
+    }
+    __syncthreads();
+    // Scores, each slot's K row loaded one slot ahead; lanes p < G write head p's.
+    {
+        float qv[G][8];
+#pragma unroll
+        for (int g = 0; g < G; ++g) {
+            const unsigned long long qrow = ((unsigned long long)r * n_head + h0 + (g ^ hx)) * DIM;
+            for (int e = 0; e < 8; ++e) qv[g][e] = Q[qrow + d0 + e];
+        }
+        unsigned row = stream < n ? rows[stream] : ~0u;
+        SparseRaw kr = {};
+        if (row != ~0u) kr = sparse_raw<KH>(kc, (unsigned long long)row * DIM + d0);
+        for (int s = stream; s < n; s += STREAMS) {
+            const unsigned rown = s + STREAMS < n ? rows[s + STREAMS] : ~0u;
+            SparseRaw krn = {};
+            if (rown != ~0u) krn = sparse_raw<KH>(kc, (unsigned long long)rown * DIM + d0);
+            if (row != ~0u) {
+                float k8[8], part[G];
+                sparse_cvt<KH>(kr, k8);
+#pragma unroll
+                for (int g = 0; g < G; ++g) {
+                    part[g] = 0.0f;
+                    for (int e = 0; e < 8; ++e) part[g] = fmaf(qv[g][e], k8[e], part[g]);
+                }
+                part[0] = add_lane_xor<1>(part[0], part[2]);
+                part[1] = add_lane_xor<1>(part[1], part[3]);
+                part[0] = add_lane_xor<2>(part[0], part[1]);
+                part[0] = add_lane_xor<4>(part[0], part[0]);
+                part[0] = add_lane_xor<8>(part[0], part[0]);
+                part[0] += __int_as_float(lane_xor_swizzle<16>(__float_as_int(part[0])));
+                if (p < G) sc_l[hx * SLOTS + s] = part[0] * scale;
+            }
+            row = rown;
+            kr = krn;
+        }
+    }
+    __syncthreads();
+    // corr and w once per (head, slot): a thread per (head, stream, 4 slots) takes the maximum before its slots by a prefix scan, which fmaxf makes order-free.
+    {
+        const int g = lid >> 6, st = (lid >> 3) & 7, q = lid & 7;
+        float sc[4], mx = -INFINITY;
+        bool ok[4];
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            const int s = st + STREAMS * (4 * q + i);
+            ok[i] = rows[s] != ~0u;
+            sc[i] = sc_l[g * SLOTS + s];
+            if (ok[i]) mx = fmaxf(mx, sc[i]);
+        }
+        for (int d = 1; d < 8; d *= 2) {
+            const float o = shuffle_up(mx, d, 8);
+            if (q >= d) mx = fmaxf(mx, o);
+        }
+        float m = shuffle_up(mx, 1, 8);
+        if (q == 0) m = -INFINITY;
+#pragma unroll
+        for (int i = 0; i < 4; ++i) {
+            if (!ok[i]) continue;
+            const int s = st + STREAMS * (4 * q + i);
+            const float mn = fmaxf(m, sc[i]);
+            cw_l[s * G + g] = make_float2(expf(m - mn), expf(sc[i] - mn));
+            m = mn;
+        }
+        if (q == 7) ms[g][st] = m;
+    }
+    __syncthreads();
+    // Values, each V row loaded one slot ahead; acc * corr is skipped where every lane's corr is 1, whose product is exact.
+    float acc[G][8], l[G];
+#pragma unroll
+    for (int g = 0; g < G; ++g) {
+        l[g] = 0.0f;
+        for (int e = 0; e < 8; ++e) acc[g][e] = 0.0f;
+    }
+    {
+        unsigned row = stream < n ? rows[stream] : ~0u;
+        SparseRaw vr = {};
+        if (row != ~0u) vr = sparse_raw<VH>(vc, (unsigned long long)row * DIM + d0);
+        for (int s = stream; s < n; s += STREAMS) {
+            const unsigned rown = s + STREAMS < n ? rows[s + STREAMS] : ~0u;
+            SparseRaw vrn = {};
+            if (rown != ~0u) vrn = sparse_raw<VH>(vc, (unsigned long long)rown * DIM + d0);
+            if (row != ~0u) {
+                float v8[8];
+                const float4 c01 = ((const float4*)cw_l)[s * 2], c23 = ((const float4*)cw_l)[s * 2 + 1];
+                const float cr[G] = {c01.x, c01.z, c23.x, c23.z}, wt[G] = {c01.y, c01.w, c23.y, c23.w};
+                sparse_cvt<VH>(vr, v8);
+#pragma unroll
+                for (int g = 0; g < G; ++g) {
+                    if (!wave_all(cr[g] == 1.0f))
+                        for (int e = 0; e < 8; ++e) acc[g][e] *= cr[g];
+                    for (int e = 0; e < 8; ++e) acc[g][e] = fmaf(wt[g], v8[e], acc[g][e]);
+                    l[g] = fmaf(l[g], cr[g], wt[g]);
+                }
+            }
+            row = rown;
+            vr = vrn;
+        }
+    }
+    if (p == 0)
+#pragma unroll
+        for (int g = 0; g < G; ++g) ls[g][stream] = l[g];
+    float* accs = pool;
+    __syncthreads();
+#pragma unroll
+    for (int g = 0; g < G; ++g) {
+        for (int e = 0; e < 8; ++e) accs[stream * DIM + d0 + e] = acc[g][e];
+        __syncthreads();
+        if (lid < DIM) {
+            const unsigned long long rh = (unsigned long long)r * n_head + h0 + g;
+            float M = ms[g][0];
+            for (int i = 1; i < STREAMS; ++i) M = fmaxf(M, ms[g][i]);
+            float L = 0.0f, A = 0.0f;
+            for (int i = 0; i < STREAMS; ++i) {
+                if (isinf(ms[g][i])) continue;
+                const float c = expf(ms[g][i] - M);
+                L = fmaf(ls[g][i], c, L);
+                A = fmaf(accs[i * DIM + lid], c, A);
+            }
+            if (nsplit == 1) {
+                O[rh * DIM + lid] = !(L > 0.0f) ? 0.0f : A / L;
+            } else {
+                float* out = partials + (rh * nsplit + split) * (DIM + 2);
+                out[2 + lid] = A;
+                if (lid == 0) {
+                    out[0] = M;
+                    out[1] = L;
+                }
+            }
+        }
+        __syncthreads();
+    }
+}
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_sparse_attention_vec256_g4_phased(const float* Q, float* O, const void* kc, const void* vc, const int* table,
+                                                                                            const int* firsts, const int* ends, int n_head, int heads_kv, int bt, int k_half,
+                                                                                            int v_half, float scale, int nsplit, int chunk, float* partials,
+                                                                                            const unsigned* ids, int stride, unsigned shift, int groups) {
+    __shared__ float ms[4][8], ls[4][8];
+    __shared__ unsigned rows[kThreads];
+    __shared__ float pool[12 * kThreads];
+    if (ends[blockIdx.x / nsplit / (n_head / 4)] == 0) return;
+    if (k_half && v_half)
+        sparse_vec_phased<true, true>(Q, O, kc, vc, table, firsts, ends, n_head, heads_kv, bt, scale, nsplit, chunk, partials, ids, stride, shift, groups, pool, rows, ms, ls);
+    else if (!k_half && !v_half)
+        sparse_vec_phased<false, false>(Q, O, kc, vc, table, firsts, ends, n_head, heads_kv, bt, scale, nsplit, chunk, partials, ids, stride, shift, groups, pool, rows, ms, ls);
+    else if (k_half)
+        sparse_vec_phased<true, false>(Q, O, kc, vc, table, firsts, ends, n_head, heads_kv, bt, scale, nsplit, chunk, partials, ids, stride, shift, groups, pool, rows, ms, ls);
+    else
+        sparse_vec_phased<false, true>(Q, O, kc, vc, table, firsts, ends, n_head, heads_kv, bt, scale, nsplit, chunk, partials, ids, stride, shift, groups, pool, rows, ms, ls);
+}
 
 // The splits of one (row, head) merged (the Vulkan split merge's order, attention_merge.comp): the largest maximum, then the sums in split order, a split without tokens weighing nothing.
 // SPARSE gives zeros for a row whose splits saw no selected id.

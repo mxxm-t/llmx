@@ -148,6 +148,33 @@
 - **Gotchas:** removing the cut outright loses the dense wins (Qwen3.6-27B +11 to +41% at 512 rows, commit f6ff54c41). 384 is calibrated on two MI50s over ROCm for models of 192 routed values a hidden column; a model of other routed weights, other members or another backend may break even elsewhere, which the planned kernel-plan table would hold per shape. Inkling parts of 320 and 384 rows have no cut-against-whole cell on one build; against main they read 4.8% and 2.9% faster whole.
 - **Left:** nothing for this change; it landed with the landing stack land-20261208, whose gates are recorded there (Landing stack land-20261208, below).
 ## Qwen4 indexer scores a prompt view in one tile launch (2026-12-07, branch perf/qsa-indexer-tile on main fc1adf9a2; landed with land-20261208 by fast-forward)
+## Qwen4 prompt sparse attention runs a split in phases (2026-12-08, branch perf/qsa-prompt-tile on perf/qsa-indexer-tile 6f552805e, PR 887; lands as two commits, the test and then the change, by fast-forward)
+
+- **Goal:** after the indexer tile (the block below), a Qwen4 prompt pass at depth spent most of its sparse-attention time in `llmx_sparse_attention_vec256_g4`, which walks a row's selected ids one at a time, each step waiting on its K row, a wave-wide maximum and its V row.
+- **Done:** a 256-wide grouped split of at most `kThreads` (256) ids takes `llmx_sparse_attention_vec256_g4_phased` (`kernels/f32.gpu`), a thread a slot: every slot's scores with each K row loaded one slot ahead, then each (head, slot) correction and weight from the maximum before it by a prefix scan, then the values with each V row loaded one slot ahead (`docs/src/backends-gpu.md`, Kernel notes).
+  Lanes hold their dims in bit-reversed order so the grouped build's xor 16 to 1 levels become one transposed tree adding the same values in the same order, its row levels through port.h's new `add_lane_xor`; a split of more ids keeps the grouped build, and decode keeps `llmx_sparse_attention_vec256`.
+  Compiled code, gfx906: 76 VGPRs, 64 SGPRs, no scratch, no spills, 16 `v_add_f32_dpp` and 8 `v_mov_b32_dpp`.
+- **Tests:** `backend-rocm`'s `sparse_grouped` (`tests/deepseek4_checks.hpp`, also run by `backend-cuda`) adds 256-wide heads at 256 and 257 ids a row at 256 ids a split and 257 at 257, with K and V rows holding NaN of either sign, infinities, -0 and denormals, and requires the phased name where a split holds at most 256 ids; it fails on PR 887, which has no phased build.
+- **Gates at this head** (PR 887 `0.2.1+g6f552805e2f0`, candidate `0.2.1+g773b538e6af3`, layout control `0.2.1+gbaa5152bd522` = PR 887 with an earlier build of the phased kernel compiled and never launched; gfx906 ROCm builds; the squashed head's code is 773b538e6's, only docs differ):
+  - Bits against PR 887's grouped build in a harness on layer-5 dumps of Qwen4-35B-A3B at depth 2k, 8k and 16k, ordinary inputs and NaN and infinity cases (references holding up to 2.09M NaN and 105k infinite outputs): no differing bit and no NaN sign difference in all runs. Kernel time there, one MI50: 5121 / 5248 / 5316 us against 12194 / 12436 / 12685 us.
+  - Greedy ids, two MI50s, tensor width 2, Q8_0, int8, `--ubatch 2048`, 64 tokens after a 22055-token prompt: PR 887, candidate and control identical, text and ids. `logits --last 128` on that prompt does not fit the two cards in any arm.
+  - Witness at `--depth 2048`: prompt passes of 512 and 2048 rows launch `llmx_sparse_attention_vec256_g4_phased` on both cards (25.4 and 80.8 ms); decode launches only `llmx_sparse_attention_vec256`.
+  - `sparse_grouped` passes on an MI50; ROCm CTest 106/107, the one failure `backend-rocm`'s `q4k_repack_in_place` (repack memory, untouched here), which passes alone on PR 887 and on the candidate; CPU CTest 94/94.
+- **Timing, two MI50s, tensor width 2, Qwen4-35B-A3B Q8_0, int8, `--lookup-storage device`** (`bench --p 2048 --n 32 --r 2 --ubatch 2048`, medians of 3 interleaved rounds, orders bac/acb/cba, host load 9 to 37, tok/s):
+
+  | depth | pp PR 887 | pp phased | change | pp control | tg32 PR 887 | tg32 phased | tg32 control |
+  |---|---|---|---|---|---|---|---|
+  | 0 | 3129.54 | 3126.89 | -0.1% | 3127.55 | 127.53 | 126.31 | 126.35 |
+  | 2048 | 2192.75 | 2592.54 | +18.2% | 2192.58 | 114.17 | 113.79 | 113.95 |
+  | 8192 | 2093.35 | 2470.44 | +18.0% | 2092.49 | 111.97 | 110.39 | 110.64 |
+  | 16384 | 2014.12 | 2364.41 | +17.4% | 2011.85 | 107.55 | 105.35 | 105.39 |
+
+  The control is within 0.1% of PR 887 in prompt, so the gains are outside the layout band.
+  Decode is 1 to 2% under PR 887 at 8k and 16k in the candidate and the control alike, and the decode kernels' gfx906 code (`llmx_sparse_attention_vec256`, `_vec_merge256` and every other sparse-attention kernel but the new one) is identical instruction for instruction and byte for byte to PR 887's, so the gap is code placement, not this change.
+- **Left:** byte identity on the CPU and the device suite with the landing stack's gates. No hosted runner has a device, so the MI50 runs above are the hand check.
+- **Gotchas:** the phased build holds a split's slots in one block of `kThreads`, so a split of 257 ids or more keeps the grouped build.
+
+## Qwen4 indexer scores a prompt view in one tile launch (2026-12-07, branch perf/qsa-indexer-tile on main fc1adf9a2; lands as two commits, the test and then the change, by fast-forward)
 
 - **Goal:** a Qwen4 prompt pass after a long context spent most of its depth cost in the sparse-attention indexer's scores, `llmx_kv_index_scores` launched once for every 16 rows past the edge where a row takes every group.
 - **Done:** `select_kv` (`backend_core.hpp`) scores all rows of a view past that edge in one launch, as many as `kScoreBytes` (64 MiB) of scores hold (`score_rows`), so the score buffer grows from 16 rows of scores to at most 64 MiB a device.

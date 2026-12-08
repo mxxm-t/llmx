@@ -61,6 +61,7 @@ template <typename T> __device__ __forceinline__ auto shuffle_xor(T v, int m) { 
 template <typename T> __device__ __forceinline__ auto shuffle_xor(T v, int m, int width) { return __shfl_xor(v, m, width); }
 template <typename T> __device__ __forceinline__ auto shuffle_down(T v, int d) { return __shfl_down(v, d); }
 template <typename T> __device__ __forceinline__ auto shuffle_down(T v, int d, int width) { return __shfl_down(v, d, width); }
+template <typename T> __device__ __forceinline__ auto shuffle_up(T v, int d, int width) { return __shfl_up(v, d, width); }
 // The integer sum over each aligned group of W lanes, which every lane of the group returns.
 template <int W> __device__ __forceinline__ int segment_sum(int v) {
     for (int o = W / 2; o > 0; o >>= 1) v += __shfl_xor(v, o, W);
@@ -89,6 +90,14 @@ template <int M, typename T> __device__ __forceinline__ auto lane_xor_row(T v) {
     static_assert(__is_same(T, int) || __is_same(T, unsigned), "lane exchanges move a 32-bit integer's bits; a float goes through lane_xor");
     if constexpr (M == 4) return __builtin_amdgcn_update_dpp(__builtin_amdgcn_update_dpp(v, v, 0x104, 0xF, 0x5, false), v, 0x114, 0xF, 0xA, false);
     else return __builtin_amdgcn_mov_dpp(v, M == 7 ? 0x141 : 0x128, 0xF, 0xF, false);
+}
+// a + b of lane (this lane xor M), M = 1, 2, 4 or 8 within a row of 16 lanes, by the DPP moves above with an old value of zero, which the compiler folds into the add as v_add_f32_dpp.
+// A move with no old value (mov_dpp) stays a v_mov_b32 of its own beside the add.
+template <int M> __device__ __forceinline__ float add_lane_xor(float a, float b) {
+    static_assert(M == 1 || M == 2 || M == 4 || M == 8, "row exchanges cover xor 1, 2, 4 and 8");
+    const int x = __float_as_int(b);
+    if constexpr (M == 4) return a + __int_as_float(__builtin_amdgcn_update_dpp(__builtin_amdgcn_update_dpp(0, x, 0x104, 0xF, 0x5, false), x, 0x114, 0xF, 0xA, false));
+    else return a + __int_as_float(__builtin_amdgcn_update_dpp(0, x, M == 1 ? 0xB1 : M == 2 ? 0x4E : 0x128, 0xF, 0xF, false));
 }
 // shuffle_down(v, H, 16) for lanes whose partner lies in their row of 16, by DPP row_shl:H with no LDS queue; a lane past its row keeps its own value, as the shuffle gives it.
 template <int H> __device__ __forceinline__ float row_down(float v) {
@@ -315,6 +324,7 @@ template <typename T> __device__ __forceinline__ auto shuffle_xor(T v, int m) { 
 template <typename T> __device__ __forceinline__ auto shuffle_xor(T v, int m, int width) { return __shfl_xor_sync(segment_lanes(width), v, m, width); }
 template <typename T> __device__ __forceinline__ auto shuffle_down(T v, int d) { return __shfl_down_sync(LLMX_FULL_WARP, v, d); }
 template <typename T> __device__ __forceinline__ auto shuffle_down(T v, int d, int width) { return __shfl_down_sync(segment_lanes(width), v, d, width); }
+template <typename T> __device__ __forceinline__ auto shuffle_up(T v, int d, int width) { return __shfl_up_sync(segment_lanes(width), v, d, width); }
 // a + b: CUDA's adds give one canonical NaN, so the operand order cannot change a sum's bits.
 __device__ __forceinline__ float add_ordered(float a, float b) { return a + b; }
 // Before sm_80, which lacks redux.sync, a segment's sum is a shuffle tree, the same exact integer sum.
@@ -337,9 +347,13 @@ template <int M, typename T> __device__ __forceinline__ auto lane_xor_swizzle(T 
     return __shfl_xor_sync(LLMX_FULL_WARP, v, M);
 }
 template <int M, typename T> __device__ __forceinline__ auto lane_xor_row(T v) {
-    static_assert(M == 7 || M == 8, "row exchanges cover xor 7 and 8");
+    static_assert(M == 4 || M == 7 || M == 8, "row exchanges cover xor 4, 7 and 8");
     static_assert(__is_same(T, int) || __is_same(T, unsigned), "lane exchanges move a 32-bit integer's bits; a float goes through lane_xor");
     return __shfl_xor_sync(LLMX_FULL_WARP, v, M);
+}
+template <int M> __device__ __forceinline__ float add_lane_xor(float a, float b) {
+    static_assert(M == 1 || M == 2 || M == 4 || M == 8, "row exchanges cover xor 1, 2, 4 and 8");
+    return a + __shfl_xor_sync(LLMX_FULL_WARP, b, M);
 }
 template <int H> __device__ __forceinline__ float row_down(float v) { return __shfl_down_sync(segment_lanes(16), v, H, 16); }
 // The pair's exchange names the pair alone: the 8-bit rows hand a block's scale to the odd lane in a loop whose trip count differs between pairs, and a full-warp mask there is undefined.

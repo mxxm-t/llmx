@@ -1676,8 +1676,10 @@ def check_tool_calls_real(model):
     body = {"messages": ask, "tools": tools, "temperature": 0, "max_tokens": 400}
     srv = Server(model, "--kv-tokens", "4096")
     try:
+        began = time.time()
         status, got = srv.post("/v1/chat/completions", body)
         choice = got["choices"][0]
+        assert choice["message"].get("tool_calls"), ("no tool call in the reply", status, "%.1f s" % (time.time() - began), got)
         [call] = choice["message"]["tool_calls"]
         assert status == 200 and choice["finish_reason"] == "tool_calls" and call["function"]["name"] == "get_weather", got
         assert json.loads(call["function"]["arguments"]) == {"city": "Paris"}, call

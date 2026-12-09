@@ -387,7 +387,7 @@ Flags:
 | `--load-mode M` | how the weights are read: `auto` (default), `mapped` or `direct` (below) |
 | `--lookup-storage S` | bounded lookup tables: `auto`, `device`, `file` or `host`; independent of `--load-mode` |
 | `--kernels K` | `default` or `generic`: by default each device runs its kernel set where it has one (on gfx906 a Q4_K prompt tile, and at int8 Q4_K matrices repacked in place) and the generic kernels elsewhere; `generic` runs the generic kernels and the file's weight layouts on every device, the reference. Both give the same bits; a fallback other than a shape the set leaves to the generic kernels is reported once on stderr (`docs/src/backends-rocm.md`) |
-| `--numerics M` | `exact` or `relaxed` (default: `exact`): `exact` keeps the reference sum order bit for bit on every model; `relaxed` enables reordered prompt tiles with their own frozen HF budget (such as the BF16 wide stand-in tile on ROCm and CUDA below sm_80, `docs/PRECISION.md`) |
+| `--numerics WHICH` | `exact` or `relaxed` (default: `exact`): `exact` keeps the reference sum order bit for bit on every model; `relaxed` enables reordered prompt tiles with their own frozen HF budget (such as the BF16 wide stand-in tile on ROCm and CUDA below sm_80, `docs/PRECISION.md`) |
 
 By default a window goes through the model in batched passes of up to `--ubatch` tokens, the way a prompt does, with logits taken for every position; the output head then runs once per pass over all of its rows. `--per-token` scores the same targets one token at a time instead, which is the path generation takes after the prompt. On a device the two paths use different kernels, so a score from each checks different code; they agree to within the rounding of their reductions. This all-target window policy differs from
 scoring modes elsewhere that exclude a warmup half-window; compare scores only with
@@ -709,7 +709,7 @@ Prints `pp:` (prompt-processing) and `tg:` (text-generation) timing lines:
 | `--load-mode M`         | how the weights are read: `auto`, `mapped` or `direct` | auto    |
 | `--lookup-storage S`    | bounded lookup table storage: `auto`, `device`, `file` or `host` | auto |
 | `--kernels K`           | `default` or `generic`: `generic` runs the generic kernels on every device in place of its kernel set (the `perplexity` table) | default |
-| `--numerics M`          | `exact` or `relaxed`: `relaxed` enables reordered prompt tiles with their own frozen HF budget (`docs/PRECISION.md`) | exact |
+| `--numerics WHICH`          | `exact` or `relaxed`: `relaxed` enables reordered prompt tiles with their own frozen HF budget (`docs/PRECISION.md`) | exact |
 | `--seed N`              | RNG seed (0 retains the fixed default state)        | 0       |
 | `--stop "<text>"`       | stop generating once decoded output contains this, at most 256 bytes | (none)  |
 | `--ignore-eos`          | never end at the model's end-of-text token           | off     |

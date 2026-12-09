@@ -773,6 +773,12 @@ list(APPEND LLMX_TARGETS llmx-qwen4exp-mtp-test)
 add_test(NAME qwen4exp-mtp COMMAND llmx-qwen4exp-mtp-test)
 set_tests_properties(qwen4exp-mtp PROPERTIES TIMEOUT 60)
 
+add_executable(llmx-qwen4exp-dfly2-test tests/qwen4exp_dfly2.cpp)
+target_include_directories(llmx-qwen4exp-dfly2-test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${CMAKE_CURRENT_SOURCE_DIR}/src)
+list(APPEND LLMX_TARGETS llmx-qwen4exp-dfly2-test)
+add_test(NAME qwen4exp-dfly2 COMMAND llmx-qwen4exp-dfly2-test ${CMAKE_CURRENT_SOURCE_DIR}/tests/data/qwen4exp_dfly2.txt)
+set_tests_properties(qwen4exp-dfly2 PROPERTIES TIMEOUT 60)
+
 add_executable(llmx-qwen4exp-graph-test tests/qwen4exp_graph.cpp)
 target_include_directories(llmx-qwen4exp-graph-test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${CMAKE_CURRENT_SOURCE_DIR}/src)
 if(LLMX_HAS_BACKEND_VULKAN)

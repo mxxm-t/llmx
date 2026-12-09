@@ -332,6 +332,11 @@ void configuration() {
     refuses("recurrent MTP block", "unsupported metadata qwen4exp.attention.recurrent_layers", [&] {
         auto m = mtp; booleans(m, "attention.recurrent_layers", {true, false, true, false, true}); (void)read(m);
     });
+    {
+        // A file joined to a DFly2 drafter counts the stages in block_count while its array keeps the target layers alone.
+        auto m = mtp; booleans(m, "attention.recurrent_layers", {true, false, true, false});
+        require(read(m).layers == with_mtp.layers, "an array of the target layers alone beside a drafter block is not read as every block's");
+    }
     refuses("linear layer with QSA ratio", "compression ratio on a linear-attention layer", [&] {
         auto m = tiny(); counts(m, "attention.compress_ratios", {4, 4, 0, 4}); (void)read(m);
     });

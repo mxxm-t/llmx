@@ -46,7 +46,7 @@ struct Fixture {
     infer::ModelWeights weights;
     std::map<std::string, std::vector<float>> data;
     Fixture(bool split, int compression, bool group_capable = false, bool ple = false,
-            size_t trunk_layers = 2, size_t group_width = 2) {
+            size_t trunk_layers = 2, size_t group_width = 2, int query_heads = 0) {
         using namespace infer::qwen4exp;
         if (trunk_layers < 2 || trunk_layers > 4) throw std::runtime_error("Flash fixture supports two to four trunk layers");
         c.n_layer = int(trunk_layers); c.n_nextn = 1; c.n_embd = E;
@@ -59,6 +59,7 @@ struct Fixture {
             c.n_head = c.n_head_kv = c.k_heads = int(group_width);
             c.v_heads = int(group_width); c.v_dim = 4 / int(group_width);
         }
+        if (query_heads) c.n_head = query_heads;
         // Linear and sparse attention alternate, the sparse layers compressed.
         for (size_t l = 0; l < trunk_layers; ++l) {
             c.layers.push_back(l % 2 ? qwen_sparse_attention : linear_attention);

@@ -825,7 +825,14 @@ void drafter_stages_fit() {
     require(mtp_head.draft_device == std::vector<int>{1} && mtp_apart.draft_device == std::vector<int>{0}, "a one-stage drafter is not placed as the others");
     // A group's stage devices are its first members'.
     require(infer::placement_for(spread, 2).draft_device == std::vector<int>{0, 0, 2}, "a group's drafter stages are not its first members'");
-    checked += 15;
+    // A paired drafter reads one target layer a stage, so a footprint with another count of stages is refused rather than read past its stages.
+    infer::Footprint unpaired = three;
+    unpaired.drafter_pairs = {0, 1, 2, 3};
+    bool unpaired_refused = false;
+    try { (void)infer::split_layers(unpaired, {device("a", room(5, true, false)), device("b", room(5, false, true) + MiB / 16)}, 1); }
+    catch (const std::logic_error& e) { unpaired_refused = std::string(e.what()).find("not one stage a target layer") != std::string::npos; }
+    require(unpaired_refused, "a paired drafter whose pairs and stages differ in count is not refused");
+    checked += 16;
 }
 
 // The layer split fitted to device budgets (model/layer_split.hpp): even shares where room allows, a device without room left out, a host given only what the others cannot hold, tied weights counted once, and the fit exact against one device.

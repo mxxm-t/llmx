@@ -1283,9 +1283,13 @@ public:
         const size_t floats = (bytes + sizeof(float) - 1) / sizeof(float);
         if (dst.plain() || src.plain()) return copy_plain(dst, dst_off, src, src_off, bytes, written, floats);
         // HIP copies between two host memories on the host once the stream has drained, which blocks the caller, so the device copies them in the stream instead.
-        if (src.host_ptr() && dst.host_ptr()) {
-            uint8_t* d = (uint8_t*)dst.device_ptr() + dst_off;
-            const uint8_t* s = (const uint8_t*)src.device_ptr() + src_off;
+        // Under graph runs, a non-overlapping device-to-device copy inside a kernel sequence runs on kCopy too so it stays in the run rather than splitting it.
+        const bool both_host = src.host_ptr() && dst.host_ptr();
+        const bool both_dev = !src.host_ptr() && !dst.host_ptr() && !dst.tracks;
+        const bool overlap = &dst == &src && dst_off < src_off + bytes && src_off < dst_off + bytes;
+        if (both_host || (both_dev && !beside_open_ && runs_on() && !ops_.empty() && ops_.back().kind == Held::kernel && !overlap)) {
+            uint8_t* d = (uint8_t*)(both_host ? dst.device_ptr() : dst.data()) + dst_off;
+            const uint8_t* s = (const uint8_t*)(both_host ? src.device_ptr() : src.data()) + src_off;
             unsigned long long n = bytes;
             const Args args(d, s, n);
             return launch_writing({{written, floats}}, kCopy, (unsigned)std::min<size_t>(1024, (bytes + 16 * kThreads - 1) / (16 * kThreads)), 1, args);
@@ -7381,7 +7385,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         // A device with nothing left running starts on the first few, rather than waiting while the host records a whole chunk; it is asked once a submission, at the first few, so a short one asks nothing.
         // Under graph runs every decode submission flushes at the first few, so a pass's runs are cut alike; between the members' launches of one held sum nothing flushes (docs/src/backends-gpu.md, Held sums).
         if (in_sum_) return;
-        if (ops_.size() == kFirstChunk && !asked_) {
+        if (ops_.size() >= kFirstChunk && !asked_) {
             asked_ = true;
             if (runs_on() || done(compute_last_)) return flush_chunk();
         }
@@ -7513,8 +7517,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             }
         } clear{*group_};
         // A member whose launch throws leaves its peers' held sums to go out anyway, so they do not wait for a launch the host keeps.
+        const bool group_asked = asked_;
         std::exception_ptr failed;
         for (GpuBackend<Api>* b : *group_) {
+            if (group_asked && !b->ops_.empty()) b->asked_ = true;
             try {
                 b->flush_own(b == this);
             } catch (...) {
@@ -7857,7 +7863,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     bool started_ = false;   // the open ticket's start event is recorded
     bool waited_ = false;    // the open ticket waits on another device before its first operation
     std::array<bool, kEvents> chained_{};   // per event slot, its ticket starts at the previous ticket's end event rather than its own start (start)
-    static constexpr size_t kFirstChunk = 8;
+    static constexpr size_t kFirstChunk = 32;
     bool beside_asked_ = false;   // asked_ of the main submission open across a beside window
     bool asked_ = false;   // the open submission asked at kFirstChunk held whether its device had nothing running
     bool wide_ = false;   // the open submission holds a product or step of more than one row, which launches no runs (docs/src/backends-gpu.md, Runs)

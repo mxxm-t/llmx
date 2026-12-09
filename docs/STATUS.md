@@ -1,5 +1,22 @@
 # llmx - Development Status
 
+## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b)
+
+- **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.
+- **Done:** in `src/backends/gpu/backend_core.hpp`, routed non-overlapping in-run D2D `copy()` calls (`!beside_open_ && runs_on() && !ops_.empty() && ops_.back().kind == Held::kernel && !dst.tracks && !overlap`) through `kCopy` inside the open graph run; changed first-chunk flushing to `ops_.size() >= kFirstChunk`, propagated `asked_ = true` across flushed peers in `flush()`, and raised `kFirstChunk` from 8 to 32. Updated `docs/src/backends-gpu.md`, `docs/TESTS.md`, `tests/gpu_core.cpp`, and `tests/backend_rocm.cpp`.
+- **Checked:** `tests/gpu_core.cpp` fails on base `754a41b1b` (`FAIL a non-overlapping D2D copy inside a decode run launches as llmx_copy without splitting the run`) and passes on the branch on the build host (`llmx-gpu-core-test` rc=0). `llmx-backend-rocm-test held_sums` passes on two MI50s (`renderD130+131`, `512 runs launched, 0 built, 0 kernels launched alone`). `dead-code` and `docs` pass on the build host.
+- **Witness** (`rocprofv3`, Qwen4-35B-A3B Q8_0 tw2 int8): `llmx_group_sum` drops from 128 us median (4,884 us max) to 8.2-9.8 us median (11.2 us max); `llmx_copy` runs inside Chunk 0 at 3.7 us with 0.0 us gap; both GPUs transition Chunk 0 to Chunk 1 in 6.4 us and enter Layer 1 FFN 0.2 us apart.
+- **Timing** (Qwen4-35B-A3B Q8_0, two MI50s, `--tensor-width 2 --dtype int8`, real-prompt `generate` 256 greedy tokens across 3 rotated rounds R1 `M C B` on `renderD134+135`, R2 `C B M` on `renderD134+135`, R3 `B M C` on `renderD130+131`; `M` `0.2.1+g754a41b1b8e2` sha `aa529f80`, same-file `backend_core.hpp` layout control `C` `0.2.1+g928fd67dd596` sha `6a732207`, candidate `B` `0.2.1+g50d5e35c25a0` sha `4e8089ee`, code-identical to HEAD outside test/docs; greedy output hashes identical in 9/9 runs across all 5 cells: prose `500ac5f2e0003265`, code `862c56e57c5fe798`; note R2 B ran during a background CPU load spike `28.8->32.3` vs `32.3->21.4` for R2 M):
+
+  | cell | R1 M/C/B (tok/s) | R2 M/C/B (tok/s) | R3 M/C/B (tok/s) | 3-round median M / C / B | B vs M / vs C |
+  |---|---|---|---|---|---|
+  | Prose MTP `d3` (24-tok prompt) | 131.63 / 127.21 / 150.92 | 147.23 / 143.81 / 134.46 | 147.11 / 146.90 / 152.64 | 147.11 / 143.81 / 150.92 | +2.59% / +4.94% |
+  | Prose plain (24-tok prompt) | 141.97 / 143.67 / 142.24 | 138.50 / 135.76 / 122.48 | 144.98 / 144.46 / 144.71 | 141.97 / 143.67 / 142.24 | +0.19% / -1.00% |
+  | Code `pp` (1,755-tok C++ prompt) | 3284.3 / 3281.2 / 3282.1 | 3284.0 / 3280.6 / 3254.5 | 3288.2 / 3298.8 / 3300.5 | 3284.3 / 3281.2 / 3282.1 | -0.07% / +0.03% |
+  | Code plain (1,755-tok prompt) | 139.15 / 136.73 / 139.04 | 140.09 / 137.15 / 128.80 | 140.06 / 139.95 / 139.70 | 140.06 / 137.15 / 139.04 | -0.73% / +1.38% |
+  | Code MTP `d3` (1,755-tok prompt) | 130.68 / 131.61 / 135.02 | 135.20 / 131.66 / 128.96 | 136.50 / 136.08 / 136.25 | 135.20 / 131.66 / 135.02 | -0.13% / +2.55% |
+  | Code lookup `d7` (1,755-tok prompt) | 129.40 / 126.57 / 126.63 | 126.59 / 110.18 / 126.42 | 129.42 / 130.00 / 127.87 | 129.40 / 126.57 / 126.63 | -2.14% / +0.05% |
+
 ## Gate BF16 wide stand-in tile behind `--numerics relaxed` (2026-12-09, branch fix/684-numerics-relaxed on stack178 6cf3a1f73; landed with land-20261208b by fast-forward)
 
 - **Goal:** keep default `--numerics exact` bit-identical to `main` on every model (preventing the Qwen4-35B-A3B Q8_0 17,449-token indexer top-k flip caused by `llmx_bf16_tile_wide`'s F32 sum reorder) while retaining the 2x Inkling-2-Mini encode and 2.3x Qwen3.5-0.8B BF16 prefill speedups as an opt-in under `--numerics relaxed`.

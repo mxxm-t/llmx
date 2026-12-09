@@ -398,16 +398,20 @@ struct FakeApi {
     static Error launch(Function f, unsigned gx, unsigned, unsigned, unsigned, unsigned, Stream s, void* args, size_t size) {
         if (fake.refuse_launch) return kRefused;
         ++fake.launches;
-        // In deferred mode the copy kernel moves its bytes in the stream's order, from device-reachable memory only (Args: destination, source, bytes).
-        if (fake.deferred && std::string(f) == "llmx_copy" && size == 24) {
+        // The copy kernel moves its bytes in the stream's order, from device-reachable memory only (Args: destination, source, bytes).
+        if (std::string(f) == "llmx_copy" && size == 24) {
             void* d;
             const void* src;
             unsigned long long n;
             std::memcpy(&d, (const uint8_t*)args, 8);
             std::memcpy(&src, (const uint8_t*)args + 8, 8);
             std::memcpy(&n, (const uint8_t*)args + 16, 8);
-            reachable(d, src, (size_t)n);
-            enqueue(s, [=] { std::memmove(d, src, (size_t)n); return true; });
+            if (fake.deferred) {
+                reachable(d, src, (size_t)n);
+                enqueue(s, [=] { std::memmove(d, src, (size_t)n); return true; });
+            } else {
+                std::memmove(d, src, (size_t)n);
+            }
         }
         fake.issued.push_back(issued(f, args, size));
         const std::string name = f;
@@ -527,6 +531,10 @@ unsigned long long port_member(const GroupPeers* p, int members, int rank, unsig
 // The kernel a sum of this form launches.
 const char* form_kernel(GpuSumForm f) { return f == GpuSumForm::one_shot ? "llmx_group_sum" : f == GpuSumForm::shares ? "llmx_group_shares" : "llmx_group_chain"; }
 
+std::unique_ptr<GpuBackend<FakeApi>> make_core(int index = 0, bool timing = false) {
+    return std::make_unique<GpuBackend<FakeApi>>(index, timing);
+}
+
 // Members 0 to W - 1 of fake backends, one a device index.
 struct FakeGroup {
     std::vector<std::unique_ptr<GpuBackend<FakeApi>>> cards;
@@ -588,7 +596,8 @@ void host_ring_checks(Require& require) {
     });
     const long host_before = fake.host, memory_before = fake.memory;
     try {
-        GpuBackend<FakeApi> core(0, false);
+        auto core_p = make_core();
+        GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;
         const long pinned = fake.pinned_calls, foreign = fake.foreign;
         const size_t S = kHostSlotBytes, R = kRingSlots;
@@ -795,7 +804,8 @@ int main(int argc, char** argv) {
         require(a0->size == 32 && a1->size == 32 && std::memcmp(a0->bytes, a1->bytes, a0->size) == 0, "a launch's arguments are the same bytes wherever they were made, the gap after an int before a pointer zeroed");
     }
     {
-        GpuBackend<FakeApi> core(0, false);
+        auto core_p = make_core();
+        GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;
         require(b.identity() == "fake fake; fake 1", "identity names the backend, the device and its driver: " + b.identity());
         require(fake.modules == 3, "the f32, int16 and tile modules load and a missing dot module is refused, not fatal");
@@ -876,7 +886,8 @@ int main(int argc, char** argv) {
     {
         // A diagnostics backend times each kernel, copy and fill it issues, read once.
         fake.waited_word = nullptr;
-        GpuBackend<FakeApi> timed(0, true);
+        auto timed_p = make_core(0, true);
+        GpuBackend<FakeApi>& timed = *timed_p;
         Backend& b = timed;
         BufferPtr buf = b.alloc(4096 * sizeof(float), Memory::device);
         std::vector<float> in(4096, 1.0f);
@@ -1079,7 +1090,8 @@ int main(int argc, char** argv) {
     }
     {
         // A mixed round, decode rows on both sides of a prompt the tile kernel answers: the per-row kernel and its merge launch over the decode rows alone, named by the row list they read.
-        GpuBackend<FakeApi> core(0, false);
+        auto core_p = make_core();
+        GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;
         const int n_head = 4, n_head_kv = 2, dim = 128;
         const size_t prompt = 40, rows = prompt + 2, qfloats = rows * n_head * dim;
@@ -1119,7 +1131,8 @@ int main(int argc, char** argv) {
     }
     {
         // Runs (docs/src/backends-gpu.md, runs): a pass's kernels from kMinRun in a row launch as one exec, built once for its kernels, grids and argument bytes.
-        GpuBackend<FakeApi> core(0, false);
+        auto core_p = make_core();
+        GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;
         BufferPtr x = b.alloc(4096 * sizeof(float), Memory::device), y = b.alloc(4096 * sizeof(float), Memory::device);
         b.wait(b.submit());
@@ -1147,8 +1160,8 @@ int main(int argc, char** argv) {
         const auto r4 = core.take_runs();
         pass(0, 128, 30);
         require(r4.first == 0 && core.take_runs().second == 1, "a run whose grid differs is a run of its own, built the second time it is seen");
-        pass(0, 64, 10);
-        require(core.take_runs().first == 0 && fake.issued.size() == 11, "kernels fewer than kMinRun in a row launch one at a time");
+        pass(0, 64, 6);
+        require(core.take_runs().first == 0 && fake.issued.size() == 7, "kernels fewer than kMinRun in a row launch one at a time");
         // A submission holding a product of more than kRunRows (8) rows, as a prompt's do, launches its kernels one at a time however often it repeats, so no build lands in a prompt's timed pass; one of 8 rows or of one keeps its runs.
         // The product comes before kFirstChunk kernels are held, since a first chunk flushed before the submission widens has launched as runs.
         {
@@ -1199,7 +1212,7 @@ int main(int argc, char** argv) {
         }
         // A kernel whose arguments follow the decode position (a top-k over the pooled groups seen so far) launches alone, so the runs either side of it repeat from pass to pass.
         auto decode = [&](size_t visible) {
-            for (int k = 0; k < 30; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
+            for (int k = 0; k < 48; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
             b.topk_rows(Slice{x.get(), 2048}, CSlice{y.get(), 0}, CSlice{y.get(), 1024}, 1, visible, 4, 0);
             for (int k = 0; k < 20; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
             b.wait(b.submit());
@@ -1212,7 +1225,7 @@ int main(int argc, char** argv) {
                                                                     std::to_string(positions.second) + " built");
         // A sparse attention whose named rows grow toward its top-k launches alone while they grow and joins the runs around it once they hold.
         auto attend = [&](size_t named) {
-            for (int k = 0; k < 30; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 32);
+            for (int k = 0; k < 48; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 32);
             b.sparse_attention_sink(Slice{x.get(), 0}, CSlice{y.get(), 0}, CSlice{y.get(), 1024}, CSlice{y.get(), 2048}, CSlice{y.get(), 3072}, 1, 1, 64, 8, named, 0.125f, 0,
                                     nullptr, 0, CSlice{}, 0, ModelFormat::f32, ModelFormat::f32);
             for (int k = 0; k < 20; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 32);
@@ -1227,13 +1240,56 @@ int main(int argc, char** argv) {
         const auto growing = core.take_runs();
         require(growing.first == 14 && growing.second == 4, "the runs around a growing sparse attention repeat while it grows, and the whole pass repeats once it holds: " +
                                                                std::to_string(growing.first) + " runs, " + std::to_string(growing.second) + " built");
+        // Under graph runs, a non-overlapping device-to-device copy inside a kernel sequence runs on llmx_copy so it stays in the run; an overlapping self-copy stays on copy_async.
+        {
+            std::vector<float> src_v(256), dst_v(256, -1.0f);
+            for (size_t i = 0; i < src_v.size(); ++i) src_v[i] = (float)i * 0.25f + 3.0f;
+            BufferPtr sb = b.alloc(src_v.size() * sizeof(float), Memory::device);
+            BufferPtr db = b.alloc(src_v.size() * sizeof(float), Memory::device);
+            b.write(*sb, 0, src_v.data(), src_v.size() * sizeof(float));
+            b.wait(b.submit());
+            auto copy_pass = [&] {
+                fake.issued.clear();
+                for (int k = 0; k < 10; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
+                b.copy(*db, 0, *sb, 0, src_v.size() * sizeof(float));
+                for (int k = 0; k < 10; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
+                b.wait(b.submit());
+            };
+            (void)core.take_runs();
+            copy_pass();
+            const auto c1 = core.take_runs();
+            copy_pass();
+            const auto c2 = core.take_runs();
+            copy_pass();
+            const auto c3 = core.take_runs();
+            const bool saw_copy = std::any_of(fake.issued.begin(), fake.issued.end(), [](const std::string& s) { return s.find("llmx_copy|") == 0; });
+            b.read(*db, 0, dst_v.data(), dst_v.size() * sizeof(float));
+            require(c1.first == 0 && c2.first == 1 && c2.second == 1 && c3.first == 1 && c3.second == 0 && saw_copy,
+                    "a non-overlapping D2D copy inside a decode run launches as llmx_copy without splitting the run");
+            require(std::memcmp(src_v.data(), dst_v.data(), src_v.size() * sizeof(float)) == 0, "the in-run llmx_copy moves the exact bytes");
+            // Overlapping self-copy falls back to copy_async and moves bytes cleanly.
+            std::vector<float> ov = src_v, want = src_v;
+            std::memmove((uint8_t*)want.data() + 16, want.data(), 64);
+            b.write(*sb, 0, ov.data(), ov.size() * sizeof(float));
+            b.wait(b.submit());
+            fake.issued.clear();
+            for (int k = 0; k < 10; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
+            b.copy(*sb, 16, *sb, 0, 64);
+            for (int k = 0; k < 10; ++k) b.add(Slice{x.get(), 0}, CSlice{y.get(), 0}, 64);
+            b.wait(b.submit());
+            const bool saw_ov_copy = std::any_of(fake.issued.begin(), fake.issued.end(), [](const std::string& s) { return s.find("llmx_copy|") == 0; });
+            b.read(*sb, 0, ov.data(), ov.size() * sizeof(float));
+            require(!saw_ov_copy && std::memcmp(ov.data(), want.data(), ov.size() * sizeof(float)) == 0,
+                    "an overlapping D2D self-copy stays on copy_async and moves the exact bytes");
+        }
     }
     // A pass of fewer runs than the cache keeps builds every one of them the second time, whatever their hashes: 60 runs a pass, no two passes of the 32 the same.
     {
         constexpr size_t kPasses = 32, kEach = 60;
         std::string lost;
         for (size_t p = 0; p < kPasses; ++p) {
-            GpuBackend<FakeApi> core(0, false);
+            auto core_p = make_core();
+            GpuBackend<FakeApi>& core = *core_p;
             Backend& b = core;
             BufferPtr x = b.alloc(4096 * sizeof(float), Memory::device), y = b.alloc(4096 * sizeof(float), Memory::device);
             b.wait(b.submit());
@@ -1253,7 +1309,8 @@ int main(int argc, char** argv) {
     }
     for (int fill = 0; fill < 2; ++fill) {
         // The run cache: a cycle of more runs than kRuns, then (fill) a decode after a prompt that filled it.
-        GpuBackend<FakeApi> core(0, false);
+        auto core_p = make_core();
+        GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;
         BufferPtr x = b.alloc(4096 * sizeof(float), Memory::device), y = b.alloc(4096 * sizeof(float), Memory::device);
         b.wait(b.submit());
@@ -1295,7 +1352,8 @@ int main(int argc, char** argv) {
     }
     for (const size_t cycle_runs : {size_t(128), size_t(129), size_t(150), size_t(256), size_t(257), size_t(1000)}) {
         // A cycle of more runs than the cache keeps, as a prompt's slices cut at each group sum issue: the execs kept stay and none is built again each cycle.
-        GpuBackend<FakeApi> core(0, false);
+        auto core_p = make_core();
+        GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;
         BufferPtr x = b.alloc(4096 * sizeof(float), Memory::device), y = b.alloc(4096 * sizeof(float), Memory::device);
         b.wait(b.submit());
@@ -1336,7 +1394,8 @@ int main(int argc, char** argv) {
     }
     {
         // Pass values past the first block in one submission, with a record between: the block grows, values taken before stay where their kernels read them (pass_arg).
-        GpuBackend<FakeApi> core(0, false);
+        auto core_p = make_core();
+        GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;
         constexpr size_t kIds = 65536, kSets = 6;   // 1.5 MiB of ids, past the first block of 1 MiB
         BufferPtr x = b.alloc(kIds * sizeof(float), Memory::device), y = b.alloc(kIds * sizeof(float), Memory::device);
@@ -1388,7 +1447,8 @@ int main(int argc, char** argv) {
         fake.arena_used = 0;
         fake.spanning = 0;
         {
-            GpuBackend<FakeApi> core(0, false);
+            auto core_p = make_core();
+            GpuBackend<FakeApi>& core = *core_p;
             Backend& b = core;
             constexpr size_t kIds = 64, kSets = 3, kRounds = 6000;   // 256 bytes a set, a ring take each, so a slot fills exactly between two sets of one submission
             require(fake.arena_used == 4 * FakeApi::kPinnedBlock, "the argument ring's four slots sit end to end in the arena");
@@ -1429,8 +1489,8 @@ int main(int argc, char** argv) {
     require(fake.streams == 0 && fake.events == 0 && fake.modules == 0, "every stream, event and module is released with the backend");
     {
         // A card of the same device and driver at another index and PCI address computes the same bits, so a kept disk cache is adopted whichever card a member lands on.
-        GpuBackend<FakeApi> first(0, false), second(1, false);
-        require(second.identity() == first.identity(), "another index of the same device gives the same identity: " + second.identity());
+        auto first = make_core(0), second = make_core(1);
+        require(second->identity() == first->identity(), "another index of the same device gives the same identity: " + second->identity());
     }
     // The duel that keeps a wrap, pulls or copies: host copies need 0.7 of the best kernel form's median, the wrap 0.9, since a pass also makes host copies wait on host events their timing does not see.
     require(!duel_keeps(GpuSumForm::pulls, 0.8, 1.0) && !duel_keeps(GpuSumForm::pulls, 1.0, 1.0) && !duel_keeps(GpuSumForm::copies, 0.75, 1.0), "pulls and copies that win a duel by less than the host margin are not kept");
@@ -1441,7 +1501,8 @@ int main(int argc, char** argv) {
     for (const bool refused : {false, true}) {
         fake.no_tile = refused;
         {
-            GpuBackend<FakeApi> core(0, false);
+            auto core_p = make_core();
+            GpuBackend<FakeApi>& core = *core_p;
             Backend& b = core;
             auto tile = [&](int dim, KVType kt, KVType vt, int heads_kv) {
                 const size_t rows = 40;
@@ -1483,7 +1544,7 @@ int main(int argc, char** argv) {
     fake.no_binary = true;
     std::string refusal;
     try {
-        GpuBackend<FakeApi> core(0, false);
+        (void)make_core();
     } catch (const std::exception& e) {
         refusal = e.what();
         std::printf("  no code object: %s\n", e.what());

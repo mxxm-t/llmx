@@ -4896,7 +4896,7 @@ void gated_run_repeats(Backend& g, size_t start, size_t keys) {
         s.prepare(1);
         const KVView view = s.view(st.get());
         const uint32_t pos = (uint32_t)(start + t);
-        for (int a = 0; a < 32; ++a) g.add({xb.get(), 0}, {qb.get(), 0}, qw);   // past the first chunk, a run of kMinRun kernels
+        for (int a = 0; a < 40; ++a) g.add({xb.get(), 0}, {qb.get(), 0}, qw);   // past the first chunk, a run of kMinRun kernels
         const Backend::GatedLayer in{{qb.get(), 0}, {rb.get(), 0}, {kb.get(), 0}, {vb.get(), 0}, rope, {qwb.get(), 0}, {kwb.get(), 0}, 1e-6f, {cb.get(), 0}, {sb.get(), 0}, &pos, {}};
         g.gated_attention_layer(in, 0, &view, 1, {ob.get(), 0}, (int)Hq, (int)Hkv, (int)D, Backend::OutputGate{{rb.get(), D}, 1, 2 * qw, 2 * D, {&run, 1}});
         s.commit();
@@ -4968,11 +4968,11 @@ void records() {
         f.hipModuleLaunchKernel = issued_real;
         require(held == 0 && chunk == 8 && before == 8 && issued == 11, "held launches reached HIP other than at the chunk of 8 and the submission: " + std::to_string(held) + ", " + std::to_string(chunk) + ", " +
                                                                               std::to_string(before) + ", " + std::to_string(issued));
-        // With nothing running, the first 8 held launches go at once and the rest at the profile's chunk.
+        // With nothing running, the first 32 held launches go at once and the rest at the profile's chunk.
         rocm_profile(*b).dispatch_chunk = 64;
         f.hipModuleLaunchKernel = issued_launch;
         issued = 0;
-        for (int i = 0; i < 7; ++i) b->add({x.get(), 0}, {x.get(), 0}, 1024);
+        for (int i = 0; i < 31; ++i) b->add({x.get(), 0}, {x.get(), 0}, 1024);
         const int idle_held = issued;
         b->add({x.get(), 0}, {x.get(), 0}, 1024);
         const int first = issued;
@@ -4982,7 +4982,7 @@ void records() {
         const int full = issued;
         b->wait(b->submit());
         f.hipModuleLaunchKernel = issued_real;
-        require(idle_held == 0 && first == 8 && rest == 8 && full == 72, "an idle device's held launches reached HIP other than at its first 8 and then the chunk of 64: " + std::to_string(idle_held) + ", " +
+        require(idle_held == 0 && first == 32 && rest == 32 && full == 96, "an idle device's held launches reached HIP other than at its first 32 and then the chunk of 64: " + std::to_string(idle_held) + ", " +
                                                                               std::to_string(first) + ", " + std::to_string(rest) + ", " + std::to_string(full));
         // A launch HIP refuses as it is issued throws naming its kernel, and the backend goes on.
         rocm_profile(*b).dispatch_chunk = 64;
@@ -6287,7 +6287,7 @@ void held_sums() {
     using clock = std::chrono::steady_clock;
     const auto seconds = [](clock::time_point t0) { return std::chrono::duration<double>(clock::now() - t0).count(); };
     // Each count of operations before the sum, the members' copies included, puts the first chunk's flush at another launch of it.
-    for (size_t k = 0; k <= 9; ++k) {
+    for (size_t k = 0; k <= 33; ++k) {
         const group_sums::Case cs = group_sums::make(2, width, seed++);
         start(cs);
         for (size_t m = 0; m < 2; ++m) work(m, k);
@@ -6304,7 +6304,7 @@ void held_sums() {
         require(bits(group_sums::oracle(cs, false)), "a held sum after " + std::to_string(k) + " operations is not the oracle's");
     }
     // 256 decode steps: work, the sum and more work in one submission a member, the sums' kernels in the runs around them.
-    // 16 adds before the stage copy are two runs of kMinRun, cut at the first chunk, and the sum with the 12 adds after it a third, so a sum launched outside the runs is the only kernel launched alone; four steps first build every run.
+    // 40 adds before the stage copy cut at the 32-op first chunk into one run, and the remaining 8 adds, the in-run kCopy stage copy, the sum and 12 adds form a second run; four steps first build every run.
     {
         const size_t steps = 256, warm = 4;
         const group_sums::Case cs = group_sums::make(2, width, seed++);
@@ -6316,7 +6316,7 @@ void held_sums() {
                 for (Backend* b : group) (void)b->take_runs();
                 direct_kernels = 0;
             }
-            for (size_t m = 0; m < 2; ++m) work(m, 16);
+            for (size_t m = 0; m < 2; ++m) work(m, 40);
             stage();
             c->sum_into(xs, 1, width);
             for (size_t m = 0; m < 2; ++m) work(m, 12);
@@ -6327,8 +6327,24 @@ void held_sums() {
         hooks(false);
         const auto runs = group[0]->take_runs();
         std::printf("  held sums over %zu steps: %zu runs launched, %zu built, %d kernels launched alone\n", steps, runs.first, runs.second, direct_kernels);
-        require(runs.first == 3 * steps && runs.second == 0 && direct_kernels == 0, "decode steps' sums held under graph runs did not launch in the runs around them");
+        require(runs.first == 2 * steps && runs.second == 0 && direct_kernels == 0, "decode steps' sums and stage copies held under graph runs did not launch in two runs a step");
         require(bits(at.start), "decode steps with their sums held under graph runs are not the oracle's");
+    }
+    // A peer flushed with the group at member 0's first chunk does not fire a second first-chunk flush of its own on the next 32 operations.
+    {
+        const group_sums::Case cs = group_sums::make(2, width, seed++);
+        start(cs);
+        work(0, 29);
+        work(1, 16);
+        stage();
+        c->sum_into(xs, 1, width);
+        work(0, 2);   // member 0 crosses kFirstChunk (32) and flushes both members
+        stream_kernels.clear();
+        hooks(true);
+        work(1, 32);
+        hooks(false);
+        require(stream_kernels.empty(), "a peer flushed by member 0's first chunk fired a second first-chunk flush");
+        require(bits(group_sums::oracle(cs, false)), "a peer flushed by member 0's first chunk lost its sum");
     }
     // A wrapped view dropped while a sum is held issues the held group before its own stream is waited for, so the wait does not run into the peer's timeout.
     {
@@ -6397,14 +6413,14 @@ void held_sums() {
             for (Backend* b : group) b->wait(b->submit());
             at.start = group_sums::oracle(at, false);
         };
-        // Under runs: seven adds leave with the stage copy at the first chunk, the sum and seven adds are one run, a copy ends it, and eight adds are the next run.
+        // Under runs: 31 adds leave with the stage copy at the 32-op first chunk, the sum and seven adds are one run, an overlapping self-copy ends it, and eight adds are the next run.
         const auto step = [&](bool runs) {
-            if (runs) work(0, 7);
+            if (runs) work(0, 31);
             stage();
             c->sum_into(xs, 1, width);
             work(0, runs ? 7 : 1);
             if (!runs) return;
-            group[0]->copy(*scratch[0], 0, *zero[0], 0, bytes);
+            group[0]->copy(*scratch[0], 4, *scratch[0], 0, bytes - 4);
             work(0, 8);
         };
         free_set_real = f.hipSetDevice;
@@ -6617,7 +6633,7 @@ void held_push() {
                     require(same(got[m], want[0]), "a pushed sum has the bits of the sum llmx_group_sum gives, run " + std::to_string(r) + " at width " + std::to_string(W) + ", " + std::to_string(s.nout) + " rows, member " + std::to_string(m));
             }
             if (&s != &shapes[0]) continue;
-            // Decode steps of 8 adds, the held product and its walk, and 8 adds more: the first 8 adds go out as their own run at the first-chunk flush (Runs).
+            // Decode steps of 32 adds, the held product and its walk, and 8 adds more: the first 32 adds go out as their own run at the first-chunk flush (Runs).
             // The walk's arguments follow only the parity half, so after four steps the walk and the adds after it are a second run on each member and none is built.
             {
                 const size_t steps = 64, warm = 4, width = 256;
@@ -6632,7 +6648,7 @@ void held_push() {
                     if (t == warm)
                         for (size_t m = 0; m < W; ++m) (void)d[m]->take_runs();
                     for (size_t m = 0; m < W; ++m) {
-                        for (int i = 0; i < 8; ++i) d[m]->add({scratch[m].get(), 0}, {zero[m].get(), 0}, width);
+                        for (int i = 0; i < 32; ++i) d[m]->add({scratch[m].get(), 0}, {zero[m].get(), 0}, width);
                         d[m]->matmul({quant::GGML_TYPE_Q8_0, {wb[m].get(), 0}}, {xb[m].get(), 0}, c->partial(m), s.nin, s.nout, 1, {}, Dtype::int8);
                     }
                     c->sum_in_place(1, s.nout);

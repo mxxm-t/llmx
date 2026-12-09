@@ -34,6 +34,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- Qwen4-35B-A3B Q8_0 `serve` decodes single requests 3.1% faster (145.0 to 149.5 tok/s) on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 `serve` decodes one request about 4% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
 
 - Qwen4-35B-A3B MTP decode runs 2.6 to 4.9% faster on two MI50s by keeping in-run D2D copies in cached graph runs ([GPU](docs/src/backends-gpu.md)).

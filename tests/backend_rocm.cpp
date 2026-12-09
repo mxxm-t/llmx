@@ -5964,111 +5964,6 @@ void hc_entry() {
     hc_take_pair(d, w, "llmx_hc_entry", nullptr);
 }
 
-// The late peer of hc_take_late: member 1's push waits on its stream for a host word, and rank 0's llmx_hc_join_q8 takes with a short timeout and tick.
-struct LatePeer {
-    unsigned long long timeout = 0, tick = 0;
-    uint64_t* word = nullptr;   // host memory, set to 1 to release member 1's push
-    int held = 0, patched = 0;
-    std::chrono::steady_clock::time_point at;   // when member 1's push was held
-};
-LatePeer late_peer;
-// A group kernel's arguments (collective_core.hpp, launch) are 72 bytes with the rank at 44; HcJoin (backend_core.hpp, its static_assert) is 232 with timeout, tick and rank at 208, 216 and 228.
-hipError_t late_launch(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, unsigned tx, unsigned ty, unsigned tz, unsigned shared, hipStream_t s, void** args, void** extra) {
-    if (extra && extra[0] == HIP_LAUNCH_PARAM_BUFFER_POINTER) {
-        uint8_t* a = (uint8_t*)extra[1];
-        const size_t size = *(const size_t*)extra[3];
-        unsigned rank = 0;
-        if (size == 72 && (std::memcpy(&rank, a + 44, 4), rank == 1)) {
-            hip_check(hip().hipStreamWaitValue64(s, late_peer.word, 1, hipStreamWaitValueGte, ~0ull), "hipStreamWaitValue64");
-            late_peer.at = std::chrono::steady_clock::now();
-            ++late_peer.held;
-        } else if (size == 232 && (std::memcpy(&rank, a + 228, 4), rank == 0)) {
-            std::memcpy(a + 208, &late_peer.timeout, 8);
-            std::memcpy(a + 216, &late_peer.tick, 8);
-            ++late_peer.patched;
-        }
-    }
-    return real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
-}
-
-// A late peer under llmx_hc_join_q8's 2 ms take: member 1's push is released at a delay bisected around member 0's deadline, so member 0's threads may give up on some slots and take others.
-// In every trial a member reports an error exactly where its streams or output hold a NaN and every other value is width 1's, and the trials give exact, failed and partly failed takes.
-void hc_take_late(std::vector<BackendPtr>& d, const HcRow& w, const HcRow::Run& one) {
-    if (d.size() < 2) {
-        std::cout << "backend-rocm: one device, so no late peer for llmx_hc_join_q8\n";
-        return;
-    }
-    HipFn& f = hip();
-    int khz = 0;
-    hip_check(f.hipDeviceGetAttribute(&khz, hipDeviceAttributeWallClockRate, used[0]), "hipDeviceGetAttribute");
-    late_peer.timeout = (unsigned long long)khz * 2;
-    late_peer.tick = std::max(1ull, (unsigned long long)khz / 100);
-    hip_check(f.hipHostMalloc((void**)&late_peer.word, sizeof(uint64_t), hipHostMallocCoherent), "hipHostMalloc");
-    const size_t E = w.E, R = w.R;
-    double lo = 0.0, hi = 8000.0;   // microseconds after the hold: lo gave an exact take, hi a failed one
-    int exact = 0, failed = 0, partial = 0, trial = 0;
-    for (; trial < 96 && !(exact && failed && partial && trial >= 16); ++trial) {
-        const double delay = trial == 0 ? lo : trial == 1 ? hi : (lo + hi) / 2;
-        std::unique_ptr<Collective> c = d[0]->join(raw(d, 2), 1, E);
-        require(c != nullptr, "two ROCm devices joined no collective for the late peer");
-        for (size_t m = 0; m < 2; ++m) d[m]->write(*c->partial(m).buffer, c->partial(m).offset * 4, (m ? w.p1 : w.p0).data(), E * 4);
-        HcRow::Ops ops[2] = {w.prepare(*d[0]), w.prepare(*d[1])};
-        *(volatile uint64_t*)late_peer.word = 0;
-        late_peer.held = late_peer.patched = 0;
-        late_peer.at = std::chrono::steady_clock::now();
-        f.hipModuleLaunchKernel = late_launch;
-        c->sum_in_place(1, E);
-        std::thread release([delay] {
-            const auto until = late_peer.at + std::chrono::nanoseconds((long long)(delay * 1000));
-            while (std::chrono::steady_clock::now() < until) {
-            }
-            host_store(late_peer.word, uint64_t(1));
-        });
-        int errors[2] = {0, 0};
-        HcRow::Run r[2];
-        for (size_t m = 0; m < 2; ++m) {
-            if (m) {
-                release.join();
-                f.hipModuleLaunchKernel = real_launch;
-            }
-            w.issue(*d[m], ops[m], CSlice(c->partial(m)), nullptr, false);
-            errors[m] += throws([&] { d[m]->sync(); });
-            errors[m] += throws([&] { r[m] = w.collect(*d[m], ops[m]); });
-            if (r[m].x.empty()) r[m] = w.collect(*d[m], ops[m]);
-            errors[m] += throws([&] { d[m]->raise(0); });
-        }
-        const std::string at = ", trial " + std::to_string(trial) + " at " + std::to_string(delay) + " us";
-        require(late_peer.held == 1 && late_peer.patched == 1, "the late peer held member 1's push once and shortened member 0's llmx_hc_join_q8 take once" + at);
-        bool nan_x = false, kept_x = false;
-        for (size_t m = 0; m < 2; ++m) {
-            bool nan = false, kept = true;
-            for (size_t i = 0; i < R; ++i) {
-                const bool n = std::isnan(r[m].x[i]);
-                nan = nan || n;
-                kept = kept && (n || std::memcmp(&r[m].x[i], &one.x[i], 4) == 0);
-                if (!m) nan_x = nan_x || n, kept_x = kept_x || !n;
-            }
-            for (size_t i = 0; i < E; ++i) {
-                const bool n = std::isnan(r[m].out[i]);
-                nan = nan || n;
-                kept = kept && (n || std::memcmp(&r[m].out[i], &one.out[i], 4) == 0);
-            }
-            require(kept, "every value of member " + std::to_string(m) + "'s streams and output that is not NaN is width 1's" + at);
-            require((errors[m] > 0) == nan, "member " + std::to_string(m) + " reports an error exactly where its streams or output hold a NaN" + at);
-        }
-        if (!errors[0]) ++exact, lo = delay;
-        else if (nan_x && kept_x) ++partial, (partial % 2 ? lo : hi) = delay;
-        else ++failed, hi = delay;
-        if (hi - lo < 1.0) lo = std::max(0.0, lo - 25.0), hi += 25.0;
-    }
-    f.hipModuleLaunchKernel = real_launch;
-    (void)f.hipHostFree(late_peer.word);
-    late_peer.word = nullptr;
-    require(exact && failed && partial, "a late peer's trials gave " + std::to_string(exact) + " exact, " + std::to_string(failed) + " failed and " + std::to_string(partial) + " partly failed takes, not each at least once");
-    std::cout << "backend-rocm: a late peer under llmx_hc_join_q8's take: " << trial << " trials, " << exact << " exact, " << failed << " failed, " << partial
-              << " partly failed, each error exactly where a NaN is and every other value width 1's\n";
-}
-
 // llmx_hc_join_q8, a Q8_0 row's pending join, the inject and a pair's take, run in llmx_hc_mix_q8's stream blocks, at 4 x 2048 low 256 as Qwen4's Q8_0 decode mixes.
 // Width 1 gives the chain's bits; width 2 is hc_take_pair's checks with this kernel.
 void hc_join_q8() {
@@ -6091,8 +5986,33 @@ void hc_join_q8() {
             "a held inject and a Q8_0 mix of 4 x 2048 low 256 are one llmx_hc_join_q8 launch at width 1; ran" + HcRow::names(one));
     require(same(one.x, chain.x) && same(one.out, chain.out) && same(one.low, chain.low) && same(one.injg, chain.injg), "llmx_hc_join_q8 at width 1 gives the chain's streams, output, low rows and inject gates");
     std::cout << "backend-rocm: llmx_hc_join_q8 at width 1 is one launch with the chain's bits\n";
-    hc_take_pair(d, w, "llmx_hc_join_q8", "llmx_hc_mix_q8");
-    hc_take_late(d, w, one);
+    if (d.size() < 2) {
+        std::cout << "backend-rocm: one device, so no width-2 llmx_hc_join_q8 check\n";
+        return;
+    }
+    auto bb1 = d[1]->adopt(w.blk.data(), w.E * 4);
+    (void)w.run(*d[1], {bb1.get(), 0}, nullptr, false);   // warm member 1's join_dim_
+    std::unique_ptr<Collective> c = d[0]->join(raw(d, 2), 1, w.E);
+    require(c != nullptr, "two ROCm devices joined no collective for llmx_hc_join_q8");
+    if (!c) return;
+    for (size_t m = 0; m < 2; ++m) d[m]->write(*c->partial(m).buffer, c->partial(m).offset * 4, (m ? w.p1 : w.p0).data(), w.E * 4);
+    HcRow::Ops ops[2] = {w.prepare(*d[0]), w.prepare(*d[1])};
+    for (size_t m = 0; m < 2; ++m) (void)rocm_take_launches(*d[m]);
+    c->sum_in_place(1, w.E);
+    std::map<std::string, size_t> pre[2];
+    for (size_t m = 0; m < 2; ++m) {
+        pre[m] = rocm_take_launches(*d[m]);
+        w.issue(*d[m], ops[m], CSlice(c->partial(m)), nullptr, false);
+    }
+    for (size_t m = 0; m < 2; ++m) {
+        HcRow::Run r = w.collect(*d[m], ops[m]);
+        for (const auto& kv : pre[m]) r.ran[kv.first] += kv.second;
+        require(HcRow::launched(r, "llmx_group_sum") == 1 && HcRow::launched(r, "llmx_hc_join_q8") == 1 && !HcRow::launched(r, "llmx_group_push") && !HcRow::launched(r, "llmx_group_take") && !HcRow::launched(r, "llmx_inject_streams"),
+                "width-2 Q8_0 HC runs llmx_group_sum then llmx_hc_join_q8 on member " + std::to_string(m) + "; ran" + HcRow::names(r));
+        require(same(r.x, one.x) && same(r.out, one.out) && same(r.low, one.low) && same(r.injg, one.injg),
+                "width-2 llmx_group_sum + llmx_hc_join_q8 gives width 1's bytes on member " + std::to_string(m));
+    }
+    std::cout << "backend-rocm: llmx_hc_join_q8 at width 2 follows llmx_group_sum with width 1's bits\n";
 }
 
 // Kernels that reached HIP, by stream, for the held sums' check: a direct launch counts one and a graph launch its exec's kernels.

@@ -5373,44 +5373,20 @@ __device__ inline float hc_chain_f4(const float* u, const float* v, unsigned n, 
     }
     return (s0 + s2) + (s1 + s3);
 }
-// The slow polling path of a take, reading wall_clock() once per thread only where a peer's slot is still armed.
-__device__ inline unsigned hc_take_wait(const GroupPeers* p, GroupSignal* self, float* slot,
-                                        unsigned long long timeout, unsigned long long tick,
-                                        int* failed, bool dead, unsigned first, unsigned i,
-                                        unsigned long long& deadline, unsigned long long& next) {
-    unsigned u = dead ? kGroupQuiet : first;
-    if (__builtin_expect(u == kGroupArmed, 0)) {
-        if (!next) {
-            const unsigned long long now = (unsigned long long)wall_clock();
-            deadline = timeout ? now + timeout : ~0ull;
-            next = now + tick;
-        }
-        do {
-            for (unsigned c = 0; c < kGroupSpinChecks && u == kGroupArmed; ++c) u = *(const volatile unsigned*)(slot + i);
-            if (u == kGroupArmed && group_stop(p, self, deadline, tick, &next, failed)) u = kGroupQuiet;
-        } while (u == kGroupArmed);
-        if (atomic_load_relaxed_system(&self->abort)) {
-            atomic_store_relaxed_block(failed, 1);
-            u = kGroupQuiet;
-        }
-    }
-    return u;
-}
 #endif
 // One column of four streams' Q8_0 mix on two split grid barriers (port.h grid_arrive/grid_wait/acquire_sync), with hc_mix<1>'s bits: the stream and norm blocks norm, a down row a wave, a block an output twin block of each stream.
 // Down and up weight loads issue right after each barrier's arrive to overlap the wait; under J (llmx_hc_join_q8), xw stores, split slot re-arm and the inject gate chains run in phase 3 beside up (docs/src/backends-gpu.md).
 template <bool J>
-__device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcJoin* jn) {
+__device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcRows* jn) {
 #if GPU_WAVE == 64
     constexpr unsigned H = 4;
     constexpr int NS = 8;   // 256 blocks at dim 2048
     __shared__ float lds[kThreads];
     __shared__ __attribute__((aligned(16))) signed char lq[kHcMaxLow];
     __shared__ float ld[kHcMaxLow / 32];
-    [[maybe_unused]] __shared__ int failed;   // the join's alone
     const unsigned G = gridDim.x, B = blockIdx.x, t = threadIdx.x, lane = t % 64, wv = t / 64;
     constexpr unsigned NX = gpu_shape::kHcQ8NormBlocks, NQ = (H + NX) / H, KQ = kHcJoinA / NQ;
-    static_assert(KQ == 1 && NX >= 8, "one value a thread and at least 8 norm blocks for split slot re-arm");
+    static_assert(KQ == 1, "one value a thread");
     const unsigned E = a.dim, L = a.lowr, R = H * E, blocks = R / 32, DB = G - H - NX;
     // Blocks 0 to 3 are the stream blocks, the next NX blocks norm a part of a stream each, and block B from H + NX takes down-first role B - H - NX; a stream block keeps the role of block DB + s.
     const unsigned RB = B < H ? B + DB : B < H + NX ? 0xffffffffu : B - H - NX;
@@ -5422,20 +5398,15 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcJoin* jn) {
     if constexpr (J) pf = GPU_CODE_PREFETCH_TO(llmx_hc_join_q8_stop, norm ? 0xffffffffu : (B - H - NX) + DB * t, 1024u);
     else pf = GPU_CODE_PREFETCH_TO(llmx_hc_mix_q8_stop, norm ? 0xffffffffu : (B - H - NX) + DB * t, 1024u);
     // A norm block recomputes its stream's sum of squares on block_sum's tree, over lds_sync barriers that do not wait on the loads in flight, and twins value t + q * kThreads.
-    [[maybe_unused]] float xj = 0.0f;   // the join's value t + q * kThreads, written to x in phase 3 once every stream block has finished reading x
+    [[maybe_unused]] float xj = 0.0f;   // the inject's value t + q * kThreads, written to x in phase 3 once every stream block has finished reading x
     if (norm) {
         const unsigned s0 = B % H, q = B / H;
         const float* xs = a.x + s0 * E;
         const float* ws = a.norm_w + s0 * E;
         float xv[kHcJoinA];
-        // Under the join every block of the stream takes all its values, so each squares the joined values in the chain's order; the take is sound per block, and any block whose take failed fails the group.
+        const float nw = t + q * kThreads < E ? ws[t + q * kThreads] : 0.0f;
         if constexpr (J) {
             float bv[kHcJoinA];
-            unsigned ta[kHcJoinA];
-            if (t == 0) failed = 0;
-            const GroupPeers* const peers = jn->peers;
-            float* const slot = peers ? peers->stage[jn->rank] + jn->half_at + (1u - jn->rank) * jn->cap : nullptr;
-            GroupSignal* const self = peers ? (GroupSignal*)peers->signal[jn->rank] : nullptr;
             const float wgt = 2.0f * (1.0f / (1.0f + expf(-(jn->gin[s0] / (float)H))));
 #pragma unroll
             for (unsigned k = 0; k < kHcJoinA; ++k) {
@@ -5443,29 +5414,19 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcJoin* jn) {
                 if (i < E) {
                     bv[k] = jn->blk[i];
                     xv[k] = xs[i];
-                    ta[k] = slot ? atomic_load_relaxed_device((const unsigned*)(slot + i)) : 0u;
                 }
             }
-            int d0 = 0;
-            if (slot && lane == 0) d0 = atomic_load_relaxed_system(&self->abort) ? 1 : 0;
-            const bool dead = __shfl(d0, 0) != 0;
-            lds_sync();
-            if (lane == 0 && dead) atomic_store_relaxed_block(&failed, 1);
-            unsigned long long deadline = 0, next = 0;
+            schedule_barrier();
 #pragma unroll
-            for (unsigned k = 0; k < kHcJoinA; ++k) {
-                const unsigned i = t + k * kThreads;
-                if (i < E) {
-                    const float b = slot ? (bv[k] + __uint_as_float(hc_take_wait(peers, self, slot, jn->timeout, jn->tick, &failed, dead, ta[k], i, deadline, next))) : bv[k];
-                    xv[k] = fmaf(b, wgt, xv[k]);
-                }
-            }
+            for (unsigned k = 0; k < kHcJoinA; ++k)
+                if (t + k * kThreads < E) xv[k] = fmaf(bv[k], wgt, xv[k]);
         } else {
 #pragma unroll
             for (unsigned k = 0; k < kHcJoinA; ++k) {
                 const unsigned i = t + k * kThreads;
                 if (i < E) xv[k] = xs[i];
             }
+            schedule_barrier();
         }
         float s = 0.0f;
 #pragma unroll
@@ -5478,7 +5439,6 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcJoin* jn) {
         const float ss = lds[0];
         lds_sync();
         const float r = 1.0f / sqrtf(ss / (float)E + a.eps);
-        const float nw = t + q * kThreads < E ? ws[t + q * kThreads] : 0.0f;
         if (t == 0 && q == 0) a.rr[s0] = r;
         float xq = xv[0];
 #pragma unroll
@@ -5532,13 +5492,9 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcJoin* jn) {
     }
     if (wv == 0) grid_wait(a.bar, 2 * G);
     acquire_sync();
-    // Phase 3: norm blocks write joined xw, 8 idle norm blocks re-arm the peer slot, and stream blocks compute injg beside up.
+    // Phase 3: norm blocks write injected xw and stream blocks compute injg beside up.
     if constexpr (J) {
         if (norm && t + (B / H) * kThreads < E) jn->xw[(B % H) * E + t + (B / H) * kThreads] = xj;
-        if (B >= H && B < H + 8u && jn->peers) {
-            unsigned* const slot = (unsigned*)(jn->peers->stage[jn->rank] + jn->half_at + (1u - jn->rank) * jn->cap);
-            for (unsigned i = (B - H) * kThreads + t; i < E; i += 8u * kThreads) slot[i] = kGroupArmed;
-        }
     }
     if (stream) {
         if ((R % 256u == 0u) && (((unsigned long long)a.inj | (unsigned long long)a.normed) & 15ull) == 0ull) {
@@ -5599,9 +5555,6 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcJoin* jn) {
         }
     }
     lds_sync();
-    // A failed take turns the group to its failure path, as llmx_hc_join_q4_k's does.
-    if constexpr (J)
-        if (t == 0 && norm && jn->peers && failed) group_failed(jn->peers, (int)jn->members, (int)jn->rank);
     if (t == 0 && atomicAdd(a.bar + 1, 1u) == G - 1) {
         atomicExch(a.bar, 0u);
         atomicExch(a.bar + 1, 0u);
@@ -5736,7 +5689,7 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* blk, con
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q8(HcMix a) { hc_mix_q8<false>(a, nullptr); }
 GPU_CODE_STOP(llmx_hc_mix_q8_stop)
 // The same column with the pending join in its stream blocks (backend_core.hpp, hyper_mix's joins).
-extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_join_q8(HcJoin a) { hc_mix_q8<true>(a.m, &a); }
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_join_q8(HcRows a) { hc_mix_q8<true>(a.m, &a); }
 GPU_CODE_STOP(llmx_hc_join_q8_stop)
 // Two to gpu_shape::kHcQ8Rows such columns a launch, with or without their pending inject (backend_core.hpp, hyper_mix).
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q8c(HcRows a) { hc_mix_q8c(a.m, a.blk, a.gin, a.xw); }

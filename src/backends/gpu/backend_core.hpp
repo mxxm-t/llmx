@@ -2603,9 +2603,9 @@ public:
         const Kernel jk = q8 ? kHcJoinQ8 : wide ? kHcJoinQ4K16 : kHcJoinQ4K;
         const bool joins = q8 ? hc_q8_fits && dim % kThreads == 0 && dim <= 8 * kThreads && kernels_[jk] && hc_resident(jk, bgrid(1)) : streams == 4 && dcl == 32 && ucl == 8 && low_rank / type_kernels(m.up.type)->twin->block_values * type_kernels(m.up.type)->twin->row_lanes <= 8 &&
                            dim % kThreads == 0 && dim <= 8 * kThreads && grid(1) >= 4 && kernels_[jk] && hc_resident(jk, grid(1));
-        if (joins) entry_mixes_ = true, join_dim_ = dim;
+        if (joins) { if (!q8) entry_mixes_ = true; join_dim_ = dim; }
         std::optional<Pending> jp;
-        if (joins && rows == 1 && pending_ && pending_->inject && pending_->dst == f32(x) && pending_->streams == streams && pending_->dim == dim && (!pending_->take || pending_->take->members == 2)) {
+        if (joins && rows == 1 && pending_ && pending_->inject && pending_->dst == f32(x) && pending_->streams == streams && pending_->dim == dim && (!pending_->take || (!q8 && pending_->take->members == 2))) {
             // The pending join leaves before the allocation, whose held fill would issue it first and leave the launch nothing to take.
             jp = pending_;
             pending_.reset();
@@ -2643,10 +2643,12 @@ public:
                 launch(kHcWideUpMix, (unsigned)(dim / 32), ys, Args(a), 1, 512);
             } else if (build(n) == kHcMixQ8C) {
                 launch(kHcMixQ8C, bgrid(n), 1, Args(HcRows{a, jp ? jp->block : nullptr, jp ? jp->gate : nullptr, jp ? jp->dst : nullptr}));
+            } else if (jp && q8) {
+                launch(kHcJoinQ8, bgrid(n), 1, Args(HcRows{a, jp->block, jp->gate, jp->dst}));
             } else if (jp) {
                 const TakeDesc* k = jp->take ? &*jp->take : nullptr;
                 const HcJoin j{a, k ? k->own : jp->block, jp->gate, jp->dst, k ? k->peers : nullptr, k ? k->half_at : 0, k ? k->cap : 0, k ? k->timeout : 0, k ? k->tick : 0, k ? 2u : 1u, k ? (unsigned)k->rank : 0u};
-                launch(jk, q8 ? bgrid(n) : grid(n), 1, Args(j));
+                launch(jk, grid(n), 1, Args(j));
                 if (k) take_status_ = k->status;
             } else {
                 launch(build(n), bgrid(n), 1, Args(a));

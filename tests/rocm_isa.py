@@ -24,7 +24,7 @@ MIXES, MIX_BUNDLES = ["llmx_hc_mix_q8", "llmx_hc_join_q8", "llmx_hc_mix_q8c"], [
 # Wide multi-row Q8_0 hyper-connection kernels (16 to 128 columns), no scratch and no spill.
 HC_WIDE = ["llmx_hc_wide_prep", "llmx_hc_wide_injg", "llmx_hc_wide_down", "llmx_hc_wide_up_mix"]
 # The mixes that take a pending inject keep their spilled scalar registers in vector lanes, so they are held to no scratch and no vector spill alone.
-LANE_SPILLS = ["llmx_hc_join_q8", "llmx_hc_mix_q8c"]
+LANE_SPILLS = ["llmx_hc_mix_q8c"]
 # The 64-lane targets, the only ones its body is built for.
 MIX_TARGETS = ["gfx906", "gfx942"]
 # A routed tile thread writes its four adjacent outputs of a row as one 16-byte store, one a row it holds (4 in a tile, 2 in a mid), beside the scalar twin (kernels/int16.gpu, quad_store).

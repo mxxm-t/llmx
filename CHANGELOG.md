@@ -10,7 +10,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
-- `--numerics exact|relaxed` (default `exact`) keeps exact F32 sum order and gates the BF16 wide prompt tile behind `relaxed` ([precision](docs/PRECISION.md)).
+- `--numerics relaxed` runs BF16 prompts up to 2.3x faster on ROCm; the default `exact` keeps exact F32 sums ([precision](docs/PRECISION.md)).
 - Qwen4's updated official MTP head loads as published; about 1.5x decode on code ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - MI50 runs its gfx906 kernel set by default with the same results, and `--kernels generic` turns it off ([USAGE](docs/USAGE.md)).
 - At int8 on MI50, Qwen4 Q4_K matrices are repacked in place for faster decode ([Q4_K repack](docs/src/backends-gpu.md#q4_k-repack)).
@@ -65,7 +65,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A tensor group keeps a lookup table on its cards, whole or split by rows, in place of reading it from the file ([TENSOR-SPLIT](docs/TENSOR-SPLIT.md)).
 - `--lookup-storage auto` tries the devices again at the default prompt chunk before it reads a table from its file ([usage](docs/USAGE.md)).
 - ROCm decodes Qwen4 and DeepSeek-V4.1 in graph runs again, which an embedding of several ids a row had turned off ([Runs](docs/src/backends-gpu.md)).
-- Inkling-2-Mini encodes images up to about 5.8x faster on ROCm ([tuning](docs/DEVICE-TUNING.md)).
+- Inkling-2-Mini encodes a 1080p image on one MI50 under ROCm in 1.83 s, not 12.29 s, 1 s less with `--numerics relaxed` ([tuning](docs/DEVICE-TUNING.md)).
 - Prompts at 16k context on the MI50 (gfx906) run about 2% faster on ROCm ([kernel](docs/src/backends-gpu.md)).
 - ROCm decode of Qwen 3.5-family models on MI50 is up to 1% faster, with earlier products in the delta step ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - On MI50, small Q4_K expert groups do less work during prompt processing ([GPU kernels](docs/src/backends-gpu.md)).
@@ -90,8 +90,6 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Activation twins, and prompt RMS norms that write one, run faster on ROCm ([device tuning](docs/DEVICE-TUNING.md#measured-prefill-facts-with-sources)).
 - ROCm decode launches its kernels in graph runs, tensor-group sums included ([ROCm](docs/ROCM.md#execution-and-graph-strategy)).
 - On CUDA and ROCm the server copies evicted KV to host memory beside decode, about 2% faster at 16 streams ([server](docs/src/server.md)).
-- BF16 prompts of 32 tokens or more run up to 2.3x faster on ROCm, halving Inkling-2-Mini image encode on an MI50 ([device tuning](docs/DEVICE-TUNING.md)).
-- Inkling-2-Mini encodes a 1080p image on one MI50 under ROCm in 0.91 s instead of 1.14 s, ahead of Vulkan ([device tuning](docs/DEVICE-TUNING.md)).
 - A tensor width that does not divide a model's vocabulary splits the head's rows unevenly instead of refusing ([TENSOR-SPLIT](docs/TENSOR-SPLIT.md)).
 - Greedy server requests, `ignore_eos` ones too, take their tokens from the device's argmax ([server](docs/SERVER.md#device-argmax)).
 - Greedy `generate` and a server on a tensor group queue the next decode step before reading the last one ([generate](docs/src/inference-generate.md)).

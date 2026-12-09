@@ -978,7 +978,7 @@ inline void delta_step_bits(Backend& g, const DeviceCaps& caps, const Launches& 
     struct Shape {
         size_t hk, hv, kd, vd, nin;
     };
-    const Shape shapes[] = {{16, 48, 128, 128, 2560}, {8, 24, 128, 128, 2560}, {4, 12, 128, 128, 640}, {2, 6, 128, 128, 640}, {4, 4, 64, 64, 512},
+    const Shape shapes[] = {{16, 48, 128, 128, 2560}, {8, 24, 128, 128, 2560}, {8, 16, 128, 128, 2048}, {4, 12, 128, 128, 640}, {2, 6, 128, 128, 640}, {4, 4, 64, 64, 512},
                             {2, 6, 128, 64, 512},     {2, 4, 96, 128, 512},     {3, 6, 4, 4, 256},    {1, 2, 36, 8, 256},   {2, 4, 132, 64, 256},
                             {2, 4, 64, 130, 256},     {2, 4, 64, 66, 256}};
     // Each case is its views' (rows, history) pairs; the last view of a case of several reads slot 0 and writes slot 2, as a verify does.
@@ -1066,11 +1066,14 @@ inline void delta_step_bits(Backend& g, const DeviceCaps& caps, const Launches& 
                 // Views of one row each at 128 wide heads take the row kernel on 64-lane waves (backend_core.hpp delta_row), every other step the twin.
                 const bool row = rows == views_at.size() && sp.kd == 128 && sp.vd == 128 && caps.subgroup_size == 64;
                 // Alpha and beta of every type and class take the fused step, read from the base's products where it has no order of its own for them (backend_core.hpp delta_form).
-                // Views of several rows take the fused step only where its blocks, one a (view, V head), fill half the compute units.
-                if (rows > views_at.size() && 2 * views_at.size() * sp.hv < caps.compute_units) holds = false;
-                require(!base.count("llmx_delta_step"), "the base's delta_step launches no fused kernel, " + at);
-                require(fused.count("llmx_delta_step") + fused.count("llmx_delta_step_row") == (holds ? 1u : 0u), std::string(holds ? "delta_step is one fused launch, " : "a step outside the limits runs the base's ops, ") + at);
+                // Views of several rows take llmx_delta_step where one block a (view, V head) fills half the compute units, or llmx_delta_step_split (V split in 32-column blocks) where that reaches half the compute units.
+                const bool split = holds && rows > views_at.size() && sp.vd >= 64 && sp.vd % 32 == 0 && 2 * views_at.size() * sp.hv < caps.compute_units &&
+                                   2 * views_at.size() * sp.hv * (sp.vd / 32) >= caps.compute_units && views_at.size() * (sp.hk + sp.hv) <= 4096;
+                if (rows > views_at.size() && 2 * views_at.size() * sp.hv < caps.compute_units && !split) holds = false;
+                require(!base.count("llmx_delta_step") && !base.count("llmx_delta_step_split"), "the base's delta_step launches no fused kernel, " + at);
+                require(fused.count("llmx_delta_step") + fused.count("llmx_delta_step_row") + fused.count("llmx_delta_step_split") == (holds ? 1u : 0u), std::string(holds ? "delta_step is one fused launch, " : "a step outside the limits runs the base's ops, ") + at);
                 require(fused.count("llmx_delta_step_row") == (holds && row ? 1u : 0u), std::string(holds && row ? "one-row views at 128 wide heads take llmx_delta_step_row, " : "a step outside the row kernel's shape does not launch it, ") + at);
+                require(fused.count("llmx_delta_step_split") == (holds && split ? 1u : 0u), std::string(holds && split ? "multi-row steps under half the compute units at vd >= 64 take llmx_delta_step_split, " : "a step outside the split kernel's shape does not launch it, ") + at);
                 if (holds) require(!fused.count("llmx_gated_delta_rule_short") && !fused.count("llmx_causal_conv_silu") && !fused.count("llmx_gated_rms_norm"), "the fused step runs no chain op, " + at);
                 require(same(read(g, *arm[0].raw, rows * C), read(g, *arm[1].raw, rows * C)), "the qkv rows are the base's, " + at);
                 require(same(read(g, *arm[0].gate, rows * V), read(g, *arm[1].gate, rows * V)), "the gate rows are the base's, " + at);
@@ -1095,7 +1098,7 @@ inline void delta_step_bits(Backend& g, const DeviceCaps& caps, const Launches& 
         launches(g);
         g.delta_step(d, {mb.get(), 0}, E, rows, 0, many.data(), rows, RowRuns{each.data(), rows}, Dtype::int8);
         const auto ran = launches(g);
-        require(!ran.count("llmx_delta_step") && !ran.count("llmx_delta_step_row"), "a step of 65 views runs the base's ops, " + shape);
+        require(!ran.count("llmx_delta_step") && !ran.count("llmx_delta_step_row") && !ran.count("llmx_delta_step_split"), "a step of 65 views runs the base's ops, " + shape);
     }
     delta_step_row_bits(g, caps, launches, require);
 }

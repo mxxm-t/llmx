@@ -121,6 +121,16 @@ infer::Placement tensor_placement() {
     return result;
 }
 
+struct CountingCopyBackend final : backend::CpuBackend {
+    CountingCopyBackend() { set_threads(1); }
+    size_t copies = 0;
+
+    void copy(backend::Buffer& dst, size_t dst_off, const backend::Buffer& src, size_t src_off, size_t bytes) override {
+        ++copies;
+        backend::CpuBackend::copy(dst, dst_off, src, src_off, bytes);
+    }
+};
+
 struct FailAfterDelta final : backend::CpuBackend {
     FailAfterDelta() { set_threads(1); }
     bool fail_after_delta = false;
@@ -169,6 +179,70 @@ void history_checks(const infer::ModelWeights& weights, backend::BackendPtr back
             compare(logits(ctx, 0, prompt.size() - target, vocab),
                     slice_rows(expected, vocab, target, prompt.size() - target), name + " marked continuation");
         }
+    }
+}
+
+void direct_save_copy_checks(const infer::ModelWeights& weights, const std::vector<uint32_t>& prompt,
+                             const std::vector<float>& expected, size_t vocab, const std::string& name) {
+    const size_t split = prompt.size() / 2;
+    const size_t target = std::min(prompt.size(), split + 2);
+    auto run_one = [&](bool with_mark) {
+        auto b = std::make_shared<CountingCopyBackend>();
+        infer::Model model(weights, b, model_options(1, 0, 1, prompt.size()));
+        infer::Sequence seq = model.make_sequence();
+        infer::ExecContext ctx;
+        infer::BatchEntry head{&seq, prompt.data(), split, false};
+        head.extent = prompt.size();
+        model.forward(ctx, &head, 1);
+        if (with_mark && !model.mark(seq)) throw std::runtime_error(name + ": direct-save mark refused");
+        b->copies = 0;
+        infer::BatchEntry tail{&seq, prompt.data() + split, prompt.size() - split, true};
+        tail.every_logits = true;
+        tail.extent = prompt.size();
+        model.forward(ctx, &tail, 1);
+        const size_t n_copies = b->copies;
+        if (with_mark) {
+            if (model.retract(seq, target) != target)
+                throw std::runtime_error(name + ": direct-save retract did not reach requested prefix");
+            if (target < prompt.size()) {
+                infer::BatchEntry rem{&seq, prompt.data() + target, prompt.size() - target, true};
+                rem.every_logits = true;
+                rem.extent = prompt.size();
+                model.forward(ctx, &rem, 1);
+                compare(logits(ctx, 0, prompt.size() - target, vocab),
+                        slice_rows(expected, vocab, target, prompt.size() - target), name + " direct-save continuation");
+            }
+        }
+        return n_copies;
+    };
+    const size_t unmarked = run_one(false);
+    const size_t marked = run_one(true);
+    if (marked != unmarked)
+        throw std::runtime_error(name + ": marked single-entry pass issued " + std::to_string(marked) +
+                                 " copies vs " + std::to_string(unmarked) + " unmarked");
+    // Multi-entry batch with one marked and one unmarked sequence uses the fallback copy path and still replays cleanly.
+    auto b = std::make_shared<CountingCopyBackend>();
+    infer::Model model(weights, b, model_options(2, 0, 1, prompt.size()));
+    infer::Sequence a = model.make_sequence(), c = model.make_sequence();
+    infer::ExecContext ctx;
+    infer::BatchEntry heads[2] = {{&a, prompt.data(), split, false}, {&c, prompt.data(), split, false}};
+    heads[0].extent = heads[1].extent = prompt.size();
+    model.forward(ctx, heads, 2);
+    if (!model.mark(a)) throw std::runtime_error(name + ": batched mark refused");
+    infer::BatchEntry tails[2] = {{&a, prompt.data() + split, prompt.size() - split, true},
+                                  {&c, prompt.data() + split, prompt.size() - split, true}};
+    tails[0].every_logits = tails[1].every_logits = true;
+    tails[0].extent = tails[1].extent = prompt.size();
+    model.forward(ctx, tails, 2);
+    if (model.retract(a, target) != target)
+        throw std::runtime_error(name + ": batched mark retract did not reach requested prefix");
+    if (target < prompt.size()) {
+        infer::BatchEntry rem{&a, prompt.data() + target, prompt.size() - target, true};
+        rem.every_logits = true;
+        rem.extent = prompt.size();
+        model.forward(ctx, &rem, 1);
+        compare(logits(ctx, 0, prompt.size() - target, vocab),
+                slice_rows(expected, vocab, target, prompt.size() - target), name + " batched mark continuation");
     }
 }
 
@@ -1614,6 +1688,8 @@ int main(int argc, char** argv) {
                 std::cout << "case " << name << ": two-CPU split" << std::endl;
                 cpu_layer_split_checks(weights, prompt, hf_full, model.n_vocab(), name);
                 continued_split_checks(weights, prompt, hf_sliced, field(root, "slice_lengths"), item, model.n_vocab(), name);
+                std::cout << "case " << name << ": direct-save zero-copy and batched mark parity" << std::endl;
+                direct_save_copy_checks(weights, prompt, hf_full, model.n_vocab(), name);
                 std::cout << "case " << name << ": failure after GDN write, marked rollback" << std::endl;
                 failed_marked_delta_rollback_checks(weights, prompt, hf_full, model.n_vocab(), name);
             }

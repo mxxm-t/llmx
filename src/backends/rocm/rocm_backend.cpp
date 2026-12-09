@@ -164,6 +164,9 @@ BackendPtr make_rocm_backend(int device, bool diagnostics) { return std::make_sh
 std::map<std::string, size_t> rocm_take_launches(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_launches(); }
 void rocm_route_only(Backend& backend, std::string build) { dynamic_cast<RocmBackend&>(backend).route_only(std::move(build)); }
 void rocm_delay_launches(Backend& backend, std::chrono::microseconds delay) { dynamic_cast<RocmBackend&>(backend).delay_launches(delay); }
+void rocm_barrier_timeout(Backend&, std::chrono::milliseconds) {}
+void rocm_device_shared(Backend&, bool) {}
+uint64_t rocm_grid_timeout(Backend&) { return 0; }
 void rocm_sole_twin(Backend& backend, CSlice x, size_t values) { dynamic_cast<RocmBackend&>(backend).sole_twin(x, values); }
 
 DeviceProfile& rocm_profile(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).profile(); }

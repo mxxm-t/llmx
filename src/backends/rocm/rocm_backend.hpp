@@ -25,6 +25,12 @@ std::map<std::string, size_t> rocm_take_launches(Backend& backend);
 void rocm_route_only(Backend& backend, std::string build);
 // A diagnostics ROCm backend sleeps `delay` between each timed op's start event and its launch: the tests' witness that a host falling behind its device shows as idle, not as op time.
 void rocm_delay_launches(Backend& backend, std::chrono::microseconds delay);
+// A ROCm backend's grid barriers give up after `timeout` rather than the runtime's 30 s: the tests' deadline for a grid whose blocks are never all resident.
+void rocm_barrier_timeout(Backend& backend, std::chrono::milliseconds timeout);
+// Takes `shared` as the answer of whether another process has queues on the backend's device, in place of the backend's own reading of it, which then stops: the tests' sharing on a device they hold alone.
+void rocm_device_shared(Backend& backend, bool shared);
+// The deadline in device wall-clock ticks the backend's grid barriers wait under once its queued work has run, read back from the device, 0 for none.
+uint64_t rocm_grid_timeout(Backend& backend);
 // Marks the kept twin of the `values` floats at x as their only whole copy, as a striped norm leaves them: the tests' witness that a product missing it throws and that no other twin evicts it.
 void rocm_sole_twin(Backend& backend, CSlice x, size_t values);
 

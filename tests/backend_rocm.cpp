@@ -3921,6 +3921,84 @@ std::string tile256_halves(Backend& g) {
     return hand ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile256_h";
 }
 
+// A stream on one compute unit, so a grid wider than the blocks one unit holds is never resident at once.
+hipError_t one_unit_stream(hipStream_t* s, unsigned) {
+    using MaskFn = hipError_t (*)(hipStream_t*, uint32_t, const uint32_t*);
+    const uint32_t mask = 1u;
+    return reinterpret_cast<MaskFn>(hip_symbol("hipExtStreamCreateWithCUMask"))(s, 1, &mask);
+}
+
+// The grid barrier deadline is armed only while another process has queues on the device: alone its guard holds no deadline, and it arms and disarms in stream order as the answer flips.
+void barrier_arming() {
+    BackendPtr t = make_rocm_backend(used[0]);
+    Backend& g = *t;
+    rocm_device_shared(g, false);
+    require(rocm_grid_timeout(g) == 0, "barrier arming: a device no other process shares leaves the grid barriers without a deadline");
+    rocm_device_shared(g, true);
+    const uint64_t armed = rocm_grid_timeout(g);
+    require(armed != 0, "barrier arming: a device another process shares gives the grid barriers a deadline");
+    rocm_device_shared(g, false);
+    require(rocm_grid_timeout(g) == 0, "barrier arming: the deadline goes when the device is no longer shared");
+    rocm_device_shared(g, true);
+    require(rocm_grid_timeout(g) == armed, "barrier arming: the same deadline returns when the device is shared again");
+    std::cout << "backend-rocm: the grid barrier deadline is 0 on a device held alone and " << armed << " ticks while shared, armed and disarmed as sharing flips\n";
+}
+
+// A grid barrier whose blocks cannot all be resident, as when another process holds the device's compute units, ends at its deadline with an error naming it instead of waiting forever.
+// The stream holds one unit while the caps claim eight times the device's, so the 8-row llmx_hc_mix_q8c launch of 96 blocks passes the resident check and its barrier never fills; the device is taken as shared, which arms the deadline.
+void barrier_deadline() {
+    if (rocm_device(used[0]).caps.subgroup_size != 64 || !hip_symbol("hipExtStreamCreateWithCUMask")) {
+        std::cout << "backend-rocm: barrier deadline skipped, no 64-lane wave or no compute unit masks\n";
+        return;
+    }
+    const auto made = hip().hipStreamCreateWithFlags;
+    hip().hipStreamCreateWithFlags = one_unit_stream;
+    BackendPtr t = make_rocm_backend(used[0]);
+    hip().hipStreamCreateWithFlags = made;
+    Backend& g = *t;
+    rocm_caps(g).compute_units *= 8;
+    rocm_barrier_timeout(g, std::chrono::milliseconds(100));
+    rocm_device_shared(g, true);
+    std::atomic<bool> done{false};
+    std::string error;
+    std::map<std::string, size_t> launched;
+    std::thread run([&] {
+        try {
+            const size_t streams = 4, dim = 2048, low = 256, width = streams * dim, rows = 8, nout = 64;
+            const std::vector<uint8_t> down = q8_matrix(width, low, 151), up = q8_matrix(low, width, 152), head = q8_matrix(dim, nout, 153);
+            const std::vector<float> x = row_classes::values(rows * width, 154), w = row_classes::values(width, 155), inj = row_classes::values(streams * width, 156);
+            auto db = g.adopt(down.data(), down.size()), ub = g.adopt(up.data(), up.size()), hb = g.adopt(head.data(), head.size());
+            auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), ib = g.adopt(inj.data(), inj.size() * 4);
+            BufferPtr out = g.alloc(rows * dim * 4), normed = g.alloc(rows * width * 4), lo = g.alloc(rows * low * 4), gates = g.alloc(rows * width * 4), injg = g.alloc(rows * streams * 4),
+                      y = g.alloc(nout * 4);
+            const RowRun generated[1] = {{rows, 1}};
+            // A product in the 8-bit class first, so the producers write their twins as hyper_mix_bits has them.
+            g.matmul(WeightView{quant::GGML_TYPE_Q8_0, {hb.get(), 0}}, {xb.get(), 0}, {y.get(), 0}, dim, nout, 1, {}, Dtype::int8);
+            rocm_take_launches(g);
+            g.hyper_mix({out.get(), 0}, {xb.get(), 0},
+                        Backend::HyperMix{{wb.get(), 0}, {quant::GGML_TYPE_Q8_0, {db.get(), 0}}, {quant::GGML_TYPE_Q8_0, {ub.get(), 0}}, WeightView{quant::GGML_TYPE_F32, {ib.get(), 0}},
+                                          {normed.get(), 0}, {lo.get(), 0}, {gates.get(), 0}, {injg.get(), 0}},
+                        rows, streams, dim, low, 1e-6f, {generated, 1}, Dtype::int8);
+            std::vector<float> got(rows * dim);
+            g.read(*out, 0, got.data(), got.size() * 4);
+        } catch (const std::runtime_error& e) {
+            error = e.what();
+        }
+        launched = rocm_take_launches(g);
+        done = true;
+    });
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    while (!done && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    if (!done) {
+        std::cout << "backend-rocm: barrier deadline FAIL, an llmx_hc_mix_q8c grid wider than its resident blocks still waits after 20 s\n" << std::flush;
+        std::_Exit(1);
+    }
+    run.join();
+    require(launched.count("llmx_hc_mix_q8c") == 1, "barrier deadline: the 8-row mix is one llmx_hc_mix_q8c launch");
+    require(error.find("grid barrier") != std::string::npos, "barrier deadline: a grid barrier past its deadline throws an error naming it, got '" + error + "'");
+    std::cout << "backend-rocm: an llmx_hc_mix_q8c grid of more blocks than one compute unit holds ends at its 100 ms barrier deadline with an error naming the grid barrier\n";
+}
+
 decltype(HipFn::hipModuleLoadData) real_load = nullptr;
 hipError_t refuse_tile(hipModule_t* m, const void* image) { return image == tile_module ? hipErrorNoBinaryForGpu : real_load(m, image); }
 
@@ -8722,6 +8800,8 @@ int main(int argc, char** argv) {
             hyper_mix_bits(*g);
             if (rocm_devices(2).size() == 2) hyper_mix_bits(*rocm_backend(1), g.get());
             hc_join_bits(*g);
+            barrier_arming();
+            barrier_deadline();
             moe_step_bits(*g);
             moe_rows_bits(*g);
             moe_grouped_q8_bits(*g);
@@ -8816,6 +8896,8 @@ int main(int argc, char** argv) {
         hyper_mix_bits(*g);
         if (rocm_devices(2).size() == 2) hyper_mix_bits(*rocm_backend(1), g.get());
         hc_join_bits(*g);
+        barrier_arming();
+        barrier_deadline();
         moe_step_bits(*g);
         moe_route_bf16(*g);
         twin_checks::delta_step_bits(*g, rocm_device(used[0]).caps, rocm_take_launches, require);

@@ -1182,21 +1182,61 @@ inline size_t Model::saved_at(const Device& d, const LayerPlan& lp, size_t buffe
     return ((buffer * (size_t)d.state_layers + layer) * d.saved_floats + before) * options_.mark_rows;
 }
 
-// After state layer l's mixer on device `dev`: each marked entry's rows of the inputs its state's update read, copied into its mark's buffer.
+// Whether a marked single-entry pass can write state layer `lp`'s saved inputs directly into Device::saved without arena-to-saved copies.
+inline bool Model::direct_save(const Pass& p, const LayerPlan& lp) const noexcept {
+    if (lp.cache != Cache::state || lp.saved.empty() || p.entries.size() != 1 || p.long_runs) return false;
+    if (!p.entries[0].seq->mark_.held()) return false;
+    for (size_t i = 0; i < lp.saved.size(); ++i) {
+        const Saved v = shard::saved(lp.saved[i], width_);
+        if (!v.plane) continue;
+        if (i == 0 || lp.saved[i - 1].slot != v.slot || lp.saved[i - 1].plane + 1 != v.plane ||
+            shard::saved(lp.saved[i - 1], width_).width != v.width)
+            return false;
+    }
+    return true;
+}
+
+// Redirect state layer `l`'s saved input slots directly into Device::saved when direct_save holds, so its mixer writes them in place.
+inline void Model::bind_saved(Step& s, ExecContext& ctx, const Pass& p, size_t dev, int l) const {
+    const LayerPlan& lp = plan_.layers[(size_t)l];
+    const Device& d = *devices_[dev];
+    if (!d.saved || !direct_save(p, lp)) return;
+    ExecContext::Scratch& sc = scratch(ctx, p, dev);
+    sc.saved_offset.assign(plan_.slots.size(), SIZE_MAX);
+    const size_t buf = p.entries[0].seq->mark_.hold.buffer(), layer = (size_t)d.state_local[(size_t)l];
+    for (size_t i = 0; i < lp.saved.size(); ++i)
+        if (!lp.saved[i].plane) sc.saved_offset[lp.saved[i].slot] = saved_at(d, lp, buf, layer, i) * sizeof(float);
+    s.saved_arena = d.saved.get();
+    s.saved_offsets = sc.saved_offset.data();
+    s.saved_rows = options_.mark_rows;
+}
+
+// After state layer l's mixer on device `dev`: each marked entry's rows of the inputs its state's update read, copied into its mark's buffer (skipped when bind_saved wrote them in place).
 inline void Model::save(ExecContext& ctx, const Pass& p, size_t dev, int l) {
     const Device& d = *devices_[dev];
     const LayerPlan& lp = plan_.layers[(size_t)l];
+    if (!d.saved || direct_save(p, lp)) return;
+    bool any = false;
+    for (size_t e = 0; e < p.entries.size(); ++e) any = any || p.entries[e].seq->mark_.held();
+    if (!any) return;
     const ExecContext::Scratch& sc = scratch(ctx, p, dev);
-    for (size_t e = 0; e < p.entries.size(); ++e) {
-        const Sequence::Mark& m = p.entries[e].seq->mark_;
-        if (!m.held()) continue;
-        const size_t r0 = e ? p.runs[e - 1].end : 0, n = p.entries[e].n;
-        for (size_t i = 0; i < lp.saved.size(); ++i) {
-            const Saved v = shard::saved(lp.saved[i], width_);
-            d.b->copy(*d.saved, saved_at(d, lp, m.hold.buffer(), (size_t)d.state_local[(size_t)l], i) * sizeof(float), *sc.arena,
-                      sc.offset[v.slot] + (v.plane * p.rows + r0) * v.width * sizeof(float), n * v.width * sizeof(float));
+    d.b->unordered(true);
+    try {
+        for (size_t e = 0; e < p.entries.size(); ++e) {
+            const Sequence::Mark& m = p.entries[e].seq->mark_;
+            if (!m.held()) continue;
+            const size_t r0 = e ? p.runs[e - 1].end : 0, n = p.entries[e].n;
+            for (size_t i = 0; i < lp.saved.size(); ++i) {
+                const Saved v = shard::saved(lp.saved[i], width_);
+                d.b->copy(*d.saved, saved_at(d, lp, m.hold.buffer(), (size_t)d.state_local[(size_t)l], i) * sizeof(float), *sc.arena,
+                          sc.offset[v.slot] + (v.plane * p.rows + r0) * v.width * sizeof(float), n * v.width * sizeof(float));
+            }
         }
+    } catch (...) {
+        d.b->unordered(false);
+        throw;
     }
+    d.b->unordered(false);
 }
 
 // After an embedded drafter's context rows on the head's device, or each member of its group: each marked entry's normed rows, the row each kept row would carry, copied into its mark's room.

@@ -1052,7 +1052,8 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
     for (int l = p.layer; l < end; l++) {
         if (st.device != cur) { cross(ctx, p, cur, st.device, 0, p.rows, l); cur = st.device; }
         finish_lookup(ctx, p, cur, 1, l);
-        const Step mixed = mixer_part(ctx, p, cur, l);
+        Step mixed = mixer_part(ctx, p, cur, l);
+        if (plan_.layers[(size_t)l].cache == Cache::state) bind_saved(mixed, ctx, p, cur, l);
         stream_rows(mixed);
         arch_->mixer(mixed);
         if (plan_.layers[(size_t)l].cache == Cache::state) save(ctx, p, cur, l);
@@ -1264,6 +1265,7 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
         group_lookup(ctx, p, g, sum, l);
         for (size_t m = 0; m < W; ++m) {
             Step step = mixer_part(ctx, p, g + m, l);
+            if (plan_.layers[(size_t)l].cache == Cache::state) bind_saved(step, ctx, p, g + m, l);
             step.width = W;
             step.partial = sum.partial(m);
             step.normed = normed;

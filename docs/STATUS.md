@@ -37,6 +37,34 @@
   - Build host `dead-code` and `docs`: 0 findings.
 - **Left:** nothing for this change; it landed with the landing stack land-20261209b, whose gates are recorded there (Landing stack land-20261209b, below).
 
+## Direct-save marked state inputs and V-split fused multi-row delta step (2026-12-09, branch perf/verify-gdn-save on main b8a6a1664)
+
+- **Goal:** eliminate the 90 per-verify arena-to-saved `copyBuffer` dispatches on single-marked-entry speculative verify passes and fuse multi-row GDN verify (`T = 2..8`) when `n_views * v_heads` falls below half the GPU's compute units (where `delta_holds` previously fell back to 5 unfused kernels costing `1,401 us`/round on Qwen4-35B-A3B Q8_0 tw=2).
+- **Done:**
+  - `Step::saved_arena`, `Step::saved_offsets`, `Step::saved_rows` (`src/model/architecture.hpp`), `s.plane(...)` in `qwen4exp.hpp` and `qwen35.hpp`, `Model::direct_save` and `Model::bind_saved` (`src/model/history.hpp`, `src/model/passes.hpp`, `src/model/runtime.hpp`): on single-marked-entry state layers, the mixer writes `raw`, `alpha`, `beta` (and PLE saved slots) directly into `Device::saved` with zero `copyBuffer` dispatches; multi-entry marked batches keep the copy path wrapped in `unordered(true/false)`.
+  - `llmx_delta_step_split` (`src/backends/gpu/kernels/f32.gpu`, `kDeltaStepSplit` and `delta_split` in `src/backends/gpu/backend_core.hpp`): for multi-row steps (`rows > n_views`) with `v_dim >= 64` a multiple of 32 where `2 * n_views * v_heads < compute_units <= 2 * n_views * v_heads * (v_dim / 32)` and `n_views * (k_heads + v_heads) <= kDeltaCounters`, splits each `(view, V head)` across `S = v_dim / 32` blocks of 256 threads (`__launch_bounds__(256, 2)`, `124` VGPRs, `0` spills, `0` scratch on gfx906) using `GPU_STATE_LOAD`/`GPU_STATE_STORE`, releasing `A.o` ahead of the HBM state stores so the last arriving block runs the bit-identical gated RMS norm directly over L2 (`atomic_load_relaxed_device`, 4-wave zero-barrier parallel `onorm` on wave64 `v_dim = 128`) while the other `S - 1` blocks stream state out in parallel.
+  - Tests and docs: `direct_save_copy_checks` in `tests/qwen4exp_model.cpp`, `delta_step_bits` V-split coverage + Qwen4 tw=2 `{8, 16, 128, 128, 2048}` shape in `tests/twin_checks.hpp`, `llmx_delta_step_split` code-prefetch and zero-spill checks in `tests/rocm_isa.py`, plus `docs/src/backends-gpu.md`, `docs/TESTS.md`, and `CHANGELOG.md`.
+- **Checked:**
+  - Commit 1 (`cec3bdfea`) verified RED on `rocm-isa` against base (`0 llmx_delta_step_split symbols`); candidate `rocm-isa` PASS on the build host (`124` VGPR, `0` spills, `0` scratch, code prefetch PASS).
+  - Native and CPU suites: `llmx-backend-rocm-test delta` PASS on MI50 (`0` floats differ across all shapes/dtypes/forms/gates, `delta_step_row_bits` 160/160 PASS); `rates delta` on MI50 (4-row one-view verify): Qwen3.8-27B `1x4 int8` `67.4 -> 58.5 us` (`-13.2%`), `1x4 f16` `80.9 -> 77.8 us` (`-3.8%`), `2x2 int8` `100.7 -> 93.6 us` (`-7.1%`), `2x2 f16` `124.9 -> 121.7 us` (`-2.6%`), `0` floats differ; `qwen4exp_fixture` 36/36 PASS (`direct_save_copy_checks` zero extra copies + batched mark parity); `arch-qwen35` 1,348/1,348 PASS; `qwen4exp-mtp` 1,974/1,974 PASS; `dead-code` and `docs` PASS on the build host.
+  - Cross-arm greedy text identity (Qwen4-35B-A3B Q8_0, two MI50s `rocm:0,rocm:1`, `--tensor-width 2 --dtype int8`, `-n 128 --temp 0 --seed 42`): identical SHA-256 across all 9 runs (`plain`, `MTP d3`, `lookup d3` x `M`/`C`/`B`).
+  - **Timing** (real-prompt batch timing, `serve` with `--drafter mtp-Qwen4-35B-A3B-Q8_0.gguf --draft-max 3`, two MI50s, `--tensor-width 2 --dtype int8`, 3 rotated rounds `M,C,B / C,B,M / B,M,C` on pinned timing lane; detached `M b8a6a1664` `llmx 0.2.1+gb8a6a1664505` `sha256=a1f765fe...`, same-files layout control `C e1659b61c` `llmx 0.2.1+ge1659b61c04b` `sha256=20055ad4...`, candidate `B 6d0483057` `llmx 0.2.1+g6d04830571fb` `sha256=0911f86d...`, `BIT-EXACT=True` 9/9; host loadavg `5.8-12.7` balanced across rotated rounds):
+
+  | cell (`MTP d3`) | `M` med (tok/s) | `C` med (tok/s) | `B` med (tok/s) | vs `M` | vs `C` | rounds `B>M` / `B>C` |
+  |---|---:|---:|---:|---:|---:|---:|
+  | `c1` (512 tok wall) | 148.4 | 150.8 | 164.5 | +10.85% | +9.08% | 3/3 / 3/3 |
+  | `c1` (512 tok server / ms) | 150.5 (15.58 ms) | 152.9 (15.64 ms) | 167.1 (14.14 ms) | +11.03% | +9.29% | 3/3 / 3/3 |
+  | `solo[0]` (256 tok) | 152.9 | 153.0 | 163.0 | +6.61% | +6.54% | 3/3 / 3/3 |
+  | `solo[1]` (256 tok) | 146.7 | 147.8 | 164.0 | +11.79% | +10.96% | 3/3 / 3/3 |
+  | `solo[2]` (256 tok) | 152.4 | 157.7 | 174.9 | +14.76% | +10.91% | 3/3 / 3/3 |
+  | `solo[3]` (256 tok) | 143.7 | 143.9 | 161.4 | +12.32% | +12.16% | 3/3 / 3/3 |
+  | `solo` 5097-tok prompt | 167.9 (16.33 ms) | 170.5 (16.38 ms) | 184.9 (14.98 ms) | +10.13% | +8.45% | 3/3 / 3/3 |
+  | `c2` / `c4` (512 tok) | 205.8 / 304.5 | 206.3 / 305.5 | 205.9 / 305.4 | +0.05% / +0.30% | -0.19% / -0.03% | level |
+  | `samp4` / `het2` (256 tok) | 289.9 / 194.9 | 290.4 / 194.9 | 290.6 / 195.0 | +0.24% / +0.05% | +0.07% / +0.05% | level |
+
+  Plain `c1` (512 tok) is level (`B 144.4` vs `M 144.3` tok/s, `BIT-EXACT=True`).
+- **Left:** ready for landing review (`stack181`); Step 3.2 (lazy GDN replay on retract) next.
+
 ## Gate BF16 wide stand-in tile behind `--numerics relaxed` (2026-12-09, branch fix/684-numerics-relaxed on stack178 6cf3a1f73; landed with land-20261208b by fast-forward)
 
 - **Goal:** keep default `--numerics exact` bit-identical to `main` on every model (preventing the Qwen4-35B-A3B Q8_0 17,449-token indexer top-k flip caused by `llmx_bf16_tile_wide`'s F32 sum reorder) while retaining the 2x Inkling-2-Mini encode and 2.3x Qwen3.5-0.8B BF16 prefill speedups as an opt-in under `--numerics relaxed`.

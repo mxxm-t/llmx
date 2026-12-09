@@ -929,8 +929,8 @@ public:
             if (s.kind == ple_kind) ple_recur(cfg_, s, s.w[ple_conv], s.slot(ple_output), ple_scratch(s));
         }
         if (s.phase != 0) {
-            const backend::Slice alpha = s.slot(alpha_beta);
-            const backend::Slice beta{alpha.buffer, alpha.offset + s.rows * s.w[ssm_alpha].nout};
+            const size_t Hv = s.w[ssm_alpha].nout;
+            const backend::Slice alpha = s.plane(alpha_beta, 0, Hv), beta = s.plane(alpha_beta, 1, Hv);
             s.b.gated_delta_rule(s.slot(recurrent), s.slot(conv), alpha, beta, s.w[ssm_a].slice(), s.w[ssm_dt].slice(),
                                 s.state_layer, s.states, s.n_views);
         }
@@ -1516,7 +1516,7 @@ private:
     void linear_attention(const Step& s) const {
         const Weight* w = s.w;
         const size_t E = size_t(cfg_.n_embd), Hv = w[ssm_alpha].nout;
-        const backend::Slice alpha = s.slot(alpha_beta), beta{alpha.buffer, alpha.offset + s.rows * Hv};
+        const backend::Slice alpha = s.plane(alpha_beta, 0, Hv), beta = s.plane(alpha_beta, 1, Hv);
         // PLE has already updated its separate tail, so the step runs only the GDN's conv and not that one twice in a forward.
         const backend::DeltaStep d{blocks::projection(w[attn_qkv], s.slot(raw)), blocks::projection(w[attn_gate], s.slot(value_gate)), blocks::projection(w[ssm_alpha], alpha),
                                    blocks::projection(w[ssm_beta], beta), w[ssm_conv1d].slice(), w[ssm_a].slice(), w[ssm_dt].slice(), w[ssm_norm].slice(), s.slot(conv),

@@ -36,6 +36,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - Qwen4-35B-A3B Q8_0 decodes 3% faster at 2k to 17k tokens on two MI50s, and `serve` 13% and 33% faster at 4 and 8 requests ([GPU](docs/src/backends-gpu.md)).
+
+- Speculative verify writes marked state inputs directly and fuses multi-row GDN (`llmx_delta_step_split`) ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 `serve` decodes one request about 4% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
 - `--lookup-storage auto` moves a lookup table to host memory where it would unbalance the layer split ([split](docs/MULTI-DEVICE.md#placement-and-balance)).
 - `--lookup-storage auto` keeps a table the GPUs cannot hold in host memory where it fits ([usage](docs/USAGE.md)).

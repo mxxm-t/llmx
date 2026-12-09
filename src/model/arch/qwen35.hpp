@@ -439,7 +439,7 @@ inline backend::Slice linear_attention(const Step& s, const Config& c, backend::
     const Weight* w = s.w;
     // On a tensor group each member runs its K heads and the V heads that read them, over its own state.
     const size_t E = (size_t)c.n_embd, Hv = (size_t)c.v_heads / s.width;
-    const backend::Slice alpha = s.slot(5), beta{alpha.buffer, alpha.offset + s.rows * Hv}, o = s.slot(6);
+    const backend::Slice alpha = s.plane(5, 0, Hv), beta = s.plane(5, 1, Hv), o = s.slot(6);
     const backend::DeltaStep d{blocks::projection(w[attn_qkv], s.slot(2)), blocks::projection(w[attn_gate], s.slot(4)), blocks::projection(w[ssm_alpha], alpha),
                                blocks::projection(w[ssm_beta], beta), w[ssm_conv1d].slice(), w[ssm_a].slice(), w[ssm_dt].slice(), w[ssm_norm].slice(), s.slot(3),
                                o, c.rms_eps, backend::NormGate::silu};
@@ -452,8 +452,7 @@ inline void recur(const Step& s, const Config& c) {
     backend::Backend& b = s.b;
     const Weight* w = s.w;
     const size_t Hv = (size_t)c.v_heads / s.width;
-    const backend::Slice raw = s.slot(2), u = s.slot(3), alpha = s.slot(5), o = s.slot(6);
-    const backend::Slice beta{alpha.buffer, alpha.offset + s.rows * Hv};
+    const backend::Slice raw = s.slot(2), u = s.slot(3), alpha = s.plane(5, 0, Hv), beta = s.plane(5, 1, Hv), o = s.slot(6);
     if (s.phase != 1) b.causal_conv_silu(u, raw, w[ssm_conv1d].slice(), s.state_layer, s.states, s.n_views);
     if (s.phase != 0) b.gated_delta_rule(o, u, alpha, beta, w[ssm_a].slice(), w[ssm_dt].slice(), s.state_layer, s.states, s.n_views);
 }

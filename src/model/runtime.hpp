@@ -409,6 +409,7 @@ struct ExecContext {
         backend::BufferPtr arena;
         size_t rows = 0;
         std::vector<size_t> offset;            // bytes, per slot of the plan
+        std::vector<size_t> saved_offset;      // bytes, per slot when a marked single-entry state layer writes directly into Device::saved
         std::vector<backend::RowRun> entry_runs;   // the run list a part on this device may rebuild (Step::scratch): a device's own, since stages are recorded on a thread each
         std::vector<uint32_t> indices;            // host lookup scratch sized with the arena, consumed synchronously by backend gather calls
         std::vector<LookupScratch> lookups;
@@ -2141,6 +2142,8 @@ private:
     size_t rewind(Sequence& s, size_t length, const Defer* defer = nullptr) noexcept;
     bool rewind_by_length(Sequence& s, size_t length, size_t rows, const uint32_t* tail) noexcept;
     size_t saved_at(const Device& d, const LayerPlan& lp, size_t buffer, size_t layer, size_t item) const;
+    bool direct_save(const Pass& p, const LayerPlan& lp) const noexcept;
+    void bind_saved(Step& s, ExecContext& ctx, const Pass& p, size_t dev, int l) const;
     void save(ExecContext& ctx, const Pass& p, size_t dev, int l);
     void save_h(ExecContext& ctx, const Pass& p);
     // Where a mark's room holds its rows' picks (ModelPlan::draft_picks), in words past the start of `saved_h`: after every mark's normed rows.

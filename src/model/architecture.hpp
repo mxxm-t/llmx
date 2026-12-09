@@ -426,12 +426,21 @@ struct Step {
     // On the embedding's step, the rows whose ids a device holds (Architecture::embeds_fed).
     const FedRun* fed = nullptr;
     size_t n_fed = 0;
-    backend::Slice slot(size_t i) const { return {arena, offsets[i] / sizeof(float)}; }
+    // Direct-save redirection for single-marked-entry state layers: slots bound directly into the mark's saved buffer, with plane stride saved_rows.
+    backend::Buffer* saved_arena = nullptr;
+    const size_t* saved_offsets = nullptr;
+    size_t saved_rows = 0;
+    backend::Slice slot(size_t i) const {
+        if (saved_offsets && saved_offsets[i] != SIZE_MAX) return {saved_arena, saved_offsets[i] / sizeof(float)};
+        return {arena, offsets[i] / sizeof(float)};
+    }
     // A cut part's rows from first_row of the pass's pass_rows, and the pass's slot offsets, which Model::narrow keeps; none for a step over the whole pass.
     const size_t* pass_offsets = nullptr;
     size_t first_row = 0, pass_rows = 0;
     // The step's rows of plane `index` of slot i, whose planes of `width` floats a row each hold the pass's rows one after another, the same address whether or not a cut narrowed the step.
     backend::Slice plane(size_t i, size_t index, size_t width) const {
+        if (saved_offsets && saved_offsets[i] != SIZE_MAX)
+            return {saved_arena, saved_offsets[i] / sizeof(float) + index * saved_rows * width};
         if (!pass_offsets) return {arena, offsets[i] / sizeof(float) + index * rows * width};
         return {arena, pass_offsets[i] / sizeof(float) + (index * pass_rows + first_row) * width};
     }

@@ -34,20 +34,13 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
-- Qwen4-35B-A3B's router reads an exact BF16 copy on MI50, about 1% less GPU time a token ([BF16 route copy](docs/src/backends-gpu.md#bf16-route-copy)).
-
-- Qwen4-35B-A3B Q8_0 wide hyper-connections speed up 16-128 row decode +12% to +21% and 16k verify +10.8% on MI50 ([GPU kernels](docs/src/backends-gpu.md)).
-- Qwen4-35B-A3B Q8_0 decodes 16-row batches +11.6% and 16k lookup verify +3.7% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
-
-- Qwen4-35B-A3B Q8_0 decodes 8-128 row batches +8% to +46% and 16k lookup verify +28% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
+- Qwen4-35B-A3B Q8_0 `serve` decodes one request about 4% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
 - `--lookup-storage auto` keeps a table the GPUs cannot hold in host memory where it fits ([usage](docs/USAGE.md)).
 - Qwen4-35B-A3B Q8_0 decodes 6 to 11% faster at 2k-16k depth on two MI50s via one-launch cooperative top-k selection ([GPU kernels](docs/src/backends-gpu.md)).
 - Flash-Next decodes about 7% faster on four MI50s at `--tensor-width 4` ([GPU kernels](docs/src/backends-gpu.md)).
 - File-backed lookup tables split store and I/O locks and prefetch the next prompt slice ahead ([weight rows](docs/src/model-weight_rows.md)).
 - `serve` over four MI50s decodes four requests 16 to 22% faster on Qwen4, Qwen3.8-Flash-Next and Qwen3.8-27B ([stage rounds](docs/MULTI-DEVICE.md)).
 - While `serve` reads a long prompt, replies decode about 2.7x faster; its first token comes about 30% later ([SERVER](docs/SERVER.md#the-service-rule)).
-
-- Wide draft verify on Qwen4 Q8_0 decodes up to 4% faster at 64 parallel requests on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B decodes up to about 2% faster at int8 on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes 5 to 10% faster at int8 on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B prompts of 269 and 512 tokens read 11 to 27% faster on two MI50s at tensor width 2 ([tensor split](docs/TENSOR-SPLIT.md)).
@@ -131,7 +124,6 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `llmx logits` reserves KV for its prompt, not the whole context, which ran Qwen3-8B out of memory on a Radeon VII ([CLI](docs/src/cli-main.md)).
 - A request paused inside a block on a hybrid model and evicted to host memory comes back without recomputing its history ([Server](docs/SERVER.md)).
 - `serve` drafting no longer switches itself off after a slow pass ([server](docs/SERVER.md)).
-
 - A DeepSeek-V4.1 DFly2 sidecar on a tensor group is refused at load, before any output, not at the first draft ([USAGE](docs/USAGE.md)).
 - `bench --model --seqs N` no longer runs out of device memory at long prompts ([CLI](docs/src/cli-main.md)).
 - An idle `serve` no longer holds its lock while it takes host cache memory ahead, which kept new requests waiting up to 42 s ([server](docs/src/server.md)).

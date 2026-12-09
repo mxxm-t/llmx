@@ -54,23 +54,23 @@
 - **Left:** nothing for this change; it landed with the landing stack land-20261208b, whose gates are recorded there (Landing stack land-20261208b, below).
 - **Gotchas:** a pairing rule that admits a released file must still refuse what changes the target's text handling; the types the tokenizer reads alike are the only ones that may differ.
 
-## rocm-isa reads gfx1151 for what it builds (2026-12-08, branch ci/isa-gfx1151-q4kt on main bbffe43e9; lands by fast-forward)
+## rocm-isa reads gfx1151 for what it builds (2026-12-08, branch ci/isa-gfx1151-q4kt on main bbffe43e9; landed with land-20261209 by fast-forward)
 
 - **Goal:** the CTest `rocm-isa` passes on a ROCm build for every target; it failed with "gfx1151 int16.hipfb: 0 llmx_q4_kt_tile8 symbols" on main fc1adf9a2 and later.
 - **Cause:** `llmx_q4_kt_tile8` reads the Q4_K repack, which only wave64 targets build (`#if GPU_WAVE == 64` in `int16.gpu`), and gfx1151 is wave32; the test asked every target the int16 bundle holds for it. The test was wrong, not the build: no gfx1151 path launches the lt8 tile.
 - **Done:** `tile_kernels` leaves `llmx_q4_kt_tile8` out for gfx1151, and `wave_findings` reads the source guard and fails any kernel the test reads on a wave32 target that the source builds for wave64 alone; the first commit has that check failing on main.
-- **Left:** nothing; no user-visible change, so no CHANGELOG line.
+- **Left:** nothing for this change; it landed with the landing stack land-20261209, whose gates are recorded there (Landing stack land-20261209, below).
 - **Gotchas:** a new wave64-only tile kernel added to `TILE_KERNELS` fails `wave_findings` until it is listed in `WAVE64_TILES`.
 
-## DFly2 refused on a tensor group at load (2026-12-08, branch fix/dfly2-group-refusal-up-front on main bbffe43e9)
+## DFly2 refused on a tensor group at load (2026-12-08, branch fix/dfly2-group-refusal-up-front on main bbffe43e9; landed with land-20261209 by fast-forward)
 
 - **Goal:** `generate`, `chat` and `serve` with a DFly2 sidecar at `--tensor-width` above 1 refuse at load, before any output; main refused only at the first draft call, after printing the first pick (land-20261208's follow-up).
 - **Done:** `ModelPlan::draft_groups` (true by default) says whether the drafter runs on a tensor group; DFly2's plan sets it false, and `shard::check_plan`, which both the fit and the model's load call, refuses a width above 1 with "a tensor width of N does not run this model's drafter". The draft step's old refusal is now an internal `logic_error`.
   Failing test first: `llmx-arch-deepseek4-test --dfly2-split` loads the pair on a group of two CPUs and requires that refusal (the suite's `deepseek4` on the CPU runs it), and `dfly2_group_refused` requires it and an empty stdout from `generate` on a device group.
-- **Left:** gates (CPU CTest, focused test on main and on the change, `docs` and `dead-code`), then the stack.
+- **Left:** nothing for this change; it landed with the landing stack land-20261209, whose gates are recorded there (Landing stack land-20261209, below).
 - **Gotchas:** the CLI check runs only on two devices at tensor width 2, since the command line lists a CPU once; the CPU check is the C++ tool's.
 
-## Qwen4 router reads a BF16 copy (2026-12-09, branch perf/route-bf16-exact on main bbffe43e9)
+## Qwen4 router reads a BF16 copy (2026-12-09, branch perf/route-bf16-exact on main bbffe43e9; landed with land-20261209 by fast-forward)
 
 - **Goal:** Qwen4-35B-A3B's decode route step reads its F32 router (256 experts, 2048 wide) and row gate, about 7% of a decoded token's device time on MI50; where every value of both is BF16-exact the step reads half the bytes with the same bits.
 - **Done:** a load keeps a BF16 copy beside a marked F32 router and row gate in the regime table's `route_bf16` box, and one decode row whose copies are both exact runs `llmx_moe_step_route_j4_bf16` in place of `llmx_moe_step_route_j4` (`docs/src/backends-gpu.md`, BF16 route copy; `docs/DEVICE-TUNING.md`, Regime table).
@@ -88,11 +88,11 @@
 
   The route step is 1.9 us a call faster (40 calls a token, 76 us a token, -11%), its 8 readings an arm (4 rounds, 2 cards) spanning 625.7 to 627.6 us a token against the control's 698.2 to 703.1 and main's 700.0 to 708.0; the rest of the pass is level with the control.
   Device time a token is 1.8% below main in every round (-68 to -314 us) against the control's -0.9% (-41 to -174 us), and 0.85% below the control (3 of 4 rounds), which matches the route saving but is the size of the layout band, so the route kernel's own time is the resolved figure.
-  An earlier whole-token tok/s A/B on renderD136+137 (RDSTEP8) moved main's tg128 from 100.6 to 137.7 tok/s between rounds and could not resolve 1%.
-- **Left:** lands with the next landing stack; the measured build 698df8cb7 differs from this commit in docs, three comments and message only.
+  An earlier whole-token tok/s A/B on renderD136+137 moved main's tg128 from 100.6 to 137.7 tok/s between rounds and could not resolve 1%.
+- **Left:** nothing for this change; it landed with the landing stack land-20261209, whose gates are recorded there (Landing stack land-20261209, below).
 - **Gotchas:** one value with low bits in the router or the row gate keeps `llmx_moe_step_route_j4` for good; whole-token tok/s on the rig cannot see a 1% change, so time a decode kernel of this size by its device time in `bench --profile`.
 
-## Barrier-free 4-kernel Q8_0 hyper-connection path for 16 to 128 columns (2026-12-09, branch perf/hc-q8-wide-rows on perf/hc-q8-overlap-rows 3a89c3eb1)
+## Barrier-free 4-kernel Q8_0 hyper-connection path for 16 to 128 columns (2026-12-09, branch perf/hc-q8-wide-rows on perf/hc-q8-overlap-rows 3a89c3eb1; landed with land-20261209 by fast-forward)
 
 - **Goal:** eliminate grid-barrier overhead and under-occupancy of persistent `llmx_hc_mix_q8c` at 16 to 128 Q8_0 hyper-connection columns (`s16..s128` batched decode and `verify 63`/`128` speculative passes) while keeping bit-exact outputs.
 - **Done:** adds four barrier-free kernels (`llmx_hc_wide_prep`, `llmx_hc_wide_injg`, `llmx_hc_wide_down` staging two columns in LDS, and 512-thread `llmx_hc_wide_up_mix` mixing eight columns in parallel) in `src/backends/gpu/kernels/int16.gpu`, threshold `kHcQ8WideFrom = 16` in `src/backends/gpu/kernels/shapes.h`, and host dispatch in `src/backends/gpu/backend_core.hpp` for 16 to 128 Q8_0 columns where `hc_q8_fits` holds (1 to 15 columns keep `llmx_hc_mix_q8` / `llmx_hc_mix_q8c`). `tests/backend_rocm.cpp` extends `hyper_mix_bits` to require the 4-kernel launch path at 16 to 128 columns bit for bit, `tests/rocm_isa.py` checks all four kernels for 0 scratch and 0 spills on `gfx906`, and `docs/src/backends-gpu.md` and `docs/TESTS.md` document the path.
@@ -110,9 +110,9 @@
   | `d16k_v63` `pp` (17136t) | 2272.60 | 2273.67 | 2272.76 | -0.04% | +0.01% | 1/3 |
   | `d16k_v63` `tg64` (lookup63) | 33.36 | 34.79 | 36.96 | +6.24% | +10.79% | 3/3, 9/9 identical text |
 
-- **Left:** stacked on PR #918 (`perf/hc-q8-overlap-rows`, `3a89c3eb1`); combines cleanly with PR #919 (`perf/moe-q8-grouped-step`) and PR #910 (`products/q8-rows-grid`).
+- **Left:** nothing for this change; it landed with the landing stack land-20261209, whose gates are recorded there (Landing stack land-20261209, below).
 
-## Q8_0 hyper-connection overlap and 2 to 128 column coverage (2026-12-08, branch perf/hc-q8-overlap-rows on main bbffe43e9)
+## Q8_0 hyper-connection overlap and 2 to 128 column coverage (2026-12-08, branch perf/hc-q8-overlap-rows on main bbffe43e9; landed with land-20261209 by fast-forward)
 
 - **Goal:** overlap the Q8_0 hyper-connection mix/join grid barriers across independent column/stream work and extend `llmx_hc_mix_q8c` with a folded pending inject from 2 to 8 columns up to 128 columns (eliminating `llmx_hc_mix8`'s 128-VGPR spills across batched decode and speculative verify passes, and joining one-row Q4_K inject into `llmx_hc_join_q4_k`).
 - **Done:** `hc_mix_q8`, `hc_join_q8` and `hc_mix_q8c` (`src/backends/gpu/kernels/int16.gpu`) overlap barrier waits with independent work and fold pending residual injects into `llmx_hc_mix_q8c` over 2 to 128 columns (`kHcQ8WideCols = 128` in `src/backends/gpu/kernels/shapes.h`); `backend_core.hpp` routes 2 to 128 Q8_0 columns through `llmx_hc_mix_q8c` and joins one-row Q4_K inject into `llmx_hc_join_q4_k`. `tests/backend_rocm.cpp` extends `hyper_mix_bits` to 2 to 128 columns with folded inject and one-row Q4_K join, and `tests/rocm_isa.py` checks `llmx_hc_mix_q8c` with allowed SGPR-to-VGPR lane spills (`0` scratch, `0` vector spills).
@@ -134,9 +134,9 @@
   | `d16k_draft63` (`tg8 @ d16384`) | 109.09 | 106.32 | 106.46 | -2.41% | +0.13% | B r1 host pause 2.55 at load 50.44 (other 2: 107.99, 106.46) |
   | `d16k_v63` (17136t + lookup63 `tg64`) | 33.30 | 33.01 | 34.53 | +3.71% | +4.60% | 2/2 matched rounds, identical output text |
 
-- **Left:** follow-up `perf/hc-q8-wide-rows` replaces the 16 to 128 column path with a 4-kernel barrier-free path for an additional +7.6 to +13.4% at 32 to 128 rows.
+- **Left:** nothing for this change; it landed with the landing stack land-20261209, whose gates are recorded there (Landing stack land-20261209, below).
 
-## Expert-grouped Q8_0 fused MoE step for 2 to 128+ generated rows (2026-12-08, branch perf/moe-q8-grouped-step on main bbffe43e9)
+## Expert-grouped Q8_0 fused MoE step for 2 to 128+ generated rows (2026-12-08, branch perf/moe-q8-grouped-step on main bbffe43e9; landed with land-20261209 by fast-forward)
 
 - **Goal:** eliminate per-row MoE launch and weight-reload overhead across batched decode (`c2..c8`, `s16..s128`) and speculative verify passes (`verify 63` / `128`) on Qwen4-35B-A3B Q8_0 by grouping `2..128+` generated rows by expert inside the fused MoE step (`route_g`, `up_g`/`up_g2`, `down_g`, `combine4_shared`).
 - **Done:** added `llmx_moe_step_route_g`, `llmx_moe_step_combine4_shared` (`src/backends/gpu/kernels/f32.gpu`), `llmx_moe_step_up_q8_0_g`, `llmx_moe_step_up_q8_0_g2`, `llmx_moe_step_down_q8_0_g` (`src/backends/gpu/kernels/int16.gpu`) and host dispatch in `src/backends/gpu/backend_core.hpp` for multi-row `extent == 1` Q8_0 MoE steps (covering single- and multi-sequence batched decode and speculative verify alike, keeping the 1-row step untouched). `tests/backend_rocm.cpp` adds `moe_grouped_q8_bits` (bit-exact comparison against generic MoE over 2 to 128 generated rows) and `tests/rocm_isa.py` checks code prefetch and 0 scratch / 0 spills on `gfx906`.
@@ -160,17 +160,22 @@
   | `d16k_draft63` (`tg8 @ d16384`) | 105.59 | 107.46 | 109.08 | +3.31% | +1.51% | |
   | `d16k_v63` (17136t + lookup63 `tg64`) | 33.00 | 32.99 | 42.19 | +27.85% | +27.89% | 3/3, 9/9 identical text |
 
-- **Left:** combines cleanly with `perf/hc-q8-overlap-rows` (PR #918), `perf/hc-q8-wide-rows`, and dense one-launch verify (`products/q8-rows-grid`, PR #910) for 32/64/128-row depth-context scaling.
+- **Left:** nothing for this change; it landed with the landing stack land-20261209, whose gates are recorded there (Landing stack land-20261209, below).
 
-## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
-## backend-rocm busy times under host load (2026-11-25, INKCORE11, branch tests/busy-wait-calibration on main 63657ff21)
+## Tensor group placement in the usage guide (2026-12-03, branch docs/tensor-group-placement-20261203-r; landed with land-20261209 by fast-forward)
+
+The usage and placement guides distinguish listed devices from the groups ROCm and CUDA can choose at startup. A four-MI50 Flash bench on fa41d1bcd listed 0+1 and 2+3. The final placement reported 0+3 and 1+2, each with six runs of four layers.
+
+- **Left:** nothing for this change; it landed with the landing stack land-20261209, whose gates are recorded there (Landing stack land-20261209, below).
+
+## backend-rocm busy times under host load (2026-11-25, branch tests/busy-wait-calibration on main 63657ff21; landed with land-20261209 by fast-forward)
 
 - **Goal:** `busy_times` in `tests/backend_rocm.cpp` stops failing under host load: on the rig at load about 50 it held the reader 0.033 ms behind only 34.5 ms of the sender's copies against its 45 ms floor.
 - **Done:** the cause is the calibration, not the device: the device starts on held copies at the 8th op and every 64th, so a host descheduled between flushes leaves the device idle inside a submission's span, which `busy_ms` counts; one calibration batch read about 0.248 ms a copy against 0.171 ms, and the 201 copies it chose held the sender 34.5 ms. The test now keeps the least time per copy it sees and retries the setup (sender held 45 ms, wall at least 0.9 of it) up to four times, rescaling the count from a short run; the reader's own time under 10 ms is required on every attempt. Test-only, no runtime change, so there is no failing-first commit; the flake cannot be forced on demand.
-- **Left:** land.
+- **Left:** nothing for this change; it landed with the landing stack land-20261209, whose gates are recorded there (Landing stack land-20261209, below).
 - **Gotchas:** none.
 
-## Docs set to the architecture audits (2026-11-24, DOCFIX1, branch docs/arch-audit-fixes on main d8bd8735e)
+## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
 
 - **Goal:** a user's Qwen3.8-Flash-Next serve on four MI50s read every pass's rows of its 28.8 GB lookup table from the file, and `auto` does the same wherever no device holds the table, as at `--layer-shares 1,1`; by owner decision 2026-12-07 `auto` keeps a table on the devices whenever it fits there beside the fitted KV budget (the Qwen4 Q8_0 serve on two MI50s stays on the devices), else holds it whole in host memory where the host's free memory less `--host-cache-bytes` holds it, else reads it from the file.
 - **Done:** `plan_placement` tries host memory (`in_host`) after the devices and the default chunk and before the file, against `host_room` less `request.host_budget`, and `lookup_why` names the KV budget the devices were short of; an explicit `host` holds each table whole on every fit (`hold_tables`, which the copies refit used to replace with a half-budget store) and never reads `host_budget`.
@@ -351,13 +356,13 @@
 - **Left:** it landed with the landing stack land-20261208b, whose gates are recorded there (Landing stack land-20261208b, below). (1) The single stall per arrival: at both shares a reply waits about 530 ms once while the prompt reads, against 130 to 250 ms on main, past `kMaxStepGapMs`; find which pass and stage and remove it. (2) The replay of `server-passes` (`--load`, `--replay`) does not model the share, so its one-pass figures are the gap rule's.
 - **Gotchas:** an unpriced slice gives `Plan::alone` 0, so the first chunks of a new class or band go as before; a share binds only where half the replies' rate meets `kReplyTokensPerSecond`, so on slow devices the gap rule still decides.
 
-## Dense Q8_0 past 16 columns in one launch (2026-12-08, branch products/q8-rows-grid on main bbffe43e9)
+## Dense Q8_0 past 16 columns in one launch (2026-12-08, branch products/q8-rows-grid on main bbffe43e9; landed with land-20261209 by fast-forward)
 
 - **Goal:** an int8 Q8_0 dense product of 17 to 128 columns (drafting verify, batched decode) launched `llmx_q8_0_half8_16` or `_r4` once for every 16 columns, each launch a short grid that left the card underfilled between launches.
 - **Done:** `chunk_columns` (`gpu/backend_core.hpp`) gives a call of the half-block order past 16 columns one launch of `llmx_q8_0_half8_16y` or `llmx_q8_0_half8_16y_r4` (`kernels/int16.gpu`), the grid's y its 16-column chunk and each chunk the 16-column build's body, so every column has the bits it had.
   A last chunk of 9 to 15 columns goes inside the launch and 1 to 8 left over keep today's narrower build after it, as measured below; the four-row or two-row choice is `row_build`'s as before, and a twin whose chunks do not lie row after row keeps a launch a chunk.
   `q8_columns_bits` (docs/TESTS.md) runs 17 to 128 columns against the one-column call bit for bit and requires the launches; it fails on main.
-- **Microbench, gfx906, one MI50** (MULTI28's `wide.hip`, the dense Qwen4-35B-A3B shapes a pass calls: 30 of 2048x4096 qkv and gate, 10 qsa, 40 each of 2048 and 4096 out, 40 shared-expert gate-up and 40 down; ms a pass, 0 bit differences against the per-chunk build and the one-column build; same-binary repeats -3.3 to +4.3% a cell):
+- **Microbench, gfx906, one MI50** (a standalone `wide.hip` bench, the dense Qwen4-35B-A3B shapes a pass calls: 30 of 2048x4096 qkv and gate, 10 qsa, 40 each of 2048 and 4096 out, 40 shared-expert gate-up and 40 down; ms a pass, 0 bit differences against the per-chunk build and the one-column build; same-binary repeats -3.3 to +4.3% a cell):
 
   | columns | a launch a chunk | one launch | change |
   |---|---|---|---|
@@ -389,9 +394,9 @@
 - **16k cell** (generate, `--drafter lookup`, 14646-token prompt, lookup storage device, cards 130/131, host load 50 to 60): draft-max 63 main 315.0, 331.7 and head 327.9, 336.0 tok/s (+4.1%, +1.3%), ids equal in all four runs; draft-max 31 main 281.0, 257.3 and head 173.7 (an outlier), 254.5.
 - **Code-prompt generate rounds** (`p4-code-nothink`, 384 tokens, greedy, draft-max 63, tw2 int8): 6 rounds each of main and head on renderD130/131 gave identical ids (md5 0716b7) in all 12 runs.
 - **Divergence, not this change:** one head run on renderD132+133 differed from main at generated token 12 (63713 against 314).
-  DIVBUG2 found greedy divergences only on the card pair renderD132+133, on main at draft-max 63 and on the head at draft-max 15, which never takes the one-launch path; the pairs 130/131 and 134/135 are clean.
+  A separate screen found greedy divergences only on the card pair renderD132+133, on main at draft-max 63 and on the head at draft-max 15, which never takes the one-launch path; the pairs 130/131 and 134/135 are clean.
   It is a card or pair fault investigated separately (ledger row greedy-divergence), and checks of this change run on clean pairs.
-- **Left:** landing with the next stack, whose gates run once at its head.
+- **Left:** nothing for this change; it landed with the landing stack land-20261209, whose gates are recorded there (Landing stack land-20261209, below).
 - **Gotchas:** the 17 to 24 column cells keep a launch a chunk; a test that counts `llmx_q8_0_half8_16` launches past 16 columns now sees `llmx_q8_0_half8_16y`; a first form of the kernel spilled to scratch and lost most of its gain, so any edit to its chunk body is checked for VGPRs and scratch with `isa.sh`.
 ## Model bench's batched decode in the model's own context (2026-12-07, branch fix/fit-pass-scratch on main 84a262c69; landed with land-20261207c by fast-forward)
 
@@ -815,6 +820,44 @@
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261209 (2026-12-09, 16 commits on main 754a41b1b, lands by fast-forward)
+
+**What lands.** In order: ci/isa-gfx1151-q4kt: rocm-isa reads gfx1151 for what it builds (below). tests/busy-wait-calibration: backend-rocm busy times under host load (below). docs/tensor-group-placement-20261203-r: Tensor group placement in the usage guide (below). fix/dfly2-group-refusal-up-front: DFly2 refused on a tensor group at load (below). products/q8-rows-grid: Dense Q8_0 past 16 columns in one launch (below). perf/route-bf16-exact: Qwen4 router reads a BF16 copy (below). perf/hc-q8-overlap-rows: Q8_0 hyper-connection overlap and 2 to 128 column coverage (below). perf/hc-q8-wide-rows: Barrier-free 4-kernel Q8_0 hyper-connection path for 16 to 128 columns (below). perf/moe-q8-grouped-step: Expert-grouped Q8_0 fused MoE step for 2 to 128+ generated rows (below).
+Branches with a failing test land it first; this record is a seventeenth commit of Markdown only.
+fix/draft-depth-paid and inkdport/inkling-draft-r were in the first assembly of this stack and are left out; they stay on their branches.
+This record also moves the busy-times block out of the automatic lookup storage block, where its cherry-pick put it below that heading with a stale copy of another heading, and replaces the stack's CHANGELOG speed lines, which came from `bench`, with the `serve` figure below.
+
+**Builds.** gfx906 ROCm, Vulkan and CPU builds of f78ea124c (`llmx 0.2.1+gf78ea124c721`), a ROCm layout control 96e7b847f (`llmx 0.2.1+g96e7b847f859`, f78ea124c plus one unused function), and main as the ROCm build of ede560a33 (`llmx 0.2.1+gede560a331d6`, 7bd023c09 on main, which differs from main in help text and a test), made the same way by one script.
+
+**Gates at f78ea124c.** CTest ROCm 108/108 on MI50s, `rocm-isa` included, which fails on main and which ci/isa-gfx1151-q4kt fixes. Vulkan 124/124 on an MI50, CPU 95/95.
+Suite on the CPU, on `rocm:0` and at tensor width 2 on two MI50s: every component passes. Suite `server` on `rocm:0` passes.
+Suite on `rocm:0` at `--dtype int8`: every component passes but `q3-k`, `low-bits` and `nvfp4`, with the same Q3_K logit error 0.08058456 and the same `KeyError: 'int8'` as at the previous landing stack's head; none comes from this stack.
+`backend-rocm` repeated under host load passes.
+Greedy ids and logits identical to main: Qwen3-0.6B Q8_0 on `rocm:0` at f16 and int8, Qwen3-8B Q8_0 on `rocm:0` at int8 and f16, Qwen3.5-9B Q4_K_M on `rocm:0` at int8 (2k and 17k prompts), Qwen4-35B-A3B Q4_K_M over two MI50s at tensor width 2 at int8 (2154- and 17449-token prompts) and f16, Qwen3.6-35B-A3B Q4_K_M at int8, and Qwen4-35B-A3B Q8_0 at tensor width 2, int8 (logits, 2154- and 17449-token prompts).
+One drafted run with the lookup drafter at `--draft-max 63` on two MI50s gave greedy ids that differ from main's, once, on an earlier head of this stack; it was not reproduced in 72 drafted runs and over 600 loops of its twin check, does not block by owner decision, and the nightly matrix watches it.
+Radeon VII: not run, since the stack has no Vulkan or Windows device code.
+
+**Timing** (two MI50s, ROCm, tensor width 2, `--dtype int8`, Qwen4-35B-A3B Q8_0, lookup table on the devices; one round of main, head and control on the same timing lane; tok/s).
+`generate` after 519-, 2049- and 4098-token prompts, 256 tokens; host load was 10 to 34.
+
+| prompt | pp main / head / control | pp head | tg main / head / control | tg head |
+|---|---|---|---|---|
+| 519 | 2566.7 / 2564.3 / 2559.7 | -0.1% | 141.22 / 141.02 / 140.74 | -0.1% |
+| 2049 | 3135.1 / 3129.9 / 3143.3 | -0.2% | 130.66 / 130.63 / 129.68 | 0.0% |
+| 4098 | 2906.6 / 2917.4 / 2919.9 | +0.4% | 131.00 / 131.15 / 131.02 | +0.1% |
+
+`serve --max-seqs 8` with 1, 4 and 8 requests of a 512-token prompt, 128 tokens each, on a second pair; host load was 15.
+
+| requests | prompt mean main / head / control | decode mean main / head / control | decode head | output tok/s main / head / control |
+|---|---|---|---|---|
+| 1 | 2163.5 / 2152.6 / 2152.8 | 137.8 / 142.9 / 142.3 | +3.7% | 63.6 / 65.6 / 65.5 |
+| 4 | 3128.0 / 713.2 / 713.4 | 91.1 / 98.5 / 99.3 | +8.1% | 74.0 / 65.8 / 65.6 |
+| 8 | 580.8 / 581.0 / 578.8 | 91.3 / 91.9 / 92.1 | +0.7% | 67.9 / 68.5 / 68.3 |
+
+`generate` is level. `serve` decodes one request 3.7% faster, the control 3.3%.
+The prompt mean at 4 requests is bimodal on one binary, by whether the four prompts share a pass: main read 733.0 with a decode mean of 96.3 in an earlier run of the same cells, so that row is not a change of the stack.
+The multi-row gains in the blocks below come from `bench` decode batches and verify cells, which these runs do not reach; the CHANGELOG states the `serve` figure alone.
 
 ## Landing stack land-20261208b (2026-12-09, 31 commits on main bbffe43e9, lands by fast-forward)
 
@@ -21338,7 +21381,3 @@ Q1 was fast-forwarded to public main as `e2cea5113b882844aab378505042545e82d0c33
 - **Done:** Q1-only runtime, tests and docs extracted from combined runtime `28e97f5e3` and source `ff31be45b`; metadata-only type 42 preserved. Named `kQ1TwoRows` variant 7 and grouped/two-row/batch identity controls retained. Python byte-compile, dead-code, 54 reference-consumer tests, 88 reference-generator tests plus the new Q1 selector test, and independent raw Q1 block checks pass. Fresh-binary docs reports zero findings and catches 21 planted faults. The fresh MSVC/Vulkan product is `0.1.0+g98850a0fd022`, numerics `701e183c34df0358`, SHA256 `8e076f4d7cddafff42d536e7010d087ff601321da48803c6063df88fdf068ac1`; subsequent cleanup changes only tests/docs and removes an accidentally tracked configure log, preserving runtime source. Focused native CPU and Radeon VII tests pass (0.26 and 1.44 seconds); CPU tiny-HF passes 150 full-logit cases and 12 NLL checks, largest logit/NLL errors 0.00002059/0.00000419. The original all-target Windows build and focused device HF subsequently passed; the full Radeon suite was interrupted without a terminal summary. Windows CI retains all steps with a 120-minute job budget after run 40900162723 exhausted 60 minutes in Plain after CMake tests passed.
 - **Left:** complete the fresh all-target Windows build, full CPU CTest/suite and MI50/Linux and Radeon VII/Windows checks, and hosted CI including Windows Plain; retain exact final-source identities. This branch is prepared for a single-commit fast-forward only after those checks pass.
 - **Gotchas:** combined-build results are historical evidence, not final-source gates. Q2_0 execution remains separate; pre-existing metadata-only type 42 is preserved. The accepted Q1 P4096 repeat is 2222.657 versus mx Vulkan 1313.901 tok/s (+69.165 percent), TG 249.487 versus 249.490, three samples per arm ([repeat record](benchmarks/q1-p4096-repeat-main28e-20261029.json)). Do not launch competing rig work.
-
-## Tensor group placement in the usage guide
-
-The usage and placement guides distinguish listed devices from the groups ROCm and CUDA can choose at startup. A four-MI50 Flash bench on fa41d1bcd listed 0+1 and 2+3. The final placement reported 0+3 and 1+2, each with six runs of four layers.

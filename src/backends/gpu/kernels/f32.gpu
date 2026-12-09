@@ -6963,6 +6963,19 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_j4(MfRoute
     step_route<ExactF32, ExactF32, 4>(a, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route_j4_stop, line, 448u); });
 }
 GPU_CODE_STOP(llmx_moe_step_route_j4_stop)
+// The same row over the BF16 copies a load keeps beside an F32 router and row gate whose every value is BF16-exact (llmx_pack_bf16_exact), so its bits are the F32 build's.
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_j4_bf16(MfRoute a) {
+    step_route<ExactDecoded<rq::BF16>, ExactDecoded<rq::BF16>, 4>(a, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route_j4_bf16_stop, line, 448u); });
+}
+GPU_CODE_STOP(llmx_moe_step_route_j4_bf16_stop)
+// An F32 matrix's high halves as BF16, a thread a value; a value with low bits sets *inexact, which nothing clears, so the copy is used only where it reads 0.
+extern "C" __global__ void llmx_pack_bf16_exact(const unsigned* src, unsigned short* dst, unsigned long long n, unsigned* inexact) {
+    const unsigned long long i = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;
+    if (i >= n) return;
+    const unsigned v = src[i];
+    dst[i] = (unsigned short)(v >> 16);
+    if (v & 0xffffu) *inexact = 1u;
+}
 
 // DeepSeek-V4.1's layer ops (docs/DEEPSEEK4.md, section 4.2) as first forms, in the CPU backend's order where one value is formed, so a value without an exponential is the CPU's bits.
 

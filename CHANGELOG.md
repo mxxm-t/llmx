@@ -34,6 +34,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- Qwen4-35B-A3B's router reads an exact BF16 copy on MI50, about 1% less GPU time a token ([BF16 route copy](docs/src/backends-gpu.md#bf16-route-copy)).
 - `--lookup-storage auto` keeps a table the GPUs cannot hold in host memory where it fits ([usage](docs/USAGE.md)).
 - Qwen4-35B-A3B Q8_0 decodes 6 to 11% faster at 2k-16k depth on two MI50s via one-launch cooperative top-k selection ([GPU kernels](docs/src/backends-gpu.md)).
 - Flash-Next decodes about 7% faster on four MI50s at `--tensor-width 4` ([GPU kernels](docs/src/backends-gpu.md)).

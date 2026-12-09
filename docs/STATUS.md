@@ -70,6 +70,28 @@
 - **Left:** gates (CPU CTest, focused test on main and on the change, `docs` and `dead-code`), then the stack.
 - **Gotchas:** the CLI check runs only on two devices at tensor width 2, since the command line lists a CPU once; the CPU check is the C++ tool's.
 
+## Qwen4 router reads a BF16 copy (2026-12-09, branch perf/route-bf16-exact on main bbffe43e9)
+
+- **Goal:** Qwen4-35B-A3B's decode route step reads its F32 router (256 experts, 2048 wide) and row gate, about 7% of a decoded token's device time on MI50; where every value of both is BF16-exact the step reads half the bytes with the same bits.
+- **Done:** a load keeps a BF16 copy beside a marked F32 router and row gate in the regime table's `route_bf16` box, and one decode row whose copies are both exact runs `llmx_moe_step_route_j4_bf16` in place of `llmx_moe_step_route_j4` (`docs/src/backends-gpu.md`, BF16 route copy; `docs/DEVICE-TUNING.md`, Regime table).
+  Failing test fc1bd4665: `moe_route_bf16` (CTest `backend-rocm`) fails on main with 2 FAIL and passes on the change; `rocm-isa` reads the three new builds on gfx906 (`llmx_moe_step_route_j4_bf16` 82 VGPRs, `llmx_pack_bf16_exact` 5, `llmx_moe_step_route_j4` 53 as before, no scratch or spill, the BF16 build's code prefetch to its end).
+- **Checked:** greedy ids of `generate` on Qwen4-35B-A3B Q8_0 over two MI50s (renderD128+129) at tensor width 2, int8, 256 tokens after the 512- and 2048-token prompts, identical to main (md5 ce491c66 and 79ee5119).
+  CTest R on two MI50s: #1 to #96 pass (#49 skipped), `backend-rocm` passes alone in 294.8 s and #98 to #108 pass; CTest C on the CPU worker 95 of 95.
+  Witness: in every profiled decode of the change `llmx_moe_step_route_j4_bf16` launches on both cards and `llmx_moe_step_route_j4` does not, and main and the control never launch the BF16 build.
+- **Device time a token,** Qwen4-35B-A3B Q8_0, two MI50s (renderD134+135, one fixed pair, timing lane), tw2, int8, `bench --p 512 --n 8 --r 5 --profile` with one load an arm a round, 4 rounds in a Latin square of main `0.2.1+gbbffe43e965a`, change `0.2.1+g698df8cb7c30` and a layout control `0.2.1+geba81e861d5d` (main with an unused function), mean of both cards and all rounds; host load 20 to 28 from other jobs:
+
+  | arm | route us a call | route us a token | device us a token (round range) | rest us a token | tg8 tok/s (information) | pp512 tok/s |
+  |---|---|---|---|---|---|---|
+  | main | 17.61 | 704.4 | 10131.7 (10061 to 10179) | 9427 | 125.74 | 2587 |
+  | control | 17.49 | 699.7 | 10036.0 (9974 to 10122) | 9336 | 125.27 | 2587 |
+  | change | 15.67 | 626.8 | 9951.4 (9849 to 10016) | 9325 | 128.66 | 2588 |
+
+  The route step is 1.9 us a call faster (40 calls a token, 76 us a token, -11%), its 8 readings an arm (4 rounds, 2 cards) spanning 625.7 to 627.6 us a token against the control's 698.2 to 703.1 and main's 700.0 to 708.0; the rest of the pass is level with the control.
+  Device time a token is 1.8% below main in every round (-68 to -314 us) against the control's -0.9% (-41 to -174 us), and 0.85% below the control (3 of 4 rounds), which matches the route saving but is the size of the layout band, so the route kernel's own time is the resolved figure.
+  An earlier whole-token tok/s A/B on renderD136+137 (RDSTEP8) moved main's tg128 from 100.6 to 137.7 tok/s between rounds and could not resolve 1%.
+- **Left:** lands with the next landing stack; the measured build 698df8cb7 differs from this commit in docs, three comments and message only.
+- **Gotchas:** one value with low bits in the router or the row gate keeps `llmx_moe_step_route_j4` for good; whole-token tok/s on the rig cannot see a 1% change, so time a decode kernel of this size by its device time in `bench --profile`.
+
 ## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
 ## backend-rocm busy times under host load (2026-11-25, INKCORE11, branch tests/busy-wait-calibration on main 63657ff21)
 

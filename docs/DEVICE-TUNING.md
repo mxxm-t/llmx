@@ -1548,3 +1548,5 @@ The encode rows of B are bit-identical to A for all three images (host load 20 t
 | photo 300x200, 40 | 25.5 | 25.4 | 51.8 | 0.49 |
 | 800x600, 300 | 185.2 | 173.9 | 196.7 | 0.88 |
 | 1080p, 1296 | 1080.3 | 866.7 | 959.0 | 0.90 |
+
+| `route_bf16` (`llmx_moe_step_route_j4_bf16` over a BF16 copy, `docs/src/backends-gpu.md`, BF16 route copy) | one row, width 2048, 256 outputs: a decode row's F32 router and its row gate, both BF16-exact | `llmx_moe_step_route_j4` | gfx906: 17.44 to 14.88 us a launch alone; in the model 17.61 us a call (main) and 17.49 (layout control) to 15.67 us; Qwen4-35B-A3B Q8_0, two MI50s, tw2, int8, `bench --profile` tg8 over 4 rounds in a Latin square, device time a token 10131.7 (main) and 10036.0 (control) to 9951.4 us, tg8 125.74 and 125.27 to 128.66 tok/s, pp512 level, greedy ids identical (`docs/STATUS.md`, Qwen4 router reads a BF16 copy) |

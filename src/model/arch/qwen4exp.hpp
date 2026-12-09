@@ -604,10 +604,10 @@ public:
             ffn_roles(layer, tensors, pre);
             merged_runs(layer, tensors, pre);
             // The products a load repacks; ssm_beta's 32 rows and ple_key stay on the file's rows (docs/src/backends-gpu.md, Q4_K repack).
-            // So do the shared expert's gate and up and the hyper-connection downs, which the fused decode builds (moe_step, hyper_mix) read as file rows.
+            // So do the shared expert's gate and up and the hyper-connection downs, which the fused decode builds (moe_step, hyper_mix) read as file rows; the F32 router and row gate add a BF16 copy (moe_step).
             for (infer::Role& r : layer.roles)
                 r.repack = r.kind == RoleKind::matrix && (r.id == attn_qkv || r.id == attn_gate || r.id == ssm_out || r.id == attn_q || r.id == attn_k || r.id == attn_v ||
-                                                          r.id == attn_output || r.id == index_q || r.id == index_k);
+                                                          r.id == attn_output || r.id == index_q || r.id == index_k || r.id == ffn_gate_inp || r.id == ffn_gate_inp_shexp);
         }
         p.context_length = size_t(c.context_length);
         p.residual = size_t(R);

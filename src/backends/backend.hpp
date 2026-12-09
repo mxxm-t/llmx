@@ -988,7 +988,7 @@ public:
     virtual std::optional<size_t> memory_available() const { return std::nullopt; }
 
     // What adopting a matrix of this quant type and shape keeps resident on this backend: its bytes, and any copy the backend makes of it, so a fit counts it.
-    // `repack` is a product matrix its role lets a load repack in place into a kernel's record layout (Role::repack), priced at that layout's bytes.
+    // `repack` is a product matrix its role lets a load repack in place into a kernel's record layout (Role::repack), priced at that layout's bytes, or at its rows and the copy a load keeps beside them.
     virtual size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool repack) const {
         (void)type; (void)nin; (void)rows; (void)repack;
         return bytes;
@@ -999,7 +999,7 @@ public:
     virtual std::optional<size_t> allocation_limit() const { return std::nullopt; }
     // Makes the copy resident_bytes counts for a product matrix of `rows` rows of `nin`, once as the model is built, so no pass makes it; later writes into the matrix keep it current.
     virtual void prepare_matrix(WeightView weight, size_t nin, size_t rows) { (void)weight; (void)nin; (void)rows; }
-    // Repacks a marked product matrix in place into the layout resident_bytes priced once its rows are whole, at once or at the write that completes a streamed upload.
+    // Repacks a marked product matrix in place into the layout resident_bytes priced, or keeps the copy it priced beside the rows, once its rows are whole, at once or at the write that completes a streamed upload.
     // Says whether the matrix takes that layout; a repacked matrix takes no later writes.
     virtual bool repack_matrix(WeightView weight, size_t nin, size_t rows) { (void)weight; (void)nin; (void)rows; return false; }
     // The dtype a run's products take on this backend, given before its fit and its build, so a copy only that dtype reads is counted and made for that run alone, and not at all without `copies`.

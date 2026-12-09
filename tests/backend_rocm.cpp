@@ -479,41 +479,57 @@ twin_checks::Bits& bits(Backend& g) {
     b.caps = rocm_caps(g);
     return b;
 }
-// The 16-bit and wide tiles' checks at stand_in_rows_from 2, so every row count they use takes the BF16 wide tile, then the profile's own crossover: a BF16 call of one row fewer takes the exact product.
+// The 16-bit and wide tiles' checks: default numerics keeps BF16 prompts on the exact rows (bit-identical to F32) at every extent;
+// --numerics relaxed enables llmx_bf16_tile_wide from stand_in_rows_from with per-prompt extent invariance.
 void tile_checks(Backend& g) {
     DeviceProfile& profile = rocm_profile(g);
     const size_t keep = profile.stand_in_rows_from;
     profile.stand_in_rows_from = 2;
-    bits(g).half_tile(g, false);
+    g.relaxed_numerics(false);
+    bits(g).half_tile(g, false, false);
+    g.relaxed_numerics(true);
+    bits(g).half_tile(g, false, true);
+    g.relaxed_numerics(false);
     bits(g).wide_tile(g);
     profile.stand_in_rows_from = keep;
     const size_t nin = 64, nout = 65, rows = std::max<size_t>(keep, 2);
     std::vector<uint8_t> w(nin * nout * 2, 0);
     for (size_t i = 0; i < nin * nout; ++i) w[2 * i + 1] = uint8_t(0x3c + i % 3);
     const std::vector<float> x = row_classes::values(nin * rows, 91u);
-    auto wb = g.adopt(w.data(), w.size()), xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(nout * rows * 4);
+    auto wb = g.adopt(w.data(), w.size()), xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(nout * rows * 4), yf = g.alloc(nout * rows * 4);
     const WeightView wt{quant::GGML_TYPE_BF16, {wb.get(), 0}};
+    // Default (exact) numerics: never launches llmx_bf16_tile_wide even at stand_in_rows_from, bit-identical to F32.
+    rocm_take_launches(g);
+    g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, rows, {}, Dtype::f16);
+    const auto exact_ran = rocm_take_launches(g);
+    require(!exact_ran.count("llmx_bf16_tile_wide") && exact_ran.count("llmx_matmul_rows_bf16") == 1,
+            "a BF16 call of " + std::to_string(rows) + " rows keeps the exact rows under default numerics");
+    g.matmul(wt, {xb.get(), 0}, {yf.get(), 0}, nin, nout, rows, {}, Dtype::f32);
+    require(std::memcmp(read(g, *yb, nout * rows).data(), read(g, *yf, nout * rows).data(), nout * rows * 4) == 0,
+            "a BF16 call of " + std::to_string(rows) + " rows under default numerics matches F32 bit for bit");
+    // Relaxed numerics: takes llmx_bf16_tile_wide from stand_in_rows_from and keeps shorter prompts exact.
+    g.relaxed_numerics(true);
     for (const size_t n : {rows - 1, rows}) {
         if (n < 2) continue;
         rocm_take_launches(g);
         g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, n, {}, Dtype::f16);
-        require(rocm_take_launches(g).count("llmx_bf16_tile_wide") == (n >= keep ? 1u : 0u), "a BF16 call of " + std::to_string(n) + " rows takes the wide tile from stand_in_rows_from " + std::to_string(keep));
+        require(rocm_take_launches(g).count("llmx_bf16_tile_wide") == (n >= keep ? 1u : 0u), "a BF16 call of " + std::to_string(n) + " rows takes the wide tile under relaxed numerics from stand_in_rows_from " + std::to_string(keep));
     }
-    // A prompt's path follows its own extent, not the call's rows: a prompt just short of the crossover stays on the exact rows beside a longer one, and each has its bits alone.
     const size_t a = keep - 1, b = keep + 8;
-    if (a < 2) return;
+    if (a < 2) { g.relaxed_numerics(false); return; }
     const std::vector<float> xs = row_classes::values(nin * (a + b), 92u);
     auto xab = g.adopt(xs.data(), xs.size() * 4), yab = g.alloc(nout * (a + b) * 4), ya = g.alloc(nout * a * 4), ylong = g.alloc(nout * b * 4);
     const RowRun both[2] = {{a, a}, {a + b, b}}, short_run[1] = {{a, a}}, long_run[1] = {{b, b}};
     rocm_take_launches(g);
     g.matmul(wt, {xab.get(), 0}, {yab.get(), 0}, nin, nout, a + b, {both, 2}, Dtype::f16);
     const auto ran = rocm_take_launches(g);
-    require(ran.count("llmx_bf16_tile_wide") == 1 && ran.count("llmx_matmul_rows_bf16") == 1, "BF16 prompts of extents " + std::to_string(a) + " and " + std::to_string(b) + " in one call take the exact rows and the wide tile");
+    require(ran.count("llmx_bf16_tile_wide") == 1 && ran.count("llmx_matmul_rows_bf16") == 1, "BF16 prompts of extents " + std::to_string(a) + " and " + std::to_string(b) + " in one call take the exact rows and the wide tile under relaxed numerics");
     g.matmul(wt, {xab.get(), 0}, {ya.get(), 0}, nin, nout, a, {short_run, 1}, Dtype::f16);
     g.matmul(wt, {xab.get(), a * nin}, {ylong.get(), 0}, nin, nout, b, {long_run, 1}, Dtype::f16);
     const std::vector<float> all = read(g, *yab, nout * (a + b)), alone_a = read(g, *ya, nout * a), alone_b = read(g, *ylong, nout * b);
     require(std::memcmp(all.data(), alone_a.data(), alone_a.size() * 4) == 0, "a BF16 prompt of extent " + std::to_string(a) + " beside a longer one is the prompt alone, bit for bit");
     require(std::memcmp(all.data() + a * nout, alone_b.data(), alone_b.size() * 4) == 0, "a BF16 prompt of extent " + std::to_string(b) + " beside a shorter one is the prompt alone, bit for bit");
+    g.relaxed_numerics(false);
 }
 // The routed experts' checks (moe_checks.hpp) at this device's wave, with ROCm's launches and routed-build filter.
 moe_checks::Moe& moe() {

@@ -94,6 +94,7 @@ struct ExecOptions {
     uint64_t expert_cache = 0;    // the most device bytes for slots of those experts, which every step reads them through; 0 none
     infer::LoadMode load_mode{};  // how weights are read; the default is the loader's first mode
     bool generic_kernels = false; // --kernels generic: the generic kernels on every device in place of its kernel set
+    bool relaxed_numerics = false; // --numerics relaxed: permit reordered prompt tiles with their own frozen HF budget
     infer::LookupStorage lookup_storage = infer::LookupStorage::automatic; // bounded lookup table storage policy
     bool verbose = false;         // the prompt token count, the thread counts, a split's plan, progress, generate's KV line and perplexity's per-window lines
     std::string chat_template_file; // --chat-template-file of the commands that render a chat template, whose text replaces the model's (ModelOptions::chat_template)
@@ -564,6 +565,11 @@ bool exec_flag(int argc, char** argv, int& i, ExecOptions& exec, bool batch_thre
         if (v != "default" && v != "generic") throw UsageError(a + ": expected default or generic, got '" + v + "'");
         exec.generic_kernels = v == "generic";
     }
+    else if (f == "--numerics") {
+        const std::string v = flag_value(argc, argv, i, a);
+        if (v != "exact" && v != "relaxed") throw UsageError(a + ": expected exact or relaxed, got '" + v + "'");
+        exec.relaxed_numerics = v == "relaxed";
+    }
     else if (f == "--lookup-storage") exec.lookup_storage = lookup_storage_arg(argc, argv, i, a);
     else if (f == "--dtype") {
         const std::string value = flag_value(argc, argv, i, a);
@@ -636,6 +642,7 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
     if (watch) watch({"devices"});
     auto backends = shared.empty() ? backend::make_backends(specs, profiled != nullptr || timed) : shared;
     for (auto& b : backends) b->generic_kernels(exec.generic_kernels);
+    for (auto& b : backends) b->relaxed_numerics(exec.relaxed_numerics);
     // Beside the placement a command prints, so a quiet command stays quiet.
     if (exec.tensor_width > 1 && (progress || show_plan)) report_groups(specs, backends, (size_t)exec.tensor_width);
     if (show_plan)
@@ -1808,6 +1815,8 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "  --load-mode M           How weights are read: auto, mapped or direct (default: " << infer::load_mode_name(defaults.load_mode) << ")\n"
             << "  --kernels K             default or generic: generic runs the generic kernels on every device in place\n"
             << "                          of its kernel set, the reference; both give the same bits (default: default)\n"
+            << "  --numerics M            exact or relaxed: exact (default) keeps the reference sum order bit for bit;\n"
+            << "                          relaxed enables reordered prompt tiles with their own frozen HF budget\n"
             << "\nA count of tokens may end in k (1024) or m (1048576), as in 32k.\n";
     };
     if (command == "chat" || command == "generate") {

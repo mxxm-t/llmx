@@ -10,6 +10,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- `--numerics exact|relaxed` (default `exact`) keeps exact F32 sum order and gates the BF16 wide prompt tile behind `relaxed` ([precision](docs/PRECISION.md)).
 - Qwen4's updated official MTP head loads as published; about 1.5x decode on code ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - MI50 runs its gfx906 kernel set by default with the same results, and `--kernels generic` turns it off ([USAGE](docs/USAGE.md)).
 - At int8 on MI50, Qwen4 Q4_K matrices are repacked in place for faster decode ([Q4_K repack](docs/src/backends-gpu.md#q4_k-repack)).

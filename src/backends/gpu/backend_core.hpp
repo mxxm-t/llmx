@@ -5746,7 +5746,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         // A stand-in takes the prompts whose extent reaches the profile's stand_in_rows_from, below which the exact product is faster (half_product); a call without runs counts as one prompt.
         size_t reach = runs.n ? 0 : nbatch;
         for (size_t r = 0; r < runs.n; ++r) reach = std::max(reach, runs.runs[r].extent);
-        if (tile != kKernels ? reach < dev_.profile.stand_in_rows_from : !weight.wide) return kKernels;
+        if (tile != kKernels ? (!relaxed_ || reach < dev_.profile.stand_in_rows_from) : !weight.wide) return kKernels;
         return kinds.wide != kKernels && kernels_[kinds.wide] ? kinds.wide : kKernels;
     }
     // A blocked exact product's launch: the type's staged build where it is loaded, the width is kStagedWidth, the rows are 16-byte aligned, every byte offset fits 31 bits and F32 sits in kWins, else exact_rows; both give the same bits.
@@ -6700,6 +6700,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         return {tk.two[form][build], tk.two_rows[form][build]};
     }
     void generic_kernels(bool on) override { generic_ = on; }
+    void relaxed_numerics(bool on) override { relaxed_ = on; }
     // The gfx906 set's Q4_K tile (rocm/sets/gfx906) in place of the generic 8-bit tile on a call the generic tile runs unsplit, one launch a projection over the whole inner dimension.
     // False where it cannot run: silently on a device without the set or a call of fewer than 16 rows, which the generic tile takes by choice, and each other kind of reason reported on stderr once.
     bool q4k_tile8_gfx906(const Proj* proj, size_t nproj, const uint8_t* q, const float* d, const void* xs, unsigned xrow, unsigned xblock, size_t at, size_t rows, size_t nblk, int add, bool lt8) {
@@ -7574,6 +7575,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     double launch_ms_ = 0;   // the host's time in flush's launches (host_times)
     typename Api::Module module_ = nullptr, int16_module_ = nullptr, dot_module_ = nullptr, tile_module_ = nullptr, set_module_ = nullptr;
     bool generic_ = false;   // --kernels generic: the generic kernels and the file's rows in place of the gfx906 set
+    bool relaxed_ = false;   // --numerics relaxed: permit reordered prompt tiles (BF16 wide stand-in) with their own frozen HF budget
     unsigned set_said_ = 0;  // the set tile's fallback kinds already reported, a bit each
     BufferPtr parts_;  // attention's chunk partials, grown as calls need
     BufferPtr sparse_;  // sparse attention's scratch rows, grown as calls need

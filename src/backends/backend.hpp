@@ -970,6 +970,8 @@ public:
     virtual void unordered(bool on) { (void)on; }
     // Whether a device runs the generic kernels and the file's weight layouts in place of its kernel set (--kernels generic), the reference path; a set gives its bits.
     virtual void generic_kernels(bool on) { (void)on; }
+    // Whether a device may run reordered prompt tiles with their own frozen HF budget (--numerics relaxed); default exact keeps the exact sum order.
+    virtual void relaxed_numerics(bool on) { (void)on; }
 
     // The generated tokens a decode pass's products read each weight once for, past which another row costs a weight read of its own: what drafts ride on beside other requests' rows (docs/SPECULATIVE.md, section 3).
     virtual size_t decode_columns() const { return 1; }

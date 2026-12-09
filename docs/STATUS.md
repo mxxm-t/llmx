@@ -1,5 +1,11 @@
 # llmx - Development Status
 
+## Gate BF16 wide stand-in tile behind `--numerics relaxed` (2026-12-09, branch fix/684-numerics-relaxed on stack178 6cf3a1f73)
+
+- **Goal:** keep default `--numerics exact` bit-identical to `main` on every model (preventing the Qwen4-35B-A3B Q8_0 17,449-token indexer top-k flip caused by `llmx_bf16_tile_wide`'s F32 sum reorder) while retaining the 2x Inkling-2-Mini encode and 2.3x Qwen3.5-0.8B BF16 prefill speedups as an opt-in under `--numerics relaxed`.
+- **Done:** added `--numerics exact|relaxed` (default `exact`) across `src/cli/main.cpp`, `Backend::relaxed_numerics(bool)` (`src/backends/backend.hpp`), `GpuBackendCore::relaxed_` (`src/backends/gpu/backend_core.hpp`), `docs/USAGE.md`, `docs/PRECISION.md`, `docs/src/backends-gpu.md`, and `tests/flags.py`; gated `llmx_bf16_tile_wide` in `prompt_tile` on `relaxed_`. `tests/twin_checks.hpp` and `tests/backend_rocm.cpp` pin default BF16 prompts to `llmx_matmul_rows_bf16` (`memcmp == 0` vs F32, 0 launches of `llmx_bf16_tile_wide`) and verify `llmx_bf16_tile_wide` under `relaxed_numerics(true)` across `stand_in_rows_from` and `RowRuns`.
+- **Checked:** MI50 ROCm `llmx 0.2.1+g7f156297e225` (`acab8b1506c97a8d`, only comment/STATUS.md text changed since): `backend-rocm twins` PASS (`tile_checks` exact default `0` wide-tile launches + relaxed `llmx_bf16_tile_wide` + `wide_tile`); Qwen4-35B-A3B Q8_0 17,449-token prompt (`rocm:0,rocm:1`, `--dtype int8 --tensor-width 2`, `-n 64`): default `--numerics exact` matches `main` 64/64 ids (`432,29201,1116,1292,...`, `pp 2731.54`, `tg 126.35`), `--numerics relaxed` reproduces unpatched stack178 64/64 ids (`613,261,29201,998,...`, `pp 2748.21`, `tg 127.83`); Inkling-2-Mini Q8_0 greedy 32/32 ids match across `main`, `exact`, and `relaxed`; the build host `dead-code`, `docs`, and `flags` (RED on base `6cf3a1f73`, GREEN on head).
+
 ## Qwen4 QSA single-row fusions and HIP graph caching (2026-12-08, branch perf/qsa-c1-small-ops on main fc1adf9a2)
 
 - **Goal:** cut single-stream decode overhead in Qwen4 QSA layers on ROCm gfx906 (fusing sparse merge+gate+twin, q/k/index-query norm+RoPE+KV+aux write, and 1-row BF16 projection groups, while keeping QSA decode passes inside cached HIP graph runs).

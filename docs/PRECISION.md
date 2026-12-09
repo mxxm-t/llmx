@@ -400,6 +400,12 @@ The backend repeatability tool, `tools/long_context_check.py`, accepts `--dtype 
 
 The earlier range implementation at 4fc70316 remains in history with its evidence. BF16 rounds activations and widens for F32 arithmetic; F16 uses qualified block-int16 paths or documented wider F32 paths. F16 checks cover the selected precision's range, and explicit F32 retains its original-input range checks. CPU and Vulkan advertise F16 before F32 in their native preference lists. The current evidence, remaining performance work and release state are recorded in [STATUS](STATUS.md).
 
+## 9b. Opt-in reordered prompt tiles (`--numerics relaxed`)
+
+The default mode (`--numerics exact`) preserves the exact F32 summation order on every model, so BF16 weights on ROCm and CUDA below sm_80 run the exact row kernels (`llmx_matmul_rows_bf16`) and remain bit-identical to `main` (including sparse-attention indexer projections at 16k+ context).
+Passing `--numerics relaxed` enables reordered F32-accumulation prompt tiles that keep exact weights and F32 sums in a faster tiled summation order, each gated by its own frozen HF budget:
+- **BF16 wide stand-in tile (`llmx_bf16_tile_wide`, HIP and CUDA below sm_80, prompt extent >= `DeviceProfile::stand_in_rows_from`):** Inkling-2-Mini 1080p vision encode stays within `3.32e-6` max error against HF float64 (frozen bound `9.37e-6`), and `twin_checks::wide_tile` holds outputs within the F32 double-sum error bound across subnormal, signed-zero, and large-magnitude BF16 weights.
+
 ## 10. Proposal: attention follows the dtype (2026-11-07, not approved)
 
 A rule where attention follows `--dtype` has not been approved: attention stays F32 under every `--dtype` (What each part computes in, above), and no backend rounds it.

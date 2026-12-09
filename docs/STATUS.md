@@ -224,6 +224,27 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
   | `c16@4.5k` | 53.813 / 53.713 / 51.833 | 56.597 / 55.879 / 50.870 | 53.864 / 54.470 / 51.501 | 53.864 / 54.470 / 51.501 | +4.59% / +5.76% (3/3, 3/3) | +2.89% / +2.96% | -3.27% / -5.02% |
   | `c32@4.5k` | 126.998 / 126.983 / 123.400 | 127.274 / 127.470 / 124.392 | 126.966 / 127.814 / 118.925 | 126.998 / 127.470 / 123.400 | +2.92% / +3.30% (3/3, 3/3) | +2.28% / +2.15% | -3.13% / -3.52% |
 
+## Qwen4 DFly2 drafter (2026-12-09, branch feat/qwen4-dfly2 on main bbffe43e9; lands as two commits, the failing tests and then the change, by fast-forward)
+
+- **Goal:** the Qwen4-35B-A3B DFly2 sidecar (block 8, 4 stages paired with sparse-attention layers, a correction) drafts beside its target with greedy ids equal to plain decoding, on the CPU and on ROCm, on one device or a layer split (docs/SPECULATIVE.md, section 12).
+- **Done:** `qwen4exp::normalize_dfly2` joins the sidecar as nextn stages, `read_config` reads `Config::Dfly2` and a recurrent array of the target layers alone, `plan_dfly2` gives each stage its own role range (so the footprint has a stage a pair), and the fusion, stages and serial correction run the block; `split_layers` refuses a paired drafter whose pairs and stages differ in count.
+  The new op `tanh_gate_add` runs on the CPU and as `llmx_tanh_gate_add` on the GPU backend with one tanh (`core/tanh.hpp`), so their bits are equal; attention with terms takes heads 256 wide as `llmx_attention_terms256_g1`, the 128-wide builds unchanged.
+  CTest `qwen4exp-dfly2` holds 42 draft rows within 5.96e-7 of the float64 reference (bound 5e-5); `arch-qwen4exp` and `placement` hold the two loader and split fixes; `backend-rocm` holds `tanh_gate_add` to the CPU's bits and the 256-wide terms against double with a slack derived from the inputs.
+  The real Qwen4-35B-A3B Q8_0 with its sidecar gives the greedy ids of plain decoding on the CPU (16 tokens, drafts kept 6 then 7 of 7) and on two MI50s at a layer split.
+- **Measured, Qwen4-35B-A3B Q8_0 + DFly2-Q8_0, two MI50s, ROCm, layer split, int8, 256 tokens, one round an arm** (code 349e23c1e, `0.2.1+g349e23c1e729.dirty`; greedy ids equal to plain in every arm):
+
+  | prompt | plain tok/s | `--draft-max 1` | `--draft-max 3` | `--draft-max 7` |
+  |---|---|---|---|---|
+  | code | 100.39 | 115.78 (+15.3%) | 129.17 (+28.7%) | 100.18 (-0.2%) |
+  | chat | 101.86 | 100.70 (-1.1%) | 99.11 (-2.7%) | 96.53 (-5.2%) |
+
+  At `--draft-max 7` only 15 blocks draft over 256 code tokens: `spec::paid_depth` prices a verify from `RoundTimes`, whose `cost` prices widths below the lowest measured one at that width, so with only 8-row rounds measured (about 36 ms, 3.6 plain steps) no depth pays and `Acceptance` rests. The pricing fix is separate work and not in this branch.
+- **Checked** at bc97fd6a5 (`0.2.1+gbc97fd6a5215`), the change's tree but for this line: the three tests fail on main and pass here; CTest C passes 96 of 96, CTest `backend-rocm` passes on one MI50, and suite `drafters,deepseek4` passes on the CPU.
+  The 128-wide `llmx_attention_terms_g1`, `_g3` and `_g3_512` compile to main's instructions, registers included, on gfx906, gfx942 and gfx1151; the 128 build keeps main's Q and K/V loads under `if constexpr`, as the loops over D / 128 reordered the code on gfx942 and gfx1151.
+  `llmx_attention_terms256_g1` takes 91, 90 and 85 VGPRs and `llmx_tanh_gate_add` 14 on those targets, with no scratch and no VGPR spill; gfx906 spills 12 SGPRs of the 256 build to VGPR lanes, as main's 128 builds do.
+- **Left:** the pricing of narrower verifies (separate); a tensor group (stages and correction sharded as the target's QSA layers); Vulkan `tanh_gate_add` and 256-wide terms.
+- **Gotchas:** `drafts kept a/b` in `generate` counts by draft position over all verifies, not a block; the first 4 steps are plain (`spec::kPlainSteps`). `std::tanh` and the device `tanhf` differ by an ulp, which x + tanh(g) y turns into 4096 ulps near cancellation, hence `tanh_exact`.
+
 ## Automatic lookup storage takes host memory before the file (2026-12-07, branch fix/lookup-auto-host on the landing stack stack176 edeedfa1f; landed with land-20261208 by fast-forward)
 
 - **Goal:** a user's Qwen3.8-Flash-Next serve on four MI50s read every pass's rows of its 28.8 GB lookup table from the file, and `auto` does the same wherever no device holds the table, as at `--layer-shares 1,1`; by owner decision 2026-12-07 `auto` keeps a table on the devices whenever it fits there beside the fitted KV budget (the Qwen4 Q8_0 serve on two MI50s stays on the devices), else holds it whole in host memory where the host's free memory less `--host-cache-bytes` holds it, else reads it from the file.

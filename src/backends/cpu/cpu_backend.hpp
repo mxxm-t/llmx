@@ -24,6 +24,7 @@
 #include "core/cpus.hpp"
 #include "core/fp16.hpp"
 #include "core/host_memory.hpp"
+#include "core/tanh.hpp"
 #include "format/weight_scales.hpp"
 #include "format/file_reader.hpp"
 #include "quant/model_formats.hpp"
@@ -2705,6 +2706,27 @@ public:
                 const float* g = gate + r * gate_stride + h * gate_head_stride;
                 const size_t o = r * width + h * dim;
                 for (size_t d = 0; d < dim; ++d) dst[o + d] = sigmoid_gate(x[o + d], g[d]);
+            }
+        });
+    }
+
+    void tanh_gate_add(Slice dst_s, CSlice x_s, CSlice y_s, CSlice gate_s, size_t rows, size_t heads, size_t dim, size_t gate_stride) override {
+        if (!heads || !dim || gate_stride < heads) throw std::runtime_error("backend: invalid tanh gate dimensions");
+        if (!rows) return;
+        const size_t width = size_mul(heads, dim), bytes = size_mul(size_mul(rows, width), sizeof(float));
+        span(*dst_s.buffer, dst_s.offset * sizeof(float), bytes);
+        span(*x_s.buffer, x_s.offset * sizeof(float), bytes);
+        span(*y_s.buffer, y_s.offset * sizeof(float), bytes);
+        span(*gate_s.buffer, gate_s.offset * sizeof(float), size_mul(size_add(size_mul(rows - 1, gate_stride), heads), sizeof(float)));
+        float* dst = at(dst_s);
+        const float* x = at(x_s);
+        const float* y = at(y_s);
+        const float* gate = at(gate_s);
+        spread(rows, [&](size_t r) {
+            for (size_t h = 0; h < heads; ++h) {
+                const float t = tanh_exact(gate[r * gate_stride + h]);
+                const size_t o = r * width + h * dim;
+                for (size_t d = 0; d < dim; ++d) dst[o + d] = x[o + d] + t * y[o + d];
             }
         });
     }

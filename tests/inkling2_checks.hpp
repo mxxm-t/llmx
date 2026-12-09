@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cfloat>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -63,11 +64,11 @@ std::vector<float> download(backend::Backend& cpu, const backend::Buffer& b, siz
     return v;
 }
 
-// Every element within `tol` * (1 + |reference|) of the double reference, and the untouched floats between strided rows kept.
-void close(const std::vector<float>& got, const std::vector<double>& want, double tol, const std::string& what) {
+// Every element within `tol` * (1 + |reference|) of the double reference, plus a slack per element where given, and the untouched floats between strided rows kept.
+void close(const std::vector<float>& got, const std::vector<double>& want, double tol, const std::string& what, const std::vector<double>* slack = nullptr) {
     require(got.size() == want.size(), what + ": size");
     for (size_t i = 0; i < got.size(); ++i)
-        if (!(std::fabs(double(got[i]) - want[i]) <= tol * (1.0 + std::fabs(want[i]))))
+        if (!(std::fabs(double(got[i]) - want[i]) <= tol * (1.0 + std::fabs(want[i])) + (slack ? (*slack)[i] : 0.0)))
             throw std::runtime_error(what + ": element " + std::to_string(i) + " is " + std::to_string(got[i]) + ", not " + std::to_string(want[i]));
     ++checked;
 }
@@ -417,9 +418,9 @@ void attention_rel_sink() {
 }
 
 // Core attention with AttentionTerms (the relative bias and the sink) over block KV storage written by kv_write, against the same softmax in double over the stored keys and values.
-// Calls of 5, 1, 140 and 2 + 3 rows over two sequences cross the KV blocks; bias and sink alone and together, without and with a window, f32 and f16 sides; a device runs heads 128 wide.
-void attention_terms_case(backend::KVType type, size_t W, int nt, int mode, backend::Backend* device = nullptr, size_t heads = 4, size_t D = 8, double tol = 2e-6) {
-    const size_t kv_heads = 2, R = 3, extent = 6, KD = kv_heads * D, HD = heads * D;
+// Calls of 5, 1, 140 and 2 + 3 rows over two sequences cross the KV blocks; bias and sink alone and together, without and with a window, f32 and f16 sides; a device runs heads 128 and 256 wide.
+void attention_terms_case(backend::KVType type, size_t W, int nt, int mode, backend::Backend* device = nullptr, size_t heads = 4, size_t D = 8, double tol = 2e-6, size_t R = 3) {
+    const size_t kv_heads = 2, extent = 6, KD = kv_heads * D, HD = heads * D;
     CpuBackend own;
     own.set_threads(nt);
     backend::Backend& cpu = device ? *device : own;
@@ -446,7 +447,7 @@ void attention_terms_case(backend::KVType type, size_t W, int nt, int mode, back
                 for (size_t r = 0; r < R; ++r) rel[(g * heads + 2) * R + r] = r ? 0.0f : -400.0f;
             }
         std::vector<backend::KVView> views;
-        std::vector<double> want(rows * HD);
+        std::vector<double> want(rows * HD), slack(rows * HD);
         for (size_t i = 0, row = 0; i < calls.size(); row += calls[i].nq, ++i) {
             const ConvCall& c = calls[i];
             views.push_back({kv.get(), blocks[c.src].data(), blocks[c.src].size(), c.length, c.nq});
@@ -466,21 +467,32 @@ void attention_terms_case(backend::KVType type, size_t W, int nt, int mode, back
                 for (size_t h = 0; h < heads; ++h) {
                     const size_t kh = h / (heads / kv_heads);
                     std::vector<double> sc;
-                    double top = sink_on ? double(sink[g * heads + h]) : -INFINITY;
+                    double top = sink_on ? double(sink[g * heads + h]) : -INFINITY, mag = 0.0;
                     for (size_t p = lo; p <= pos; ++p) {
-                        double dot = 0.0, add = 0.0;
-                        for (size_t e = 0; e < D; ++e) dot += double(q[g * HD + h * D + e]) * s[p][kh * D + e];
+                        double dot = 0.0, add = 0.0, adot = 0.0, aadd = 0.0;
+                        for (size_t e = 0; e < D; ++e) {
+                            const double t = double(q[g * HD + h * D + e]) * s[p][kh * D + e];
+                            dot += t, adot += std::fabs(t);
+                        }
                         if (bias && pos - p < extent)
-                            for (size_t r = 0; r < R; ++r) add += double(rel[(g * heads + h) * R + r]) * table[r * extent + pos - p];
+                            for (size_t r = 0; r < R; ++r) {
+                                const double t = double(rel[(g * heads + h) * R + r]) * table[r * extent + pos - p];
+                                add += t, aadd += std::fabs(t);
+                            }
                         sc.push_back(dot / std::sqrt(double(D)) + add);
+                        mag = std::max(mag, adot / std::sqrt(double(D)) + aadd);
                         top = std::max(top, sc.back());
                     }
                     double total = sink_on ? std::exp(sink[g * heads + h] - top) : 0.0;
                     for (double& x : sc) total += x = std::exp(x - top);
+                    const double ws = sink_on ? std::exp(sink[g * heads + h] - top) / total : 0.0;
                     for (size_t e = 0; e < D; ++e) {
-                        double o = 0.0;
+                        double o = 0.0, spread = 0.0;
                         for (size_t p = lo; p <= pos; ++p) o += sc[p - lo] / total * s[p][KD + kh * D + e];
+                        for (size_t p = lo; p <= pos; ++p) spread += sc[p - lo] / total * std::fabs(s[p][KD + kh * D + e] - o);
                         want[g * HD + h * D + e] = o;
+                        // f32 rounds each score to within eps times its parts' magnitude, which moves the output by at most twice that times the weighted spread of the values.
+                        slack[g * HD + h * D + e] = 2.0 * double(FLT_EPSILON) * mag * (spread + ws * std::fabs(o));
                     }
                 }
             }
@@ -493,7 +505,8 @@ void attention_terms_case(backend::KVType type, size_t W, int nt, int mode, back
         cpu.attention({qb.get(), 0}, 0, views.data(), views.size(), {ob.get(), 0}, int(heads), int(kv_heads), int(D), &terms);
         close(download(cpu, *ob, rows * HD), want, tol,
               std::string("attention with ") + (bias ? sink_on ? "bias and sink" : "bias" : "sink") + (W ? " in a window" : "") + (type == backend::KVType::f16 ? " on f16 sides" : "") +
-                  " over " + std::to_string(heads) + " heads " + std::to_string(D) + " wide");
+                  " over " + std::to_string(heads) + " heads " + std::to_string(D) + " wide",
+              &slack);
         // Terms of neither part give the bits of no terms.
         BufferPtr ob2 = upload(cpu, std::vector<float>(rows * HD)), ob3 = upload(cpu, std::vector<float>(rows * HD));
         const backend::AttentionTerms none;
@@ -1645,6 +1658,9 @@ void device_attention_terms(backend::Backend& dev) {
     for (size_t heads : {size_t(6), size_t(4)})
         for (backend::KVType type : {backend::KVType::f32, backend::KVType::f16})
             for (size_t W : {size_t(0), size_t(5), size_t(70)}) attention_terms_case(type, W, 1, mode++ % 3, &dev, heads, 128, 1e-5);
+    // The Qwen4 DFly2 correction's shape: 16 heads 256 wide over 2 KV heads with 16 relative values a head.
+    for (backend::KVType type : {backend::KVType::f32, backend::KVType::f16})
+        for (size_t W : {size_t(0), size_t(70)}) attention_terms_case(type, W, 1, mode++ % 3, &dev, 16, 256, 1e-5, 16);
 }
 
 void device_state_ops(backend::Backend& dev) {

@@ -48,6 +48,13 @@ struct Config {
     // A DFlash sidecar joined to the file (model/arch/dflash.hpp), which drafts in place of an MTP block, and its rope over its whole head.
     std::optional<dflash::Config> dflash;
     rope::Policy draft_rope;
+    // A DFly2 sidecar joined as nextn stages (normalize_dfly2): the target layer each stage reads its picked K/V from, the block, the stages' SwiGLU width and the mask token.
+    struct Dfly2 {
+        std::vector<int> layers;
+        int block = 0, ff = 0;
+        uint32_t mask = 0;
+    };
+    std::optional<Dfly2> dfly2;
 };
 
 struct PleWeights {
@@ -106,7 +113,7 @@ inline void inject(const Config& c, const Step& s, backend::CSlice block, backen
 
 inline void check_config(const Config& c) {
     if (c.n_layer <= 0) throw std::runtime_error("inference: a model without decoder layers");
-    if (c.n_nextn < 0 || c.n_nextn > 1)
+    if (c.n_nextn < 0 || (c.n_nextn > 1 && !c.dfly2))
         throw std::runtime_error("inference: unsupported number of Qwen4Exp MTP blocks");
     if (c.nextn_compress_ratio < 0 || c.nextn_compress_ratio == 1)
         throw std::runtime_error("inference: MTP compression ratio must be zero or greater than one");
@@ -253,7 +260,9 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const 
 
     const int blocks = integer(m, p + "block_count");
     c.n_nextn = metadata::count(m, p + "nextn_predict_layers", 0);
-    if (c.n_nextn > 1 || c.n_nextn >= blocks)
+    const gguf::MetaValue* kind = m.find(p + "nextn.kind");
+    if (kind && (kind->vtype != gguf::V_STRING || kind->s != "dfly2")) throw std::runtime_error("inference: unsupported metadata " + p + "nextn.kind");
+    if ((c.n_nextn > 1 && !kind) || c.n_nextn >= blocks)
         throw std::runtime_error("inference: unsupported metadata " + p + "nextn_predict_layers");
     c.n_layer = blocks - c.n_nextn;
     if (size_t(blocks) > std::vector<LayerKind>().max_size())
@@ -303,10 +312,10 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const 
     c.hc_low_rank = integer(m, p + "hyper_connection.low_rank");
     const gguf::MetaValue* recurrent = m.find(p + "attention.recurrent_layers");
     if (recurrent) {
-        if (recurrent->vtype != gguf::V_ARRAY || recurrent->arr.size() != size_t(blocks))
+        if (recurrent->vtype != gguf::V_ARRAY || (recurrent->arr.size() != size_t(blocks) && recurrent->arr.size() != size_t(c.n_layer)))
             throw std::runtime_error("inference: unsupported metadata " + p + "attention.recurrent_layers");
         c.layers.reserve(size_t(c.n_layer));
-        for (int layer = 0; layer < blocks; ++layer) {
+        for (int layer = 0; layer < int(recurrent->arr.size()); ++layer) {
             const gguf::MetaValue& item = recurrent->arr[size_t(layer)];
             if (item.vtype != gguf::V_BOOL)
                 throw std::runtime_error("inference: invalid boolean type " + p + "attention.recurrent_layers");
@@ -388,6 +397,18 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const 
                m.find(p + "ple.head_vocab_sizes") || m.find(p + "embedding_length_per_layer_input")) {
         throw std::runtime_error("inference: PLE metadata without qwen4exp.ple.layers");
     }
+    if (kind) {
+        Config::Dfly2 d;
+        d.layers = metadata::counts(m, p + "nextn.target_layers");
+        d.block = integer(m, p + "nextn.block_size");
+        d.ff = integer(m, p + "nextn.feed_forward_length");
+        d.mask = uint32_t(integer(m, p + "nextn.mask_token_id"));
+        if (d.layers.size() != size_t(c.n_nextn) || d.block < 2 || d.ff < 1) throw std::runtime_error("inference: unsupported DFly2 stages in " + p + "nextn");
+        for (size_t i = 0; i < d.layers.size(); ++i)
+            if (d.layers[i] >= c.n_layer || c.layers[size_t(d.layers[i])] != qwen_sparse_attention || (i && d.layers[i] <= d.layers[i - 1]))
+                throw std::runtime_error("inference: a DFly2 stage must read a later sparse attention layer of the target than the stage before it");
+        c.dfly2 = d;
+    }
     check_config(c);
     if (m.find(p + "dflash.block_count")) c.dflash = dflash::read_config(m, p);
     c.rope_policy = rope::resolve(m, p, {rope::Base::reciprocal_power, c.rope_theta, size_t(c.rope_dim), size_t(c.context_length)}, request);
@@ -400,12 +421,83 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, const 
     return c;
 }
 
+// A DFly2 sidecar (docs/SPECULATIVE.md, section 12) rewritten into nextn stages after the target's layers, as DeepSeek-V4.1's (deepseek4/dspark.hpp, normalize_drafter).
+// Its stage tensors follow the target's blocks, fusion.* and mask_embd go to the first stage's nextn names and output_norm and corr.* to the last's.
+inline void normalize_dfly2(const gguf::GGUFModel& target, gguf::GGUFModel& side) {
+    const std::string p = "qwen4exp.", q = "dflash.";
+    const auto refuse = [&](const std::string& text) { return std::runtime_error("inference: DFly2 sidecar " + text); };
+    const int layers = metadata::integer(target, p + "block_count");
+    if (metadata::count(target, p + "nextn_predict_layers", 0)) throw refuse("beside a target that carries drafter stages");
+    const int stages = metadata::integer(side, q + "block_count");
+    const std::set<std::string> own{"block_count", "block_size", "feed_forward_length", "kind", "attention.causal", "target_kv_layers", "target_index_layers",
+                                    "sample_from_anchor", "rope.freq_base"};
+    const gguf::MetaValue mask = dflash::check_sidecar(target, side, p, own, "DFly2");
+    if (metadata::boolean(side, q + "attention.causal", true)) throw refuse("must attend over its block non-causally");
+    if (metadata::boolean(side, q + "sample_from_anchor", true)) throw refuse("must draft past its anchor, the block's first row");
+    if (metadata::counts(side, q + "target_kv_layers") != metadata::counts(side, q + "target_index_layers"))
+        throw refuse("must read each stage's K/V and picks from one target layer");
+    if (side.find(q + "rope.freq_base") && metadata::real(side, q + "rope.freq_base", 0) != metadata::real(target, p + "rope.freq_base", 10000000.0f))
+        throw refuse("rope base differs from the target's");
+
+    std::vector<std::pair<std::string, gguf::MetaValue>> kv;
+    for (const auto& item : side.kv)
+        if (item.first.compare(0, q.size(), q)) kv.push_back(item);
+    for (const auto& item : target.kv)
+        if (!item.first.compare(0, p.size(), p)) kv.push_back(item);
+    const auto value = [&](const std::string& key) -> gguf::MetaValue& {
+        for (auto& item : kv)
+            if (item.first == key) return item.second;
+        kv.push_back({key, {}});
+        return kv.back().second;
+    };
+    const auto copy = [&](const std::string& key, const std::string& from) {
+        const auto* v = side.find(from);
+        if (!v) throw refuse("lacks " + from);
+        value(key) = *v;
+    };
+    value("general.architecture").s = "qwen4exp";
+    for (const auto& [key, n] : {std::pair<std::string, int>{p + "block_count", layers + stages}, {p + "nextn_predict_layers", stages}}) {
+        gguf::MetaValue& v = value(key);
+        v = {};
+        v.vtype = gguf::V_UINT32;
+        v.u = uint64_t(n);
+    }
+    copy(p + "nextn.kind", q + "kind");
+    copy(p + "nextn.block_size", q + "block_size");
+    copy(p + "nextn.feed_forward_length", q + "feed_forward_length");
+    copy(p + "nextn.target_layers", q + "target_kv_layers");
+    value(p + "nextn.mask_token_id") = mask;
+
+    const std::string first = "blk." + std::to_string(layers) + ".nextn.", last = "blk." + std::to_string(layers + stages - 1) + ".nextn.";
+    std::vector<std::string> names;
+    for (const auto& tensor : side.tensors) {
+        if (const auto block = gguf::block_of(tensor.name)) {
+            if (*block >= size_t(stages)) throw refuse("tensor " + tensor.name + " is past its stages");
+            names.push_back("blk." + std::to_string(size_t(layers) + *block) + tensor.name.substr(tensor.name.find('.', 4)));
+        } else if (!tensor.name.compare(0, 7, "fusion.") || tensor.name == "mask_embd.weight") {
+            names.push_back(first + tensor.name);
+        } else if (!tensor.name.compare(0, 5, "corr.") || tensor.name == "output_norm.weight") {
+            names.push_back(last + tensor.name);
+        } else {
+            throw refuse("unsupported tensor " + tensor.name);
+        }
+    }
+    gguf::GGUFModel header;
+    header.kv = kv;
+    (void)read_config(header, p);
+    side.kv.swap(kv);
+    for (size_t i = 0; i < names.size(); ++i) side.tensors[i].name.swap(names[i]);
+}
+
 // Released MTP-only exports keep private globals or explicitly borrow the target's, and omit PLE which their graph never reads.
 // Normalize headers only after compatibility is proven; tensor order, offsets, file spans and payload owners are untouched.
 inline void normalize_drafter(const gguf::GGUFModel& target, gguf::GGUFModel& side) {
     const gguf::MetaValue* arch = target.find("general.architecture");
     if (!arch || arch->vtype != gguf::V_STRING) throw std::runtime_error("inference: missing metadata general.architecture");
-    if (dflash::sidecar(side)) return dflash::normalize_beside(target, side);
+    if (dflash::sidecar(side)) {
+        const auto* kind = side.find("dflash.kind");
+        return kind && kind->vtype == gguf::V_STRING && kind->s == "dfly2" ? normalize_dfly2(target, side) : dflash::normalize_beside(target, side);
+    }
     const std::string p = arch->s + ".";
     const int blocks = metadata::integer(target, p + "block_count");
     const int target_nextn = metadata::count(target, p + "nextn_predict_layers", 0), layers = blocks - target_nextn;
@@ -524,7 +616,16 @@ enum Role : uint16_t {
     ffn_gate_inp_shexp, ffn_gate_shexp, ffn_up_shexp, ffn_down_shexp,
     nextn_enorm, nextn_hnorm, nextn_eh_proj, nextn_fc_hidden,
     ffn_gate, ffn_up, ffn_down,
+    attn_norm, ffn_norm,
     role_count
+};
+
+// A DFly2 drafter's own roles, after its stages' (Qwen4Exp::dfly2_role): the fusion of the anchor with the target's row, the mask row, the final norm and the correction.
+enum Dfly2Role : uint16_t {
+    fusion_proj, fusion_enorm, fusion_hnorm, fusion_gate, mask_embd, dfly2_norm,
+    corr_hidden_norm, corr_embed_norm, corr_ffn_gate, corr_ffn_up, corr_ffn_down,
+    corr_q, corr_q_norm, corr_k_blk, corr_k_blk_norm, corr_v_blk, corr_output,
+    corr_block_gate, corr_gate_bias, corr_rel_bias, corr_block_sinks, dfly2_roles
 };
 
 // Saved recurrent inputs have dedicated slots: neither hyper-connection nor expert execution overwrites them before the runtime saves a marked pass.
@@ -683,8 +784,9 @@ public:
         mix(cfg_, s, {s.w[hc_attn_norm], s.w[hc_attn_down], s.w[hc_attn_up]}, s.slot(mixed), mix_scratch(s), &s.w[hc_attn_inject], s.slot(hc_inject));
         Step block = s;
         block.x = s.width > 1 ? s.partial : s.slot(block_output);
-        if (s.kind == qsa_kind || s.kind == mtp_qsa_kind || s.kind == dense_kind) sparse_attention(block);
+        if (s.kind == qsa_kind || s.kind == pair_kind || s.kind == mtp_qsa_kind || s.kind == dense_kind) sparse_attention(block);
         else linear_attention(block);
+        if (s.kind == pair_kind) pair_picks(s);
         inject(cfg_, s, block.x, s.slot(hc_inject));
         if (cfg_.dflash) tap(s);
     }
@@ -732,6 +834,7 @@ public:
     void plan_drafter(const TensorIndex& tensors, ModelPlan& p) const override {
         const Config& c = cfg_;
         if (c.dflash) return plan_dflash(tensors, p);
+        if (c.dfly2) return plan_dfly2(tensors, p);
         if (!c.n_nextn) throw std::runtime_error("inference: the file carries no MTP block for an embedded drafter");
         const uint64_t E = uint64_t(c.n_embd), R = E * uint64_t(c.hc_count), L = uint64_t(c.hc_low_rank);
         const std::string pre = "blk." + std::to_string(c.n_layer) + ".";
@@ -777,6 +880,7 @@ public:
 
     void draft_rows(const DraftRowsStep& s) const override {
         if (cfg_.dflash) return drafter().rows(s);
+        if (cfg_.dfly2) return dfly2_rows(s);
         const size_t E = size_t(cfg_.n_embd), R = E * size_t(cfg_.hc_count), base = draft_slot();
         const backend::Slice h = s.slot(base), prev{s.slot(base + 1).buffer, s.slot(base + 1).offset + s.rows * R};
         s.b.copy(*h.buffer, h.offset * sizeof(float), *s.x.buffer, s.x.offset * sizeof(float), s.rows * R * sizeof(float));
@@ -797,6 +901,7 @@ public:
 
     void draft(const DraftStep& s) const override {
         if (cfg_.dflash) return drafter().draft(s);
+        if (cfg_.dfly2) return dfly2_draft(s);
         const size_t R = size_t(cfg_.n_embd) * size_t(cfg_.hc_count), base = draft_slot();
         Step layer = s;
         layer.x = s.slot(base + 3);
@@ -834,7 +939,11 @@ public:
     const rope::Policy& rope_policy() const override { return cfg_.rope_policy; }
 
 private:
-    static constexpr uint8_t linear_kind = 0, qsa_kind = 1, ple_kind = 2, dense_kind = 3, mtp_qsa_kind = 4;
+    // pair_kind is a QSA layer whose picks a DFly2 stage reads (pair_picks), dfly2_kind the DFly2 drafter.
+    static constexpr uint8_t linear_kind = 0, qsa_kind = 1, ple_kind = 2, dense_kind = 3, mtp_qsa_kind = 4, pair_kind = 5, dfly2_kind = 6;
+    // A DFly2 drafter's slots after slot_widths' (plan_dfly2).
+    static constexpr size_t pair_planes = hc_inject + 1, carry_h = pair_planes + 1, carry_picks = pair_planes + 2, block_h = pair_planes + 3, prev_ids = pair_planes + 4,
+                            block_gates = pair_planes + 5, block_ids = pair_planes + 6;
     Config cfg_;
     uint32_t vocab_;
 
@@ -842,6 +951,336 @@ private:
     std::vector<int> tap_of_;    // each decoder layer's plane in the DFlash taps' slot, -1 where the drafter reads none
 
     static constexpr size_t draft_slot() { return hc_inject + 1; }
+
+    // A DFly2 stage's roles follow the target's, stage after stage, and the drafter's own roles follow the last stage's.
+    static uint16_t stage_role(size_t st, uint16_t role) { return uint16_t((st + 1) * size_t(role_count) + role); }
+    uint16_t dfly2_role(Dfly2Role role) const { return stage_role(size_t(cfg_.n_nextn), role); }
+    // The ids a target QSA layer's row picks, its selection's stride (sparse_attention).
+    size_t pick_width() const { return size_t(cfg_.indexer_budget) + size_t(cfg_.indexer_compress_ratio) - 1; }
+
+    // DFly2 (docs/SPECULATIVE.md, section 12): stages after the target's layers, each with no cache of its own, reading its target layer's KV and picks as they stand (ModelPlan::draft_pairs).
+    // Then the fusion of the anchor with the target's normed row before it, the final norm and the correction, over a block of anchor 1 whose rows see the whole block.
+    void plan_dfly2(const TensorIndex& tensors, ModelPlan& p) const {
+        const Config& c = cfg_;
+        const Config::Dfly2& f = *c.dfly2;
+        const uint64_t E = uint64_t(c.n_embd), D = uint64_t(c.head_dim), heads = uint64_t(c.n_head), Q = heads * D, KV = uint64_t(c.n_head_kv) * D, F = uint64_t(f.ff);
+        const size_t stages = f.layers.size(), A = size_t(f.block), T = pick_width();
+        const auto width = [&](const std::string& name, size_t axis) {
+            const TensorView& v = tensors.view(tensors.at(name));
+            if (v.shape.size() <= axis || !v.shape[axis]) throw std::runtime_error("inference: the DFly2 tensor " + name + " has no such axis");
+            return v.shape[axis];
+        };
+        LayerPlan d;
+        d.kind = dfly2_kind;
+        d.cache = Cache::none;
+        const auto add = [&](uint16_t id, RoleKind kind, const std::string& name, uint64_t in, uint64_t out = 1) {
+            tensors.at(name);
+            d.roles.push_back({id, Part::draft, kind, name, "", in, out});
+        };
+        d.roles.push_back({token_embd, Part::draft, RoleKind::gather, "token_embd.weight", "", E, p.vocab});
+        d.roles.push_back({output, Part::draft, RoleKind::matrix, "output.weight", "token_embd.weight", E, p.vocab});
+        // The context rows norm the target's last residual as its head does (dfly2_rows).
+        const uint64_t R = E * uint64_t(c.hc_count), L = uint64_t(c.hc_low_rank);
+        add(output_hc_norm, RoleKind::norm, "output_hc_norm.weight", R);
+        add(output_hc_down, RoleKind::matrix, "output_hc_down.weight", R, L);
+        add(output_hc_up, RoleKind::matrix, "output_hc_up.weight", L, R);
+        for (size_t st = 0; st < stages; ++st) {
+            const std::string pre = "blk." + std::to_string(size_t(c.n_layer) + st) + ".";
+            const auto stage = [&](uint16_t role, RoleKind kind, const char* name, uint64_t in, uint64_t out = 1) { add(stage_role(st, role), kind, pre + name, in, out); };
+            stage(attn_norm, RoleKind::norm, "attn_norm.weight", E);
+            stage(attn_q, RoleKind::matrix, "attn_q.weight", E, 2 * Q);
+            stage(attn_k, RoleKind::matrix, "attn_k.weight", E, KV);
+            stage(attn_v, RoleKind::matrix, "attn_v.weight", E, KV);
+            stage(attn_q_norm, RoleKind::norm, "attn_q_norm.weight", D);
+            stage(attn_k_norm, RoleKind::norm, "attn_k_norm.weight", D);
+            stage(attn_output, RoleKind::matrix, "attn_output.weight", Q, E);
+            stage(ffn_norm, RoleKind::norm, "ffn_norm.weight", E);
+            stage(ffn_gate, RoleKind::matrix, "ffn_gate.weight", E, F);
+            stage(ffn_up, RoleKind::matrix, "ffn_up.weight", E, F);
+            stage(ffn_down, RoleKind::matrix, "ffn_down.weight", F, E);
+            // A stage's roles are its own range, which placement weighs on the device of its paired target layer.
+            d.stages.push_back({stage_role(st, 0), stage_role(st + 1, 0)});
+        }
+        const std::string first = "blk." + std::to_string(c.n_layer) + ".nextn.", last = "blk." + std::to_string(size_t(c.n_layer) + stages - 1) + ".nextn.";
+        const uint64_t CF = width(last + "corr.ffn_gate.weight", 1), S = width(last + "corr.block_rel_bias.weight", 0);
+        if (S < A) throw std::runtime_error("inference: the DFly2 block is wider than its correction's place bias");
+        if (width(last + "corr.block_gate_bias.weight", 0) != S) throw std::runtime_error("inference: the DFly2 correction's gate bias and place bias differ in places");
+        add(dfly2_role(fusion_proj), RoleKind::matrix, first + "fusion.eh_proj.weight", 2 * E, E);
+        add(dfly2_role(fusion_enorm), RoleKind::norm, first + "fusion.enorm.weight", E);
+        add(dfly2_role(fusion_hnorm), RoleKind::norm, first + "fusion.hnorm.weight", E);
+        add(dfly2_role(fusion_gate), RoleKind::norm, first + "fusion.gate.weight", E);
+        add(dfly2_role(mask_embd), RoleKind::norm, first + "mask_embd.weight", E);
+        add(dfly2_role(dfly2_norm), RoleKind::norm, last + "output_norm.weight", E);
+        const auto corr = [&](Dfly2Role role, RoleKind kind, const char* name, uint64_t in, uint64_t out = 1) { add(dfly2_role(role), kind, last + "corr." + name, in, out); };
+        corr(corr_hidden_norm, RoleKind::norm, "hidden_norm.weight", E);
+        corr(corr_embed_norm, RoleKind::norm, "embed_norm.weight", E);
+        corr(corr_ffn_gate, RoleKind::matrix, "ffn_gate.weight", 2 * E, CF);
+        corr(corr_ffn_up, RoleKind::matrix, "ffn_up.weight", 2 * E, CF);
+        corr(corr_ffn_down, RoleKind::matrix, "ffn_down.weight", CF, E);
+        corr(corr_q, RoleKind::matrix, "attn_q.weight", 2 * E, Q);
+        corr(corr_q_norm, RoleKind::norm, "attn_q_norm.weight", D);
+        corr(corr_k_blk, RoleKind::matrix, "attn_k_blk.weight", 2 * E, KV);
+        corr(corr_k_blk_norm, RoleKind::norm, "attn_k_blk_norm.weight", D);
+        corr(corr_v_blk, RoleKind::matrix, "attn_v_blk.weight", 2 * E, KV);
+        corr(corr_output, RoleKind::matrix, "attn_output.weight", Q, E);
+        corr(corr_block_gate, RoleKind::matrix, "block_gate.weight", 2 * E, heads);
+        corr(corr_gate_bias, RoleKind::table, "block_gate_bias.weight", S, heads);
+        corr(corr_rel_bias, RoleKind::table, "block_rel_bias.weight", S, heads);
+        corr(corr_block_sinks, RoleKind::norm, "block_sinks.weight", heads);
+        blocks::shard_vocab(d.roles, output, p.vocab);
+        for (backend::Op op : {backend::Op::argmax_rows, backend::Op::embed_ids, backend::Op::norm_rope_partial, backend::Op::sigmoid_mul, backend::Op::sparse_attention,
+                               backend::Op::add_bias, backend::Op::group_rms_norm, backend::Op::silu_scaled, backend::Op::mix_streams, backend::Op::tanh_gate_add,
+                               backend::Op::copy_rows, backend::Op::attention_window})
+            d.ops.push_back({Part::draft, op});
+        // Each target layer a stage reads leaves its rows' picks for the drafter after its attention (pair_picks).
+        for (int t : f.layers) p.layers[size_t(t)].kind = pair_kind;
+        if (p.slots.size() != pair_planes) throw std::logic_error("inference: Qwen4Exp's slots are not as the DFly2 plan expects");
+        p.slots.insert(p.slots.end(), {stages * T, p.residual, stages * T, size_t(E), 1, size_t(heads) * (2 + size_t(heads)), T + A});
+        p.slots[raw] = std::max(p.slots[raw], 2 * size_t(E));
+        for (size_t slot : {size_t(expert_gate), size_t(expert_up), size_t(expert_act)}) p.slots[slot] = std::max({p.slots[slot], size_t(F), size_t(CF)});
+        p.index_width = std::max({p.index_width, T + A, size_t(S), size_t(heads), stages, size_t(c.hc_count), size_t(2)});
+        p.role_ids = dfly2_role(dfly2_roles);
+        p.draft_block = A - 1;
+        p.draft_anchor = 1;
+        p.draft_causal = false;
+        p.draft_sums = 2 * stages;
+        p.draft_pairs.assign(f.layers.begin(), f.layers.end());
+        // A split carries the target layers' picks to the head, and a draft's rows cross between its stages' devices with their picks.
+        p.carried.push_back({pair_planes, f.layers.front() + 1});
+        p.draft_carried = {{pair_planes}};
+        p.draft_ids = prev_ids;
+        p.draft_rows_x = block_h;
+        p.draft_h = carry_h;
+        p.draft_picks = stages * T;
+        p.draft_picks_slot = carry_picks;
+        p.drafter = std::move(d);
+    }
+
+    // A paired target layer's picks of each row, plane st of pair_planes for the stage that reads it.
+    void pair_picks(const Step& s) const {
+        const std::vector<int>& layers = cfg_.dfly2->layers;
+        const size_t st = size_t(std::find(layers.begin(), layers.end(), s.layer) - layers.begin()), T = pick_width();
+        if (st == layers.size()) throw std::logic_error("inference: DFly2 picks on a layer the drafter does not read");
+        const backend::Slice plane = s.plane(pair_planes, st, T), picked = s.slot(selected);
+        s.b.copy(*plane.buffer, plane.offset * sizeof(float), *picked.buffer, picked.offset * sizeof(float), s.rows * T * sizeof(float));
+    }
+
+    // DFly2's context rows of a pass: the target's normed rows as its head norms them, each in its residual-wide row of carry_h, and each row's picks of every paired layer side by side in carry_picks.
+    void dfly2_rows(const DraftRowsStep& s) const {
+        const size_t E = size_t(cfg_.n_embd), H = size_t(cfg_.hc_count), stages = cfg_.dfly2->layers.size(), T = pick_width(), rows = s.rows;
+        if (s.phase > 0) throw std::logic_error("inference: DFly2's context rows run on the head's device");
+        if (!s.indices || s.indices_size < backend::size_mul(rows, std::max(H, stages))) throw std::runtime_error("inference: the DFly2 context rows' index scratch is too small");
+        mix(cfg_, s, {s.w[output_hc_norm], s.w[output_hc_down], s.w[output_hc_up]}, s.slot(mixed), mix_scratch(s));
+        for (size_t q = 0; q < rows * H; ++q) s.indices[q] = uint32_t(q / H);
+        s.b.gather_rows(s.slot(carry_h), s.slot(mixed), E, s.indices, rows * H);
+        for (size_t r = 0; r < rows; ++r)
+            for (size_t st = 0; st < stages; ++st) s.indices[r * stages + st] = uint32_t(st * rows + r);
+        s.b.gather_rows(s.slot(carry_picks), s.plane(pair_planes, 0, T), T, s.indices, rows * stages);
+    }
+
+    // A DFly2 block call over its sequences, in parts: the fusion and stage st's attention (part 2 st) and feed-forward (2 st + 1), then a correction pass a draft.
+    // Rows are sequence-major, A = ids + 1 a sequence, and the block's residual is one E-wide stream a row.
+    void dfly2_draft(const DraftStep& s) const {
+        const size_t R = s.rows, A = s.ids + 1, n = backend::size_mul(R, A), stages = cfg_.dfly2->layers.size(), sums = 2 * stages;
+        if (s.width > 1) throw std::runtime_error("inference: the DFly2 drafter does not run on a tensor group yet");
+        if (s.phase < 0 || s.stride != R || A != size_t(cfg_.dfly2->block) || size_t(s.phase) >= sums + s.ids)
+            throw std::logic_error("inference: a DFly2 draft is one block call over its sequences, in parts");
+        for (size_t e = 0; s.views && e < s.n_views; ++e)
+            if (s.views[e].nq != A) throw std::logic_error("inference: a DFly2 block's views hold its anchor and drafts");
+        using Lookup = DraftStep::Lookup;
+        const backend::RowRun run{n, 1};
+        Step x = s;
+        x.rows = n;
+        x.runs = {&run, 1};
+        const size_t part = size_t(s.phase);
+        // The fusion runs with part 0, or alone on the table's device, whose rows then cross into part 0's (DraftStep::Lookup).
+        if (part == 0 && s.lookup != Lookup::crossed) dfly2_fuse(s, x);
+        if (s.lookup == Lookup::only) return;
+        if (part < sums && part % 2 == 0) return dfly2_stage_attention(x, part / 2);
+        if (part < sums) return dfly2_stage_ffn(x, part / 2);
+        dfly2_correct(s, x, part - sums);
+    }
+
+    // Correction pass j (tools/qwen4exp_dfly2_reference.py): every block row k reads [hidden_norm(h_k); embed_norm(E(t_k))], t_k the anchor for k below 2, else draft k - 2, which pass k - 2 picked.
+    // Row k's read is the target layer's picks plus tanh(gate) times its window over the block's own K/V, rows 0 to k; the target's head over row j + 1 gives draft j.
+    void dfly2_correct(const DraftStep& s, const Step& x, size_t j) const {
+        const size_t E = size_t(cfg_.n_embd), D = size_t(cfg_.head_dim), R = s.rows, A = s.ids + 1, n = x.rows, stages = cfg_.dfly2->layers.size(), T = pick_width();
+        const size_t RD = size_t(cfg_.rope_dim), I = size_t(cfg_.indexer_head_dim);
+        if (j >= (s.drafts ? std::min(s.drafts, s.ids) : s.ids)) return;
+        const auto w = [&](Dfly2Role r) -> const Weight& { return s.w[dfly2_role(r)]; };
+        const size_t H = w(corr_q).nout / D, HK = w(corr_k_blk).nout / D, S = w(corr_rel_bias).nin;
+        if ((s.next.buffer != s.id.buffer || s.next.offset != s.id.offset + R)) throw std::logic_error("inference: DFly2's drafts must follow their anchors' ids");
+        if (!s.indices || s.indices_size < std::max(n, A * H)) throw std::runtime_error("inference: the DFly2 draft's index scratch is too small");
+        const Weight& table = s.w[token_embd];
+        const size_t V = table.nout;
+        const backend::Slice h = s.slot(block_h), e = s.slot(block_output), cat = s.slot(raw), sum = s.slot(mixed), gates = s.slot(block_gates);
+        const backend::Slice sinks{gates.buffer, gates.offset + n * H}, rel{gates.buffer, gates.offset + 2 * n * H}, cat_e{cat.buffer, cat.offset + E};
+        if (!j) s.b.rms_norm_rows(h, x.x, w(dfly2_norm).slice(), n, E, E, cfg_.rms_eps, x.runs);
+        for (size_t i = 0; i < R; ++i)
+            for (size_t k = 0; k < A; ++k) s.indices[i * A + k] = k < 2 || k > j + 1 ? uint32_t(i) : uint32_t((k - 1) * R + i);
+        s.b.gather_rows(s.slot(prev_ids), s.id, 1, s.indices, n);
+        s.b.embed_ids(e, table.operand(), E, V, s.slot(prev_ids), n);
+        s.b.copy_rows(cat, 2 * E, h, E, n, E, false);
+        s.b.copy_rows(cat_e, 2 * E, e, E, n, E, false);
+        s.b.rms_norm_rows(cat, cat, w(corr_hidden_norm).slice(), n, E, 2 * E, cfg_.rms_eps);
+        s.b.rms_norm_rows(cat_e, cat_e, w(corr_embed_norm).slice(), n, E, 2 * E, cfg_.rms_eps);
+        // The block read's gate before its tanh: the projection plus the bias of the row's place, the bias moved to places x heads first.
+        const Weight& gate = w(corr_block_gate);
+        s.b.matmul(gate.operand(), cat, gates, gate.nin, gate.nout, n, x.runs, s.dtype);
+        for (size_t k = 0; k < A; ++k)
+            for (size_t q = 0; q < H; ++q) s.indices[k * H + q] = uint32_t(q * S + k);
+        s.b.gather_rows(sinks, w(corr_gate_bias).slice(), 1, s.indices, A * H);
+        s.b.add_bias(gates, sinks, R, A * H);
+        std::fill(s.indices, s.indices + n, 0u);
+        s.b.gather_rows(sinks, w(corr_block_sinks).slice(), H, s.indices, n);
+        // The place bias as AttentionTerms: rank H, each head's one-hot row picking its own row of block_rel_bias.
+        static thread_local std::vector<float> onehot;
+        onehot.assign(backend::size_mul(n, H * H), 0.0f);
+        for (size_t r = 0; r < n; ++r)
+            for (size_t q = 0; q < H; ++q) onehot[(r * H + q) * H + q] = 1.0f;
+        s.b.write(*rel.buffer, rel.offset * sizeof(float), onehot.data(), onehot.size() * sizeof(float));
+        // Query, block keys and block values, the keys written over the block's places in the last stage's target layer, whose read of the block is over.
+        const backend::CSlice cos{s.tables[0].get(), 0}, sin{s.tables[1].get(), 0};
+        s.b.matmul_group({blocks::projection(w(corr_q), s.slot(recurrent)), blocks::projection(w(corr_k_blk), s.slot(conv)),
+                          blocks::projection(w(corr_v_blk), s.slot(value_gate))}, cat, 2 * E, n, x.runs, s.dtype);
+        s.b.norm_rope_partial(s.slot(query), s.slot(recurrent), n, H * D, D, H, D, RD, w(corr_q_norm).slice(), cfg_.rms_eps, cos, sin, x.pos, backend::RopeForm{}, x.streams);
+        s.b.norm_rope_partial(s.slot(conv), s.slot(conv), n, HK * D, D, HK, D, RD, w(corr_k_blk_norm).slice(), cfg_.rms_eps, cos, sin, x.pos, backend::RopeForm{}, x.streams);
+        static thread_local std::vector<float> zeros;
+        zeros.assign(backend::size_mul(n, I), 0.0f);
+        const backend::Slice aux = s.slot(index_key);
+        s.b.write(*aux.buffer, aux.offset * sizeof(float), zeros.data(), zeros.size() * sizeof(float));
+        s.b.kv_write(x.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(value_gate), aux);
+        // h + the SwiGLU delta, before the block read takes cat's slot.
+        Step y = x;
+        y.x = sum;
+        s.b.copy(*sum.buffer, sum.offset * sizeof(float), *h.buffer, h.offset * sizeof(float), n * E * sizeof(float));
+        blocks::swiglu(y, w(corr_ffn_gate), w(corr_ffn_up), w(corr_ffn_down), cat, s.slot(expert_gate), s.slot(expert_up), s.slot(expert_act));
+        // The target read over the last stage's picks, then each row's window over the block's rows up to its own.
+        static thread_local std::vector<backend::KVView> picks, windows;
+        picks.clear();
+        windows.clear();
+        for (size_t i = 0; i < R; ++i) {
+            backend::KVView v = s.views[i];
+            const size_t hist = v.length;
+            v.length += v.nq - 1;
+            v.nq = 1;
+            v.causal = true;
+            picks.insert(picks.end(), A, v);
+            for (size_t k = 0; k < A; ++k) {
+                v.length = hist + k;
+                v.window = k + 1;
+                windows.push_back(v);
+            }
+        }
+        const backend::Slice target = s.slot(recurrent), block = cat;
+        s.b.sparse_attention(s.slot(query), x.kv_layer, picks.data(), picks.size(), x.plane(pair_planes, stages - 1, T), T, target, int(H), int(HK), int(D));
+        const backend::AttentionTerms terms{rel, w(corr_rel_bias).slice(), H, S, sinks};
+        s.b.attention(s.slot(query), x.kv_layer, windows.data(), windows.size(), block, int(H), int(HK), int(D), &terms);
+        s.b.tanh_gate_add(target, target, block, gates, n, H, D, H);
+        blocks::join(y, w(corr_output), target);
+        // The target's head over row j + 1 of each sequence.
+        for (size_t i = 0; i < R; ++i) s.indices[i] = uint32_t(i * A + j + 1);
+        s.b.gather_rows(s.slot(query), sum, E, s.indices, R);
+        const backend::RowRun lead{R, 1};
+        const Weight& head = s.w[output];
+        const backend::Slice logits{s.logits.buffer, s.logits.offset + j * R * V};
+        s.b.matmul_logits(head.operand(), s.slot(query), logits, E, V, R, {&lead, 1}, s.dtype);
+        s.b.argmax_rows({s.next.buffer, s.next.offset + j * R}, logits, R, V, j ? backend::CSlice{s.next.buffer, s.next.offset + (j - 1) * R} : s.id);
+    }
+
+    // The block's rows (tools/qwen4exp_dfly2_reference.py): the anchor's is E(anchor) + gate * eh_proj([enorm(E(anchor)); hnorm(h)]), h the target's normed row before it, the others mask_embd.
+    // Each row also takes its sequence's carried picks of every paired layer into the stages' planes.
+    void dfly2_fuse(const DraftStep& s, const Step& x) const {
+        const size_t E = size_t(cfg_.n_embd), R = s.rows, A = s.ids + 1, n = x.rows, stages = cfg_.dfly2->layers.size(), T = pick_width();
+        const size_t residual = size_t(cfg_.hc_count) * E, carried = residual + stages * T;
+        if (!s.prev_rows || !s.prev.buffer) throw std::logic_error("inference: DFly2's fusion reads its sequences' carried rows");
+        if (!s.indices || s.indices_size < std::max(n, 2 * R)) throw std::runtime_error("inference: the DFly2 draft's index scratch is too small");
+        const Weight& table = s.w[token_embd];
+        const size_t V = table.nout;
+        const auto w = [&](Dfly2Role r) -> const Weight& { return s.w[dfly2_role(r)]; };
+        const backend::Slice staged = s.slot(raw), cat = s.slot(mixed), fused = s.slot(block_output);
+        s.b.embed_ids(staged, table.operand(), E, V, s.id, R);
+        for (size_t i = 0; i < R; ++i) {
+            const size_t from = s.prev.offset + size_t(s.prev_rows[i]) * carried;
+            s.b.copy(*staged.buffer, (staged.offset + (R + i) * E) * sizeof(float), *s.prev.buffer, from * sizeof(float), E * sizeof(float));
+            for (size_t st = 0; st < stages; ++st) {
+                const backend::Slice plane = x.plane(pair_planes, st, T);
+                for (size_t k = 0; k < A; ++k)
+                    s.b.copy(*plane.buffer, (plane.offset + (i * A + k) * T) * sizeof(float), *s.prev.buffer, (from + residual + st * T) * sizeof(float), T * sizeof(float));
+            }
+        }
+        for (size_t i = 0; i < R; ++i) s.indices[2 * i] = uint32_t(i), s.indices[2 * i + 1] = uint32_t(R + i);
+        s.b.gather_rows(cat, staged, E, s.indices, 2 * R);
+        const backend::Slice side{cat.buffer, cat.offset + E};
+        s.b.rms_norm_rows(cat, cat, w(fusion_enorm).slice(), R, E, 2 * E, cfg_.rms_eps);
+        s.b.rms_norm_rows(side, side, w(fusion_hnorm).slice(), R, E, 2 * E, cfg_.rms_eps);
+        const backend::RowRun lead{R, 1};
+        const Weight& proj = w(fusion_proj);
+        s.b.matmul(proj.operand(), cat, fused, proj.nin, proj.nout, R, {&lead, 1}, s.dtype);
+        // The gate scales the projection over the zero table, and the anchor's embedding gains it.
+        s.b.add_bias(fused, {s.tables[2].get(), 0}, R, E, w(fusion_gate).slice());
+        s.b.add(staged, fused, R * E);
+        const backend::CSlice mask = w(mask_embd).slice();
+        s.b.copy(*staged.buffer, (staged.offset + R * E) * sizeof(float), *mask.buffer, mask.offset * sizeof(float), E * sizeof(float));
+        for (size_t q = 0; q < n; ++q) s.indices[q] = q % A ? uint32_t(R) : uint32_t(q / A);
+        s.b.gather_rows(x.x, staged, E, s.indices, n);
+    }
+
+    // Stage st's attention: its K/V joins its target layer's, and every block row reads the sequence's carried picks and the whole block, through a causal view of its own ending at the block's last row.
+    void dfly2_stage_attention(const Step& s, size_t st) const {
+        dfly2_stage_kv(s, st);
+        const Weight* w = s.w + stage_role(st, 0);
+        const size_t D = size_t(cfg_.head_dim), H = w[attn_q].nout / (2 * D), HK = w[attn_k].nout / D, T = pick_width(), R = s.n_views, A = s.rows / R, I = T + A;
+        const backend::Slice ids = s.slot(block_ids), plane = s.plane(pair_planes, st, T), qraw = s.slot(raw);
+        static thread_local std::vector<backend::KVView> rows;
+        const size_t count = backend::size_mul(s.rows, I);
+        require_indices(s, count);
+        uint32_t* places = s.indices;
+        std::fill(places, places + count, UINT32_MAX);
+        rows.clear();
+        for (size_t i = 0; i < R; ++i) {
+            backend::KVView v = s.views[i];
+            for (size_t k = 0; k < A; ++k)
+                for (size_t j = 0; j < A; ++j) places[(i * A + k) * I + T + j] = uint32_t(v.length + j);
+            v.length += v.nq - 1;
+            v.nq = 1;
+            v.causal = true;
+            rows.insert(rows.end(), A, v);
+        }
+        s.b.write(*ids.buffer, ids.offset * sizeof(float), places, count * sizeof(uint32_t));
+        s.b.copy_rows(ids, I, plane, T, s.rows, T, false);
+        s.b.sparse_attention(s.slot(query), s.kv_layer, rows.data(), rows.size(), ids, I, s.slot(recurrent), int(H), int(HK), int(D));
+        s.b.sigmoid_mul(s.slot(recurrent), s.slot(recurrent), {qraw.buffer, qraw.offset + D}, s.rows, H, D, 2 * H * D, 2 * D, s.runs);
+        blocks::join(s, w[attn_output], s.slot(recurrent));
+    }
+
+    // Stage st's SwiGLU over its normed rows, added to the block's residual.
+    void dfly2_stage_ffn(const Step& s, size_t st) const {
+        const Weight* w = s.w + stage_role(st, 0);
+        const size_t E = size_t(cfg_.n_embd);
+        s.b.rms_norm_rows(s.slot(mixed), s.x, w[ffn_norm].slice(), s.rows, E, E, cfg_.rms_eps, s.runs);
+        blocks::swiglu(s, w[ffn_gate], w[ffn_up], w[ffn_down], s.slot(mixed), s.slot(expert_gate), s.slot(expert_up), s.slot(expert_act));
+    }
+
+    // Stage st's K/V of the block's rows into its target layer's KV, after the rows' own; the index keys written beside them are zero, as no read of the block's rows uses them.
+    void dfly2_stage_kv(const Step& s, size_t st) const {
+        const Weight* w = s.w + stage_role(st, 0);
+        const size_t E = size_t(cfg_.n_embd), D = size_t(cfg_.head_dim), H = w[attn_q].nout / (2 * D), HK = w[attn_k].nout / D, I = size_t(cfg_.indexer_head_dim);
+        const size_t RD = size_t(cfg_.rope_dim);
+        const backend::CSlice cos{s.tables[0].get(), 0}, sin{s.tables[1].get(), 0};
+        s.b.rms_norm_rows(s.slot(mixed), s.x, w[attn_norm].slice(), s.rows, E, E, cfg_.rms_eps, s.runs);
+        s.b.matmul_group({blocks::projection(w[attn_q], s.slot(raw)), blocks::projection(w[attn_k], s.slot(conv)),
+                          blocks::projection(w[attn_v], s.slot(value_gate))}, s.slot(mixed), E, s.rows, s.runs, s.dtype);
+        s.b.norm_rope_partial(s.slot(query), s.slot(raw), s.rows, 2 * H * D, 2 * D, H, D, RD,
+                              w[attn_q_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
+        s.b.norm_rope_partial(s.slot(conv), s.slot(conv), s.rows, HK * D, D, HK, D, RD,
+                              w[attn_k_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
+        static thread_local std::vector<float> zeros;
+        zeros.assign(backend::size_mul(s.rows, I), 0.0f);
+        const backend::Slice aux = s.slot(index_key);
+        s.b.write(*aux.buffer, aux.offset * sizeof(float), zeros.data(), zeros.size() * sizeof(float));
+        s.b.kv_write(s.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(value_gate), aux);
+    }
 
     // A DFlash tap (docs/src/model-arch-qwen4exp.md): the attention-side mix of the streams entering a tap layer, which the layer's block reads and leaves, into its plane of the taps' slot.
     void tap(const Step& s) const {

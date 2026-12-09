@@ -7672,7 +7672,7 @@ void inkling2(Backend& g) {
         rocm_take_launches(g);
         ink2::device_attention_terms(g);
         const auto ran = rocm_take_launches(g);
-        for (const char* k : {"llmx_attention_terms_g1", "llmx_attention_terms_g3", "llmx_attention_terms_g3_512"})
+        for (const char* k : {"llmx_attention_terms_g1", "llmx_attention_terms_g3", "llmx_attention_terms_g3_512", "llmx_attention_terms256_g1"})
             require(ran.count(k) == 1, std::string("inkling2's attention terms checks take ") + k);
         std::cout << "backend-rocm: inkling2 ops: " << ink2::checked << " checks passed\n";
     } catch (const std::exception& e) {

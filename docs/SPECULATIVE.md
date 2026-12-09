@@ -548,3 +548,9 @@ A pass carries the target layers' picks (`pair_planes`) to the head with its row
 A tensor group does not run it yet: its plan says so (`ModelPlan::draft_groups`), and `shard::check_plan` refuses the pair at load, before any output.
 The fit skips stage rounds that move the last target layer off the head's device and refuses a split where it is not there, naming the layer and `--layer-shares`; the search still charges the stages to the head while it picks the layer counts, and the final check charges each device its own stages (docs/STATUS.md).
 The suite's `deepseek4` component holds the reference to `tests/data/deepseek41_dfly2.json`, whose case 4 has a least draft margin of 0.6 for paths in lower precision beside case 0's 0.047, and checks the pairing and its refusals on the tiny trunk (docs/TESTS.md).
+
+**Qwen4.** A DFly2 sidecar of Qwen4-35B-A3B drafts a block of 8, the anchor and 7 drafts, through 4 stages, each reading the picked K/V of one sparse-attention layer of the target beside the block's own rows, then the correction.
+`qwen4exp::normalize_dfly2` joins it as DeepSeek's sidecar joins, and `read_config` takes a target's `attention.recurrent_layers` of its own layers alone, which `block_count` outgrows once the stages join.
+Correction pass j reads row j through `[corr.hidden_norm(h); corr.embed_norm(E(prev))]`, adds its SwiGLU, the read of its target layer's picks and `tanh` of the block gate times a read over the block's own keys with a place bias and a sink a head (`tanh_gate_add`), and the target's head over row j + 1 gives draft j.
+CTest `qwen4exp-dfly2` holds it to `tests/data/qwen4exp_dfly2.txt`, which `tools/qwen4exp_dfly2_reference.py` computes in float64.
+It drafts on the CPU and on ROCm, on one device or a layer split with each stage beside its target layer; Vulkan refuses `tanh_gate_add`, and a tensor group refuses the drafter at its first draft call.

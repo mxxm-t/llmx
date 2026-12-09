@@ -195,6 +195,7 @@ inline void ops(Backend& g, Backend& c, const Require& require, Bounds bound) {
 
 // DFlash2's ops against the CPU at the 27B's shapes and a narrow one: tap_weighted_rows of two taps, a coefficient per 16 channels, both sides and accumulating, within `taps_ulps`,
 // and matmul_at_ids with a weight row a group and each candidate's own score added, within `dot_ulps`.
+// DFly2's tanh_gate_add, whose tanh both sides take from core/tanh.hpp, within `taps_ulps` apart and in place.
 inline void dflash2_ops(Backend& g, Backend& c, const Require& require, uint32_t taps_ulps, uint32_t dot_ulps) {
     Backend* bs[2] = {&g, &c};
     for (const size_t width : {size_t(5120), size_t(96)})
@@ -241,5 +242,20 @@ inline void dflash2_ops(Backend& g, Backend& c, const Require& require, uint32_t
             require(max_ulps(out[0], out[1]) <= dot_ulps,
                     "matmul_at_ids " + std::to_string(width) + " wide with a weight row a group and an addend, " + std::to_string(per) + " rows a group, against the CPU within its bound");
         }
+    // tanh_gate_add: DFly2's correction, a gate a head read at a row stride wider than the heads, in place and apart.
+    for (const bool in_place : {false, true}) {
+        const size_t rows = 24, heads = 16, dim = 128, stride = 18, width = heads * dim;
+        const std::vector<float> x = row_classes::values(rows * width, 99), y = row_classes::values(rows * width, 100), gate = row_classes::values(rows * stride, 101, 3.0f);
+        std::vector<std::vector<float>> out(2);
+        for (int kk = 0; kk < 2; ++kk) {
+            Backend& b = *bs[kk];
+            auto xb = b.adopt(x.data(), x.size() * 4), yb = b.adopt(y.data(), y.size() * 4), gb = b.adopt(gate.data(), gate.size() * 4), ob = b.alloc(rows * width * 4);
+            const backend::Slice dst = in_place ? backend::Slice{xb.get(), 0} : backend::Slice{ob.get(), 0};
+            b.tanh_gate_add(dst, {xb.get(), 0}, {yb.get(), 0}, {gb.get(), 0}, rows, heads, dim, stride);
+            out[kk] = read(b, in_place ? *xb : *ob, rows * width);
+        }
+        const uint32_t ulps = max_ulps(out[0], out[1]);
+        require(ulps <= taps_ulps, std::string("tanh_gate_add") + (in_place ? " in place" : " apart") + " against the CPU within its bound, " + std::to_string(ulps) + " ulps");
+    }
 }
 }  // namespace dspine_checks

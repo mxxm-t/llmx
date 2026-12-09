@@ -24,6 +24,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - SenseNova-Loop-9B runs on the CPU, with Vulkan and ROCm in development ([SenseNova-Loop](docs/SENSENOVA.md)).
 - Inkling-2-Mini reads images with `--mmproj` on the CPU, Vulkan and ROCm ([vision](docs/VISION.md#12-inkling-2-inkling2v)).
 - A `rocm10` release image runs llmx on the ROCm 10.2 runtime ([ROCm](docs/ROCM.md)).
+- A DFly2 drafter drafts beside Qwen4-35B-A3B on the CPU and ROCm ([speculative decoding](docs/SPECULATIVE.md)).
 - A DFly2 drafter (`--drafter FILE`) drafts beside DeepSeek-V4.1-Flash, not yet faster than plain decoding ([speculative decoding](docs/SPECULATIVE.md)).
 - A DSpine drafter (`--drafter FILE`) drafts a block beside a Qwen 3.5-family model, on a tensor group too ([speculative decoding](docs/SPECULATIVE.md)).
 - A DFlash2 drafter (`--drafter FILE`) drafts beside a Qwen 3.5-family model on the CPU, ROCm and Vulkan ([speculative decoding](docs/SPECULATIVE.md)).

@@ -330,6 +330,7 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
     // A group that splits the table holds no whole one, so its first part keeps a copy wherever it runs.
     const size_t S = fp.drafter_stages.size();
     const bool paired = !fp.drafter_pairs.empty();   // its fusion reads the table on the head's device (Model::draft_table_device)
+    if (paired && fp.drafter_pairs.size() != S) throw std::logic_error("split: a paired drafter has not one stage a target layer it reads");
     auto drafted_embedding = [&](size_t d, bool first, bool last) {
         if (!fp.drafter_embedding_held) return last && fp.tied ? size_t(0) : resident(d, fp.drafter_embedding);
         return last && !first && !fp.tied ? resident(d, fp.drafter_embedding) : size_t(0);

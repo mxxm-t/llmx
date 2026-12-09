@@ -631,7 +631,7 @@ enum class Op : uint8_t { causal_conv_silu, gated_delta_rule, gated_rms_norm, no
                           sparse_attention_sink, topk_rows, candidate_blocks, compress_pool, indexer_scores, model_format_qdq, model_format_pack, pool_write,
                           sqrt_softplus_routing, silu_mul_clamp, rope_forms, sigmoid_routing, glu_quick_gelu, raw_index_scores, sparse_attention_blocks, attention_window,
                           unit_rows, sigmoid_gate_rows, matmul_at_ids, chain_pick, tap_weighted_rows,
-                          l2_clip, query_mix, tanh_gate_mix, depthwise_conv_ring, attention_rel_sink, glu_softcap, softcap, expert_window, copy_rows, attention_first };
+                          l2_clip, query_mix, tanh_gate_mix, depthwise_conv_ring, attention_rel_sink, glu_softcap, softcap, expert_window, copy_rows, attention_first, tanh_gate_add };
 inline const char* op_name(Op op) {
     switch (op) {
         case Op::causal_conv_silu: return "causal_conv_silu";
@@ -691,6 +691,7 @@ inline const char* op_name(Op op) {
         case Op::matmul_at_ids: return "matmul_at_ids";
         case Op::chain_pick: return "chain_pick";
         case Op::tap_weighted_rows: return "tap_weighted_rows";
+        case Op::tanh_gate_add: return "tanh_gate_add";
     }
     return "an unknown op";
 }
@@ -1572,6 +1573,11 @@ public:
     virtual void sigmoid_mul(Slice /*dst*/, CSlice /*x*/, CSlice /*gate*/, size_t /*rows*/, size_t /*heads*/, size_t /*dim*/,
                              size_t /*gate_stride*/, size_t /*gate_head_stride*/, RowRuns /*runs*/ = {}) {
         lacks(Op::sigmoid_mul);
+    }
+
+    // dst[r][h][d] = x[r][h][d] + tanh(gate[r * gate_stride + h]) * y[r][h][d], `rows` rows of heads * dim floats; dst may alias x only if identical.
+    virtual void tanh_gate_add(Slice /*dst*/, CSlice /*x*/, CSlice /*y*/, CSlice /*gate*/, size_t /*rows*/, size_t /*heads*/, size_t /*dim*/, size_t /*gate_stride*/) {
+        lacks(Op::tanh_gate_add);
     }
 
     // A per-head L2 clip in place of each item's `rows` rows (ClipRows): each head of dim floats times scale[h][d] where scale has data, then times min(1, threshold / (norm + 1e-6)), then times row_scale[r] where that has data.

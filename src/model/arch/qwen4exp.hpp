@@ -630,10 +630,10 @@ enum Dfly2Role : uint16_t {
 
 // Saved recurrent inputs have dedicated slots: neither hyper-connection nor expert execution overwrites them before the runtime saves a marked pass.
 enum Slot : size_t {
-    residual, mixed, raw, conv, value_gate, alpha_beta, recurrent,
-    expert_gate, expert_up, expert_act, scores, expert_ids, expert_weights, shared_gate,
-    hc_normed, hc_low, hc_gates, block_output, query, index_query, index_key, selected,
-    ple_embeddings, ple_keys, ple_values, ple_queries, ple_gated, ple_normed, ple_output, hc_inject
+    residual = 0, mixed = 1, raw = 2, conv = 3, alpha_beta = 5, recurrent = 6,
+    expert_gate = 7, expert_up = 8, expert_act = 9, scores = 10, expert_ids = 11, expert_weights = 12, shared_gate = 13,
+    hc_normed = 14, hc_low = 15, hc_gates = 16, block_output = 17, query = 18, index_query = 19, index_key = 20, selected = 21,
+    ple_embeddings = 22, ple_gated = 23, ple_normed = 24, hc_inject = 25
 };
 
 inline std::vector<size_t> slot_widths(const Config& c) {
@@ -642,13 +642,14 @@ inline std::vector<size_t> slot_widths(const Config& c) {
     const size_t V = size_t(c.v_heads) * size_t(c.v_dim), C = 2 * size_t(c.k_heads) * size_t(c.k_dim) + V;
     const size_t F = std::max(size_t(c.n_expert_used) * size_t(c.n_ff_exp) + size_t(c.n_ff_shexp), size_t(c.n_ff));
     const size_t X = std::max(size_t(1), size_t(c.n_expert)), K = std::max(size_t(1), size_t(c.n_expert_used));
-    return {R, E, std::max(C, 2 * Q), std::max(C, KV), std::max(V, KV), 2 * size_t(c.v_heads), std::max(V, Q),
-            F, F, F, X, K, K, 1,
-            R, size_t(c.hc_low_rank), R, E, Q,
+    const size_t ple_save = c.has_ple || c.n_nextn ? R : size_t(1);
+    return {R, E, std::max(C, 2 * Q), std::max({C, KV, F, V, Q, R}), 1, 2 * size_t(c.v_heads), 1,
+            1, 1, 1, X, K, K, 1,
+            std::max({R, Q, F, V}), size_t(c.hc_low_rank), std::max({R, F, V, KV}), E, 1,
             std::max(size_t(1), size_t(c.indexer_n_heads) * size_t(c.indexer_head_dim)),
             std::max(size_t(1), size_t(c.indexer_head_dim)),
             std::max(size_t(1), size_t(c.indexer_budget) + size_t(std::max({c.indexer_compress_ratio, c.nextn_compress_ratio, 1}) - 1)),
-            std::max(size_t(1), size_t(c.ple_embedding_dim)), R, E, R, R, R, R, size_t(c.hc_count)};
+            std::max(size_t(1), size_t(c.ple_embedding_dim)), ple_save, ple_save, size_t(c.hc_count)};
 }
 
 class Qwen4Exp final : public Architecture {
@@ -725,7 +726,6 @@ public:
             const size_t inner = size_t(c.v_heads) * size_t(c.v_dim), channels = 2 * size_t(c.k_heads) * size_t(c.k_dim) + inner;
             w.heads = size_t(c.n_head);
             w.head_dim = size_t(c.head_dim);
-            w.dense_attention = true;
             w.sparse_ids = size_t(c.indexer_budget) + size_t(std::max(c.indexer_compress_ratio, c.nextn_compress_ratio)) - 1;
             const int least = c.nextn_compress_ratio > 1 ? std::min(c.indexer_compress_ratio, c.nextn_compress_ratio) : c.indexer_compress_ratio;
             w.index_compression = size_t(std::max(least, 1));
@@ -801,15 +801,15 @@ public:
         if (cfg_.n_ff) {
             // The dense SwiGLU writes its down product into the block, a member's partial rows on a group.
             const Weight& down = w[ffn_down];
-            s.b.glu_products(blocks::projection(w[ffn_gate], s.slot(expert_gate)), blocks::projection(w[ffn_up], s.slot(expert_up)), s.slot(expert_act), {},
+            s.b.glu_products(blocks::projection(w[ffn_gate], s.slot(conv)), blocks::projection(w[ffn_up], s.slot(hc_normed)), s.slot(hc_gates), {},
                              s.slot(mixed), w[ffn_gate].nin, s.rows, s.runs, s.dtype);
-            s.b.matmul(down.operand(), s.slot(expert_act), block.x, down.nin, down.nout, s.rows, s.runs, s.dtype);
+            s.b.matmul(down.operand(), s.slot(hc_gates), block.x, down.nin, down.nout, s.rows, s.runs, s.dtype);
             inject(cfg_, s, block.x, s.slot(hc_inject));
             return;
         }
         const blocks::SharedExpert shared{w[ffn_gate_shexp], w[ffn_up_shexp], w[ffn_down_shexp], &w[ffn_gate_inp_shexp]};
         blocks::moe_step(block, w[ffn_gate_inp], w[ffn_gate_exps], w[ffn_up_exps], w[ffn_down_exps], size_t(cfg_.n_expert_used), backend::RouteRule::softmax(cfg_.expert_norm),
-                         s.slot(mixed), s.slot(expert_gate), s.slot(expert_up), s.slot(expert_act), s.slot(scores), s.slot(expert_ids), s.slot(expert_weights),
+                         s.slot(mixed), s.slot(conv), s.slot(hc_normed), s.slot(hc_gates), s.slot(scores), s.slot(expert_ids), s.slot(expert_weights),
                          &shared, s.slot(shared_gate), s.tables[2].get());
         inject(cfg_, s, block.x, s.slot(hc_inject));
     }
@@ -821,7 +821,7 @@ public:
 
     void head(const HeadStep& s) const override {
         Step compact = s;
-        compact.x = s.slot(ple_queries);
+        compact.x = s.slot(conv);
         compact.rows = s.want;
         compact.runs = s.head_runs;
         s.b.gather_rows(compact.x, s.x, size_t(cfg_.hc_count) * size_t(cfg_.n_embd), s.pick, s.want);
@@ -870,19 +870,22 @@ public:
         d.ops.push_back({Part::draft, backend::Op::embed_ids});
         // HF's MTP block keeps no row for a sequence's first token, so its attention and its compressed groups start at position 1.
         d.ops.push_back({Part::draft, backend::Op::attention_first});
+        if (!split) d.ops.push_back({Part::draft, backend::Op::copy_rows});
+        if (d.kind == dense_kind) p.widths.dense_attention = true;
         p.draft_first = 1;
-        p.draft_h = p.slots.size();
-        p.draft_x = p.draft_h + 3;
-        p.slots.insert(p.slots.end(), {size_t(R), 2 * size_t(R), 2 * size_t(R), size_t(R), size_t(E)});
-        p.index_width = std::max(p.index_width, 2 * size_t(c.hc_count));
+        // Reuse dead PLE saved slots (ple_normed/ple_gated) and HC scratch during MTP; only fused eh_proj appends one 2*R concat slot.
+        p.draft_h = ple_normed;
+        p.draft_x = ple_gated;
+        if (!split) p.slots.push_back(2 * size_t(R));
+        p.index_width = std::max(p.index_width, size_t(c.hc_count));
         p.drafter = std::move(d);
     }
 
     void draft_rows(const DraftRowsStep& s) const override {
         if (cfg_.dflash) return drafter().rows(s);
         if (cfg_.dfly2) return dfly2_rows(s);
-        const size_t E = size_t(cfg_.n_embd), R = E * size_t(cfg_.hc_count), base = draft_slot();
-        const backend::Slice h = s.slot(base), prev{s.slot(base + 1).buffer, s.slot(base + 1).offset + s.rows * R};
+        const size_t E = size_t(cfg_.n_embd), R = E * size_t(cfg_.hc_count);
+        const backend::Slice h = s.slot(ple_normed), prev = s.slot(hc_normed);
         s.b.copy(*h.buffer, h.offset * sizeof(float), *s.x.buffer, s.x.offset * sizeof(float), s.rows * R * sizeof(float));
         for (size_t e = 0, first = 0; e < s.runs.n; ++e) {
             const size_t end = s.runs.runs[e].end;
@@ -891,10 +894,10 @@ public:
                 s.b.copy(*prev.buffer, (prev.offset + (first + 1) * R) * sizeof(float), *h.buffer, (h.offset + first * R) * sizeof(float), (end - first - 1) * R * sizeof(float));
             first = end;
         }
-        s.b.embed(s.slot(base + 4), s.w[token_embd].operand(), E, vocab_, s.ids, s.rows);
+        s.b.embed(s.slot(block_output), s.w[token_embd].operand(), E, vocab_, s.ids, s.rows);
         draft_input(s);
         Step layer = s;
-        layer.x = s.slot(base + 3);
+        layer.x = s.slot(ple_gated);
         mix(cfg_, layer, {s.w[hc_attn_norm], s.w[hc_attn_down], s.w[hc_attn_up]}, s.slot(mixed), mix_scratch(s));
         attention_cache(layer);
     }
@@ -902,14 +905,14 @@ public:
     void draft(const DraftStep& s) const override {
         if (cfg_.dflash) return drafter().draft(s);
         if (cfg_.dfly2) return dfly2_draft(s);
-        const size_t R = size_t(cfg_.n_embd) * size_t(cfg_.hc_count), base = draft_slot();
+        const size_t R = size_t(cfg_.n_embd) * size_t(cfg_.hc_count);
         Step layer = s;
-        layer.x = s.slot(base + 3);
+        layer.x = s.slot(ple_gated);
         if (s.phase <= 0) {
-            const backend::Slice prev{s.slot(base + 1).buffer, s.slot(base + 1).offset + s.rows * R};
+            const backend::Slice prev = s.slot(hc_normed);
             if (s.prev_rows) s.b.gather_rows(prev, s.prev, R, s.prev_rows, s.rows);
             else s.b.copy(*prev.buffer, prev.offset * sizeof(float), *s.prev.buffer, s.prev.offset * sizeof(float), s.rows * R * sizeof(float));
-            s.b.embed_ids(s.slot(base + 4), s.w[token_embd].operand(), size_t(cfg_.n_embd), vocab_, s.id, s.rows);
+            s.b.embed_ids(s.slot(block_output), s.w[token_embd].operand(), size_t(cfg_.n_embd), vocab_, s.id, s.rows);
             draft_input(s);
             mixer(layer);
         }
@@ -926,12 +929,12 @@ public:
     void recur(const Step& s) const override {
         if (s.phase != 1) {
             s.b.causal_conv_silu(s.slot(conv), s.slot(raw), s.w[ssm_conv1d].slice(), s.state_layer, s.states, s.n_views);
-            if (s.kind == ple_kind) ple_recur(cfg_, s, s.w[ple_conv], s.slot(ple_output), ple_scratch(s));
+            if (s.kind == ple_kind) ple_recur(cfg_, s, s.w[ple_conv], s.slot(hc_normed), ple_scratch(s));
         }
         if (s.phase != 0) {
             const size_t Hv = s.w[ssm_alpha].nout;
             const backend::Slice alpha = s.plane(alpha_beta, 0, Hv), beta = s.plane(alpha_beta, 1, Hv);
-            s.b.gated_delta_rule(s.slot(recurrent), s.slot(conv), alpha, beta, s.w[ssm_a].slice(), s.w[ssm_dt].slice(),
+            s.b.gated_delta_rule(s.slot(hc_normed), s.slot(conv), alpha, beta, s.w[ssm_a].slice(), s.w[ssm_dt].slice(),
                                 s.state_layer, s.states, s.n_views);
         }
     }
@@ -1053,6 +1056,11 @@ private:
         p.draft_h = carry_h;
         p.draft_picks = stages * T;
         p.draft_picks_slot = carry_picks;
+        p.slots[ple_normed] = std::max(p.slots[ple_normed], size_t(Q));
+        p.slots[conv] = std::max({p.slots[conv], size_t(F), size_t(Q), size_t(KV)});
+        p.slots[hc_normed] = std::max({p.slots[hc_normed], size_t(F), size_t(Q)});
+        p.slots[hc_gates] = std::max({p.slots[hc_gates], size_t(F), size_t(KV)});
+        p.widths.dense_attention = true;
         p.drafter = std::move(d);
     }
 
@@ -1141,20 +1149,20 @@ private:
         s.b.write(*rel.buffer, rel.offset * sizeof(float), onehot.data(), onehot.size() * sizeof(float));
         // Query, block keys and block values, the keys written over the block's places in the last stage's target layer, whose read of the block is over.
         const backend::CSlice cos{s.tables[0].get(), 0}, sin{s.tables[1].get(), 0};
-        s.b.matmul_group({blocks::projection(w(corr_q), s.slot(recurrent)), blocks::projection(w(corr_k_blk), s.slot(conv)),
-                          blocks::projection(w(corr_v_blk), s.slot(value_gate))}, cat, 2 * E, n, x.runs, s.dtype);
-        s.b.norm_rope_partial(s.slot(query), s.slot(recurrent), n, H * D, D, H, D, RD, w(corr_q_norm).slice(), cfg_.rms_eps, cos, sin, x.pos, backend::RopeForm{}, x.streams);
+        s.b.matmul_group({blocks::projection(w(corr_q), s.slot(hc_normed)), blocks::projection(w(corr_k_blk), s.slot(conv)),
+                          blocks::projection(w(corr_v_blk), s.slot(hc_gates))}, cat, 2 * E, n, x.runs, s.dtype);
+        s.b.norm_rope_partial(s.slot(ple_normed), s.slot(hc_normed), n, H * D, D, H, D, RD, w(corr_q_norm).slice(), cfg_.rms_eps, cos, sin, x.pos, backend::RopeForm{}, x.streams);
         s.b.norm_rope_partial(s.slot(conv), s.slot(conv), n, HK * D, D, HK, D, RD, w(corr_k_blk_norm).slice(), cfg_.rms_eps, cos, sin, x.pos, backend::RopeForm{}, x.streams);
         static thread_local std::vector<float> zeros;
         zeros.assign(backend::size_mul(n, I), 0.0f);
         const backend::Slice aux = s.slot(index_key);
         s.b.write(*aux.buffer, aux.offset * sizeof(float), zeros.data(), zeros.size() * sizeof(float));
-        s.b.kv_write(x.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(value_gate), aux);
+        s.b.kv_write(x.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(hc_gates), aux);
         // h + the SwiGLU delta, before the block read takes cat's slot.
         Step y = x;
         y.x = sum;
         s.b.copy(*sum.buffer, sum.offset * sizeof(float), *h.buffer, h.offset * sizeof(float), n * E * sizeof(float));
-        blocks::swiglu(y, w(corr_ffn_gate), w(corr_ffn_up), w(corr_ffn_down), cat, s.slot(expert_gate), s.slot(expert_up), s.slot(expert_act));
+        blocks::swiglu(y, w(corr_ffn_gate), w(corr_ffn_up), w(corr_ffn_down), cat, s.slot(conv), s.slot(hc_normed), s.slot(hc_gates));
         // The target read over the last stage's picks, then each row's window over the block's rows up to its own.
         static thread_local std::vector<backend::KVView> picks, windows;
         picks.clear();
@@ -1172,19 +1180,19 @@ private:
                 windows.push_back(v);
             }
         }
-        const backend::Slice target = s.slot(recurrent), block = cat;
-        s.b.sparse_attention(s.slot(query), x.kv_layer, picks.data(), picks.size(), x.plane(pair_planes, stages - 1, T), T, target, int(H), int(HK), int(D));
+        const backend::Slice target = s.slot(conv), block = cat;
+        s.b.sparse_attention(s.slot(ple_normed), x.kv_layer, picks.data(), picks.size(), x.plane(pair_planes, stages - 1, T), T, target, int(H), int(HK), int(D));
         const backend::AttentionTerms terms{rel, w(corr_rel_bias).slice(), H, S, sinks};
-        s.b.attention(s.slot(query), x.kv_layer, windows.data(), windows.size(), block, int(H), int(HK), int(D), &terms);
+        s.b.attention(s.slot(ple_normed), x.kv_layer, windows.data(), windows.size(), block, int(H), int(HK), int(D), &terms);
         s.b.tanh_gate_add(target, target, block, gates, n, H, D, H);
         blocks::join(y, w(corr_output), target);
         // The target's head over row j + 1 of each sequence.
         for (size_t i = 0; i < R; ++i) s.indices[i] = uint32_t(i * A + j + 1);
-        s.b.gather_rows(s.slot(query), sum, E, s.indices, R);
+        s.b.gather_rows(s.slot(hc_normed), sum, E, s.indices, R);
         const backend::RowRun lead{R, 1};
         const Weight& head = s.w[output];
         const backend::Slice logits{s.logits.buffer, s.logits.offset + j * R * V};
-        s.b.matmul_logits(head.operand(), s.slot(query), logits, E, V, R, {&lead, 1}, s.dtype);
+        s.b.matmul_logits(head.operand(), s.slot(hc_normed), logits, E, V, R, {&lead, 1}, s.dtype);
         s.b.argmax_rows({s.next.buffer, s.next.offset + j * R}, logits, R, V, j ? backend::CSlice{s.next.buffer, s.next.offset + (j - 1) * R} : s.id);
     }
 
@@ -1249,9 +1257,9 @@ private:
         }
         s.b.write(*ids.buffer, ids.offset * sizeof(float), places, count * sizeof(uint32_t));
         s.b.copy_rows(ids, I, plane, T, s.rows, T, false);
-        s.b.sparse_attention(s.slot(query), s.kv_layer, rows.data(), rows.size(), ids, I, s.slot(recurrent), int(H), int(HK), int(D));
-        s.b.sigmoid_mul(s.slot(recurrent), s.slot(recurrent), {qraw.buffer, qraw.offset + D}, s.rows, H, D, 2 * H * D, 2 * D, s.runs);
-        blocks::join(s, w[attn_output], s.slot(recurrent));
+        s.b.sparse_attention(s.slot(hc_normed), s.kv_layer, rows.data(), rows.size(), ids, I, s.slot(conv), int(H), int(HK), int(D));
+        s.b.sigmoid_mul(s.slot(conv), s.slot(conv), {qraw.buffer, qraw.offset + D}, s.rows, H, D, 2 * H * D, 2 * D, s.runs);
+        blocks::join(s, w[attn_output], s.slot(conv));
     }
 
     // Stage st's SwiGLU over its normed rows, added to the block's residual.
@@ -1259,7 +1267,7 @@ private:
         const Weight* w = s.w + stage_role(st, 0);
         const size_t E = size_t(cfg_.n_embd);
         s.b.rms_norm_rows(s.slot(mixed), s.x, w[ffn_norm].slice(), s.rows, E, E, cfg_.rms_eps, s.runs);
-        blocks::swiglu(s, w[ffn_gate], w[ffn_up], w[ffn_down], s.slot(mixed), s.slot(expert_gate), s.slot(expert_up), s.slot(expert_act));
+        blocks::swiglu(s, w[ffn_gate], w[ffn_up], w[ffn_down], s.slot(mixed), s.slot(conv), s.slot(hc_normed), s.slot(hc_gates));
     }
 
     // Stage st's K/V of the block's rows into its target layer's KV, after the rows' own; the index keys written beside them are zero, as no read of the block's rows uses them.
@@ -1270,8 +1278,8 @@ private:
         const backend::CSlice cos{s.tables[0].get(), 0}, sin{s.tables[1].get(), 0};
         s.b.rms_norm_rows(s.slot(mixed), s.x, w[attn_norm].slice(), s.rows, E, E, cfg_.rms_eps, s.runs);
         s.b.matmul_group({blocks::projection(w[attn_q], s.slot(raw)), blocks::projection(w[attn_k], s.slot(conv)),
-                          blocks::projection(w[attn_v], s.slot(value_gate))}, s.slot(mixed), E, s.rows, s.runs, s.dtype);
-        s.b.norm_rope_partial(s.slot(query), s.slot(raw), s.rows, 2 * H * D, 2 * D, H, D, RD,
+                          blocks::projection(w[attn_v], s.slot(hc_gates))}, s.slot(mixed), E, s.rows, s.runs, s.dtype);
+        s.b.norm_rope_partial(s.slot(hc_normed), s.slot(raw), s.rows, 2 * H * D, 2 * D, H, D, RD,
                               w[attn_q_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
         s.b.norm_rope_partial(s.slot(conv), s.slot(conv), s.rows, HK * D, D, HK, D, RD,
                               w[attn_k_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
@@ -1279,7 +1287,7 @@ private:
         zeros.assign(backend::size_mul(s.rows, I), 0.0f);
         const backend::Slice aux = s.slot(index_key);
         s.b.write(*aux.buffer, aux.offset * sizeof(float), zeros.data(), zeros.size() * sizeof(float));
-        s.b.kv_write(s.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(value_gate), aux);
+        s.b.kv_write(s.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(hc_gates), aux);
     }
 
     // A DFlash tap (docs/src/model-arch-qwen4exp.md): the attention-side mix of the streams entering a tap layer, which the layer's block reads and leaves, into its plane of the taps' slot.
@@ -1302,37 +1310,35 @@ private:
 
     // Normalize the token once and each raw hidden stream separately, then project each [token; hidden] pair with one shared weight.
     void draft_input(const Step& s) const {
-        const size_t E = size_t(cfg_.n_embd), H = size_t(cfg_.hc_count), R = E * H, base = draft_slot(), n = s.rows;
-        const backend::Slice pair = s.slot(base + 1), side = s.slot(base + 2), out = s.slot(base + 3), embedding = s.slot(base + 4);
-        const backend::Slice prev{pair.buffer, pair.offset + n * R};
+        const size_t E = size_t(cfg_.n_embd), H = size_t(cfg_.hc_count), R = E * H, n = s.rows;
+        const backend::Slice prev = s.slot(hc_normed), embed_bc = s.slot(hc_gates), out = s.slot(ple_gated), embedding = s.slot(block_output);
         s.b.rms_norm_rows(embedding, embedding, s.w[nextn_enorm].slice(), n, E, E, cfg_.rms_eps, s.runs);
         s.b.group_rms_norm(prev, prev, s.w[nextn_hnorm].slice(), n, H, E, cfg_.rms_eps, s.runs);
-        require_indices(s, 2 * n * H);
+        require_indices(s, n * H);
         for (size_t row = 0; row < n * H; ++row) s.indices[row] = uint32_t(row / H);
-        s.b.gather_rows(pair, embedding, E, s.indices, n * H);
+        s.b.gather_rows(embed_bc, embedding, E, s.indices, n * H);
         auto& runs = *s.scratch;
         runs.clear();
         for (size_t i = 0; i < s.runs.n; ++i) runs.push_back({s.runs.runs[i].end * H, s.runs.runs[i].extent});
         const backend::RowRuns streams{runs.data(), runs.size()};
         const Weight& projection = s.w[nextn_eh_proj];
         if (projection.nin == E) {
-            s.b.matmul(projection.operand(), pair, out, E, E, n * H, streams, s.dtype);
+            const backend::Slice side = s.slot(conv);
+            s.b.matmul(projection.operand(), embed_bc, out, E, E, n * H, streams, s.dtype);
             const Weight& hidden = s.w[nextn_fc_hidden];
             s.b.matmul(hidden.operand(), prev, side, E, E, n * H, streams, s.dtype);
             s.b.add(out, side, n * R);
         } else {
-            for (size_t row = 0; row < n * H; ++row) {
-                s.indices[2 * row] = uint32_t(row);
-                s.indices[2 * row + 1] = uint32_t(n * H + row);
-            }
-            s.b.gather_rows(side, pair, E, s.indices, 2 * n * H);
+            const backend::Slice side = s.slot(draft_slot());
+            s.b.copy_rows(side, 2 * E, embed_bc, E, n * H, E, false);
+            s.b.copy_rows({side.buffer, side.offset + E}, 2 * E, prev, E, n * H, E, false);
             s.b.matmul(projection.operand(), side, out, 2 * E, E, n * H, streams, s.dtype);
         }
     }
 
     static MixScratch mix_scratch(const Step& s) { return {s.slot(hc_normed), s.slot(hc_low), s.slot(hc_gates)}; }
     static PleScratch ple_scratch(const Step& s) {
-        return {s.slot(ple_keys), s.slot(ple_values), s.slot(ple_queries), s.slot(ple_gated), s.slot(ple_normed)};
+        return {s.slot(hc_normed), s.slot(block_output), s.slot(hc_gates), s.slot(ple_gated), s.slot(ple_normed)};
     }
     static void require_indices(const Step& s, size_t count) {
         if (count > s.indices_size || (count && !s.indices))
@@ -1390,7 +1396,7 @@ private:
         for (backend::Op op : {backend::Op::causal_conv_silu, backend::Op::gated_delta_rule, backend::Op::gated_rms_norm})
             layer.ops.push_back({Part::mixer, op});
         layer.saved = {{raw, size_t(C)}, {alpha_beta, size_t(Hv)}, {alpha_beta, size_t(Hv), 1}};
-        layer.recur_writes = {conv, recurrent};
+        layer.recur_writes = {conv, hc_normed};
         layer.recur_phases = 2;
         const uint64_t Hk = uint64_t(cfg_.k_heads), tiles = Hv / Hk;
         const ShardSection k{Hk, uint64_t(cfg_.k_dim), 1, "K heads"};
@@ -1429,7 +1435,7 @@ private:
         layer.token_padding = uint32_t(cfg_.ple_hash.fill_id);
         layer.lookup = Lookup{ple_table, cfg_.ple_hash.head_offsets.size()};
         layer.saved.insert(layer.saved.end(), {{ple_normed, size_t(R), 0, true}, {ple_gated, size_t(R), 0, true}});
-        layer.recur_writes.push_back(ple_output);
+        layer.recur_writes.push_back(hc_normed);
     }
 
     // A QSA layer, whose index keys and the pooled rows of their groups of `compression` the KV's auxiliary blocks keep; 0 is the MTP block's dense attention.
@@ -1509,8 +1515,8 @@ private:
             s.b.embed(s.slot(ple_embeddings), table.operand(), table.nin, table.nout, s.indices, count);
         }
         ple(cfg_, s, {w[ple_key], w[ple_value], w[ple_norm_key], w[ple_norm_query], w[ple_norm_conv], w[ple_conv]},
-            s.slot(ple_embeddings), s.slot(ple_output), ple_scratch(s));
-        s.b.add(s.x, s.slot(ple_output), s.rows * size_t(cfg_.hc_count) * size_t(cfg_.n_embd));
+            s.slot(ple_embeddings), s.slot(hc_normed), ple_scratch(s));
+        s.b.add(s.x, s.slot(hc_normed), s.rows * size_t(cfg_.hc_count) * size_t(cfg_.n_embd));
     }
 
     void linear_attention(const Step& s) const {
@@ -1518,18 +1524,18 @@ private:
         const size_t E = size_t(cfg_.n_embd), Hv = w[ssm_alpha].nout;
         const backend::Slice alpha = s.plane(alpha_beta, 0, Hv), beta = s.plane(alpha_beta, 1, Hv);
         // PLE has already updated its separate tail, so the step runs only the GDN's conv and not that one twice in a forward.
-        const backend::DeltaStep d{blocks::projection(w[attn_qkv], s.slot(raw)), blocks::projection(w[attn_gate], s.slot(value_gate)), blocks::projection(w[ssm_alpha], alpha),
+        const backend::DeltaStep d{blocks::projection(w[attn_qkv], s.slot(raw)), blocks::projection(w[attn_gate], s.slot(hc_gates)), blocks::projection(w[ssm_alpha], alpha),
                                    blocks::projection(w[ssm_beta], beta), w[ssm_conv1d].slice(), w[ssm_a].slice(), w[ssm_dt].slice(), w[ssm_norm].slice(), s.slot(conv),
-                                   s.slot(recurrent), cfg_.rms_eps, cfg_.gate};
+                                   s.slot(hc_normed), cfg_.rms_eps, cfg_.gate};
         s.b.delta_step(d, s.slot(mixed), E, s.rows, s.state_layer, s.states, s.n_views, s.runs, s.dtype);
-        s.b.matmul(w[ssm_out].operand(), s.slot(recurrent), s.x, w[ssm_out].nin, E, s.rows, s.runs, s.dtype);
+        s.b.matmul(w[ssm_out].operand(), s.slot(hc_normed), s.x, w[ssm_out].nin, E, s.rows, s.runs, s.dtype);
     }
 
     // Context rows need only the projections that the next draft reads from its cache.
     void attention_cache(const Step& s) const {
         const Weight* w = s.w;
         const size_t E = size_t(cfg_.n_embd), D = size_t(cfg_.head_dim), HK = w[attn_k].nout / D;
-        s.b.matmul_group({blocks::projection(w[attn_k], s.slot(conv)), blocks::projection(w[attn_v], s.slot(value_gate))},
+        s.b.matmul_group({blocks::projection(w[attn_k], s.slot(conv)), blocks::projection(w[attn_v], s.slot(hc_gates))},
                          s.slot(mixed), E, s.rows, s.runs, s.dtype);
         const backend::CSlice cos{s.tables[0].get(), 0}, sin{s.tables[1].get(), 0};
         s.b.norm_rope_partial(s.slot(conv), s.slot(conv), s.rows, HK * D, D, HK, D, size_t(cfg_.rope_dim),
@@ -1539,7 +1545,7 @@ private:
             s.b.matmul(w[index_k].operand(), s.slot(mixed), s.slot(index_key), E, size_t(cfg_.indexer_head_dim), s.rows, s.runs, s.dtype);
             auxiliary = s.slot(index_key);
         }
-        s.b.kv_write(s.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(value_gate), auxiliary);
+        s.b.kv_write(s.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(hc_gates), auxiliary);
         // The groups these rows complete get their pooled rows now, as a selection pools its own rows' groups, so the chain's selections read every complete group.
         if (s.kind == mtp_qsa_kind) {
             const size_t I = size_t(cfg_.indexer_head_dim), IH = size_t(cfg_.indexer_n_heads);
@@ -1561,7 +1567,7 @@ private:
         // The input products read the mixed rows and write slots of their own (Backend::unordered).
         s.b.unordered(true);
         s.b.matmul_group({blocks::projection(w[attn_q], s.slot(raw)), blocks::projection(w[attn_k], s.slot(conv)),
-                          blocks::projection(w[attn_v], s.slot(value_gate))}, s.slot(mixed), E, s.rows, s.runs, s.dtype);
+                          blocks::projection(w[attn_v], s.slot(hc_gates))}, s.slot(mixed), E, s.rows, s.runs, s.dtype);
         if (s.kind != dense_kind && every)
             s.b.matmul_group({blocks::projection(w[index_k], s.slot(index_key))}, s.slot(mixed), E, s.rows, s.runs, s.dtype);
         else if (s.kind != dense_kind)
@@ -1571,25 +1577,25 @@ private:
         const backend::Slice qraw = s.slot(raw);
         const backend::CSlice gate{qraw.buffer, qraw.offset + D};
         if (s.kind == dense_kind) {
-            s.b.norm_rope_partial(s.slot(query), s.slot(raw), s.rows, 2 * H * D, 2 * D, H, D, R,
+            s.b.norm_rope_partial(s.slot(hc_normed), s.slot(raw), s.rows, 2 * H * D, 2 * D, H, D, R,
                                   w[attn_q_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
             s.b.norm_rope_partial(s.slot(conv), s.slot(conv), s.rows, HK * D, D, HK, D, R,
                                   w[attn_k_norm].slice(), cfg_.rms_eps, cos, sin, s.pos, backend::RopeForm{}, s.streams);
-            s.b.kv_write(s.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(value_gate));
-            s.b.gated_attention(s.slot(query), s.kv_layer, s.views, s.n_views, s.slot(recurrent), int(H), int(HK), int(D), {gate, s.rows, 2 * H * D, 2 * D, s.runs});
+            s.b.kv_write(s.kv_layer, s.views, s.n_views, s.slot(conv), s.slot(hc_gates));
+            s.b.gated_attention(s.slot(hc_normed), s.kv_layer, s.views, s.n_views, s.slot(conv), int(H), int(HK), int(D), {gate, s.rows, 2 * H * D, 2 * D, s.runs});
         } else {
             const backend::Backend::NormRopeKvAux prep{
-                s.slot(query), s.slot(raw), 2 * H * D, 2 * D, H, D, w[attn_q_norm].slice(),
-                s.slot(conv), s.slot(value_gate), HK, w[attn_k_norm].slice(),
+                s.slot(hc_normed), s.slot(raw), 2 * H * D, 2 * D, H, D, w[attn_q_norm].slice(),
+                s.slot(conv), s.slot(hc_gates), HK, w[attn_k_norm].slice(),
                 every ? backend::Slice{} : s.slot(index_query), every ? size_t(0) : IH, I, every ? backend::CSlice{} : w[index_q_norm].slice(),
                 s.slot(index_key), R, cfg_.rms_eps, cos, sin, s.pos, s.streams};
             s.b.norm_rope_kv_aux(prep, s.rows, s.kv_layer, s.views, s.n_views);
             s.b.select_kv(s.slot(index_query), s.kv_layer, s.views, s.n_views, s.slot(selected), args, w[index_k_norm].slice(), cos, sin, s.group_pos);
             const size_t stride = size_t(cfg_.indexer_budget) + compression - 1;
-            s.b.gated_sparse_attention(s.slot(query), s.kv_layer, s.views, s.n_views, s.slot(selected), stride, s.slot(recurrent), int(H), int(HK), int(D),
+            s.b.gated_sparse_attention(s.slot(hc_normed), s.kv_layer, s.views, s.n_views, s.slot(selected), stride, s.slot(conv), int(H), int(HK), int(D),
                                        {gate, s.rows, 2 * H * D, 2 * D, s.runs}, 1, 1, args.whole());
         }
-        s.b.matmul(w[attn_output].operand(), s.slot(recurrent), s.x, H * D, E, s.rows, s.runs, s.dtype);
+        s.b.matmul(w[attn_output].operand(), s.slot(conv), s.x, H * D, E, s.rows, s.runs, s.dtype);
     }
 };
 

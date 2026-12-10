@@ -347,6 +347,7 @@ struct Drafter {
         p.table_steps.resize(rope_table + 2, size_t(D / 2));
         p.role_ids = role(size_t(d.layers), df_norm);
         plan_cache(p, d, p.kv_heads, p.head_dim);
+        p.widths.dense_attention = true;
         p.drafter = std::move(dl);
     }
 

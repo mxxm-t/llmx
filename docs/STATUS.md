@@ -180,6 +180,22 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
 **Gotchas:** under a drafter the draft depth is priced on wall time, so tallies and ahead passes differ run to run; only ids are compared there until a scripted clock exists.
 `--file` and lookup are refused with `--seqs` above 1, which decodes fixed ids.
 
+## Compact Qwen4 activation slots and omit unused dense-attention scratch (2026-12-10, branch perf/mtp-prefill-ubatch on main 0ef64fcea)
+
+- **Goal:** recover the 23% 8k/16k prompt slowdown on Qwen4-35B-A3B Q8_0 (`--tensor-width 2 --dtype int8`) with the MTP drafter attached, where `place_fit` dropped prefill micro-batch from `2048` rows (`4`/`9` slices) to `512` rows (`16`/`33` slices) on two 32 GiB MI50s.
+- **Root cause:** `qwen4exp` unconditionally set `widths.dense_attention = true` even on QSA-only Qwen4 models with compressed MTP (`887 MiB/GPU` unused dense-attention scratch at 2048 rows), appended 5 extra MTP arena slots (`272 MiB/GPU`), and allocated separate arena slots for non-overlapping intra-step scratch (`value_gate`, `recurrent`, `expert_gate`, `expert_up`, `expert_act`, `query`, `ple_keys`, `ple_values`, `ple_queries`, `ple_output`, `412 MiB/GPU`).
+- **Done:** gated `w.dense_attention` in `src/model/arch/qwen4exp.hpp` to dense trunk layers, uncompressed MTP (`nextn_compress_ratio == 0`), DFlash (`dflash.hpp`), and DFly2 (`plan_dfly2`); compacted the dead non-overlapping arena slots onto `conv`, `hc_normed`, `hc_gates`, and `block_output` while keeping slot indices `0..9` intact for `dflash::Drafter::plan`, and reused the dead PLE saved slots (`ple_normed`, `ple_gated`) during MTP. Updated `docs/src/model-arch-qwen4exp.md`, `docs/STATUS.md`, and `CHANGELOG.md`.
+- **Checked:** `llmx-qwen4exp-mtp-test` (`1,992` checks across fused/split, compression `0`/`2`/`4`, widths `1`/`2`/`4`, stages `1`/`2`, `max_abs <= 1.19e-7`) and `llmx-qwen4exp-dfly2-test` (`42` draft rows, `max_abs 5.96e-7` vs `5e-5` bound) pass on the build host. `docs` and `dead-code` pass on the build host.
+- **Timing** (Qwen4-35B-A3B Q8_0, two MI50s, `--tensor-width 2 --dtype int8 --lookup-storage device --temp 0 --ignore-eos -n 64`, 3 rotated rounds `R1 M C B` on `renderD130+131`, `R2 C B M` and `R3 B M C` on `renderD128+129`, pinned timing lane, load 12.8-23.9; `M` detached `0ef64fcea` `sha a8ddc27c`, same-file `qwen4exp.hpp` layout control `C` `b49930f1d` `sha 4387e66c`, candidate `B` `784719657` `sha 1ef43129`; greedy token IDs identical across all 9 runs per prompt: 8k `5777a1095a66145e`, 16k `0b538d7e7e45f7e7`):
+
+  | cell | R1 M/C/B pp (tok/s) | R2 M/C/B pp (tok/s) | R3 M/C/B pp (tok/s) | 3-round median M / C / B | B vs M / vs C | slices (M/B) | act+scratch/GPU (M/B) |
+  |---|---|---|---|---|---|---|---|
+  | `8k plain` (7,838 tok) | 2873.9 / 2869.2 / 2878.6 | 2884.7 / 2885.9 / 2895.5 | 2884.3 / 2883.0 / 2894.0 | 2884.3 / 2883.0 / 2894.0 | +0.34% / +0.38% | 4 / 4 | 2.52 / 1.25 GiB |
+  | `8k MTP d3` (7,838 tok) | 2188.9 / 2188.5 / 2847.0 | 2188.1 / 2190.3 / 2860.4 | 2190.4 / 2190.0 / 2860.5 | 2188.9 / 2190.0 / 2860.4 | +30.68% / +30.61% | 16 / 4 | 0.86 (512r) / 1.38 GiB (2048r) |
+  | `16k MTP d3` (16,428 tok) | 2132.2 / 2131.3 / 2718.5 | 2131.9 / 2131.3 / 2736.7 | 2131.3 / 2130.9 / 2734.2 | 2131.9 / 2131.3 / 2734.2 | +28.25% / +28.29% | 33 / 9 | 0.87 (512r) / 1.41 GiB (2048r) |
+
+- **Left:** ready for review and landing.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

@@ -607,6 +607,13 @@ void hf_rows(int compression, size_t length, const std::string& device) {
 
 void run(bool split, int compression, const std::string& device) {
     Fixture fixture(split, compression);
+    {
+        const infer::ModelPlan trunk = infer::plan_model(fixture.weights, false);
+        require(!trunk.widths.dense_attention, "QSA-only Qwen4 trunk does not price dense attention scratch");
+        const infer::ModelPlan with_mtp = infer::plan_model(fixture.weights, true);
+        require(with_mtp.widths.dense_attention == (compression == 0), "MTP sets dense_attention only when nextn_compress_ratio == 0");
+        require(with_mtp.slots.size() == trunk.slots.size() + (split ? 0u : 1u), "MTP reuses dead PLE slots and adds at most one fused concat slot");
+    }
     auto reference = model(fixture, true);
     auto reference_sequence = reference->make_sequence();
     const std::vector<uint32_t> prompt{1, 4, 2, 6, 3, 5, 1, 7, 4};

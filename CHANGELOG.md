@@ -8,6 +8,10 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ## [Unreleased]
 
+### Changed
+
+- Grouped Q8_0 MoE steps split gate+up to 8 channels a block with inline down quantization on ROCm ([backends-gpu](docs/src/backends-gpu.md)).
+
 ## [0.3.0] - 2026-12-10
 
 ### Added

@@ -4854,8 +4854,9 @@ public:
                                 nin == 2048 && ff <= 256 && kernels_[kMoeStepRouteG] && kernels_[kMoeCombine4Shared] &&
                                 kernels_[kMoeStepUpQ8G] && kernels_[kMoeStepUpQ8G2] && kernels_[kMoeStepDownQ8G];
         if (grouped_q8) {
-            constexpr unsigned kGrpChunk = 8;
-            const unsigned max_groups = (unsigned)((entries + kGrpChunk - 1) / kGrpChunk + std::min(ne, entries) + (rows + kGrpChunk - 1) / kGrpChunk);
+            const unsigned kGrpChunk = rows <= 16 ? (unsigned)std::min<size_t>(rows, 4) : 8u;
+            const unsigned max_groups = rows <= kGrpChunk ? (unsigned)(std::min(ne, entries) + 1)
+                                                          : (unsigned)((entries + kGrpChunk - 1) / kGrpChunk + std::min(ne, entries) + (rows + kGrpChunk - 1) / kGrpChunk);
             const size_t tab_bytes = moe_tab_bytes(max_groups, entries);
             if (!moe_tab_ || moe_tab_->size() < tab_bytes) moe_tab_ = alloc(tab_bytes, Memory::device);
             const size_t total_out_bytes = moe_out_bytes(entries + rows, nin);
@@ -4873,11 +4874,11 @@ public:
             (void)sg_stride;
             (void)su_stride;
             const StepUpG ug{bytes(m.gate.weight.data) + g_off, bytes(m.up.weight.data) + u_off, bytes(s.gate.weight.data) + sg_off, bytes(s.up.weight.data) + su_off,
-                             hq, hd, tab, order, f32(s.row_gate.out), f32(m.gate.out), f32(m.up.out), act, aq, ad,
-                             f32(s.gate.out), f32(s.up.out), f32(s.act), sq, sd, (unsigned long long)g_stride, (unsigned long long)u_stride, (unsigned)ff, (unsigned)k};
-            launch_step(rows > 64 ? kMoeStepUpQ8G2 : kMoeStepUpQ8G, (unsigned)(ff / 32), max_groups, Args(ug));
-            keep_twin({act, entries * ff, int8, am, act_slot});
-            const StepDownG dg{bytes(m.down.data), bytes(s.down.data), aq, ad, sq, sd, tab, order, mout, shout, (unsigned)ff, (unsigned)nin};
+                             hq, hd, tab, order, f32(s.row_gate.out), f32(m.gate.out), f32(m.up.out), act,
+                             f32(s.gate.out), f32(s.up.out), f32(s.act), (unsigned long long)g_stride, (unsigned long long)u_stride, (unsigned)ff, (unsigned)k};
+            const bool g2 = rows > 64;
+            launch_step(g2 ? kMoeStepUpQ8G2 : kMoeStepUpQ8G, (unsigned)(ff / (g2 ? 32 : 8)), max_groups, Args(ug), kThreads, kGrpChunk * 2304u);
+            const StepDownG dg{bytes(m.down.data), bytes(s.down.data), act, f32(s.act), tab, order, mout, shout, (unsigned)ff, (unsigned)nin};
             launch_step(kMoeStepDownQ8G, (unsigned)(nin / 64), max_groups, Args(dg));
             float* y_ptr = f32(y);
             const float* y0 = m.zero ? (const float*)as_gpu<Api>(*m.zero).data() : y_ptr;
@@ -6454,34 +6455,28 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         float* g_out;
         float* u_out;
         float* act;
-        uint8_t* aq;
-        float* ad;
         float* sg_out;
         float* su_out;
         float* sact;
-        uint8_t* sq;
-        float* sd;
         unsigned long long g_stride;
         unsigned long long u_stride;
         unsigned ff, k;
     };
-    static_assert(offsetof(StepUpG, g_stride) == 152 && offsetof(StepUpG, u_stride) == 160 && offsetof(StepUpG, ff) == 168 && offsetof(StepUpG, k) == 172 &&
-                      sizeof(StepUpG) == 176 && std::has_unique_object_representations_v<StepUpG>,
+    static_assert(offsetof(StepUpG, g_stride) == 120 && offsetof(StepUpG, u_stride) == 128 && offsetof(StepUpG, ff) == 136 && offsetof(StepUpG, k) == 140 &&
+                      sizeof(StepUpG) == 144 && std::has_unique_object_representations_v<StepUpG>,
                   "StepUpG matches MfUpG");
     struct StepDownG {
         const uint8_t* wd;
         const uint8_t* swd;
-        const uint8_t* aq;
-        const float* ad;
-        const uint8_t* sq;
-        const float* sd;
+        const float* act;
+        const float* sact;
         const unsigned* tab;
         const unsigned* order;
         float* moe_out;
         float* sh_out;
         unsigned ff, nin;
     };
-    static_assert(offsetof(StepDownG, ff) == 80 && offsetof(StepDownG, nin) == 84 && sizeof(StepDownG) == 88 && std::has_unique_object_representations_v<StepDownG>, "StepDownG matches MfDownG");
+    static_assert(offsetof(StepDownG, ff) == 64 && offsetof(StepDownG, nin) == 68 && sizeof(StepDownG) == 72 && std::has_unique_object_representations_v<StepDownG>, "StepDownG matches MfDownG");
     struct RoutedExact {
         const unsigned* ids;
         unsigned long long first, per, n_expert, expert_bytes;
@@ -7244,9 +7239,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                k == kKvIndexScores || k == kKvIndexScoresTile || k == kKvIndexSelect || k == kKvIndexSelectWide || k == kKvIndexSelectCoop;
     }
     // A fused step's launch, which writes only the outputs moe_step forgets after it.
-    void launch_step(Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned threads = kThreads) {
+    void launch_step(Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned threads = kThreads, unsigned shared = 0) {
         raise_failed();
-        issue(kernels_[k], gx, gy, 1, threads, args, kKernelNames[k]);
+        issue(kernels_[k], gx, gy, 1, threads, args, kKernelNames[k], shared);
         ++launched_[k];
     }
     // A launch or copy refused as it is enqueued throws at once; the stream is still the caller's.

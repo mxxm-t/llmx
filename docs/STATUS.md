@@ -1,5 +1,28 @@
 # llmx - Development Status
 
+## Split grouped Q8_0 MoE gate+up to 8 channels a block with inline activation quantization in down (2026-12-10, branch perf/moe-split8 on main 322d131e0)
+
+- **Goal:** eliminate the 25% CU tail wave and static LDS occupancy cap in `llmx_moe_step_up_q8_0_g` (`48.8 us` avg, `68` VGPRs, `20,544 B` static LDS = `3` WGs/CU, `~208` active WGs across `60` MI50 CUs) on Qwen4-35B-A3B Q8_0 multi-row and speculative decode (`rows <= 64`) without regressing 1-row decode or changing any output bits.
+- **Done:** in `src/backends/gpu/kernels/int16.gpu` and `src/backends/gpu/backend_core.hpp`, moved exact `act`/`sact` Q8_0 twin quantization (`twin_pack4_i8`, bit-exact to `twin_value<signed char, 127>` with a normal-exponent `[2^-100, 2^100]` fast path) inline into `llmx_moe_step_down_q8_0_g` (removing barrier #1 for `cnt == 1` and keeping `48` VGPRs / `5` WGs/CU). That removed 32-channel coupling from `llmx_moe_step_up_q8_0_g`, allowing 8 output channels per block (`4x` finer CU fill, `~832` active WGs on `c4`), zero LDS and zero barriers on `cnt == 1`, dynamic LDS (`kGrpChunk * 2304 B`, `kGrpChunk = min(rows, 4)` for `rows <= 16`) with `48` VGPRs (`5` WGs/CU) on `cnt > 1`, and tight `max_groups = min(ne, entries) + 1` when `rows <= kGrpChunk`. `llmx_moe_step_up_q8_0_g2` (`rows > 64`) keeps 32 channels/block and drops redundant twin writes. Updated `docs/src/backends-gpu.md`.
+- **Checked:** `llmx-backend-rocm-test step` passes on MI50 (`renderD129` and `renderD130`, bit-exact across 2 to 128 rows, including `up_q8_0_g2` at 128 rows); `rocm_isa.py` passes all 98 `llmx_moe_step` builds on `gfx906` (prefetch to symbol end, 0 scratch, 0 spills); `dead-code` and `docs` pass on the build host.
+- **Witness** (`rocprofv3`, Qwen4-35B-A3B Q8_0 tw2 int8, 2x MI50): `llmx_moe_step_up_q8_0_g` drops `48.82 -> 43.92 us` (`-4.90 us`, `-10.0%`; `68 -> 48` VGPRs, `20,544 -> 9,536 B` LDS) and `llmx_moe_step_down_q8_0_g` drops `24.09 -> 23.76 us` (`-0.33 us`, `48` VGPRs), `-5.23 us/layer` (`-209 us/pass`) with `up_q8_0_n` (`20.69` vs `20.71 us`) and `down_q8_0_p16` (`15.49` vs `15.48 us`) untouched.
+- **Timing** (Qwen4-35B-A3B Q8_0, two MI50s `renderD130+131`, `--tensor-width 2 --dtype int8`, `serve` `QZFAIR1` across 3 rotated rounds `M C B` / `C B M` / `B M C` on `TIMING_LANE=0`; detached `M` `0.2.1+g322d131e04fe` sha `f2cf6e8a`, same-file `int16.gpu`+`backend_core.hpp` layout control `C` `0.2.1+g3a4867068d59` sha `cc14d0ee`, candidate `B` `0.2.1+g355c7ae34bee` sha `263d2eea`, code-identical to HEAD outside comments/docs; `BIT-EXACT=True` in 18/18 runs and 128-tok greedy SHA-256 identical `8e5bb2db251dceb6` across `M`/`C`/`B` in `plain`, `mtp3`, `lookup3`; `plain` `loadavg=5.9-27.1`, `mtp3` `loadavg=21.0-28.6`):
+
+  | cell | 3-round median M / C / B (tok/s) | B vs M / vs C |
+  |---|---|---|
+  | `plain conc=1` (512 tok) | 150.2 / 150.2 / 150.5 | +0.20% / +0.20% |
+  | `plain conc=2` (1024 tok) | 207.3 / 207.4 / 210.5 | +1.54% / +1.49% |
+  | `plain conc=4` (2048 tok) | 309.0 / 308.8 / 313.5 | +1.46% / +1.52% |
+  | `plain sampled c4` | 290.4 / 289.7 / 294.8 | +1.52% / +1.76% |
+  | `plain hetero c2` (4k+50) | 197.3 / 197.3 / 200.7 | +1.72% / +1.72% |
+  | `mtp3 conc=1` (512 tok) | 153.8 / 153.3 / 156.7 | +1.89% / +2.22% |
+  | `mtp3 conc=2` (1024 tok) | 205.9 / 205.6 / 209.0 | +1.51% / +1.65% |
+  | `mtp3 conc=4` (2048 tok) | 306.2 / 305.1 / 311.1 | +1.60% / +1.97% |
+  | `mtp3 sampled c4` | 286.4 / 286.8 / 293.1 | +2.34% / +2.20% |
+  | `mtp3 hetero c2` (4k+50) | 195.7 / 195.3 / 198.5 | +1.43% / +1.64% |
+
+- **Left:** nothing; ready for landing.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

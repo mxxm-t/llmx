@@ -2907,6 +2907,48 @@ void stage_rounds() {
         }
 }
 
+// Only one sequence with no passes in flight takes the rule's stage rounds (docs/MULTI-DEVICE.md, Placement and balance): any server, --max-seqs 1 included, and a batched bench take one round a device, on two devices serving each other's crossings.
+void server_rounds() {
+    struct Served : backend::Handoff {
+        bool serves(size_t) const override { return true; }
+        void begin() override {}
+        void sent() override {}
+        void take(size_t, backend::Buffer&, size_t, const backend::Buffer&, size_t, size_t) override {}
+        void taken(size_t) override {}
+    };
+    struct ServedDevice : SizedDevice {
+        std::unique_ptr<backend::Handoff> handoff(const std::vector<backend::Backend*>&) override { return std::make_unique<Served>(); }
+    };
+    const auto weights = tiny_qwen(4 * infer::kRunLayers, 2 * 128, true);
+    const infer::ModelWeights views = infer::gguf_weights(weights);
+    const auto rounds = [&](size_t slots, size_t sequences, size_t asked) {
+        std::vector<backend::BackendPtr> two;
+        for (int i = 0; i < 2; ++i) {
+            auto d = std::make_shared<ServedDevice>();
+            d->room = size_t(1) << 30;
+            d->set_threads(1);
+            two.push_back(d);
+        }
+        infer::PlacementRequest request;
+        request.names = {"a", "b"};
+        request.shares = {1, 1};
+        request.slots = slots;
+        request.decode_rows = sequences;
+        request.rounds = asked;
+        const infer::PlannedModel planned = infer::plan_placement(views, std::move(two), request, infer::ModelOptions{}, {}, false, std::nullopt);
+        const std::vector<int>& at = planned.placement.mixer_device;
+        size_t runs = at.empty() ? 0 : 1;
+        for (size_t l = 1; l < at.size(); ++l) runs += at[l] != at[l - 1];
+        return runs / 2;
+    };
+    require(rounds(0, 0, 0) == 2 && rounds(0, 1, 0) == 2, "one sequence over two served devices of 2 * kRunLayers layers each not in the rule's two rounds");
+    require(rounds(0, 4, 0) == 1, "a bench of four sequences a pass placed in more than one round a device");
+    require(rounds(3, 1, 0) == 1 && rounds(1, 1, 0) == 1, "a server of --max-seqs 1 with passes in flight placed in more than one round a device");
+    require(rounds(3, 16, 0) == 1, "a server of 16 requests placed in more than one round a device");
+    require(rounds(3, 1, 2) == 2, "an asked count of rounds not taken beside a server's passes in flight");
+    ++checked;
+}
+
 void bad_placements_refused() {
     const auto weights = fixture();
     auto a = std::make_shared<backend::CpuBackend>(), b = std::make_shared<backend::CpuBackend>();
@@ -4271,6 +4313,7 @@ int main() {
         histories_fit_the_pool();
         bad_placements_refused();
         stage_rounds();
+        server_rounds();
         for (bool devices : {false, true}) {
             pipelined_matches_single(devices);
             pipelined_failure_rolls_back(devices);

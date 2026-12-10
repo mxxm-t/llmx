@@ -331,46 +331,46 @@ class _IndexerTies:
         self.tied = self.untied = 0
         self.margin = self.separation = math.inf
         self.depth = 0
-        self.layer = None
-        # Every cut within the floor as [layer, group, row, margin]: the group indexes the leading dimensions above the query rows.
+        self.layer = self.position = None
+        # Every cut within the floor as [layer, query position, margin, block kept last, block dropped first].
         self.near = []
         ties = self
 
         class Mode(TorchDispatchMode):
             def __torch_dispatch__(self, func, types, args=(), kwargs=None):
                 output = func(*args, **(kwargs or {}))
-                if str(func) != "aten.topk.default" or not ties.depth:
+                if not ties.depth:
                     return output
-                scores, k = args[0], int(args[1])
-                dim = int(args[2]) if len(args) > 2 else int((kwargs or {}).get("dim", -1))
-                if dim not in (-1, scores.dim() - 1):
-                    raise RuntimeError("HF indexer top-k no longer runs over the last dimension")
-                values, indices = output[0].clone(), output[1].clone()
-                rows, flat_values, flat_indices = scores.reshape(-1, scores.shape[-1]), values.reshape(-1, k), indices.reshape(-1, k)
-                height = scores.shape[-2] if scores.dim() > 1 else 1
-                near = lambda r, gap: ties.near.append([ties.layer, r // height, r % height, gap]) if gap <= INDEXER_MARGIN_FLOOR else None
-                for r in range(rows.shape[0]):
-                    row = rows[r]
-                    finite = torch.isfinite(row)
-                    # Rows with at most k complete groups keep every one; -inf candidates become -1 in HF.
-                    if k >= int(finite.sum()):
-                        continue
-                    order = torch.argsort(row, descending=True, stable=True)
-                    cut, after = row[order[k - 1]], row[order[k]]
-                    if cut != after:
-                        ties.untied += 1
-                        gap = float(cut - after)
-                        ties.margin = min(ties.margin, gap)
-                        near(r, gap)
-                        continue
-                    ties.tied += 1
-                    others = (row[(row != cut) & finite] - cut).abs()
-                    if others.numel():
-                        gap = float(others.min())
-                        ties.separation = min(ties.separation, gap)
-                        near(r, gap)
-                    flat_values[r], flat_indices[r] = row[order[:k]], order[:k]
-                return flat_values.reshape(values.shape), flat_indices.reshape(indices.shape)
+                # HF's indexer takes each query's visible keys before its top-k; under the causal mask the last is the query's own position.
+                if str(func) == "aten.nonzero.default" and args[0].dim() == 1:
+                    ties.position = int(output[-1, 0]) if output.numel() else None
+                    return output
+                if str(func) != "aten.topk.default":
+                    return output
+                row, k = args[0], int(args[1])
+                if row.dim() != 1 or ties.position is None:
+                    raise RuntimeError("HF indexer top-k no longer scores one query after its visible keys")
+                position, ties.position = ties.position, None
+                finite = torch.isfinite(row)
+                # Rows with at most k complete groups keep every one; -inf candidates become -1 in HF.
+                if k >= int(finite.sum()):
+                    return output
+                order = torch.argsort(row, descending=True, stable=True)
+                near = lambda gap: ties.near.append([ties.layer, position, gap, int(order[k - 1]), int(order[k])]) if gap <= INDEXER_MARGIN_FLOOR else None
+                cut, after = row[order[k - 1]], row[order[k]]
+                if cut != after:
+                    ties.untied += 1
+                    gap = float(cut - after)
+                    ties.margin = min(ties.margin, gap)
+                    near(gap)
+                    return output
+                ties.tied += 1
+                others = (row[(row != cut) & finite] - cut).abs()
+                if others.numel():
+                    gap = float(others.min())
+                    ties.separation = min(ties.separation, gap)
+                    near(gap)
+                return row[order[:k]], order[:k]
 
         self.mode = Mode()
         self.handles = []

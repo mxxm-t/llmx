@@ -464,6 +464,17 @@ def parse_logits(out):
     return ids, values
 
 
+def parse_last_rows(out):
+    """The rows `llmx logits --last` prints, each its position and its `(id, logit)` pairs in order."""
+    rows = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) < 3 or not parts[0].isdigit():
+            continue
+        rows.append((int(parts[0]), [(int(parts[i]), float(parts[i + 1])) for i in range(1, len(parts) - 1, 2)]))
+    return rows
+
+
 def perplexity_fields(out):
     """The `name: value` lines `llmx perplexity` prints; a line without a colon or a repeated name raises ValueError."""
     fields = {}

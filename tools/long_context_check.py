@@ -198,14 +198,7 @@ def baseline_logits(exe, model, baseline, prompt, reply_ids, extra):
         out = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if out.returncode != 0:
         raise SystemExit("baseline logits failed:\n" + out.stderr[-2000:])
-    rows = []
-    for line in out.stdout.splitlines():
-        parts = line.split()
-        if len(parts) < 3 or not parts[0].isdigit():
-            continue
-        cands = [(int(parts[i]), float(parts[i + 1])) for i in range(1, len(parts) - 1, 2)]
-        rows.append((int(parts[0]), cands))
-    return rows
+    return common.parse_last_rows(out.stdout)
 
 
 def main():

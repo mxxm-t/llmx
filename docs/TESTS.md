@@ -1727,6 +1727,8 @@ A check that takes 0.00 s is not a fault by itself, since many real ones do.
   by hand, not by `run_tests.py`.
   `--dtype auto|f16|bf16|f32|int8` applies the same request to prompt sizing, both fresh generations and both backends' scoring passes; `reference-consumer` checks its forwarding through the CLI and server routes. This backend comparison retains its own margin and is not the independent HF gate.
   Independent HF depth uses `common.hf_depth_top1` and its separate `HF_DEPTH_TOP1_MARGIN`, as agreed in `docs/PRECISION.md`: exact, accepted-tie and miss counts stay separate, with every position and HF gap retained. `reference-consumer` holds the boundary, top-two membership and malformed-row refusals; short-fixture and NLL bounds stay unchanged.
+  `reference-consumer`'s `IndexerProbeConsumer` holds `tools/indexer_probe.py` (docs/ASSETS.md) to a tiny record with one cut within the floor at position 12: an llmx miss before it is unexplained and one after it explained, a second HF arm that kept the same block there explains no miss and one that kept the other explains a miss and an NLL difference over `--nll-limit`, a cut only that arm lists is `open`, and a reference not in record mode, a record without query positions, other input ids, a missing row and a row without its target under `--nll-limit` are refused.
+  `PinnedHFQwen4`'s record-mode test, run by hand in the Qwen4 reference environment, requires each recorded cut to name its query's position and two distinct blocks, at every query with more complete blocks than the budget keeps.
   `--cli` sends the message through two fresh `llmx generate --chat --file`
   runs instead, whose `--verbose` output gives the prompt's token count and
   the generated ids.

@@ -225,6 +225,18 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
 
 - **Left:** ready for review and landing.
 
+## Indexer probe for 16k rows over their limits (2026-12-10, branch tools/indexer-probe on main ec49c9239)
+
+- **Goal:** say which missed or over-limit 16k rows an indexer cut within the reference's margin floor can explain, so a cell over its frozen limits is told from a real error.
+- **Done:** `tools/indexer_probe.py` reads a `--indexer-ties` record HF output and a second record-mode HF arm or the stdout of `llmx logits --last`, checks the rows `common.hf_depth_top1` calls a miss or whose NLL differs by more than `--nll-limit`, and explains a row by a cut at or before it that the two sides did not both take the same way.
+  The file reference's record lists each cut as layer, query position, gap, kept block and dropped block.
+  `common.parse_last_rows` is the one reader of `llmx logits --last` rows.
+  `reference_consumer` holds the tool to a tiny record, and PinnedHFQwen4's record-mode test holds the new record entries.
+- **Left:** (a) the HF-versus-llmx probe stays weak until llmx exposes its indexer picks per layer and query position, with no runtime flag, as `llmx-route-probe` exposes router picks: without them every cut is open and any cut before the scored window explains every row.
+  (b) The file reference records no router margins in record mode, so a routed file's router near-ties are not probed.
+  Records written before this change have row 0 for every cut, and the probe refuses them.
+- **Gotchas:** HF's indexer scores one query per top-k, so a cut's position is the last index of the nonzero call in its per-query loop; a cut explains a row only at or before the row's position.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

@@ -2750,6 +2750,55 @@ void moe_route_bf16(Backend& g) {
         require(kept.launches.count("llmx_moe_step_route_j4") && !kept.launches.count("llmx_moe_step_route_j4_bf16"), "a marked " + what + " with an inexact value keeps llmx_moe_step_route_j4");
         require(same_run(plain, kept), "a marked " + what + " with an inexact value gives the F32 route's bits");
     }
+    // Multi-row grouped Q8_0 decode (rows = 4, ff = 256): exact BF16 copies take llmx_moe_step_route_g_bf16 with the F32 grouped route's bits; an inexact bit keeps llmx_moe_step_route_g.
+    {
+        const size_t rows = 4, ff2 = 256;
+        std::vector<float> h4 = row_classes::values(rows * nin, 189);
+        const std::vector<float> z4(rows * nin, 0.0f);
+        auto hb4 = g.adopt(h4.data(), h4.size() * 4), zb4 = g.adopt(z4.data(), z4.size() * 4);
+        const std::vector<uint8_t> wg2 = q8_matrix(nin, ff2 * ne, 190), wu2 = q8_matrix(nin, ff2 * ne, 191), wd2 = q8_matrix(ff2, nin * ne, 192);
+        const std::vector<uint8_t> sg2 = q8_matrix(nin, ff2, 193), su2 = q8_matrix(nin, ff2, 194), sd2 = q8_matrix(ff2, nin, 195);
+        auto wgb2 = g.adopt(wg2.data(), wg2.size()), wub2 = g.adopt(wu2.data(), wu2.size()), wdb2 = g.adopt(wd2.data(), wd2.size());
+        auto sgb2 = g.adopt(sg2.data(), sg2.size()), sub2 = g.adopt(su2.data(), su2.size()), sdb2 = g.adopt(sd2.data(), sd2.size());
+        const auto run_g = [&](const std::vector<float>& rv, const std::vector<float>& gv, bool mark) {
+            auto rb = g.adopt(rv.data(), rv.size() * 4), gb = g.adopt(gv.data(), nin * 4);
+            Run r;
+            if (mark) r.marked = g.repack_matrix({f32, {rb.get(), 0}}, nin, ne) && g.repack_matrix({f32, {gb.get(), 0}}, nin, 1);
+            g.sync();
+            const size_t entries = rows * k;
+            BufferPtr scores = g.alloc(rows * ne * 4), ids = g.alloc(entries * 4), weights = g.alloc(entries * 4);
+            BufferPtr gate = g.alloc(entries * ff2 * 4), up = g.alloc(entries * ff2 * 4), act = g.alloc(entries * ff2 * 4);
+            BufferPtr sgate = g.alloc(rows * ff2 * 4), sup = g.alloc(rows * ff2 * 4), sact = g.alloc(rows * ff2 * 4), rg = g.alloc(rows * 4), y = g.alloc(rows * nin * 4);
+            std::vector<RowRun> scratch;
+            MoeShared sh{Projection{{q8, {sgb2.get(), 0}}, {sgate.get(), 0}, ff2}, Projection{{q8, {sub2.get(), 0}}, {sup.get(), 0}, ff2}, {q8, {sdb2.get(), 0}}, {sact.get(), 0},
+                         Projection{{f32, {gb.get(), 0}}, {rg.get(), 0}, 1}};
+            MoeStep st{Projection{{f32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
+                       Projection{{q8, {wgb2.get(), 0}}, {gate.get(), 0}, ff2}, Projection{{q8, {wub2.get(), 0}}, {up.get(), 0}, ff2}, {q8, {wdb2.get(), 0}}, {act.get(), 0}, &sh, zb4.get(), &scratch};
+            RowRun runs[4];
+            for (size_t i = 0; i < rows; ++i) runs[i] = {i + 1, 1};
+            rocm_take_launches(g);
+            g.moe_step(st, {hb4.get(), 0}, {y.get(), 0}, nin, rows, {runs, rows}, Dtype::int8);
+            r.launches = rocm_take_launches(g);
+            r.scores = read(g, *scores, rows * ne), r.ids = read(g, *ids, entries), r.weights = read(g, *weights, entries), r.rg = read(g, *rg, rows), r.y = read(g, *y, rows * nin);
+            return r;
+        };
+        const Run gbase = run_g(router, rgw, false), gcopied = run_g(router, rgw, true);
+        require(gbase.launches.count("llmx_moe_step_route_g") && !gbase.launches.count("llmx_moe_step_route_g_bf16"), "an unmarked multi-row F32 router takes llmx_moe_step_route_g");
+        require(gcopied.marked && gcopied.launches.count("llmx_moe_step_route_g_bf16") && !gcopied.launches.count("llmx_moe_step_route_g"), "a BF16-exact marked multi-row router and row gate take llmx_moe_step_route_g_bf16");
+        require(same_run(gbase, gcopied), "the multi-row BF16 route's scores, picks, weights, row gate and output are the F32 route's bits");
+        for (const bool in_router : {true, false}) {
+            std::vector<float> rv = router, gv = rgw;
+            float& v = in_router ? rv[3 * nin + 17] : gv[17];
+            uint32_t u;
+            std::memcpy(&u, &v, 4);
+            u |= 1;
+            std::memcpy(&v, &u, 4);
+            const std::string what = in_router ? "router" : "row gate";
+            const Run plain = run_g(rv, gv, false), kept = run_g(rv, gv, true);
+            require(kept.launches.count("llmx_moe_step_route_g") && !kept.launches.count("llmx_moe_step_route_g_bf16"), "a marked multi-row " + what + " with an inexact value keeps llmx_moe_step_route_g");
+            require(same_run(plain, kept), "a marked multi-row " + what + " with an inexact value gives the F32 route's bits");
+        }
+    }
     g.generic_kernels(true);
     g.set_run_dtype(Dtype::f16, true);
 }

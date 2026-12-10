@@ -7204,80 +7204,87 @@ static_assert(offsetof(MfRouteG, tab) == 128 && offsetof(MfRouteG, order) == 136
                   sizeof(MfRouteG) == 152,
               "host packs MfRouteG by these offsets");
 
-extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_g(MfRouteG ag) {
-    const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_moe_step_route_g_stop, blockIdx.x + gridDim.x * threadIdx.x, 448u);
+template <bool BF16, class Prefetch>
+__device__ inline void step_route_g(MfRouteG ag, Prefetch prefetch) {
+    const unsigned pf = prefetch(blockIdx.x + gridDim.x * threadIdx.x);
 #if GPU_WAVE == 64
     const MfRoute& a = ag.r;
     __shared__ unsigned last;
     const unsigned b = blockIdx.x, t = threadIdx.x, w = t / 64, lane = t % 64, rb = (unsigned)(a.nout / 4);
-    if (b < rb) {
-        const unsigned long long o = 4ull * b + w;
-        const float* const row = (const float*)a.w + o * 2048ull;
-        const bool aligned = (((unsigned long long)row | (unsigned long long)a.x) & 15ull) == 0ull;
-        if (aligned) {
-            float4 w4[8];
+    const auto dot_rows = [&](const unsigned char* base, unsigned long long o, unsigned r0, unsigned rstep, float* out, unsigned long long out_stride) {
+        if constexpr (BF16) {
+            const unsigned short* const row = (const unsigned short*)base + o * 2048ull;
+            const bool aligned = (((unsigned long long)row & 7ull) == 0ull) && (((unsigned long long)a.x & 15ull) == 0ull);
+            if (aligned) {
+                uint2 w2[8];
 #pragma unroll
-            for (unsigned m = 0; m < 8u; ++m) w4[m] = ((const float4*)row)[lane + m * 64u];
-            for (unsigned r = 0; r < a.rows; ++r) {
-                const float4* const x4 = (const float4*)(a.x + (unsigned long long)r * 2048ull);
-                float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+                for (unsigned m = 0; m < 8u; ++m) w2[m] = ((const uint2*)row)[lane + m * 64u];
+                for (unsigned r = r0; r < a.rows; r += rstep) {
+                    const float4* const x4 = (const float4*)(a.x + (unsigned long long)r * 2048ull);
+                    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
 #pragma unroll
-                for (unsigned m = 0; m < 8u; ++m) {
-                    const float4 xv = x4[lane + m * 64u];
-                    s0 = fmaf(w4[m].x, xv.x, s0);
-                    s1 = fmaf(w4[m].y, xv.y, s1);
-                    s2 = fmaf(w4[m].z, xv.z, s2);
-                    s3 = fmaf(w4[m].w, xv.w, s3);
+                    for (unsigned m = 0; m < 8u; ++m) {
+                        const float4 xv = x4[lane + m * 64u];
+                        const uint2 bv = w2[m];
+                        s0 = fmaf(__uint_as_float(bv.x << 16), xv.x, s0);
+                        s1 = fmaf(__uint_as_float(bv.x & 0xffff0000u), xv.y, s1);
+                        s2 = fmaf(__uint_as_float(bv.y << 16), xv.z, s2);
+                        s3 = fmaf(__uint_as_float(bv.y & 0xffff0000u), xv.w, s3);
+                    }
+#pragma unroll
+                    for (int h = 32; h >= 1; h >>= 1) {
+                        s0 += shuffle_down(s0, h, 64);
+                        s1 += shuffle_down(s1, h, 64);
+                        s2 += shuffle_down(s2, h, 64);
+                        s3 += shuffle_down(s3, h, 64);
+                    }
+                    s0 += s2;
+                    s1 += s3;
+                    s0 += s1;
+                    if (lane == 0) out[(unsigned long long)r * out_stride + (out_stride > 1 ? o : 0ull)] = s0;
                 }
-#pragma unroll
-                for (int h = 32; h >= 1; h >>= 1) {
-                    s0 += shuffle_down(s0, h, 64);
-                    s1 += shuffle_down(s1, h, 64);
-                    s2 += shuffle_down(s2, h, 64);
-                    s3 += shuffle_down(s3, h, 64);
-                }
-                s0 += s2;
-                s1 += s3;
-                s0 += s1;
-                if (lane == 0) a.scores[(unsigned long long)r * a.nout + o] = s0;
+            } else {
+                for (unsigned r = r0; r < a.rows; r += rstep)
+                    exact_row<ExactDecoded<rq::BF16>>(base, a.x + (unsigned long long)r * a.nin, out + (unsigned long long)r * out_stride, a.nin, out_stride > 1 ? o : 0ull, 0);
             }
         } else {
-            for (unsigned r = 0; r < a.rows; ++r) exact_row<ExactF32>(a.w, a.x + (unsigned long long)r * a.nin, a.scores + (unsigned long long)r * a.nout, a.nin, o, 0);
-        }
-    } else {
-        const float* const row = (const float*)a.gw;
-        const bool aligned = (((unsigned long long)row | (unsigned long long)a.x) & 15ull) == 0ull;
-        if (aligned) {
-            float4 w4[8];
+            const float* const row = (const float*)base + o * 2048ull;
+            const bool aligned = (((unsigned long long)row | (unsigned long long)a.x) & 15ull) == 0ull;
+            if (aligned) {
+                float4 w4[8];
 #pragma unroll
-            for (unsigned m = 0; m < 8u; ++m) w4[m] = ((const float4*)row)[lane + m * 64u];
-            for (unsigned r = w; r < a.rows; r += 4u) {
-                const float4* const x4 = (const float4*)(a.x + (unsigned long long)r * 2048ull);
-                float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
+                for (unsigned m = 0; m < 8u; ++m) w4[m] = ((const float4*)row)[lane + m * 64u];
+                for (unsigned r = r0; r < a.rows; r += rstep) {
+                    const float4* const x4 = (const float4*)(a.x + (unsigned long long)r * 2048ull);
+                    float s0 = 0.0f, s1 = 0.0f, s2 = 0.0f, s3 = 0.0f;
 #pragma unroll
-                for (unsigned m = 0; m < 8u; ++m) {
-                    const float4 xv = x4[lane + m * 64u];
-                    s0 = fmaf(w4[m].x, xv.x, s0);
-                    s1 = fmaf(w4[m].y, xv.y, s1);
-                    s2 = fmaf(w4[m].z, xv.z, s2);
-                    s3 = fmaf(w4[m].w, xv.w, s3);
+                    for (unsigned m = 0; m < 8u; ++m) {
+                        const float4 xv = x4[lane + m * 64u];
+                        s0 = fmaf(w4[m].x, xv.x, s0);
+                        s1 = fmaf(w4[m].y, xv.y, s1);
+                        s2 = fmaf(w4[m].z, xv.z, s2);
+                        s3 = fmaf(w4[m].w, xv.w, s3);
+                    }
+#pragma unroll
+                    for (int h = 32; h >= 1; h >>= 1) {
+                        s0 += shuffle_down(s0, h, 64);
+                        s1 += shuffle_down(s1, h, 64);
+                        s2 += shuffle_down(s2, h, 64);
+                        s3 += shuffle_down(s3, h, 64);
+                    }
+                    s0 += s2;
+                    s1 += s3;
+                    s0 += s1;
+                    if (lane == 0) out[(unsigned long long)r * out_stride + (out_stride > 1 ? o : 0ull)] = s0;
                 }
-#pragma unroll
-                for (int h = 32; h >= 1; h >>= 1) {
-                    s0 += shuffle_down(s0, h, 64);
-                    s1 += shuffle_down(s1, h, 64);
-                    s2 += shuffle_down(s2, h, 64);
-                    s3 += shuffle_down(s3, h, 64);
-                }
-                s0 += s2;
-                s1 += s3;
-                s0 += s1;
-                if (lane == 0) a.rg[r] = s0;
+            } else {
+                for (unsigned r = r0; r < a.rows; r += rstep)
+                    exact_row<ExactF32>(base, a.x + (unsigned long long)r * a.nin, out + (unsigned long long)r * out_stride, a.nin, out_stride > 1 ? o : 0ull, 0);
             }
-        } else {
-            for (unsigned r = w; r < a.rows; r += 4u) exact_row<ExactF32>(a.gw, a.x + (unsigned long long)r * a.nin, a.rg + r, a.nin, 0, 0);
         }
-    }
+    };
+    if (b < rb) dot_rows(a.w, 4ull * b + w, 0u, 1u, a.scores, a.nout);
+    else dot_rows(a.gw, 0ull, w, 4u, a.rg, 1ull);
     for (unsigned long long tb = (unsigned long long)b * 8 + t / 32; tb < a.hblocks; tb += (unsigned long long)gridDim.x * 8) {
         const int l32 = (int)(t % 32);
         const float v = a.x[tb * 32 + l32];
@@ -7374,7 +7381,15 @@ extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_g(MfRouteG
     code_keep(pf);
 #endif
 }
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_g(MfRouteG ag) {
+    step_route_g<false>(ag, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route_g_stop, line, 448u); });
+}
 GPU_CODE_STOP(llmx_moe_step_route_g_stop)
+// The same grouped multi-row route over BF16-exact router and row gate copies (llmx_pack_bf16_exact): half the weight bytes and half the weight VGPRs, bit-identical to llmx_moe_step_route_g.
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_g_bf16(MfRouteG ag) {
+    step_route_g<true>(ag, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route_g_bf16_stop, line, 448u); });
+}
+GPU_CODE_STOP(llmx_moe_step_route_g_bf16_stop)
 
 // DeepSeek-V4.1's layer ops (docs/DEEPSEEK4.md, section 4.2) as first forms, in the CPU backend's order where one value is formed, so a value without an exponential is the CPU's bits.
 

@@ -203,6 +203,28 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
 - **Checked:** compiled `int16.fatbin` for `sm_86` with CUDA toolkit 12.9 on the build host: `llmx_q8_0_half8_16y_r4` drops to `0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads` at `255` registers (`llmx_q8_0_half8_16_r4` drops `254 -> 250` registers, `0` spills), and `tests/cuda_sass.py` PASSes all checks (`PASS no kernel spills to local memory outside the listed families`). Preprocessor-identical on HIP (`gfx906` unchanged). `docs` and `dead-code` pass on the build host.
 - **Left:** ready for review and landing alongside PR #946.
 
+## BF16-copy grouped MoE router for multi-row decode (2026-12-10, branch perf/moe-route-g-bf16 on main 38aa58b5c)
+
+- **Goal:** halve HBM weight reads (`2.0 -> 1.0 MiB` per layer) and weight VGPRs (`32 -> 16`) in the multi-row grouped Q8_0 MoE router (`llmx_moe_step_route_g`) on `gfx906` by reading the already-packed exact BF16 copies (`exact_half`) of the F32 router and shared row gate, keeping every output bit identical to `llmx_moe_step_route_g`.
+- **Done:** templated `step_route_g<bool BF16, class Prefetch>` in `src/backends/gpu/kernels/f32.gpu` and added `llmx_moe_step_route_g_bf16` + `GPU_CODE_STOP(llmx_moe_step_route_g_bf16_stop)` loading `uint2 w2[8]` and widening each BF16 lane via `__uint_as_float(w << 16)` / `w & 0xffff0000u` in `exact_sum<ExactF32>`'s exact order; wired `kMoeStepRouteGBF16` dispatch in `src/backends/gpu/backend_core.hpp` when both `exact_half(router)` and `exact_half(row_gate)` exist; extended `moe_route_bf16` in `tests/backend_rocm.cpp` to verify multi-row (`rows = 4, ff = 256`) dispatch, bit-exactness, and inexact-bit fallback; added `llmx_moe_step_route_g_bf16` to `STEP_ROUTES` in `tests/rocm_isa.py`; updated `docs/src/backends-gpu.md`, `docs/TESTS.md`, `docs/STATUS.md`, and `CHANGELOG.md`.
+- **Checked:** `llmx-backend-rocm-test step` and full `llmx-backend-rocm-test` PASS on MI50 (`renderD130`). `tests/rocm_isa.py` PASS on the build host (`PASS gfx906 llmx_moe_step_route_g_bf16 code prefetch to the kernel's end`). `dead-code` and `docs` (`0` findings) PASS on the build host.
+- **Timing** (Qwen4-35B-A3B Q8_0, two MI50s, `--tensor-width 2 --dtype int8 --max-seqs 4 --kv-tokens 40960`, `test_qwen4_batch.py` across 3 rotated rounds `R1 M C B`, `R2 C B M`, `R3 B M C` on `renderD128+129`, pinned timing lane, load 7.4-16.8; `M` detached `0ef64fcea` `sha a8ddc27c`, same-files `backend_core.hpp` + `f32.gpu` layout control `C` `00664d682` `sha 449c2c48`, candidate `B` `ba517fc18` `sha a4b0bd15`; `BIT-EXACT=True` on all 18/18 runs; note `plain c1` runs `llmx_moe_step_route_j4_bf16` and never executes `route_g`, showing `-0.53%` layout sensitivity vs `C`):
+
+  | mode / cell | 3-round median M / C / B (tok/s) | B vs M | B vs C | wins |
+  |---|---|---|---|---|
+  | `plain c1` (512 tok) | 150.80 / 150.60 / 149.80 | -0.66% | -0.53% | 0/3 (unreached path) |
+  | `plain c2` (512 tok) | 208.30 / 208.40 / 210.00 | +0.82% | +0.77% | 3/3 |
+  | `plain c4` (512 tok) | 309.80 / 309.80 / 311.90 | +0.68% | +0.68% | 3/3 |
+  | `plain samp4` (256 tok) | 290.90 / 290.90 / 292.90 | +0.69% | +0.69% | 3/3 |
+  | `plain het2` (256 tok) | 197.80 / 197.80 / 199.20 | +0.71% | +0.71% | 3/3 |
+  | `mtp3 c1` (512 tok) | 164.50 / 164.50 / 166.20 | +1.03% | +1.03% | 2/3 |
+  | `mtp3 c2` (512 tok) | 206.50 / 206.70 / 208.20 | +0.82% | +0.73% | 3/3 |
+  | `mtp3 c4` (512 tok) | 307.00 / 307.20 / 309.30 | +0.75% | +0.68% | 3/3 |
+  | `mtp3 samp4` (256 tok) | 289.80 / 290.70 / 292.10 | +0.79% | +0.48% | 3/3 |
+  | `mtp3 het2` (256 tok) | 195.90 / 196.00 / 197.40 | +0.77% | +0.71% | 3/3 |
+
+- **Left:** ready for review and landing.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

@@ -36,7 +36,7 @@ QUAD_DENSE, QUAD_DENSE_TARGET = ["llmx_q8_0_tile8", "llmx_q8_0_tile16", "llmx_q4
 # The global stores of 16 bytes and of 4 as gfx9 and gfx11 spell them.
 QUAD_WIDE, QUAD_SCALAR = ("global_store_dwordx4 ", "global_store_b128 "), ("global_store_dword ", "global_store_b32 ")
 # The fused MoE step's route builds, and its expert product builds in the int16 modules, read their code to a stop function after each build.
-STEP_ROUTES = ["llmx_moe_step_route" + s for s in ["", "_j4", "_j4_bf16", "_g", "_f16_f32", "_f32_f16", "_bf16_f32", "_f32_bf16", "_f16_f16", "_bf16_f16", "_f16_bf16", "_bf16_bf16"]]
+STEP_ROUTES = ["llmx_moe_step_route" + s for s in ["", "_j4", "_j4_bf16", "_g", "_g_bf16", "_f16_f32", "_f32_f16", "_bf16_f32", "_f32_bf16", "_f16_f16", "_bf16_f16", "_f16_bf16", "_bf16_bf16"]]
 KERNELS += STEP_ROUTES
 STOPPED += STEP_ROUTES
 STEP = re.compile(r"^llmx_moe_step_(up|down)_\w*(?<!_stop)$")

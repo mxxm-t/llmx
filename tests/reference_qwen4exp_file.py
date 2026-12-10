@@ -606,8 +606,14 @@ class PinnedHFQwen4(unittest.TestCase):
             self.assertEqual(cuts["cuts_within_floor"], cuts["equal_score_cuts"] + cuts["other_cuts"])
             self.assertEqual(len(cuts["within_floor"]), cuts["cuts_within_floor"])
             self.assertEqual(sum(cuts["layers_within_floor"].values()), cuts["cuts_within_floor"])
-            self.assertTrue(all(isinstance(layer, int) and 0 <= row < ids.shape[1] for layer, _, row, _ in cuts["within_floor"]))
-            self.assertEqual(min(gap for *_, gap in cuts["within_floor"]), min(cuts["minimum_cut_margin"], cuts["minimum_distance_from_equal_scores"] or math.inf))
+            # Each cut names its query's position and the blocks on either side of it; HF scores one query per top-k, and a query with more complete blocks than the budget keeps has a cut.
+            self.assertTrue(all(isinstance(layer, int) and 0 <= position < ids.shape[1] and kept != dropped
+                                for layer, position, _, kept, dropped in cuts["within_floor"]))
+            ratio, budget = document["config"]["indexer_compress_ratio"], document["config"]["indexer_budget"]
+            cut = [q for q in range(ids.shape[1]) if (q + 1) // ratio > budget // ratio]
+            for layer in {entry[0] for entry in cuts["within_floor"]}:
+                self.assertEqual([entry[1] for entry in cuts["within_floor"] if entry[0] == layer], cut)
+            self.assertEqual(min(entry[2] for entry in cuts["within_floor"]), min(cuts["minimum_cut_margin"], cuts["minimum_distance_from_equal_scores"] or math.inf))
 
     def test_refusals(self):
         qwen4 = json.loads((Path(__file__).resolve().parent / "data" / "qwen4_reference.json").read_text(encoding="utf-8"))

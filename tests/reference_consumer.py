@@ -86,6 +86,99 @@ class LongContextConsumer(unittest.TestCase):
                         generate.assert_not_called()
 
 
+class IndexerProbeConsumer(unittest.TestCase):
+    """tools/indexer_probe.py on a tiny record: one indexer cut within the floor at position 12 of layer 3, rows 10 to 19 scored."""
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("llmx_indexer_probe", Path(common.ROOT) / "tools/indexer_probe.py")
+        self.tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.tool)
+        self.directory = tempfile.TemporaryDirectory(prefix="llmx_probe_")
+        self.addCleanup(self.directory.cleanup)
+
+    def record(self, cuts=([3, 12, 1e-6, 4, 5],), top1=None, nll=None):
+        ids = [100 + p for p in range(20)]
+        top1 = top1 or {}
+        return {"indexer_tie_check": "record", "input_ids": ids, "positions": list(range(10, 20)),
+                "indexer_cuts": {"margin_floor": 2e-5, "tie_clear": not cuts, "cuts_within_floor": len(cuts), "within_floor": [list(c) for c in cuts]},
+                "top_ids": [[top1.get(p, ids[p + 1] if p < 19 else 7), 9] for p in range(10, 20)],
+                "top_logits": [[2.0, 1.0] for _ in range(10, 20)],
+                "nll_target_positions": list(range(11, 20)), "nll": [(nll or {}).get(p, 0.25) for p in range(10, 19)]}
+
+    def write(self, name, value):
+        path = Path(self.directory.name) / name
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding="utf-8")
+        return str(path)
+
+    def probe(self, reference, *candidate, ok=False):
+        out = Path(self.directory.name) / "report.json"
+        if out.exists():
+            out.unlink()
+        argv = ["--reference", self.write("ref.json", reference), *candidate, "--output", str(out)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.tool.main(argv), 0 if ok else 1)
+        return json.loads(out.read_text(encoding="utf-8"))
+
+    def test_llmx_misses_before_and_after_the_cut(self):
+        reference = self.record()
+        lines = ["tokens: 20"]
+        for p in range(10, 20):
+            top = reference["top_ids"][p - 10][0]
+            lines.append("%d %d 3.0 %d 1.0" % ((p, 55, top) if p in (11, 15) else (p, top, 9)))
+        report = self.probe(reference, "--llmx", self.write("llmx.txt", "\n".join(lines) + "\n"))
+        rows = {row["position"]: row for row in report["rows"]}
+        self.assertEqual(sorted(rows), [11, 15])
+        self.assertEqual(report["unexplained"], [11])
+        self.assertFalse(rows[11]["explained"])
+        self.assertIsNone(rows[11]["cut"])
+        self.assertTrue(rows[15]["explained"])
+        self.assertEqual(rows[15]["reasons"], ["miss"])
+        self.assertEqual(rows[15]["cut"], {"layer": 3, "position": 12, "gap": 1e-6, "status": "open", "arms": ["reference"]})
+        self.assertEqual(report["cuts"]["open"], 1)
+        # The cut's own row is at or before it.
+        lines[3] = "12 55 3.0 %d 1.0" % reference["top_ids"][2][0]
+        lines[2] = "11 %d 3.0 9 1.0" % reference["top_ids"][1][0]
+        self.assertEqual(self.probe(reference, "--llmx", self.write("llmx.txt", "\n".join(lines) + "\n"), ok=True)["unexplained"], [])
+
+    def test_hf_arm_parted_same_and_over_limit(self):
+        reference = self.record()
+        same = self.record(top1={15: 55}, nll={13: 1.5})
+        report = self.probe(reference, "--hf-arm", self.write("arm.json", same), "--nll-limit", "0.5")
+        rows = {row["position"]: row for row in report["rows"]}
+        self.assertEqual(sorted(rows), [13, 15])
+        self.assertEqual(rows[13]["reasons"], ["nll"])
+        self.assertAlmostEqual(rows[13]["nll_diff"], 1.25)
+        # Both arms kept block 4 and dropped block 5 at the cut, so it did not part them.
+        self.assertEqual(report["cuts"]["same"], 1)
+        self.assertEqual(report["unexplained"], [13, 15])
+        parted = self.record(cuts=([3, 12, 3e-6, 5, 4],), top1={15: 55}, nll={13: 1.5})
+        report = self.probe(reference, "--hf-arm", self.write("arm.json", parted), "--nll-limit", "0.5", ok=True)
+        self.assertEqual(report["unexplained"], [])
+        self.assertEqual({row["cut"]["status"] for row in report["rows"]}, {"parted"})
+        # A cut only the second arm lists is open, since the reference's pick there is not recorded.
+        other = self.record(cuts=([7, 14, 1e-5, 2, 3],), top1={15: 55})
+        report = self.probe(reference, "--hf-arm", self.write("arm.json", other), ok=True)
+        self.assertEqual(report["unexplained"], [])
+        self.assertEqual(report["rows"][0]["cut"], {"layer": 7, "position": 14, "gap": 1e-5, "status": "open", "arms": ["candidate"]})
+        self.assertEqual(report["first_parting"], {"layer": 3, "position": 12, "gap": 1e-6, "status": "open", "arms": ["reference"]})
+
+    def test_refusals(self):
+        reference = self.record()
+        good = self.write("arm.json", self.record())
+        cases = [(dict(reference, indexer_tie_check="refuse"), "--indexer-ties record"),
+                 (self.record(cuts=([3, 0, 0, 1e-6],)), "query position"),
+                 (dict(reference, indexer_cuts=None), "--indexer-ties record")]
+        for document, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(SystemExit, message):
+                self.probe(document, "--hf-arm", good)
+        with self.assertRaisesRegex(SystemExit, "input ids"):
+            self.probe(reference, "--hf-arm", self.write("arm.json", dict(self.record(), input_ids=[1] * 20)))
+        with self.assertRaisesRegex(SystemExit, "no row at position 19"):
+            self.probe(reference, "--llmx", self.write("llmx.txt", "tokens: 20\n" + "".join("%d 1 2.0 2 1.0\n" % p for p in range(10, 19))))
+        with self.assertRaisesRegex(SystemExit, "target"):
+            self.probe(reference, "--llmx", self.write("llmx.txt", "".join("%d 1 2.0 2 1.0\n" % p for p in range(10, 20))), "--nll-limit", "1")
+
+
 def logits_text(case):
     return "tokens: %d\n" % case["n_tokens"] + "".join(
         "%d %.6f\n" % pair for pair in zip(case["top_ids"], case["top_logits"]))
@@ -1237,7 +1330,7 @@ class MXFP4Consumer(unittest.TestCase):
 def run(require=False):
     import qwen4exp_fixture
     qwen4exp_fixture.Qwen4ExpFixtureTests.require_native = require
-    suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in (ReferenceConsumer, Qwen35Consumer, Qwen35QualityConsumer, LayeredConsumer, MXFP4Consumer, LongContextConsumer))
+    suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(case) for case in (ReferenceConsumer, Qwen35Consumer, Qwen35QualityConsumer, LayeredConsumer, MXFP4Consumer, LongContextConsumer, IndexerProbeConsumer))
     suite.addTests(unittest.defaultTestLoader.loadTestsFromModule(qwen4exp_fixture))
     return common.run_unittests("reference-consumer", suite)
 

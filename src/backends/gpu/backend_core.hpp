@@ -40,6 +40,7 @@ namespace backend {
 namespace {
 
 constexpr unsigned kThreads = 256;         // the kernels' block size (kernels/f32.gpu)
+constexpr unsigned kGridTimeoutMs = 30000;  // how long a grid barrier waits before it opens and fails the backend (kernels/port.h, grid_check), the sums' timeout
 constexpr size_t kBlockTokens = 64;        // tokens a KV block holds
 // kernels/f32.gpu, attention_tile: its 256-wide HALVES tile reads its 8 tokens from one block.
 static_assert(kBlockTokens % 8 == 0, "a prompt tile reads one KV block");
@@ -232,6 +233,7 @@ struct Graves {
     typename Api::Stream beside = nullptr;                                   // its beside stream once made, whose copies a drop also waits for
     std::function<void()> flush;                                    // issues the backend's held stream operations, before a drop waits for its stream
     std::function<void(Ticket)> await;                              // waits for a recorded ticket's work, without waiting for what was issued after it
+    std::function<void()> watch;                                    // reads whether another process shares the device, at most once a second
     bool stop = false;                                              // set as the backend goes, which frees what is left and ends the thread
     std::thread thread;
 
@@ -239,7 +241,15 @@ struct Graves {
     void run(int device) {
         (void)Api::set_device(device);
         std::unique_lock<std::mutex> lock(m);
+        auto watched = std::chrono::steady_clock::now() + std::chrono::seconds(1);
         for (;;) {
+            if (watch && std::chrono::steady_clock::now() >= watched) {
+                const std::function<void()> look = watch;
+                lock.unlock();
+                look();
+                lock.lock();
+                watched = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+            }
             const Ticket last = tickets ? tickets->last() : ~Ticket(0);
             std::vector<std::pair<void*, Grave>> ready;
             Ticket upto = 0;
@@ -252,7 +262,8 @@ struct Graves {
             held.erase(kept, held.end());
             if (ready.empty()) {
                 if (stop) return;
-                wake.wait(lock);
+                if (watch) wake.wait_until(lock, watched);
+                else wake.wait(lock);
                 continue;
             }
             freeing = ready.size();
@@ -663,8 +674,10 @@ public:
         graves_->stream = stream_;
         graves_->flush = [this]() noexcept { flush_quiet(); };
         graves_->await = [this](Ticket t) noexcept { wait(t); };
-        Api::check(Api::host_malloc((void**)&fault_, sizeof(unsigned), true), "host_malloc");
-        *fault_ = 0;
+        Api::check(Api::host_malloc((void**)&fault_, 2 * sizeof(unsigned) + 2 * sizeof(uint64_t), true), "host_malloc");
+        fault_[0] = fault_[1] = 0;
+        timeouts_ = reinterpret_cast<uint64_t*>(fault_ + 2);
+        timeouts_[0] = timeouts_[1] = 0;
         for (auto* set : {&events_, &starts_})
             for (auto& e : *set) Api::check(Api::event_create(&e, true), "event_create");
         // A device whose architecture the build left out finds no code object in the modules.
@@ -680,6 +693,7 @@ public:
         if (Api::module_load(&tile_module_, Api::tile_module) != Api::kSuccess) tile_module_ = nullptr;
         // The gfx906 kernel set, which runs by default where it loads (--kernels generic keeps to the generic kernels), loads on gfx906 without xnack alone.
         if (Api::module_load(&set_module_, Api::set_module) != Api::kSuccess) set_module_ = nullptr;
+        grid_guards();
         dev_.profile = profile_for(dev_.caps);
         // The prompt tiles and the row builds of four columns and more take the dot where there is one; the narrower quarter-layout builds measured faster on the plain module (docs/STATUS.md, ROCm wide decode rows).
         for (size_t k = 0; k < kKernels; ++k) {
@@ -717,6 +731,15 @@ public:
             host_store(static_cast<uint64_t*>(as_gpu<Api>(*gate_).data()), uint64_t{0});
         }
         pass_.buffer = std::make_shared<GpuBuffer<Api>>(kArgBytes, false, graves_);
+        // Unknown sharing keeps the deadline armed for good; a device that says is read again once a second (docs/src/backends-gpu.md, Grid barrier deadline).
+        const int shared = Api::shared(dev_);
+        share_ = shared != 0;
+        if (share_) arm(true, shared > 0), Api::check(Api::stream_sync(stream_), "stream_sync");
+        if (shared >= 0)
+            graves_->watch = [this]() noexcept {
+                int was = share_.load(std::memory_order_relaxed);
+                if (!(was & kShareInjected)) share_.compare_exchange_strong(was, Api::shared(dev_) != 0, std::memory_order_relaxed);
+            };
         graves_->thread = std::thread([g = graves_.get(), index] { g->run(index); });
     }
     ~GpuBackend() override {
@@ -738,6 +761,7 @@ public:
             graves_->beside = nullptr;
             graves_->flush = nullptr;
             graves_->await = nullptr;
+            graves_->watch = nullptr;
             graves_->stop = true;
             graves_->wake.notify_all();
         }
@@ -5069,6 +5093,62 @@ public:
     void route_only(std::string build) { route_only_ = std::move(build); }
     // A timing backend sleeps this long between a timed op's start event and its launch: the tests' host that falls behind its device.
     void delay_launches(std::chrono::microseconds delay) { delay_ = delay; }
+    // Points each module's grid guard at fault_[1] with no deadline, before any kernel runs, so arm later changes only the timeout (kernels/port.h, GridGuard).
+    // The modules of assembly have no grid barrier, and a module none of whose waits reads the guard has dropped it.
+    void grid_guards() {
+        struct Guard {
+            unsigned* fault;
+            unsigned long long timeout;
+        };
+        static_assert(sizeof(Guard) == 16 && offsetof(Guard, timeout) == 8, "the layout of GridGuard (kernels/port.h)");
+        int khz = 0;
+        Api::check(Api::wall_clock_khz(&khz, dev_.index), "wall_clock_khz");
+        khz_ = (uint64_t)khz;
+        timeouts_[0] = khz_ * kGridTimeoutMs;
+        const Guard g{fault_ + 1, 0};
+        for (const typename Api::Module m : {module_, int16_module_, dot_module_}) {
+            void* at = nullptr;
+            size_t bytes = 0;
+            if (m && Api::module_global(&at, &bytes, m, "llmx_grid_guard") == Api::kSuccess && bytes == sizeof g) {
+                Api::check(Api::copy_async(at, &g, sizeof g, Api::kToDevice, stream_), "copy_async");
+                guards_.push_back(static_cast<char*>(at) + offsetof(Guard, timeout));
+            }
+        }
+        Api::check(Api::stream_sync(stream_), "stream_sync");
+    }
+    // Copies the armed or the zero timeout into every guard on the stream, in order with the work around it; the host slots are not rewritten while a copy may read them.
+    // A grid barrier already waiting when sharing starts keeps the timeout it read.
+    void arm(bool on, bool say) {
+        for (char* at : guards_) Api::check(Api::copy_async(at, &timeouts_[on ? 0 : 1], sizeof(uint64_t), Api::kToDevice, stream_), "copy_async");
+        armed_ = on;
+        if (say)
+            std::fprintf(stderr, on ? "%s%s is shared with another process: grid barriers end at a %u s deadline\n" : "%s%s is no longer shared: grid barriers wait without a deadline\n",
+                         Api::prefix.c_str(), ordinal().c_str(), kGridTimeoutMs / 1000);
+    }
+    // Arms or disarms the guards where the last reading of sharing differs from what they hold.
+    void follow_share() {
+        const bool shared = share_.load(std::memory_order_relaxed) & 1;
+        if (shared != armed_) arm(shared, true);
+    }
+    // The tests' deadline of `ms`, armed at once where the guards hold one.
+    void barrier_timeout(unsigned ms) {
+        flush();
+        Api::check(Api::stream_sync(stream_), "stream_sync");
+        timeouts_[0] = khz_ * ms;
+        if (armed_) arm(true, false), Api::check(Api::stream_sync(stream_), "stream_sync");
+    }
+    // The tests' answer to whether the device is shared, which the watch no longer overwrites.
+    void device_shared(bool shared) { share_.store(kShareInjected | (int)shared); }
+    // The timeout the first guard holds once the queued work and any change of sharing have run, 0 where the modules have no guard.
+    uint64_t grid_timeout() {
+        flush();
+        Api::check(Api::set_device(dev_.index), "set_device");
+        follow_share();
+        uint64_t got = 0;
+        if (!guards_.empty()) Api::check(Api::copy_async(&got, guards_[0], sizeof got, Api::kToHost, stream_), "copy_async");
+        Api::check(Api::stream_sync(stream_), "stream_sync");
+        return got;
+    }
     // Marks the kept twin of the `values` floats at x as their only whole copy, which a striped norm leaves (forget_twins).
     void sole_twin(CSlice X, size_t values) {
         const float* x = f32(X);
@@ -7283,11 +7363,19 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         std::lock_guard<std::mutex> lk(failed_mu_);
         return !failed_.empty();
     }
-    // A group sum that gave up on this device (fault_) throws once, at the next call that checks; the collective's later sums take the conservative path, so the backend goes on.
+    // A group sum that gave up on this device (fault_[0]) throws once, at the next call that checks; the collective's later sums take the conservative path, so the backend goes on.
+    // A grid barrier past its deadline (fault_[1]) fails the backend for good, since its kernel left the barrier counters open.
     void raise_failed() {
         {
             std::lock_guard<std::mutex> lk(failed_mu_);
             if (!failed_.empty()) throw std::runtime_error(failed_);
+        }
+        if (host_load(fault_ + 1)) {
+            if (host_ring_) host_ring_->abandon(), beside_ring_->abandon();
+            std::lock_guard<std::mutex> lk(failed_mu_);
+            if (failed_.empty())
+                failed_ = Api::prefix + "a grid barrier on " + ordinal() + " waited past its deadline with its blocks never all resident; another process may share the device's compute units";
+            throw std::runtime_error(failed_);
         }
         if (!host_load(fault_)) return;
         const unsigned f = host_exchange(fault_, 0u);
@@ -7639,6 +7727,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         try {
             // HIP finds a module's function through the calling thread's device, which another backend's call may have changed; a refusal settles the ring words like a refused launch.
             Api::check(Api::set_device(dev_.index), "set_device");
+            follow_share();
             if (gate) {
                 if (!started_ && !beside_open_) waited_ = true;
                 Api::check(Api::wait_word(stream_, as_gpu<Api>(*gate_).device_ptr(), ++gated_), "wait_word");
@@ -7942,7 +8031,13 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     std::chrono::microseconds delay_{0};   // delay_launches' sleep before each timed launch
     std::mutex failed_mu_;
     std::string failed_;
-    unsigned* fault_ = nullptr;   // host memory a group sum's kernel sets where it gave up waiting (kernels/f32.gpu, llmx_group_sum)
+    unsigned* fault_ = nullptr;   // host words: [0] a group sum's kernel sets where it gave up waiting (kernels/f32.gpu, llmx_group_sum), [1] a grid barrier past its deadline
+    uint64_t* timeouts_ = nullptr;   // after fault_ in its allocation: [0] the armed grid barrier timeout in wall-clock ticks, [1] zero, the sources of arm's copies
+    uint64_t khz_ = 0;   // the device's wall clock
+    std::vector<char*> guards_;   // each module's llmx_grid_guard timeout on the device
+    static constexpr int kShareInjected = 2;   // share_'s bit for a test's answer, which the watch leaves alone
+    std::atomic<int> share_{0};   // bit 0: the last reading of whether another process shares the device, which the Graves thread updates
+    bool armed_ = false;   // whether the guards hold the deadline, as last copied on the stream
     std::map<std::vector<int>, GroupPath> group_paths_;   // per group of device indices led by this backend
     std::map<std::pair<std::vector<const Backend*>, size_t>, std::vector<size_t>> picks_;   // member_order's permutation by listing and width, asked once
     unsigned summed_by_ = 0;   // transport_bit of each transport a timed group of this device picked, which collective_bytes_per_row counts

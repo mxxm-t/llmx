@@ -188,6 +188,8 @@ __device__ __forceinline__ void fence_acquire_system() { __atomic_thread_fence(_
 __device__ __forceinline__ void wave_sync() { __syncthreads(); }   // a barrier where one wave is left, which on AMD is the block's
 // Shared memory one lane of a wave wrote, visible to the wave's other lanes: a wave runs its LDS operations in order, so only the compiler is held.
 __device__ __forceinline__ void lanes_sync() { __builtin_amdgcn_fence(__ATOMIC_RELEASE, "wavefront"); __builtin_amdgcn_wave_barrier(); __builtin_amdgcn_fence(__ATOMIC_ACQUIRE, "wavefront"); }
+// A 64-bit value every lane holds alike, read from the first lane into scalar registers, for values the compiler cannot prove uniform.
+__device__ __forceinline__ unsigned long long lane0_u64(unsigned long long v) { return (unsigned long long)__builtin_amdgcn_readfirstlane((unsigned)(v >> 32)) << 32 | (unsigned)__builtin_amdgcn_readfirstlane((unsigned)v); }
 // A grid barrier of resident blocks in three steps, each called by every thread: stores_sync before the arrive, grid_arrive and grid_wait by the whole first wave, acquire_sync after.
 // On gfx9 before gfx940 the barriers wait on LDS alone and the counter goes on the scalar path; elsewhere they are __syncthreads and device-scope atomics (docs/src/backends-gpu.md, port.h).
 #if defined(__GFX9__) && !defined(__gfx940__) && !defined(__gfx941__) && !defined(__gfx942__) && !defined(__gfx950__)
@@ -195,21 +197,17 @@ __device__ __forceinline__ void lds_sync() { asm volatile("s_waitcnt lgkmcnt(0)\
 __device__ __forceinline__ void stores_sync() { asm volatile("s_waitcnt vmcnt(0) lgkmcnt(0)\n\ts_barrier" ::: "memory"); }
 __device__ __forceinline__ void grid_arrive(unsigned* bar) {
     unsigned one = 1u;
+    // A caller's pointer can sit in vector registers, which the scalar atomic cannot take.
+    bar = (unsigned*)lane0_u64((unsigned long long)bar);
     asm volatile("s_atomic_add %0, %1, 0x0 glc\n\ts_waitcnt lgkmcnt(0)" : "+s"(one) : "s"(bar) : "memory");
 }
-__device__ __forceinline__ void grid_wait(unsigned* bar, unsigned target) {
-    unsigned cur;
-    do asm volatile("s_load_dword %0, %1, 0x0 glc\n\ts_waitcnt lgkmcnt(0)" : "=s"(cur) : "s"(bar) : "memory");
-    while (cur < target);
-}
+#define GPU_GRID_SCALAR 1
 __device__ __forceinline__ void acquire_sync() { asm volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier\n\tbuffer_wbinvl1_vol" ::: "memory"); }
 #else
 __device__ __forceinline__ void lds_sync() { __syncthreads(); }
 __device__ __forceinline__ void stores_sync() { __threadfence(); __syncthreads(); }
 __device__ __forceinline__ void grid_arrive(unsigned* bar) { if (threadIdx.x == 0) atomicAdd(bar, 1u); }
-__device__ __forceinline__ void grid_wait(unsigned* bar, unsigned target) {
-    if (threadIdx.x == 0) while (atomic_load_acquire_device(bar) < target) spin_pause();
-}
+#define GPU_GRID_SCALAR 0
 __device__ __forceinline__ void acquire_sync() { __syncthreads(); fence_acquire_device(); }
 #endif
 // The device library's tanhf.
@@ -523,9 +521,7 @@ __device__ __forceinline__ void wave_sync() { __syncwarp(); }   // a barrier whe
 __device__ __forceinline__ void lanes_sync() { __syncwarp(); }   // shared memory one lane of a warp wrote, visible to the warp's other lanes
 __device__ __forceinline__ void stores_sync() { __threadfence(); __syncthreads(); }
 __device__ __forceinline__ void grid_arrive(unsigned* bar) { if (threadIdx.x == 0) atomicAdd(bar, 1u); }
-__device__ __forceinline__ void grid_wait(unsigned* bar, unsigned target) {
-    if (threadIdx.x == 0) while (atomic_load_acquire_device(bar) < target) spin_pause();
-}
+#define GPU_GRID_SCALAR 0
 __device__ __forceinline__ void acquire_sync() { __syncthreads(); fence_acquire_device(); }
 // CUDA reads no host array in device code, so each table read there is a device copy made from it at compile time.
 template <typename T, unsigned N> struct gpu_table_of { T v[N]; };
@@ -587,6 +583,81 @@ __device__ __forceinline__ float gpu_tanhf(float x) {
     return copysignf((1.0f - e) / (1.0f + e), x);
 }
 
+#endif
+
+#if defined(__HIP__) || defined(__CUDACC__)
+// A grid barrier's deadline: fault is the host word a late wait sets, timeout the wall-clock ticks a wait may take, 0 for none (backend_core.hpp, grid_guards).
+struct GridGuard {
+    unsigned* fault;
+    unsigned long long timeout;
+};
+extern "C" {
+__device__ GridGuard llmx_grid_guard;
+}
+// A wait checks its deadline once every this many spins, milliseconds of spinning, since an armed check reads the backend's fault word in host memory and every 64 spins slowed decode by 2%.
+constexpr unsigned kGridCountBits = 14, kGridSpinChecks = 1u << kGridCountBits;
+// A wait's word: the low 14 bits count its spins, and from its first check bit 31 is set and bits 14 to 30 hold its start in units of 2^20 wall-clock ticks, so a deadline is at most 2^37 ticks, 1374 s at 100 MHz and 137 s at 1 GHz.
+constexpr unsigned kGridStarted = 0x80000000u, kGridMark = 0x1FFFFu, kGridTickShift = 20;
+// The guard, the clock and the fault word are the same for every lane, which the compiler cannot see; read into scalar registers, a wait's loop and bar stay on the scalar path.
+#if defined(__HIP__)
+__device__ __forceinline__ unsigned grid_uniform(unsigned v) { return __builtin_amdgcn_readfirstlane(v); }
+__device__ __forceinline__ unsigned long long grid_uniform(unsigned long long v) { return (unsigned long long)grid_uniform((unsigned)(v >> 32)) << 32 | grid_uniform((unsigned)v); }
+#else
+template <typename T> __device__ __forceinline__ T grid_uniform(T v) { return v; }
+#endif
+// The check a wait makes every kGridSpinChecks spins: it takes the wait's word and returns the word to go on with, 0 past the deadline or once an earlier wait failed the backend.
+// It has no branch, so inlined in a wait under divergent control flow it leaves the wait's loop and bar in scalar registers; with no guard it reads the timeout's own low word as the fault word.
+__device__ __forceinline__ unsigned grid_check(unsigned word) {
+    // The timeout is taken in 32-bit halves: gfx9 has no scalar 64-bit less-than, and a vector compare would hold its constant in vector registers across the caller.
+    const unsigned* const half = (const unsigned*)&llmx_grid_guard.timeout;
+    const unsigned lo = grid_uniform(half[0]), hi = grid_uniform(half[1]);
+    const bool timed = (lo | hi) != 0u;
+    const unsigned* const fault = timed ? (const unsigned*)grid_uniform((unsigned long long)llmx_grid_guard.fault) : (const unsigned*)&llmx_grid_guard.timeout;
+    const unsigned now = grid_uniform((unsigned)((unsigned long long)wall_clock() >> kGridTickShift) & kGridMark);
+    const bool failed = grid_uniform(atomic_load_relaxed_system(fault)) != 0u;
+    const unsigned ticks = lo >> kGridTickShift | hi << (32 - kGridTickShift);
+    // The word came back kGridSpinChecks spins after the check that returned its start.
+    const unsigned start = word - kGridSpinChecks, limit = hi >> kGridTickShift || ticks > kGridMark ? kGridMark : ticks;
+    const bool late = failed || ((word & kGridStarted) && ((now - (start >> kGridCountBits)) & kGridMark) >= limit);
+    return late ? 0u : !timed ? kGridSpinChecks : (word & kGridStarted) ? start : kGridStarted | now << kGridCountBits;
+}
+// A late wait's record: the backend's grid fault word, which fails it (backend_core.hpp, raise_failed).
+__device__ __forceinline__ void grid_fault() { atomic_store_relaxed_system((unsigned*)grid_uniform((unsigned long long)llmx_grid_guard.fault), 1u); }
+// Thread 0's wait until the counter reaches target, or until the deadline opens it for every block of the grid.
+__device__ __forceinline__ void grid_spin(unsigned* bar, unsigned target) {
+    unsigned word = 0;
+    while (atomic_load_acquire_device(bar) < target) {
+        spin_pause();
+        if (++word % kGridSpinChecks == 0 && !(word = grid_check(word))) {
+            atomicOr(bar, 0x80000000u);
+            grid_fault();
+            return;
+        }
+    }
+}
+#if GPU_GRID_SCALAR
+__device__ __forceinline__ void grid_wait(unsigned* bar, unsigned target) {
+    unsigned cur, word = 0;
+    // Under a lane condition bar can land in vector registers, which the scalar loads cannot take.
+    bar = (unsigned*)grid_uniform((unsigned long long)bar);
+    for (;;) {
+        asm volatile("s_load_dword %0, %1, 0x0 glc\n\ts_waitcnt lgkmcnt(0)" : "=s"(cur) : "s"(bar) : "memory");
+        // An asm result counts as divergent to the compiler, which would then take the loop out of the scalar registers.
+        if (__builtin_amdgcn_readfirstlane(cur) >= target) break;
+        if (++word % kGridSpinChecks == 0 && !(word = grid_check(word))) {
+            // The open is a scalar atomic too: a vector one would move bar to vector registers, which the scalar loads cannot take.
+            unsigned top = 0x80000000u;
+            asm volatile("s_atomic_or %0, %1, 0x0 glc\n\ts_waitcnt lgkmcnt(0)" : "+s"(top) : "s"(bar) : "memory");
+            grid_fault();
+            break;
+        }
+    }
+}
+#else
+__device__ __forceinline__ void grid_wait(unsigned* bar, unsigned target) {
+    if (threadIdx.x == 0) grid_spin(bar, target);
+}
+#endif
 #endif
 
 #if defined(__HIP__) || defined(__CUDACC__)

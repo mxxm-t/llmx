@@ -704,11 +704,19 @@ __device__ void q8_0_half_walk(const RowCall& rc, const signed char* q, const fl
     for (unsigned long long u = (unsigned long long)blockIdx.x * kThreads + threadIdx.x; u - threadIdx.x < units; u += (unsigned long long)T * kThreads) {
         const unsigned k = (unsigned)(u * 4 / per / t.tile);
         if (u < units) {
-            while (atomic_load_acquire_device(&t.pushed[k]) != 1u) {}
+            // A held block that never runs leaves its tile unpushed: past the grid deadline the wait ends and this thread fails its take.
+            unsigned word = 1;
+            while (atomic_load_acquire_device(&t.pushed[k]) != 1u) {
+                if (++word % kGridSpinChecks == 0 && !(word = grid_check(word))) {
+                    grid_fault();
+                    break;
+                }
+            }
+            const bool late = !word;
             unsigned long long next = (unsigned long long)wall_clock() + t.tick;
             const unsigned long long deadline = t.timeout ? (unsigned long long)wall_clock() + t.timeout : ~0ull;
-            if (!gave_up && !group_take_unit(t.p, (GroupSignal*)t.p->signal[t.rank], rc.y[0], t.p->stage[t.rank] + t.half_at, t.out, u * 4, n, t.cap, t.members, t.rank, t.replace,
-                                             ((unsigned long long)t.out & 15) == 0, deadline, t.tick, &next, &failed))
+            if (late || (!gave_up && !group_take_unit(t.p, (GroupSignal*)t.p->signal[t.rank], rc.y[0], t.p->stage[t.rank] + t.half_at, t.out, u * 4, n, t.cap, t.members, t.rank, t.replace,
+                                             ((unsigned long long)t.out & 15) == 0, deadline, t.tick, &next, &failed)))
                 atomic_store_relaxed_block(&failed, 1);
         }
         __syncthreads();
@@ -4883,7 +4891,7 @@ __device__ inline void hc_bar(unsigned* bar, unsigned target) {
     __syncthreads();
     if (threadIdx.x == 0) {
         atomicAdd(bar, 1u);
-        while (atomic_load_acquire_device(bar) < target) spin_pause();
+        grid_spin(bar, target);
     }
     __syncthreads();
     fence_acquire_device();

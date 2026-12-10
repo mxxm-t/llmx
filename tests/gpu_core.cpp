@@ -387,6 +387,8 @@ struct FakeApi {
         *f = name;
         return kSuccess;
     }
+    // The fake modules hold no device globals, so the grid guard is never written.
+    static Error module_global(void**, size_t*, Module, const char*) { return kNoBinary; }
     static Error function_local_bytes(int* v, Function) {
         *v = 0;
         return kSuccess;
@@ -454,6 +456,8 @@ struct FakeApi {
         *khz = 1000000;
         return kSuccess;
     }
+    // A fake device does not say whether another process shares it.
+    static int shared(const Device&) { return -1; }
 };
 
 

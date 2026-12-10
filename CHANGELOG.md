@@ -23,6 +23,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Fixed
 
 - A DFlash drafter beside a model with no recurrent layers drafts instead of failing at its first draft ([SPECULATIVE](docs/SPECULATIVE.md)).
+- A GPU wait another process blocks now fails after 30 s with an error instead of hanging ([GPU backends](docs/src/backends-gpu.md#grid-barrier-deadline)).
 
 ## [0.3.0] - 2026-12-10
 

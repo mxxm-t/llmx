@@ -105,6 +105,7 @@ struct HipApi {
     static Error module_load(Module* m, const void* image) { return image ? hip().hipModuleLoadData(m, image) : hipErrorNoBinaryForGpu; }
     static Error module_unload(Module m) { return hip().hipModuleUnload(m); }
     static Error module_function(Function* f, Module m, const char* name) { return hip().hipModuleGetFunction(f, m, name); }
+    static Error module_global(void** at, size_t* bytes, Module m, const char* name) { return hip().hipModuleGetGlobal(at, bytes, m, name); }
     static Error function_local_bytes(int* v, Function f) { return hip().hipFuncGetAttribute(v, HIP_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, f); }
     static Error occupancy(int* blocks, Function f, unsigned threads, size_t shared) { return hip().hipModuleOccupancyMaxActiveBlocksPerMultiprocessor(blocks, f, (int)threads, shared); }
     // A launch of `threads` lanes a block whose arguments are `size` bytes at `args`, laid out as the kernel's argument segment.
@@ -148,6 +149,8 @@ struct HipApi {
     static Error enable_peer_access(int peer) { return hip().hipDeviceEnablePeerAccess(peer, 0); }
     static Error disable_peer_access(int peer) { return hip().hipDeviceDisablePeerAccess(peer); }
     static Error wall_clock_khz(int* khz, int device) { return hip().hipDeviceGetAttribute(khz, hipDeviceAttributeWallClockRate, device); }
+    // Whether another process has queues on the device: 1 shared, 0 alone, -1 unknown (kfd_shared).
+    static int shared(const Device& d) { return kfd_shared(d.gpu_id); }
 };
 
 } // namespace
@@ -164,9 +167,9 @@ BackendPtr make_rocm_backend(int device, bool diagnostics) { return std::make_sh
 std::map<std::string, size_t> rocm_take_launches(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_launches(); }
 void rocm_route_only(Backend& backend, std::string build) { dynamic_cast<RocmBackend&>(backend).route_only(std::move(build)); }
 void rocm_delay_launches(Backend& backend, std::chrono::microseconds delay) { dynamic_cast<RocmBackend&>(backend).delay_launches(delay); }
-void rocm_barrier_timeout(Backend&, std::chrono::milliseconds) {}
-void rocm_device_shared(Backend&, bool) {}
-uint64_t rocm_grid_timeout(Backend&) { return 0; }
+void rocm_barrier_timeout(Backend& backend, std::chrono::milliseconds timeout) { dynamic_cast<RocmBackend&>(backend).barrier_timeout(unsigned(timeout.count())); }
+void rocm_device_shared(Backend& backend, bool shared) { dynamic_cast<RocmBackend&>(backend).device_shared(shared); }
+uint64_t rocm_grid_timeout(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).grid_timeout(); }
 void rocm_sole_twin(Backend& backend, CSlice x, size_t values) { dynamic_cast<RocmBackend&>(backend).sole_twin(x, values); }
 
 DeviceProfile& rocm_profile(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).profile(); }

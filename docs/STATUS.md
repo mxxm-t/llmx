@@ -154,6 +154,31 @@
   - Build host `dead-code` and `docs`: 0 findings.
 - **Left:** nothing for this change; it landed with the landing stack land-20261209b, whose gates are recorded there (Landing stack land-20261209b, below).
 
+## Grid barriers end at a deadline (2026-12-10, branch fix/grid-barrier-deadline on main 0ef64fcea)
+
+- **Goal:** a grid barrier whose blocks are never all resident, as when another process holds the device's compute units, fails the backend with an error naming the grid barrier instead of hanging the process, at no cost to a device the process holds alone.
+- **Done:** every grid barrier wait (`grid_wait`, `grid_spin` behind `hc_bar`, `q8_0_half_walk`'s wait on pushed tiles) checks its deadline every 2^14 spins (`grid_check`) and, past `llmx_grid_guard`'s deadline, opens its barrier for every block and sets the backend's second fault word; `raise_failed` turns that into a sticky error (docs/src/backends-gpu.md, Grid barrier deadline).
+  The deadline, 30 s, is armed only while another process has queues on the device: `Api::shared` reads it (`kfd_shared` on ROCm under Linux, two or more processes under `/sys/class/kfd/kfd/proc` with a queue on the device's `gpu_id`, matched by PCI address), at load and then once a second on the Graves thread, and the recording thread copies the armed or the zero timeout into every guard in stream order at the next flush and writes one line as it arms or disarms.
+  Where the system does not say (Windows, CUDA) the deadline stays armed.
+  The first commit adds `barrier_arming` (the guard reads 0 alone and arms and disarms as an injected answer flips) and `barrier_deadline` (a one-compute-unit stream, caps claiming eight times the units, an injected shared device and a 100 ms deadline make an 8-row `llmx_hc_mix_q8c` launch of 96 blocks that must throw an error naming the grid barrier); on the unfixed tree the first fails and the second hangs into its 20 s watchdog.
+- **Checked:** built at tests af8d5b141 and fix 3e226acbf on main 322d131e0 on the build host, with main and a layout control 2f7c0f342 built the same way.
+  CTest on one MI50: at the tests commit backend-rocm fails (barrier_arming fails at the shared read, barrier_deadline still waits after 20 s) and rocm-isa passes; at the fix backend-rocm and rocm-isa pass.
+  Against main the gfx906 kernels keep their VGPRs in all 2010 kernels and gain no scratch or spill: 18 kernels take 2 SGPRs more (`q8_0_half8_1h2w` to `9w` in int16 and int16dot, `normed_gate_mix`), `kv_index_select_coop` 4, and `hc_join_q4_k16` drops from 196 to 184 bytes of scratch and from 100 to 93 spilled registers.
+  Greedy ids after a 2048-token prompt, 128 tokens at int8 and tensor width 2 on two MI50s, are identical to main on Qwen4-35B-A3B Q8_0 (`--lookup-storage device`) and Qwen3.8-27B Q8_0, and neither run arms the deadline alone.
+  Alone, 5 rotated rounds of `generate` after a 2048-token prompt at int8 and tensor width 2 on two MI50s: Qwen3.8-27B Q8_0 decodes at 48.96 tok/s against main's 48.62 (+0.70%) and the control's 48.85 (+0.47%), and Qwen4-35B-A3B Q8_0 at 136.22 against 136.26 (-0.03%) and 136.83 (+0.42%), prompts level, inside the control band.
+  Shared, with a second process holding an idle queue on the first card: every branch run writes the arming line and no main run and no branch run alone does.
+  Rebased onto main 0ef64fcea, with a conflict in CHANGELOG.md alone, and built again with main and the control rebased the same way, the armed cost was measured on Qwen4-35B-A3B Q8_0 in a timing lane of two cores, at load average 21 to 36: 6 rounds, each running main, the branch and the control rotated alone and then rotated again beside a second process holding an idle queue on the first card, 256 tokens after a 2048-token prompt at int8 and tensor width 2 on two MI50s.
+  Alone the branch decodes at a median 135.42 tok/s against main's 135.76 (-0.25%) and the control's 135.41 (-0.26%).
+  Shared, the branch, armed in all 6 runs where no main or control run is, decodes at a median 135.81 tok/s against main's 135.97 (-0.12%) and the control's 135.81 (-0.12%), its runs from 135.58 to 136.35 against main's 135.31 to 136.34, prompts level, so the deadline that Windows and CUDA keep armed costs no measurable decode.
+- **Left:** the CPU, Vulkan and device suites and the hosted run at the head that lands, which is the stack's.
+- **Gotchas:** the deadline is checked only every 2^14 spins so a met barrier costs one counter increment a spin.
+  An armed check reads the fault word in host memory, and at every 64 spins it cost about 2% of decode; at 2^14 it is armed only when shared, and armed it cost no measurable Qwen3.8-27B decode (48.57 tok/s against main's 48.44 beside the same second process, medians of 2).
+  An earlier armed Qwen4-35B-A3B measurement outside a timing lane, on a host at load average 28 to 30 where main alone ranged from 114 to 135 tok/s, gave a median 13% below main; in the timing lane the armed cost is the control's (Checked, above).
+  A call, a branch or a 64-bit compare in the check changed the kernels' registers, so `grid_check` is inlined and branch-free, reads the timeout as two 32-bit halves, `grid_uniform` of a 64-bit value is two 32-bit ones, and `normed_gate_mix_any` is force-inlined.
+  `lane0_u64` ORs its low half as an unsigned, since the intrinsic returns an int and a sign-extended low half turned a buffer address with bit 31 set into a wrong pointer that faulted in `llmx_normed_gate_mix`.
+  The driver names processes by host pid, which in a container differs from `getpid()`, so the rule counts processes, the backend's own included (its queues exist from its stream on), rather than excluding itself.
+  A grid barrier already waiting when sharing starts keeps the timeout it read; a deadline opens the counter for good, so the backend stays failed; a part that serialises processes on a device is separate work.
+
 ## Direct-save marked state inputs and V-split fused multi-row delta step (2026-12-09, branch perf/verify-gdn-save on main b8a6a1664; landed with land-20261210 by fast-forward)
 
 - **Goal:** eliminate the 90 per-verify arena-to-saved `copyBuffer` dispatches on single-marked-entry speculative verify passes and fuse multi-row GDN verify (`T = 2..8`) when `n_views * v_heads` falls below half the GPU's compute units (where `delta_holds` previously fell back to 5 unfused kernels costing `1,401 us`/round on Qwen4-35B-A3B Q8_0 tw=2).
@@ -18659,6 +18684,7 @@ Step 6, the head split, was measured on 2, 3, 4 and 8 cards and not merged (the 
 | Required device types in the test runner | Done (main `56172ea`) |
 | Vulkan finite activation repair | On main at `99020607`; its block records the exact-head hosted run as still owed |
 | Dead-code and stale-docs checks in every job | Done (merged at `75450ea`, record in [STATUS-2026-09](STATUS-2026-09.md)); the listed findings cleaned up on `cleanup/known-findings` (2026-10-06, its record below) |
+| Grid barriers end at a deadline instead of hanging | Gated, lands by fast-forward (block "Grid barriers end at a deadline" above) |
 
 `Done` denotes implemented and validated functionality in this release tree.
 The earlier runtime base `08351b0` was published on both main remotes. Its initial five-check

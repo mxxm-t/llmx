@@ -2589,7 +2589,7 @@ __device__ __forceinline__ void normed_gate_mix(const GateSteps& a, const GateSt
 }
 // One switch at entry picks the body of the call's width and passes, and the bodies share one LDS.
 template <typename QT, int L>
-__device__ void normed_gate_mix_any(const GateSteps& a) {
+__device__ __forceinline__ void normed_gate_mix_any(const GateSteps& a) {
     __shared__ float fg[2 * 16 * kGatePasses], lds[kThreads];
     // A block's 2 x cols up outputs take 16 groups a pass, so more than 8 x SG columns need the two-pass body (gate_steps launches B 16 or 32).
     const bool wide = a.cols > 8 * (a.width / kThreads);

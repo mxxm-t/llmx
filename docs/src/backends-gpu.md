@@ -149,6 +149,26 @@ The kernels that take it: `llmx_delta_step`, its V-split build `llmx_delta_step_
 The CTest `rocm-isa` holds every bound on every built target, the tiles in `int16.hipfb` and on gfx906 in `int16dot.hipfb`, except `llmx_q4_kt_tile8`, which only wave64 targets build and gfx1151 does not (docs/TESTS.md).
 Measured results, wins and the places it lost (a warm norm, the held Q8_0 products, the pre-expert chain) are in docs/DEVICE-TUNING.md.
 
+## Grid barrier deadline
+
+A grid barrier holds only while every block of its grid is resident at once, which the backend checks against the device's compute units at launch (`hc_resident` and the like).
+Another process on the same device can hold those units, and then the blocks that wait spin for ever on blocks that never start.
+Every such wait therefore has a deadline: `grid_wait` and `grid_spin` in `kernels/port.h`, the latter behind `hc_bar` in `int16.gpu`, and `q8_0_half_walk`'s wait on its held blocks' pushed tiles.
+A wait counts its spins in one 32-bit word and calls `grid_check` only every `kGridSpinChecks` (2^14) of them, milliseconds of spinning, so a barrier met in that time reads neither the clock nor the deadline.
+An armed check reads the backend's fault word in host memory, and checking every 64 spins slowed Qwen4-35B-A3B decode over two MI50s by about 2% (docs/STATUS.md).
+`grid_check` is scalar and has no branch: it takes the word and returns the word to go on with, which from the first check has `kGridStarted` set and the wait's start, in units of 2^20 wall-clock ticks, in its 17 bits under `kGridMark`, so a deadline is at most 2^37 ticks (1374 s at 100 MHz).
+It returns 0 past the deadline or once the backend's grid fault word is set, so a wait after the first late one ends at its first check.
+On 0 the wait sets the counter's top bit, which opens that barrier and every later one on the counter for every block, so the kernel drains, and `grid_fault` stores 1 to the backend's second fault word; the walk's wait on a tile ends the same way and the thread fails its take, which fails the group sum as a take that gave up does.
+Kept scalar and inlined, the check leaves the gfx906 kernels' vector registers, scratch and spills where main has them (docs/STATUS.md).
+The deadline is `llmx_grid_guard` (`GridGuard`), a global of each module that holds barriers (`f32`, `int16`, `int16dot`): the fault word's address and the timeout in wall-clock ticks, 0 for none.
+At load the backend writes each module's guard with the fault word's address and no deadline (`grid_guards`), through `Api::module_global` (`hipModuleGetGlobal`, `cuModuleGetGlobal`), so a later change of the deadline copies only its 8-byte timeout.
+The deadline (`kGridTimeoutMs`, 30 s, the sums' timeout) is armed only while another process shares the device, since only then can blocks of a checked grid fail to be resident; alone, the barriers wait without one and the check costs nothing past its spin count.
+`Api::shared` says whether another process has queues on the device: on ROCm under Linux `kfd_shared` reads the kernel driver's process list (docs/src/backends-rocm.md), and where the system does not say, on Windows and under CUDA, it is unknown and the deadline stays armed for good, which over two MI50s costs no measurable Qwen3.8-27B or Qwen4-35B-A3B decode, inside a layout control's band (docs/STATUS.md).
+The backend reads it at load and then once a second on its Graves thread (`watch`), never on the recording thread; the recording thread compares the last reading with what the guards hold at each flush (`follow_share`, one relaxed load) and, where they differ, copies the armed or the zero timeout from pinned host slots into every guard on its stream, in order with the work around it (`arm`), and writes one line naming the device as it arms or disarms.
+A grid barrier already waiting when sharing starts keeps the timeout it read and is not reached by the change.
+The test hooks `rocm_barrier_timeout` (a shorter deadline), `rocm_device_shared` (an injected reading, which the watch then leaves alone) and `rocm_grid_timeout` (the first guard's timeout read back from the device) reach this from the tests.
+`raise_failed` reads the grid word before the sums' word and fails the backend for good with an error naming the grid barrier and the device, since the drained kernel left its barrier counters open and its outputs unfinished; the sums' word keeps its own meaning, so a sum's store of 1 never hides a grid fault.
+
 ## Kernel notes
 
 What the kernels' comments leave out, file by file and in file order: their layouts, their orders of work and why they take them.

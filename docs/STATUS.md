@@ -238,6 +238,14 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
   The tool landed with the landing stack land-20261211b, whose gates are recorded there (Landing stack land-20261211b, below).
 - **Gotchas:** HF's indexer scores one query per top-k, so a cut's position is the last index of the nonzero call in its per-query loop; a cut explains a row only at or before the row's position.
 
+## backend-vulkan holds Q6_K products to a bound derived from their inputs (2026-12-10, branch fix/vulkan-q6k-row-bound on main ec49c9239)
+
+- **Goal:** `check_kernels` in `backend-vulkan` failed on a Radeon AI PRO R9700 with a Q6_K product (1024 wide, 100 columns) 1.8e-4 from the CPU's, past the fixed 1e-4 bound, in a valid summation order: the fixture's rows cancel through partial sums far above their results.
+- **Done:** the Q6_K matmul and the Q6_K output head compare each backend with a double sum of the decoded weights times the activations that backend reads, within gamma(n + 2) times the sum of the terms' magnitudes (docs/PRECISION.md, section 4), and the test prints the device's largest error as a fraction of that bound per row width; the other types keep 1e-4.
+- **Checked:** on two R9700s (driver 26.11.2) the Q6_K products and heads pass, at most 0.098 of the bound at rows 256 wide and 0.00518 at 1024, the same on both cards.
+- **Left:** two other `check_kernels` failures on the R9700, both in rows 1024 wide and not about Q6_K: paired tiled attention rows (head_dim 128) differ from the same rows taken one a lane, and a generated F32 row (300 outputs) differs alone from beside others; the full test stops earlier on the half product against widened F32 storage. Each needs its own fix.
+- **Gotchas:** an exact-bits check is out of reach here, since the device's row path reads block-int16 activation twins and exact-in-any-order sums would drop that rounding from the check.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

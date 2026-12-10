@@ -1266,7 +1266,7 @@ size_t check_kernels(backend::Backend& vk) {
                                      w41.data() + row * (nin / quant::Q4_1_BLOCK) * quant::Q4_1_TYPESIZE,
                                      nin / quant::Q4_1_BLOCK);
         // No Q6_K quantizer is needed: any bytes are a valid block and both backends decode the same bytes.
-        // The half scale is 2^-10 so the values sit in the range of the other types; larger scales made reduction-order rounding alone exceed the tolerance.
+        // The half scale is 2^-10 so the values sit in the range of the other types.
         std::vector<uint8_t> w6(nout * (nin / 256) * quant::Q6_K_TYPESIZE);
         for (size_t i = 0; i < w6.size(); ++i) w6[i] = uint8_t(i * 131 + 7);
         for (size_t row = 0; row < nout * (nin / 256); ++row) {
@@ -1274,6 +1274,29 @@ size_t check_kernels(backend::Backend& vk) {
             w6[row * quant::Q6_K_TYPESIZE + 208] = 0x00;
             w6[row * quant::Q6_K_TYPESIZE + 209] = 0x14;
         }
+        // These Q6_K rows cancel through partial sums far above their results, where a device's valid summation order passed a fixed 1e-4 bound by 20%.
+        // So each side meets a double sum of the decoded weights times the activations it reads, within gamma(nin + 2) * sum |terms|, which holds for any order (docs/PRECISION.md, section 4).
+        std::vector<float> w6f(nout * nin);
+        double q6_worst = 0;
+        quant::dequantize_row_q6_K(w6.data(), w6f.data(), nout * (nin / 256));
+        const auto q6_within = [&](const std::pair<std::vector<float>, std::vector<float>>& r, const std::vector<float>& xs, size_t cols, const char* what) {
+            const double u = std::ldexp(1.0, -24), gamma = double(nin + 2) * u / (1.0 - double(nin + 2) * u);
+            for (size_t c = 0; c < cols; ++c)
+                for (size_t o = 0; o < nout; ++o) {
+                    double ref = 0, mag = 0;
+                    for (size_t j = 0; j < nin; ++j) {
+                        const double t = double(w6f[o * nin + j]) * xs[c * nin + j];
+                        ref += t, mag += std::fabs(t);
+                    }
+                    const float cpu = r.first[c * nout + o], dev = r.second[c * nout + o];
+                    if (!(std::fabs(cpu - ref) <= gamma * mag) || !(std::fabs(dev - ref) <= gamma * mag)) {
+                        std::fprintf(stderr, "  [%zu] cpu %.9g device %.9g double %.9g bound %.3g\n", c * nout + o, cpu, dev, ref, gamma * mag);
+                        require(false, what);
+                    }
+                    q6_worst = std::max(q6_worst, std::fabs(dev - ref) / (gamma * mag));
+                }
+            return 2 * cols * nout;
+        };
         // Q4_K and Q5_K likewise, d and dmin at 2^-10 and 2^-11.
         std::vector<uint8_t> w4k(nout * (nin / 256) * quant::Q4_K_TYPESIZE), w5k(nout * (nin / 256) * quant::Q5_K_TYPESIZE);
         for (size_t i = 0; i < w4k.size(); ++i) w4k[i] = uint8_t(i * 61 + 3);
@@ -1316,10 +1339,10 @@ size_t check_kernels(backend::Backend& vk) {
                 auto r = p.results(d);
                 try {
                     const double tol = tol_of(type, q == 1 ? tile8 : tile_other);
-                    values += close(r.first, r.second, tol, q == 1 ? "Q8_0 matmul differs beyond 1e-4"
+                    if (q == 4) values += q6_within(r, xrk, nbatch, "Q6_K matmul differs from its double sum beyond gamma(n) * sum |terms|");
+                    else values += close(r.first, r.second, tol, q == 1 ? "Q8_0 matmul differs beyond 1e-4"
                                                             : q == 2 ? "Q4_0 matmul differs beyond 1e-4"
                                                             : q == 3 ? "Q4_1 matmul differs beyond 1e-4"
-                                                            : q == 4 ? "Q6_K matmul differs beyond 1e-4"
                                                             : q == 5 ? "Q4_K matmul differs beyond 1e-4"
                                                             : q == 6 ? "Q5_K matmul differs beyond 1e-4"
                                                                      : "F32 matmul differs beyond 1e-4");
@@ -1331,7 +1354,7 @@ size_t check_kernels(backend::Backend& vk) {
                         p.cpu.matmul({type, wi.cs()}, x16i.cs(), h.cs(), nin, nout, nbatch, {}, backend::Dtype::f32);
                         p.dev.matmul_logits({type, wi.vs()}, xi.vs(), h.vs(), nin, nout, nbatch);
                         auto rh = p.results(h);
-                        values += close(rh.first, rh.second, 1e-4, "Q6_K output head differs beyond 1e-4");
+                        values += q6_within(rh, x16, nbatch, "Q6_K output head differs from its double sum beyond gamma(n) * sum |terms|");
                     }
                 } catch (const std::runtime_error&) {
                     std::fprintf(stderr, "  matmul type %u nin %zu nbatch %zu\n", type, nin, nbatch);
@@ -1339,6 +1362,7 @@ size_t check_kernels(backend::Backend& vk) {
                 }
             }
         }
+        if (nin % 256 == 0) std::printf("backend-vulkan: Q6_K rows %zu wide reach at most %.3g of their gamma bound on the device\n", nin, q6_worst);
         // norm_rope_kv: the fused attention inputs against the CPU's three separate ops; q compared directly, k and v through attention over the view each backend wrote, after a 70-token history.
         for (const float scale : {1.0f, 1.2f}) {
             const int n_head = 4, n_head_kv = 2, head_dim = 40;

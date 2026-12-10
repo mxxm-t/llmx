@@ -678,6 +678,12 @@ inline ChunkPlan chunk_plan(double fewest_tokens_per_step, double replies_ms, si
 }
 // Whether the reply share binds: kReplyShare of the replies' own rate at `replies_ms` a pass still meets the objective, else the gap's rule decides.
 inline bool share_holds(double tokens_per_step, double replies_ms) { return replies_ms > 0 && kReplyShare * 1000.0 * tokens_per_step / replies_ms >= kReplyTokensPerSecond; }
+// Whether the objective is out of reach: the replies' pass alone is longer than its gap, so no layout reads within it and the reply share binds instead of the wait bound.
+inline bool objective_out_of_reach(double tokens_per_step, double replies_ms) { return replies_ms > 1000.0 * tokens_per_step / kReplyTokensPerSecond; }
+// Whether one pass in flight shares the cycle with a waiting prompt: where the reply share holds, or the objective is out of reach and the step gap's cap still leaves a chunk a budget at each of `stages` stages.
+inline bool reply_share_binds(double tokens_per_step, double replies_ms, size_t stages) {
+    return share_holds(tokens_per_step, replies_ms) || (objective_out_of_reach(tokens_per_step, replies_ms) && chunk_budget(kMaxStepGapMs, replies_ms, stages) > 0);
+}
 // The replies-only passes after a chunk of `chunk_ms` that rode a replies' pass of `replies_ms`, so the replies have kReplyShare of the cycle: (m + 1) replies_ms = share / (1 - share) chunk_ms.
 inline size_t replies_alone(double chunk_ms, double replies_ms) {
     if (!(replies_ms > 0) || !(chunk_ms > 0)) return 0;

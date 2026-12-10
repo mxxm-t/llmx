@@ -982,6 +982,7 @@ private:
     // Prompt work is the clients' prompts, and with none waiting and no reply decoding the jobs', which so take only what no request wants (docs/SERVER.md, The service rule).
     struct Plan {
         bool overlap = false, priced = false, met = true, capped = false;
+        bool out = false;                 // the objective out of reach (objective_out_of_reach), so its health counts the pass unmet whatever the share's layout met
         bool reading = false;             // a layout fits a chunk (pipeline_layout), so prompts read every round, at the cap's gap where the objective's holds none
         std::shared_ptr<Request> quick;   // while the objective is unmet, the shortest prompt that rides the replies' pass (quick_prompt), whole once its cost is measured
         size_t quick_rows = 0;            // its rows: all it lacks, or the learning step while its price is not yet known
@@ -1027,9 +1028,10 @@ private:
         // The replies' pass packed, the slowest stage's; before it is measured no budget binds.
         if (p.overlap && slowest(packed_share(decoders, p.packed)) > 0) {
             // The lap is priced (pipeline_layout); where no slice fits the objective's gap prompts still read every round at the smallest slice.
-            // On one pass in flight where the reply share holds, the chunk takes the step gap's cap and replies-only passes follow it (replies_alone).
+            // On one pass in flight where the reply share binds (reply_share_binds), the chunk takes the step gap's cap and replies-only passes follow it (replies_alone).
             const double replies = slowest(packed_share(decoders, p.packed));
-            const bool sharing = passes_ == 1 && share_holds(fewest, replies);
+            p.out = objective_out_of_reach(fewest, replies);
+            const bool sharing = passes_ == 1 && reply_share_binds(fewest, replies, S);
             const ChunkPlan c = chunk_plan(fewest, replies, S, sharing ? 0.0 : kReplyTokensPerSecond);
             const Layout l = layout(*prompts.front(), decoders, band, c.gap_ms);
             if (sharing && l.passes && l.rows) {
@@ -1209,7 +1211,7 @@ private:
             replying += slots_[k].decoders > 0;
             rule_jobs_ += std::all_of(slots_[k].members.begin(), slots_[k].members.end(), [](const std::shared_ptr<Request>& m) { return m->job_; });
             if (!p.overlap) continue;
-            if (p.priced) record_.objective(p.gap_ms, p.met, p.capped);
+            if (p.priced) record_.objective(p.gap_ms, p.met && !p.out, p.capped);
             size_t prompts = 0;
             for (size_t e = slots_[k].decoders; e < slots_[k].members.size(); ++e) ++prompts;
             if (prompts && slots_[k].decoders) alone_left_ = p.alone;

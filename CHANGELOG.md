@@ -16,6 +16,10 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - BF16 exact prompt products on MI50 run ~20% faster with identical bits ([GPU backend](docs/src/backends-gpu.md)).
 - A single-request `serve` reaches its first token 16% to 26% sooner on Qwen3.8-27B Q8_0 over four MI50s ([split](docs/MULTI-DEVICE.md#placement-and-balance)).
 
+### Fixed
+
+- A DFlash drafter beside a model with no recurrent layers drafts instead of failing at its first draft ([SPECULATIVE](docs/SPECULATIVE.md)).
+
 ## [0.3.0] - 2026-12-10
 
 ### Added

@@ -105,6 +105,18 @@
 - **Left:** lands by fast-forward in the next landing stack.
 - **Gotchas:** bench, generate and perplexity keep the rounds rule, where one request's prompt runs faster at R above 1 (Contiguous stages for servers, below).
 
+## Drafts on a target without state (2026-12-10, branch fix/draft-stateless-target on main 322d131e0)
+
+- **Goal:** a drafter beside a target that keeps no state, a qwen35 of full attention alone or a qwen4exp without recurrent layers, drafts; main refused every draft there as "a draft of a history no pass has fed" while `can_draft` allowed it.
+- **Done:** `Model::draft_begin` asks for a held state slot only where the model keeps a state (`keeps_state`), as `can_draft` does; a history without a length is still refused everywhere.
+  Failing test first: the `drafters` component's `check_stateless` puts the tiny DFlash sidecar beside the tiny qwen35 model with `full_attention_interval` 1 and requires `generate` and a chat to print their output without drafts.
+- **Left:** landing. The gates ran on the builds of 603f1e705, whose source differs from the head in `tests/drafters.py` alone (the check's fixture context), with the head's tests:
+  CTest on the CPU build passes 96 of 96, `server-resume-device` skipped for want of a device; the CPU suite passes every component, `baseline` skipped for want of its model.
+  `drafters` fails on main's code with the test, as "a draft of a history no pass has fed", and passes on the fix on the CPU and on one MI50 with `--device vulkan:0` and with `--device rocm:0`.
+  Qwen3-0.6B Q8_0, two prompts, 64 greedy tokens on the CPU, prints the same text and the same 64 ids on main's code and on the fix.
+- **Gotchas:** the tiny qwen35 fixture's layer kinds follow its `full_attention_interval`, which `tests/qwen35.py` now reads from a fixture's config.
+  Its context of 16 holds `generate` but not a chat of two turns, so the check's fixture takes a context of 1024.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

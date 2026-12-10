@@ -1510,8 +1510,8 @@ inline std::unique_ptr<Model::Chain> Model::draft_begin(const DraftAsk* asks, si
         if (!a.k) continue;
         if (a.seq->flights_) throw std::logic_error("inference: a draft of a sequence in flight");
         const size_t L = history(*a.seq);
-        // A paired drafter writes no state, so it reads the slot the last stage left even where no pass has fed a restored history yet.
-        if (!L || (!a.seq->state_.held() && (plan_.draft_pairs.empty() || a.seq->from_[S - 1] == Sequence::kLive)))
+        // A target without state has fed its history once it has a length; a paired drafter writes no state, so it reads the slot the last stage left even where no pass has fed a restored history yet.
+        if (!L || (keeps_state() && !a.seq->state_.held() &&(plan_.draft_pairs.empty() || a.seq->from_[S - 1] == Sequence::kLive)))
             throw std::logic_error("inference: a draft of a history no pass has fed");
         c->order.push_back(i);
         c->steps = std::max(c->steps, a.k);

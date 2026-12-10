@@ -270,11 +270,9 @@ def check_usage_errors():
              ("embedded,lookup", "--drafter: lookup comes before a drafter that runs a model; give lookup first, as lookup,embedded"),
              ("x.gguf,lookup", "--drafter: lookup comes before a drafter that runs a model; give lookup first, as lookup,x.gguf")]
     for value, reason in rules:
-        for command in (["generate", model, "a"], ["chat", model], ["serve", model]):
+        for command in (["generate", model, "a"], ["chat", model], ["serve", model], ["bench", "--model", model]):
             usage_error(command + ["--drafter", value], command[0], reason)
-    # bench times a model drafter's rows and drafts from no history, so lookup is refused beside it as alone.
-    for value in ("lookup", "lookup,embedded", "lookup,x.gguf"):
-        usage_error(["bench", "--model", model, "--drafter", value], "bench", "--drafter: bench --model takes off, embedded or a drafter file, not lookup")
+    usage_error(["bench", "--model", model, "--seqs", "2", "--drafter", "lookup"], "bench", "--drafter lookup drafts one sequence's reply; --seqs decodes fixed ids")
     usage_error(["bench", "--model", model, "--drafter", "off,off"], "bench", "--drafter: off is listed twice")
     # The rope flags, each refusal by its reason on every model command: a factor of 1 scales nothing, and the trained length belongs to a factor.
     for command in (["generate", model, "a"], ["chat", model], ["logits", model, "a"], ["perplexity", model, "a"], ["bench", "--model", model], ["serve", model]):

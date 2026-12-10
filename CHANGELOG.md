@@ -21,6 +21,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - BF16 exact prompt products on MI50 run ~20% faster with identical bits ([GPU backend](docs/src/backends-gpu.md)).
 - A single-request `serve` reaches its first token 23% to 30% sooner on Qwen3.8-27B Q8_0 over four MI50s ([split](docs/MULTI-DEVICE.md#placement-and-balance)).
 - `generate` prices lookup and drafters per source with Laplace wakeup, fixing wide `--draft-max` and DFlash2 resting ([speculative](docs/SPECULATIVE.md)).
+- `bench --model` times the path `generate` runs, with a prompt `--file` and any drafter ([usage](docs/USAGE.md)).
 
 ### Fixed
 

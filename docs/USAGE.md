@@ -1282,34 +1282,32 @@ llmx bench --model <in.gguf> [flags...]
 |---|---|---|
 | Model run | `--model`, `--p`, `--n`, `--r`, `--seqs`, `--depth` | Prompt tokens, decode tokens, repeats, concurrent sequences and optional draft depth |
 | Device execution | `--threads`, `--ubatch`, `--kv-tokens`, `--device`, `--layer-shares`, `--tensor-width`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--cache-type-k`, `--cache-type-v`, `--load-mode`, `--lookup-storage`, `--kernels`, `--numerics`, `--dtype` | Shared execution options described above |
-| Measurement and drafts | `--profile`, `--drafter`, `--draft-max`, `--verbose` | Time device kernels, measure draft chain and verify work, or print each timed repetition's graph runs |
+| Measurement and drafts | `--file`, `--profile`, `--drafter`, `--draft-max`, `--verbose` | Time device kernels, measure draft chain and verify work, or print each timed repetition's graph runs |
 
-The matched real-model measurement: a warm-up of each test, then `--r`
-repeats (default 3) of prompt-processing `--p` tokens in one batch into an
-empty history (`pp N`) and of generating `--n` tokens one at a time from
-an empty history (`tg N`). Only model time is inside the timer: token ids
-are fixed, sampling and text output are excluded, and every repeat starts
-from a cleared history. The report is the mean and standard deviation of
-tokens per second, the protocol reference runtimes' bench tools use for
-the same `-p N -n N -r R`, so the figures compare directly.
-The ids are drawn from a fixed seed over the whole vocabulary, as a text's spread over it, so a model that reads a table by token, Qwen3.8-Flash-Next's per-layer table among them, reads as many distinct rows as a prompt makes it read.
-`generate` always prints `pp` and `tg` as well, but its `tg` is a single cold run decoding after the prompt with sampling inside the timer, which is a different measurement.
+`bench --model` times the path `generate` runs: a warm-up, then `--r` repeats (default 3) of the prompt of `--p` tokens through generate's prefill (`pp N`, honouring `--threads-batch`) and of a greedy reply of `--n` tokens through generate's own loop after that prompt (`tg N @ dD`, `D` the depth and the prompt), with `--ignore-eos` behaviour and no text output, every repeat from a cleared history.
+The report is the mean and standard deviation of tokens per second, the protocol reference runtimes' bench tools use for the same `-p N -n N -r R`.
+`--file PATH` reads the prompt from a text file, tokenized as `generate --file` tokenizes it: its first `--depth` tokens are the history, then the next `--p` tokens, or the rest without `--p`, are the prompt; a file too short for them is refused.
+Without `--file` the prompt is fixed ids drawn from a fixed seed over the whole vocabulary, reported as `pp-synthetic N`, so a model that reads a table by token reads as many distinct rows as a prompt makes it read.
+With `--verbose`, the last `tg` repeat prints the `generate --verbose` lines for its reply (`prefill: N slices`, `kv:`, `lookup reads:`, `ahead:`, `ids:` and the drafts kept), and `matrix-paths:` names the paths the `pp` and `tg` repeats ran; where the depth, the prompt and the reply reach past the model's context, `bench: tg skipped` gives the reach instead.
+After them, kernel views over fixed ids, which bench marks as not a model speed: `tg-forced N`, `--n` fixed tokens stepped one at a time after the depth, and with `--seqs` the batched decode below.
 
 `--seqs N` measures decode the way a server runs it: `N` sequences each
 prefilled with the `--p` prompt, then `--n` passes of one token from every
-sequence, reported as `xN tg` in tokens per second over all of them.
+sequence, reported as `xN tg-forced-batched` in tokens per second over all of them.
 The KV pool is what the run's sequences take at once, each in whole KV blocks up to the model context: the `N` sequences' prompts and tokens, or the one sequence's depth, prompt or decode and the drafter's verify rows; it is fitted to what the devices hold and backed whole at load.
 
 `--depth N` measures a long context: before every repeat, and outside the
 timer, the history is filled with `N` tokens, and `pp` and `tg` then run on
-top of it, reported as `pp P @ dN` and `tg G @ dN`, the protocol reference
+top of it, reported as `pp P @ dN` and `tg G @ d(N+P)`, the protocol reference
 bench tools use for the same `-d N`. It takes one sequence.
 With `--moe-stream-from N` the depth counts toward a prompt's length, so `pp` at a depth streams once the depth plus `--p` reaches `N`.
 
-`--drafter embedded`, or a file of MTP blocks beside the model, loads the MTP block as `generate` does and runs its cache rows in every pass, drafting nothing, so the figures show what carrying the block costs prompt and decode; `off`, the default, loads no drafter, and `lookup`, alone or listed, is refused since the run drafts from no history.
+`--drafter` and `--draft-max` take the values `generate` takes and draft the `tg` reply as `generate` drafts it; with `--seqs` above 1 lookup is refused, and a draft model too. The rollback and `draft-phase` views below time an embedded drafter or MTP blocks in the model's own passes, so lookup and a draft model print `bench: rollback and draft-phase skipped`.
+
+`--drafter embedded`, or a file of MTP blocks beside the model, loads the MTP block as `generate` does and runs its cache rows in every pass, and the `tg` reply drafts with it as `generate` does, so `pp` and `tg-forced` show what carrying the block costs prompt and decode; `off`, the default, loads no drafter, and `lookup`, alone or listed, is refused since the run drafts from no history.
 It then times a round's rollback, after a mark and a verify of 3 drafts, the history kept at each of the verify's 4 rows: the retract and the decode step after it as completed work up to the step's logits, each repeat taking every position in turn, and gives the median over the repeats of each position less keeping all 4 in the same repeat, whose retract runs nothing, with the middle half of those differences and the median time of the retract call itself on the host, as `bench: rollback keeping K of 4 rows`, beside the step after keeping all and the mark itself, over `--r` runs after one more that is not counted; it needs `--n` of 5 or more and one sequence, and where the depth, the prompt, the verify's 4 rows and the step after them reach past the model's context it prints `bench: rollback skipped` with that reach instead.
 Last it times a draft's two phases at each draft count from 1 to `--draft-max` (3 by default), each as completed work: the chain of that many drafts after the prompt, then, on a mark, the verify of the last pick and that many tokens up to its logits, which are fixed ids and not the chain's drafts, since a row costs the same whatever token it holds.
-A count of 0 is the plain step, each repeat takes every count in turn after the same history, and the medians over `--r` repeats after one more that is not counted are printed as `bench: draft 0  a step`, with the ids the verifies fed, and `bench: draft K  chain X ms, verify Y ms`, with the verify's time over the step; it needs `--n` above `--draft-max` and one sequence, and where the depth, the prompt and the verify's rows reach past the model's context it prints `bench: draft skipped` with that reach instead.
+A count of 0 is the plain step, each repeat takes every count in turn after the same history, and the medians over `--r` repeats after one more that is not counted are printed as `bench: draft-phase 0  a step`, with the ids the verifies fed, and `bench: draft-phase K  chain X ms, verify Y ms`, with the verify's time over the step; it needs `--n` above `--draft-max` and one sequence, and where the depth, the prompt and the verify's rows reach past the model's context it prints `bench: draft-phase skipped` with that reach instead.
 The mark holds the longer of the rollback's 4 rows and `--draft-max` + 1, so the rollback's figures are those of a mark of that size.
 A model whose rings hold fewer rows of headroom times draft counts up to that headroom less one.
 

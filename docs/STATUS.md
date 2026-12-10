@@ -171,6 +171,15 @@
 
 - **Left:** ready for review and landing; followed by unifying `generate` and `serve` onto one `spec::DraftPolicy` owner.
 
+## bench times generate's path (2026-12-10, branch feat/bench-generate-path on main ec49c9239)
+
+**Goal:** `bench --model` measures what `generate` runs, so a bench figure is a model speed (one-path plan, step 4).
+**Done:** pp runs through `prefill_turn`, tg through `infer::generate` after it on the model opened as `generate` opens it; `--file` gives a real prompt and `--drafter`/`--draft-max` take generate's values through `Drafts`; fixed-id cells are relabelled `pp-synthetic`, `tg-forced`, `xN tg-forced-batched` and `draft-phase` with a line calling them kernel views; `matrix-paths` covers the pp and tg cells; `generate --verbose` prints `matrix-paths` and shares its tail with bench (`show_reply`).
+The `bench-parity` component holds bench's last tg round to generate's ids, slices, ahead passes and matrix paths, and under `--drafter lookup` to its ids and tally.
+**Left:** the landing's CPU gates (CTest, CPU suite, Qwen3-0.6B byte identity against main).
+**Gotchas:** under a drafter the draft depth is priced on wall time, so tallies and ahead passes differ run to run; only ids are compared there until a scripted clock exists.
+`--file` and lookup are refused with `--seqs` above 1, which decodes fixed ids.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

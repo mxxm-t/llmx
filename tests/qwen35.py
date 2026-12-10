@@ -552,16 +552,16 @@ def check_drafter(model, plain, require):
     # The rollback reaches the prompt, the verify's 4 rows and a step: at a 16-token context a prompt of 11 runs it and one of 12 skips it with its reason.
     for p, runs in ((11, True), (12, False), (16, False)):
         rc, out = cli(["bench", "--model", model, "--p", str(p), "--n", "8", "--r", "1", "--drafter", "embedded"])
-        assert rc == 0 and re.search(r"^bench: tg8 ", out, re.M), "bench --drafter embedded at a prompt of %d failed: %s" % (p, out)
+        assert rc == 0 and re.search(r"^bench: tg-forced8 ", out, re.M), "bench --drafter embedded at a prompt of %d failed: %s" % (p, out)
         ran, skipped = re.search(r"^bench: rollback keeping 3 of 4 rows", out, re.M), re.search(r"^bench: rollback skipped: .* past the context of 16$", out, re.M)
         assert (ran and not skipped) if runs else (skipped and not ran), "bench's rollback at a prompt of %d %s: %s" % (p, "did not run" if runs else "was not skipped", out)
         # The draft timing reaches the prompt and a verify's 4 rows, so a prompt of 12 still runs it.
-        timed, skipped = re.search(r"^bench: draft 3  chain \S+ ms, verify \S+ ms, \S+ ms over a step$", out, re.M), re.search(r"^bench: draft skipped: .* past the context of 16$", out, re.M)
+        timed, skipped = re.search(r"^bench: draft-phase 3  chain \S+ ms, verify \S+ ms, \S+ ms over a step$", out, re.M), re.search(r"^bench: draft-phase skipped: .* past the context of 16$", out, re.M)
         assert (timed and not skipped) if p < 16 else (skipped and not timed), "bench's draft timing at a prompt of %d: %s" % (p, out)
     for most in (1, 4):
         rc, out = cli(["bench", "--model", model, "--p", "4", "--n", "8", "--r", "1", "--drafter", "embedded", "--draft-max", str(most)])
-        counts = re.findall(r"^bench: draft (\d+)  ", out, re.M)
-        fed = re.search(r"^bench: draft 0  a step \S+ ms  \(1 runs\), the verifies fed the ids((?: \d+)+)$", out, re.M)
+        counts = re.findall(r"^bench: draft-phase (\d+)  ", out, re.M)
+        fed = re.search(r"^bench: draft-phase 0  a step \S+ ms  \(1 runs\), the verifies fed the ids((?: \d+)+)$", out, re.M)
         assert fed and len(fed[1].split()) == most + 1, "bench --draft-max %d did not print the %d ids its verifies fed: %s" % (most, most + 1, out)
         assert rc == 0 and counts == [str(k) for k in range(most + 1)], "bench --draft-max %d timed the draft counts %s: %s" % (most, counts, out)
     tool = decode_probe.tool_path()
@@ -661,7 +661,7 @@ def run(require=False):
         # The bench holds a state slot for each sequence it decodes at once.
         rc, out = cli(["bench", "--model", models["hv3"], "--p", "4", "--n", "2", "--r", "1", "--seqs", "3"])
         reports = re.findall(r"^bench: (.+?)\s+\S+ \+- \S+ tok/s  \((\d+) runs\)$", out, re.M)
-        assert rc == 0 and reports == [("pp4", "1"), ("x3 tg2", "1")], "qwen35 bench --seqs 3 failed: " + out
+        assert rc == 0 and reports == [("pp-synthetic4", "1"), ("x3 tg-forced-batched2", "1")], "qwen35 bench --seqs 3 failed: " + out
         for spec in FIXTURES:
             name = "qwen35 " + spec["name"]
             fixture = fixtures[spec["name"]]

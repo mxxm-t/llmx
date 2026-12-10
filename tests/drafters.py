@@ -1,7 +1,7 @@
 """Drafter files beside a model (docs/SPECULATIVE.md, step 6), on tiny fixtures.
 
 The tiny qwen35 model's MTP block split into a file of its own by llmx-drafter-pack drafts from beside the model as it drafts embedded, bit for bit, and embedded back gives the file it came from; with it, generate, chat, bench and serve give what they give without drafts, and generate does at a one-block --kv-tokens.
-Draft models, a qwen35 and a qwen3 model sharing the target's tokenizer, give generate's and chat's output without drafts too, and the server and bench refuse them.
+Draft models, a qwen35 and a qwen3 model sharing the target's tokenizer, give generate's and chat's output without drafts too, bench drafts its reply with them, and the server refuses them.
 Every pairing check (infer::spec::pair) refuses its case by name, as it does a DFlash drafter, whose architecture llmx does not run, and a file cut short.
 The drafting set's driver, tools/drafting_set.py, reads generate's lines on the easy prompt, and refuses a changed prompt and differing ids.
 """
@@ -80,7 +80,7 @@ def check_sidecar(directory, tool):
     common.check_drafts("drafters sidecar behind lookup", split, drafter="lookup," + side)
     rc, out = cli(["bench", "--model", split, "--p", "4", "--n", "8", "--r", "1", "--drafter", side])
     assert rc == 0 and re.search(r"^bench: tg8 ", out, re.M) and re.search(r"^bench: rollback keeping 3 of 4 rows", out, re.M) and \
-        re.search(r"^bench: draft 3  chain ", out, re.M), \
+        re.search(r"^bench: draft-phase 3  chain ", out, re.M), \
         "bench --drafter with the MTP block beside the model failed: " + out
     return embedded, split, side
 
@@ -207,7 +207,7 @@ def check_draft_models(directory):
     no_eos = write_model(os.path.join(directory, "draft-no-eos.gguf"), qwen3_tensors(False))
     refused(target, no_eos, "tokenizer.ggml.eos_token_id is none where the model has %d" % qwen35.EOS, "a draft model without the target's end of text")
     rc, out = cli(["bench", "--model", target, "--p", "4", "--n", "2", "--r", "1", "--drafter", plain])
-    assert rc != 0 and "is a draft model" in out, "bench took a draft model: " + out
+    assert rc == 0 and re.search(r"^bench: tg2 ", out, re.M) and re.search(r"^bench: rollback and draft-phase skipped: ", out, re.M), "bench did not draft with a draft model: " + out
     rc, out = cli(["serve", target, "--port", "0", "--no-auth", "--drafter", plain] + common.pool_args(target))
     assert rc != 0 and "is a draft model, which drafts in generate and chat" in out, "serve took a draft model: " + out
 

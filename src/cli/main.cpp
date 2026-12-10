@@ -902,6 +902,46 @@ std::function<size_t(const infer::LoadedModel&)> prompt_history(const std::strin
     };
 }
 
+// Completed diagnostic work, for the HF checker: the selected policy and paths actually dispatched, never the capability catalog.
+void matrix_record(infer::LoadedModel& loaded) {
+    const auto devices = loaded.model->take_matrix_paths();
+    std::cerr << "matrix-paths: {\"dtype\":\"" << backend::dtype_name(loaded.dtype.effective) << "\",\"devices\":[";
+    for (size_t i = 0; i < devices.size(); ++i) {
+        std::cerr << (i ? "," : "") << "[";
+        for (size_t j = 0; j < devices[i].size(); ++j) std::cerr << (j ? "," : "") << jmini::quote(devices[i][j]);
+        std::cerr << "]";
+    }
+    std::cerr << "]}\n";
+}
+
+// generate's --verbose tail after a reply: the cache's bytes, the lookup reads and passes run ahead since `reads` and `ahead`, the reply's ids and, with drafts, those its verifies kept.
+void show_reply(const infer::Model& model, const std::vector<uint32_t>& gen, const infer::spec::Drafting* drafting, const infer::Model::LookupReads& reads = {},
+                const infer::Model::Ahead& ahead = {}) {
+    printf("kv: allocated %zu bytes, peak %zu bytes, used %zu bytes", model.kv_allocated_bytes(), model.kv_peak_bytes(), model.kv_used_bytes());
+    if (model.keeps_state()) printf(", recurrent state %zu bytes f32", model.state_bytes());
+    printf("\n");
+    const infer::Model::LookupReads r = model.lookup_reads();
+    const size_t kept = r.kept - reads.kept, restarted = r.restarted - reads.restarted, late = r.late - reads.late;
+    if (kept + restarted + late) printf("lookup reads: kept %zu, restarted %zu, late %zu\n", kept, restarted, late);
+    const infer::Model::Ahead a = model.ahead_passes();
+    printf("ahead: %zu passes recorded ahead, %zu abandoned\n", a.recorded - ahead.recorded, a.abandoned - ahead.abandoned);
+    // The generated ids, which `logits --then-ids` reads back as the tokens they were, where their text could tokenize otherwise (tools/long_context_check.py).
+    printf("ids:");
+    for (size_t i = 0; i < gen.size(); ++i) printf("%s%u", i ? "," : " ", gen[i]);
+    printf("\n");
+    if (!drafting) return;
+    // By draft position, the proposer's drafts the verifies kept of those they fed, then those the reply's own history gave ahead of it, where it gave any.
+    std::vector<size_t> fed, held;
+    for (infer::spec::Source s : {infer::spec::Source::proposer, infer::spec::Source::lookup}) {
+        drafting->record.tally(s, fed, held);
+        if (s == infer::spec::Source::lookup && fed.empty()) continue;
+        printf(s == infer::spec::Source::lookup ? "own drafts kept:" : "drafts kept:");
+        for (size_t i = 0; i < fed.size(); ++i) printf(" %zu/%zu", held[i], fed[i]);
+        printf("\n");
+    }
+    if (drafting->proposer->feeds_verify()) printf("verifies fed on the device: %zu\n", drafting->device_fed);
+}
+
 int cmd_generate(const std::string& model_path, const std::string& prompt, bool as_chat, const infer::GenParams& gp, const ExecOptions& exec,
                  Drafts& drafts, const Images& images = {}) {
     const std::vector<std::string> image_bytes = images.read("generate");
@@ -938,44 +978,10 @@ int cmd_generate(const std::string& model_path, const std::string& prompt, bool 
     printf("tg: %zu tok, %.0f ms, %.2f tok/s\n", gen.size(), tg_ms,
            (double)gen.size() / (tg_ms / 1e3));
     if (exec.verbose) {
-        printf("kv: allocated %zu bytes, peak %zu bytes, used %zu bytes", model.kv_allocated_bytes(), model.kv_peak_bytes(), model.kv_used_bytes());
-        if (model.keeps_state()) printf(", recurrent state %zu bytes f32", model.state_bytes());
-        printf("\n");
-        const infer::Model::LookupReads reads = model.lookup_reads();
-        if (reads.kept + reads.restarted + reads.late) printf("lookup reads: kept %zu, restarted %zu, late %zu\n", reads.kept, reads.restarted, reads.late);
-        const infer::Model::Ahead ahead = model.ahead_passes();
-        printf("ahead: %zu passes recorded ahead, %zu abandoned\n", ahead.recorded, ahead.abandoned);
-        // The generated ids, which `logits --then-ids` reads back as the tokens they were, where their text could tokenize otherwise (tools/long_context_check.py).
-        printf("ids:");
-        for (size_t i = 0; i < gen.size(); ++i) printf("%s%u", i ? "," : " ", gen[i]);
-        printf("\n");
-        // By draft position, the drafts the verifies kept of those they fed.
-        if (drafting) {
-            // The proposer's, then those the reply's own history gave ahead of it, where it gave any.
-            std::vector<size_t> fed, kept;
-            for (infer::spec::Source s : {infer::spec::Source::proposer, infer::spec::Source::lookup}) {
-                drafting->record.tally(s, fed, kept);
-                if (s == infer::spec::Source::lookup && fed.empty()) continue;
-                printf(s == infer::spec::Source::lookup ? "own drafts kept:" : "drafts kept:");
-                for (size_t i = 0; i < fed.size(); ++i) printf(" %zu/%zu", kept[i], fed[i]);
-                printf("\n");
-            }
-            if (drafting->proposer->feeds_verify()) printf("verifies fed on the device: %zu\n", drafting->device_fed);
-        }
+        show_reply(model, gen, drafting.get());
+        matrix_record(*loaded);
     }
     return 0;
-}
-
-// Completed diagnostic work, for the HF checker: the selected policy and paths actually dispatched, never the capability catalog.
-void matrix_record(infer::LoadedModel& loaded) {
-    const auto devices = loaded.model->take_matrix_paths();
-    std::cerr << "matrix-paths: {\"dtype\":\"" << backend::dtype_name(loaded.dtype.effective) << "\",\"devices\":[";
-    for (size_t i = 0; i < devices.size(); ++i) {
-        std::cerr << (i ? "," : "") << "[";
-        for (size_t j = 0; j < devices[i].size(); ++j) std::cerr << (j ? "," : "") << jmini::quote(devices[i][j]);
-        std::cerr << "]";
-    }
-    std::cerr << "]}\n";
 }
 
 // `then_ids` appends exact generated IDs without re-tokenizing their text, and `last` reports the final positions, through the batched passes a prompt takes or with `per_token` one at a time through step.
@@ -1234,21 +1240,6 @@ int cmd_bench(int size, int iters, int threads, int prefill, int decode,
     return 0;
 }
 
-// Time model execution over fixed IDs after warm-up, with history setup and sampling outside the timer; multi-sequence decode follows each sequence's prompt, while single-sequence runs may use the requested depth (docs/USAGE.md).
-// What bench's `--drafter` value asks for, the file's embedded drafter, the MTP blocks of a file beside it or neither for off, with the most drafts its draft timing takes (`--draft-max`); its prompt and decode runs draft nothing.
-struct BenchDrafter {
-    bool embedded = false;
-    std::string file;
-    size_t draft_max = 3;
-    explicit operator bool() const { return embedded || !file.empty(); }
-};
-BenchDrafter bench_drafter(const std::string& d, size_t draft_max) {
-    const auto sources = drafter_sources(d);
-    if (sources[0] == "lookup" || sources.size() > 1) throw UsageError("--drafter: bench --model takes off, embedded or a drafter file, not lookup");
-    const std::string& source = sources[0];
-    return {source == "embedded", source == "embedded" || source == "off" ? std::string() : source, draft_max};
-}
-
 // The fixed ids a model bench feeds, from `seed`, spread over the whole vocabulary as a text's are, so a model that reads a table by token reads as many of its rows as a prompt does.
 std::vector<uint32_t> bench_ids(uint32_t seed, size_t n, size_t n_vocab) {
     std::vector<uint32_t> ids(n);
@@ -1275,24 +1266,53 @@ double batched_tg(infer::Model& model, const std::vector<uint32_t>& prompt, cons
     return rate;
 }
 
-// With `drafts` the file's embedded drafter, or the MTP blocks its file holds, is loaded and its context rows run in every pass, with no draft taken (docs/SPECULATIVE.md, section 7, the k = 0 gate).
-int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int G, int R, bool profile, int seqs = 1, int D = 0, const BenchDrafter& drafts = {}) {
-    const bool drafter = bool(drafts);
-    // The drafter's rollback is timed after a verify of kRollbackDrafts drafts, which its mark holds, and a step after it: the prompt after the depth and those rows and one more.
-    const size_t kRollbackDrafts = 3, rollback_reach = (size_t)D + (size_t)P + kRollbackDrafts + 2;
-    // Its draft timing verifies up to `--draft-max` drafts after the last pick, which the mark holds too.
-    const size_t draft_reach = (size_t)D + (size_t)P + drafts.draft_max + 1, mark_rows = std::max(kRollbackDrafts, drafts.draft_max) + 1;
-    // What each sequence holds at most: a batched one its prompt and its generated tokens, the one sequence its depth and the longer of its two tests, or the drafter's reach.
-    const size_t reach = seqs > 1 ? (size_t)P + (size_t)G : std::max((size_t)D + (size_t)std::max(P, G), drafter ? std::max(rollback_reach, draft_reach) : 0);
+// Times what generate runs after warm-up: the prompt through prefill_turn and, on one sequence, a greedy reply of `G` tokens through infer::generate with `drafts` as generate drafts (docs/USAGE.md, bench).
+// `text` is a file whose tokens give the depth's history and then the prompt, the next `P` or with `P` 0 the rest, and the kernel views after the reply run fixed ids (pp-synthetic, tg-forced, rollback, draft-phase).
+int cmd_bench_model(const std::string& path, const std::string& text, const ExecOptions& exec, int P, int G, int R, bool profile, int seqs, int D, Drafts& drafts) {
+    const bool from_text = !text.empty();
+    std::vector<uint32_t> ids;   // the text's tokens
+    auto take_text = [&](const infer::LoadedModel& l) {
+        ids = l.tok->encode(read_text_file(text, "bench"));
+        if (P == 0) P = (int)ids.size() - D;
+        if (P < 1 || ids.size() < (size_t)D + (size_t)P)
+            throw std::runtime_error("bench: " + text + " holds " + std::to_string(ids.size()) + " tokens, fewer than the depth of " + std::to_string(D) + " and a prompt after it");
+    };
+    // The verify a round's rollback is timed after keeps these rows, which the mark holds; a draft's verify takes up to `--draft-max` drafts after the last pick.
+    const size_t rows = std::min<size_t>(4, drafts.mark_rows());
+    const bool drafter_rows = drafts.embedded || !drafts.file.empty();
+    // What a sequence holds at most: a batched one its prompt and its tokens, the one sequence the depth, the prompt and the reply, or the drafter's verifies after the prompt.
+    auto reach = [&]() -> size_t {
+        const size_t at = (size_t)D + (size_t)P;
+        if (seqs > 1) return (size_t)P + (size_t)G;
+        return std::max(at + (size_t)G, drafter_rows ? at + std::max(rows, drafts.draft_max) + 1 : 0);
+    };
     std::vector<backend::Backend*> devices;   // the devices --profile times
-    // A pass keeps a logits row a sequence, or a verify's or a rollback's rows on the one sequence with the drafter.
-    const auto loaded = open_model(path, exec, false, exec.threads, std::max<size_t>((size_t)seqs, drafter ? mark_rows : 1), (size_t)seqs, true, profile ? &devices : nullptr, reach, 0, false, 0,
-                                   drafter ? mark_rows : 0, drafts.embedded, drafts.file);
-    if (loaded->drafter == infer::spec::DrafterKind::model)
-        throw std::runtime_error("bench --model times a drafter's rows in the model's own passes, and " + drafts.file + " is a draft model");
+    std::unique_ptr<infer::LoadedModel> loaded;
+    if (seqs > 1) {
+        loaded = open_model(path, exec, false, exec.threads, std::max<size_t>((size_t)seqs, drafts.logit_rows()), (size_t)seqs, true, profile ? &devices : nullptr, reach(), 0, false, 0,
+                            drafts.mark_rows(), drafts.embedded, drafts.file);
+        if (loaded->drafter == infer::spec::DrafterKind::model)
+            throw std::runtime_error("bench: " + drafts.file + " is a draft model, which drafts one sequence's reply, and --seqs decodes fixed ids");
+    } else {
+        // Opened as generate opens it, its history the depth, the prompt and the reply.
+        const auto history = [&](const infer::LoadedModel& l) {
+            if (from_text) take_text(l);
+            return reach();
+        };
+        loaded = open_model(path, exec, false, exec.threads, drafts.logit_rows(), 0, true, profile ? &devices : nullptr, 0, 0, false, 0, drafts.mark_rows(), drafts.embedded, drafts.file, {},
+                            std::nullopt, {}, true, history);
+    }
+    if (from_text && ids.empty()) take_text(*loaded);
+    drafts.attach(*loaded, exec, false);
     infer::Model& model = *loaded->model;
+    bpe::Tokenizer& tok = *loaded->tok;
     const size_t vocab = model.n_vocab();
-    const std::vector<uint32_t> prompt = bench_ids(12345u, (size_t)P, vocab), gen = bench_ids(777u, (size_t)G, vocab), history = bench_ids(4242u, (size_t)D, vocab);
+    const std::vector<uint32_t> history = from_text ? std::vector<uint32_t>(ids.begin(), ids.begin() + D) : bench_ids(4242u, (size_t)D, vocab);
+    const std::vector<uint32_t> prompt = from_text ? std::vector<uint32_t>(ids.begin() + D, ids.begin() + D + P) : bench_ids(12345u, (size_t)P, vocab);
+    const std::vector<uint32_t> gen = bench_ids(777u, (size_t)G, vocab);
+    const int decode_threads = model.threads_available();
+    ExecOptions quiet = exec;
+    quiet.verbose = false;
     // A cleared history, then the depth's tokens if any, before a timed test starts.
     auto fresh = [&] {
         model.reset();
@@ -1307,13 +1327,34 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
         fresh();
         if (start) start();
         const auto t0 = clock::now();
-        model.prefill(prompt);
+        prefill_turn(model, quiet, prompt, decode_threads, false);
         return (double)P / (ms_since(t0) / 1e3);
     };
     auto pp = [&] { return pp_from({}); };
-    // `start` runs once the decode is set up and before its first pass, so a profile of it leaves out the sequences' prompts.
+    // generate's reply after the depth and the prompt, greedy to `G` tokens; `shown` prints generate's --verbose lines for it, the counters taken from before it.
+    const bool replies = seqs <= 1 && (size_t)D + (size_t)P + (size_t)G <= (size_t)model.context_length();
+    std::vector<uint32_t> before_reply = history;
+    before_reply.insert(before_reply.end(), prompt.begin(), prompt.end());
+    infer::GenParams gp;
+    gp.temp = 0.0f;
+    gp.ignore_eos = true;
+    gp.max_tokens = G;
+    auto reply = [&](bool shown) {
+        const infer::Model::LookupReads reads = model.lookup_reads();
+        const infer::Model::Ahead ahead = model.ahead_passes();
+        fresh();
+        const std::vector<float> logits = prefill_turn(model, shown ? exec : quiet, prompt, decode_threads, false);
+        infer::RNG rng;
+        const auto t0 = clock::now();
+        const auto drafting = drafts.drafting(before_reply);
+        const std::vector<uint32_t> out = infer::generate(model, tok, gp, rng, logits, {}, drafting.get());
+        const double rate = (double)out.size() / (ms_since(t0) / 1e3);
+        if (shown) show_reply(model, out, drafting.get(), reads, ahead);
+        return rate;
+    };
+    // Fixed tokens fed one a step, or with `seqs` a pass one token of each sequence; `start` runs once the decode is set up and before its first pass, so a profile of it leaves out the sequences' prompts.
     // Batched decode clears the one sequence too, so the last prompt's blocks are back in the pool before its sequences take theirs.
-    auto tg = [&](const std::function<void()>& start) {
+    auto tg_forced = [&](const std::function<void()>& start) {
         fresh();
         if (seqs <= 1) {
             if (start) start();
@@ -1323,14 +1364,14 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
         }
         return batched_tg(model, prompt, gen, seqs, start);
     };
-    auto report = [&](const char* what, int n, const std::vector<double>& v) {
+    auto report = [&](const std::string& what, int n, const std::vector<double>& v, int depth) {
         double mean = 0, var = 0;
         for (double x : v) mean += x;
         mean /= (double)v.size();
         for (double x : v) var += (x - mean) * (x - mean);
         const double sd = v.size() > 1 ? std::sqrt(var / (double)(v.size() - 1)) : 0.0;
-        const std::string at = D > 0 ? " @ d" + std::to_string(D) : "";
-        printf("bench: %s%d%s  %8.2f +- %.2f tok/s  (%zu runs)\n", what, n, at.c_str(), mean, sd, v.size());
+        const std::string at = depth > 0 ? " @ d" + std::to_string(depth) : "";
+        printf("bench: %s%d%s  %8.2f +- %.2f tok/s  (%zu runs)\n", what.c_str(), n, at.c_str(), mean, sd, v.size());
     };
     auto quantile = [](std::vector<double> v, double q) {
         std::sort(v.begin(), v.end());
@@ -1339,7 +1380,7 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
         return i + 1 < v.size() ? v[i] + (pos - (double)i) * (v[i + 1] - v[i]) : v[i];
     };
     // With --verbose, each timed repetition's graph runs launched and built over every device (Backend::take_runs), so a build inside a timed repetition shows.
-    std::string pp_runs, tg_runs, untimed;
+    std::string pp_runs, tg_runs, forced_runs, untimed;
     auto runs = [&](std::string& line) {
         size_t launched = 0, built = 0;
         for (const auto& b : loaded->backends) {
@@ -1350,9 +1391,9 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
         line += (line.empty() ? "" : ", ") + std::to_string(launched) + "/" + std::to_string(built);
     };
     pp();
-    tg({});
+    if (replies) reply(false);
     runs(untimed);
-    std::vector<double> ppv, tgv;
+    std::vector<double> ppv, tgv, forced;
     // Each timed prompt's slices (Model::prefill_slices), which a pipelined split chooses by its own measured period, beside that prompt's rate.
     std::string slices;
     for (int r = 0; r < R; r++) {
@@ -1362,22 +1403,42 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
         std::snprintf(rate, sizeof rate, " (%.2f tok/s)", ppv.back());
         slices += (r ? ", " : "") + std::to_string(model.prefill_slices()) + rate;
     }
-    for (int r = 0; r < R; r++) {
-        tgv.push_back(tg({}));
+    for (int r = 0; replies && r < R; r++) {
+        tgv.push_back(reply(exec.verbose && r + 1 == R));
         runs(tg_runs);
     }
-    report("pp", P, ppv);
-    printf("bench: pp%d slices %s\n", P, slices.c_str());
-    if (exec.verbose) printf("bench: pp%d runs launched/built %s\n", P, pp_runs.c_str());
-    report(seqs > 1 ? ("x" + std::to_string(seqs) + " tg").c_str() : "tg", G, tgv);
-    if (exec.verbose) printf("bench: tg%d runs launched/built %s\n", G, tg_runs.c_str());
-    // With the drafter, a round's rollback (docs/SPECULATIVE.md, section 7): after a mark and a verify of kRollbackDrafts drafts, each retract keeping some rows and the decode step after it are timed up to the step's logits.
+    const std::string pp_what = from_text ? "pp" : "pp-synthetic";
+    report(pp_what, P, ppv, D);
+    printf("bench: %s%d slices %s\n", pp_what.c_str(), P, slices.c_str());
+    if (exec.verbose) printf("bench: %s%d runs launched/built %s\n", pp_what.c_str(), P, pp_runs.c_str());
+    if (replies) {
+        report("tg", G, tgv, D + P);
+        if (exec.verbose) printf("bench: tg%d runs launched/built %s\n", G, tg_runs.c_str());
+    } else if (seqs <= 1)
+        printf("bench: tg skipped: the depth, the prompt and %d generated tokens reach %d tokens, past the context of %d\n", G, D + P + G, model.context_length());
+    matrix_record(*loaded);
+    printf("bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed\n");
+    tg_forced({});
+    runs(untimed);
+    for (int r = 0; r < R; r++) {
+        forced.push_back(tg_forced({}));
+        runs(forced_runs);
+    }
+    const std::string forced_what = seqs > 1 ? "x" + std::to_string(seqs) + " tg-forced-batched" : "tg-forced";
+    report(forced_what, G, forced, seqs > 1 ? 0 : D);
+    if (exec.verbose) printf("bench: %s%d runs launched/built %s\n", forced_what.c_str(), G, forced_runs.c_str());
+    // The rollback and the draft phases time a drafter's rows in the model's own passes, which lookup and a draft model do not run.
+    const bool embedded = drafts.embedded && seqs <= 1;
+    if (drafts.proposer && !embedded && seqs <= 1)
+        printf("bench: rollback and draft-phase skipped: they time an embedded drafter's or MTP blocks' rows in the model's passes, not lookup or a draft model\n");
+    // With the drafter, a round's rollback (docs/SPECULATIVE.md, section 7): after a mark and a verify of `rows` tokens, each retract keeping some rows and the decode step after it are timed up to the step's logits.
     // Each repeat takes every rejection position in turn after the same history, and the cost of keeping fewer rows is its difference from keeping all in the same repeat, reported as the median and middle half after one uncounted round.
-    if (drafter && seqs <= 1 && G > (int)kRollbackDrafts + 1 && rollback_reach > (size_t)model.context_length())
-        printf("bench: rollback skipped: the depth, the prompt, the verify's %zu rows and the step after them reach %zu tokens, past the context of %d\n",
-               kRollbackDrafts + 1, rollback_reach, model.context_length());
-    else if (drafter && seqs <= 1 && G > (int)kRollbackDrafts + 1) {
-        const size_t L = (size_t)D + (size_t)P, rows = kRollbackDrafts + 1;
+    const size_t rollback_reach = (size_t)D + (size_t)P + rows + 1;
+    if (embedded && G > (int)rows && rollback_reach > (size_t)model.context_length())
+        printf("bench: rollback skipped: the depth, the prompt, the verify's %zu rows and the step after them reach %zu tokens, past the context of %d\n", rows, rollback_reach,
+               model.context_length());
+    else if (embedded && G > (int)rows) {
+        const size_t L = (size_t)D + (size_t)P;
         const int next = (int)gen[rows];
         std::vector<std::vector<double>> after(rows + 1), recorded(rows + 1);
         std::vector<double> marking;
@@ -1444,10 +1505,11 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
     };
     // With the drafter, a draft's two phases at each draft count up to `--draft-max` (docs/SPECULATIVE.md, section 7), as completed work: the chain of that many drafts, then the verify of the last pick and that many tokens to its logits.
     // Each repeat takes every count in turn after the same history, a count of 0 being the plain step, and the medians are over the repeats after one uncounted round; a profile reads each phase's kernels in one more round.
-    if (drafter && seqs <= 1 && draft_reach > (size_t)model.context_length())
-        printf("bench: draft skipped: the depth, the prompt and a verify of %zu rows reach %zu tokens, past the context of %d\n", drafts.draft_max + 1, draft_reach,
+    const size_t draft_reach = (size_t)D + (size_t)P + drafts.draft_max + 1;
+    if (embedded && draft_reach > (size_t)model.context_length())
+        printf("bench: draft-phase skipped: the depth, the prompt and a verify of %zu rows reach %zu tokens, past the context of %d\n", drafts.draft_max + 1, draft_reach,
                model.context_length());
-    else if (drafter && seqs <= 1 && (size_t)G > drafts.draft_max) {
+    else if (embedded && (size_t)G > drafts.draft_max) {
         const size_t L = (size_t)D + (size_t)P, K = std::min(drafts.draft_max, model.mark_rows() - 1);
         std::vector<std::vector<double>> chain(K + 1), verify(K + 1);
         // The chain is asked of the proposer over the history, as generate asks it, and the verify feeds fixed ids, since a row costs the same whatever token it holds.
@@ -1478,12 +1540,12 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
             }
         const double step = quantile(verify[0], 0.5);
         const std::string at = D > 0 ? " @ d" + std::to_string(D) : "";
-        printf("bench: draft 0%s  a step %.3f ms  (%d runs), the verifies fed the ids", at.c_str(), step, R);
+        printf("bench: draft-phase 0%s  a step %.3f ms  (%d runs), the verifies fed the ids", at.c_str(), step, R);
         for (size_t i = 0; i <= K; ++i) printf(" %u", gen[i]);
         printf("\n");
         for (size_t k = 1; k <= K; ++k) {
             const double v = quantile(verify[k], 0.5);
-            printf("bench: draft %zu%s  chain %.3f ms, verify %.3f ms, %+.3f ms over a step\n", k, at.c_str(), quantile(chain[k], 0.5), v, v - step);
+            printf("bench: draft-phase %zu%s  chain %.3f ms, verify %.3f ms, %+.3f ms over a step\n", k, at.c_str(), quantile(chain[k], 0.5), v, v - step);
         }
     }
     if (profile) {
@@ -1519,7 +1581,7 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
         print_times("pp", (size_t)P);
         print_stages("pp");
         backend::Backend::HostTimes held;
-        tg([&] { clear_times(); model.stage_times(); held = model.host_times(); });
+        tg_forced([&] { clear_times(); model.stage_times(); held = model.host_times(); });
         const backend::Backend::HostTimes now = model.host_times();
         print_times(seqs > 1 ? "batched tg" : "tg", (size_t)G * (size_t)std::max(seqs, 1));
         printf("profile %s: host held per pass %.3f ms on tickets, %.3f for a command slot, %.3f for staging, %.3f writing, %.3f issuing held work\n", seqs > 1 ? "batched tg" : "tg",
@@ -1536,7 +1598,6 @@ int cmd_bench_model(const std::string& path, const ExecOptions& exec, int P, int
         }
 #endif
     }
-    matrix_record(*loaded);
     return 0;
 }
 
@@ -1979,7 +2040,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
                     : "\"The capital of France is\" --top 10\n");
     } else if (command == "bench") {
         const BenchNumbers bench;
-        page << "Measure synthetic kernels or a real model after warm-up.\n\n"
+        page << "Measure synthetic kernels or a real model after warm-up: pp and tg run generate's path.\n\n"
             << "Usage: llmx bench [options]\n"
             << "       llmx bench --model <model.gguf> [options]\n\n"
             << "Benchmark options:\n"
@@ -1993,12 +2054,11 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "  --depth N               History of N tokens, filled untimed, that each test runs after (default: " << bench.depth << ")\n"
             << "                          It counts toward --moe-stream-from's prompt length.\n"
             << "  --profile               Real-model kernel timing on Vulkan, ROCm and CUDA devices, and statistics on Vulkan\n"
-            << "  --drafter D             off, embedded (the MTP block the file carries) or a file\n"
-            << "                          of MTP blocks beside it, never with lookup: load it, run its rows in every\n"
-            << "                          pass, drafting nothing, then time a round's rollback at\n"
-            << "                          each kept row and a draft's chain and verify at each\n"
-            << "                          draft count (default: off)\n"
-            << "  --draft-max N           Most drafts the draft timing takes, 1 to " << infer::spec::kVerifyRows - 1 << " (default: " << BenchDrafter{}.draft_max << ")\n"
+            << "  --file PATH             Prompt text: its first --depth tokens are the history, then\n"
+            << "                          the next --p tokens, or the rest, are the prompt\n"
+            << "  --drafter D             Draft the tg reply as generate drafts (default: off); with\n"
+            << "                          embedded or MTP blocks, also time a rollback and a draft's phases\n"
+            << "  --draft-max N           Most drafts per verify, 1 to " << infer::spec::kMaxDrafts << " (default: " << Drafts{}.draft_max << ")\n"
             << "  --verbose               Each timed repetition's graph runs launched and built\n";
         model_options(false);
         page << "\nExecution options other than --device and --threads apply only with --model.\n"
@@ -2308,9 +2368,9 @@ int main(int argc, char** argv) {
         if (cmd == "bench") {
             BenchNumbers n;
             bool profile = false;
-            std::string drafter = "off";
-            size_t draft_max = BenchDrafter{}.draft_max;
-            std::string model_path, model_only, synthetic_only;   // the first flag given that only a model run reads, and the first only the synthetic bench reads
+            Drafts drafts;
+            bool p_given = false;
+            std::string text, model_path, model_only, synthetic_only;   // the first flag given that only a model run reads, and the first only the synthetic bench reads
             ExecOptions exec;
             GivenFlags given;
             for (int i = 2; i < argc; i++) {
@@ -2319,7 +2379,8 @@ int main(int argc, char** argv) {
                 const std::string_view f = long_spelling(a);
                 if (f == "--size") { n.size = int_arg(argc, argv, i, a, 32); if (synthetic_only.empty()) synthetic_only = a; }
                 else if (f == "--iters") { n.iters = int_arg(argc, argv, i, a, 1); if (synthetic_only.empty()) synthetic_only = a; }
-                else if (f == "--p") n.prompt = count_arg(argc, argv, i, a, 1);
+                else if (f == "--p") { n.prompt = count_arg(argc, argv, i, a, 1); p_given = true; }
+                else if (f == "--file") { text = nonempty_value(argc, argv, i, a, "a path"); if (model_only.empty()) model_only = a; }
                 else if (f == "--n") n.decode = count_arg(argc, argv, i, a, 1);
                 else if (f == "--model") model_path = nonempty_value(argc, argv, i, a, "a path");
                 else if (exec_flag(argc, argv, i, exec, false)) { if (f != "--device" && f != "--threads" && model_only.empty()) model_only = a; }
@@ -2327,8 +2388,7 @@ int main(int argc, char** argv) {
                 else if (f == "--seqs") { n.seqs = int_arg(argc, argv, i, a, 1); if (model_only.empty()) model_only = a; }
                 else if (f == "--depth") { n.depth = count_arg(argc, argv, i, a, 0); if (model_only.empty()) model_only = a; }
                 else if (f == "--profile") { profile = true; if (model_only.empty()) model_only = a; }
-                else if (f == "--drafter") { drafter = flag_value(argc, argv, i, a); if (model_only.empty()) model_only = a; }
-                else if (f == "--draft-max") { draft_max = (size_t)int_arg(argc, argv, i, a, 1, (int)infer::spec::kVerifyRows - 1); if (model_only.empty()) model_only = a; }
+                else if (drafts_flag(argc, argv, i, a, f, drafts)) { if (model_only.empty()) model_only = a; }
                 else if (f == "--verbose") { exec.verbose = true; if (model_only.empty()) model_only = a; }
                 else throw UsageError("unknown flag: " + a);
                 given.take(a, i > at);
@@ -2343,9 +2403,12 @@ int main(int argc, char** argv) {
                 const auto specs = backend::device_specs(exec.device);
                 if (std::find(specs.begin(), specs.end(), "cpu") != specs.end()) throw UsageError("--profile times the kernels of Vulkan, ROCm and CUDA devices, not the CPU");
             }
-            const BenchDrafter drafts = bench_drafter(drafter, draft_max);
-            Drafts::check_draft_max(given, bool(drafts));
-            if (!model_path.empty()) return cmd_bench_model(model_path, exec, n.prompt, n.decode, n.repeats, profile, n.seqs, n.depth, drafts);
+            drafts.check(given);
+            // Batched decode feeds fixed ids, so it takes neither a text nor a drafter that drafts a reply.
+            if (n.seqs > 1 && !text.empty()) throw UsageError("--file times generate's path on one sequence; --seqs decodes fixed ids");
+            if (n.seqs > 1 && (drafts.proposer || drafts.lookup_first)) throw UsageError("--drafter lookup drafts one sequence's reply; --seqs decodes fixed ids");
+            if (!model_path.empty())
+                return cmd_bench_model(model_path, text, exec, text.empty() || p_given ? n.prompt : 0, n.decode, n.repeats, profile, n.seqs, n.depth, drafts);
             return cmd_bench(n.size, n.iters, exec.threads, n.prompt, n.decode, exec.device);
         }
         std::cerr << "unknown command: " << cmd << "\n";

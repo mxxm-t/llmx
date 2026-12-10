@@ -35,13 +35,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
-- Qwen4-35B-A3B Q8_0 `serve` decodes single requests 3.1% faster (145.0 to 149.5 tok/s) on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
+- Qwen4-35B-A3B Q8_0 decodes 3% faster at 2k to 17k tokens on two MI50s, and `serve` 13% and 33% faster at 4 and 8 requests ([GPU](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 `serve` decodes one request about 4% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
-
-- Qwen4-35B-A3B MTP decode runs 2.6 to 4.9% faster on two MI50s by keeping in-run D2D copies in cached graph runs ([GPU](docs/src/backends-gpu.md)).
-
-- Bit-exact sparse attention vector and merge kernels on ROCm speed up Qwen4-35B-A3B serve by 1.3 to 5.4% end-to-end ([GPU](docs/src/backends-gpu.md)).
-
 - `--lookup-storage auto` moves a lookup table to host memory where it would unbalance the layer split ([split](docs/MULTI-DEVICE.md#placement-and-balance)).
 - `--lookup-storage auto` keeps a table the GPUs cannot hold in host memory where it fits ([usage](docs/USAGE.md)).
 - Qwen4-35B-A3B Q8_0 decodes 6 to 11% faster at 2k-16k depth on two MI50s via one-launch cooperative top-k selection ([GPU kernels](docs/src/backends-gpu.md)).
@@ -133,7 +128,6 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A request paused inside a block on a hybrid model and evicted to host memory comes back without recomputing its history ([Server](docs/SERVER.md)).
 - `serve` drafting no longer switches itself off after a slow pass ([server](docs/SERVER.md)).
 - A DeepSeek-V4.1 DFly2 sidecar on a tensor group is refused at load, before any output, not at the first draft ([USAGE](docs/USAGE.md)).
-
 - Loading a Hugging Face directory with assembled tensors no longer registers 16 copies of its largest one ([loader](docs/src/inference-load.md)).
 - `bench --model --seqs N` no longer runs out of device memory at long prompts ([CLI](docs/src/cli-main.md)).
 - An idle `serve` no longer holds its lock while it takes host cache memory ahead, which kept new requests waiting up to 42 s ([server](docs/src/server.md)).

@@ -5561,123 +5561,261 @@ __device__ __forceinline__ void hc_mix_q8(const HcMix& a, const HcRows* jn) {
     }
 #endif
 }
-// Two to gpu_shape::kHcQ8Rows columns of hc_mix_q8's mix on two grid barriers, each with hc_mix<1>'s bits: a down row a wave held in registers across the columns, a block an output twin block of each stream of every column.
-// The blocks past the down blocks take the columns' stream roles in turn, each injecting a pending join with llmx_inject_streams' expression before it norms; inlined into its entry, with no call or scratch (docs/src/backends-gpu.md).
-__device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* blk, const float* gin, float* xw) {
+struct HcQ8Unpacked { int4 q; float d; };
+struct HcQ8Raw { QWords<4> t4; unsigned tv; };
+__device__ __forceinline__ HcQ8Unpacked hc_q8_unpack(const unsigned* w, unsigned bd, unsigned hl) {
+    const unsigned start = bd * kQ8 + 18u * hl, sh = start & 2u, s0 = sh + 2u * (1u - hl), wi = start >> 2;
+    const QWords<4> t4 = *(const QWords<4>*)(w + wi);
+    const unsigned tv = w[wi + 3u + (hl == 0u || sh ? 1u : 0u)];
+    const bool next = s0 == 4u;
+    const unsigned u0 = next ? t4.y : t4.x, u1 = next ? t4.z : t4.y, u2 = next ? t4.w : t4.z, u3 = next ? tv : t4.w, n = s0 & 3u;
+    const int own = (int)(t4.x >> (8u * sh)) & 0xffff;
+    const int partner = pair_lane(own);
+    return {{(int)byte_align(u1, u0, n), (int)byte_align(u2, u1, n), (int)byte_align(u3, u2, n), (int)byte_align(tv, u3, n)},
+            __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)))};
+}
+__device__ __forceinline__ HcQ8Unpacked hc_q8_unpack_raw(const HcQ8Raw& r, unsigned hl, unsigned sh, unsigned s0) {
+    const bool next = s0 == 4u;
+    const unsigned u0 = next ? r.t4.y : r.t4.x, u1 = next ? r.t4.z : r.t4.y, u2 = next ? r.t4.w : r.t4.z, u3 = next ? r.tv : r.t4.w, n = s0 & 3u;
+    const int own = (int)(r.t4.x >> (8u * sh)) & 0xffff;
+    const int partner = pair_lane(own);
+    return {{(int)byte_align(u1, u0, n), (int)byte_align(u2, u1, n), (int)byte_align(u3, u2, n), (int)byte_align(r.tv, u3, n)},
+            __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)))};
+}
+__device__ __forceinline__ float hc_q8_dot_fma(const HcQ8Unpacked& w, int4 xq, float xd, float acc) {
+    int s = word_dot(w.q.x, xq.x, 0, dot8{});
+    s = word_dot(w.q.y, xq.y, s, dot8{});
+    s = word_dot(w.q.z, xq.z, s, dot8{});
+    s = word_dot(w.q.w, xq.w, s, dot8{});
+    return fmaf(w.d * xd, (float)s, acc);
+}
+__device__ __forceinline__ float hc_q8_dot(const HcQ8Unpacked& w, int4 xq, float xd) {
+    int s = word_dot(w.q.x, xq.x, 0, dot8{});
+    s = word_dot(w.q.y, xq.y, s, dot8{});
+    s = word_dot(w.q.z, xq.z, s, dot8{});
+    s = word_dot(w.q.w, xq.w, s, dot8{});
+    return (w.d * xd) * (float)s;
+}
+__device__ __forceinline__ float hc_block_sum(float v, float* lds) {
+    lds[threadIdx.x] = v;
+    lds_sync();
+    block_tree<kThreads>(lds);
+    lds_sync();
+    const float r = lds[0];
+    lds_sync();
+    return r;
+}
+// Two to gpu_shape::kHcQ8Rows columns of hc_mix_q8's mix on two split grid barriers, each with hc_mix<1>'s bits (docs/src/backends-gpu.md).
+__device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restrict__ blk, const float* __restrict__ gin, float* __restrict__ xw) {
 #if GPU_WAVE == 64
-    constexpr unsigned H = 4, C = gpu_shape::kHcQ8Cols, LQ = gpu_shape::kHcQ8Low;
+    constexpr unsigned H = 4, LQ = gpu_shape::kHcQ8Low;
     constexpr int NS = 8;   // 256 blocks at dim 2048
     __shared__ float lds[kThreads];
-    __shared__ __attribute__((aligned(16))) signed char lq[C][LQ];
-    __shared__ float ld[C][LQ / 32];
+    __shared__ __attribute__((aligned(16))) signed char lq[4][LQ];
+    __shared__ float ld[4][LQ / 32];
+    __shared__ float gl[4][H][32];
     const unsigned G = gridDim.x, B = blockIdx.x, t = threadIdx.x, lane = t % 64, wv = t / 64;
-    const unsigned E = a.dim, L = a.lowr, R = H * E, N = a.cols, blocks = R / 32, DB = (L + kThreads / 64 - 1) / (kThreads / 64), roles = H * N;
+    const unsigned E = a.dim, L = a.lowr, R = H * E, N = a.cols, blocks = R / 32, r16 = R / 16;
+    const unsigned DB = (L + kThreads / 64 - 1) / (kThreads / 64), nb = E / 32, roles = H * N;
     const unsigned wave = B * (kThreads / 64) + wv;
-    const bool down = B < DB && wave < L, stream = B >= DB;
-    // Each thread reads one line of the cold code into L2, held until the first barrier waits for every load anyway.
-    const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_hc_mix_q8c_stop, B + G * t, 1024u);
-    HalfLoads<NS, 1> dl;
-    if (down) {
-        const unsigned* w[1] = {(const unsigned*)(a.down + (unsigned long long)wave * blocks * kQ8)};
-        dl.load(w, lane >> 1, blocks, lane & 1);
-    }
-    // A stream role s0 joins and norms stream s0 % 4 of column s0 / 4, its x, normed and twin rows at s0 * E.
-#pragma unroll 1
-    for (unsigned s0 = B - DB; stream && s0 < roles; s0 += G - DB) {
-        const float* xs = a.x + s0 * E;
-        const float* ws = a.norm_w + (s0 % H) * E;
-        float xv[kHcJoinA], nw[kHcJoinA];
+    const bool down_block = B < DB, down = down_block && wave < L, up = B < nb;
+    if (down_block) {
+        if (wv == 0) grid_arrive(a.bar);
+        const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_hc_mix_q8c_stop, B + G * t, 1024u);
+        HcQ8Unpacked dl[NS];
+        if (down) {
+            const unsigned* __restrict__ w = (const unsigned*)(a.down + (unsigned long long)wave * blocks * kQ8);
+            const unsigned hl = lane & 1u, bd0 = lane >> 1;
+            const unsigned start0 = bd0 * kQ8 + 18u * hl, sh = start0 & 2u, s0 = sh + 2u * (1u - hl), wi0 = start0 >> 2;
+            const unsigned tv_off = 3u + (hl == 0u || sh ? 1u : 0u);
+            const unsigned* __restrict__ wp = w + wi0;
+            HcQ8Raw raw[NS];
 #pragma unroll
-        for (unsigned k = 0; k < kHcJoinA; ++k) {
-            const unsigned i = t + k * kThreads;
-            if (i < E) xv[k] = xs[i], nw[k] = ws[i];
+            for (unsigned s = 0; s < (unsigned)NS; ++s) {
+                const bool ok = bd0 + s * 32u < blocks;
+                const unsigned* __restrict__ p_s = ok ? (wp + s * (32u * kQ8 / 4u)) : w;
+                raw[s] = {*(const QWords<4>*)p_s, p_s[ok ? tv_off : 0u]};
+            }
+            schedule_barrier();
+#pragma unroll
+            for (unsigned s = 0; s < (unsigned)NS; ++s) dl[s] = hc_q8_unpack_raw(raw[s], hl, sh, s0);
         }
-        if (blk) {
-            const float wgt = 2.0f * (1.0f / (1.0f + expf(-(gin[s0] / (float)H))));
+        code_keep(pf);
+        if (wv == 0) grid_wait(a.bar, G);
+        acquire_sync();
+        // Phase 2 (down): dot unpacked down weights against L1-cached column pairs.
+        if (down) {
+            const int4* __restrict__ nq4 = (const int4*)a.nq;
+            const float* __restrict__ ndp = a.nd;
+            float* __restrict__ lowp = a.low;
+            const unsigned bd0 = lane >> 1;
+#pragma unroll 1
+            for (unsigned c0 = 0; c0 < N; c0 += 2u) {
+                const unsigned c1 = c0 + 1u < N ? c0 + 1u : c0;
+                const int4* __restrict__ q0 = nq4 + c0 * r16;
+                const int4* __restrict__ q1 = nq4 + c1 * r16;
+                const float* __restrict__ d0 = ndp + c0 * blocks;
+                const float* __restrict__ d1 = ndp + c1 * blocks;
+                float acc0 = 0.0f, acc1 = 0.0f;
+#pragma unroll
+                for (unsigned s = 0; s < (unsigned)NS; ++s) {
+                    const bool ok = bd0 + s * 32u < blocks;
+                    const unsigned qi = ok ? (lane + s * 64u) : 0u;
+                    const unsigned di = ok ? (bd0 + s * 32u) : 0u;
+                    const int4 x0 = q0[qi], x1 = q1[qi];
+                    const float f0 = d0[di], f1 = d1[di];
+                    if (ok) {
+                        acc0 = hc_q8_dot_fma(dl[s], x0, f0, acc0);
+                        acc1 = hc_q8_dot_fma(dl[s], x1, f1, acc1);
+                    }
+                }
+                const float v0 = wave_sum(acc0), v1 = wave_sum(acc1);
+                if (lane == 0u) {
+                    const float s0 = v0 * a.scale, s1 = v1 * a.scale;
+                    lowp[c0 * L + wave] = s0 / (1.0f + expf(-s0));
+                    if (c0 + 1u < N) lowp[c1 * L + wave] = s1 / (1.0f + expf(-s1));
+                }
+            }
+        }
+        // Barrier 2 (down): commit a.low and arrive; dl dies at the closing brace before up weights load.
+        stores_sync();
+        if (wv == 0) grid_arrive(a.bar);
+    } else {
+        // Phase 1 (stream): optional pending inject, RMSNorm, and int8 twin with restricted pointers.
+        float* __restrict__ normed_p = a.normed;
+        signed char* __restrict__ nq_p = a.nq;
+        float* __restrict__ nd_p = a.nd;
+        float* __restrict__ rr_p = a.rr;
+        const float* __restrict__ x_p = a.x;
+        const float* __restrict__ nw_p = a.norm_w;
+#pragma unroll 1
+        for (unsigned s0 = B - DB; s0 < roles; s0 += G - DB) {
+            const float* __restrict__ xs = x_p + s0 * E;
+            const float* __restrict__ ws = nw_p + (s0 % H) * E;
+            float xv[kHcJoinA], nw[kHcJoinA];
 #pragma unroll
             for (unsigned k = 0; k < kHcJoinA; ++k) {
                 const unsigned i = t + k * kThreads;
-                if (i < E) xv[k] = fmaf(blk[(s0 / H) * E + i], wgt, xv[k]), xw[s0 * E + i] = xv[k];
+                if (i < E) xv[k] = xs[i], nw[k] = ws[i];
+            }
+            if (blk) {
+                const float wgt = 2.0f * (1.0f / (1.0f + expf(-(gin[s0] / (float)H))));
+                const float* __restrict__ bp = blk + (s0 / H) * E;
+                float* __restrict__ xwp = xw + s0 * E;
+#pragma unroll
+                for (unsigned k = 0; k < kHcJoinA; ++k) {
+                    const unsigned i = t + k * kThreads;
+                    if (i < E) xv[k] = fmaf(bp[i], wgt, xv[k]), xwp[i] = xv[k];
+                }
+            }
+            float s = 0.0f;
+#pragma unroll
+            for (unsigned k = 0; k < kHcJoinA; ++k)
+                if (t + k * kThreads < E) s = fmaf(xv[k], xv[k], s);
+            const float r = 1.0f / sqrtf(hc_block_sum(s, lds) / (float)E + a.eps);
+            if (t == 0) rr_p[s0] = r;
+            float v[kHcJoinA], am[kHcJoinA];
+#pragma unroll
+            for (unsigned k = 0; k < kHcJoinA; ++k) v[k] = t + k * kThreads < E ? xv[k] * (r * nw[k]) : 0.0f;
+            twin_amax_n(v, am);
+#pragma unroll
+            for (unsigned k = 0; k < kHcJoinA; ++k) {
+                const unsigned i = t + k * kThreads, e = s0 * E + i;
+                if (i < E) {
+                    float d;
+                    normed_p[e] = v[k];
+                    nq_p[e] = (signed char)twin_code8(v[k], am[k], d);
+                    if ((i & 31u) == 0u) nd_p[e / 32u] = d;
+                }
             }
         }
-        float s = 0.0f;
-#pragma unroll
-        for (unsigned k = 0; k < kHcJoinA; ++k)
-            if (t + k * kThreads < E) s = fmaf(xv[k], xv[k], s);
-        const float r = 1.0f / sqrtf(block_sum<kThreads>(s, lds) / (float)E + a.eps);
-        if (t == 0) a.rr[s0] = r;
-        float v[kHcJoinA], am[kHcJoinA];
-#pragma unroll
-        for (unsigned k = 0; k < kHcJoinA; ++k) v[k] = t + k * kThreads < E ? xv[k] * (r * nw[k]) : 0.0f;
-        twin_amax_n(v, am);
-#pragma unroll
-        for (unsigned k = 0; k < kHcJoinA; ++k) {
-            const unsigned i = t + k * kThreads, e = s0 * E + i;
-            if (i < E) {
-                float d;
-                a.normed[e] = v[k];
-                a.nq[e] = (signed char)twin_code8(v[k], am[k], d);
-                if (e % 32 == 0) a.nd[e / 32] = d;
-            }
-        }
-    }
-    code_keep(pf);
-    hc_bar(a.bar, G);
-    if (stream) {
+        stores_sync();
+        if (wv == 0) grid_arrive(a.bar);
+        if (wv == 0) grid_wait(a.bar, G);
+        acquire_sync();
+        // Barrier 2 (stream): stream blocks write no a.low, so arrive immediately and spread injg across all stream blocks beside down and up.
+        if (wv == 0) grid_arrive(a.bar);
 #pragma unroll 1
         for (unsigned s0 = B - DB; s0 < roles; s0 += G - DB) {
             const unsigned c = s0 / H, so = s0 % H;
-            lds[t] = hc_chain(a.inj + (unsigned long long)so * R, a.normed + c * R, t, R, 0.0f);
-            __syncthreads();
-            for (int h = kThreads / 2; h > 0; h >>= 1) {
-                if ((int)t < h) lds[t] = lds[t] + lds[t + h];
-                __syncthreads();
-            }
-            if (t == 0) a.injg[s0] = lds[0];
-        }
-    } else {
-        // A down wave sums its held row against each column in turn.
-#pragma unroll 1
-        for (unsigned c = 0; c < N; ++c)
-            if (down) hc_q8_low<NS>(a, dl, a.nq + c * R, a.nd + c * blocks, a.low + c * L + wave, lane, blocks);
-    }
-    const unsigned p = lane % 16, tm = lane / 16, ublocks = L / 32, urow = ublocks * kQ8, nb = E / 32;
-    const bool up = B < nb;
-    const unsigned ob = tm * E + B * 32 + wv * kHcUpHeld;
-    HalfLoads<1, kHcUpHeld> ul;
-    if (up) {
-        const unsigned* w[kHcUpHeld];
-#pragma unroll
-        for (int j = 0; j < kHcUpHeld; ++j) w[j] = (const unsigned*)(a.up + (unsigned long long)(ob + (unsigned)j) * urow);
-        ul.load(w, p >> 1, ublocks, p & 1);
-    }
-    hc_bar(a.bar, 2 * G);
-    if (up) {
-        const unsigned d = B * 32 + t % 32;
-        // The gates of a column go through half of lds, so a column's writes never meet the mix still reading the column before it.
-        static_assert(H * 32 <= kThreads / 2, "a column's gates fit half of lds");
-        float nn[H];
-        // An up lane twins the low rows of C columns into LDS at a time, then runs them in turn.
-#pragma unroll 1
-        for (unsigned c0 = 0; c0 < N; c0 += C) {
-            const unsigned n = N - c0 < C ? N - c0 : C;
-            for (unsigned i = t; i < L * n; i += kThreads) {
-                const unsigned c = i / L, k = i % L;
-                const float y = a.low[c0 * L + i];
-                (void)twin_value<signed char, 127>(y, twin_amax(y), lq[c] + k, ld[c] + k / 32, (int)(k % 32));
-            }
-            __syncthreads();
-#pragma unroll 1
-            for (unsigned c = c0; c < c0 + n; ++c) {
+            const float* nv = a.normed + c * R;
+            if ((R % 256u == 0u) && (((unsigned long long)a.inj | (unsigned long long)nv) & 15ull) == 0ull) {
                 if (wv == 0) {
-#pragma unroll
-                    for (unsigned s = 0; s < H; ++s) nn[s] = a.normed[c * R + s * E + d];
+                    const float val = hc_chain_f4(a.inj + (unsigned long long)so * R, nv, R, lane);
+                    if (lane == 0u) a.injg[s0] = val;
                 }
-                hc_q8_mix(a, ul, lq[c - c0], ld[c - c0], lds + (c & 1) * (kThreads / 2), nn, c * R + ob, c * E + d, t);
+            } else {
+                const float tot = hc_block_sum(hc_chain(a.inj + (unsigned long long)so * R, nv, t, R, 0.0f), lds);
+                if (t == 0u) a.injg[s0] = tot;
             }
         }
     }
-    __syncthreads();
+    if (up) {
+        const unsigned p = lane & 15u, tm = lane >> 4, ublocks = L / 32u, urow = ublocks * kQ8;
+        const unsigned ob = tm * E + B * 32u + wv * (unsigned)kHcUpHeld, d = B * 32u + (lane & 31u);
+        const bool p_ok = (p >> 1) < ublocks;
+        HcQ8Unpacked ul[kHcUpHeld];
+        if (p_ok) {
+            const unsigned bd = p >> 1, hl = p & 1u;
+            const unsigned start0 = bd * kQ8 + 18u * hl, sh = start0 & 2u, s0 = sh + 2u * (1u - hl), wi0 = start0 >> 2;
+            const unsigned tv_off = 3u + (hl == 0u || sh ? 1u : 0u);
+            HcQ8Raw uraw[kHcUpHeld];
+#pragma unroll
+            for (unsigned j = 0; j < (unsigned)kHcUpHeld; ++j) {
+                const unsigned* __restrict__ wp = (const unsigned*)(a.up + (unsigned long long)(ob + j) * urow) + wi0;
+                uraw[j] = {*(const QWords<4>*)wp, wp[tv_off]};
+            }
+            schedule_barrier();
+#pragma unroll
+            for (unsigned j = 0; j < (unsigned)kHcUpHeld; ++j) ul[j] = hc_q8_unpack_raw(uraw[j], hl, sh, s0);
+        }
+        if (wv == 0) grid_wait(a.bar, 2 * G);
+        acquire_sync();
+        // Phase 3 (up + mix): twin up to 4 columns of a.low into LDS, dot unpacked ul once per column, then mix all n columns in parallel across waves.
+#pragma unroll 1
+        for (unsigned c0 = 0; c0 < N; c0 += 4u) {
+            const unsigned n = N - c0 < 4u ? N - c0 : 4u;
+            for (unsigned i = t; i < L * n; i += kThreads) {
+                const unsigned ci = i / L, k = i % L;
+                const float y = a.low[c0 * L + i];
+                (void)twin_value<signed char, 127>(y, twin_amax(y), lq[ci] + k, ld[ci] + k / 32u, (int)(k & 31u));
+            }
+            lds_sync();
+#pragma unroll 1
+            for (unsigned ci = 0; ci < n; ++ci) {
+                const unsigned c = c0 + ci;
+                const int4 xq = p_ok ? ((const int4*)lq[ci])[p] : int4{0, 0, 0, 0};
+                const float xd = p_ok ? ld[ci][p >> 1] : 0.0f;
+                float gv[kHcUpHeld];
+#pragma unroll
+                for (unsigned j = 0; j < (unsigned)kHcUpHeld; ++j)
+                    gv[j] = wave_sum((p_ok ? hc_q8_dot(ul[j], xq, xd) : 0.0f) + 0.0f, 8);
+                if (p == 0u) {
+                    float* __restrict__ gp = a.gates + c * R + ob;
+                    *(float4*)(gp + 0u) = make_float4(gv[0], gv[1], gv[2], gv[3]);
+                    *(float4*)(gp + 4u) = make_float4(gv[4], gv[5], gv[6], gv[7]);
+                    *(float4*)(&gl[ci][tm][wv * (unsigned)kHcUpHeld + 0u]) = make_float4(gv[0], gv[1], gv[2], gv[3]);
+                    *(float4*)(&gl[ci][tm][wv * (unsigned)kHcUpHeld + 4u]) = make_float4(gv[4], gv[5], gv[6], gv[7]);
+                }
+            }
+            lds_sync();
+            if (wv < n && lane < 32u) {
+                const unsigned c = c0 + wv;
+                float sum = 0.0f;
+#pragma unroll
+                for (unsigned s = 0; s < H; ++s) {
+                    const float nn = a.normed[c * R + s * E + d];
+                    sum = fmaf(nn, 1.0f / (1.0f + expf(-gl[wv][s][lane])), sum);
+                }
+                const float v = sum / (float)H, am = twin_amax(v);
+                const unsigned o = c * E + d;
+                a.out[o] = v;
+                if (a.oq) (void)twin_value<signed char, 127>(v, am, a.oq + o, a.od + o / 32u, (int)lane);
+            }
+            if (c0 + 4u < N) lds_sync();
+        }
+    }
+    lds_sync();
     if (t == 0 && atomicAdd(a.bar + 1, 1u) == G - 1) {
         atomicExch(a.bar, 0u);
         atomicExch(a.bar + 1, 0u);
@@ -5695,34 +5833,6 @@ GPU_CODE_STOP(llmx_hc_join_q8_stop)
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q8c(HcRows a) { hc_mix_q8c(a.m, a.blk, a.gin, a.xw); }
 GPU_CODE_STOP(llmx_hc_mix_q8c_stop)
 
-namespace {
-struct HcQ8Unpacked { int4 q; float d; };
-__device__ __forceinline__ HcQ8Unpacked hc_q8_unpack(const unsigned* w, unsigned bd, unsigned hl) {
-    const unsigned start = bd * kQ8 + 18u * hl, sh = start & 2u, s0 = sh + 2u * (1u - hl), wi = start >> 2;
-    const QWords<4> t4 = *(const QWords<4>*)(w + wi);
-    const unsigned tv = w[wi + 3u + (hl == 0u || sh ? 1u : 0u)];
-    const bool next = s0 == 4u;
-    const unsigned u0 = next ? t4.y : t4.x, u1 = next ? t4.z : t4.y, u2 = next ? t4.w : t4.z, u3 = next ? tv : t4.w, n = s0 & 3u;
-    const int own = (int)(t4.x >> (8u * sh)) & 0xffff;
-    const int partner = pair_lane(own);
-    return {{(int)byte_align(u1, u0, n), (int)byte_align(u2, u1, n), (int)byte_align(u3, u2, n), (int)byte_align(tv, u3, n)},
-            __half2float(__ushort_as_half((unsigned short)(hl ? partner : own)))};
-}
-__device__ __forceinline__ float hc_q8_dot_fma(const HcQ8Unpacked& w, int4 xq, float xd, float acc) {
-    int s = word_dot(w.q.x, xq.x, 0, dot8{});
-    s = word_dot(w.q.y, xq.y, s, dot8{});
-    s = word_dot(w.q.z, xq.z, s, dot8{});
-    s = word_dot(w.q.w, xq.w, s, dot8{});
-    return fmaf(w.d * xd, (float)s, acc);
-}
-__device__ __forceinline__ float hc_q8_dot(const HcQ8Unpacked& w, int4 xq, float xd) {
-    int s = word_dot(w.q.x, xq.x, 0, dot8{});
-    s = word_dot(w.q.y, xq.y, s, dot8{});
-    s = word_dot(w.q.z, xq.z, s, dot8{});
-    s = word_dot(w.q.w, xq.w, s, dot8{});
-    return (w.d * xd) * (float)s;
-}
-} // namespace
 // Wide multi-row Q8_0 hyper-connection prep (16 to 128 columns): optional pending inject, RMSNorm and int8 twin, one block per (column, stream).
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_hc_wide_prep(HcRows r) {
 #if GPU_WAVE == 64

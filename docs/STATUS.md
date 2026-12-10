@@ -23,6 +23,36 @@
 
 - **Left:** nothing; ready for landing.
 
+## Fast multi-column Q8_0 hyper-connection mix `llmx_hc_mix_q8c` (2026-12-10, branch perf/hc-mix-q8c-fast on main b8a6a1664)
+
+- **Goal:** eliminate redundant Q8_0 weight unpacks, blocking grid barriers, barrier-blocking scalar `injg`, and serial wave-0 column mixes in `llmx_hc_mix_q8c` (`2..15` columns) so multi-request `serve` (`c2`/`c4`, `het2`, `samp4`) and MTP speculative verification (`N=4`) run faster on gfx906 with identical bits.
+- **Done:**
+  - Moved `HcQ8Unpacked`/`hc_q8_unpack`/`hc_q8_dot_fma`/`hc_q8_dot` above `hc_mix_q8c` and added two-pass `HcQ8Raw` + `hc_q8_unpack_raw` with `schedule_barrier()` so `dl[0..7]` and `ul[0..7]` each issue all 16 HBM loads in one pipelined burst before unpacking once (branchless-address loads, `dl` scope released before `ul`, dropping `vgpr_count` from `110` to `81`, `0` VGPR spills, `0` scratch, `vmcnt(0)` from `32` to `28`, `s_barrier` from `19` to `15`).
+  - Replaced `hc_bar` with split grid barriers (`grid_arrive`/`grid_wait`/`acquire_sync`): down blocks arrive at barrier 1 immediately to overlap `dl` load+unpack with stream RMSNorm (`hc_block_sum` over `lds_sync` and `__restrict__` pointers), and stream blocks arrive at barrier 2 immediately after barrier 1 to spread `hc_chain_f4` `injg` (`wv == 0` per role, with `hc_chain` fallback) across all stream blocks beside down and up.
+  - Down blocks dot unpacked `dl` against L1-cached column pairs (`c0 += 2`); up blocks twin up to 4 columns of `low` into LDS, write `a.gates` with 16-byte `float4` stores, and mix all `n <= 4` columns in parallel across waves with one `lds_sync`.
+  - Updated `docs/src/backends-gpu.md` and `CHANGELOG.md`.
+- **Unit, ISA and identity checks:** `tests/rocm_isa.py` PASS (gfx906 `int16.hipfb` and `int16dot.hipfb`, prefetch to `llmx_hc_mix_q8c_stop`, `0` scratch, `0` VGPR spills); MI50 `llmx-backend-rocm-test twins` PASS (bit-for-bit across `hyper_mix_bits` shapes, `1..16` rows, and folded pending inject); build host `dead-code` and `docs` PASS; Qwen4-35B-A3B Q8_0 (`rocm:0,rocm:1`, `--tensor-width 2 --dtype int8`, 128 greedy tokens) SHA-256 `8e5bb2db251dceb6` identical across M/C/B on `plain`, `mtp3`, and `lookup3` (9/9), and `BIT-EXACT=True` on all 54/54 `QZFAIR1` checks.
+- **Timing** (Qwen4-35B-A3B Q8_0, two MI50s `renderD134+135`, `--tensor-width 2 --dtype int8`, `TIMING_LANE=1`, 3 rotated rounds `M/C/B`, `C/B/M`, `B/M/C` against detached `main b8a6a1664` `0.2.1+gb8a6a1664505` `sha256=a1f765fe...`, same-file `int16.gpu` layout control `4a204e6f5` `0.2.1+g4a204e6f5b16` `sha256=e85b2ee3...`, candidate `0.2.1+g557839672c03` `sha256=a6bffc0e...`, `loadavg=6..13`; only a comment line and docs changed after `557839672`):
+
+  | mode / cell | main (tok/s) | control (tok/s) | candidate (tok/s) | vs main | vs control | rounds B>M / B>C |
+  |---|---:|---:|---:|---:|---:|---|
+  | `plain c1` (512 tok, sanity) | 144.9 | 144.8 | 144.3 | -0.41% | -0.35% | 0/3 / 0/3 |
+  | `plain c2` (512 tok) | 212.1 | 211.7 | 219.4 | +3.44% | +3.64% | 3/3 / 3/3 |
+  | `plain c2` (1024 tok) | 208.3 | 208.2 | 215.4 | +3.41% | +3.46% | 3/3 / 3/3 |
+  | `plain c4` (1024 tok) | 291.1 | 301.5 | 302.7 | +3.98% | +0.40% | 3/3 / 2/3 |
+  | `plain c4` (2048 tok) | 308.7 | 308.7 | 324.8 | +5.22% | +5.22% | 3/3 / 3/3 |
+  | `plain samp4` (1024 tok) | 290.2 | 290.3 | 304.2 | +4.82% | +4.79% | 3/3 / 3/3 |
+  | `plain het2` (512 tok) | 197.6 | 197.6 | 203.7 | +3.09% | +3.09% | 3/3 / 3/3 |
+  | `mtp3 c1` (512 tok) | 150.8 | 150.4 | 155.5 | +3.12% | +3.39% | 3/3 / 3/3 |
+  | `mtp3 c2` (512 tok) | 209.5 | 209.3 | 216.4 | +3.29% | +3.39% | 3/3 / 3/3 |
+  | `mtp3 c2` (1024 tok) | 205.9 | 205.9 | 212.8 | +3.35% | +3.35% | 3/3 / 3/3 |
+  | `mtp3 c4` (1024 tok) | 287.3 | 288.1 | 295.5 | +2.85% | +2.57% | 3/3 / 3/3 |
+  | `mtp3 c4` (2048 tok) | 304.6 | 304.8 | 320.3 | +5.15% | +5.09% | 3/3 / 3/3 |
+  | `mtp3 samp4` (1024 tok) | 289.5 | 289.7 | 303.7 | +4.91% | +4.83% | 3/3 / 3/3 |
+  | `mtp3 het2` (512 tok) | 195.2 | 195.0 | 200.9 | +2.92% | +3.03% | 3/3 / 3/3 |
+
+- **Left:** ready for landing review; next stream fuses multi-row `group_take` into `llmx_hc_mix_q8c` (`llmx_hc_join_q8c`) to eliminate `llmx_group_sum` before multi-column hyper-mix.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

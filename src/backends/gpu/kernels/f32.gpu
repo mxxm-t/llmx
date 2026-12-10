@@ -6506,7 +6506,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_kv_index_scores_tile
                     if (!((i >> j) & 1u)) break;
                     p = add_ordered(stack[k][j], p);
                 }
-                const unsigned lvl = __builtin_ctz(~i);
+                const unsigned lvl = (unsigned)__ffs((int)~i) - 1u;
                 if (lvl < 5u) stack[k][lvl] = p;
                 else score[k] = add_ordered(score[k], p < 0.0f ? 0.0f : p);
             }
@@ -9561,7 +9561,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_delta_step_split(
                 float a = fmaf(v0, v0, 0.0f) + fmaf(v1, v1, 0.0f);
 #pragma unroll
                 for (int h = 32; h > 0; h >>= 1) a += shuffle_down(a, h);
-                const float rr = 1.0f / sqrtf(__shfl(a, 0) / (float)vd + A.neps);
+                const float rr = 1.0f / sqrtf(shuffle_lane(a, 0) / (float)vd + A.neps);
                 const float z0 = A.z[o + lane], z1 = A.z[o + lane + 64u];
                 const float g0 = A.sig ? 1.0f / (1.0f + expf(-z0)) : z0 / (1.0f + expf(-z0));
                 const float g1 = A.sig ? 1.0f / (1.0f + expf(-z1)) : z1 / (1.0f + expf(-z1));
@@ -9658,7 +9658,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step_row(De
         float a = fmaf(xv0, xv0, 0.0f) + fmaf(xv1, xv1, 0.0f);
 #pragma unroll
         for (int h = 32; h > 0; h >>= 1) a += shuffle_down(a, h);
-        const float rr = 1.0f / sqrtf(__shfl(a, 0) / (float)vd + A.neps);
+        const float rr = 1.0f / sqrtf(shuffle_lane(a, 0) / (float)vd + A.neps);
         const float g0 = A.sig ? 1.0f / (1.0f + expf(-zz0)) : zz0 / (1.0f + expf(-zz0));
         const float g1 = A.sig ? 1.0f / (1.0f + expf(-zz1)) : zz1 / (1.0f + expf(-zz1));
         const float val0 = xv0 * (rr * nw0) * g0, val1 = xv1 * (rr * nw1) * g1;
@@ -9697,7 +9697,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step_row(De
         int lastv = 0;
         __threadfence();
         if (lane == 0u) lastv = atomicAdd(cnt, 1u) == v_heads / k_heads - 1u;
-        lastv = __shfl(lastv, 0);
+        lastv = shuffle_lane(lastv, 0);
         if (lastv) __threadfence();
         if (lastv && lane == 0u) *cnt = 0u;
         if (lastv) {

@@ -62,6 +62,8 @@ template <typename T> __device__ __forceinline__ auto shuffle_xor(T v, int m, in
 template <typename T> __device__ __forceinline__ auto shuffle_down(T v, int d) { return __shfl_down(v, d); }
 template <typename T> __device__ __forceinline__ auto shuffle_down(T v, int d, int width) { return __shfl_down(v, d, width); }
 template <typename T> __device__ __forceinline__ auto shuffle_up(T v, int d, int width) { return __shfl_up(v, d, width); }
+// v of lane l, a lane each lane may choose.
+template <typename T> __device__ __forceinline__ auto shuffle_lane(T v, int l) { return __shfl(v, l); }
 // The integer sum over each aligned group of W lanes, which every lane of the group returns.
 template <int W> __device__ __forceinline__ int segment_sum(int v) {
     for (int o = W / 2; o > 0; o >>= 1) v += __shfl_xor(v, o, W);
@@ -310,6 +312,9 @@ template <typename T, typename W> LLMX_PORT_BITS T port_word_as(W w) {
 #define GPU_WAVE 32
 #define GPU_DOT4 1
 #define GPU_DELTA_STATE_LATE 0
+// The delta step kernels state loads and stores, plain under CUDA until nontemporal ones are measured there.
+#define GPU_STATE_LOAD(p) (*(p))
+#define GPU_STATE_STORE(v, p) (*(p) = (v))
 
 #define LLMX_FULL_WARP 0xffffffffu
 __device__ __forceinline__ unsigned lane_index() {
@@ -323,6 +328,7 @@ template <typename T> __device__ __forceinline__ auto shuffle_xor(T v, int m, in
 template <typename T> __device__ __forceinline__ auto shuffle_down(T v, int d) { return __shfl_down_sync(LLMX_FULL_WARP, v, d); }
 template <typename T> __device__ __forceinline__ auto shuffle_down(T v, int d, int width) { return __shfl_down_sync(segment_lanes(width), v, d, width); }
 template <typename T> __device__ __forceinline__ auto shuffle_up(T v, int d, int width) { return __shfl_up_sync(segment_lanes(width), v, d, width); }
+template <typename T> __device__ __forceinline__ auto shuffle_lane(T v, int l) { return __shfl_sync(LLMX_FULL_WARP, v, l); }
 // a + b: CUDA's adds give one canonical NaN, so the operand order cannot change a sum's bits.
 __device__ __forceinline__ float add_ordered(float a, float b) { return a + b; }
 // Before sm_80, which lacks redux.sync, a segment's sum is a shuffle tree, the same exact integer sum.

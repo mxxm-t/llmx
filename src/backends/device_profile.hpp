@@ -75,8 +75,7 @@ struct DeviceProfile {
     // Waves per compute unit a decode row call must launch at four rows a cluster before it takes four (rows_a_cluster).
     // ROCm's two- to sixteen-column builds take it as is (with narrow int8 half-block builds taking row_four_waves_narrow), Vulkan's one-column builds times their kernel's class (docs/VULKAN.md, Kernels).
     uint32_t row_four_waves_per_cu = 8;
-    // Waves per compute unit a narrow (2- to 4-column) int8 Q8_0 half-block decode call must launch at four rows a wave before ROCm's row_build takes four.
-    // On an MI50 the two-row builds use 45-60 VGPRs (4-5 waves/SIMD) against 64-80 (3-4 waves/SIMD) for four rows, so keeping two rows up to 32 waves a compute unit (7680 rows) improves CU occupancy on 2048-6144-row projections while wide heads keep four rows (docs/STATUS.md).
+    // Waves per compute unit a 2- to 4-column int8 Q8_0 half-block decode call must launch at four rows before row_build takes four (docs/src/backends-device_profile.md).
     uint32_t row_four_waves_narrow = 8;
     // Waves per compute unit a one-column 16-bit Q8_0 call must keep at eight or four rows a wave before ROCm takes its walk build (kernels/int16.gpu, q8_0_walk); 32 was where the walk stopped winning at Inkling-2-Mini's expert shapes on an MI50.
     uint32_t row_walk_waves_per_cu = 32;

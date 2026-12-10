@@ -53,6 +53,30 @@
 
 - **Left:** ready for landing review; next stream fuses multi-row `group_take` into `llmx_hc_mix_q8c` (`llmx_hc_join_q8c`) to eliminate `llmx_group_sum` before multi-column hyper-mix.
 
+## Raise MI50 narrow (2- to 4-column) Q8_0 half8 4-row wave threshold (`row_four_waves_narrow = 32`) (2026-12-10, branch perf/half8-w32 on main 322d131e0)
+
+- **Goal:** improve 2- to 4-column concurrent and MTP-verify Q8_0 int8 decode throughput on MI50 (`gfx906`) without regressing `c1` or prefill and keeping bit-exact outputs.
+- **Root cause:** `llmx_q8_0_half8_4_r4` uses 80 VGPRs (3 waves/SIMD) and `half8_2_r4` uses 64 VGPRs (4 waves/SIMD), whereas the two-row builds `half8_4` (60 VGPRs, 4 waves/SIMD) and `half8_2` (45 VGPRs, 5 waves/SIMD) launch twice as many waves per compute unit. At the default `row_four_waves_per_cu = 8` (1,920 rows on a 60-CU MI50), 2,048- to 6,144-row projections switched to `_r4` and suffered CU occupancy and wave-tail losses (`2,048` rows = 128 WGs, 8-CU tail; `6,144` rows = 384 WGs, 24-CU tail), while wide LM-head projections (`124,160` rows) benefit from `_r4`.
+- **Done:** added `DeviceProfile::row_four_waves_narrow = 8` (set to `32` on the `MI60 / MI50` `HIP` profile row in `src/backends/device_profile.hpp`, i.e., 7,680 rows on 60 CUs); updated `row_build` in `src/backends/gpu/backend_core.hpp` to read `row_four_waves_narrow` for `form == 2 && build <= 2` (2- to 4-column int8 Q8_0 half-block builds); extended `q8_columns_bits_at` in `tests/twin_checks.hpp` to verify both `edge` and `edge_narrow` boundaries and bit-exact outputs; updated `docs/src/backends-device_profile.md`, `docs/TESTS.md`, and `CHANGELOG.md`.
+- **Checked:**
+  - Full `llmx-backend-rocm-test` on `renderD135` (`d69356027`): **PASS** (including `q8_columns_bits` at both `edge = 1920` and `edge_narrow = 7680`).
+  - 128-token greedy ID check on Qwen4-35B-A3B Q8_0 (`rocm:0,rocm:1`, `--tensor-width 2 --dtype int8`, `renderD134+135`) in `plain`, `mtp3`, and `lookup3`: identical SHA-256 (`8e5bb2db251dceb6`) across `M`, `C`, and `B`; `pp2048` prefill level (`M` `3051.71 tok/s` / `712 ms` vs `B` `3051.25 tok/s` / `712 ms`, identical hash `7f1be265ea40eb9a`).
+  - `dead-code` and `docs` pass on the build host.
+- **Timing** (Qwen4-35B-A3B Q8_0, two MI50s, `--tensor-width 2 --dtype int8 --max-seqs 4 --kv-tokens 40960`, 3 rotated rounds `M C B` / `C B M` / `B M C` of `QZFAIR1` `test_qwen4_batch.py`, `TIMING_LANE=1`; `plain` on `renderD130+131`, `mtp3` with `mtp-Qwen4-35B-A3B-Q8_0.gguf --draft-max 3` on `renderD134+135`; `M` `0.2.1+g322d131e04fe` sha `f2cf6e8a`, same-file `device_profile.hpp`+`backend_core.hpp` layout control `C` `0.2.1+g13891afebe56` sha `07236418`, candidate `B` `0.2.1+gd693560277cf` sha `b501d60a`, code-identical to HEAD outside docs/comment; `BIT-EXACT=True` in 54/54 checks):
+
+  | mode / cell | R1 M/C/B (tok/s) | R2 M/C/B (tok/s) | R3 M/C/B (tok/s) | 3-round median M / C / B | B vs M / vs C |
+  |---|---|---|---|---|---|
+  | `plain` `c1` | 149.6 / 149.9 / 150.4 | 150.2 / 150.2 / 150.0 | 150.3 / 150.3 / 150.0 | 150.2 / 150.2 / 150.0 | -0.13% / -0.13% |
+  | `plain` `c2` | 207.7 / 207.6 / 211.5 | 207.3 / 207.1 / 211.2 | 207.4 / 207.4 / 210.8 | 207.4 / 207.4 / 211.2 | +1.83% / +1.83% |
+  | `plain` `c4` | 306.3 / 309.3 / 313.8 | 308.6 / 308.5 / 313.3 | 308.7 / 309.0 / 313.3 | 308.6 / 309.0 / 313.3 | +1.52% / +1.39% |
+  | `plain` `samp4` | 288.6 / 292.0 / 294.1 | 290.1 / 289.8 / 294.1 | 289.3 / 289.5 / 293.6 | 289.3 / 289.8 / 294.1 | +1.66% / +1.48% |
+  | `plain` `het2` | 197.6 / 197.7 / 200.9 | 197.5 / 196.9 / 200.5 | 197.4 / 197.2 / 200.5 | 197.5 / 197.2 / 200.5 | +1.52% / +1.67% |
+  | `mtp3` `c1` | 149.6 / 151.1 / 152.2 | 154.7 / 152.5 / 155.5 | 154.4 / 151.8 / 155.3 | 154.4 / 151.8 / 155.3 | +0.58% / +2.31% |
+  | `mtp3` `c2` | 204.5 / 204.5 / 207.7 | 205.7 / 204.9 / 209.3 | 205.3 / 205.4 / 207.6 | 205.3 / 204.9 / 207.7 | +1.17% / +1.37% |
+  | `mtp3` `c4` | 304.2 / 305.8 / 309.5 | 306.1 / 302.5 / 307.8 | 306.1 / 302.9 / 307.3 | 306.1 / 302.9 / 307.8 | +0.56% / +1.62% |
+  | `mtp3` `samp4` | 282.6 / 289.0 / 284.4 | 285.9 / 285.7 / 282.8 | 289.2 / 286.2 / 291.2 | 285.9 / 286.2 / 284.4 | -0.52% / -0.63% |
+  | `mtp3` `het2` | 195.3 / 195.1 / 198.8 | 195.8 / 193.5 / 198.7 | 195.9 / 195.5 / 199.1 | 195.8 / 195.1 / 198.8 | +1.53% / +1.90% |
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

@@ -25,6 +25,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `bench --model` times the path `generate` runs, with a prompt `--file` and any drafter ([usage](docs/USAGE.md)).
 - Qwen4 with MTP reads 8k and 16k prompts 28% to 30% faster on two MI50s, keeping 2048-row prefill ([qwen4exp](docs/src/model-arch-qwen4exp.md)).
 - Multi-row Q8_0 MoE decode reads exact BF16 router and gate copies on MI50 with identical bits ([GPU backend](docs/src/backends-gpu.md)).
+- FP8 (F8_E4M3) files on CUDA decode 2 to 4 requests at once 2 to 4 times faster, with the same bits per row ([timings](docs/DEVICE-TUNING.md)).
 
 ### Fixed
 

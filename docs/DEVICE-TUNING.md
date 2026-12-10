@@ -1550,3 +1550,46 @@ The encode rows of B are bit-identical to A for all three images (host load 20 t
 | 1080p, 1296 | 1080.3 | 866.7 | 959.0 | 0.90 |
 
 | `route_bf16` (`llmx_moe_step_route_j4_bf16` over a BF16 copy, `docs/src/backends-gpu.md`, BF16 route copy) | one row, width 2048, 256 outputs: a decode row's F32 router and its row gate, both BF16-exact | `llmx_moe_step_route_j4` | gfx906: 17.44 to 14.88 us a launch alone; in the model 17.61 us a call (main) and 17.49 (layout control) to 15.67 us; Qwen4-35B-A3B Q8_0, two MI50s, tw2, int8, `bench --profile` tg8 over 4 rounds in a Latin square, device time a token 10131.7 (main) and 10036.0 (control) to 9951.4 us, tg8 125.74 and 125.27 to 128.66 tok/s, pp512 level, greedy ids identical (`docs/STATUS.md`, Qwen4 router reads a BF16 copy) |
+
+## F8_E4M3 decode columns on CUDA: compiled code (2026-12-10, perf/cuda-f8-columns on ec49c9239)
+
+Measured on the build, toolkit 12.9, sm_86, from the ptxas report and `cuobjdump -sass` of the f32 module; the device run's tok/s are in the next section.
+The build tree carried `fix/cuda-delta-split-build` and `fix/cuda-half8-16y-spill` on top of each arm, which main ec49c9239 needs to compile and to pass `cuda-sass`.
+
+| kernel | wave holds | registers | stack frame, spill (bytes) | batched loop (instructions) | FFMA | weight words, scales (LDG 32-bit) | X loads (LDG 128-bit) | instructions per multiply-add | per decoded code |
+|---|---|---|---|---|---|---|---|---|---|
+| `llmx_matmul_f8_e4m3` (one row, unchanged) | 4 outputs by 1 row | 164 | 0, 0 | 3810 | 128 | 32, 16 | 8 | 29.8 | 29.8 |
+| `llmx_matmul_cols_few_f8_e4m3` | 2 outputs by 2 rows | 180 | 0, 0 | 1991 | 128 | 16, 8 | 16 | 15.6 | 31.1 |
+| `llmx_matmul_cols_many_f8_e4m3` | 1 output by 4 rows | 172 | 0, 0 | 1091 | 128 | 8, 4 | 32 | 8.5 | 34.1 |
+
+- The batched loop is `kF8Batch` = 4 steps of 256 inputs; none of the three has an LDL or STL, and the single-step loops take 963, 517 and 294 instructions for 32 FFMA.
+- The decode is the loop: about 30 instructions a weight code in all three (LOP3 962, 480 and 240; FMUL 401, 208 and 104; I2FP 128, 64 and 32; HADD2 128, 64 and 32), so sharing a decoded word across G rows of X divides the instructions a multiply-add by nearly G.
+  The remaining cost a code grows by 4% and 14% as the wave carries more chains.
+- `llmx_matmul_f8_e4m3`'s SASS is identical to main's, and on ROCm the `.text` of the f32, int16 and int16dot code objects is identical to main's on all 13 targets, since the two entries are CUDA-only.
+- Not tried: 2 outputs by 4 rows (16 chains of 8 lanes; the 2 by 2 build is already at 180 registers) and a table decode in place of the arithmetic one.
+
+## F8_E4M3 decode columns on CUDA: tok/s on two RTX 3090s (2026-12-10, perf/cuda-f8-columns on ec49c9239)
+
+One device run on two RTX 3090s (sm_86, driver 620.70.06, default clocks), the change `0.3.0+ga5d84738f684` against main `0.3.0+g2b8a22f72a1d`, both built with the two fix picks the compiled-code section above names.
+Serving: `serve --max-seqs 4 --ctx-size 24576`, 256 tokens after prompts of about 512 tokens at 1, 2 and 4 requests and one of about 15.4k tokens at 1, two rounds in the order main, change, change, main on the same prompts, the median decode tok/s of a request; the streamed text of every request is equal between the arms in all 17 cells.
+Bench: `bench --p 512 --n 64 --r 2 --seqs N --profile`, the batched decode tok/s of all sequences.
+The 8B runs on `cuda:0`, the 27B on `cuda:0,cuda:1 --tensor-width 2`, both at dtype auto (f16); the monitor saw no process beside the server, the client and the test.
+
+| model | cell | main tok/s | change tok/s | change / main |
+|---|---|---|---|---|
+| Qwen3-8B-FP8 | serve c1, a request (2 rounds) | 55.13, 54.22 | 54.51, 54.19 | -1.1%, -0.1% |
+| Qwen3-8B-FP8 | serve c1, 15.4k prompt | 43.62 | 43.21 | -0.9% |
+| Qwen3-8B-FP8 | serve c2, a request | 13.70, 13.55 | 47.44, 49.71 | 3.5x, 3.7x |
+| Qwen3-8B-FP8 | serve c4, a request | 10.26, 10.00 | 33.60, 33.25 | 3.3x, 3.3x |
+| Qwen3-8B-FP8 | bench 2 sequences | 25.43 | 100.61 | 3.96x |
+| Qwen3-8B-FP8 | bench 4 sequences | 48.87 | 144.30 | 2.95x |
+| Qwen3-8B-FP8 | bench prompt 512 | 911.72, 908.96 | 909.86, 906.62 | -0.2%, -0.3% |
+| Qwen3.8-27B-FP8, width 2 | serve c1, a request | 30.23, 30.02 | 30.04, 29.93 | -0.6%, -0.3% |
+| Qwen3.8-27B-FP8, width 2 | serve c2, a request | 7.90, 7.62 | 27.69, 28.47 | 3.5x, 3.7x |
+| Qwen3.8-27B-FP8, width 2 | serve c4, a request | 8.53, 7.65 | 17.01, 17.34 | 2.0x, 2.3x |
+| Qwen3.8-27B-FP8, width 2 | bench 2 sequences | 15.19 | 57.12 | 3.76x |
+| Qwen3.8-27B-FP8, width 2 | bench prompt 512 | 430.92 | 431.25 | +0.1% |
+
+- Path witness from the profile: main runs decode rows of two and four through `llmx_matmul_rows_f8_e4m3`, 661 and 684 ms of the 8B bench's device time, which settles that main's decode columns did not take the tile; the change runs `llmx_matmul_cols_few_f8_e4m3` (154 ms) at two and `llmx_matmul_cols_many_f8_e4m3` (215 ms) at four, and on the 27B 121 ms a card against 530.
+- A single request runs `llmx_matmul_f8_e4m3`, whose SASS is the same in both arms, so its -0.1 to -1.1% is code layout, inside the band `AGENTS.md` (Principles) describes.
+- Main's decode at two requests is below its one-request rate on both models, since every decode row ran the rows kernel on its own; the change puts the 8B's 2-request rate at 0.9 of one request's and its 4-request total at 2.5 times one request's.

@@ -2937,6 +2937,112 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_rows_f8_e4m3(
                                                                                 unsigned long long nrows, int add, const float* grid, unsigned long long shift) {
     exact_rows<ExactF8>(W, X, Y, nin, nout, nrows, add, ExactF8{{}, W, grid, nin, (unsigned)shift});
 }
+// U steps of f8_cols: every weight word and scale loads before the first product, and a word's four codes are decoded once for the G rows of X.
+template <int R, int G, int U>
+__device__ __forceinline__ void f8_cols_steps(const float* (&gr)[R], const unsigned char* (&rows)[R], const float* (&x)[G], unsigned u, float (&s)[R * G][kThreads / kWave]) {
+    constexpr int J = kThreads / kWave;
+    unsigned a[U][R][J / 4];
+    float sc[U][R];
+#pragma unroll
+    for (int q = 0; q < U; ++q) {
+        const unsigned v = u + (unsigned)q * kThreads;
+#pragma unroll
+        for (int r = 0; r < R; ++r) {
+            sc[q][r] = gr[r][v / quant::F8_E4M3_SCALE_INPUTS];
+#pragma unroll
+            for (int k = 0; k < J / 4; ++k) a[q][r][k] = ((const unsigned*)rows[r])[(v + 4 * k) / 4];
+        }
+    }
+    schedule_barrier();
+#pragma unroll
+    for (int q = 0; q < U; ++q)
+#pragma unroll
+        for (int k = 0; k < J / 4; ++k) {
+            const unsigned v = u + (unsigned)q * kThreads + 4 * k;
+            float4 b[G];
+#pragma unroll
+            for (int g = 0; g < G; ++g) b[g] = ((const float4*)x[g])[v / 4];
+#pragma unroll
+            for (int r = 0; r < R; ++r) {
+                const float4 w = f8_values(a[q][r][k], sc[q][r]);
+#pragma unroll
+                for (int g = 0; g < G; ++g) {
+                    float* z = s[r * G + g] + 4 * k;
+                    z[0] = fmaf(w.x, b[g].x, z[0]), z[1] = fmaf(w.y, b[g].y, z[1]), z[2] = fmaf(w.z, b[g].z, z[2]), z[3] = fmaf(w.w, b[g].w, z[3]);
+                }
+            }
+        }
+}
+// The F8_E4M3 column build: R outputs by G rows of X a wave, each (output, row) the bits of f8_wave's output on that row alone, its lanes, chains, step order and tree; outputs and rows past the call repeat the last and are not written.
+// It takes the call's first matrix, since a scaled weight has a launch of its own (backend_core.hpp, exact_columns), and counts a row's units in 32 bits (on_columns).
+template <int R, int G>
+__device__ __forceinline__ void f8_cols(const ColsCall& c, const float* X, unsigned long long nin, unsigned long long nrows, int add, const float* grid, unsigned shift) {
+    constexpr int J = kThreads / kWave, P = R * G;
+    const unsigned char* W = c.w[0];
+    float* Y = c.y[0];
+    const unsigned long long nout = c.nout[0];
+    const int t = threadIdx.x % kWave;
+    const unsigned long long o0 = ((unsigned long long)blockIdx.x * (kThreads / kWave) + threadIdx.x / kWave) * R, b0 = (unsigned long long)blockIdx.y * G;
+    if (o0 >= nout || b0 >= nrows) return;
+    const ExactF8 d{{}, W, grid, nin, shift};
+    if ((nin % 4 | (unsigned long long)W % 4 | (unsigned long long)X % 16) != 0) {
+        for (int g = 0; g < G; ++g)
+            for (int r = 0; r < R; ++r)
+                if (o0 + r < nout && b0 + g < nrows) exact_row<ExactF8>(W, X + (b0 + g) * nin, Y + (b0 + g) * nout, nin, o0 + r, add, d);
+        return;
+    }
+    const unsigned n = (unsigned)nin, full = n / kThreads, first = (unsigned)J * t;
+    const unsigned char* rows[R];
+    const float* gr[R];
+    const float* x[G];
+    ExactF8 e[R];
+    float s[P][J];
+#pragma unroll
+    for (int r = 0; r < R; ++r) {
+        rows[r] = W + (o0 + r < nout ? o0 + r : nout - 1) * nin;
+        e[r] = bound(d, rows[r]);
+        gr[r] = e[r].g;
+    }
+#pragma unroll
+    for (int g = 0; g < G; ++g) x[g] = X + (b0 + g < nrows ? b0 + g : nrows - 1) * nin;
+#pragma unroll
+    for (int q = 0; q < P; ++q)
+#pragma unroll
+        for (int j = 0; j < J; ++j) s[q][j] = 0.0f;
+    unsigned m = 0;
+    for (; m + kF8Batch <= full; m += kF8Batch) f8_cols_steps<R, G, kF8Batch>(gr, rows, x, first + m * kThreads, s);
+    for (; m < full; ++m) f8_cols_steps<R, G, 1>(gr, rows, x, first + m * kThreads, s);
+#pragma unroll
+    for (int q = 0; q < P; ++q) {
+#pragma unroll
+        for (int j = 0; j < J; ++j)
+            if (first + j + full * kThreads < n) s[q][j] = e[q / G].step(rows[q / G], x[q % G], first + j + full * kThreads, s[q][j]);
+#pragma unroll
+        for (int h = kThreads / 2; h >= J; h >>= 1)
+#pragma unroll
+            for (int j = 0; j < J; ++j) s[q][j] += shuffle_down(s[q][j], h / J, kWave);
+#pragma unroll
+        for (int h = J / 2; h > 0; h >>= 1)
+#pragma unroll
+            for (int j = 0; j < h; ++j) s[q][j] += s[q][j + h];
+        const unsigned long long o = o0 + q / G, b = b0 + q % G;
+        if (t == 0 && o < nout && b < nrows) {
+            float* out = Y + b * nout + o;
+            *out = add ? *out + s[q][0] : s[q][0];
+        }
+    }
+}
+// F8_E4M3's column builds, two rows then three or more (backend_core.hpp, kColsGridShapes), which take the grid and row shift after the column call's arguments; the CUDA modules alone hold them, so a HIP device keeps llmx_matmul_rows_f8_e4m3.
+#if defined(__CUDA_ARCH__)
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_cols_few_f8_e4m3(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, unsigned long long nrows, unsigned, int add,
+                                                                                    const float* grid, unsigned long long shift) {
+    f8_cols<2, 2>(c, X, nin, nrows, add, grid, (unsigned)shift);
+}
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_cols_many_f8_e4m3(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, unsigned long long nrows, unsigned, int add,
+                                                                                     const float* grid, unsigned long long shift) {
+    f8_cols<1, 4>(c, X, nin, nrows, add, grid, (unsigned)shift);
+}
+#endif
 extern "C" __global__ void llmx_gather_f8_e4m3(float* dst, const unsigned char* table, const unsigned* ids, unsigned long long width, unsigned nrows, const float* grid,
                                                unsigned long long shift) {
     const unsigned long long i = blockIdx.y, j = (unsigned long long)blockIdx.x * kThreads + threadIdx.x;

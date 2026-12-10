@@ -1152,6 +1152,77 @@ void write_flash_http(const std::filesystem::path& directory) {
 
 }   // namespace
 
+namespace {
+
+// On a feeding device backend, a server with a never-paying proposer keeps a second slot and runs fed decode passes once the policy rests.
+void fed_with_resting_drafter(const gguf::GGUFModel& file, const bpe::Tokenizer& tok, uint32_t vocab) {
+    struct DeviceWide final : Wide {
+        bool is_cpu() const override { return false; }
+    };
+    struct NeverKeep final : infer::spec::Proposer {
+        uint32_t vocab = 0;
+        void draft(infer::Sequence*, const std::vector<uint32_t>& h, size_t k, std::vector<uint32_t>& out, const infer::spec::ImageRows& = {}) override {
+            out.assign(k, (h.back() + 1) % vocab);
+        }
+        bool on_device() const override { return false; }
+    };
+    auto make_dev = [&](size_t mark_slots, size_t mark_rows) {
+        infer::PlacementRequest req;
+        req.names = {"device 0"};
+        infer::ModelOptions opt;
+        opt.kv_tokens = 1024;
+        opt.mark_slots = mark_slots;
+        opt.mark_rows = mark_rows;
+        opt.argmax_rows = 32;
+        std::vector<backend::BackendPtr> bs{std::make_shared<DeviceWide>()};
+        return std::move(infer::place_model(infer::gguf_weights(file), std::move(bs), req, opt).model);
+    };
+    const std::vector<uint32_t> prompt = prompt_of(11, 16, vocab);
+    server::SampleParams sp;
+    sp.temp = 0;
+    sp.ignore_eos = true;
+    sp.max_tokens = 128;
+
+    auto m_plain = make_dev(0, 0);
+    require(m_plain->feeds(), "fed_with_resting_drafter: plain model does not feed");
+    server::Scheduler::Stats st_plain;
+    std::vector<uint32_t> ids_plain;
+    {
+        server::Scheduler sched(*m_plain, tok, 1, 4, 0);
+        std::thread runner([&] { sched.run(); });
+        auto req = sched.submit(prompt, sp);
+        for (const auto& t : drain(*req)) ids_plain.push_back(t.id);
+        st_plain = sched.stats();
+        sched.stop();
+        runner.join();
+    }
+
+    auto m_draft = make_dev(2, 16);
+    require(m_draft->feeds(), "fed_with_resting_drafter: drafting model does not feed");
+    NeverKeep prop;
+    prop.vocab = vocab;
+    double clk = 0.0;
+    server::Scheduler::Stats st_draft;
+    std::vector<uint32_t> ids_draft;
+    {
+        server::Scheduler sched(*m_draft, tok, 1, 4, 0, false, 0, &prop, 3, /*priced=*/true, {}, 0, [&] { clk += 10.0; return clk; });
+        std::thread runner([&] { sched.run(); });
+        auto req = sched.submit(prompt, sp);
+        for (const auto& t : drain(*req)) ids_draft.push_back(t.id);
+        st_draft = sched.stats();
+        sched.stop();
+        runner.join();
+    }
+    require(ids_draft == ids_plain, "fed_with_resting_drafter: reply differs from drafter-less server");
+    require(st_plain.fed > 100 && st_draft.fed > 50,
+            "fed_with_resting_drafter: fed passes plain=" + std::to_string(st_plain.fed) + " draft=" + std::to_string(st_draft.fed));
+    require(st_draft.argmax_ids >= 100, "fed_with_resting_drafter: argmax_ids=" + std::to_string(st_draft.argmax_ids));
+    std::cout << "server-spec: fed decode with resting drafter: plain fed=" << st_plain.fed << ", draft fed=" << st_draft.fed
+              << ", argmax_ids=" << st_draft.argmax_ids << std::endl;
+}
+
+} // namespace
+
 int main(int argc, char** argv) {
     try {
         if (argc == 3 && std::string(argv[1]) == "--write-flash-http") {
@@ -1257,6 +1328,7 @@ int main(int argc, char** argv) {
         columns_to_likelier(on(q8, [] { return cpus(1); }), on(q8, [] { return wide(1); }, 8, 0, 4, 15), q8_tok, q8_vocab);
         timed_phases(on(hybrid, [] { return cpus(1); }, 4), on(hybrid, [] { return wide(1); }, 4, 0, 4, kDraftMax + 1, true), embedded, hybrid_tok, hybrid_vocab,
                      "a timed scheduler, the hybrid model with its embedded drafter");
+        fed_with_resting_drafter(q8, q8_tok, q8_vocab);
         cancelled_in_flight(q8, q8_tok, q8_vocab, lookup, false, 8, "Q8_0 with lookup");
         cancelled_in_flight(hybrid, hybrid_tok, hybrid_vocab, embedded, true, 4, "the hybrid model with its embedded drafter");
         std::cout << "server-spec: " << checks << " checks pass\n";

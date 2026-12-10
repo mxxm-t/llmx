@@ -47,7 +47,7 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
     double ready_ms = drafting ? drafting->policy.now_ms() : 0.0;   // when the last step_ahead gave its id
     const auto plain_next = [&](bool completing_plain = false) {
         if (!drafting) return true;
-        return drafting->policy.plain_next(drafting->record, drafting->proposer->after_lookup(), completing_plain);
+        return drafting->policy.plain_next(drafting->record, drafting->proposer->after_lookup(), completing_plain ? 1 : 0, 0);
     };
     while (going) {
         // y is the last pick, not yet fed.

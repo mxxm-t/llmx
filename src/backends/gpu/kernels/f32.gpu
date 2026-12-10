@@ -6565,7 +6565,7 @@ extern "C" __global__ void llmx_moe_group(const unsigned* ids, unsigned* tab, un
 // The indexer (backend.hpp, select_kv and pool_kv), Vulkan's design (kv_index_pool.comp, kv_index_scores_tile.comp, kv_index_select.comp and kv_index_select_wide.comp at 424ea29f3) with the CPU's order where one value is formed.
 // A view's auxiliary blocks hold, each of block_floats, its tokens' raw rows (rows_floats) and then a pooled row a complete group.
 
-// A block a complete group first + blockIdx.x from position `skip` (KVView::first): its raw rows summed times 1 / compression, RMS-normed against w, the first 2 * half values rotated at the group's position, into its pooled row.
+// A block a complete group first + blockIdx.x from position `skip` (KVView::first): its raw rows summed times 1 / compression, RMS-normed against w, its first 2 * half values rotated, into its pooled row.
 // With `streams` positions a group (GroupPositions) a pair turns at the one its stream names, counted from group `base`, else at the group's first token; the row sits in the slot its last token falls in (pooled_slot).
 extern "C" __global__ void llmx_kv_index_pool(float* aux, const float* w, const float* cs, const float* sn, const int* blocks, const unsigned* gpos, const unsigned char* of,
                                               unsigned first, unsigned base, unsigned dim, unsigned half, unsigned compression, unsigned bt, unsigned long long block_floats,

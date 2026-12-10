@@ -332,6 +332,15 @@ inline std::vector<size_t> Model::abort_pass(ExecContext& ctx, size_t slot) {
     return later;
 }
 
+inline void Model::fed_pass(ExecContext& ctx, size_t from_slot, size_t to_slot, BatchEntry* entries, size_t n, size_t base, bool replies) {
+    if (!feeds()) throw std::logic_error("inference: a fed pass on a model that takes no fed passes");
+    for (size_t i = 0; i < n; ++i) {
+        entries[i].argmax = true;
+        entries[i].fed_slot = from_slot;
+    }
+    begin_pass(ctx, to_slot, entries, n, base, replies);
+}
+
 // The pass after `y` is in flight (recorded here, or ahead by the call before); with `more`, the pass after it is recorded fed its argmax on the device before that id is read.
 // A failure abandons the pass after `y` and the pass it feeds, so the history ends where the call found it.
 inline uint32_t Model::step_ahead(uint32_t y, uint32_t skip, const float** row, bool more) {
@@ -352,8 +361,7 @@ inline uint32_t Model::step_ahead(uint32_t y, uint32_t skip, const float** row, 
         // The pass ahead takes a position past the pass in flight, where the context has one.
         const bool argmax = argmax_pass(ctx, cur);
         if (argmax && more && history(seq_) < positions_) {
-            e.fed_slot = cur;
-            begin_pass(ctx, 1 - cur, &e, 1, 1 - cur);
+            fed_pass(ctx, cur, 1 - cur, &e, 1, 1 - cur);
             run_pass_stage(ctx, 1 - cur, 0);
             ahead_ = 1 - cur;
             ++ahead_count_.recorded;

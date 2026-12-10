@@ -375,7 +375,7 @@ public:
             throw std::runtime_error("server: " + std::to_string(p) + " passes in flight need a layer split over several devices, each running its layers whole; this placement runs one at a time");
         passes_ = p;
         // One stage that feeds keeps a second slot, for a decode pass fed its ids on the device behind the one in flight (docs/SERVER.md, Fed decode).
-        if (!passes && p == 1 && !proposer_ && model_.feeds() && !model_.stage_on_host(0)) p = 2;
+        if (!passes && p == 1 && model_.feeds() && !model_.stage_on_host(0)) p = 2;
         // A pass carries at most draft_rows draft rows beside a row a decoding request and a ubatch of prompt rows, each draft row wanting its logits.
         const size_t drafts = draft_rows_;
         for (;; --p) {
@@ -1237,10 +1237,11 @@ private:
         }
         for (size_t w = 0; w < o.wanting.size(); ++w) {
             const Request& r = *o.wanting[w];
-            if (r.job_ || !device_pick(r) || r.cancel_.load() || !r.finish_pending_.empty() || r.fed_void_ || !r.verify_.empty() || o.rows[w] != 1 ||
+            if (r.job_ || !device_pick(r) || r.cancel_.load() || !r.finish_pending_.empty() || r.fed_void_ || !r.verify_.empty() || r.chained_at_ != SIZE_MAX || o.rows[w] != 1 ||
                 std::find(active.begin(), active.end(), o.wanting[w]) == active.end() || (int)r.gen_.size() + 2 > r.params_.max_tokens ||
                 !kGrowth.step(pools_, r.params_.until_limit, true, r.seq_.length(), r.need_).empty())
                 return;
+            if (proposer_ && !policy_.plain_next(r.record_, proposer_->after_lookup(), o.fed ? 1 : 0, 1)) return;
         }
         Slot& f = slots_[k];
         entries_.clear();
@@ -1252,9 +1253,7 @@ private:
         for (size_t w = 0; w < o.wanting.size(); ++w) {
             Request& r = *o.wanting[w];
             infer::BatchEntry e{&r.seq_, &r.last_id_, 1, true};
-            e.argmax = true;
             e.skip = argmax_skip(r);
-            e.fed_slot = s;
             e.fed_row = o.first_row[w];
             entries_.push_back(e);
             f.from.push_back(r.seq_.length());
@@ -1263,7 +1262,7 @@ private:
         f.decoders = f.want = o.wanting.size();
         f.base = take_rows(logit_rows_, k, f.want);
         if (f.base == logit_rows_.size) throw std::logic_error("server: no logits rows for a fed pass");
-        model_.begin_pass(ctx_, k, entries_.data(), entries_.size(), f.base, true);
+        model_.fed_pass(ctx_, s, k, entries_.data(), entries_.size(), f.base, true);
         price(f);
         f.pieces = 0;
         f.pieces_host_ms = 0;
@@ -1764,7 +1763,7 @@ private:
         const double since_retired = last.any ? ms_since(last.at) - last.chain_ms : std::numeric_limits<double>::infinity();
         const double since_retired_p = last.any ? (now_ms - last.at_ms) - last.chain_ms : std::numeric_limits<double>::infinity();
         const double took = std::min(ms_since(f.begun), since_retired);
-        const double policy_took = policy_.has_clock() ? std::min(now_ms - f.begun_ms, since_retired_p) : took;
+        const double policy_took = policy_.has_clock() ? (since_retired_p > 0 ? std::min(now_ms - f.begun_ms, since_retired_p) : now_ms - f.begun_ms) : took;
         // A replies' pass that waited behind an image's pieces took their time beside its own, which the prices predicted; pieces run on this thread, before the pass began, took the time they held it.
         if (f.pieces) {
             double own = 0;
@@ -1774,12 +1773,14 @@ private:
         }
         if (f.generated) {
             const bool was_plain = f.generated == f.decoders;
+            const bool fed_behind = slots_.size() == 2 && slots_[1 - k].live && slots_[1 - k].fed;
             if (!was_plain) {
                 size_t emitted = 0;
                 for (const Draw& d : draws_) emitted = std::max(emitted, d.picks.size());
                 if (emitted) policy_.stepped(emitted);
             }
-            policy_.observe(f.generated, 0, 0, policy_took, was_plain);
+            // As in generate, the unfed pass that starts a fed run is not timed as the plain resting price.
+            if (!(was_plain && !f.fed && fed_behind)) policy_.observe(f.generated, 0, 0, policy_took, was_plain);
             if (f.decode_ms > 0 && !policy_.has_clock()) policy_.reconcile(f.decode_ms, took);
         } else {
             measure_prompt(f, since_retired);

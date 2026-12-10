@@ -285,7 +285,7 @@ public:
     bool after_rest() const { return after_rest_; }
     // Whether verifies after a rest still probe at the reach, which the cost rule does not decide.
     bool probing() const { return probes_ > 0; }
-    bool resting() const { return rest_ > 0; }
+    bool resting(size_t after = 0) const { return rest_ > after; }
     const std::vector<size_t>& drafted() const { return drafted_; }
     const std::vector<size_t>& kept() const { return kept_; }
     const std::vector<size_t>& reached() const { return reached_; }
@@ -344,7 +344,7 @@ struct Record {
     // The acceptance of the draft in flight.
     Acceptance& drafting() { return at(drafted, bucket); }
     // Whether every match bucket of the history's own drafts rests, so no walk of the history can give a draft.
-    bool lookup_resting() const { return std::all_of(std::begin(lookup), std::end(lookup), [](const Acceptance& a) { return a.resting(); }); }
+    bool lookup_resting(size_t after = 0) const { return std::all_of(std::begin(lookup), std::end(lookup), [after](const Acceptance& a) { return a.resting(after); }); }
     // A verify that fed `fed` drafts of the draft in flight and kept the first `kept`, the tokens it generated counted against every other acceptance's rest.
     void verified(size_t kept, size_t fed) {
         Acceptance& d = drafting();
@@ -609,11 +609,11 @@ public:
     bool has_clock() const { return static_cast<bool>(clock_); }
     bool plain_due() const { return plain_due_ > 0; }
 
-    // Whether the next single-request round is known to be plain (plain warmup/refresh due, or every active source resting).
-    bool plain_next(const Record& record, bool after_lookup, bool completing_plain = false) const {
-        if (plain_due_ > (completing_plain ? size_t(1) : size_t(0))) return true;
-        if (after_lookup && !record.lookup_resting()) return false;
-        return record.proposer.resting();
+    // Whether the next round is known to be plain (plain warmup/refresh due past `pending_plain`, or every active source still resting past `pending_rest` in-flight steps).
+    bool plain_next(const Record& record, bool after_lookup, size_t pending_plain = 0, size_t pending_rest = 0) const {
+        if (plain_due_ > pending_plain) return true;
+        if (after_lookup && !record.lookup_resting(pending_rest)) return false;
+        return record.proposer.resting(pending_rest);
     }
 
     // Count generated tokens since the last plain measurement; past kPlainAged a plain step is due before drafting again.
@@ -723,6 +723,7 @@ private:
     };
 
     static void record_cell(std::vector<Cell>& cells, size_t idx, double ms) {
+        if (!(ms > 0.0)) return;
         if (cells.size() <= idx) cells.resize(idx + 1);
         Cell& c = cells[idx];
         if (c.seen++ == 0) return;

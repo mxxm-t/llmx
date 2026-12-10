@@ -17,11 +17,12 @@ constexpr size_t kVocab = 16;
 struct ScriptedBackend final : backend::CpuBackend {
     double* clock_ms = nullptr;
     double plain_ms = 10.0, verify_base_ms = 12.0, verify_row_ms = 3.0;
-    bool active = false, skip_prefill = false;
+    bool active = false, skip_prefill = false, plays_device = false;
     size_t last_rows = 0;
     std::vector<size_t> depths;
 
     ScriptedBackend() { set_threads(1); }
+    bool is_cpu() const override { return !plays_device; }
     size_t decode_columns() const override { return 32; }
     void matmul(backend::WeightView weight, backend::CSlice x, backend::Slice y,
                 size_t nin, size_t nout, size_t nbatch, backend::RowRuns runs = {}, backend::Dtype dtype = backend::Dtype::f16) override {
@@ -171,6 +172,90 @@ void run_case(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const s
     std::cout << "  ok " << tc.name << " (" << gb->depths.size() << " passes, " << verifies << " verifies identical)\n";
 }
 
+
+// On a model that feeds (Model::feeds), a server with a resting drafter keeps a second slot and runs fed decode passes like generate.
+void fed_parity(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const std::vector<uint32_t>& prompt,
+                const std::vector<uint32_t>& truth) {
+    const size_t tokens = 256;
+    infer::Sampling gp;
+    gp.temp = 0;
+    gp.ignore_eos = true;
+    gp.max_tokens = (int)tokens;
+
+    // 1. generate on feeding device with a never-paying drafter
+    double gen_clock = 0.0;
+    auto gb = std::make_shared<ScriptedBackend>();
+    gb->plays_device = true;
+    gb->clock_ms = &gen_clock;
+    gb->plain_ms = 10.0;
+    gb->verify_base_ms = 14.0;
+    gb->verify_row_ms = 4.0;
+    auto gm = make_model(weights, gb);
+    require(gm->feeds(), "fed_parity: model does not feed on device-playing CPU backend");
+    const std::vector<float> logits = gm->prefill(prompt);
+    gb->active = true;
+    ScriptedProposer gp_prop;
+    gp_prop.clock_ms = &gen_clock;
+    gp_prop.truth = &truth;
+    gp_prop.prompt = prompt.size();
+    gp_prop.keep_early = 0;
+    gp_prop.keep_late = 0;
+    gp_prop.chain_step_ms = 2.0;
+    infer::spec::Drafting drafting;
+    drafting.proposer = &gp_prop;
+    drafting.draft_max = 7;
+    drafting.history = prompt;
+    drafting.policy = infer::spec::DraftPolicy(true, [&] { return gen_clock; });
+    infer::RNG rng;
+    rng.seed(gp.seed);
+    size_t emitted = 0;
+    const std::vector<uint32_t> gen_ids = infer::generate(*gm, const_cast<bpe::Tokenizer&>(tok), gp, rng, logits,
+        [&](const std::string&) { if (++emitted >= tokens) gb->active = false; }, &drafting);
+    const size_t gen_ahead = gm->ahead_passes().recorded;
+
+    // 2. Scheduler c1 on feeding device with same never-paying drafter (passes = 0 lets Scheduler keep 2nd slot)
+    double srv_clock = 0.0;
+    auto sb = std::make_shared<ScriptedBackend>();
+    sb->plays_device = true;
+    sb->clock_ms = &srv_clock;
+    sb->plain_ms = 10.0;
+    sb->verify_base_ms = 14.0;
+    sb->verify_row_ms = 4.0;
+    sb->active = true;
+    sb->skip_prefill = true;
+    auto sm = make_model(weights, sb);
+    ScriptedProposer sp_prop = gp_prop;
+    sp_prop.clock_ms = &srv_clock;
+    server::SampleParams sp;
+    sp.temp = 0;
+    sp.ignore_eos = true;
+    sp.max_tokens = (int)tokens;
+    server::Scheduler sched(*sm, tok, 1, 4, /*passes=*/0, false, 0, &sp_prop, 7, /*priced=*/true, {}, 0, [&] { return srv_clock; });
+    std::thread runner([&] { sched.run(); });
+    auto req = sched.submit(prompt, sp);
+    std::vector<uint32_t> srv_ids;
+    server::Request::Token t;
+    for (;;) {
+        const auto got = req->next(t, server::Request::Clock::now() + std::chrono::seconds(60));
+        if (got == server::Request::Next::end) break;
+        require(got == server::Request::Next::id, "fed_parity: timed out waiting for server token");
+        srv_ids.push_back(t.id);
+    }
+    const server::Scheduler::Stats st = sched.stats();
+    sched.stop();
+    runner.join();
+
+    const std::vector<uint32_t> want(truth.begin(), truth.begin() + tokens);
+    require(gen_ids == want, "fed_parity: generate ids differ from plain");
+    require(srv_ids == want, "fed_parity: serve ids differ from plain");
+    require(st.fed > 0, "fed_parity: server with resting drafter ran 0 fed passes (generate ahead=" + std::to_string(gen_ahead) + ")");
+    require(st.argmax_ids >= 200, "fed_parity: server argmax_ids too low (" + std::to_string(st.argmax_ids) + ")");
+    // generate records one trailing pass ahead for its End::fed KV flush on the final token, which serve does not.
+    require(st.fed == gen_ahead,
+            "fed_parity: serve fed passes (" + std::to_string(st.fed) + ") != generate ahead (" + std::to_string(gen_ahead) + ")");
+    std::cout << "  ok fed_parity (gen_ahead=" << gen_ahead << ", srv_fed=" << st.fed << ", argmax_ids=" << st.argmax_ids << ")\n" << std::flush;
+}
+
 } // namespace
 
 int main() {
@@ -198,6 +283,7 @@ int main() {
         {"wakeup",       10.0, 1.0, 12.0, 3.0,  7, 0,  4, 24, 512,  70, 160},
     };
     for (const Case& tc : cases) run_case(weights, tok, prompt, truth, tc);
+    fed_parity(weights, tok, prompt, truth);
     std::cout << "draft-policy-parity: PASS\n";
     return 0;
 }

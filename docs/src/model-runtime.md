@@ -199,7 +199,7 @@ delegated to a `backend::Backend`.
     records their GPU stages on a recorder even with one pass on one device,
     keeping file reads outside its scheduler lock.
   - `make_sequence()`: a fresh history over the model's cache, a table per KV storage and a count for each stage without one.
-  - `feeds()`: whether a pass may take fed entries: one stage on one device that embeds and gives the logits, an architecture that embeds fed rows (`Architecture::embeds_fed`), argmax rows held, and no recurrent state but rings a fed pass's abort undoes by length, no drafter but one whose rows are KV alone (a DFlash sidecar), no image positions or layer that reads the pass's ids on the host; such a model reserves a second pass in flight without a pipelined placement.
+  - `feeds()`, `fed_pass(...)`: `feeds()` reports whether a pass may take fed entries (one stage on one device that embeds and gives the logits, an architecture that embeds fed rows (`Architecture::embeds_fed`), argmax rows held, and no recurrent state but rings a fed pass's abort undoes by length, no drafter but one whose rows are KV alone (a DFlash sidecar), no image positions or layer that reads the pass's ids on the host); such a model reserves a second pass in flight without a pipelined placement, and `fed_pass` records a fed decode pass from one slot's argmax ids into the next.
   - `keeps_state()`: whether some layer keeps a recurrent state, which
     exists only at the end of what it has read, so such a model forks and
     takes a history back only at its checkpoint ([history](model-history.md)).

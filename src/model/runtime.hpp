@@ -1493,6 +1493,9 @@ public:
         forward(ctx_, &entry, 1);
         return ctx_.argmax ? nullptr : ctx_.logits(0);
     }
+    // Begin a decode pass in `to_slot` fed on the device from `from_slot`'s argmax (`Model::feeds`), shared by `step_ahead` and `server::Scheduler::form_fed`.
+    void fed_pass(ExecContext& ctx, size_t from_slot, size_t to_slot, BatchEntry* entries, size_t n, size_t base, bool replies = false);
+
     // A plain argmax decode one pass ahead (Model::feeds): the id after `y`, fed here unless the pass ahead fed it, with the pass after it already recorded and fed that id on the device.
     // `skip` is the id the argmax passes over (BatchEntry::skip); where the device gives no id, the vocabulary size, `row` gets the row and no pass is ahead, as without `more`, which ends the chain on this id.
     uint32_t step_ahead(uint32_t y, uint32_t skip, const float** row, bool more = true);

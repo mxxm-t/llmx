@@ -42,6 +42,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `generate` and the server end a reply in one place and never feed its last token ([reply](docs/src/inference-reply.md)).
 - `generate`'s `tg` rate at its limit counts N tokens over N-1 steps, with no change in speed ([reply](docs/src/inference-reply.md)).
 - Out-of-memory warnings for GPU weight repacks and BF16 copies print once, not once a matrix ([kernel selection](docs/src/backends-gpu.md#kernel-selection)).
+- Unified fed decode into `Model::fed_pass`; `serve` now runs fed passes while a drafter rests on feeding models ([server](docs/SERVER.md)).
 
 ### Fixed
 

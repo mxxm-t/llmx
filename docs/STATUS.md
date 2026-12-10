@@ -1,5 +1,21 @@
 # llmx - Development Status
 
+## Unify fed decode into Model::fed_pass (2026-12-10, branch feat/fed-pass-owner on feat/draft-policy-owner 6faece8d8)
+
+- **Goal:** unify fed decode (`Model::step_ahead` and `server::Scheduler::form_fed`) into one model-layer owner (`Model::fed_pass`) governed by `spec::DraftPolicy::plain_next`, keeping `serve`'s second pass slot and fed decode active while a drafter rests on feeding models.
+- **Done:** added `Model::fed_pass` (`src/model/runtime.hpp`, `src/model/passes.hpp`), kept the second slot and logits rows for feeding models with a drafter loaded (`src/server/scheduler.hpp`, `src/cli/main.cpp`), extended `DraftPolicy::plain_next`, `Acceptance::resting` and `Record::lookup_resting` for pending plain and rest passes, guarded `DraftPolicy::record_cell` against non-positive synchronous durations, added `fed_parity` (`tests/draft_policy_parity.cpp`, failing-first witness `0` vs `215` before the change) and `fed_with_resting_drafter` (`tests/server_spec.cpp`), and updated `docs/SERVER.md`, `docs/SPECULATIVE.md`, `docs/TESTS.md`, `docs/src/model-passes.md`, `docs/src/model-runtime.md`, `docs/src/server.md`, `docs/src/inference-spec.md`, and `CHANGELOG.md`.
+- **Checked:** on the build host, `llmx-draft-policy-parity-test` (5/5 cases, `fed_parity` `gen_ahead=240 == srv_fed=240`), `llmx-sampler-test` (`24,686` checks), `llmx-spec-test` (`40,471` checks), `llmx-server-spec-test` (`160,901` checks, `fed_with_resting_drafter` `plain fed=126`, `draft fed=113`), `llmx-server-passes-cpu-test` (`395,680` checks, including `fed_chain` and `ahead_chain`), `dead-code`, and `docs` (`0` findings) all PASS.
+- **Timing** (1x MI50, `renderD134`, pinned timing lane, 256 greedy tokens, 3 rotated rounds `R1 M C B`, `R2 C B M`, `R3 B M C`; `M` `0.3.0+gec49c9239199` `sha 6e16d8c8471d`, `C` `0.3.0+g09098d5a89e7` `sha 5a8625108071` exact parent + same-files layout control, `B` `0.3.0+g1673d267d620` `sha 813778730d1f`; greedy outputs bit-exact 54/54 across all cells):
+
+  | cell | 3-round mean M / C / B (tok/s) | B vs M | B vs C | fed passes (M / C / B) |
+  |---|---:|---:|---:|---|
+  | `Qwen3-0.6B-Q8_0` `serve c1` plain | 460.32 / 460.55 / 460.36 | +0.01% | -0.04% | 254 / 254 / 254 |
+  | `Qwen3-0.6B-Q8_0` `serve c1` `--drafter lookup` (resting) | 435.66 / 437.60 / 447.50 | +2.72% | +2.26% | 0 / 0 / 231 |
+  | `Qwen3-4B-Q4_K_M` `serve c1` plain | 137.12 / 137.18 / 137.21 | +0.07% | +0.02% | 254 / 254 / 254 |
+  | `Qwen3-4B-Q4_K_M` `serve c1` `--drafter lookup` (resting) | 133.33 / 136.91 / 136.80 | +2.60% | -0.08% | 0 / 0 / 166 |
+  | `Qwen3-8B-Q8_0` `serve c1` plain | 74.61 / 74.59 / 74.58 | -0.04% | -0.01% | 254 / 254 / 254 |
+  | `Qwen3-8B-Q8_0` `serve c1` `--drafter lookup` (paying) | 132.97 / 128.79 / 128.79 | -3.14% | 0.00% | 0 / 0 / 30..45 |
+
 ## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; landed with land-20261212b by fast-forward)
 
 - **Goal:** remove the CPU's expert work under `--n-cpu-moe` instead of polishing its hand-off: count each expert's picks once (`llmx route-profile`), and at load give each card's room to its own layers' most picked experts, so a pick finds its expert on the card from the first token ([MOE-OFFLOAD](MOE-OFFLOAD.md), The routing profile and Expert homes).

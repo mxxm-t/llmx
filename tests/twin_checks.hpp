@@ -1602,12 +1602,14 @@ struct Bits {
     // A Q8_0 int8 decode call of 2 to 128 columns against each column computed alone, bit for bit, by the build it names, over rows of 1024 values (one block step a lane) and 2560 (several).
     // The build each column count and output count takes is listed in docs/TESTS.md (backend-rocm).
     void q8_columns_bits_at(Backend& g, size_t nin) {
-        const size_t edge = size_t(4) * profile_of(g).row_four_waves_per_cu * caps.compute_units;
-        const uint32_t waves = profile_of(g).row_four_waves_per_cu;
+        const uint32_t waves = profile_of(g).row_four_waves_per_cu, waves_narrow = profile_of(g).row_four_waves_narrow;
+        const size_t edge = size_t(4) * waves * caps.compute_units, edge_narrow = size_t(4) * waves_narrow * caps.compute_units;
         // The rule is rows_a_cluster at a whole subgroup and a cap of four.
         require(rows_a_cluster(caps, edge - 1, caps.subgroup_size, 4, waves) < 4 && rows_a_cluster(caps, edge, caps.subgroup_size, 4, waves) == 4,
                 "rows_a_cluster at a whole subgroup takes four rows from row_build's edge on and fewer one row below it");
-        const size_t big = std::max<size_t>(edge, 4097), most = 128;
+        require(rows_a_cluster(caps, edge_narrow - 1, caps.subgroup_size, 4, waves_narrow) < 4 && rows_a_cluster(caps, edge_narrow, caps.subgroup_size, 4, waves_narrow) == 4,
+                "rows_a_cluster at a whole subgroup takes four rows from row_build's narrow edge on and fewer one row below it");
+        const size_t big = std::max<size_t>({edge, edge_narrow, 4097}), most = 128;
         const std::vector<uint8_t> w = q8_matrix(nin, big, 27);
         auto wb = g.adopt(w.data(), w.size());
         const std::vector<float> x = row_classes::values(nin * most, 28);
@@ -1637,8 +1639,14 @@ struct Bits {
             require(ok, what + ": every column the one-column call's bits");
             return ran;
         };
-        for (const size_t n : {size_t(33), edge - 1, edge, big}) {
-            const std::string r4 = n >= edge ? "_r4" : "";
+        std::vector<size_t> counts = {size_t(33), edge - 1, edge};
+        if (edge_narrow != edge) {
+            counts.push_back(edge_narrow - 1);
+            if (edge_narrow != big) counts.push_back(edge_narrow);
+        }
+        counts.push_back(big);
+        for (const size_t n : counts) {
+            const std::string r4 = n >= edge ? "_r4" : "", r4_narrow = n >= edge_narrow ? "_r4" : "";
             for (size_t cols = 2; cols <= 16; ++cols) {
                 if (cols > 8 && cols < 16 && n != big) continue;
                 const std::string what = "a Q8_0 int8 decode call of " + std::to_string(cols) + " columns, " + std::to_string(n) + " outputs";
@@ -1647,7 +1655,7 @@ struct Bits {
                 // 9 and 10 columns take the 11-column build (docs/STATUS.md, ROCm wide decode columns).
                 const size_t build = cols <= 2 ? 2 : cols <= 4 ? 4 : cols <= 8 ? 8 : std::max<size_t>(cols, 11);
                 const bool four = build == 2 || build == 4 || build == 8 || build == 16;
-                const std::string want = "llmx_q8_0_half8_" + std::to_string(build) + (four ? r4 : "");
+                const std::string want = "llmx_q8_0_half8_" + std::to_string(build) + (four ? (build <= 4 ? r4_narrow : r4) : "");
                 require(ran == want, what + " runs " + want + " (ran " + ran + ")");
             }
             // Past 16 columns one launch takes every 16-column chunk, a last chunk of 9 to 15 columns inside it, and 1 to 8 columns left over their own build.

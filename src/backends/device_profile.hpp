@@ -73,8 +73,11 @@ struct DeviceProfile {
     // Fewest rows from which a tensor group of two, four and eight members sums a residual with the next entry norm striped (Collective::sum_norm), or 0 for never (docs/STATUS.md, sums-lossless).
     uint32_t striped_norm_from[3] = {0, 0, 0};
     // Waves per compute unit a decode row call must launch at four rows a cluster before it takes four (rows_a_cluster).
-    // ROCm's two- to sixteen-column builds take it as is, Vulkan's one-column builds times their kernel's class (docs/VULKAN.md, Kernels).
+    // ROCm's two- to sixteen-column builds take it as is (with narrow int8 half-block builds taking row_four_waves_narrow), Vulkan's one-column builds times their kernel's class (docs/VULKAN.md, Kernels).
     uint32_t row_four_waves_per_cu = 8;
+    // Waves per compute unit a narrow (2- to 4-column) int8 Q8_0 half-block decode call must launch at four rows a wave before ROCm's row_build takes four.
+    // On an MI50 the two-row builds use 45-60 VGPRs (4-5 waves/SIMD) against 64-80 (3-4 waves/SIMD) for four rows, so keeping two rows up to 32 waves a compute unit (7680 rows) improves CU occupancy on 2048-6144-row projections while wide heads keep four rows (docs/STATUS.md).
+    uint32_t row_four_waves_narrow = 8;
     // Waves per compute unit a one-column 16-bit Q8_0 call must keep at eight or four rows a wave before ROCm takes its walk build (kernels/int16.gpu, q8_0_walk); 32 was where the walk stopped winning at Inkling-2-Mini's expert shapes on an MI50.
     uint32_t row_walk_waves_per_cu = 32;
     // Prompt extent from which attention takes its tiled kernel; the query rows a tile holds are the kernel's own.
@@ -172,6 +175,7 @@ inline const TunedDevice* tuned_devices(size_t& count) {
              p.exact_cols_upto = SIZE_MAX;
          }},
         {"MI60 / MI50", "HIP", [](DeviceProfile& p) {
+             p.row_four_waves_narrow = 32;
              p.select_coop_from = 512;
              p.prompt_rows_below = 9;
              p.gated_shared_from = 2049;

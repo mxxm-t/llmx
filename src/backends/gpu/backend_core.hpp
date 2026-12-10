@@ -6927,10 +6927,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         }
         return R * rows_per_block_ * (dev_.caps.subgroup_size / cluster);
     }
-    // The build of a form and column count for a call of `total` rows: the four-row build once its waves give each compute unit row_four_waves_per_cu, else the two-row one.
+    // The build of a form and column count for a call of `total` rows: the four-row build once its waves give each compute unit row_four_waves_per_cu (or row_four_waves_narrow for 2- to 4-column int8 Q8_0 half-block builds), else the two-row one.
     // A row keeps its lanes and order in every build, so the choice changes no bits; the sweep behind it is in docs/STATUS.md (ROCm many users).
     RowBuild row_build(const TwinKernels& tk, int form, int build, size_t total) const {
-        if (tk.four[form][build] != kKernels && rows_a_cluster(dev_.caps, total, dev_.caps.subgroup_size, 4, dev_.profile.row_four_waves_per_cu) == 4) return {tk.four[form][build], 4};
+        const uint32_t wpc = (form == 2 && build <= 2) ? dev_.profile.row_four_waves_narrow : dev_.profile.row_four_waves_per_cu;
+        if (tk.four[form][build] != kKernels && rows_a_cluster(dev_.caps, total, dev_.caps.subgroup_size, 4, wpc) == 4) return {tk.four[form][build], 4};
         return {tk.two[form][build], tk.two_rows[form][build]};
     }
     void generic_kernels(bool on) override { generic_ = on; }

@@ -7680,6 +7680,78 @@ void inkling2(Backend& g) {
     }
 }
 
+// attention_rel_sink's lanes builds sum a row as 256-thread blocks and 64-key parts doubled up to 16 do; --numerics relaxed takes the _wide builds, 512 threads and at most 8 parts of 32-key steps (docs/PRECISION.md).
+// With q, rel, table and sink zero every softmax weight is exactly 1, so the row is its keys' values summed in the build's order over n + 1 = 1024 terms, which the host repeats bit for bit.
+void rel_lanes_order(Backend& g) {
+    const size_t D = 128, R = 16, extent = 1024, n = 1023, hist = n - 1;
+    uint32_t s = 2463534242u;
+    const auto next = [&] { return s ^= s << 13, s ^= s >> 17, s ^= s << 5; };
+    // Values of mixed magnitude, so the order of their sums shows in the bits.
+    std::vector<float> v(n * D);
+    for (float& x : v) x = std::ldexp(float(next() % 2001) / 1000.0f - 1.0f, int(next() % 21) - 10);
+    // The keys a part by the build's rule, a rule of n alone.
+    const auto part_keys = [&](bool wide) {
+        if (wide) return std::max<size_t>(64, ((n + 7) / 8 + 31) / 32 * 32);
+        size_t k = 64;
+        while (k * 16 < n) k *= 2;
+        return k;
+    };
+    // Lane group j of a part takes its keys j, j + T/16, ... in order; four groups merge in a wave as (a + b) + (c + d), then the waves in order, then the parts in order.
+    const auto order = [&](bool wide, size_t e) {
+        const size_t T = wide ? 512 : 256, NG = T / 16, keys = part_keys(wide);
+        float total = 0.0f;
+        for (size_t b0 = 0; b0 < n; b0 += keys) {
+            std::vector<float> grp(NG, 0.0f);
+            for (size_t i = b0; i < std::min(b0 + keys, n); ++i) grp[(i - b0) % NG] += v[i * D + e];
+            float part = 0.0f;
+            for (size_t w = 0; w < NG; w += 4) part += (grp[w] + grp[w + 1]) + (grp[w + 2] + grp[w + 3]);
+            total += part;
+        }
+        return total / float(n + 1);
+    };
+    std::vector<float> want[2];
+    for (int wide = 0; wide < 2; ++wide)
+        for (size_t e = 0; e < D; ++e) want[wide].push_back(order(wide != 0, e));
+    require(std::memcmp(want[0].data(), want[1].data(), D * sizeof(float)) != 0, "attention_rel_sink's two lanes orders differ on the check's values");
+    for (const size_t G : {size_t(3), size_t(4)}) {
+        const size_t heads = G, KD = D, HD = heads * D;
+        for (const bool relaxed : {false, true}) {
+            g.relaxed_numerics(relaxed);
+            std::unique_ptr<KVStorage> kv = g.kv_alloc(1, 0, 0, 2048, KVType::f32, KVType::f32, {0}, {{1, 2 * KD}});
+            std::vector<int32_t> blocks;
+            for (size_t b = 0; b < kv->max_blocks(); ++b) blocks.push_back(int32_t(b));
+            const std::vector<float> zeros(hist * HD, 0.0f);
+            const auto put = [&](const float* p, size_t count) {
+                BufferPtr b = g.alloc(std::max<size_t>(count, 1) * sizeof(float), Memory::device);
+                g.write(*b, 0, p, count * sizeof(float));
+                return b;
+            };
+            const BufferPtr q = put(zeros.data(), hist * HD), kv_rows = put(v.data(), n * KD), rel = put(zeros.data(), hist * heads * R), table = put(zeros.data(), R * extent),
+                            sink = put(zeros.data(), hist * heads), o = put(zeros.data(), hist * HD);
+            // The history's keys, also its values, go to the pool through a prompt call; the decode row then reads them and its own.
+            const auto call = [&](size_t length, size_t rows) {
+                KVView w{kv.get(), blocks.data(), blocks.size(), length, rows};
+                w.extent = rows;
+                const RowRun run{rows, rows};
+                g.attention_rel_sink({o.get(), 0}, {q.get(), 0}, {kv_rows.get(), length * KD}, {kv_rows.get(), length * KD}, {rel.get(), 0}, {table.get(), 0}, {sink.get(), 0}, heads, 1, D, R,
+                                     extent, 0, float(1.0 / std::sqrt(double(D))), 0, nullptr, &w, 1, 0, 0, {&run, 1});
+            };
+            call(0, hist);
+            g.sync();
+            rocm_take_launches(g);
+            call(hist, 1);
+            const auto ran = rocm_take_launches(g);
+            const std::string base = "llmx_attention_rel_lanes_g" + std::to_string(G), at = std::to_string(G) + " heads a kv head under " + (relaxed ? "relaxed" : "default") + " numerics";
+            require(ran.count(relaxed ? base + "_wide" : base) == 1 && !ran.count(relaxed ? base : base + "_wide"), "a decode row of " + std::to_string(n) + " keys at " + at + " runs " + (relaxed ? base + "_wide" : base));
+            const std::vector<float> got = read(g, *o, HD);
+            bool same_bits = true;
+            for (size_t h = 0; h < heads; ++h) same_bits = same_bits && std::memcmp(got.data() + h * D, want[relaxed].data(), D * sizeof(float)) == 0;
+            require(same_bits, "attention_rel_sink's decode row of " + std::to_string(n) + " keys at " + at + " has the bits of the " + (relaxed ? "512-thread order" : "256-thread order"));
+        }
+    }
+    g.relaxed_numerics(false);
+}
+
 // The vision encoder's ops against the CPU (vision_checks.hpp), each kernel the core adds for it reached.
 void vision_ops(Backend& g) {
     q35::Pair p(g);
@@ -8475,6 +8547,7 @@ int main(int argc, char** argv) {
         // `inkling2` runs only Inkling-2-Mini's ops against the CPU and their own bits alone, beside others and sliced (inkling2_checks.hpp).
         if (argc > 1 && std::string(argv[1]) == "inkling2") {
             inkling2(*g);
+            rel_lanes_order(*g);
             normed_product_launches(*g);
             conv_store_launches(*g);
             step_conv_store(*g);
@@ -8727,6 +8800,7 @@ int main(int argc, char** argv) {
         qwen35(*g);
         vision_ops(*g);
         inkling2(*g);
+        rel_lanes_order(*g);
         deepseek4(*g);
         ds4::sparse_tile_pair(*g, rocm_caps, rocm_take_launches, require);
         ds4::router(*g, rocm_caps, rocm_take_launches, require);

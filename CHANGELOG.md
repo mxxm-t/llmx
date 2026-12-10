@@ -36,8 +36,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - Qwen4-35B-A3B Q8_0 decodes 3% faster at 2k to 17k tokens on two MI50s, and `serve` 13% and 33% faster at 4 and 8 requests ([GPU](docs/src/backends-gpu.md)).
-
-- Speculative verify writes marked state inputs directly and fuses multi-row GDN (`llmx_delta_step_split`) ([GPU kernels](docs/src/backends-gpu.md)).
+- Qwen4-35B-A3B Q8_0 with its MTP drafter decodes one request 9 to 11% faster on two MI50s ([GPU](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 `serve` decodes one request about 4% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
 - `--lookup-storage auto` moves a lookup table to host memory where it would unbalance the layer split ([split](docs/MULTI-DEVICE.md#placement-and-balance)).
 - `--lookup-storage auto` keeps a table the GPUs cannot hold in host memory where it fits ([usage](docs/USAGE.md)).
@@ -126,7 +125,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 
-- Inkling-2-Mini on ROCm gives its earlier tokens again; `--numerics relaxed` keeps the faster attention ([precision](docs/PRECISION.md)).
+- Inkling-2-Mini on ROCm gives its earlier tokens again, 9% slower at 16k; `--numerics relaxed` keeps the speed ([precision](docs/PRECISION.md)).
 - `llmx logits` reserves KV for its prompt, not the whole context, which ran Qwen3-8B out of memory on a Radeon VII ([CLI](docs/src/cli-main.md)).
 - A request paused inside a block on a hybrid model and evicted to host memory comes back without recomputing its history ([Server](docs/SERVER.md)).
 - `serve` drafting no longer switches itself off after a slow pass ([server](docs/SERVER.md)).

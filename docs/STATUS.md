@@ -37,7 +37,7 @@
   - Build host `dead-code` and `docs`: 0 findings.
 - **Left:** nothing for this change; it landed with the landing stack land-20261209b, whose gates are recorded there (Landing stack land-20261209b, below).
 
-## Direct-save marked state inputs and V-split fused multi-row delta step (2026-12-09, branch perf/verify-gdn-save on main b8a6a1664)
+## Direct-save marked state inputs and V-split fused multi-row delta step (2026-12-09, branch perf/verify-gdn-save on main b8a6a1664; landed with land-20261210 by fast-forward)
 
 - **Goal:** eliminate the 90 per-verify arena-to-saved `copyBuffer` dispatches on single-marked-entry speculative verify passes and fuse multi-row GDN verify (`T = 2..8`) when `n_views * v_heads` falls below half the GPU's compute units (where `delta_holds` previously fell back to 5 unfused kernels costing `1,401 us`/round on Qwen4-35B-A3B Q8_0 tw=2).
 - **Done:**
@@ -63,14 +63,14 @@
   | `samp4` / `het2` (256 tok) | 289.9 / 194.9 | 290.4 / 194.9 | 290.6 / 195.0 | +0.24% / +0.05% | +0.07% / +0.05% | level |
 
   Plain `c1` (512 tok) is level (`B 144.4` vs `M 144.3` tok/s, `BIT-EXACT=True`).
-- **Left:** ready for landing review (`stack181`); Step 3.2 (lazy GDN replay on retract) next.
+- **Left:** Step 3.2 (lazy GDN replay on retract), separate. The change landed with the landing stack land-20261210, whose gates are recorded there (Landing stack land-20261210, below).
 
-## Inkling attention lanes back to the exact order (2026-12-10, branch fix/inkling-attn-exact on main b8a6a1664)
+## Inkling attention lanes back to the exact order (2026-12-10, branch fix/inkling-attn-exact on main b8a6a1664; landed with land-20261210 by fast-forward)
 
 - **Goal:** make default numerics give Inkling-2-Mini the bits it had at c66dbae64 again: cb89f10ab moved `attention_rel_sink`'s lanes builds to 512-thread blocks and at most 8 parts of 32-key steps, a new sum order that changed greedy ids, under default numerics.
 - **Done:** `gpu_shape::rel_lane_keys(n, T)` and `rel_lane_parts(n, T)` (`src/backends/gpu/kernels/shapes.h`) give the 256-thread rule of 64-key parts doubled up to 16 parts by default and the 512-thread rule at `kRelLaneWideThreads`; `rel_lanes` (`kernels/f32.gpu`) takes T as a template parameter and builds `llmx_attention_rel_lanes_g3`/`_g4` at 256 and `_g3_wide`/`_g4_wide` at 512, which `attention_rel_sink` launches only under `relaxed_` (`--numerics relaxed`). backend-rocm `rel_lanes_order` holds both orders bit for bit against the host (red on the base: default bits differ and the `_wide` launch is missing); `rocm-isa` holds the four builds' widths. Docs: INKLING2.md, PRECISION.md section 9b, TESTS.md, docs/src/backends-gpu.md.
-- **Checked:** MI50 ROCm `llmx 0.2.1+g12f9125a9fa2`: rocm-isa passes; backend-rocm passes in full on one card and its `inkling2` section, which runs `rel_lanes_order`, passes where the test commit failed it (default bits and the `_wide` launch). Greedy ids of Inkling-2-Mini Q8_0 (64 ids, tensor width 2, int8) equal c66dbae64 under default numerics, and `--numerics relaxed` gives main's ids (differ at index 48). HF by hand (2304 tokens, last 64 rows, F32 activations and cache): default, relaxed and main b8a6a1664 all 2.05e-5 from HF, top-1 64 of 64, default against relaxed 1.24e-5; at int8 default 2.24, relaxed and main 2.45, top-1 62 of 64 each; no frozen Inkling budget exists. Decode tg128 after 16384 tokens, tensor width 2, int8, two rotated rounds on one MI50 pair, tok/s: main 89.57 and 89.64, default 80.68 and 80.61 (-10.0%), relaxed 89.69 and 89.77 (+0.1%), layout control (branch plus an unused function) 80.64 and 80.73; prompt rate pp512 at that depth is level (1418-1421). The default pays the 10% at depth for the pre-688 bits and `--numerics relaxed` keeps main's speed. Docs and dead-code components pending at the head that lands.
-- **Left:** land with the next stack.
+- **Checked:** MI50 ROCm `llmx 0.2.1+g12f9125a9fa2`: rocm-isa passes; backend-rocm passes in full on one card and its `inkling2` section, which runs `rel_lanes_order`, passes where the test commit failed it (default bits and the `_wide` launch). Greedy ids of Inkling-2-Mini Q8_0 (64 ids, tensor width 2, int8) equal c66dbae64 under default numerics, and `--numerics relaxed` gives main's ids (differ at index 48). HF by hand (2304 tokens, last 64 rows, F32 activations and cache): default, relaxed and main b8a6a1664 all 2.05e-5 from HF, top-1 64 of 64, default against relaxed 1.24e-5; at int8 default 2.24, relaxed and main 2.45, top-1 62 of 64 each; no frozen Inkling budget exists. Decode tg128 after 16384 tokens, tensor width 2, int8, two rotated rounds on one MI50 pair, tok/s: main 89.57 and 89.64, default 80.68 and 80.61 (-10.0%), relaxed 89.69 and 89.77 (+0.1%), layout control (branch plus an unused function) 80.64 and 80.73; prompt rate pp512 at that depth is level (1418-1421). The default pays the 10% at depth for the pre-688 bits and `--numerics relaxed` keeps main's speed. Docs and dead-code components pass at the head that lands.
+- **Left:** a frozen HF budget for the `_wide` lanes under `--numerics relaxed`, which have none (docs/PRECISION.md, section 9b). The change landed with the landing stack land-20261210, whose gates are recorded there (Landing stack land-20261210, below).
 - **Gotchas:** the thread count sets the lane groups and the part rule sets the merge order, so no part of the 512-thread change keeps the 256-thread bits; the tiny Inkling fixture's HF check (head_dim 4) does not reach the lanes builds.
 
 ## Gate BF16 wide stand-in tile behind `--numerics relaxed` (2026-12-09, branch fix/684-numerics-relaxed on stack178 6cf3a1f73; landed with land-20261208b by fast-forward)
@@ -952,6 +952,53 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261210 (2026-12-10, 4 commits on main 322d131e0, lands by fast-forward)
+
+**What lands.** In order: perf/verify-gdn-save: Direct-save marked state inputs and V-split fused multi-row delta step (above). fix/inkling-attn-exact: Inkling attention lanes back to the exact order (above).
+Branches with a failing test land it first; this record is a fifth commit of Markdown only.
+This record rewrites the CHANGELOG line of perf/verify-gdn-save in plain words with the branch's measured figure, adds the Inkling decode cost to the line of fix/inkling-attn-exact, and makes docs/USAGE.md and docs/PRECISION.md section 9b say that the relaxed Inkling attention lanes have no frozen HF budget, where the flag's description said they had one.
+The comments of `relaxed_numerics` in `src/backends/backend.hpp` and of `relaxed_` in `src/backends/gpu/backend_core.hpp` still say so; they are left for a later change, since a source edit here would change the numerics fingerprint of the binaries the gates ran.
+
+**Builds.** gfx906 ROCm, Vulkan and CPU builds of the head 00ceff4c2 (`llmx 0.2.1+g00ceff4c25ae`, numerics 26889a25804248f9), a ROCm layout control 37582c46c (`llmx 0.2.1+g37582c46cf44`, the head plus one unused function in `src/model/runtime.hpp`), and main as the ROCm build of 0fd13bafe (`llmx 0.2.1+g0fd13bafe960`, the code of main 322d131e0, whose top commit is Markdown only), made the same way by one script.
+
+**Gates.** CTest ROCm 109 of 109 on four MI50s, `rocm-isa` and `backend-rocm` included; `backend-rocm` repeated under host load passes. CTest Vulkan 125 of 125 on an MI50; CTest of the CPU build passes.
+Suite on the CPU, on `rocm:0` and at tensor width 2 on two MI50s: every component passes. Suite `server` on `rocm:0` passes. On the CPU, `qwen35`, `drafters`, `deepseek4`, `docs` and `dead-code` pass.
+Suite on `rocm:0` at `--dtype int8`: every component passes but `q3-k`, `low-bits` and `nvfp4`, with the same Q3_K logit error 0.08058456 and the same `KeyError: 'int8'` as at the previous two landing stacks' heads; none comes from this stack.
+Greedy ids and logits identical to main: Qwen3-0.6B Q8_0 on `rocm:0` at f16 and int8 (logits, per-token, generate, lookup and short prompts, 2158- and 17454-token prompts), Qwen3-8B Q8_0 on `rocm:0` at int8 and f16, Qwen3.5-9B Q4_K_M on `rocm:0` at int8, Qwen4-35B-A3B Q4_K_M over two MI50s at tensor width 2 at int8 (2154- and 17449-token prompts) and f16, Qwen3.6-35B-A3B Q4_K_M at int8, and Qwen4-35B-A3B Q8_0 at tensor width 2, int8 (2154- and 17449-token prompts).
+Inkling-2-Mini Q8_0 over two MI50s at tensor width 2 and int8, 64 greedy ids: the head and the control give the ids of c66dbae64, before cb89f10ab, and differ from main, the intended change; the head under `--numerics relaxed` gives main's ids.
+Radeon VII: not run, since the stack has no Vulkan or Windows device code.
+
+**Timing** (two MI50s, ROCm, tensor width 2, `--dtype int8`; one round of main, head and control on the same timing lane, a warm-up arm first; tok/s; host load average 17 to 42, the same monitoring in every arm).
+Qwen4-35B-A3B Q8_0, lookup table on the devices, `generate` after 519-, 2049- and 17449-token prompts, 256 tokens; greedy ids are identical in the three arms.
+
+| prompt | pp main / head / control | pp head | tg main / head / control | tg head | tg control |
+|---|---|---|---|---|---|
+| 519 | 2549.6 / 2548.5 / 2536.5 | -0.0% | 145.43 / 145.71 / 143.87 | +0.2% | -1.1% |
+| 2049 | 3160.5 / 3157.9 / 3136.6 | -0.1% | 136.29 / 136.34 / 136.15 | +0.0% | -0.1% |
+| 17449 | 2754.0 / 2753.8 / 2753.7 | -0.0% | 135.08 / 135.23 / 135.09 | +0.1% | +0.0% |
+
+`serve --max-seqs 8` with 1, 4 and 8 requests of a 512-token prompt, 128 tokens each, on a second pair.
+
+| requests | prompt mean main / head / control | decode mean main / head / control | output tok/s main / head / control |
+|---|---|---|---|
+| 1 | 2144.9 / 2141.3 / 2149.2 | 147.3 / 146.2 / 142.5 | 66.5 / 66.1 / 64.3 |
+| 4 | 713.4 / 948.7 / 715.1 | 108.0 / 92.8 / 109.7 | 65.8 / 83.4 / 67.1 |
+| 8 | 551.8 / 552.2 / 400.7 | 121.7 / 122.2 / 122.9 | 69.1 / 69.3 / 65.8 |
+
+Plain decoding of Qwen4-35B-A3B is level, as neither branch changes it; the stack's timing has no drafted cell, so the CHANGELOG's drafted figure is the branch's own (perf/verify-gdn-save, above).
+At 4 requests one of the head's requests reused a 512-token prefix that main's and the control's did not, and at 8 one of the control's did not reuse the prefix main's and the head's did; the prompt and decode means at those counts follow which request reused it, not the code, and are recorded, not claimed.
+
+Inkling-2-Mini Q8_0, `bench --p 512 --n 128 --r 2 --depth 16384`, two rotated rounds, medians:
+
+| arm | pp512 at 16384 | tg128 at 16384 | tg against main |
+|---|---|---|---|
+| main | 1421.2 | 89.40 | |
+| head, default | 1421.0 | 80.98 | -9.4% |
+| head, `--numerics relaxed` | 1421.2 | 90.02 | +0.7% |
+| control | 1422.2 | 81.01 | -9.4% |
+
+The default pays 9.4% of decode after 16384 tokens for the bits of c66dbae64, the control within 0.1 point of the head, and `--numerics relaxed` keeps main's speed and ids; prompts are level.
 
 ## Landing stack land-20261209b (2026-12-10, 11 commits on main b8a6a1664, lands by fast-forward)
 

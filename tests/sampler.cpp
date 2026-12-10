@@ -592,6 +592,154 @@ void round_price() {
     require(close_to(t.cost(7).rows_ms[1], 8.5 + 0.8 / 8.0, 1e-9), "a slower plain step did not move its cell an eighth of the way");
 }
 
+// Until a request's rounds are priced it verifies at most 7 drafts, so its learning rounds are not rounds of its whole cap, and the second verify of that width prices them.
+void unknown_depth() {
+    infer::spec::RoundTimes t;
+    for (int i = 0; i < 4; ++i) t.round(1, 8.3);
+    infer::spec::Acceptance a;
+    const size_t k = infer::spec::paid_depth(a, t, 63);
+    require(k >= 1 && k <= 7, "a request whose rounds are not priced took " + std::to_string(k) + " of 63 drafts");
+    for (int i = 0; i < 2; ++i) t.round(1 + k, 22.4);
+    require(t.cost(63).known, "two verifies of " + std::to_string(k) + " drafts left the rounds unpriced");
+}
+
+// Where a draft row costs a plain step, a fresh record's prior pays for no row, so it explores 1 or 2 drafts and is measured, and after spec::kPriced verifies keeping nothing it drafts none.
+void explore_depth() {
+    infer::spec::RoundTimes t;
+    for (int i = 0; i < 3; ++i) t.round(1, 1), t.round(8, 8), t.round(16, 16);
+    infer::spec::Acceptance a;
+    const size_t k = infer::spec::paid_depth(a, t, 63);
+    require(k >= 1 && k <= 2, "a record never verified took " + std::to_string(k) + " of 63 drafts whose rows cost a plain step each");
+    for (size_t i = 0; i < infer::spec::kPriced; ++i) a.verified(0, k);
+    require(infer::spec::paid_depth(a, t, 63) == 0, "a record whose verifies kept nothing still drafted where its rows cost a plain step each");
+}
+
+// One verify width measured gives no row cost past it, so a request takes at most twice the drafts it measured rather than its cap at that width's price.
+void widest_depth() {
+    infer::spec::RoundTimes t;
+    for (int i = 0; i < 3; ++i) t.round(1, 8.3), t.round(8, 9.0);
+    infer::spec::Acceptance a;
+    for (int i = 0; i < 20; ++i) a.verified(7, 7);
+    const size_t k = infer::spec::paid_depth(a, t, 63);
+    require(k >= 7 && k <= 14, "a request with verifies of 7 drafts measured took " + std::to_string(k) + " of 63");
+}
+
+// A request alone on Qwen4-35B-A3B Q8_0 int8 over two MI50s: a plain step 8.3 ms, verifies of 8 to 64 rows 22.4 to 84 ms.
+// Its history's drafts kept their first 36 times in 97 verifies of 63 and none past the seventh, so the depth taken must give at least a plain step's tokens a millisecond.
+void alone_price() {
+    infer::spec::RoundTimes t;
+    for (int i = 0; i < 20; ++i) t.round(1, 8.3);
+    for (int i = 0; i < 3; ++i) t.round(8, 22.4), t.round(16, 36), t.round(32, 57), t.round(64, 84);
+    // Verifies keeping 0 to 7 drafts: 61, 15, 9, 6, 2, 2, 1 and 1 of them.
+    infer::spec::Acceptance a;
+    const size_t counts[] = {61, 15, 9, 6, 2, 2, 1, 1};
+    for (size_t kept = 0; kept < 8; ++kept)
+        for (size_t i = 0; i < counts[kept]; ++i) a.verified(kept, 63);
+    infer::spec::Acceptance good = a;
+    // The narrower verifies it measures before it backs off cost what the line through 8 and 16 rows gives.
+    size_t depth = infer::spec::paid_depth(a, t, 63);
+    for (int i = 0; i < 8 && depth && depth < 7; ++i) {
+        t.round(1 + depth, 22.4 - 1.7 * (double)(7 - depth));
+        depth = infer::spec::paid_depth(a, t, 63);
+    }
+    const infer::spec::PassCost c = t.cost(63);
+    require(c.known, "the measured rounds gave no price");
+    static const infer::spec::Acceptance fresh;
+    const auto rate = [&](size_t k) {
+        double tokens = 1;
+        for (size_t j = 0; j < k; ++j) tokens += a.keeps(j, fresh);
+        return tokens / infer::spec::pass_ms(c, 1 + k);
+    };
+    require(depth < 63 && rate(depth) >= rate(0), "a request alone took " + std::to_string(depth) + " of 63 drafts, slower than a plain step");
+    // Drafts kept nine times in ten pay for their rows, so the request still drafts.
+    for (int i = 0; i < 200; ++i) good.verified(i % 10 ? 63 : 0, 63);
+    require(infer::spec::paid_depth(good, t, 63) > 0, "a request alone that keeps most drafts drafted none");
+}
+
+// Paying probes after rest must wake MTP and DFlash2, while wide lookup probes stay capped at kLearn.
+void wakeup_after_unpaid() {
+    // 1. MTP k=3 at 16k-32k: plain 7.5 ms, 4-row verify 16.1 ms (break-even 1.15).
+    {
+        infer::spec::RoundTimes t;
+        for (int i = 0; i < 4; ++i) t.round(1, 7.5);
+        for (int i = 0; i < 3; ++i) t.round(4, 16.1);
+        infer::spec::Acceptance a;
+        a.verified(0, 3);
+        a.verified(0, 3);
+        require(infer::spec::paid_depth(a, t, 3) == 0 && a.resting(), "two empty MTP verifies did not rest");
+        while (a.resting()) a.stepped();
+        require(a.probing(), "MTP did not enter probing after rest");
+        for (size_t p = 0; p < 2; ++p) {
+            const size_t k = infer::spec::paid_depth(a, t, 3);
+            require(k == 3, "MTP probe took " + std::to_string(k));
+            a.verified(2, 3);
+        }
+        require(infer::spec::paid_depth(a, t, 3) == 3 && !a.resting(), "MTP failed to wake after two paying probes (2/3 each)");
+    }
+    // 2. DFlash2 k=7: plain 7.4 ms, 8-row verify 24.1 ms (break-even 2.26).
+    {
+        infer::spec::RoundTimes t;
+        for (int i = 0; i < 4; ++i) t.round(1, 7.4);
+        for (int i = 0; i < 3; ++i) t.round(8, 24.1);
+        infer::spec::Acceptance a;
+        a.verified(0, 7);
+        a.verified(0, 7);
+        require(infer::spec::paid_depth(a, t, 7) == 0 && a.resting(), "two empty DFlash2 verifies did not rest");
+        while (a.resting()) a.stepped();
+        require(a.probing(), "DFlash2 did not enter probing after rest");
+        for (size_t p = 0; p < 2; ++p) {
+            const size_t k = infer::spec::paid_depth(a, t, 7);
+            require(k == 7, "DFlash2 probe took " + std::to_string(k));
+            a.verified(4, 7);
+        }
+        require(infer::spec::paid_depth(a, t, 7) == 7 && !a.resting(), "DFlash2 failed to wake after two paying probes (4/7 each)");
+    }
+    // 3. Wide lookup (cap 63) after measuring 8 and 16 rows and resting: post-rest probe stays at most kLearn (7), not reach (30/63).
+    {
+        infer::spec::RoundTimes t;
+        for (int i = 0; i < 4; ++i) t.round(1, 7.5);
+        for (int i = 0; i < 3; ++i) t.round(8, 18.0), t.round(16, 30.0);
+        infer::spec::Acceptance a;
+        a.verified(0, 7);
+        a.verified(0, 7);
+        require(infer::spec::paid_depth(a, t, 63) == 0 && a.resting(), "two empty lookup verifies did not rest");
+        while (a.resting()) a.stepped();
+        require(a.probing(), "lookup did not enter probing after rest");
+        const size_t pk = infer::spec::paid_depth(a, t, 63);
+        require(pk >= 1 && pk <= infer::spec::kLearn, "post-rest wide lookup probe took " + std::to_string(pk) + " drafts");
+    }
+}
+
+// A drafter whose wide verifies do not pay probes a narrower width before resting, unless it kept nothing or already paid.
+void narrow_probe() {
+    const auto ms = [](size_t rows) { return rows <= 4 ? 10.0 + 3.0 * (double)rows : 22.0 + 3.5 * (double)(rows - 4); };
+    infer::spec::RoundTimes t;
+    for (int i = 0; i < 8; ++i) t.round(1, 10);
+    for (int i = 0; i < 3; ++i) t.round(8, ms(8));
+    infer::spec::Acceptance none;
+    for (int i = 0; i < 20; ++i) none.verified(0, 7);
+    infer::spec::Acceptance a;
+    const size_t kept[] = {0, 1, 2, 3, 0, 1, 2, 3, 4, 5};
+    for (int i = 0; i < 10; ++i)
+        for (size_t n : kept) a.verified(n, 7);
+    require(infer::spec::paid_depth(none, t, 7) == 0, "a record whose verifies kept nothing probed a narrower width");
+    size_t k = infer::spec::paid_depth(a, t, 7);
+    require(k >= 1 && k < 7 && !a.resting(), "a record whose verifies of 7 drafts do not pay took " + std::to_string(k) + " drafts and did not measure a narrower width");
+    const size_t fed = a.drafted()[0], kept_first = a.kept()[0];
+    a.verified(0, k);
+    require(a.drafted()[0] == fed && a.kept()[0] == kept_first && !a.resting(), "a verify that measured a narrower width moved the record it measured for");
+    for (int i = 0; i < 2; ++i) t.round(1 + k, ms(1 + k));
+    k = infer::spec::paid_depth(a, t, 7);
+    require(k == 3 && !a.resting(), "a record with verifies of 3 drafts measured at 22 ms took " + std::to_string(k) + " drafts, not the 3 that pay");
+    a.verified(3, 3);
+    require(a.drafted()[0] == fed + 1, "a verify of drafts that pay was not counted in the record");
+    infer::spec::RoundTimes wide;
+    for (int i = 0; i < 8; ++i) wide.round(1, 10);
+    for (int i = 0; i < 3; ++i) wide.round(8, ms(8));
+    k = infer::spec::paid_depth(a, wide, 7);
+    require(k == 0 && a.resting(), "a record that has paid took " + std::to_string(k) + " drafts where its verifies of 7 do not pay, rather than rest");
+}
+
 // Production's passes on Qwen3.8-Flash-Next UD-Q4_K_XL int8, ROCm 2x2 (docs/STATUS.md, Draft price outliers): 1 to 4 rows took 16.07, 22.03, 26.86 and 30.19 ms, a server's first pass 487 ms and one stall 273 ms.
 // The first pass is not taken and the stall is bounded, so the line keeps a row's cost, and a line clamped at a slope of 0 does not give every request its cap where the table prices the widths.
 void outlier_passes() {
@@ -1295,6 +1443,12 @@ int main() {
         acceptance();
         acceptance_rest();
         round_price();
+        unknown_depth();
+        explore_depth();
+        widest_depth();
+        alone_price();
+        wakeup_after_unpaid();
+        narrow_probe();
         pass_price();
         censored_depth();
         outlier_passes();

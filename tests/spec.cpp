@@ -83,8 +83,6 @@ bool play_device = false;
 size_t kv_budget = 0;
 // The model the last generate placed, which a test proposer reads the positions left from.
 const infer::Model* running = nullptr;
-// Whether generate's verifies are priced at no cost, so every drafted depth pays whatever the host's measured steps (RoundTimes keeps a cell at its fastest round).
-bool free_verifies = false;
 
 // A model of `weights` placed over `stages` stages of one-thread CPU backends, with a mark of up to 17 rows where it keeps a state and with `drafter` the file's embedded drafter; `submits`, when given, counts the first backend's submissions.
 std::unique_ptr<infer::Model> placed(const gguf::GGUFModel& weights, size_t stages, size_t* submits = nullptr, bool drafter = false) {
@@ -126,10 +124,12 @@ Run generate(const gguf::GGUFModel& weights, size_t stages, const std::vector<ui
         drafting = std::make_unique<infer::spec::Drafting>();
         drafting->proposer = proposer;
         drafting->draft_max = draft_max;
+        // Rows nearly free, so a run's drafts follow its keeps and not the host's timing.
+        infer::spec::PassCost cheap;
+        cheap.base_ms = 1, cheap.row_ms = 1e-3;
+        for (infer::spec::RoundTimes& t : drafting->times) t.fix(cheap);
         if (shown) drafting->history = *shown;
         drafting->history.insert(drafting->history.end(), prompt.begin(), prompt.end());
-        for (size_t rows = 2; free_verifies && rows <= draft_max + 1; ++rows)
-            for (int seen = 0; seen < 2; ++seen) drafting->times.round(rows, 1e-9);
     }
     Run r;
     r.ids = infer::generate(*model, tok, gp, rng, logits, {}, drafting.get());
@@ -365,29 +365,32 @@ struct Blocks final : Proposer {
 };
 
 // A pool smaller than the context, as generate sizes it for the prompt and the reply, leaves a history fewer positions than the context: a block drafter is asked for no chain past them.
+// Prompts of as many lengths as a call has rows end the reply at every offset within a block, so the rounds of at least one reach the pool's end with fewer positions left than a call's rows.
 void draft_fit_under_pool(const gguf::GGUFModel& dense, size_t vocab) {
-    const std::vector<uint32_t> prompt = prompt_of(3, 10, (uint32_t)vocab);
     infer::GenParams gp;
     gp.temp = 0;
     // A pool of one CPU block of 128 tokens, filled by the prompt, the reply and the row Run::next steps.
     kv_budget = 128;
-    gp.max_tokens = (int)(kv_budget - prompt.size() - 1);
-    const Run want = generate(dense, 1, prompt, gp, nullptr, 0);
-    Oracle oracle;
-    oracle.truth = &want.ids, oracle.prompt = prompt.size(), oracle.vocab = vocab;
-    Blocks blocks;
-    blocks.inner = &oracle;
-    // A verify priced from a slow round on a loaded host rests the drafter, which may then not reach the pool's end.
-    free_verifies = true;
-    const Run got = generate(dense, 1, prompt, gp, &blocks, 7);
-    free_verifies = false;
+    size_t short_asks = 0;
+    for (size_t len = 10; len < 10 + infer::draft_call_rows(Blocks::plan()); ++len) {
+        const std::vector<uint32_t> prompt = prompt_of(3, len, (uint32_t)vocab);
+        gp.max_tokens = (int)(kv_budget - prompt.size() - 1);
+        const Run want = generate(dense, 1, prompt, gp, nullptr, 0);
+        Oracle oracle;
+        oracle.truth = &want.ids, oracle.prompt = prompt.size(), oracle.vocab = vocab;
+        Blocks blocks;
+        blocks.inner = &oracle;
+        const Run got = generate(dense, 1, prompt, gp, &blocks, 7);
+        const std::string at = "a block drafter after a prompt of " + std::to_string(len) + " under a pool of " + std::to_string(blocks.positions) +
+                               " positions in a context of " + std::to_string(blocks.context);
+        require(blocks.positions < blocks.context, at + ": the pool covers the context");
+        same(want, got, at);
+        require(got.drafted > 0, at + ": no draft was fed");
+        require(!blocks.past, at + ": " + std::to_string(blocks.past) + " chains asked for past the positions the history has left");
+        short_asks += blocks.short_asks;
+    }
     kv_budget = 0;
-    const std::string at = "a block drafter under a pool of " + std::to_string(blocks.positions) + " positions in a context of " + std::to_string(blocks.context);
-    require(blocks.positions < blocks.context, at + ": the pool covers the context");
-    same(want, got, at);
-    require(got.drafted > 0, at + ": no draft was fed");
-    require(!blocks.past, at + ": " + std::to_string(blocks.past) + " chains asked for past the positions the history has left");
-    require(blocks.short_asks > 0, at + ": no round was asked with fewer positions left than a call's rows");
+    require(short_asks > 0, "a block drafter under a pool of 128 positions: no round was asked with fewer positions left than a call's rows");
 }
 
 // Lookup::convincing and spec::Record on their own: the latest earlier occurrence of the last eight tokens, a run that repeats into its own draft, and each source's rest apart.

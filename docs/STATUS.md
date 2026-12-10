@@ -120,6 +120,29 @@
 - **Gotchas:** the tiny qwen35 fixture's layer kinds follow its `full_attention_interval`, which `tests/qwen35.py` now reads from a fixture's config.
   Its context of 16 holds `generate` but not a chat of two turns, so the check's fixture takes a context of 1024.
 
+## Price per-source draft depth with Laplace single-request prior and clean post-rest wakeup (2026-12-10, branch fix/draft-depth-wide on main ec49c9239)
+
+- **Goal:** price each draft source (`lookup` and proposer) on its own round times so wide `--draft-max` (63/127) does not slow non-copying prompts, while preventing premature resting and backoff lock-in on block drafters (DFlash2) and long-context MTP (16k-32k).
+- **Root cause:** the prior `fix/draft-depth-wide` attempt gained `+13.8%` on `lookup --draft-max 63` by pricing lookup on its own `RoundTimes` and capping unpriced rounds at `kLearn = 7`, but regressed DFlash2 7/63 by `-31%` (`213 -> 148 tok/s`), and `main` itself randomly collapsed to `167 tok/s` on DFlash2 and rested MTP at 16k-32k. `paid_depth` passed an empty `Acceptance` to `keeps(j, prior)` (injecting `kPrior = 4.0` phantom `0.50`-acceptance verifies) and `unpaid()` retained `kProbeWeight = 2.0` pre-rest failures, capping post-rest `c_0 <= 0.50` below DFlash2 (`2.26`) and MTP (`1.15`) break-even; meanwhile single-width `RoundTimes::cost()` extrapolated extra rows at `0 ms/row` and post-rest probes ran at full `reach` instead of `kLearn`.
+- **Done:** kept per-source `RoundTimes`, `kLearn = 7` unpriced cap, `reach`, `kExplore = 2`, and `narrow_probe` in `src/inference/spec.hpp` and `src/inference/generate.hpp`; added single-request `Acceptance::keeps(size_t i)` with Laplace smoothing (`kSinglePrior = 1.0`, leaving 2-arg `keeps(i, prior)` untouched for the server); zeroed decayed counts in place in `Acceptance::unpaid()` so post-rest probes judge new text cleanly; used the plain-to-verify secant slope in `RoundTimes::cost()` when only one verify width is measured; capped post-rest probes in `paid_depth` at `min(k, kLearn)`. Added `unknown_depth`, `explore_depth`, `widest_depth`, `alone_price`, `wakeup_after_unpaid`, and `narrow_probe` in `tests/sampler.cpp`, updated `tests/spec.cpp`, `tests/qwen35.py`, `docs/SPECULATIVE.md`, `docs/src/inference-generate.md`, `docs/src/inference-spec.md`, `docs/STATUS.md`, and `CHANGELOG.md`.
+- **Checked:** `llmx-sampler-test` (`24,683` checks), `llmx-spec-test` x3 (`40,471` checks each), `qwen35` Python suite (`max error 8.0e-7`), `dead-code`, and `docs` (`0` findings) all PASS on the build host.
+- **Timing** (Qwen4-35B-A3B Q8_0, two MI50s, `--tensor-width 2 --dtype int8 --lookup-storage device --temp 0 --ignore-eos`, 3 rotated rounds `R1 M C B`, `R2 C B M`, `R3 B M C` on `renderD128+129`, pinned timing lane, load 12.3-24.7; `M` detached `0ef64fcea` `sha a8ddc27c`, same-files `spec.hpp`+`generate.hpp` layout control `C` `3a0a04663` `sha 5c587325`, candidate `B` `276b2170f` `sha dc0101a4`; greedy IDs of `B` matched `M` 30/30 across all 10 cells; `r3_code_lk7_C` had one transient card mismatch on control `C` at `184.78 tok/s`):
+
+  | cell | 3-round median M / C / B (tok/s) | B vs M | B vs C | notes |
+  |---|---|---|---|---|
+  | `code plain` (384 tok) | 149.47 / 148.69 / 149.49 | +0.01% | +0.54% | flat |
+  | `code lookup d7` (384 tok) | 141.87 / 141.90 / 137.77 | -2.89% | -2.91% | trades earlier `kPrior=4` rest for clean wakeup |
+  | `code lookup d63` (384 tok) | 121.98 / 121.97 / 137.47 | +12.70% | +12.71% | 3/3 wins (`137.4-137.6` vs `122.0`) |
+  | `code lookup d127` (384 tok) | 121.96 / 121.93 / 137.71 | +12.91% | +12.94% | 3/3 wins; zero penalty vs `d63` |
+  | `code DFlash2 d7` (384 tok) | 218.75 / 167.14 / 229.03 | +4.70% | +37.03% | `B` 227.2-230.3 (3/3); `M`/`C` collapsed to 167 on 3/6 runs |
+  | `code DFlash2 d63` (384 tok) | 167.92 / 218.78 / 230.50 | +37.27% | +5.36% | `B` 228.3-231.6 (3/3); `M`/`C` collapsed to 167 on 3/6 runs |
+  | `copy lookup,MTP d127` (256 tok) | 552.20 / 553.96 / 540.64 | -2.09% | -2.40% | `3.68x` plain (`147.1`); 9 ms ramp `7->14->28->56` |
+  | `16k plain` (256 tok) | 136.93 / 136.73 / 136.80 | -0.09% | +0.05% | flat |
+  | `16k MTP d3` (256 tok) | 189.78 / 189.96 / 190.09 | +0.16% | +0.07% | `71/82` verifies; on pre-stack181 slower verify rescued `156.2->176.9` (`+13.3%`) |
+  | `32k MTP d3` (256 tok) | 167.31 / 167.34 / 167.31 | +0.00% | -0.02% | `72/91` verifies |
+
+- **Left:** ready for review and landing; followed by unifying `generate` and `serve` onto one `spec::DraftPolicy` owner.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

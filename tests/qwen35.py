@@ -325,8 +325,9 @@ def check_kept_drafts(directory):
         line = re.search(rb"^drafts kept:((?: \d+/\d+)+)$", common.cli_stdout(run.stdout), re.M)
         counts = [tuple(int(n) for n in c.split(b"/")) for c in line[1].split()] if line else []
         assert counts and all(kept == fed for kept, fed in counts), "the model's own greedy drafts at --draft-max %s were not all kept: %s" % (k, counts)
-        # generate's first two verifies (spec::kPriced) feed the cap before it prices drafts, which may rest a drafter as slow as its model for 16 tokens.
-        assert len(counts) == int(k) and counts[-1][1] >= 2, "at --draft-max %s the first two verifies did not feed the cap: %s" % (k, counts)
+        # generate's first two verifies (spec::kPriced) feed the cap, at most spec::kLearn = 7 while its rounds are unpriced, before it prices drafts, which may rest a drafter as slow as its model for 16 tokens.
+        learn = min(int(k), 7)
+        assert learn <= len(counts) <= int(k) and counts[learn - 1][1] >= 2, "at --draft-max %s the first two verifies did not feed %d drafts: %s" % (k, learn, counts)
         # A rest ends in two verifies at the cap (Acceptance::unpaid), which 59 tokens hold below 16 drafts, so every verify feeds the first position.
         assert int(k) == 16 or counts[0][1] >= 4, "at --draft-max %s drafting did not resume after its first rest: %s" % (k, counts)
 
@@ -432,9 +433,9 @@ def check_pure_embedded(model):
     On a prompt that repeats itself `lookup,embedded` takes drafts from the reply's own history ahead of the MTP block and prints them as `own drafts kept:`, and `embedded` alone takes none.
     Served, health names the sources in the flag's order and counts the own-history drafts."""
     import server
-    # The fixture's greedy pick after this prompt is 'F', so the last 8 tokens of the history, the prompt's last 7 and that pick, occur at its start and the history's own draft is the 7 that followed.
-    # 'F' leads the runner-up by 0.130 logits on the CPU, and the component holds the fixture's device logits to common.F32_HF_LOGIT_BOUND (2e-5), so no device that meets it flips the pick.
-    prompt = "xyzxyzxFxyzxyzx"
+    # generate takes spec::kPlainSteps = 4 plain steps before any draft, and the fixture's first five greedy picks after this prompt are 'd', so the history's last 8 tokens then, 'xdd' and those picks, occur at its start.
+    # Each of those picks leads its runner-up by at least 0.042 logits on the CPU, and the component holds the fixture's device logits to common.F32_HF_LOGIT_BOUND (2e-5), so no device that meets it flips one.
+    prompt = "xdddddddtoorolgbcxdd"
     base = ["generate", model, prompt, "-n", "60", "--ignore-eos", "--verbose", "--temp", "0"]
     out = {}
     for form in ("off", "embedded", "lookup,embedded"):

@@ -8,6 +8,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
 ### Added
 
 - `--numerics relaxed` runs BF16 prompts up to 2.3x faster on ROCm; the default `exact` keeps exact F32 sums ([precision](docs/PRECISION.md)).
@@ -35,13 +37,13 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
-- Qwen4-35B-A3B Q8_0 decodes 3% faster at 2k to 17k tokens on two MI50s, and `serve` 13% and 33% faster at 4 and 8 requests ([GPU](docs/src/backends-gpu.md)).
+- Qwen4-35B-A3B Q8_0 decodes 3% faster at 2k to 17k tokens on two MI50s ([GPU](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 with its MTP drafter decodes one request 9 to 11% faster on two MI50s ([GPU](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 `serve` decodes one request about 4% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
 - `--lookup-storage auto` moves a lookup table to host memory where it would unbalance the layer split ([split](docs/MULTI-DEVICE.md#placement-and-balance)).
 - `--lookup-storage auto` keeps a table the GPUs cannot hold in host memory where it fits ([usage](docs/USAGE.md)).
-- Qwen4-35B-A3B Q8_0 decodes 6 to 11% faster at 2k-16k depth on two MI50s via one-launch cooperative top-k selection ([GPU kernels](docs/src/backends-gpu.md)).
-- Flash-Next decodes about 7% faster on four MI50s at `--tensor-width 4` ([GPU kernels](docs/src/backends-gpu.md)).
+- Qwen4-35B-A3B Q8_0 decodes 7 to 13% faster at 2k to 16k and prompts 17 to 21% faster at 8k to 16k on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
+- Flash-Next decodes 15 to 17% faster on four MI50s at `--tensor-width 4` ([GPU kernels](docs/src/backends-gpu.md)).
 - File-backed lookup tables split store and I/O locks and prefetch the next prompt slice ahead ([weight rows](docs/src/model-weight_rows.md)).
 - `serve` over four MI50s decodes four requests 16 to 22% faster on Qwen4, Qwen3.8-Flash-Next and Qwen3.8-27B ([stage rounds](docs/MULTI-DEVICE.md)).
 - While `serve` reads a long prompt, replies decode about 2.7x faster; its first token comes about 30% later ([SERVER](docs/SERVER.md#the-service-rule)).

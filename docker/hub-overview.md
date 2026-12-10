@@ -2,6 +2,7 @@
 
 llmx runs large language models on your own machine: on the CPU, on AMD and NVIDIA GPUs through Vulkan, and on AMD GPUs through ROCm.
 It reads GGUF files and dense Qwen3 and Qwen 3.5 safetensors directories, downloads models from Hugging Face, chats in the terminal and serves an OpenAI-compatible API, and it splits one model over several GPUs when it does not fit on one.
+Models include Qwen3, Qwen3.5 to Qwen3.8 and Inkling-2-Mini on the CPU, Vulkan and ROCm, Qwen3.8-Flash-Next, Qwen4 such as Qwen4-35B-A3B and DeepSeek-V4.1-Flash on Vulkan and ROCm, and MiniMax-M3.1-Flash and SenseNova-Loop-9B on the CPU, with their GPU support in development; the model table in the repository's README has the details.
 
 Source, documentation and release notes: https://github.com/mxxm-t/llmx
 
@@ -11,10 +12,10 @@ Source, documentation and release notes: https://github.com/mxxm-t/llmx
 |---|---|
 | `vulkan`, `X.Y.Z-vulkan` | llmx with the Vulkan loader and Mesa drivers (RADV for AMD cards); also runs on the CPU |
 | `rocm7`, `X.Y.Z-rocm7` | llmx with the ROCm 7 HIP runtime for AMD GPUs |
-| `rocm10`, `X.Y.Z-rocm10` | llmx with the ROCm 10 HIP runtime, for releases that include this image |
+| `rocm10`, `X.Y.Z-rocm10` | the same llmx binary with the ROCm 10.2 HIP runtime, which still runs it on MI50 (gfx906) cards |
 | `chat`, `chat-X.Y.Z` | the Chat companion and health dashboard, for use with a running llmx server |
 
-Release notes list the exact images and digests for each version. The unversioned tags follow the latest published release.
+Release notes list the exact images and digests for each version. The unversioned tags follow the latest published release; there is no `latest` tag, so name the backend you want.
 The same images are on GitHub: `ghcr.io/mxxm-t/llmx`.
 Images are signed with cosign; the public key `cosign.pub` is attached to each GitHub release:
 
@@ -50,6 +51,8 @@ docker run --rm -it --device /dev/kfd --device /dev/dri --group-add video \
   chat "$model" -n 512 --device rocm:0
 ```
 
+`mxxm/llmx:rocm10` takes the same command on the ROCm 10.2 runtime.
+
 Serve an OpenAI-compatible API on local port 8080. Create `$HOME/llmx-keys.txt` with one key per line. Each key needs at least 16 printable ASCII characters without spaces.
 
 ```sh
@@ -62,6 +65,20 @@ docker run --rm --device /dev/kfd --device /dev/dri --group-add video \
 Send your key in the `Authorization: Bearer KEY` header.
 Without `--device` llmx runs on the CPU.
 Use `llmx --help` for the command list and `llmx serve --help` for server options.
+
+## Options worth knowing
+
+- `--device rocm:0,rocm:1` splits a model's layers over several GPUs, and `--tensor-width 2` splits every layer over a group of them.
+- `--dtype int8` runs the matrix products on 8-bit activations, as the speed table below does on MI50 cards; the weights are unchanged and every sum stays F32.
+- `--kernels generic` turns off the MI50 (gfx906) kernel set, which runs by default and gives the same results.
+- `--numerics relaxed` allows faster kernels that sum in another order; the default `exact` keeps the reference order bit for bit.
+- `--lookup-storage auto|device|file|host` chooses where a model's large lookup tables live; `host` and `file` leave the GPU memory to the layers and the cache.
+
+The full list is in `docs/USAGE.md` in the repository.
+
+## How fast is it
+
+The README's speed table gives measured prefill and decode rates for this release on MI50 cards, with the benchmark record behind it: https://github.com/mxxm-t/llmx#how-fast-is-it
 
 ## License
 

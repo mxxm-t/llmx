@@ -11,7 +11,7 @@ It is one program: `llmx pull` needs curl 8.4 or later, and a GPU needs its driv
 ## Quick start
 
 Download the archive for your system from the [releases page](https://github.com/mxxm-t/llmx/releases): `llmx-X.Y.Z-linux-x86_64.tar.gz` (CPU, Vulkan and ROCm) or `llmx-X.Y.Z-windows-x64.zip` (CPU and Vulkan).
-`llmx-X.Y.Z-windows-x64-rocm.zip` (CPU, Vulkan and ROCm on the AMD driver's HIP runtime, experimental) comes with the next release; the [nightly pre-release](https://github.com/mxxm-t/llmx/releases/tag/nightly) has it now.
+`llmx-X.Y.Z-windows-x64-rocm.zip` (CPU, Vulkan and ROCm on the AMD driver's HIP runtime, experimental) ships from 0.3.0 on; the [nightly pre-release](https://github.com/mxxm-t/llmx/releases/tag/nightly) has the newest build.
 The CPU must be x86-64 with AVX2, FMA and F16C: Intel Haswell (2013), AMD Excavator (2015) or later.
 
 On Linux:
@@ -64,17 +64,22 @@ Without curl 8.4, download a GGUF file yourself and pass its path.
 
 ## How fast is it
 
-Qwen3.8-Flash-Next UD-Q4_K_XL on four 32 GB MI50s with ROCm, one sequence and no drafter.
-llmx at `4def0ba8f` used INT8 activations and F16 KV. Each rate measures either a 2,048-token prompt or a separate 128-token decode.
+One sequence at temperature 0, no drafter, INT8 activations, median of three `llmx generate` or `llmx serve` runs of the 0.3.0 code (`0ef64fcea`) on 2026-12-10, with the weights read from a cold file cache.
+Hardware: four 32 GB AMD MI50 cards (two for Qwen4), AMD EPYC 7262 with 8 cores, ROCm 7.2.1.
 
-| Layout | Phase | llmx (tok/s) |
-| --- | --- | ---: |
-| Layer split | Prefill | 2368.70 |
-| Layer split | Decode | 59.66 |
-| Two tensor-parallel pairs | Prefill | 1527.83 |
-| Two tensor-parallel pairs | Decode | 76.66 |
+| Model | GPUs | Layout | Prompt tokens | Prefill (tok/s) | Decode (tok/s) |
+| --- | ---: | --- | ---: | ---: | ---: |
+| Qwen3.8-Flash-Next UD-Q4_K_XL | 4 | Layer split | 2,049 | 2307.9 | 58.3 |
+| Qwen3.8-Flash-Next UD-Q4_K_XL | 4 | Two tensor-parallel pairs | 2,049 | 1751.1 | 75.1 |
+| Qwen3.8-Flash-Next UD-Q4_K_XL | 4 | Tensor group of 4 | 2,049 | 2208.3 | 84.0 |
+| Qwen3.8-Flash-Next UD-Q4_K_XL | 4 | Tensor group of 4 | 17,449 | 1771.4 | 83.6 |
+| Qwen4-35B-A3B Q8_0 | 2 | Tensor group of 2 | 2,049 | 3138.6 | 136.0 |
+| Qwen4-35B-A3B Q8_0 | 2 | Tensor group of 2 | 17,449 | 2735.9 | 134.9 |
+| Qwen4-35B-A3B Q8_0, `serve`, 1 request | 2 | Tensor group of 2 | 549 | 2144.6 | 144.4 |
+| Qwen4-35B-A3B Q8_0, `serve`, 4 requests at once | 2 | Tensor group of 2 | 549 each | 675.5 each | 77.8 each, 311.2 in all |
+| Qwen4-35B-A3B Q8_0, `serve`, 8 requests at once | 2 | Tensor group of 2 | 549 each | 321.0 each | 53.3 each, 426.5 in all |
 
-The [benchmark record](docs/benchmarks/qwen-flash-castagna-20261203.md) gives the hardware, timing spread and reproduction commands.
+The [benchmark record](docs/benchmarks/release-0.3.0.md) gives the commands, prompts, every round and the load on the machine.
 Run `llmx bench --model FILE` to measure your own machine.
 
 ## Running models bigger than your GPU
@@ -85,10 +90,10 @@ Run `llmx bench --model FILE` to measure your own machine.
 
 ## Install
 
-- **Download** the Linux or Windows archive from the [releases page](https://github.com/mxxm-t/llmx/releases) and check it against `SHA256SUMS`; the Windows ROCm zip comes with the next release.
+- **Download** the Linux or Windows archive from the [releases page](https://github.com/mxxm-t/llmx/releases) and check it against `SHA256SUMS`; the Windows ROCm zip ships from 0.3.0 on.
   The [nightly pre-release](https://github.com/mxxm-t/llmx/releases/tag/nightly) holds the same files built from the newest `main`, unchecked by a release's smoke runs ([RELEASE](docs/RELEASE.md#the-nightly-channel)).
   The Linux binary needs glibc 2.35 or later; GPUs need the Vulkan driver or the ROCm 7 or 10 runtime the system already has.
-- **Docker:** the `ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan` and `ghcr.io/mxxm-t/llmx:X.Y.Z-rocm7` images run `llmx`, and `ghcr.io/mxxm-t/llmx:chat-X.Y.Z` the chat companion ([RELEASE](docs/RELEASE.md#the-images)); `X.Y.Z-rocm10`, on the ROCm 10.2 runtime, comes with the next release, and `nightly-rocm10` has it now. These examples make the API available locally at `http://127.0.0.1:8080/v1`. For clients on other machines, see the [key-file example](docs/RELEASE.md#what-a-release-holds).
+- **Docker:** the `ghcr.io/mxxm-t/llmx:X.Y.Z-vulkan` and `ghcr.io/mxxm-t/llmx:X.Y.Z-rocm7` images run `llmx`, and `ghcr.io/mxxm-t/llmx:chat-X.Y.Z` the chat companion ([RELEASE](docs/RELEASE.md#the-images)); `X.Y.Z-rocm10`, on the ROCm 10.2 runtime, ships from 0.3.0 on, and `nightly-rocm10` is the newest build. These examples make the API available locally at `http://127.0.0.1:8080/v1`. For clients on other machines, see the [key-file example](docs/RELEASE.md#what-a-release-holds).
 
   ```sh
   docker run --rm --device /dev/dri --group-add "$(getent group render | cut -d: -f3)" -v /path/to/models:/models -p 127.0.0.1:8080:8080 \

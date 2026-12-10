@@ -1709,7 +1709,8 @@ void cold_start(const gguf::GGUFModel& weights, uint32_t vocab) {
         });
         auto model = split(pool, kWide);
         server::Scheduler sched(*model, tok, kSeqs, 64, passes);
-        const double decode_ms = c.defer_prompt ? 250.0 : 5.0;
+        // The slow reply's 600 ms pass on one stage leaves no chunk budget under the step gap's 500 ms cap, so the reply share does not bind (reply_share_binds) and the prompt waits.
+        const double decode_ms = c.defer_prompt ? 600.0 : 5.0;
         // Fixed prices, since a measured one follows host load: a pass costs its decode rows' price and 2 ms for prompt rows, so a slice riding the replies' pass is priced too.
         sched.stage_ms = [decode_ms](size_t, const server::PassWork& w) { return (w.decode_rows ? decode_ms : 0.0) + (w.chunks.empty() ? 0.0 : 2.0); };
         std::vector<server::Scheduler::Retired> retired;
@@ -1760,7 +1761,8 @@ void cold_start(const gguf::GGUFModel& weights, uint32_t vocab) {
 }
 
 // The reply share on one pass in flight (docs/SERVER.md, The service rule): beside a long prompt three replies get about half the priced time, the prompt finishes and every reply matches its run alone.
-void reply_share(const gguf::GGUFModel& weights, uint32_t vocab) {
+// At `reply_ms` a replies' pass over the objective's gap (objective_out_of_reach) the share binds too, so the prompt reads to its first token before any reply ends.
+void reply_share(const gguf::GGUFModel& weights, uint32_t vocab, double reply_ms) {
     const bpe::Tokenizer tok(weights);
     const size_t pool = 32 * kBlock;
     constexpr int kWide = 256;
@@ -1768,25 +1770,27 @@ void reply_share(const gguf::GGUFModel& weights, uint32_t vocab) {
     const std::vector<Req> replies{{prompt_of(55, 4, vocab), 400}, {prompt_of(56, 4, vocab), 400}, {prompt_of(57, 4, vocab), 400}};
     const Req late{prompt_of(58, 1500, vocab), 4};
     const std::vector<Reply> own = alone(one, tok, pool, replies), own_late = alone(one, tok, pool, {late});
-    const std::string where = "three replies beside a long prompt on one pass in flight";
+    const bool slow = !server::share_holds(1, reply_ms);
+    const std::string where = std::string("three replies beside a long prompt on one pass in flight") + (slow ? ", their pass over the objective's gap" : "");
     auto model = one(pool, kWide);
     server::Scheduler sched(*model, tok, kSeqs, 64, 1);
-    const auto chunk_ms = [](size_t rows) { return 23 + 0.47 * (double)rows; };
-    sched.stage_ms = [&chunk_ms](size_t, const server::PassWork& w) {
+    // At 0.47 ms a row a full 256-row chunk is shorter than a slow replies' pass and no replies-only pass could follow, so the slow case prices rows at 1.4 ms and the step gap's cap ends each chunk.
+    const double row_ms = slow ? 1.4 : 0.47;
+    const auto chunk_ms = [row_ms](size_t rows) { return 23 + row_ms * (double)rows; };
+    sched.stage_ms = [&chunk_ms, reply_ms](size_t, const server::PassWork& w) {
         size_t rows = 0;
         for (const auto& c : w.chunks) rows += c.rows;
-        return (w.decode_rows ? 12.6 : 0.0) + (rows ? chunk_ms(rows) : 0.0);
+        return (w.decode_rows ? reply_ms : 0.0) + (rows ? chunk_ms(rows) : 0.0);
     };
     std::shared_ptr<server::Request> prompt;
     std::atomic<bool> sent{false};
-    // Each retired pass: whether replies rode it and the prompt rows it read; the prompt is submitted once every reply decodes.
-    std::vector<std::pair<bool, size_t>> passes;
+    // Each retired pass: the replies that rode it and the prompt rows it read; the prompt is submitted once every reply decodes.
+    std::vector<std::pair<size_t, size_t>> passes;
     sched.on_retire = [&](const server::Scheduler::Retired& t) {
-        bool replying = false;
-        size_t rows = 0;
+        size_t replying = 0, rows = 0;
         for (size_t e = 0; e < t.requests.size(); ++e) {
             if (prompt && t.requests[e] == prompt.get()) rows += t.from[e] < prompt->prompt_tokens() ? std::min(t.rows[e], prompt->prompt_tokens() - t.from[e]) : 0;
-            else replying = true;
+            else ++replying;
         }
         passes.push_back({replying, rows});
         if (passes.size() == 4 && !sent.load()) {
@@ -1820,15 +1824,18 @@ void reply_share(const gguf::GGUFModel& weights, uint32_t vocab) {
     require(first < passes.size() && last_reply > last, where + ": the replies did not decode through the prompt's reading");
     double replies_ms = 0, prompt_ms = 0;
     for (size_t i = first; i <= last; ++i) {
-        replies_ms += passes[i].first ? 12.6 : 0.0;
+        replies_ms += passes[i].first ? reply_ms : 0.0;
         prompt_ms += passes[i].second ? chunk_ms(passes[i].second) : 0.0;
         read += passes[i].second;
         lone += passes[i].first && !passes[i].second;
     }
     const double got_share = replies_ms / (replies_ms + prompt_ms);
-    std::cout << "  reply share: " << got_share << " of the priced time, " << lone << " replies-only passes of " << (last - first + 1) << "\n";
+    std::cout << "  reply share at " << reply_ms << " ms a replies' pass: " << got_share << " of the priced time, " << lone << " replies-only passes of " << (last - first + 1) << "\n";
     require(read == late.prompt.size(), where + ": the prompt read " + std::to_string(read) + " rows");
-    require(lone > 0 && got_share >= 0.4 && got_share <= 0.6, where + ": the replies had " + std::to_string(got_share) + " of the priced time");
+    require(lone > 0 && got_share >= 0.4 && got_share <= (slow ? 0.55 : 0.6), where + ": the replies had " + std::to_string(got_share) + " of the priced time");
+    // Every reply rode every pass up to the prompt's last row, so the prompt's first token came before any reply ended.
+    for (size_t i = first; i <= last; ++i)
+        require(passes[i].first == replies.size(), where + ": a pass while the prompt read carried " + std::to_string(passes[i].first) + " replies");
     ++checks;
 }
 
@@ -2108,7 +2115,8 @@ int main() {
         shared_drafts(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
         cold_start(served(kSplit), (uint32_t)kSplit.vocab);
         prompt_beside_replies(served(kSplit), (uint32_t)kSplit.vocab);
-        reply_share(served(kSplit), (uint32_t)kSplit.vocab);
+        reply_share(served(kSplit), (uint32_t)kSplit.vocab, 12.6);
+        reply_share(served(kSplit), (uint32_t)kSplit.vocab, 150);
         continued(served(kSplit), (uint32_t)kSplit.vocab);
         boundary_continued(served_hybrid(kHybrid), (uint32_t)kHybrid.vocab);
         fitted_reservation(served(kSplit));

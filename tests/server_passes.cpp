@@ -1617,6 +1617,14 @@ void service_by_hand() {
     // The reply share: it binds where half the replies' rate meets the objective, and a 265 ms chunk beside 12.6 ms replies gives them 20 passes alone.
     require(server::kReplyShare == 0.5 && server::share_holds(1, 12.6) && server::share_holds(1, 62.5) && !server::share_holds(1, 63) && server::share_holds(2, 120) && !server::share_holds(1, 0),
             "the reply share bound where it should not, or not where it should");
+    // Out of reach, the replies' pass alone is longer than the objective's gap, so the share binds there too, and the band between 62.5 and 125 ms at one token a step stays with the gap's rule.
+    require(!server::objective_out_of_reach(1, 125) && server::objective_out_of_reach(1, 126) && !server::objective_out_of_reach(1, 63) && !server::objective_out_of_reach(2, 250) &&
+                server::objective_out_of_reach(2, 251) && !server::objective_out_of_reach(1, 0),
+            "the objective was read out of reach where the replies' pass fits its gap, or within reach where it does not");
+    // Out of reach, the share binds only while the step gap's cap leaves a chunk a budget: a 500 ms replies' pass on one stage, or 250 ms on two, leaves none, so its prompt keeps the wait bound.
+    require(server::reply_share_binds(1, 12.6, 1) && !server::reply_share_binds(1, 100, 1) && server::reply_share_binds(1, 126, 1) && server::reply_share_binds(1, 499, 1) &&
+                !server::reply_share_binds(1, 500, 1) && server::reply_share_binds(1, 249, 2) && !server::reply_share_binds(1, 250, 2),
+            "the reply share bound out of reach where the step gap's cap leaves a chunk no budget, or not where it leaves one");
     require(server::replies_alone(265, 12.6) == 20 && server::replies_alone(10, 12.6) == 0 && server::replies_alone(0, 12.6) == 0 && server::replies_alone(265, 0) == 0,
             "the replies' passes alone under the reply share were counted wrongly");
     // The lap (pipeline_layout): on one slot a chunk rides the replies' pass and takes chunk_budget; one reply over two stages at 20 ms a stage beside two chunk passes leaves chunk_budget too.

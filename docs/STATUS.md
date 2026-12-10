@@ -77,6 +77,17 @@
   | `mtp3` `samp4` | 282.6 / 289.0 / 284.4 | 285.9 / 285.7 / 282.8 | 289.2 / 286.2 / 291.2 | 285.9 / 286.2 / 284.4 | -0.52% / -0.63% |
   | `mtp3` `het2` | 195.3 / 195.1 / 198.8 | 195.8 / 193.5 / 198.7 | 195.9 / 195.5 / 199.1 | 195.8 / 195.1 / 198.8 | +1.53% / +1.90% |
 
+## Zero-barrier 12x8 BF16 exact prompt kernel on gfx906 (2026-12-10, branch perf/bf16-exact-quad on main 322d131e0)
+
+- **Goal:** speed up default `--numerics exact` BF16 prompt prefill on MI50 (`gfx906`) without altering a single bit of output (`exact_rows` 256-chain binary-tree F32 order) and without `llmx_matmul_rows_staged_bf16`'s `nin == 2048` / 16-byte alignment restriction.
+- **Done:** replaced `llmx_matmul_rows_staged_bf16` (`src/backends/gpu/kernels/f32.gpu`) with a zero-barrier 12-output by 8-row block on 256 threads (`__launch_bounds__(256, 2)`, 126 VGPRs, 73 SGPRs, 0 spills, 0 B scratch) with 8-block L2 output-strip swizzling (`kGroupO = 8`) and an exact 256-to-1 binary-tree epilogue in shared memory; dispatched in `rows_launch` (`src/backends/gpu/backend_core.hpp`) for any BF16 row-block call with `nin >= 256 && nout >= 12` regardless of alignment; updated `tests/twin_checks.hpp` (`exact_rows`), `tests/backend_rocm.cpp` (`exact_rows` and `staged_rows_bits`), `tests/rocm_isa.py` (0-scratch/0-spill gate on `gfx906`), `docs/src/backends-gpu.md`, `docs/TESTS.md`, and `CHANGELOG.md`.
+- **Checked:**
+  - `tests/rocm_isa.py` on the build host: PASS (`llmx_matmul_rows_staged_bf16` on `gfx906`: 0 scratch, 0 VGPR/SGPR spills, 126 VGPRs, 73 SGPRs).
+  - Full `llmx-backend-rocm-test` on MI50: PASS (`staged rows`: 234 cases, 142 staged launches; `exact_rows` and default-numerics BF16 prompt checks bit-exact); `docs` (0 findings) and `dead-code` PASS on the build host.
+  - 3-round rotated real-prompt gate on `SenseNova-Loop-9B-BF16` (`rocm:0`, `--dtype f16 --temp 0 --seed 1`, pinned timing lane, load 25.5-34.9; `M` detached `322d131e04fe`, same-files layout control `C` `544e1fc0b3b6` touching `f32.gpu` + `backend_core.hpp`, candidate `B` `4e811d63ee1a`):
+    - `pp524` (identical greedy output hash `f7a3991678f628da` across all 9 runs): `M 116.02` `[116.19, 116.02, 115.92]` / `C 115.86` `[115.86, 115.89, 115.83]` / `B 138.55` `[138.97, 138.36, 138.55]` tok/s (**+19.42% vs M, +19.58% vs C, 3/3**); `tg16` `23.36 / 23.35 / 23.28` tok/s.
+    - `pp2173` (identical greedy output hash `c47f55b556f776b1` across all 9 runs): `M 116.25` `[116.39, 116.25, 116.24]` / `C 116.26` `[116.26, 116.33, 116.16]` / `B 141.00` `[141.08, 141.00, 140.51]` tok/s (**+21.29% vs M, +21.28% vs C, 3/3**); `tg16` `23.28 / 23.31 / 23.24` tok/s.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

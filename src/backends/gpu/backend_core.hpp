@@ -5923,6 +5923,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         Args args(w, x, y, nin, nout, nrows, add);
         put_scales(args, kinds, weight);
         const bool f32 = kinds.type == quant::GGML_TYPE_F32;
+        const bool bf16 = kinds.type == quant::GGML_TYPE_BF16;
+        if (bf16 && kinds.staged != kKernels && kernels_[kinds.staged] && nin >= 256 && nout >= 12) {
+            launch_writing({{y, size_mul(nout, nrows)}}, kinds.staged, (unsigned)((nout + 11) / 12), (unsigned)((nrows + kRowsIn - 1) / kRowsIn), args);
+            return;
+        }
         const unsigned long long es = f32 ? 4 : 2, limit = 0x7fffffffull;
         const bool staged = kinds.staged != kKernels && kernels_[kinds.staged] && nin == kStagedWidth && ((uintptr_t)w | (uintptr_t)x) % 16 == 0 &&
                             (nrows + kRowsIn) * nin * 4 <= limit && (nout + kRowsOut) * nin * es <= limit &&

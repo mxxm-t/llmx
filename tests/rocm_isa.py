@@ -895,7 +895,7 @@ def main():
             fails += why is not None
         if t not in HELD_TARGETS:
             continue
-        for kernel in HELD:
+        for kernel in HELD + (["llmx_matmul_rows_staged_bf16"] if t == "gfx906" else []):
             why = spill_finding(notes, kernel)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
             fails += why is not None

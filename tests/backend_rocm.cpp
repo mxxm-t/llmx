@@ -1670,12 +1670,13 @@ void conv_ring_paths(Backend& g) {
     std::cout << "backend-rocm: conv ring paths, " << cases << " cases\n";
 }
 void exact_rows(Backend& g) {
+    const bool staged_bf16 = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0 && rocm_device(used[0]).caps.subgroup_size == 64;
     twin_checks::exact_rows(g, rocm_profile(g), rocm_device(used[0]).caps.subgroup_size, {quant::GGML_TYPE_F32, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_0,
                                quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_BF16, quant::GGML_TYPE_F16, quant::GGML_TYPE_IQ4_NL, quant::GGML_TYPE_MXFP4, quant::GGML_TYPE_NVFP4,
                                quant::GGML_TYPE_Q2_K, quant::GGML_TYPE_Q3_K, quant::GGML_TYPE_IQ4_XS,
                               quant::GGML_TYPE_IQ2_XXS, quant::GGML_TYPE_IQ2_XS, quant::GGML_TYPE_IQ2_S, quant::GGML_TYPE_IQ3_XXS, quant::GGML_TYPE_IQ3_S,
                               quant::GGML_TYPE_IQ1_S, quant::GGML_TYPE_IQ1_M, quant::GGML_TYPE_TQ1_0, quant::GGML_TYPE_TQ2_0, quant::GGML_TYPE_Q1_0, quant::GGML_TYPE_Q2_0},
-                            rocm_take_launches, require);
+                            rocm_take_launches, require, staged_bf16);
 }
 // F32 and BF16 rows 2048 wide take llmx_matmul_rows_staged_* on gfx906, each output the bits of its one-row product, added or not, from product's row block and half_product's column runs.
 // Another width or a misaligned X takes llmx_matmul_rows_*, which a device without the staged rows takes at every width; outputs past a multiple of 8 reach the build's weight tail.
@@ -1771,7 +1772,7 @@ void staged_rows_bits(Backend& g) {
             }
         require(!built || took > 0, "a " + at + " product takes " + staged);
         launches += took;
-        // X one float off 16-byte alignment takes exact_rows, with the same bits.
+        // X one float off 16-byte alignment: F32 takes exact_rows; BF16's 12x8 scalar loader keeps staged_bf16, both with the same bits.
         {
             const size_t n = f32 ? (sh.nout <= 16 ? 64 : 512) : 64;
             std::vector<float> xs(nin * n + 1, 0.0f);
@@ -1780,7 +1781,9 @@ void staged_rows_bits(Backend& g) {
             rocm_take_launches(g);
             g.matmul(weight, {xm.get(), 1}, {yb.get(), 0}, nin, sh.nout, n, {}, Dtype::f32);
             const auto l = rocm_take_launches(g);
-            require(!l.count(staged) && l.count(rows) == 1, "a " + at + " exact product on a misaligned X takes " + rows);
+            const bool bf16_staged = !f32 && built;
+            require(l.count(staged) == size_t(bf16_staged) && l.count(rows) == size_t(!bf16_staged),
+                    "a " + at + " exact product on a misaligned X takes " + (bf16_staged ? staged : rows));
             check(n, 0, "a " + at + " exact product on a misaligned X");
         }
     }
@@ -1793,6 +1796,30 @@ void staged_rows_bits(Backend& g) {
         g.matmul({quant::GGML_TYPE_F32, {wb.get(), 0}}, {xw.get(), 0}, {yb.get(), 0}, w2, nout, n, {}, Dtype::f32);
         const auto l = rocm_take_launches(g);
         require(!l.count("llmx_matmul_rows_staged_f32") && l.count("llmx_matmul_rows_f32") == 1, "an F32 exact product 2304 wide takes llmx_matmul_rows_f32");
+    }
+    // BF16 exact products of general width >= 256 (including non-multiples of 256 and non-multiples of 12 outputs) take llmx_matmul_rows_staged_bf16 with one-row bits.
+    for (const auto [w2, nout, n] : std::initializer_list<std::tuple<size_t, size_t, size_t>>{{256, 13, 17}, {300, 37, 19}, {2304, 250, 64}}) {
+        const std::vector<float> wv = row_classes::values(w2 * nout, uint32_t(96 + w2)), xv = row_classes::values(w2 * n, uint32_t(97 + nout));
+        std::vector<uint8_t> wb_raw(w2 * nout * 2);
+        for (size_t i = 0; i < wv.size(); ++i) {
+            uint32_t u;
+            std::memcpy(&u, &wv[i], 4);
+            const uint16_t h = uint16_t(u >> 16);
+            std::memcpy(wb_raw.data() + 2 * i, &h, 2);
+        }
+        auto wb = g.adopt(wb_raw.data(), wb_raw.size()), xw = g.adopt(xv.data(), xv.size() * 4), yb = g.alloc(nout * n * 4), rb = g.alloc(nout * n * 4);
+        const WeightView wt{quant::GGML_TYPE_BF16, {wb.get(), 0}};
+        for (size_t r = 0; r < n; ++r) g.matmul(wt, {xw.get(), r * w2}, {rb.get(), r * nout}, w2, nout, 1, {}, Dtype::f32);
+        rocm_take_launches(g);
+        g.matmul(wt, {xw.get(), 0}, {yb.get(), 0}, w2, nout, n, {}, Dtype::f32);
+        const auto l = rocm_take_launches(g);
+        require(l.count("llmx_matmul_rows_staged_bf16") == size_t(built) && l.count("llmx_matmul_rows_bf16") == size_t(!built),
+                "a BF16 exact product " + std::to_string(w2) + "x" + std::to_string(nout) + " takes " + (built ? "llmx_matmul_rows_staged_bf16" : "llmx_matmul_rows_bf16"));
+        const std::vector<float> got = read(g, *yb, nout * n), want = read(g, *rb, nout * n);
+        require(std::memcmp(got.data(), want.data(), want.size() * 4) == 0,
+                "a BF16 exact product " + std::to_string(w2) + "x" + std::to_string(nout) + " is its one-row products' bits");
+        ++cases;
+        launches += l.count("llmx_matmul_rows_staged_bf16");
     }
     std::cout << "backend-rocm: staged rows, " << cases << " cases, " << launches << " staged launches" << (built ? "" : " (no staged build)") << "\n";
 }

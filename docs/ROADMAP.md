@@ -68,6 +68,7 @@ Generalize to an architecture registry keyed by `general.architecture` (done: `m
 - In progress: Inkling-2-Mini (`inkling2_loop`), mixture of experts whose middle twelve layers run three times per token, with attention residuals, short convolutions and learned relative positions, designed in [INKLING2](INKLING2.md); text first, then its DSpark drafter, then vision.
 - Planned: SenseNova-Loop-9B (`sensenova_loop`), the Qwen3.5-9B backbone with its middle 24 layers run twice and two hyper-connection streams over them, designed in [SENSENOVA](SENSENOVA.md).
 - In progress: MiniMax-M3.1-Flash (`minimax-m3`), mixture of experts with NVFP4 experts and block-sparse attention selected by an indexer on every layer, designed in [MINIMAX](MINIMAX.md) and planned in `docs/STATUS.md`.
+- Planned: MiniMax-M4, MSA2 block-sparse attention with one K = V vector, pooled index keys and lookahead residual planes over 384 FP4-trained experts, designed in [MINIMAX4](MINIMAX4.md) from its report until its weights and reference code are published.
 - Each architecture is a module under `model/arch/` on the shared runtime, selected by the registry from `general.architecture`; qwen35 is a module beside qwen3, as `docs/ADDING-AN-ARCHITECTURE.md` describes.
 
 ## 3. More formats

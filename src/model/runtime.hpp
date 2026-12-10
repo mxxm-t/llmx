@@ -1484,8 +1484,8 @@ public:
     uint32_t step_ahead(uint32_t y, uint32_t skip, const float** row, bool more = true);
     // Whether a pass step_ahead recorded is ahead, to be taken by the next step_ahead or end_ahead.
     bool has_ahead() const { return ahead_ != SIZE_MAX; }
-    // The pass ahead, if any, ends: kept where `keep` (the reply ends on the id it fed), else abandoned and its row undone. False where no pass was ahead.
-    bool end_ahead(bool keep);
+    // The pass ahead, if any, is abandoned and its row undone, since the token a reply ends on is never fed. False where no pass was ahead.
+    bool end_ahead();
     // The passes step_ahead recorded ahead since the model was made, and those of them abandoned (generate --verbose's ahead line).
     struct Ahead {
         size_t recorded = 0, abandoned = 0;

@@ -104,7 +104,7 @@ std::unique_ptr<infer::Model> placed(const gguf::GGUFModel& weights, size_t stag
 
 // With `embedded` and no proposer, the model is loaded with the file's embedded drafter and drafts with it.
 // `shown`, when given, stands before the prompt in the history the proposers see, as an earlier turn the model was never fed, so a test chooses what lookup finds.
-Run generate(const gguf::GGUFModel& weights, size_t stages, const std::vector<uint32_t>& prompt, const infer::GenParams& gp,
+Run generate(const gguf::GGUFModel& weights, size_t stages, const std::vector<uint32_t>& prompt, const infer::Sampling& gp,
              Proposer* proposer, size_t draft_max, bool embedded = false, const std::vector<uint32_t>* shown = nullptr, bool behind = false) {
     size_t submits = 0;
     auto model = placed(weights, stages, &submits, embedded);
@@ -166,12 +166,12 @@ gguf::GGUFModel ending(gguf::GGUFModel w, uint32_t end) {
 
 // Every proposer, sampler and placement against the run without drafts on one CPU.
 void rounds(const std::string& name, const gguf::GGUFModel& plain, size_t vocab, const std::vector<size_t>& stages) {
-    std::vector<infer::GenParams> samplers(3);
+    std::vector<infer::Sampling> samplers(3);
     samplers[0].temp = 0;
     samplers[1].temp = 0.8f, samplers[1].top_k = 40, samplers[1].top_p = 0.95f, samplers[1].seed = 5;
     samplers[2].temp = 1.5f, samplers[2].top_k = 0, samplers[2].top_p = 1.0f, samplers[2].penalty = 1.3f, samplers[2].seed = 9;
     // The greedy run's 21st token ends a reply under the model given it as its end token.
-    infer::GenParams g0 = samplers[0];
+    infer::Sampling g0 = samplers[0];
     g0.max_tokens = 40;
     const Run greedy = generate(plain, 1, prompt_of(3, 10, (uint32_t)vocab), g0, nullptr, 0);
     const uint32_t end = greedy.ids[20];
@@ -180,7 +180,7 @@ void rounds(const std::string& name, const gguf::GGUFModel& plain, size_t vocab,
         for (size_t s = 0; s < samplers.size(); ++s)
             for (size_t prompt_len : {10, 127, 128, 129}) {
                 const bool has_end = w == &ended;
-                infer::GenParams gp = samplers[s];
+                infer::Sampling gp = samplers[s];
                 gp.max_tokens = 40;
                 const std::vector<uint32_t> prompt = prompt_of(3, prompt_len, (uint32_t)vocab);
                 const Run want = generate(*w, 1, prompt, gp, nullptr, 0);
@@ -217,12 +217,12 @@ void rounds(const std::string& name, const gguf::GGUFModel& plain, size_t vocab,
     // A stop text that a draft's verify passes, and a limit at every token of a verify of oracle drafts.
     const Run free = generate(plain, 1, prompt_of(3, 10, (uint32_t)vocab), g0, nullptr, 0);
     bpe::Tokenizer tok(plain);
-    infer::GenParams stop = g0;
-    stop.stop = tok.decode({free.ids[11], free.ids[12]});
+    infer::Sampling stop = g0;
+    stop.stop = {tok.decode({free.ids[11], free.ids[12]})};
     const Run stopped = generate(plain, 1, prompt_of(3, 10, (uint32_t)vocab), stop, nullptr, 0);
     require(stopped.ids.size() < free.ids.size(), name + ": the stop text did not end the reply");
     for (size_t limit = 1; limit <= 12; ++limit) {
-        infer::GenParams lim = g0;
+        infer::Sampling lim = g0;
         lim.max_tokens = (int)limit;
         const Run want = generate(plain, 1, prompt_of(3, 10, (uint32_t)vocab), lim, nullptr, 0);
         Oracle oracle;
@@ -244,10 +244,10 @@ void rounds(const std::string& name, const gguf::GGUFModel& plain, size_t vocab,
 // Drafts past a pass's rows (docs/SPECULATIVE.md, section 3): on marks of 32 rows a draft of up to 100 tokens verifies in passes of 31, each pass taking the rest only after every draft before it was kept, against the run without drafts.
 // Misses fall on the first draft, on each side of a pass's edge and on the last, an end token, a limit and a stop text end replies inside later passes, and the seeded sampler draws the same tokens.
 void long_drafts(const std::string& name, const gguf::GGUFModel& plain, size_t vocab, const std::vector<size_t>& stages) {
-    std::vector<infer::GenParams> samplers(2);
+    std::vector<infer::Sampling> samplers(2);
     samplers[0].temp = 0;
     samplers[1].temp = 1.5f, samplers[1].top_k = 0, samplers[1].top_p = 1.0f, samplers[1].penalty = 1.3f, samplers[1].seed = 9;
-    infer::GenParams g0 = samplers[0];
+    infer::Sampling g0 = samplers[0];
     g0.max_tokens = 110;
     const Run free = generate(plain, 1, prompt_of(3, 10, (uint32_t)vocab), g0, nullptr, 0);
     require(free.ids.size() == 110, name + ": the greedy reply ended before 110 tokens");
@@ -256,7 +256,7 @@ void long_drafts(const std::string& name, const gguf::GGUFModel& plain, size_t v
     for (const gguf::GGUFModel* w : {&plain, &ended})
         for (size_t s = 0; s < samplers.size(); ++s)
             for (size_t prompt_len : {10, 129}) {
-                infer::GenParams gp = samplers[s];
+                infer::Sampling gp = samplers[s];
                 gp.max_tokens = 110;
                 const std::vector<uint32_t> prompt = prompt_of(3, prompt_len, (uint32_t)vocab);
                 const Run want = generate(*w, 1, prompt, gp, nullptr, 0);
@@ -290,13 +290,13 @@ void long_drafts(const std::string& name, const gguf::GGUFModel& plain, size_t v
     oracle.vocab = vocab;
     oracle.device = false;
     for (size_t limit : {31, 32, 33, 62, 63, 64, 65, 100}) {
-        infer::GenParams lim = g0;
+        infer::Sampling lim = g0;
         lim.max_tokens = (int)limit;
         const Run want = generate(plain, 1, prompt_of(3, 10, (uint32_t)vocab), lim, nullptr, 0);
         same(want, generate(plain, stages.back(), prompt_of(3, 10, (uint32_t)vocab), lim, &oracle, 100), name + ": a limit of " + std::to_string(limit) + " under 100 drafts");
     }
-    infer::GenParams stop = g0;
-    stop.stop = tok.decode({free.ids[40], free.ids[41]});
+    infer::Sampling stop = g0;
+    stop.stop = {tok.decode({free.ids[40], free.ids[41]})};
     const Run stopped = generate(plain, 1, prompt_of(3, 10, (uint32_t)vocab), stop, nullptr, 0);
     for (size_t miss : {SIZE_MAX, size_t(35), size_t(45)}) {
         oracle.miss = miss;
@@ -306,10 +306,10 @@ void long_drafts(const std::string& name, const gguf::GGUFModel& plain, size_t v
 
 // The embedded drafter of a hybrid model with an MTP block (docs/SPECULATIVE.md, section 7) against the run without drafts of the file without the block, on one, two and four CPU stages, greedy and seeded, at 1, 3 and 8 drafts a verify.
 void embedded(const gguf::GGUFModel& plain, const gguf::GGUFModel& mtp, size_t vocab, const std::vector<size_t>& stages = {1, 2, 4}) {
-    std::vector<infer::GenParams> samplers(2);
+    std::vector<infer::Sampling> samplers(2);
     samplers[0].temp = 0;
     samplers[1].temp = 0.8f, samplers[1].top_k = 40, samplers[1].top_p = 0.95f, samplers[1].seed = 5;
-    for (infer::GenParams gp : samplers)
+    for (infer::Sampling gp : samplers)
         for (size_t prompt_len : {10, 127, 129}) {
             gp.max_tokens = 40;
             const std::vector<uint32_t> prompt = prompt_of(3, prompt_len, (uint32_t)vocab);
@@ -364,7 +364,7 @@ struct Blocks final : Proposer {
 // A pool smaller than the context, as generate sizes it for the prompt and the reply, leaves a history fewer positions than the context: a block drafter is asked for no chain past them.
 // Prompts of as many lengths as a call has rows end the reply at every offset within a block, so the rounds of at least one reach the pool's end with fewer positions left than a call's rows.
 void draft_fit_under_pool(const gguf::GGUFModel& dense, size_t vocab) {
-    infer::GenParams gp;
+    infer::Sampling gp;
     gp.temp = 0;
     // A pool of one CPU block of 128 tokens, filled by the prompt, the reply and the row Run::next steps.
     kv_budget = 128;
@@ -558,12 +558,12 @@ void convincing_rule() {
 // Lookup ahead of a proposer (docs/SPECULATIVE.md, section 8) against the run without drafts: the proposers are shown the reply as an earlier turn, so once eight tokens are generated the reply's own continuation is found and kept.
 // Then a turn whose every run of eight is followed by a wrong token, so lookup misses until it rests and the proposer drafts on.
 void lookup_first(const std::string& name, const gguf::GGUFModel& plain, size_t vocab, const std::vector<size_t>& stages) {
-    std::vector<infer::GenParams> samplers(2);
+    std::vector<infer::Sampling> samplers(2);
     samplers[0].temp = 0;
     samplers[1].temp = 0.8f, samplers[1].top_k = 40, samplers[1].top_p = 0.95f, samplers[1].seed = 5;
     const std::vector<uint32_t> prompt = prompt_of(3, 10, (uint32_t)vocab);
     for (size_t s = 0; s < samplers.size(); ++s) {
-        infer::GenParams gp = samplers[s];
+        infer::Sampling gp = samplers[s];
         gp.max_tokens = 80;
         const Run want = generate(plain, 1, prompt, gp, nullptr, 0);
         // Every window of eight of the reply followed by a token the reply does not hold there.
@@ -575,7 +575,7 @@ void lookup_first(const std::string& name, const gguf::GGUFModel& plain, size_t 
         // Where the reply repeats itself its own earlier tokens draft the truth, so the turn misleads up to the first such position, which the reply alone decides; that turn's reply ends there.
         std::vector<uint32_t> seen = misleading, out;
         seen.insert(seen.end(), prompt.begin(), prompt.end());
-        infer::GenParams misled = gp;
+        infer::Sampling misled = gp;
         for (misled.max_tokens = 0; (size_t)misled.max_tokens < want.ids.size(); seen.push_back(want.ids[(size_t)misled.max_tokens++])) {
             infer::spec::Lookup::convincing(seen, 3, out);
             if (!out.empty() && out[0] == want.ids[(size_t)misled.max_tokens]) break;
@@ -615,7 +615,7 @@ void lookup_first(const std::string& name, const gguf::GGUFModel& plain, size_t 
         }
     }
     // A stop text and each limit inside a draft of the reply's own continuation, and an end token inside one.
-    infer::GenParams g0 = samplers[0];
+    infer::Sampling g0 = samplers[0];
     g0.max_tokens = 40;
     const Run free = generate(plain, 1, prompt, g0, nullptr, 0);
     Oracle none;
@@ -625,12 +625,12 @@ void lookup_first(const std::string& name, const gguf::GGUFModel& plain, size_t 
     Behind behind;
     behind.inner = &none;
     bpe::Tokenizer tok(plain);
-    infer::GenParams stop = g0;
-    stop.stop = tok.decode({free.ids[11], free.ids[12]});
+    infer::Sampling stop = g0;
+    stop.stop = {tok.decode({free.ids[11], free.ids[12]})};
     const Run stopped = generate(plain, 1, prompt, stop, nullptr, 0);
     same(stopped, generate(plain, stages.back(), prompt, stop, &behind, 16, false, &free.ids), name + ": a stop text inside a draft of the reply's own continuation");
     for (size_t limit = 9; limit <= 20; ++limit) {
-        infer::GenParams lim = g0;
+        infer::Sampling lim = g0;
         lim.max_tokens = (int)limit;
         const Run want = generate(plain, 1, prompt, lim, nullptr, 0);
         same(want, generate(plain, stages.back(), prompt, lim, &behind, 16, false, &free.ids), name + ": a limit of " + std::to_string(limit) + " inside a draft of the reply's own continuation");
@@ -786,15 +786,15 @@ void device_argmax(const gguf::GGUFModel& dense, size_t vocab) {
     size_t fell_back = 0;
     for (uint32_t v : id) fell_back += v >= n;
     require(fell_back >= 4 * R / 8, "device argmax: the rows with a NaN, an infinity or nothing finite did not all fall back to their rows");
-    infer::GenParams gp;
+    infer::Sampling gp;
     gp.temp = 0;
     require(infer::plain_argmax(gp), "device argmax: greedy is not plain argmax");
     for (auto off : {&infer::Sampling::penalty, &infer::Sampling::presence_penalty, &infer::Sampling::frequency_penalty}) {
-        infer::GenParams other = gp;
+        infer::Sampling other = gp;
         other.*off = 1.5f;
         require(!infer::plain_argmax(other), "device argmax: a penalized draw taken as plain argmax");
     }
-    infer::GenParams masked = gp, warm = gp;
+    infer::Sampling masked = gp, warm = gp;
     masked.ignore_eos = true;
     warm.temp = 0.5f;
     require(infer::plain_argmax(masked) && !infer::plain_argmax(warm), "device argmax: an ignore_eos draw not taken as plain argmax, or a drawn sample taken as one");
@@ -807,7 +807,7 @@ void device_argmax(const gguf::GGUFModel& dense, size_t vocab) {
     require(times[(size_t)masked_end] > 0, "device argmax: no row has a finite argmax");
     for (size_t trial = 0; trial < 4000; ++trial) {
         const bool m = trial >= 2000;
-        const infer::GenParams& ps = m ? masked : gp;
+        const infer::Sampling& ps = m ? masked : gp;
         const int32_t end = m ? masked_end : -1;
         const size_t first = rng() % R, k = std::min<size_t>(rng() % 12, R - first - 1);
         std::vector<uint32_t> drafts(k);

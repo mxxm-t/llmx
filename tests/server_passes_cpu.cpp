@@ -1329,7 +1329,7 @@ void ahead_chain(const gguf::GGUFModel& weights, uint32_t vocab) {
                 request.ubatch = kUbatch;
                 auto model = infer::place_model(infer::gguf_weights(weights), std::move(b), request, options).model;
                 require(model->feeds() == device, "ahead chain: a model takes fed passes where its devices give no argmax, or none where they do");
-                infer::GenParams gp;
+                infer::Sampling gp;
                 gp.temp = 0;
                 gp.max_tokens = 24;
                 gp.ignore_eos = ignore_eos;
@@ -1342,7 +1342,7 @@ void ahead_chain(const gguf::GGUFModel& weights, uint32_t vocab) {
                     // A pass ahead abandoned undoes its row and keeps the one fed before it.
                     const float* row = nullptr;
                     model->step_ahead(gen.back(), UINT32_MAX, &row);
-                    require(model->end_ahead(false) == !row && (size_t)model->n_tokens() == length + 1, "ahead chain: an abandoned pass ahead left the history off its last fed row");
+                    require(model->end_ahead() == !row && (size_t)model->n_tokens() == length + 1, "ahead chain: an abandoned pass ahead left the history off its last fed row");
                 }
                 return gen;
             };
@@ -1352,7 +1352,7 @@ void ahead_chain(const gguf::GGUFModel& weights, uint32_t vocab) {
             const std::string at = " at width " + std::to_string(width) + (ignore_eos ? " under ignore_eos" : "");
             require(got == want, "ahead chain: ids a pass ahead differ from the host's" + at);
             require(dev_length == host_length, "ahead chain: the history after the decode differs from the host's" + at);
-            require(!host.recorded && dev.recorded + 1 >= want.size() && dev.abandoned <= 1, "ahead chain: passes ahead " + std::to_string(dev.recorded) + " for " + std::to_string(want.size()) + " ids" + at);
+            require(!host.recorded && dev.recorded + 2 >= want.size() && dev.abandoned <= 1, "ahead chain: passes ahead " + std::to_string(dev.recorded) + " for " + std::to_string(want.size()) + " ids" + at);
             checks += 3;
         }
 }

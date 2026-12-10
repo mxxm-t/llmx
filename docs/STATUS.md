@@ -268,6 +268,18 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
   If the two fix branches land first, rebase on the new main and rebuild without the picks.
   Main's `backend-cuda` fails on a CUDA card at `bf16_class`'s one-row tail witness, 30 lines, which expects `llmx_bf16_tile_bf16` for a one-row call; the row's bits pass, and the follow-up is a fix of that check or of CUDA's one-row tail on its own branch.
 
+## One end of a reply for generate and the scheduler (2026-12-10, branch refactor/reply-take-once on main ec49c9239)
+
+- **Goal:** one-path plan step 5: the token a reply ends on is never fed on any path, and one owner decides eos, stop texts and the limit for `infer::generate` and the server's scheduler.
+- **Done:** commit 1 adds the `reply-end` test, which fails on main in the 3 limit rows of both generate arms (the history holds one row more than the scheduler's).
+  Commit 2 adds `infer::Reply` (`src/inference/reply.hpp`, a bounded window of the decoded text, checks in the order eos, stop, limit), moves the stop list into `infer::Sampling` and deletes `GenParams` and `SampleParams::stop`, makes `--stop` repeatable up to 16 texts, and stops `generate` feeding the last token at the limit: no pass is recorded ahead of it, `Model::end_ahead` loses `keep`, and a verify retracts it.
+  The scheduler's `draw` asks the request's `Reply`, which `carry_on` seeds with the window the part it continues left.
+- **Accounting:** `generate`'s printed `tg` rate at the limit now covers N tokens over N-1 steps (+N/(N-1), +0.8% at 128) with no real speedup; the timing round against main compares ms per step.
+  No suite floor parses the `tg` rate.
+- **Checked (local MSVC, build-reply):** `reply-end` 11 rows, 135 checks pass; `generation-stream`, `spec` (40465 checks) and `server-passes-cpu` (395079 checks) pass.
+- **Left:** landing gates on the head: CTest, the CPU suite, Qwen3-0.6B byte identity against main (`tools/landing_gate.py --revision`), the `server` component on the CPU and on an MI50 (`--device vulkan:0 --only server`), one timing round against main in ms per step, and the hosted run.
+- **Gotchas:** AGY's open drafting PRs touch `generate.hpp` and the scheduler's `draw`; stacking with them needs a rebase of one side.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

@@ -11,7 +11,7 @@ namespace {
 struct Row {
     const char* what;
     std::vector<uint32_t> sequence;
-    std::string stop;
+    std::vector<std::string> stop;
     int limit;
     bool ignore_eos;
     std::vector<uint32_t> ids;
@@ -22,14 +22,17 @@ struct Row {
 const std::vector<uint32_t> kPrompt = {1};
 
 const std::vector<Row> kRows = {
-    {"eos", {1, 2, 3, 4}, "", 8, false, {2, 3, 4}, 4, "eos"},
-    {"a stop inside one token", {1, 5, 4}, "Y", 8, false, {5}, 1, "stop"},
-    {"a stop across tokens", {1, 2, 3, 4}, "\xc3\xa9", 8, false, {2, 3}, 2, "stop"},
-    {"the limit", {1, 2, 3, 4}, "", 2, false, {2, 3}, 2, "length"},
-    {"the limit at the first token", {1, 2, 3, 4}, "", 1, false, {2}, 1, "length"},
-    {"ignore_eos at the limit", {1, 2, 3, 4}, "", 6, true, {2, 3, 4, 1, 2, 3}, 6, "length"},
-    {"ignore_eos and a stop past the masked eos", {1, 2, 3, 4}, "ZA", 8, true, {2, 3, 4, 1}, 4, "stop"},
-    {"a stop completed at the limit", {1, 2, 3, 4}, "\xc3\xa9", 2, false, {2, 3}, 2, "stop"},
+    {"eos", {1, 2, 3, 4}, {}, 8, false, {2, 3, 4}, 4, "eos"},
+    {"a stop inside one token", {1, 5, 4}, {"Y"}, 8, false, {5}, 1, "stop"},
+    {"a stop across tokens", {1, 2, 3, 4}, {"\xc3\xa9"}, 8, false, {2, 3}, 2, "stop"},
+    {"a stop across three tokens", {1, 2, 3, 4}, {"\xc3\xa9Z"}, 8, false, {2, 3, 4}, 3, "stop"},
+    {"two stops, the second met", {1, 2, 3, 4}, {"ZA", "\xc3\xa9Z"}, 8, false, {2, 3, 4}, 3, "stop"},
+    {"an empty stop beside another", {1, 2, 3, 4}, {"", "Z"}, 8, false, {2, 3, 4}, 3, "stop"},
+    {"the limit", {1, 2, 3, 4}, {}, 2, false, {2, 3}, 2, "length"},
+    {"the limit at the first token", {1, 2, 3, 4}, {}, 1, false, {2}, 1, "length"},
+    {"ignore_eos at the limit", {1, 2, 3, 4}, {}, 6, true, {2, 3, 4, 1, 2, 3}, 6, "length"},
+    {"ignore_eos and a stop past the masked eos", {1, 2, 3, 4}, {"ZA"}, 8, true, {2, 3, 4, 1}, 4, "stop"},
+    {"a stop completed at the limit", {1, 2, 3, 4}, {"\xc3\xa9"}, 2, false, {2, 3}, 2, "stop"},
 };
 
 // A model of `weights` on one CPU, or on a CPU that says it is a device and keeps argmax rows, so that generate decodes a pass ahead (Model::step_ahead).
@@ -54,14 +57,15 @@ void generated(const Row& row, bool device) {
     bpe::Tokenizer tok(weights);
     auto model = model_of(weights, device);
     require(model->feeds() == device, std::string(row.what) + ": a model decodes a pass ahead only on a device");
-    infer::GenParams gp;
+    infer::Sampling gp;
     gp.temp = 0;
     gp.max_tokens = row.limit;
     gp.stop = row.stop;
     gp.ignore_eos = row.ignore_eos;
     infer::RNG rng;
     const std::vector<uint32_t> ids = infer::generate(*model, tok, gp, rng, model->prefill(kPrompt));
-    if (device && ids.size() > 1) require(model->ahead_passes().recorded > 0, std::string(row.what) + ": generate on a device ran no pass ahead");
+    // No pass runs ahead of the last id a limit allows, so a reply of two ids at its limit has none.
+    if (device && ids.size() > 2) require(model->ahead_passes().recorded > 0, std::string(row.what) + ": generate on a device ran no pass ahead");
     check(row, ids, (size_t)model->n_tokens(), device ? "generate a pass ahead" : "generate");
 }
 
@@ -79,7 +83,7 @@ void served(const Row& row) {
     p.temp = 0;
     p.max_tokens = row.limit;
     p.ignore_eos = row.ignore_eos;
-    if (!row.stop.empty()) p.stop = {row.stop};
+    p.stop = row.stop;
     auto r = sched.submit(kPrompt, p);
     std::thread runner([&] { sched.run(); });
     Reply reply;

@@ -161,7 +161,6 @@ def check_usage_errors():
         usage_error(args, page)
     # Flags and arguments a command would ignore or overwrite are refused rather than dropped, and so is a stream of experts with none on the CPU.
     for args, page in ((["chat", model, "hello"], "chat"), (["generate", model, "a", "b"], "generate"),
-                       (["generate", model, "a", "--stop", "x", "--stop", "y"], "generate"),
                        (["generate", model, "a", "--system", "x"], "generate"),
                        (["logits", model, "text", "--file"], "logits"), (["logits", model, "-f", "a.txt", "--file", "b.txt"], "logits"),
                        (["generate", model, "text", "-f", "a.txt"], "generate"), (["generate", model, "-f", "a.txt", "b"], "generate"),
@@ -186,6 +185,7 @@ def check_usage_errors():
                                (["pull", "a/b:q8_0", "--cache-dir", ""], "pull", "--cache-dir needs a path"),
                                (["generate", model, "a", "--stop", ""], "generate", "--stop needs a text"),
                                (["generate", model, "a", "--stop", "x" * 257], "generate", "--stop takes a text of at most 256 bytes"),
+                               (["generate", model, "a"] + ["--stop", "x"] * 17, "generate", "--stop is given at most 16 times"),
                                (["logits", model, "a", "--then-ids", ""], "logits", "--then-ids needs a path"),
                                (["generate", model, "a", "--layer-shares", ""], "generate", "--layer-shares needs a share for each device"),
                                (["bench", "--model", "", "--size", "32", "--iters", "1", "--p", "1", "--n", "1"], "bench", "--model needs a path"),
@@ -328,11 +328,13 @@ PLACEHOLDERS = {"N": "1", "F": "1", "X": "0.5", "D": "cpu", "T": "f16", "TIME": 
 
 # The last line a taken line prints: a missing input file's error, which a command may prefix with its name, or pull's on its empty quant.
 UNREACHED = re.compile(r"error: ([\w-]+: )?cannot open (file: )?missing\.|error: pull: quant is required$")
+# The flags each of which adds a value rather than setting one, so a second value is taken.
+REPEATED = ("--stop",)
 
 
 def check_help():
     """Every page needs no model, every flag a command's page lists is accepted by that command, and a flag its page does not list is refused.
-    A second value for a flag the page lists is refused, in one spelling and in each pair of the spellings its line lists, and a switch given twice is taken, since the second changes nothing.
+    A second value for a flag the page lists is refused, in one spelling and in each pair of the spellings its line lists, but for a flag that adds a value, and a switch given twice is taken, since the second changes nothing.
     A flag is tried on a line that the command reads in full and then fails on as it opens an input file that does not exist, the model or a file a flag names, so no file or network is reached; pull fails on an empty quant the same way.
     The devices are made before the model is opened, so the one line naming a Vulkan device, --profile's, ends at that device's refusal on a build or a machine without it."""
     model = "missing.gguf"
@@ -396,15 +398,16 @@ def check_help():
             every.update(flags)
         take = [bases[c] for c in commands] + [line(c, f, v) for c in commands for f, v in listed[c].items()]
         refuse = [bases[c] + [f] + ([PLACEHOLDERS[v]] if v else []) for c in commands for f, v in every.items() if f not in listed[c]]
-        again = [(v, line(c, f, v) + given(g, v)) for c in commands for spellings in flag_lines(pages[c]) for f, v in spellings for g, _ in spellings]
-        switches = [args for v, args in again if not v]
-        twice = [args for v, args in again if v]
+        again = [(f, v, line(c, f, v) + given(g, v)) for c in commands for spellings in flag_lines(pages[c]) for f, v in spellings for g, _ in spellings]
+        switches = [args for f, v, args in again if not v]
+        added = [args for f, v, args in again if v and f in REPEATED]
+        twice = [args for f, v, args in again if v and f not in REPEATED]
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            jobs = [pool.submit(accepted, args, directory) for args in take + switches]
+            jobs = [pool.submit(accepted, args, directory) for args in take + switches + added]
             jobs += [pool.submit(usage_error, args, args[0]) for args in refuse + twice]
             for job in jobs:
                 job.result()
-    return len(take) + len(switches), len(switches), len(refuse), len(twice)
+    return len(take) + len(switches) + len(added), len(switches), len(refuse), len(twice)
 
 
 def check_dtype(model):

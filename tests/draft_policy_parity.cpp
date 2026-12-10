@@ -88,7 +88,7 @@ struct Case {
 
 void run_case(const gguf::GGUFModel& weights, const bpe::Tokenizer& tok, const std::vector<uint32_t>& prompt,
               const std::vector<uint32_t>& truth, const Case& tc) {
-    infer::GenParams gp;
+    infer::Sampling gp;
     gp.temp = 0;
     gp.ignore_eos = true;
     gp.max_tokens = (int)tc.tokens;
@@ -182,7 +182,7 @@ int main() {
     {
         auto b = std::make_shared<ScriptedBackend>();
         auto m = make_model(weights, b);
-        infer::GenParams gp;
+        infer::Sampling gp;
         gp.temp = 0;
         gp.ignore_eos = true;
         gp.max_tokens = 512;

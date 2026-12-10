@@ -14,10 +14,10 @@ void check(const std::vector<uint32_t>& sequence, const std::string& stop, int l
     bpe::Tokenizer tok(weights);
     infer::Model model(infer::gguf_weights(weights));
     model.set_threads(1);
-    infer::GenParams gp;
+    infer::Sampling gp;
     gp.temp = 0;
     gp.max_tokens = limit;
-    gp.stop = stop;
+    if (!stop.empty()) gp.stop = {stop};
     gp.ignore_eos = ignore_eos;
     infer::RNG rng;
     std::vector<float> logits(tok.vocab.size(), 0);
@@ -38,17 +38,17 @@ int main() {
     try {
         check({1, 2, 3, 4}, "", 8, "A\xc3\xa9Z", 4, 4);
         check({1, 2, 3, 4}, "\xc3\xa9", 8, "A\xc3\xa9", 3, 2);
-        check({1, 2, 3, 4}, "", 2, "A\xc3", 2, 2);
+        check({1, 2, 3, 4}, "", 2, "A\xc3", 2, 1);
         check({}, "", 8, "", 0, 0);
         check({1}, "", 0, "", 0, 0);
         // With ignore_eos the reply runs to its limit, and a stop text still ends it, here one reached only past the masked EOS.
-        check({1, 2, 3, 4}, "", 8, "A\xc3\xa9ZA\xc3\xa9Z", 8, 8, true);
+        check({1, 2, 3, 4}, "", 8, "A\xc3\xa9ZA\xc3\xa9Z", 8, 7, true);
         check({1, 2, 3, 4}, "ZA", 8, "A\xc3\xa9ZA", 5, 4, true);
         auto weights = transition_model({1});
         bpe::Tokenizer tok(weights);
         infer::Model model(infer::gguf_weights(weights));
         model.set_threads(1);
-        infer::GenParams gp;
+        infer::Sampling gp;
         gp.temp = 0;
         infer::RNG rng;
         std::vector<float> logits(tok.vocab.size(), 0);

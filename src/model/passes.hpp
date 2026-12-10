@@ -361,7 +361,7 @@ inline uint32_t Model::step_ahead(uint32_t y, uint32_t skip, const float** row, 
         const uint32_t id = argmax ? pass_argmax_id(ctx, cur, 0) : uint32_t(plan_.vocab);
         if (id >= plan_.vocab) {
             // The pass ahead embedded no token: it goes, and the row is drawn on the host.
-            end_ahead(false);
+            end_ahead();
             *row = pass_logits(ctx, cur, 0);
         }
         end_pass(ctx, cur);
@@ -373,16 +373,11 @@ inline uint32_t Model::step_ahead(uint32_t y, uint32_t skip, const float** row, 
     }
 }
 
-inline bool Model::end_ahead(bool keep) {
+inline bool Model::end_ahead() {
     const size_t a = std::exchange(ahead_, SIZE_MAX);
     if (a == SIZE_MAX) return false;
-    if (!keep) {
-        abort_pass(ahead_ctx_, a);
-        ++ahead_count_.abandoned;
-        return true;
-    }
-    pass_argmax_id(ahead_ctx_, a, 0);
-    end_pass(ahead_ctx_, a);
+    abort_pass(ahead_ctx_, a);
+    ++ahead_count_.abandoned;
     return true;
 }
 

@@ -51,6 +51,7 @@ struct Sampling {
     float min_p = 0.0f;     // drops the tokens less likely than this share of the likeliest token's probability
     uint64_t seed = 0;      // 0 keeps the fixed default RNG state
     bool ignore_eos = false;    // the token that ends a reply is never drawn, so the reply runs to its limit or a stop text
+    std::vector<std::string> stop;   // the reply ends at the token whose text completes any of these (infer::Reply)
 
     static constexpr SampleRange<float> temp_range{0.0f, std::numeric_limits<float>::max()};    // 0 is greedy
     static constexpr SampleRange<int> top_k_range{0, std::numeric_limits<int>::max()};            // 0 keeps every token
@@ -59,14 +60,9 @@ struct Sampling {
     static constexpr SampleRange<float> presence_penalty_range{-2.0f, 2.0f};   // 0 is none, and a negative value favors repeats
     static constexpr SampleRange<float> frequency_penalty_range{-2.0f, 2.0f};  // 0 is none
     static constexpr SampleRange<float> min_p_range{0.0f, 1.0f};                // 0 keeps every token, 1 only the likeliest
-    // A request's stop texts, how many and how long each, since every stop is scanned at every length per token; the compatible API allows 4, so 16 of 256 bytes hold what clients send.
+    // A reply's stop texts, how many and how long each, since every stop is scanned at every length per token; the compatible API allows 4, so 16 of 256 bytes hold what clients send.
     static constexpr size_t stop_texts = 16;
     static constexpr size_t stop_bytes = 256;
-};
-
-// What generate reads: the sampling settings and the one stop text of the CLI's generate and chat.
-struct GenParams : Sampling {
-    std::string stop;       // stop generating when decoded output contains this
 };
 
 namespace detail {

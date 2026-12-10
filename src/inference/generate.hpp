@@ -7,6 +7,7 @@
 
 #include "model/runtime.hpp"
 #include "tokenizer/tokenizer.hpp"
+#include "inference/reply.hpp"
 #include "inference/sampler.hpp"
 #include "inference/spec.hpp"
 
@@ -15,32 +16,24 @@
 namespace infer {
 
 // Generate tokens from `logits`, stopping at eos unless gp.ignore_eos masks it, and return the generated ids without the eos; text callbacks run synchronously and may split a UTF-8 character between chunks.
-// Every generated token is fed but an eos and one completing the stop text, so the history is the same however they were generated; with `drafting`, rounds retract the rows that missed, so tokens, draws and history are those without drafts.
+// Every generated token is fed but the one the reply ends on (infer::Reply), so the history is the same however they were generated; with `drafting`, rounds retract the rows that missed, so tokens, draws and history are those without drafts.
 inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
-                                      const infer::GenParams& gp, infer::RNG& rng,
+                                      const infer::Sampling& gp, infer::RNG& rng,
                                       std::vector<float> logits,
                                       const std::function<void(const std::string&)>& emit = {},
                                       spec::Drafting* drafting = nullptr) {
     std::vector<uint32_t> gen;
-    std::string decoded;
     if (gp.max_tokens <= 0) return gen;
-    // How a pick ends the reply: not at all, unfed (an eos, or the token completing the stop text) or fed (the last one the limit allows).
-    enum class End { none, unfed, fed } end = End::none;
+    infer::Reply reply(tok, gp);
     auto take = [&](uint32_t id) {
-        if (tok.is_eos(id)) { end = End::unfed; return false; }
-        gen.push_back(id);
-        const std::string text = tok.decode({ id });
-        if (emit) emit(text);
-        decoded += text;
-        if (!gp.stop.empty() && decoded.find(gp.stop) != std::string::npos) { end = End::unfed; return false; }
-        if (gen.size() >= (size_t)gp.max_tokens) { end = End::fed; return false; }
-        return true;
+        const infer::Reply::End end = reply.take(id, gen.size(), emit);
+        if (end != infer::Reply::End::eos) gen.push_back(id);
+        return end == infer::Reply::End::none;
     };
     const size_t n_vocab = logits.size();
     const float* row = logits.data();   // the prompt's logits, then each step's, read in place
     uint32_t y = infer::sample(row, n_vocab, gp, tok.eos_id, gen, rng);
     bool going = take(y);
-    if (end == End::fed) model.step((int)y);
     std::vector<uint32_t> drafts, rest, feed, history;
     // A draft longer than a pass takes is verified in passes of the model's mark rows, each pass taking the rest only where every draft before it was kept, so its last pick is the rest's first draft.
     // A proposer on the model's devices drafts no more than one pass takes, its chain's rows being the mark's; the passes of one draft count as one verify in its record.
@@ -124,7 +117,8 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
             if (chain && (chained || plain_next())) {
                 // The pass after y's id is recorded before that id comes back, so the devices run on while the host takes it (Model::step_ahead), unless the next round may draft.
                 const float* back = nullptr;
-                const uint32_t id = model.step_ahead(y, skip, &back, plain_next(timed));
+                // No pass is recorded after the last id the limit allows, which the reply ends on.
+                const uint32_t id = model.step_ahead(y, skip, &back, plain_next(timed) && gen.size() + 2 <= (size_t)gp.max_tokens);
                 const double now_ms = drafting ? drafting->policy.now_ms() : 0.0;
                 const double was_ms = std::exchange(ready_ms, now_ms);
                 if (timed) drafting->policy.observe(1, 0, 0, now_ms - was_ms, true);
@@ -133,10 +127,10 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
                 try {
                     going = take(y);
                 } catch (...) {
-                    model.end_ahead(false);
+                    model.end_ahead();
                     throw;
                 }
-                if (!going && !model.end_ahead(end == End::fed) && end == End::fed) model.step((int)y);
+                if (!going) model.end_ahead();
                 continue;
             }
             const double step_start = drafting ? drafting->policy.now_ms() : 0.0;
@@ -144,7 +138,6 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
             y = infer::sample(row, n_vocab, gp, tok.eos_id, gen, rng);
             going = take(y);
             if (timed) drafting->policy.observe(1, 0, 0, drafting->policy.now_ms() - step_start, true);
-            if (end == End::fed) model.step((int)y);
             continue;
         }
         if (on_device) {
@@ -158,9 +151,8 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
         }
         const Accepted a = infer::accept_ids([&](size_t i) { return model.argmax_id(i); }, [&](size_t i) { return model.logits(i); }, n_vocab, drafts.data(), k, gp,
                                              tok.eos_id, gen, rng, [&](uint32_t id) { return going = take(id); });
-        // y and the drafts its picks equalled were fed, and a last pick the reply ends on fed where the verify fed it as its draft.
-        const bool last_fed = end == End::fed && a.rows <= k && a.last == drafts[a.rows - 1];
-        model.retract(start + a.rows + (last_fed ? 1 : 0));
+        // y and the drafts its picks equalled were fed; a last pick the reply ends on is not kept even where the verify fed it as its draft.
+        model.retract(start + a.rows);
         chain_kept += a.rows - 1;
         chain_fed += k;
         y = a.last;
@@ -178,7 +170,6 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
             if (on_device) drafting->policy.observe(1 + k, k, 1, elapsed);
             else drafting->policy.observe(1 + k, 0, 0, elapsed);
         }
-        if (end == End::fed && !last_fed) model.step((int)y);
     }
     return gen;
 }

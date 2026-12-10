@@ -28,6 +28,7 @@
 #include "core/host_memory.hpp"
 #include "core/job_threads.hpp"
 #include "inference/logprobs.hpp"
+#include "inference/reply.hpp"
 #include "inference/sampler.hpp"
 #include "inference/spec.hpp"
 #include "model/runtime.hpp"
@@ -39,9 +40,8 @@
 
 namespace server {
 
-// A request's sampling settings, with the defaults and ranges of infer::Sampling, and what only a request has: several stop texts and no cap.
+// A request's sampling settings, with the defaults and ranges of infer::Sampling, and what only a request has: no cap and log-probabilities.
 struct SampleParams : infer::Sampling {
-    std::vector<std::string> stop;
     // No cap from the client: submit sets max_tokens to what the request may hold, and its blocks are reserved as it grows.
     bool until_limit = false;
     // Each sampled token's log-probability, and the `top_logprobs` most likely tokens at its position, on its channel (Request::Token); computed only when asked.
@@ -268,7 +268,7 @@ private:
     std::vector<uint32_t> chained_;
     size_t chained_at_ = SIZE_MAX;
     std::vector<uint32_t> gen_;
-    std::string decoded_;
+    std::optional<infer::Reply> reply_;   // where the reply ends, set by Scheduler::make; a job never draws
     infer::RNG rng_;
     std::vector<float> logits_;    // with logprobs asked, the copy of the row its next token goes to the channel with
     uint64_t admission_ = 0;       // order of first admission, by which room goes; set once
@@ -485,10 +485,7 @@ public:
                                       Images images, MessageSpans spans) {
         if (!from.params_.until_limit) throw std::logic_error("server: only an uncapped reply reaches what a request may hold");
         auto r = make(std::move(prompt), from.params_, stable, message, received, std::move(cut), std::move(images), std::move(spans));
-        // A stop text never lies whole in what the last part wrote, or that part would have stopped, so its longest less one byte is all the window needs.
-        size_t longest = 0;
-        for (const std::string& s : from.params_.stop) longest = std::max(longest, s.size());
-        if (longest > 1) r->decoded_ = from.decoded_.substr(from.decoded_.size() - std::min(from.decoded_.size(), longest - 1));
+        r->reply_.emplace(tok_, r->params_, from.reply_->tail());
         {
             std::lock_guard<std::mutex> lk(m_);
             r->line_ = from.line_;
@@ -914,6 +911,7 @@ private:
         if (prompt.size() > prompt_room(params)) throw TooLong(too_long(prompt.size(), params));
         if (params.until_limit) params.max_tokens = (int)(token_limit() - prompt.size());
         auto r = std::make_shared<Request>(std::move(prompt), std::move(params), stable, message, received);
+        r->reply_.emplace(tok_, r->params_);
         r->cut_ = std::move(cut);
         r->spans_ = std::move(spans);
         r->media_ = std::move(images.runs);
@@ -2722,7 +2720,8 @@ private:
         size_t i = 0;
         const auto pick = [&](uint32_t id) {
             const size_t at = i++;
-            if (tok_.is_eos(id)) { r.finish_pending_ = "eos"; return false; }
+            const infer::Reply::End end = r.reply_->take(id, r.gen_.size());
+            if (end == infer::Reply::End::eos) { r.finish_pending_ = "eos"; return false; }
             Request::Token t;
             t.id = id;
             if (r.params_.logprobs) {
@@ -2740,12 +2739,8 @@ private:
             }
             r.gen_.push_back(id);
             d.picks.push_back(std::move(t));
-            if (!r.params_.stop.empty()) {
-                r.decoded_ += tok_.decode({id});
-                for (const auto& s : r.params_.stop)
-                    if (!s.empty() && r.decoded_.find(s) != std::string::npos) { r.finish_pending_ = "stop"; return false; }
-            }
-            if ((int)r.gen_.size() >= r.params_.max_tokens) { r.finish_pending_ = "length"; return false; }
+            if (end == infer::Reply::End::stop) { r.finish_pending_ = "stop"; return false; }
+            if (end == infer::Reply::End::length) { r.finish_pending_ = "length"; return false; }
             return true;
         };
         const uint32_t* drafts = k ? r.verify_.data() + 1 : nullptr;

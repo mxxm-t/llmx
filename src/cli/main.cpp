@@ -133,10 +133,11 @@ std::string_view long_spelling(std::string_view arg) {
 class GivenFlags {
 public:
     // Records `arg` once its branch has read it, `took_value` when the branch read a value after it; an argument without a dash is no flag.
-    // A setting the line gave before is a usage error, unless this is the same switch again, which changes nothing.
+    // A setting the line gave before is a usage error, unless this is the same switch again, which changes nothing, or --stop, each of which adds a stop text.
     void take(const std::string& arg, bool took_value) {
         if (arg.empty() || arg[0] != '-') return;
         const std::string_view name = setting(arg);
+        if (std::find(std::begin(kRepeated), std::end(kRepeated), name) != std::end(kRepeated)) return;
         for (const auto& [earlier_name, earlier] : given_) {
             if (earlier_name != name) continue;
             if (!took_value && earlier == arg) return;
@@ -152,6 +153,8 @@ public:
     }
 
 private:
+    // The flags each of which adds a value rather than setting one.
+    static constexpr std::string_view kRepeated[] = {"--stop"};
     // --cpu-moe is --n-cpu-moe for every routed layer, so the two set one setting.
     static std::string_view setting(std::string_view arg) {
         const std::string_view flag = long_spelling(arg);
@@ -773,6 +776,14 @@ std::vector<std::string> image_files(const std::string& list) {
 }
 
 // One of the image flags; true when `f` is one of them.
+// The stop texts with the one a repeated `--stop` adds, each at most stop_bytes long and at most stop_texts of them.
+std::vector<std::string> with_stop(std::vector<std::string> stops, std::string text, const std::string& a) {
+    if (text.size() > infer::Sampling::stop_bytes) throw UsageError(a + " takes a text of at most " + std::to_string(infer::Sampling::stop_bytes) + " bytes");
+    stops.push_back(std::move(text));
+    if (stops.size() > infer::Sampling::stop_texts) throw UsageError(a + " is given at most " + std::to_string(infer::Sampling::stop_texts) + " times");
+    return stops;
+}
+
 bool images_flag(int argc, char** argv, int& i, const std::string& a, std::string_view f, Images& images) {
     if (f == "--mmproj") images.mmproj = nonempty_value(argc, argv, i, a, "a path");
     else if (f == "--image") images.files = image_files(nonempty_value(argc, argv, i, a, "a path"));
@@ -942,7 +953,7 @@ void show_reply(const infer::Model& model, const std::vector<uint32_t>& gen, con
     if (drafting->proposer->feeds_verify()) printf("verifies fed on the device: %zu\n", drafting->device_fed);
 }
 
-int cmd_generate(const std::string& model_path, const std::string& prompt, bool as_chat, const infer::GenParams& gp, const ExecOptions& exec,
+int cmd_generate(const std::string& model_path, const std::string& prompt, bool as_chat, const infer::Sampling& gp, const ExecOptions& exec,
                  Drafts& drafts, const Images& images = {}) {
     const std::vector<std::string> image_bytes = images.read("generate");
     const bool progress = show_progress(exec);
@@ -1080,7 +1091,7 @@ int cmd_perplexity(const std::string& model_path, const std::string& text,
     return 0;
 }
 
-int cmd_chat(const std::string& model_path, const std::string& system, const infer::GenParams& gp, const ExecOptions& exec, Drafts& drafts) {
+int cmd_chat(const std::string& model_path, const std::string& system, const infer::Sampling& gp, const ExecOptions& exec, Drafts& drafts) {
     const bool progress = show_progress(exec);
     // A model that keeps a state keeps it where the next turn will begin, and two slots let a turn's checkpoint take over from the last one's.
     const auto loaded = open_model(model_path, exec, progress, exec.threads, drafts.logit_rows(), 0, exec.verbose, nullptr, 0, 0, false, 2, drafts.mark_rows(), drafts.embedded, drafts.file, {},
@@ -1133,7 +1144,7 @@ int cmd_chat(const std::string& model_path, const std::string& system, const inf
         const auto drafting = drafts.drafting(cached_ids);
         std::vector<uint32_t> reply = infer::generate(model, tok, gp, rng, logits, emit_text, drafting.get());
         std::cout << "\n" << std::flush;
-        // A stop match may return its final token without feeding it.
+        // The token a reply ends on, a stop match's or the limit's, is returned without being fed.
         // EOS is excluded; the next rendered turn supplies its own closing tokens.
         const size_t fed = (size_t)model.n_tokens() - cached_ids.size();
         cached_ids.insert(cached_ids.end(), reply.begin(), reply.begin() + fed);
@@ -1335,7 +1346,7 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
     const bool replies = seqs <= 1 && (size_t)D + (size_t)P + (size_t)G <= (size_t)model.context_length();
     std::vector<uint32_t> before_reply = history;
     before_reply.insert(before_reply.end(), prompt.begin(), prompt.end());
-    infer::GenParams gp;
+    infer::Sampling gp;
     gp.temp = 0.0f;
     gp.ignore_eos = true;
     gp.max_tokens = G;
@@ -1895,7 +1906,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
         if (!chat) image_options();
         page
             << "  -n N, --max-tokens N    Maximum generated tokens per turn (default: " << sampling.max_tokens << ")\n"
-            << "  --stop TEXT             Stop when generated text contains TEXT\n"
+            << "  --stop TEXT             Stop when generated text contains TEXT. Repeat for more texts\n"
             << "  --ignore-eos            Never end at the end-of-text token. Run to -n or --stop\n";
         if (chat) page
             << "  --system TEXT           System message (default: " << kChatSystem << ")\n";
@@ -2179,7 +2190,7 @@ int main(int argc, char** argv) {
         if (cmd == "generate" || cmd == "chat") {
             const bool chat = cmd == "chat";
             if (argc < 3) throw UsageError("missing the model");
-            infer::GenParams gp;
+            infer::Sampling gp;
             ExecOptions exec;
             std::string system = kChatSystem;
             std::string prompt;
@@ -2206,8 +2217,7 @@ int main(int argc, char** argv) {
                 else if (f == "--min-p") gp.min_p = float_arg(argc, argv, i, a, infer::Sampling::min_p_range.lo, infer::Sampling::min_p_range.hi);
                 else if (f == "--seed") gp.seed = int_arg<uint64_t>(argc, argv, i, a, 0);
                 else if (f == "--stop") {
-                    gp.stop = nonempty_value(argc, argv, i, a, "a text");
-                    if (gp.stop.size() > infer::Sampling::stop_bytes) throw UsageError(a + " takes a text of at most " + std::to_string(infer::Sampling::stop_bytes) + " bytes");
+                    gp.stop = with_stop(std::move(gp.stop), nonempty_value(argc, argv, i, a, "a text"), a);
                 }
                 else if (f == "--ignore-eos") gp.ignore_eos = true;
                 else if (drafts_flag(argc, argv, i, a, f, drafts)) {}

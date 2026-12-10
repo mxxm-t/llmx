@@ -26,6 +26,9 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Qwen4 with MTP reads 8k and 16k prompts 28% to 30% faster on two MI50s, keeping 2048-row prefill ([qwen4exp](docs/src/model-arch-qwen4exp.md)).
 - Multi-row Q8_0 MoE decode reads exact BF16 router and gate copies on MI50 with identical bits ([GPU backend](docs/src/backends-gpu.md)).
 - FP8 (F8_E4M3) files on CUDA decode 2 to 4 requests at once 2 to 4 times faster, with the same bits per row ([timings](docs/DEVICE-TUNING.md)).
+- `--stop` can be given up to 16 times, and the reply ends at the first text met ([USAGE](docs/USAGE.md)).
+- `generate` and the server end a reply in one place and never feed its last token ([reply](docs/src/inference-reply.md)).
+- `generate`'s `tg` rate at its limit counts N tokens over N-1 steps, with no change in speed ([reply](docs/src/inference-reply.md)).
 
 ### Fixed
 

@@ -204,8 +204,9 @@ def drafted_stop(path, directory, golden):
     if not ahead:
         print("inkling2: SKIP the drafted stop - the drafted decode runs no pass ahead on this device, so no stop abandons one")
         return
-    assert used and used % (prompt + n) == 0, "inkling2: a drafted decode of %d positions uses %d bytes of KV" % (prompt + n, used)
-    row = used // (prompt + n)
+    # The token the reply ends on is returned without being fed (infer::Reply), so the history holds the prompt and all but the reply's last token.
+    assert used and used % (prompt + n - 1) == 0, "inkling2: a drafted decode of %d positions uses %d bytes of KV" % (prompt + n - 1, used)
+    row = used // (prompt + n - 1)
     # The stops are placeholders at their first appearance after the reply's first token, and the first whose stop abandons a pass ahead is checked.
     marks = [m for m in re.finditer(rb"<\|extra_\d+\|>", text) if m.start() and text.find(m[0]) == m.start()]
     # Whether the stop lands in a round with a pass ahead follows the draft depth the round timing picks, so each stop is tried a few times.

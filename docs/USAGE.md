@@ -713,7 +713,7 @@ Prints `pp:` (prompt-processing) and `tg:` (text-generation) timing lines:
 | `--kernels K`           | `default` or `generic`: `generic` runs the generic kernels on every device in place of its kernel set (the `perplexity` table) | default |
 | `--numerics WHICH`          | `exact` or `relaxed`: `relaxed` enables reordered prompt tiles with their own frozen HF budget and Inkling attention lanes without one (`docs/PRECISION.md`) | exact |
 | `--seed N`              | RNG seed (0 retains the fixed default state)        | 0       |
-| `--stop "<text>"`       | stop generating once decoded output contains this, at most 256 bytes | (none)  |
+| `--stop "<text>"`       | stop generating once decoded output contains this, at most 256 bytes; repeat for more texts, at most 16, the reply ending at the first met | (none)  |
 | `--ignore-eos`          | never end at the model's end-of-text token           | off     |
 | `--drafter D`           | draft tokens to verify in one pass: `off`, or sources tried in the order given, comma-separated: `lookup`, `embedded` or a drafter file beside the model, as `lookup,embedded` | `off`  |
 | `--draft-max N`         | most drafts a draft holds, verified up to 63 a pass, or fewer where the model's rings hold fewer rows of headroom, 1 to 1023; refused without `--drafter` | 3 |

@@ -151,7 +151,23 @@ int main() {
             const gguf::MetaValue& types = key(m, "tokenizer.ggml.token_type");
             require(key(m, "tokenizer.ggml.pre").s == "qwen35" && tokens.arr[15].s == "<|audio|>" && types.arr[15].i == 3, "qwen35 pattern and a decoder-only token");
             refused({pattern_json, qwen35}, {"", "\"pretokenize_regex\":\"" + pattern_json + "\""}, "pretokenize_regex differs");
+
+            // A Qwen4 release: no tokenizer.json at the top, beside a tokenizer_config.json for its tiktoken class, and the BPE form in tokenizer-compat/, the qwen35 split without a normalizer and with ignore_merges, read as pre qwen4.
+            ++cases;
+            const fs::path release = root / std::to_string(cases);
+            fs::create_directories(release / "tokenizer-compat");
+            std::ofstream(release / "tokenizer_config.json", std::ios::binary) << R"({"tokenizer_class":"Qwen4Tokenizer","auto_map":{}})";
+            std::string compat = edited(edited(edited(tokenizer_json(), {pattern_json, qwen35}), {"\"normalizer\":{\"type\":\"NFC\"}", "\"normalizer\":null"}),
+                                        {"\"ignore_merges\":false", "\"ignore_merges\":true"});
+            std::ofstream(release / "tokenizer-compat" / "tokenizer.json", std::ios::binary) << compat;
+            std::ofstream(release / "tokenizer-compat" / "tokenizer_config.json", std::ios::binary)
+                << edited(tokenizer_config(), {"", "\"model_input_names\":[\"input_ids\",\"attention_mask\"]"});
+            std::ofstream(release / "tokenizer-compat" / "chat_template.jinja", std::ios::binary) << "{{ compat }}";
+            m.kv = read(release);
+            require(key(m, "tokenizer.ggml.pre").s == "qwen4" && key(m, "tokenizer.chat_template").s == "{{ compat }}", "tokenizer-compat read as qwen4 with its template");
         }
+        refused({"\"normalizer\":{\"type\":\"NFC\"}", "\"normalizer\":null"}, {}, "normalizer and ignore_merges are not those");
+        refused({"\"ignore_merges\":false", "\"ignore_merges\":true"}, {}, "normalizer and ignore_merges are not those");
         {
             // extra_special_tokens naming added tokens, as a map or a list, changes no encoding.
             ++cases;
@@ -180,7 +196,6 @@ int main() {
         refused({}, {"", "\"extra_special_tokens\":{\"x\":\"<nope>\"}"}, "extra_special_tokens <nope> is not an added token");
         refused({}, {"", "\"extra_special_tokens\":[\"<think>\",\"<nope>\"]"}, "extra_special_tokens <nope> is not an added token");
         refused({}, {"", "\"extra_special_tokens\":\"<think>\""}, "extra_special_tokens is not a map or a list");
-        refused({"\"normalizer\":{\"type\":\"NFC\"}", "\"normalizer\":null"}, {}, "normalizer is not an object");
         refused({"\"normalizer\":{\"type\":\"NFC\"}", "\"normalizer\":{\"type\":\"NFKC\"}"}, {}, "normalizer type");
         refused({"\\\\s+(?!\\\\S)|", ""}, {}, "not the qwen2 or qwen35 pattern");
         refused({"\"Isolated\"", "\"Removed\""}, {}, "behavior");
@@ -212,7 +227,7 @@ int main() {
             read(root / "absent");
             throw std::logic_error("a missing directory accepted");
         } catch (const std::runtime_error& e) {
-            require(std::string(e.what()).find("cannot open file") != std::string::npos, "missing tokenizer.json");
+            require(std::string(e.what()).find("no tokenizer.json, at the top or in tokenizer-compat/") != std::string::npos, "missing tokenizer.json");
         }
     } catch (const std::exception& e) {
         std::cerr << "hf-tokenizer: FAIL after " << cases << " cases: " << e.what() << "\n";

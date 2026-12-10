@@ -32,8 +32,8 @@ gguf::MetaValue array(uint32_t type) {
     return v;
 }
 
-// Every byte as a token, merged words, and special tokens, two of which share a prefix and one of which is a prefix of another.
-bpe::Tokenizer tokenizer() {
+// Every byte as a token, merged words, and special tokens, two of which share a prefix and one of which is a prefix of another, under the pretokenizer `pre` when one is named.
+bpe::Tokenizer tokenizer(const char* pre = nullptr) {
     const auto bytes = bpe::build_byte_encoder();
     gguf::MetaValue tokens = array(gguf::V_STRING), types = array(gguf::V_UINT32), merges = array(gguf::V_STRING);
     const auto add = [&](const std::string& s, uint32_t type) {
@@ -63,6 +63,7 @@ bpe::Tokenizer tokenizer() {
     m.kv.push_back({"tokenizer.ggml.tokens", tokens});
     m.kv.push_back({"tokenizer.ggml.token_type", types});
     m.kv.push_back({"tokenizer.ggml.merges", merges});
+    if (pre) m.kv.push_back({"tokenizer.ggml.pre", text(pre)});
     return bpe::Tokenizer(m);
 }
 
@@ -237,6 +238,9 @@ int main() {
             for (size_t k = 0; k < n; ++k) t += pieces[rng() % pieces.size()];
             require(tok.encode(t) == walked(tok, t), "a text of " + std::to_string(n) + " random pieces, round " + std::to_string(round) + ", encodes otherwise");
         }
+        // A qwen4 file runs no NFC, as the Qwen4 release tokenizer runs none, so a decomposed e and accent stay the three byte tokens; a qwen35 file composes them to U+00E9's two.
+        require(tokenizer("qwen4").encode("e\xcc\x81") == std::vector<uint32_t>{'e', 0xcc, 0x81}, "a qwen4 file NFC-normalizes a decomposed e and accent");
+        require(tokenizer("qwen35").encode("e\xcc\x81") == std::vector<uint32_t>{0xc3, 0xa9}, "a qwen35 file does not NFC-normalize a decomposed e and accent");
         std::cout << "tokenizer-encode: " << checks << " checks passed\n";
         return 0;
     } catch (const std::exception& e) {

@@ -7,6 +7,7 @@ import tempfile
 import common
 import f32
 import qwen35
+import qwen4exp_dir
 import spec_decode as sd
 from common import run_f32_cache as cli
 from tokenizer import build_byte_vocab
@@ -614,11 +615,15 @@ def run():
         qwen35_fp8 = qwen35_fp8_checks(directory)
         if qwen35_fp8 is None:
             print("safetensors: qwen35 FP8 directory's outputs SKIP - %s has no F8_E4M3 kernel" % os.environ["LLMX_DEVICE"])
+        qwen4_fp8 = qwen4exp_dir.check(directory)
+        if qwen4_fp8 is None:
+            print("safetensors: Qwen4 FP8 directory's logits SKIP - %s has no F8_E4M3 kernel" % os.environ["LLMX_DEVICE"])
     fp8 = ("against their F32 twins, worst %.8f at f32 and %.8f at f16, by tensor as their F8_E4M3 GGUF twins byte for byte"
            % (fp8_worst["f32"], fp8_worst["f16"]) if fp8_worst else "listed by info, their logits skipped")
     q35 = ("by block against its F32 twin, worst %.8f at f32 and %.8f at f16, by tensor as its tiled F8_E4M3 twin byte for byte"
            % (qwen35_fp8["f32"], qwen35_fp8["f16"]) if qwen35_fp8 else "its outputs skipped")
-    print("safetensors: tiny F32 directories, tied in one file and untied in two under an index, all 257 logits vs HF, PPL, --last/--then-ids/--per-token rows, and the GGUF twin's ids, text and logits; an AWQ directory with F16 and BF16 scales and GPTQ 4-bit symmetric, 4-bit v2 and 8-bit directories and compressed-tensors 4-bit symmetric and asymmetric packed and 8-bit packed and int8 directories as their Q5_0, Q4_0 and Q8_0 twins' ids, text and logits; max error %.8f; FP8 directories in both dialects by tensor, channel and block %s, and the refusals; tiny qwen35 directories, F32 and BF16, with their GGUF twins' outputs byte for byte, Hv = 3 Hk against HF, and their refusals; a tiny qwen35 FP8 directory, Hv = 3 Hk with whole 128-row V heads, %s, and its refusals  [ok]" % (worst, fp8, q35))
+    q4 = "against its F32 twin, worst %.8f at f32" % qwen4_fp8 if qwen4_fp8 is not None else "its logits skipped"
+    print("safetensors: tiny F32 directories, tied in one file and untied in two under an index, all 257 logits vs HF, PPL, --last/--then-ids/--per-token rows, and the GGUF twin's ids, text and logits; an AWQ directory with F16 and BF16 scales and GPTQ 4-bit symmetric, 4-bit v2 and 8-bit directories and compressed-tensors 4-bit symmetric and asymmetric packed and 8-bit packed and int8 directories as their Q5_0, Q4_0 and Q8_0 twins' ids, text and logits; max error %.8f; FP8 directories in both dialects by tensor, channel and block %s, and the refusals; tiny qwen35 directories, F32 and BF16, with their GGUF twins' outputs byte for byte, Hv = 3 Hk against HF, and their refusals; a tiny qwen35 FP8 directory, Hv = 3 Hk with whole 128-row V heads, %s, and its refusals; a tiny Qwen4 FP8 directory with per-expert FP8 weights and a sharded FP8 PLE table, %s  [ok]" % (worst, fp8, q35, q4))
     return True
 
 

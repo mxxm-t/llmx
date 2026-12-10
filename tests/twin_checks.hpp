@@ -1988,7 +1988,8 @@ inline void nvfp4_scales(Backend& g, Backend& c, const Launches& launches, const
 }
 
 // F8_E4M3 under its scale grid through the exact family (kernels/f32.gpu, ExactF8) at row shifts 0 and 7, against the CPU embedding and the F32 product of its rows (docs/TESTS.md).
-inline void fp8_grids(Backend& g, Backend& c, const Launches& launches, const Require& require) {
+// builds says whether the module has F8_E4M3's column builds, which CUDA's alone has.
+inline void fp8_grids(Backend& g, Backend& c, const DeviceProfile& profile, bool builds, const Launches& launches, const Require& require) {
     const uint32_t T = quant::GGML_TYPE_F8_E4M3;
     const size_t nin = 1024, nout = 200, ne = 3, K = 2, cols = 5;
     const auto codes = [](size_t n, size_t seed) {
@@ -2078,6 +2079,37 @@ inline void fp8_grids(Backend& g, Backend& c, const Launches& launches, const Re
                 require(worst <= 1.0, "an " + at + " half tile of " + std::to_string(n) + " rows in " + dtype_name(dt) + " is within 16 eps of the CPU's f16 product, ratio " + std::to_string(worst));
             }
         }
+        // Decode columns, rows given as runs of extent 1, take the exact product in every class: the column builds where the profile sends the rows there and the module has them, the row block elsewhere.
+        // The second shape has a whole step past the batch of four, a tail of 128 inputs and an odd output count; an X off the vector loads' alignment takes the one-row loads.
+        const std::vector<float> xc = row_classes::values(1408 * 4 + 1, 91);
+        auto gxc = g.adopt(xc.data(), xc.size() * 4), one = g.alloc(nout * 4);
+        for (const auto& [cin, co] : {std::array<size_t, 2>{nin, nout}, std::array<size_t, 2>{1408, 13}})
+            for (size_t off : {size_t(0), size_t(1)}) {
+                const size_t cper = gguf::fp8_grid_count(cin, co, shift, 1);
+                const WeightView v{T, {gw.get(), 0}, {gs.get(), 0}, cper, shift};
+                for (size_t n : {size_t(2), size_t(3), size_t(4)}) {
+                    std::vector<float> rows1(co * n);
+                    for (size_t r = 0; r < n; ++r) {
+                        g.matmul(v, {gxc.get(), off + r * cin}, {one.get(), 0}, cin, co, 1, {}, Dtype::f32);
+                        const std::vector<float> y1 = read(g, *one, co);
+                        std::copy(y1.begin(), y1.end(), rows1.begin() + r * co);
+                    }
+                    std::vector<RowRun> runs(n);
+                    for (size_t r = 0; r < n; ++r) runs[r] = {r + 1, 1};
+                    const std::string build = builds && profile.exact_on_columns(n) ? n == 2 ? "llmx_matmul_cols_few_f8_e4m3" : "llmx_matmul_cols_many_f8_e4m3" : "llmx_matmul_rows_f8_e4m3";
+                    for (Dtype dt : {Dtype::f32, Dtype::f16, Dtype::int8}) {
+                        note();
+                        g.matmul(v, {gxc.get(), off}, {got.get(), 0}, cin, co, n, {runs.data(), n}, dt);
+                        const auto took = launches(g);
+                        for (const auto& [name, k] : took) ran[name] += k;
+                        const std::string what = at + ", " + std::to_string(n) + " decode columns of " + std::to_string(cin) + " inputs by " + std::to_string(co) + " outputs at X offset " + std::to_string(off) + " in " + dtype_name(dt);
+                        size_t others = 0;
+                        for (const auto& [name, k] : took) others += name.find("f8_e4m3") != std::string::npos && name != build ? k : 0;
+                        require(took.count(build) > 0 && !others, what + " run " + build + " and no other F8_E4M3 kernel");
+                        require(!std::memcmp(rows1.data(), read(g, *got, co * n).data(), co * n * 4), what + " give each row its one-row product, bit for bit");
+                    }
+                }
+            }
         std::vector<uint32_t> ids(cols * K);
         for (size_t r = 0; r < cols; ++r)
             for (size_t k = 0; k < K; ++k) ids[r * K + k] = uint32_t((r + 2 * k) % ne);
@@ -2104,8 +2136,10 @@ inline void fp8_grids(Backend& g, Backend& c, const Launches& launches, const Re
         require(refused({T, {gw.get(), 0}, {gs.get(), 0}, per - 1, shift}) && refused({T, {gw.get(), 0}, {gs.get(), 0}, per, shift ? 6u : 1u}) && refused({T, {gw.get(), 0}}),
                 "an " + at + " matrix with a grid of another count or row shift, or none, is refused, as the CPU refuses it");
     }
-    for (const char* k : {"llmx_gather_f8_e4m3", "llmx_matmul_f8_e4m3", "llmx_matmul_rows_f8_e4m3", "llmx_routed_f8_e4m3", "llmx_f8_e4m3_tile"})
-        require(ran.count(k) > 0, std::string("the F8_E4M3 checks ran ") + k);
+    // Where the column builds take every exact call of two rows or more (the profile's exact_cols_upto), the row block has no call here.
+    const bool blocked = !builds || !profile.exact_on_columns(cols);
+    for (const char* k : {"llmx_gather_f8_e4m3", "llmx_matmul_f8_e4m3", "llmx_routed_f8_e4m3", "llmx_f8_e4m3_tile"}) require(ran.count(k) > 0, std::string("the F8_E4M3 checks ran ") + k);
+    require((ran.count("llmx_matmul_rows_f8_e4m3") > 0) == blocked, std::string("the F8_E4M3 checks ") + (blocked ? "ran" : "did not run") + " llmx_matmul_rows_f8_e4m3");
 }
 
 // The twins producers write beside their outputs, once a product has read one in the class: a product of a norm's or silu_mul's output gives the bits of the same product of a copy of it, whose twin the product makes itself.

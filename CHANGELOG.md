@@ -18,7 +18,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Qwen4-35B-A3B Q8_0 multi-column `serve` and MTP-3 decode run 3 to 5% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
 - MI50 keeps 2-row Q8_0 half8 builds up to 32 waves/CU at 2-4 columns for faster concurrent decode ([device profile](docs/src/backends-device_profile.md)).
 - BF16 exact prompt products on MI50 run ~20% faster with identical bits ([GPU backend](docs/src/backends-gpu.md)).
-- A single-request `serve` reaches its first token 16% to 26% sooner on Qwen3.8-27B Q8_0 over four MI50s ([split](docs/MULTI-DEVICE.md#placement-and-balance)).
+- A single-request `serve` reaches its first token 23% to 30% sooner on Qwen3.8-27B Q8_0 over four MI50s ([split](docs/MULTI-DEVICE.md#placement-and-balance)).
 
 ### Fixed
 

@@ -126,6 +126,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Fixed
 
+- Inkling-2-Mini on ROCm gives its earlier tokens again; `--numerics relaxed` keeps the faster attention ([precision](docs/PRECISION.md)).
 - `llmx logits` reserves KV for its prompt, not the whole context, which ran Qwen3-8B out of memory on a Radeon VII ([CLI](docs/src/cli-main.md)).
 - A request paused inside a block on a hybrid model and evicted to host memory comes back without recomputing its history ([Server](docs/SERVER.md)).
 - `serve` drafting no longer switches itself off after a slow pass ([server](docs/SERVER.md)).

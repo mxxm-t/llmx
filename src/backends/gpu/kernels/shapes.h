@@ -62,14 +62,20 @@ constexpr unsigned rel_part_keys(unsigned n) {
     return k;
 }
 constexpr unsigned rel_parts(unsigned n) { return n ? (n + rel_part_keys(n) - 1) / rel_part_keys(n) : 1; }
-// The lanes build's parts (kernels/f32.gpu, rel_lanes): a row splits into at most kRelLaneParts parts of whole kRelLaneStep-key steps and at least kRelLaneKeys keys, a rule of n alone.
-// Blocks are kRelLaneThreads wide, 16 lanes a key; fewer, wider parts shorten the merge (docs/DEVICE-TUNING.md).
-constexpr unsigned kRelLaneThreads = 512, kRelLaneStep = kRelLaneThreads / 16, kRelLaneKeys = 64, kRelLaneParts = 8;
-constexpr unsigned rel_lane_keys(unsigned n) {
-    const unsigned k = ((n + kRelLaneParts - 1) / kRelLaneParts + kRelLaneStep - 1) / kRelLaneStep * kRelLaneStep;
+// The lanes build's parts (kernels/f32.gpu, rel_lanes), a rule of n and the block's T threads alone: kRelLaneThreads by default, kRelLaneWideThreads in the _wide builds --numerics relaxed takes (docs/PRECISION.md).
+// At 256 threads a part is kRelLaneKeys keys doubled until a row has at most 16 parts; at 512 a row splits into at most 8 parts of whole 32-key steps and at least kRelLaneKeys keys, a shorter merge in another order.
+constexpr unsigned kRelLaneThreads = 256, kRelLaneWideThreads = 512, kRelLaneKeys = 64;
+constexpr unsigned rel_lane_most(unsigned T) { return T == kRelLaneWideThreads ? 8 : 16; }
+constexpr unsigned rel_lane_keys(unsigned n, unsigned T) {
+    if (T != kRelLaneWideThreads) {
+        unsigned k = kRelLaneKeys;
+        while ((unsigned long long)k * rel_lane_most(T) < n) k *= 2;
+        return k;
+    }
+    const unsigned step = T / 16, k = ((n + rel_lane_most(T) - 1) / rel_lane_most(T) + step - 1) / step * step;
     return k < kRelLaneKeys ? kRelLaneKeys : k;
 }
-constexpr unsigned rel_lane_parts(unsigned n) { return n ? (n + rel_lane_keys(n) - 1) / rel_lane_keys(n) : 1; }
+constexpr unsigned rel_lane_parts(unsigned n, unsigned T) { return n ? (n + rel_lane_keys(n, T) - 1) / rel_lane_keys(n, T) : 1; }
 // The attention tile's query rows a block (kernels/f32.gpu, attention_tile): 64 for 64-wide heads, whose lane groups hold two rows each, else 32.
 constexpr unsigned attention_tile_queries(unsigned dim) { return dim == 64 ? 64 : 32; }
 // attention_rel_sink's prompt tile (kernels/f32.gpu, attention_tile): kRelTileRows query rows of one head a block, or with kRelTileGroup query heads a kv head, kRelGroupRows rows of each.

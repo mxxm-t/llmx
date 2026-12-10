@@ -5853,17 +5853,17 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_attention_rel_sink(f
     }
     if (sub == 0) emit(e, total / l);
 }
-// attention_rel_sink's head-group build, 128-wide heads: a block a (row, group of G query heads of one kv head, key part), 16 lanes a key and 8 dimensions a lane, gpu_shape::kRelLaneStep keys a step.
+// attention_rel_sink's head-group build, 128-wide heads: a block a (row, group of G query heads of one kv head, key part), 16 lanes a key and 8 dimensions a lane, T / 16 keys a step.
 // Each 16-lane group keeps its own online softmax; the bias's relative value x is lane x's, summed with the dot in one 16-lane reduction; groups merge by shuffles, then waves in LDS, then parts as the row kernel's do.
-template <unsigned G, class Prefetch>
+template <unsigned G, unsigned T, class Prefetch>
 __device__ __forceinline__ void rel_lanes(float* out, const float* q, const float* rel, const float* table, const float* sink, RelKeys a, unsigned n_views, unsigned heads,
                                           unsigned kv_heads, unsigned NR, unsigned extent, unsigned window, float scale, unsigned tile_rows, const float* gate,
                                           unsigned long long gs, unsigned long long ghs, int store, void* tq, float* td, void* ts, int tlevel, const TwinMap& tm, int major,
                                           float* part, unsigned* counter, unsigned g0, Prefetch prefetch) {
-    constexpr unsigned D = 128, L = 16, E = D / L, T = gpu_shape::kRelLaneThreads, NG = T / L, NW = T / GPU_WAVE;
+    constexpr unsigned D = 128, L = 16, E = D / L, NG = T / L, NW = T / GPU_WAVE, P = gpu_shape::rel_lane_most(T);
     __shared__ float sm[G][NW], sl[G][NW];
     __shared__ __align__(16) float sv[G][NW][D];
-    __shared__ float pm[G][gpu_shape::kRelLaneParts], pl[G][gpu_shape::kRelLaneParts], pw[G][gpu_shape::kRelLaneParts];
+    __shared__ float pm[G][P], pl[G][P], pw[G][P];
     __shared__ bool last;
     const unsigned g = g0 + blockIdx.x, h0 = blockIdx.y * G, kh = h0 / (heads / kv_heads), t = threadIdx.x, ln = t % L, grp = t / L, c = blockIdx.z;
     const unsigned* view = a.tab;
@@ -5872,7 +5872,7 @@ __device__ __forceinline__ void rel_lanes(float* out, const float* q, const floa
     if (tile_rows && view[6] >= tile_rows) return;
     const unsigned row0 = view[0], len = view[2];
     const unsigned pos = len + g - row0, lo = window && pos + 1 > window ? pos + 1 - window : 0, n = pos + 1 - lo;
-    const unsigned keys = gpu_shape::rel_lane_keys(n), ns = (n + keys - 1) / keys;
+    const unsigned keys = gpu_shape::rel_lane_keys(n, T), ns = (n + keys - 1) / keys;
     if (c >= ns) return;
     const unsigned b0 = c * keys, b1 = b0 + keys < n ? b0 + keys : n;
     float qr[G][E], rr[G], m[G], l[G], acc[G][E];
@@ -6004,7 +6004,7 @@ __device__ __forceinline__ void rel_lanes(float* out, const float* q, const floa
     __threadfence();
     if (t == 0) counter[slot] = 0;
     // Every part's (max, sum) in one round of loads, a thread a (head, part), and each part's weight expf(m_k - M) in LDS before the value chains run in part order.
-    static_assert(G * gpu_shape::kRelLaneParts <= T, "a thread a (head, part)");
+    static_assert(G * P <= T, "a thread a (head, part)");
     if (t < G * ns) {
         const float* r = part + ((slot + t / ns) * gridDim.z + t % ns) * (D + 2);
         pm[t / ns][t % ns] = r[0], pl[t / ns][t % ns] = r[1];
@@ -6032,18 +6032,20 @@ __device__ __forceinline__ void rel_lanes(float* out, const float* q, const floa
         emit(u, e, V / Ls);
     }
 }
-// Builds for three and four heads a kv head, any past keys (ring or pooled), picked by the host where heads are 128 wide and a row has at most 16 relative values.
-#define LLMX_REL_LANES(name, G)                                                                                                                                                              \
-    extern "C" __global__ void __launch_bounds__(gpu_shape::kRelLaneThreads) name(float* out, const float* q, const float* rel, const float* table, const float* sink, LLMX_GRID_CONST RelKeys a, unsigned n_views, \
+// Builds for three and four heads a kv head, any past keys (ring or pooled), picked by the host where heads are 128 wide and a row has at most 16 relative values; the _wide builds serve --numerics relaxed.
+#define LLMX_REL_LANES(name, G, T)                                                                                                                                                            \
+    extern "C" __global__ void __launch_bounds__(T) name(float* out, const float* q, const float* rel, const float* table, const float* sink, LLMX_GRID_CONST RelKeys a, unsigned n_views, \
                                                                 unsigned heads, unsigned kv_heads, unsigned D, unsigned NR, unsigned extent, unsigned window, float scale,                   \
                                                                 unsigned tile_rows, const float* gate, unsigned long long gs, unsigned long long ghs, int store, void* tq, float* td,       \
                                                                 void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm, int major, float* part, unsigned* counter, unsigned g0) {                \
-        rel_lanes<G>(out, q, rel, table, sink, a, n_views, heads, kv_heads, NR, extent, window, scale, tile_rows, gate, gs, ghs, store, tq, td, ts, tlevel, tm, major, part, counter, g0, \
-                     [](unsigned line) { return GPU_CODE_PREFETCH(name##_end, line, gpu_shape::kRelLaneThreads); });                                                                                \
+        rel_lanes<G, T>(out, q, rel, table, sink, a, n_views, heads, kv_heads, NR, extent, window, scale, tile_rows, gate, gs, ghs, store, tq, td, ts, tlevel, tm, major, part, counter, g0, \
+                     [](unsigned line) { return GPU_CODE_PREFETCH(name##_end, line, T); });                                                                                \
         GPU_CODE_END(name##_end);                                                                                                                                                    \
     }
-LLMX_REL_LANES(llmx_attention_rel_lanes_g3, 3)
-LLMX_REL_LANES(llmx_attention_rel_lanes_g4, 4)
+LLMX_REL_LANES(llmx_attention_rel_lanes_g3, 3, gpu_shape::kRelLaneThreads)
+LLMX_REL_LANES(llmx_attention_rel_lanes_g4, 4, gpu_shape::kRelLaneThreads)
+LLMX_REL_LANES(llmx_attention_rel_lanes_g3_wide, 3, gpu_shape::kRelLaneWideThreads)
+LLMX_REL_LANES(llmx_attention_rel_lanes_g4_wide, 4, gpu_shape::kRelLaneWideThreads)
 
 // attention_rel_sink's stores, a thread a float of the [k|v] row, blockIdx.x a column block of `cols` and one of `chunks` row chunks, blockIdx.y a view, after every read.
 // A ring's slot d takes the pass's row at position mod R == d among its last R rows, else the src slot's row where the ring moves; a pooled view stores every row into its pooled row.

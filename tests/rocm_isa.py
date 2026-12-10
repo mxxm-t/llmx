@@ -9,7 +9,7 @@ import tempfile
 
 TARGETS = ["gfx906", "gfx942", "gfx1151"]
 # The kernels that prefetch their own code into L2.
-KERNELS = ["llmx_delta_step", "llmx_delta_step_split", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_route_step_f32", "llmx_route_step_bf16", "llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
+KERNELS = ["llmx_delta_step", "llmx_delta_step_split", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_attention_rel_lanes_g3_wide", "llmx_attention_rel_lanes_g4_wide", "llmx_route_step_f32", "llmx_route_step_bf16", "llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
 # The int16 modules' kernels that prefetch their code, in the plain module on every target and in the dot module on gfx906.
 TILE_KERNELS = ["llmx_q4_k_tile8", "llmx_q4_kt_tile8", "llmx_q4_k_routed_tile8"]
 TILE_BUNDLES = ["int16.hipfb", "int16dot.hipfb"]
@@ -44,8 +44,8 @@ STEP = re.compile(r"^llmx_moe_step_(up|down)_\w*(?<!_stop)$")
 STEP_GATE, STEP_TARGET = ["llmx_moe_step_up_q8_0_w", "llmx_moe_step_down_q8_0_p16", "llmx_moe_step_up_q8_0_g", "llmx_moe_step_up_q8_0_g2", "llmx_moe_step_down_q8_0_g"], "gfx906"
 # A step build's prefetch reads at most 448 lines of 64 bytes, so a longer build would leave its tail unread.
 STEP_CAP = 448 * 64
-# The kernels built for blocks wider than kThreads, with the block width the host launches them at.
-WIDTHS = {"llmx_attention_rel_lanes_g3": 512, "llmx_attention_rel_lanes_g4": 512}
+# The lanes builds, each with the block width the host launches it at: kThreads by default, 512 for the _wide builds --numerics relaxed takes.
+WIDTHS = {"llmx_attention_rel_lanes_g3": 256, "llmx_attention_rel_lanes_g4": 256, "llmx_attention_rel_lanes_g3_wide": 512, "llmx_attention_rel_lanes_g4_wide": 512}
 # The end label sits at the kernel's last statement, so only its epilogue lies past it.
 END_SLACK = 64
 # The draws flush the member's host data path after each of their two phases (docs/src/backends-gpu.md, the collective).

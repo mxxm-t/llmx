@@ -1,5 +1,19 @@
 # llmx - Development Status
 
+## Unify device-fed draft rounds into Model::draft_round (2026-12-11, branch feat/draft-round-owner on feat/fed-pass-owner 58ebe9564)
+
+- **Goal:** unify single-device device-fed draft-and-verify rounds (`Model::draft_verify` and `server::Scheduler`) into one model-layer owner (`Model::draft_round`) so `serve c1` queues chain and verify back-to-back via `BatchEntry::drafted` with no host wait between them and observes coupled round timing in `DraftPolicy`.
+- **Done:** added `Model::draft_round` (`src/model/runtime.hpp`, `src/model/history.hpp`), delegated `Model::draft_verify` to it, updated `server::Scheduler::propose`/`form`/`retire` (`src/server/scheduler.hpp`) to run lone single-stage device-fed draft rounds through `Model::draft_round` with coupled `DraftPolicy::observe` timing, added step-chained linear below-`lo` interpolation in `DraftPolicy::build_cells_cost` (`src/inference/spec.hpp`, wired from `Proposer::block()` in `generate.hpp` and `scheduler.hpp` so autoregressive MTP discovers cheaper narrow depths while block drafters stay flat), added failing-first `draft-round-parity` (`tests/draft_round_parity.cpp`, `cmake/tests.cmake`) plus `coupled_step_chain` (`tests/sampler.cpp`), and updated `docs/SPECULATIVE.md`, `docs/TESTS.md`, `docs/src/model-history.md`, `docs/src/model-runtime.md`, `docs/src/server.md`, and `CHANGELOG.md`.
+- **Checked:** failing-first witness on parent `58ebe9564`: `device_fed_mtp: serve device-fed submits (0) != generate (24); embed_ids_calls srv=36 gen=60`. On the branch, `llmx-draft-round-parity-test` (`24==24` device-fed submits, `60==60` `embed_ids`, `0` waits between chain and verify submit on normal and OOV-draft cases), `llmx-draft-policy-parity-test` (5/5), `llmx-arch-qwen35-test` (`1,348` checks), `llmx-sampler-test`, `llmx-spec-test` (`40,471` checks), `llmx-server-spec-test` (`160,911` checks), `llmx-server-passes-cpu-test` (`395,375` checks), `dead-code`, and `docs` (`0` findings) all PASS on the build host.
+- **Timing** (1x MI50, `renderD130`, pinned timing lane, 256 greedy tokens, 3 rotated rounds `R1 M C B`, `R2 C B M`, `R3 B M C`; `M` `0.3.0+gec49c9239199` `sha 6e16d8c8471d`, `C` `0.3.0+g6c9eed1af495` `sha 44556e9a390d` exact parent + same-files layout control, `B` `0.3.0+gf134dc90f4e1` `sha 2e92f4fecfcc`; final head adds `step_chained` gating so block drafters keep flat below-`lo` pricing while autoregressive MTP keeps the measured path; greedy outputs bit-exact 36/36 across all cells):
+
+  | cell (1x MI50, 256 greedy tok) | 3-round mean M / C / B (tok/s) | B vs M | B vs C | notes |
+  |---|---:|---:|---:|---|
+  | `Qwen3.6-27B-MTP-Q4_1` `serve c1` (`embedded`) | 37.01 / 36.97 / 37.49 | +1.29% | +1.41% | 3/3 wins; decode tg 38.89 tok/s |
+  | `Qwen3.6-27B-MTP-Q4_1` `generate` (`embedded`) | 36.42 / 34.50 / 38.59 | +5.96% | +11.86% | 3/3 wins; discovers k=1 (`128` device-fed verifies) |
+  | `Qwen3.8-27B-UD-Q4_K_XL` `serve c1` (`DFlash2`) | 29.79 / 31.92 / 31.93 | +7.18% | +0.03% | 3/3 vs M, flat vs C |
+  | `Qwen3.8-27B-UD-Q4_K_XL` `generate` (`DFlash2`) | 33.78 / 33.76 / 33.79 | +0.03% | +0.09% | flat (`85` device-fed verifies) |
+
 ## Unify fed decode into Model::fed_pass (2026-12-10, branch feat/fed-pass-owner on feat/draft-policy-owner 6faece8d8)
 
 - **Goal:** unify fed decode (`Model::step_ahead` and `server::Scheduler::form_fed`) into one model-layer owner (`Model::fed_pass`) governed by `spec::DraftPolicy::plain_next`, keeping `serve`'s second pass slot and fed decode active while a drafter rests on feeding models.

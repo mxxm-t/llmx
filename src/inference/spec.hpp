@@ -597,6 +597,7 @@ public:
         const Acceptance* prior = nullptr;   // server-wide tally for this ask's source and bucket, or null for one request alone
         size_t cap = 0;                      // drafts allowed before cost pricing (draft_length / proposer->fit)
         bool chained = true;                 // true for a proposer chain, false for a history lookup
+        bool step_chained = false;           // true when chain cost scales with depth (autoregressive MTP), false for block drafters
     };
 
     explicit DraftPolicy(bool priced = true, Clock clock = {})
@@ -703,12 +704,12 @@ public:
     }
 
     // Single-request convenience entry calling the same plan() rule with decoders = 1, stall = 0 and no overlay.
-    size_t plan_one(Record& record, size_t cap, bool chained) {
+    size_t plan_one(Record& record, size_t cap, bool chained, bool step_chained = false) {
         if (!cap) {
             record.drafting().measuring(false);
             return 0;
         }
-        std::vector<Ask> asks{{&record, nullptr, cap, chained}};
+        std::vector<Ask> asks{{&record, nullptr, cap, chained, step_chained}};
         std::vector<size_t> takes;
         std::vector<std::vector<double>> keeps;
         plan(1, asks, takes, keeps);
@@ -750,7 +751,7 @@ private:
         return 0;
     }
 
-    static bool build_cells_cost(const std::vector<Cell>& plain_src, const std::vector<Cell>& verify_src, size_t cap, PassCost& c) {
+    static bool build_cells_cost(const std::vector<Cell>& plain_src, const std::vector<Cell>& verify_src, size_t cap, PassCost& c, bool interpolate_below = false) {
         c = PassCost{};
         c.rows_ms.assign(cap + 2, 0.0);
         std::vector<size_t> measured;
@@ -766,7 +767,9 @@ private:
         for (size_t r = 2, m = 0; r < c.rows_ms.size(); ++r) {
             while (m + 1 < measured.size() && measured[m + 1] <= r) ++m;
             const size_t a = measured[m];
-            if (r <= lo) c.rows_ms[r] = verify_src[lo].ms;
+            if (r < lo && interpolate_below)
+                c.rows_ms[r] = plain_src[1].ms + (verify_src[lo].ms - plain_src[1].ms) * (double)(r - 1) / (double)(lo - 1);
+            else if (r <= lo) c.rows_ms[r] = verify_src[lo].ms;
             else if (r >= hi) c.rows_ms[r] = verify_src[hi].ms + c.row_ms * (double)(r - hi);
             else {
                 const size_t b = measured[m + 1];
@@ -802,10 +805,10 @@ private:
         return true;
     }
 
-    PassCost single_cost(size_t cap, bool chained, double stall, const std::vector<double>* overlay, size_t& reach_cap, size_t& narrow) const {
+    PassCost single_cost(size_t cap, bool chained, bool step_chained, double stall, const std::vector<double>* overlay, size_t& reach_cap, size_t& narrow) const {
         PassCost c;
         if (chained && has_verify_cells(coupled_cells_)) {
-            build_cells_cost(pass_cells_, coupled_cells_, cap, c);
+            build_cells_cost(pass_cells_, coupled_cells_, cap, c, step_chained);
             reach_cap = std::min(cap, 2 * widest_drafts(coupled_cells_));
             narrow = narrowest_drafts(coupled_cells_);
             return c;
@@ -864,7 +867,7 @@ private:
         Acceptance& a = q.record->drafting();
         if (!q.cap) return;
         size_t reach_cap = 0, narrow = 0;
-        const PassCost c = single_cost(q.cap, q.chained, stall, overlay, reach_cap, narrow);
+        const PassCost c = single_cost(q.cap, q.chained, q.step_chained, stall, overlay, reach_cap, narrow);
         if (!c.known) {
             takes[0] = std::min(q.cap, kLearn);
             fill_keeps(0, takes[0]);

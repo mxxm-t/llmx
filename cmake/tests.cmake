@@ -371,6 +371,11 @@ target_include_directories(llmx-draft-policy-parity-test PRIVATE ${CMAKE_CURRENT
 list(APPEND LLMX_TARGETS llmx-draft-policy-parity-test)
 add_test(NAME draft-policy-parity COMMAND llmx-draft-policy-parity-test)
 set_tests_properties(draft-policy-parity PROPERTIES TIMEOUT 120)
+add_executable(llmx-draft-round-parity-test tests/draft_round_parity.cpp)
+target_include_directories(llmx-draft-round-parity-test PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated ${CMAKE_CURRENT_SOURCE_DIR}/src)
+list(APPEND LLMX_TARGETS llmx-draft-round-parity-test)
+add_test(NAME draft-round-parity COMMAND llmx-draft-round-parity-test)
+set_tests_properties(draft-round-parity PROPERTIES TIMEOUT 120)
 
 add_executable(llmx-kv-cache-test tests/kv_cache.cpp)
 target_include_directories(llmx-kv-cache-test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

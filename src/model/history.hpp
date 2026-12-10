@@ -1445,10 +1445,12 @@ inline bool Model::feeds_drafts() const {
 }
 
 // The chain is recorded and left in flight, its sequence released so the mark and the verify follow it, and the verify's rows read the chain's ids on the device (BatchEntry::drafted); the host reads the chain once the verify is queued.
-inline bool Model::draft_verify(uint32_t last, size_t k, std::vector<uint32_t>& out, bool argmax) {
+inline bool Model::draft_round(ExecContext& ctx, size_t slot, const DraftAsk& ask, BatchEntry* entries, size_t n_entries, size_t verify_idx,
+                               size_t logits_base, bool replies, const std::function<void()>& before_undo) {
     if (!feeds_drafts()) throw std::logic_error("inference: a verify fed on the device where the model feeds no drafts");
-    DraftAsk a{&seq_, last, k, &out};
-    std::unique_ptr<Chain> c = draft_begin(&a, 1);
+    if (!entries || verify_idx >= n_entries || entries[verify_idx].seq != ask.seq)
+        throw std::logic_error("inference: draft_round verify entry does not match its ask");
+    std::unique_ptr<Chain> c = draft_begin(&ask, 1);
     if (!c) return false;
     bool verified = false;
     try {
@@ -1456,18 +1458,19 @@ inline bool Model::draft_verify(uint32_t last, size_t k, std::vector<uint32_t>& 
         draft_release(*c);
         // A context that grows for the verify waits on the chain, which reads it.
         const size_t o = (size_t)place_.output_device;
-        if (ctx_.tickets.size() > o) ctx_.tickets[o] = std::max(ctx_.tickets[o], c->sent[o]);
-        if (mark(seq_)) {
-            std::vector<uint32_t> ids(c->drafts + 1, 0);
-            ids[0] = last;
-            BatchEntry entry{&seq_, ids.data(), std::min(k, c->drafts) + 1, true};
-            entry.every_logits = true;
-            entry.extent = 1;
-            entry.argmax = argmax;
-            entry.drafted = true;
+        if (ctx.tickets.size() > o) ctx.tickets[o] = std::max(ctx.tickets[o], c->sent[o]);
+        if (mark(*ask.seq)) {
+            entries[verify_idx].n = std::min(ask.k, c->drafts) + 1;
+            entries[verify_idx].drafted = true;
             verifying_ = c.get();
             try {
-                forward(ctx_, &entry, 1);
+                if (!ctx.slots) {
+                    forward(ctx, entries, n_entries);
+                } else {
+                    begin_pass(ctx, slot, entries, n_entries, logits_base, replies);
+                    verifying_ = nullptr;
+                    run_pass_stage(ctx, slot, 0, before_undo);
+                }
             } catch (...) {
                 verifying_ = nullptr;
                 throw;
@@ -1481,6 +1484,18 @@ inline bool Model::draft_verify(uint32_t last, size_t k, std::vector<uint32_t>& 
     }
     draft_end(*c);
     return verified;
+}
+
+inline bool Model::draft_verify(uint32_t last, size_t k, std::vector<uint32_t>& out, bool argmax) {
+    if (!feeds_drafts()) throw std::logic_error("inference: a verify fed on the device where the model feeds no drafts");
+    DraftAsk a{&seq_, last, k, &out};
+    std::vector<uint32_t> ids(k + 1, 0);
+    ids[0] = last;
+    BatchEntry entry{&seq_, ids.data(), k + 1, true};
+    entry.every_logits = true;
+    entry.extent = 1;
+    entry.argmax = argmax;
+    return draft_round(ctx_, 0, a, &entry, 1, 0);
 }
 
 // The drafter's room for chains of `seqs` sequences of `steps` steps: the ids of every step, and each member's logits of its vocabulary rows of every step, on the device until draft_logits reads them.

@@ -79,7 +79,8 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
                 if (!k && !drafting->policy.plain_due()) {
                     k = spec::draft_length(drafting->draft_max, left, room, drafting->proposer->on_device() ? pass_drafts : drafting->draft_max,
                                            drafting->proposer->block(), record.proposer);
-                    k = drafting->proposer->fit(drafting->policy.plan_one(record, k, true), room);
+                    const size_t blk = drafting->proposer->block();
+                    k = drafting->proposer->fit(drafting->policy.plan_one(record, k, true, blk == SIZE_MAX || blk == 1), room);
                     priced = k > 0;
                     on_device = k && drafting->proposer->feeds_verify();
                     if (k && !on_device) {

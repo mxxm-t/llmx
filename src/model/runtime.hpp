@@ -1516,6 +1516,10 @@ public:
     void draft(uint32_t last, size_t k, std::vector<uint32_t>& out) { draft(seq_, last, k, out); }
     // Whether a verify may take the drafter's chain on the device (draft_verify): one device of width 1 holds the chain, the embedding and the head, and nothing reads the pass's ids on the host while it is recorded.
     bool feeds_drafts() const;
+    // Run a device-fed draft chain and queue its verify pass reading the chain's ids on the device (`Model::feeds_drafts`), shared by `draft_verify` and `server::Scheduler`.
+    bool draft_round(ExecContext& ctx, size_t slot, const DraftAsk& ask, BatchEntry* entries, size_t n_entries, size_t verify_idx,
+                     size_t logits_base = 0, bool replies = false, const std::function<void()>& before_undo = {});
+
     // A draft of up to `k` tokens after `last` on the model's own sequence and, with a mark, the verify of `last` and those `k` rows, recorded behind the chain and fed its ids on the device, as step(ids, k + 1, argmax) would be fed them.
     // The drafts, up to the first outside the vocabulary, are in `out` once it returns; false where no mark was free, with no verify run.
     bool draft_verify(uint32_t last, size_t k, std::vector<uint32_t>& out, bool argmax);

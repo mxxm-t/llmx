@@ -957,6 +957,8 @@ private:
         size_t generated = 0;        // its rows where it is decode rows alone, which the pass cost is measured on, else 0
         double decode_ms = 0;        // then the price it was formed with (ServiceRecord::decode_price), which its server time is reconciled with (PassTimes::reconcile), else 0
         bool continues = false;      // formed while its request's pass before it was in flight (Scheduler::continues)
+        bool device_fed = false;     // verify pass recorded behind its drafter chain through Model::draft_round
+        size_t device_fed_k = 0;     // draft steps asked in that coupled chain+verify round
         uint64_t job = 0;            // its hand-over to a recorder, which the recorder's result names
         Clock::time_point begun;
         double begun_ms = 0;
@@ -1454,9 +1456,87 @@ private:
         if (entries_.empty()) return false;
         if (plain && f.members.size() > f.decoders) throw std::logic_error("server: a pass formed as decode rows alone took prompt rows");
         const bool continuing = f.members.front()->seq_.in_flight();
+        const FedDraft fed_draft = fed_draft_;
+        fed_draft_ = {};
+        const bool replies_only = f.decoders > 0 && f.members.size() == f.decoders;
         f.base = take_rows(logit_rows_, k, f.want);
         if (f.base == logit_rows_.size) throw std::logic_error("server: no logits rows for a new pass");
-        model_.begin_pass(ctx_, k, entries_.data(), entries_.size(), f.base, f.decoders > 0 && f.members.size() == f.decoders);
+        bool round_ran = false;
+        size_t round_k = 0;
+        const Clock::time_point round_start = Clock::now();
+        const double round_start_ms = policy_.now_ms();
+        if (fed_draft.r) {
+            size_t verify_idx = SIZE_MAX;
+            for (size_t e = 0; e < f.members.size(); ++e)
+                if (f.members[e].get() == fed_draft.r) { verify_idx = e; break; }
+            if (verify_idx != SIZE_MAX) {
+                std::vector<uint32_t> drafted_out;
+                infer::Model::DraftAsk ask{&fed_draft.r->seq_, fed_draft.r->last_id_, fed_draft.k, &drafted_out};
+                const backend::Backend::HostTimes before = timed_ ? host_times() : backend::Backend::HostTimes{};
+                bool verified = false;
+                try {
+                    verified = model_.draft_round(ctx_, k, ask, entries_.data(), entries_.size(), verify_idx, f.base, replies_only, [this] { quiet(); });
+                } catch (const std::exception& e) {
+                    std::fprintf(stderr, "server: a draft round failed (%s)\n", e.what());
+                    ++draft_failures_;
+                    if (ctx_.passes[k].in_flight) {
+                        price(f);
+                        f.live = true;
+                        f.formed = ++formed_;
+                        f.ran = 0;
+                        f.replies = f.decoders > 0;
+                        f.fed = false;
+                        f.device_fed = false;
+                        f.device_fed_k = 0;
+                        const std::vector<size_t> taken = abandon(k);
+                        fail_pass(active, k, e.what(), taken);
+                        return true;
+                    }
+                    verified = false;
+                }
+                if (verified) {
+                    const auto past = std::find_if(drafted_out.begin(), drafted_out.end(), [&](uint32_t id) { return id >= model_.n_vocab(); });
+                    const size_t valid_k = std::min(entries_[verify_idx].n - 1, (size_t)(past - drafted_out.begin()));
+                    fed_draft.r->verify_.assign(1, fed_draft.r->last_id_);
+                    fed_draft.r->verify_.insert(fed_draft.r->verify_.end(), drafted_out.begin(), drafted_out.begin() + (std::ptrdiff_t)valid_k);
+                    f.rows[verify_idx] = entries_[verify_idx].n;
+                    round_ran = true;
+                    round_k = entries_[verify_idx].n - 1;
+                    if (timed_) {
+                        const backend::Backend::HostTimes after = host_times();
+                        const double took = ms_since(round_start), ticket = after.ticket_ms - before.ticket_ms, slot = after.slot_ms - before.slot_ms,
+                                     staging = after.staging_ms - before.staging_ms, write = after.write_ms - before.write_ms, own = took - ticket - slot - staging;
+                        round_.receive_wait_ms += ticket;
+                        round_.open_wait_ms += slot;
+                        round_.staging_wait_ms += staging;
+                        round_.relaying_ms += write;
+                        round_.recording_ms += own - write;
+                        formed_stages_ms_ += took;
+                    }
+                } else {
+                    // Fallback to a plain decode row when the chain produced no drafts or no mark was free.
+                    fed_draft.r->verify_.clear();
+                    infer::BatchEntry plain_e{&fed_draft.r->seq_, &fed_draft.r->last_id_, 1, true};
+                    if (device_pick(*fed_draft.r)) {
+                        plain_e.argmax = true;
+                        if (fed_draft.r->params_.ignore_eos) plain_e.skip = tok_.eos_id;
+                    }
+                    entries_[verify_idx] = plain_e;
+                    f.rows[verify_idx] = 1;
+                    f.want = 0;
+                    f.first_row.clear();
+                    for (size_t e = 0; e < entries_.size(); ++e) {
+                        if (!entries_[e].want_logits) continue;
+                        f.first_row.push_back(f.want);
+                        f.want += entries_[e].every_logits ? entries_[e].n : 1;
+                    }
+                    f.base = take_rows(logit_rows_, k, f.want);
+                    if (f.base == logit_rows_.size) throw std::logic_error("server: no logits rows for a new pass");
+                }
+            }
+        }
+        if (!round_ran)
+            model_.begin_pass(ctx_, k, entries_.data(), entries_.size(), f.base, replies_only);
         for (size_t e = 0; e < entries_.size(); ++e) {
             const Request& m = *f.members[e];
             const size_t next_at = f.from[e] + entries_[e].n;
@@ -1482,13 +1562,24 @@ private:
         f.ran = 0;
         f.replies = f.decoders > 0;
         f.fed = false;
+        f.device_fed = round_ran;
+        f.device_fed_k = round_k;
         // Measured as the price table keys it, so a one-row prompt slice is not taken for a decode row.
         f.generated = f.work.chunks.empty() ? f.work.decode_rows : 0;
         f.decode_ms = f.generated ? record_.decode_price(f.work.decode_band, f.generated, plan.rotation) : 0;
-        f.begun = Clock::now();
-        f.begun_ms = policy_.now_ms();
-        if (model_.stage_on_host(0)) host.push_back({k, 0});
-        else advance(active, k, 0);
+        f.begun = round_ran ? round_start : Clock::now();
+        f.begun_ms = round_ran ? round_start_ms : policy_.now_ms();
+        if (round_ran) {
+            acted_ = true;
+            const auto sent = model_.stage_sent(ctx_, k);
+            const auto waits = model_.stage_host_waits(ctx_, k);
+            record_.post({f.formed, 0, f.work, f.predicted[0], f.begun, Clock::now(), waits.first, waits.second, sent.backend, sent.first, sent.sent});
+            f.ran = 1;
+        } else if (model_.stage_on_host(0)) {
+            host.push_back({k, 0});
+        } else {
+            advance(active, k, 0);
+        }
         return true;
     }
 
@@ -1779,9 +1870,10 @@ private:
                 for (const Draw& d : draws_) emitted = std::max(emitted, d.picks.size());
                 if (emitted) policy_.stepped(emitted);
             }
-            // As in generate, the unfed pass that starts a fed run is not timed as the plain resting price.
-            if (!(was_plain && !f.fed && fed_behind)) policy_.observe(f.generated, 0, 0, policy_took, was_plain);
-            if (f.decode_ms > 0 && !policy_.has_clock()) policy_.reconcile(f.decode_ms, took);
+            // As in generate, a device-fed draft round observes its coupled chain+verify cost, and the unfed starter of a fed run is not timed as the plain resting price.
+            if (f.device_fed) policy_.observe(f.generated, f.device_fed_k, 1, policy_took, false);
+            else if (!(was_plain && !f.fed && fed_behind)) policy_.observe(f.generated, 0, 0, policy_took, was_plain);
+            if (!f.device_fed && f.decode_ms > 0 && !policy_.has_clock()) policy_.reconcile(f.decode_ms, took);
         } else {
             measure_prompt(f, since_retired);
         }
@@ -1859,6 +1951,7 @@ private:
     // Each drafts within the `columns`, its reservation and tokens left (spec::draft_length) and the price's gain (spec::draft_depths): from its own history where that convinces (spec::lookup_first), else from the proposer.
     void propose(const std::vector<std::shared_ptr<Request>>& rs, size_t columns, size_t rotation, bool plain) {
         using infer::spec::Source;
+        fed_draft_ = {};
         for (const auto& r : rs) r->verify_.clear();
         if (!proposer_) return;
         keeps_.clear();
@@ -1933,7 +2026,8 @@ private:
             }
             const infer::spec::Acceptance* prior = rs.size() > 1 ? &tally_.at(record.drafted, record.bucket) : nullptr;
             const bool is_chained = record.drafted == Source::proposer;
-            policy_asks_.push_back({&record, prior, k, is_chained});
+            const size_t blk = proposer_->block();
+            policy_asks_.push_back({&record, prior, k, is_chained, is_chained && (blk == SIZE_MAX || blk == 1)});
             chained_.push_back(is_chained);
             rooms_.push_back(positions);
             askers_.push_back(r.get());
@@ -2009,8 +2103,9 @@ private:
         if (!n) return;
         // A draft is an optimisation: one that fails costs its pass the proposer's drafts and no request.
         // A chain on the head's devices goes to the head stage's thread where it has one, its requests sitting the pass out; elsewhere it runs here, holding every stage for a proposer that runs on others' devices too.
+        const bool device_fed_chain = chains == 1 && proposer_->feeds_verify() && model_.stage_count() == 1 && !model_.stage_on_host(0) && !recorders_[0];
         bool failed = false, queued = false;
-        if (chains) {
+        if (chains && !device_fed_chain) {
             const Clock::time_point start = Clock::now();
             const double start_ms = policy_.now_ms();
             try {
@@ -2037,6 +2132,12 @@ private:
         for (size_t i = 0; i < askers_.size(); ++i) {
             if (!takes_[i] || (chained_[i] && (failed || queued))) continue;
             Request& r = *askers_[i];
+            if (chained_[i] && device_fed_chain) {
+                fed_draft_ = {&r, takes_[i]};
+                r.verify_.assign(takes_[i] + 1, 0);
+                r.verify_[0] = r.last_id_;
+                continue;
+            }
             const std::vector<uint32_t>& d = chained_[i] ? asks_[asked_[i]].out : r.own_draft_;
             // A draft past the vocabulary, and those after it, are not fed: a verify needs nothing a decode does not.
             const auto past = std::find_if(d.begin(), d.end(), [&](uint32_t id) { return id >= model_.n_vocab(); });
@@ -2988,6 +3089,11 @@ private:
     const Pools pools_;                        // the model's cache pools, which never change size
     uint64_t formed_ = 0;                      // passes formed, which orders them
     std::vector<infer::BatchEntry> entries_;   // the pass being formed
+    struct FedDraft {
+        Request* r = nullptr;
+        size_t k = 0;
+    };
+    FedDraft fed_draft_;                       // lone device-fed draft deferred from propose() to form()'s Model::draft_round
     core::JobThreads samplers_;
     std::vector<Draw> draws_;                  // the retiring pass's rows the pool draws
     mutable std::mutex m_;

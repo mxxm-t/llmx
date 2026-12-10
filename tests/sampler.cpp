@@ -594,6 +594,17 @@ void round_price() {
     require(p.plan_one(r, 7, true) == 0 && r.proposer.resting(), "a faster plain step did not drop plain cost at once");
 }
 
+// A step-chained coupled drafter (MTP, block == 1/SIZE_MAX) interpolates below its narrowest measured verify width so k=1 pays when k=3 does not.
+void coupled_step_chain() {
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 44.0, true);
+    for (int i = 0; i < 3; ++i) p.observe(4, 3, 1, 88.5);
+    infer::spec::Record r;
+    for (int i = 0; i < 8; ++i) r.proposer.verified(1, 3);
+    r.proposer.paid();
+    require(p.plan_one(r, 3, true, true) == 1, "step-chained coupled drafter failed to drop to k=1");
+}
+
 // Until a source's rounds are priced it verifies at most kLearn (7) drafts, and two verifies of that width price them.
 void unknown_depth() {
     infer::spec::DraftPolicy p;
@@ -1441,6 +1452,7 @@ int main() {
         acceptance();
         acceptance_rest();
         round_price();
+        coupled_step_chain();
         unknown_depth();
         explore_depth();
         widest_depth();

@@ -360,10 +360,10 @@ public:
     // The model's context is reserved here for `passes` passes in flight (one more than the stages on a pipelined layer split and one elsewhere when none is given; passes that do not fit run fewer, and stderr says so).
     Scheduler(infer::Model& model, const bpe::Tokenizer& tok, size_t max_seqs, size_t max_queue, size_t passes = 0, bool timed = false,
               size_t host_bytes = 0, infer::spec::Proposer* proposer = nullptr, size_t draft_max = 0, bool priced = true, const DiskOptions& disk = {},
-              size_t ctx_size = 0)
+              size_t ctx_size = 0, infer::spec::DraftPolicy::Clock draft_clock = {})
         : model_(model), tok_(tok), max_seqs_(max_seqs), ubatch_(model.prefill_batch()), max_queue_(max_queue), limit_(request_limit(model, ctx_size)), timed_(timed), host_cap_(host_bytes),
           wait_bound_(std::chrono::duration_cast<Clock::duration>(disk.wait ? *disk.wait : std::chrono::milliseconds(kWaitBound))), read_wait_(disk.read_wait), recompute_row_ms_(disk.recompute_row_ms),
-          proposer_(draft_max ? proposer : nullptr), draft_max_(proposer ? std::min(draft_max, (model.mark_rows() ? model.mark_rows() : infer::spec::kVerifyRows) - 1) : 0), draft_rows_(draft_rows(max_seqs, draft_max_)), priced_(priced), pools_(pools_of(model)),
+          proposer_(draft_max ? proposer : nullptr), draft_max_(proposer ? std::min(draft_max, (model.mark_rows() ? model.mark_rows() : infer::spec::kVerifyRows) - 1) : 0), draft_rows_(draft_rows(max_seqs, draft_max_)), priced_(priced), policy_(priced, std::move(draft_clock)), pools_(pools_of(model)),
           samplers_(std::min<size_t>(kSamplers, (size_t)core::automatic_threads() - 1)) {
         if (model_.keeps_state() && max_seqs_ > model_.state_slots())
             throw std::logic_error("server: " + std::to_string(max_seqs_) + " requests at once need as many recurrent state slots, and the model holds " +
@@ -960,6 +960,7 @@ private:
         bool continues = false;      // formed while its request's pass before it was in flight (Scheduler::continues)
         uint64_t job = 0;            // its hand-over to a recorder, which the recorder's result names
         Clock::time_point begun;
+        double begun_ms = 0;
         PassWork work;                  // its work as the price table keys it
         std::vector<double> predicted;  // per stage, the stage time the prices predicted as it was formed, 0 where they did not price it
         size_t pieces = 0;              // an image's pieces queued on the first stage's thread ahead of it, which a replies' pass waits behind
@@ -1275,6 +1276,7 @@ private:
         f.generated = f.work.chunks.empty() ? f.work.decode_rows : 0;
         f.decode_ms = f.generated ? record_.decode_price(f.work.decode_band, f.generated, 1) : 0;
         f.begun = Clock::now();
+        f.begun_ms = policy_.now_ms();
         ++fed_;
         advance(active, k, 0);
     }
@@ -1484,6 +1486,7 @@ private:
         f.generated = f.work.chunks.empty() ? f.work.decode_rows : 0;
         f.decode_ms = f.generated ? record_.decode_price(f.work.decode_band, f.generated, plan.rotation) : 0;
         f.begun = Clock::now();
+        f.begun_ms = policy_.now_ms();
         if (model_.stage_on_host(0)) host.push_back({k, 0});
         else advance(active, k, 0);
         return true;
@@ -1756,8 +1759,11 @@ private:
         settle_verifies(k);
         // A pass's cost is the time the server gave it since the last pass retired, less the chains drafted meanwhile, which the price counts apart.
         Retirement& last = retirement_;
+        const double now_ms = policy_.now_ms();
         const double since_retired = last.any ? ms_since(last.at) - last.chain_ms : std::numeric_limits<double>::infinity();
+        const double since_retired_p = last.any ? (now_ms - last.at_ms) - last.chain_ms : std::numeric_limits<double>::infinity();
         const double took = std::min(ms_since(f.begun), since_retired);
+        const double policy_took = policy_.has_clock() ? std::min(now_ms - f.begun_ms, since_retired_p) : took;
         // A replies' pass that waited behind an image's pieces took their time beside its own, which the prices predicted; pieces run on this thread, before the pass began, took the time they held it.
         if (f.pieces) {
             double own = 0;
@@ -1766,12 +1772,18 @@ private:
             if (ms > 0) piece_ms_ = piece_ms_ > 0 ? 0.75 * piece_ms_ + 0.25 * ms / (double)f.pieces : ms / (double)f.pieces;
         }
         if (f.generated) {
-            times_.pass(f.generated, took);
-            if (f.decode_ms > 0) times_.reconcile(f.decode_ms, took);
+            const bool was_plain = f.generated == f.decoders;
+            if (!was_plain) {
+                size_t emitted = 0;
+                for (const Draw& d : draws_) emitted = std::max(emitted, d.picks.size());
+                if (emitted) policy_.stepped(emitted);
+            }
+            policy_.observe(f.generated, 0, 0, policy_took, was_plain);
+            if (f.decode_ms > 0 && !policy_.has_clock()) policy_.reconcile(f.decode_ms, took);
         } else {
             measure_prompt(f, since_retired);
         }
-        last = Retirement{Clock::now(), true, 0};
+        last = Retirement{Clock::now(), now_ms, true, 0};
         // Rows a resume computed again are those below the longest history the cache has held, a verify's those its retract kept.
         size_t again = 0, job_rows = 0;
         for (size_t e = 0; e < f.members.size(); ++e) {
@@ -1849,6 +1861,7 @@ private:
         if (!proposer_) return;
         keeps_.clear();
         askers_.clear();
+        policy_asks_.clear();
         chained_.clear();
         rooms_.clear();
         // A request whose chain landed verifies those drafts, within the columns and a free mark, and asks for none; drafts of another history are dropped.
@@ -1893,31 +1906,24 @@ private:
                 std::lock_guard<std::mutex> lk(m_);
                 tally_.seed(record.bucket);
             }
-            keeps_.emplace_back(k);
-            // A draft is priced by its source's acceptance, a history draft's by its match bucket's, each weighed with the server's of the same.
-            for (size_t j = 0; j < k; ++j) keeps_.back()[j] = record.drafting().keeps(j, tally_.at(record.drafted, record.bucket));
-            chained_.push_back(record.drafted == Source::proposer);
+            const infer::spec::Acceptance* prior = rs.size() > 1 ? &tally_.at(record.drafted, record.bucket) : nullptr;
+            const bool is_chained = record.drafted == Source::proposer;
+            policy_asks_.push_back({&record, prior, k, is_chained});
+            chained_.push_back(is_chained);
             rooms_.push_back(positions);
             askers_.push_back(r.get());
         }
-        // The pass is priced by the price table at the deepest decoder's band, in server time, for every width the drafts may reach, and by the line where the table has no cell.
-        infer::spec::PassCost cost = priced_ ? times_.cost() : infer::spec::PassCost{};
         size_t deepest = 0;
         for (const auto& r : rs) deepest = std::max(deepest, r->seq_.length());
-        if (priced_ && !keeps_.empty()) {
+        overlay_ms_.clear();
+        if (priced_ && !policy_asks_.empty() && !policy_.has_clock()) {
             size_t most = rs.size();
-            for (const auto& k : keeps_) most += k.size();
-            cost.rows_ms = record_.decode_curve(depth_band(deepest), most, rotation);
-            for (double& ms : cost.rows_ms) ms = times_.server_ms(ms);
+            for (const auto& a : policy_asks_) most += a.cap;
+            overlay_ms_ = record_.decode_curve(depth_band(deepest), most, rotation);
         }
-        // A chain runs on the head's devices before the passes posted there after it, so every pass in flight waits on it as the one being formed does.
-        const double stall = 1.0 + (double)flights_live();
-        cost.step_ms *= stall;
-        cost.step_row_ms *= stall;
         const bool verifying = std::any_of(rs.begin(), rs.end(), [](const std::shared_ptr<Request>& r) { return r->verify_.size() > 1; });
-        // Where the plain width has aged none drafts, so the price drafts are weighed against is measured again (docs/SERVER.md, Drafts).
-        if (priced_ && plain && !keeps_.empty() && !verifying && record_.decode_aged(depth_band(deepest), rs.size())) takes_.assign(keeps_.size(), 0);
-        else infer::spec::draft_depths(cost, rs.size(), keeps_, takes_, &chained_);
+        const bool force_plain = priced_ && plain && !policy_asks_.empty() && !verifying && !policy_.has_clock() && record_.decode_aged(depth_band(deepest), rs.size());
+        policy_.plan(rs.size(), policy_asks_, takes_, keeps_, (double)flights_live(), overlay_ms_.empty() ? nullptr : &overlay_ms_, force_plain);
         // A model that keeps a state holds as many marks as its fit gave, some held by verifies in flight, and a request without one drafts nothing, so no more draft than are free.
         size_t held = 0;
         for (const Slot& s : slots_)
@@ -1980,6 +1986,7 @@ private:
         bool failed = false, queued = false;
         if (chains) {
             const Clock::time_point start = Clock::now();
+            const double start_ms = policy_.now_ms();
             try {
                 if (proposer_->on_head() && recorders_.back()) {
                     queued = queue_chain(chains, steps);
@@ -1995,10 +2002,11 @@ private:
                 failed = true;
             }
             const double chain = ms_since(start);
-            if (!failed && !queued) times_.chain(steps, chains, chain);
+            const double policy_chain = policy_.has_clock() ? policy_.now_ms() - start_ms : chain;
+            if (!failed && !queued) policy_.observe(0, steps, chains, policy_chain);
             round_.drafting_ms += chain;
             formed_chains_ms_ += chain;
-            retirement_.chain_ms += chain;
+            retirement_.chain_ms += policy_chain;
         }
         for (size_t i = 0; i < askers_.size(); ++i) {
             if (!takes_[i] || (chained_[i] && (failed || queued))) continue;
@@ -2160,8 +2168,9 @@ private:
         chains_.erase(at);
         const Clock::time_point start = Clock::now();
         model_.draft_end(*c.chain);
+        const double end_ms = ms_since(start);
         const bool drafted = c.chain->recorded;
-        if (drafted) times_.chain(c.steps, c.rs.size(), c.record_ms);
+        if (drafted) policy_.observe(0, c.steps, c.rs.size(), c.record_ms + end_ms);
         else {
             std::fprintf(stderr, "server: a draft failed and its requests decode without the proposer's drafts (%s)\n", error.empty() ? "abandoned" : error.c_str());
             ++draft_failures_;
@@ -2917,9 +2926,12 @@ private:
     std::vector<std::vector<double>> keeps_;   // per request that may draft, the chance it keeps each draft
     std::vector<size_t> takes_;           // per request that may draft, the drafts the price gives it
     std::vector<size_t> order_;           // those requests, the likeliest kept drafts first, as the columns and marks go to them
-    infer::spec::PassTimes times_;        // the passes' measured cost, the scheduler thread's
+    infer::spec::DraftPolicy policy_;     // draft depth, rest/backoff and round pricing, the scheduler thread's
+    std::vector<infer::spec::DraftPolicy::Ask> policy_asks_;
+    std::vector<double> overlay_ms_;
     struct Retirement {
         Clock::time_point at;             // when the last pass of a kind retired, if one has
+        double at_ms = 0;                 // same in policy_.now_ms()
         bool any = false;
         double chain_ms = 0;              // the chains drafted since then
     };

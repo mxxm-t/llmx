@@ -124,10 +124,8 @@ Run generate(const gguf::GGUFModel& weights, size_t stages, const std::vector<ui
         drafting = std::make_unique<infer::spec::Drafting>();
         drafting->proposer = proposer;
         drafting->draft_max = draft_max;
-        // Rows nearly free, so a run's drafts follow its keeps and not the host's timing.
-        infer::spec::PassCost cheap;
-        cheap.base_ms = 1, cheap.row_ms = 1e-3;
-        for (infer::spec::RoundTimes& t : drafting->times) t.fix(cheap);
+        // An unpriced policy drafts the most every round, so the deepest verifies run from the first round and no host timing changes a run's drafts.
+        drafting->policy = infer::spec::DraftPolicy(false);
         if (shown) drafting->history = *shown;
         drafting->history.insert(drafting->history.end(), prompt.begin(), prompt.end());
     }
@@ -199,10 +197,9 @@ void rounds(const std::string& name, const gguf::GGUFModel& plain, size_t vocab,
                             oracle.miss = miss;
                             const Run got = generate(*w, st, prompt, gp, &oracle, k);
                             same(want, got, at + ", " + std::to_string(st) + " stages, " + std::to_string(k) + " drafts missing at " + std::to_string((int64_t)miss));
-                            // Drafts that are all kept are verified, so after the plain steps generate times first the reply takes fewer passes than tokens.
-                            constexpr size_t plain = infer::spec::kPlainSteps;
+                            // Drafts that are all kept are verified, so the reply takes fewer passes than tokens.
                             if (miss == SIZE_MAX && k == 16 && want.ids.size() > 8)
-                                require(got.passes >= plain && (got.passes - plain) * 4 < want.passes - plain,
+                                require(got.passes * 4 < want.passes,
                                         at + ": " + std::to_string(got.passes) + " passes with drafts all kept, " + std::to_string(want.passes) + " without");
                         }
                     }

@@ -14,6 +14,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- Unified draft depth, rest/backoff, plain re-measurement and round pricing across `generate` and `serve` into `spec::DraftPolicy`.
 - Grouped Q8_0 MoE steps split gate+up to 8 channels a block with inline down quantization on ROCm ([backends-gpu](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 multi-column `serve` and MTP-3 decode run 3 to 5% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
 - MI50 keeps 2-row Q8_0 half8 builds up to 32 waves/CU at 2-4 columns for faster concurrent decode ([device profile](docs/src/backends-device_profile.md)).

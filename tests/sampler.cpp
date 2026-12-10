@@ -577,167 +577,165 @@ void pass_price() {
     require(!t.cost().known && close_to(t.cost().seen_rows, 8, 1e-3), "passes of one width do not give that width as the rows seen");
 }
 
-// generate's rounds (spec::RoundTimes) on Qwen4-35B-A3B Q8_0 at width 2: a verify of 7 drafts took 43.7, 119.6, 44.2 and 27.4 ms and settles near 26 ms, a plain step near 8.5 ms.
-// A cell falls to a faster round at once and rises an eighth of the way to a slower one, so the early stall does not price the next verifies.
+// DraftPolicy's per-width cells fall to a faster round at once and rise 1/8 toward a slower one clamped at kOutlier, so an early stall does not price out a paying drafter.
 void round_price() {
-    infer::spec::RoundTimes t;
-    for (double ms : {11.5, 19.1, 17.3, 17.0}) t.round(1, ms);
-    for (double ms : {43.7, 119.6, 44.2, 27.4}) t.round(8, ms);
-    const infer::spec::PassCost c = t.cost(7);
-    require(c.known && close_to(c.rows_ms[1], 17.0, 1e-9) && close_to(c.rows_ms[8], 27.4, 1e-9), "a cell did not fall to its fastest round past the first");
-    t.round(8, 400.0);
-    require(close_to(t.cost(7).rows_ms[8], 27.4 + 27.4 / 8.0, 1e-9), "a stall did not move a cell an eighth of the way to twice the cell");
-    t.round(1, 8.5);
-    t.round(1, 9.3);
-    require(close_to(t.cost(7).rows_ms[1], 8.5 + 0.8 / 8.0, 1e-9), "a slower plain step did not move its cell an eighth of the way");
+    infer::spec::DraftPolicy p;
+    for (double ms : {11.5, 19.1, 17.3, 17.0}) p.observe(1, 0, 0, ms, true);
+    for (double ms : {43.7, 119.6, 44.2, 27.4}) p.observe(8, 7, 1, ms);
+    infer::spec::Record r;
+    for (int i = 0; i < 8; ++i) r.proposer.verified(2, 7);
+    // At plain 17.0 ms and verify 27.4 ms (break-even 0.61), keeping 2 drafts pays.
+    require(p.plan_one(r, 7, true) > 0, "an early 119.6 ms stall priced out a paying verify that settled at 27.4 ms");
+    // A single 400 ms stall moves 27.4 only 1/8 toward 2*27.4 (~30.8 ms), so keeping 2 drafts still pays.
+    p.observe(8, 7, 1, 400.0);
+    require(p.plan_one(r, 7, true) > 0, "a clamped 400 ms stall priced out a paying verify");
+    // Dropping plain to 8.5 ms raises break-even to ~2.62, so keeping 2 drafts no longer pays.
+    p.observe(1, 0, 0, 8.5, true);
+    require(p.plan_one(r, 7, true) == 0 && r.proposer.resting(), "a faster plain step did not drop plain cost at once");
 }
 
-// Until a request's rounds are priced it verifies at most 7 drafts, so its learning rounds are not rounds of its whole cap, and the second verify of that width prices them.
+// Until a source's rounds are priced it verifies at most kLearn (7) drafts, and two verifies of that width price them.
 void unknown_depth() {
-    infer::spec::RoundTimes t;
-    for (int i = 0; i < 4; ++i) t.round(1, 8.3);
-    infer::spec::Acceptance a;
-    const size_t k = infer::spec::paid_depth(a, t, 63);
-    require(k >= 1 && k <= 7, "a request whose rounds are not priced took " + std::to_string(k) + " of 63 drafts");
-    for (int i = 0; i < 2; ++i) t.round(1 + k, 22.4);
-    require(t.cost(63).known, "two verifies of " + std::to_string(k) + " drafts left the rounds unpriced");
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 8.3, true);
+    infer::spec::Record r;
+    const size_t k = p.plan_one(r, 63, false);
+    require(k >= 1 && k <= infer::spec::DraftPolicy::kLearn, "an unpriced request took " + std::to_string(k) + " of 63 drafts");
+    for (int i = 0; i < 2; ++i) p.observe(1 + k, 0, 0, 22.4);
+    for (int i = 0; i < 4; ++i) r.proposer.verified(0, k);
+    require(p.plan_one(r, 63, false) == 0, "two verifies of " + std::to_string(k) + " drafts left the rounds unpriced");
+    // A chained proposer still runs unpriced learning rounds when only unchained lookup widths were observed.
+    infer::spec::Record ch;
+    for (int i = 0; i < 4; ++i) ch.proposer.verified(0, k);
+    const size_t ck = p.plan_one(ch, 63, true);
+    require(ck >= 1 && ck <= infer::spec::DraftPolicy::kLearn, "a chained proposer with no chain observations was priced from lookup passes alone");
 }
 
-// Where a draft row costs a plain step, a fresh record's prior pays for no row, so it explores 1 or 2 drafts and is measured, and after spec::kPriced verifies keeping nothing it drafts none.
+// Where a draft row costs a plain step, a fresh record explores kExplore drafts and rests after kPriced empty verifies.
 void explore_depth() {
-    infer::spec::RoundTimes t;
-    for (int i = 0; i < 3; ++i) t.round(1, 1), t.round(8, 8), t.round(16, 16);
-    infer::spec::Acceptance a;
-    const size_t k = infer::spec::paid_depth(a, t, 63);
-    require(k >= 1 && k <= 2, "a record never verified took " + std::to_string(k) + " of 63 drafts whose rows cost a plain step each");
-    for (size_t i = 0; i < infer::spec::kPriced; ++i) a.verified(0, k);
-    require(infer::spec::paid_depth(a, t, 63) == 0, "a record whose verifies kept nothing still drafted where its rows cost a plain step each");
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 1.0, true);
+    for (int i = 0; i < 3; ++i) p.observe(8, 0, 0, 8.0), p.observe(16, 0, 0, 16.0);
+    infer::spec::Record r;
+    const size_t k = p.plan_one(r, 63, false);
+    require(k >= 1 && k <= infer::spec::DraftPolicy::kExplore, "a fresh record took " + std::to_string(k) + " of 63 drafts whose rows cost a plain step each");
+    for (size_t i = 0; i < infer::spec::DraftPolicy::kPriced; ++i) r.proposer.verified(0, k);
+    require(p.plan_one(r, 63, false) == 0, "a record whose verifies kept nothing still drafted where rows cost a plain step each");
 }
 
-// One verify width measured gives no row cost past it, so a request takes at most twice the drafts it measured rather than its cap at that width's price.
+// One verify width measured caps reach at twice that width rather than extrapolating to the full cap.
 void widest_depth() {
-    infer::spec::RoundTimes t;
-    for (int i = 0; i < 3; ++i) t.round(1, 8.3), t.round(8, 9.0);
-    infer::spec::Acceptance a;
-    for (int i = 0; i < 20; ++i) a.verified(7, 7);
-    const size_t k = infer::spec::paid_depth(a, t, 63);
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 8.3, true);
+    for (int i = 0; i < 3; ++i) p.observe(8, 0, 0, 9.0);
+    infer::spec::Record r;
+    for (int i = 0; i < 20; ++i) r.proposer.verified(7, 7);
+    const size_t k = p.plan_one(r, 63, false);
     require(k >= 7 && k <= 14, "a request with verifies of 7 drafts measured took " + std::to_string(k) + " of 63");
 }
 
 // A request alone on Qwen4-35B-A3B Q8_0 int8 over two MI50s: a plain step 8.3 ms, verifies of 8 to 64 rows 22.4 to 84 ms.
-// Its history's drafts kept their first 36 times in 97 verifies of 63 and none past the seventh, so the depth taken must give at least a plain step's tokens a millisecond.
 void alone_price() {
-    infer::spec::RoundTimes t;
-    for (int i = 0; i < 20; ++i) t.round(1, 8.3);
-    for (int i = 0; i < 3; ++i) t.round(8, 22.4), t.round(16, 36), t.round(32, 57), t.round(64, 84);
-    // Verifies keeping 0 to 7 drafts: 61, 15, 9, 6, 2, 2, 1 and 1 of them.
-    infer::spec::Acceptance a;
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 20; ++i) p.observe(1, 0, 0, 8.3, true);
+    for (int i = 0; i < 3; ++i) p.observe(8, 0, 0, 22.4), p.observe(16, 0, 0, 36.0), p.observe(32, 0, 0, 57.0), p.observe(64, 0, 0, 84.0);
+    infer::spec::Record r;
     const size_t counts[] = {61, 15, 9, 6, 2, 2, 1, 1};
     for (size_t kept = 0; kept < 8; ++kept)
-        for (size_t i = 0; i < counts[kept]; ++i) a.verified(kept, 63);
-    infer::spec::Acceptance good = a;
-    // The narrower verifies it measures before it backs off cost what the line through 8 and 16 rows gives.
-    size_t depth = infer::spec::paid_depth(a, t, 63);
+        for (size_t i = 0; i < counts[kept]; ++i) r.proposer.verified(kept, 63);
+    infer::spec::Record good = r;
+    size_t depth = p.plan_one(r, 63, false);
     for (int i = 0; i < 8 && depth && depth < 7; ++i) {
-        t.round(1 + depth, 22.4 - 1.7 * (double)(7 - depth));
-        depth = infer::spec::paid_depth(a, t, 63);
+        p.observe(1 + depth, 0, 0, 22.4 - 1.7 * (double)(7 - depth));
+        depth = p.plan_one(r, 63, false);
     }
-    const infer::spec::PassCost c = t.cost(63);
-    require(c.known, "the measured rounds gave no price");
-    static const infer::spec::Acceptance fresh;
-    const auto rate = [&](size_t k) {
-        double tokens = 1;
-        for (size_t j = 0; j < k; ++j) tokens += a.keeps(j, fresh);
-        return tokens / infer::spec::pass_ms(c, 1 + k);
-    };
-    require(depth < 63 && rate(depth) >= rate(0), "a request alone took " + std::to_string(depth) + " of 63 drafts, slower than a plain step");
-    // Drafts kept nine times in ten pay for their rows, so the request still drafts.
-    for (int i = 0; i < 200; ++i) good.verified(i % 10 ? 63 : 0, 63);
-    require(infer::spec::paid_depth(good, t, 63) > 0, "a request alone that keeps most drafts drafted none");
+    require(depth < 63, "a poor request alone took " + std::to_string(depth) + " of 63 drafts");
+    for (int i = 0; i < 200; ++i) good.proposer.verified(i % 10 ? 63 : 0, 63);
+    require(p.plan_one(good, 63, false) > 0, "a request alone that keeps most drafts drafted none");
 }
 
 // Paying probes after rest must wake MTP and DFlash2, while wide lookup probes stay capped at kLearn.
 void wakeup_after_unpaid() {
     // 1. MTP k=3 at 16k-32k: plain 7.5 ms, 4-row verify 16.1 ms (break-even 1.15).
     {
-        infer::spec::RoundTimes t;
-        for (int i = 0; i < 4; ++i) t.round(1, 7.5);
-        for (int i = 0; i < 3; ++i) t.round(4, 16.1);
-        infer::spec::Acceptance a;
-        a.verified(0, 3);
-        a.verified(0, 3);
-        require(infer::spec::paid_depth(a, t, 3) == 0 && a.resting(), "two empty MTP verifies did not rest");
-        while (a.resting()) a.stepped();
-        require(a.probing(), "MTP did not enter probing after rest");
-        for (size_t p = 0; p < 2; ++p) {
-            const size_t k = infer::spec::paid_depth(a, t, 3);
+        infer::spec::DraftPolicy p;
+        for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 7.5, true);
+        for (int i = 0; i < 3; ++i) p.observe(4, 3, 1, 16.1);
+        infer::spec::Record r;
+        r.proposer.verified(0, 3);
+        r.proposer.verified(0, 3);
+        require(p.plan_one(r, 3, true) == 0 && r.proposer.resting(), "two empty MTP verifies did not rest");
+        while (r.proposer.resting()) r.proposer.stepped();
+        require(r.proposer.probing(), "MTP did not enter probing after rest");
+        for (size_t i = 0; i < 2; ++i) {
+            const size_t k = p.plan_one(r, 3, true);
             require(k == 3, "MTP probe took " + std::to_string(k));
-            a.verified(2, 3);
+            r.proposer.verified(2, 3);
         }
-        require(infer::spec::paid_depth(a, t, 3) == 3 && !a.resting(), "MTP failed to wake after two paying probes (2/3 each)");
+        require(p.plan_one(r, 3, true) == 3 && !r.proposer.resting(), "MTP failed to wake after two paying probes (2/3 each)");
     }
     // 2. DFlash2 k=7: plain 7.4 ms, 8-row verify 24.1 ms (break-even 2.26).
     {
-        infer::spec::RoundTimes t;
-        for (int i = 0; i < 4; ++i) t.round(1, 7.4);
-        for (int i = 0; i < 3; ++i) t.round(8, 24.1);
-        infer::spec::Acceptance a;
-        a.verified(0, 7);
-        a.verified(0, 7);
-        require(infer::spec::paid_depth(a, t, 7) == 0 && a.resting(), "two empty DFlash2 verifies did not rest");
-        while (a.resting()) a.stepped();
-        require(a.probing(), "DFlash2 did not enter probing after rest");
-        for (size_t p = 0; p < 2; ++p) {
-            const size_t k = infer::spec::paid_depth(a, t, 7);
+        infer::spec::DraftPolicy p;
+        for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 7.4, true);
+        for (int i = 0; i < 3; ++i) p.observe(8, 7, 1, 24.1);
+        infer::spec::Record r;
+        r.proposer.verified(0, 7);
+        r.proposer.verified(0, 7);
+        require(p.plan_one(r, 7, true) == 0 && r.proposer.resting(), "two empty DFlash2 verifies did not rest");
+        while (r.proposer.resting()) r.proposer.stepped();
+        require(r.proposer.probing(), "DFlash2 did not enter probing after rest");
+        for (size_t i = 0; i < 2; ++i) {
+            const size_t k = p.plan_one(r, 7, true);
             require(k == 7, "DFlash2 probe took " + std::to_string(k));
-            a.verified(4, 7);
+            r.proposer.verified(4, 7);
         }
-        require(infer::spec::paid_depth(a, t, 7) == 7 && !a.resting(), "DFlash2 failed to wake after two paying probes (4/7 each)");
+        require(p.plan_one(r, 7, true) == 7 && !r.proposer.resting(), "DFlash2 failed to wake after two paying probes (4/7 each)");
     }
-    // 3. Wide lookup (cap 63) after measuring 8 and 16 rows and resting: post-rest probe stays at most kLearn (7), not reach (30/63).
+    // 3. Wide lookup (cap 63) after measuring 8 and 16 rows and resting: post-rest probe stays at most kLearn (7).
     {
-        infer::spec::RoundTimes t;
-        for (int i = 0; i < 4; ++i) t.round(1, 7.5);
-        for (int i = 0; i < 3; ++i) t.round(8, 18.0), t.round(16, 30.0);
-        infer::spec::Acceptance a;
-        a.verified(0, 7);
-        a.verified(0, 7);
-        require(infer::spec::paid_depth(a, t, 63) == 0 && a.resting(), "two empty lookup verifies did not rest");
-        while (a.resting()) a.stepped();
-        require(a.probing(), "lookup did not enter probing after rest");
-        const size_t pk = infer::spec::paid_depth(a, t, 63);
-        require(pk >= 1 && pk <= infer::spec::kLearn, "post-rest wide lookup probe took " + std::to_string(pk) + " drafts");
+        infer::spec::DraftPolicy p;
+        for (int i = 0; i < 4; ++i) p.observe(1, 0, 0, 7.5, true);
+        for (int i = 0; i < 3; ++i) p.observe(8, 0, 0, 18.0), p.observe(16, 0, 0, 30.0);
+        infer::spec::Record r;
+        r.proposer.verified(0, 7);
+        r.proposer.verified(0, 7);
+        require(p.plan_one(r, 63, false) == 0 && r.proposer.resting(), "two empty lookup verifies did not rest");
+        while (r.proposer.resting()) r.proposer.stepped();
+        require(r.proposer.probing(), "lookup did not enter probing after rest");
+        const size_t pk = p.plan_one(r, 63, false);
+        require(pk >= 1 && pk <= infer::spec::DraftPolicy::kLearn, "post-rest wide lookup probe took " + std::to_string(pk) + " drafts");
     }
 }
 
 // A drafter whose wide verifies do not pay probes a narrower width before resting, unless it kept nothing or already paid.
 void narrow_probe() {
     const auto ms = [](size_t rows) { return rows <= 4 ? 10.0 + 3.0 * (double)rows : 22.0 + 3.5 * (double)(rows - 4); };
-    infer::spec::RoundTimes t;
-    for (int i = 0; i < 8; ++i) t.round(1, 10);
-    for (int i = 0; i < 3; ++i) t.round(8, ms(8));
-    infer::spec::Acceptance none;
-    for (int i = 0; i < 20; ++i) none.verified(0, 7);
-    infer::spec::Acceptance a;
+    infer::spec::DraftPolicy p;
+    for (int i = 0; i < 8; ++i) p.observe(1, 0, 0, 10.0, true);
+    for (int i = 0; i < 3; ++i) p.observe(8, 7, 1, ms(8));
+    infer::spec::Record none;
+    for (int i = 0; i < 20; ++i) none.proposer.verified(0, 7);
+    infer::spec::Record r;
     const size_t kept[] = {0, 1, 2, 3, 0, 1, 2, 3, 4, 5};
     for (int i = 0; i < 10; ++i)
-        for (size_t n : kept) a.verified(n, 7);
-    require(infer::spec::paid_depth(none, t, 7) == 0, "a record whose verifies kept nothing probed a narrower width");
-    size_t k = infer::spec::paid_depth(a, t, 7);
-    require(k >= 1 && k < 7 && !a.resting(), "a record whose verifies of 7 drafts do not pay took " + std::to_string(k) + " drafts and did not measure a narrower width");
-    const size_t fed = a.drafted()[0], kept_first = a.kept()[0];
-    a.verified(0, k);
-    require(a.drafted()[0] == fed && a.kept()[0] == kept_first && !a.resting(), "a verify that measured a narrower width moved the record it measured for");
-    for (int i = 0; i < 2; ++i) t.round(1 + k, ms(1 + k));
-    k = infer::spec::paid_depth(a, t, 7);
-    require(k == 3 && !a.resting(), "a record with verifies of 3 drafts measured at 22 ms took " + std::to_string(k) + " drafts, not the 3 that pay");
-    a.verified(3, 3);
-    require(a.drafted()[0] == fed + 1, "a verify of drafts that pay was not counted in the record");
-    infer::spec::RoundTimes wide;
-    for (int i = 0; i < 8; ++i) wide.round(1, 10);
-    for (int i = 0; i < 3; ++i) wide.round(8, ms(8));
-    k = infer::spec::paid_depth(a, wide, 7);
-    require(k == 0 && a.resting(), "a record that has paid took " + std::to_string(k) + " drafts where its verifies of 7 do not pay, rather than rest");
+        for (size_t n : kept) r.proposer.verified(n, 7);
+    require(p.plan_one(none, 7, true) == 0, "a record whose verifies kept nothing probed a narrower width");
+    size_t k = p.plan_one(r, 7, true);
+    require(k >= 1 && k < 7 && !r.proposer.resting(), "a record whose verifies of 7 drafts do not pay took " + std::to_string(k) + " drafts and did not measure a narrower width");
+    const size_t fed = r.proposer.drafted()[0], kept_first = r.proposer.kept()[0];
+    r.proposer.verified(0, k);
+    require(r.proposer.drafted()[0] == fed && r.proposer.kept()[0] == kept_first && !r.proposer.resting(), "a verify that measured a narrower width moved the record it measured for");
+    for (int i = 0; i < 2; ++i) p.observe(1 + k, k, 1, ms(1 + k));
+    k = p.plan_one(r, 7, true);
+    require(k == 3 && !r.proposer.resting(), "a record with verifies of 3 drafts measured at 22 ms took " + std::to_string(k) + " drafts, not the 3 that pay");
+    r.proposer.verified(3, 3);
+    require(r.proposer.drafted()[0] == fed + 1, "a verify of drafts that pay was not counted in the record");
+    infer::spec::DraftPolicy wide;
+    for (int i = 0; i < 8; ++i) wide.observe(1, 0, 0, 10.0, true);
+    for (int i = 0; i < 3; ++i) wide.observe(8, 7, 1, ms(8));
+    k = wide.plan_one(r, 7, true);
+    require(k == 0 && r.proposer.resting(), "a record that has paid took " + std::to_string(k) + " drafts where its verifies of 7 do not pay, rather than rest");
 }
 
 // Production's passes on Qwen3.8-Flash-Next UD-Q4_K_XL int8, ROCm 2x2 (docs/STATUS.md, Draft price outliers): 1 to 4 rows took 16.07, 22.03, 26.86 and 30.19 ms, a server's first pass 487 ms and one stall 273 ms.

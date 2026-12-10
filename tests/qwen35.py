@@ -433,7 +433,7 @@ def check_pure_embedded(model):
     On a prompt that repeats itself `lookup,embedded` takes drafts from the reply's own history ahead of the MTP block and prints them as `own drafts kept:`, and `embedded` alone takes none.
     Served, health names the sources in the flag's order and counts the own-history drafts."""
     import server
-    # generate takes spec::kPlainSteps = 4 plain steps before any draft, and the fixture's first five greedy picks after this prompt are 'd', so the history's last 8 tokens then, 'xdd' and those picks, occur at its start.
+    # generate takes spec::DraftPolicy::kPlainWarmup = 4 plain steps before any draft, and the fixture's first five greedy picks after this prompt are 'd', so the history's last 8 tokens then, 'xdd' and those picks, occur at its start.
     # Each of those picks leads its runner-up by at least 0.042 logits on the CPU, and the component holds the fixture's device logits to common.F32_HF_LOGIT_BOUND (2e-5), so no device that meets it flips one.
     prompt = "xdddddddtoorolgbcxdd"
     base = ["generate", model, prompt, "-n", "60", "--ignore-eos", "--verbose", "--temp", "0"]

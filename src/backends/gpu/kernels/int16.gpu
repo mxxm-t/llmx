@@ -415,7 +415,11 @@ __device__ void q8_0_rows_half(const RowCall& rc, const signed char* q, const fl
         for (int j = 0; j < R; ++j)
 #pragma unroll
             for (int c = 0; c < C; ++c) acc[j][c] = 0.0f;
+#if defined(__HIP_PLATFORM_AMD__)
 #pragma unroll 2
+#else
+#pragma unroll (C >= 16 && R >= 4 ? 1 : 2)
+#endif
         for (unsigned b = lane >> 1; b < blocks; b += lanes / 2) {
             // The lane's bytes start sh bytes into word wi and its weights s0 bytes in, 4 meaning the next word.
             // The even lane's fifth word lies inside its block and the odd lane's, read only where its bytes do not start on a word, inside the block after it.

@@ -196,6 +196,13 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
 
 - **Left:** ready for review and landing.
 
+## Remove `llmx_q8_0_half8_16y_r4` spill on CUDA `sm_86` (2026-12-10, branch fix/cuda-half8-16y-spill on main ec49c9239)
+
+- **Goal:** make CTest `cuda-sass` pass on `sm_86` (`llmx_q8_0_half8_16y_r4` spilled 8 bytes stack frame, 4 bytes spill stores, 16 bytes spill loads at 255 registers because `llmx_q8_0_half8_16_r4` already sat at 254/255 registers under `#pragma unroll 2`), without changing any `gfx906` code (`rocm-isa` unchanged).
+- **Done:** guarded the K-loop unroll factor in `q8_0_rows_half` (`src/backends/gpu/kernels/int16.gpu`) with `#if defined(__HIP_PLATFORM_AMD__)` keeping `#pragma unroll 2` identically on HIP/ROCm and using `#pragma unroll (C >= 16 && R >= 4 ? 1 : 2)` on CUDA. Updated `docs/STATUS.md`.
+- **Checked:** compiled `int16.fatbin` for `sm_86` with CUDA toolkit 12.9 on the build host: `llmx_q8_0_half8_16y_r4` drops to `0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads` at `255` registers (`llmx_q8_0_half8_16_r4` drops `254 -> 250` registers, `0` spills), and `tests/cuda_sass.py` PASSes all checks (`PASS no kernel spills to local memory outside the listed families`). Preprocessor-identical on HIP (`gfx906` unchanged). `docs` and `dead-code` pass on the build host.
+- **Left:** ready for review and landing alongside PR #946.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

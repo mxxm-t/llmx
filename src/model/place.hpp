@@ -92,8 +92,8 @@ inline Footprint footprint(const ModelWeights& weights, const ModelPlan& plan, c
             if (lookup_role && lookup_role->tensor) {
                 const TensorView& source = weights.tensors[*lookup_role->tensor];
                 if (source.row_source) {
-                    fp.lookups[l] = LookupMemory{layer.lookup->rows, source.row_source->row_bytes(), source.row_source->host_bytes()};
                     const size_t scales = weight_scale_count(weights, *lookup_role->tensor);
+                    fp.lookups[l] = LookupMemory{layer.lookup->rows, staged_row_bytes(*source.row_source, scales != 0), source.row_source->host_bytes()};
                     if (scales) fp.layers[l].push_back({quant::GGML_TYPE_F32, scales, 1, scales * sizeof(float), false});
                 } else if (lookup_role->shard.axis == Axis::rows) {
                     fp.lookups[l] = LookupMemory{layer.lookup->rows, backend::size_mul(lookup_role->in, sizeof(float)), 0, true};

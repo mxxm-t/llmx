@@ -67,6 +67,12 @@ inline unsigned weight_scale_shift(const ModelWeights& weights, size_t tensor) {
     return *gguf::fp8_scale_shift(weight.shape, weights.tensors[*weight.scale].shape);
 }
 
+// The bytes a staged lookup row takes: its packed bytes, then an F8_E4M3 table's grid row when the table has a grid (Model::finish_lookup).
+inline size_t staged_row_bytes(const WeightRows& rows, bool scaled) {
+    const bool grid = scaled && rows.type() == quant::GGML_TYPE_F8_E4M3;
+    return rows.row_bytes() + (grid ? rows.columns() / gguf::kFp8ScaleInputs * sizeof(float) : 0);
+}
+
 // The tensors a model is built from, by name, which plan_model builds once over the views for the architecture's plan and for setting each role's tensor.
 // It refuses a repeated name, and owns the one text for an absent one; it lives no longer than the views it refers to.
 class TensorIndex {

@@ -559,10 +559,22 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         if (std::any_of(lookups.begin(), lookups.end(), [&](const LookupCandidate& c) { return c.tensor == i; })) continue;
         const TensorView& t = weights.tensors[i];
         if (t.shape.size() != 2) throw std::runtime_error("loading: lookup table is not a matrix: " + t.name);
-        const format::FileSpan span = file.span(i);
-        const size_t f = file_index(span.file);
-        reader_of(f);
-        lookups.push_back({i, std::make_shared<const WeightRows>(t.type, size_t(t.shape[0]), size_t(t.shape[1]), readers[f], span.offset, span.bytes)});
+        // A table joined from a directory's shards is read from its parts, its rows one part after another.
+        std::vector<WeightRows::Part> parts;
+        const auto part = [&](const format::FileSpan& span) {
+            const size_t f = file_index(span.file);
+            reader_of(f);
+            parts.push_back({readers[f], span.offset, span.bytes});
+        };
+        const auto c = file.composites.find(i);
+        if (c == file.composites.end()) part(file.span(i));
+        else if (c->second.kind == hf::join && c->second.order.empty())
+            for (const auto& [info, offset] : c->second.parts) {
+                if (info.ne.size() != 2 || info.ne[0] != uint64_t(t.shape[0]) || info.type != t.type) throw std::runtime_error("loading: lookup table part is not a row block: " + t.name);
+                part(file.part_span(offset, size_t(info.data_size())));
+            }
+        else throw std::runtime_error("loading: lookup table is made at load: " + t.name);
+        lookups.push_back({i, std::make_shared<const WeightRows>(t.type, size_t(t.shape[0]), size_t(t.shape[1]), std::move(parts))});
     }
     // Under a device expert cache every mode but direct leaves the CPU's experts as the file's pages, read from the file; otherwise they are mapped and warmed, or copied by direct, into memory the fit counts.
     const bool experts_from_file = mode != LoadMode::direct && request.expert_cache;
@@ -591,15 +603,20 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     std::vector<char> external = resident;
     for (size_t i : every) external[i] |= composite[i];
     // A host table is read on its own readers beside the device weights' stream, started once the stream's read mode is known, and waited for as the load ends.
-    std::vector<std::pair<std::shared_ptr<const WeightRows>, size_t>> held;
+    std::vector<std::shared_ptr<const WeightRows>> held;
     size_t held_bytes = 0;
     std::vector<std::future<void>> wholes;
     // Read around the file cache with the stream, since the table is a private copy the cache cannot hold for it.
     const auto read_tables = [&](bool around) {
-        for (const auto& [rows, f] : held) {
-            std::shared_ptr<const format::FileReader> through = readers[f];
-            if (around && !through->direct()) through = detail::open_reader(paths[f], true);
-            wholes.push_back(std::async(std::launch::async, [rows = rows, through] { rows->read_all(*through); }));
+        for (const auto& rows : held) {
+            std::vector<std::shared_ptr<const format::FileReader>> through;
+            for (const WeightRows::Part& p : rows->parts())
+                through.push_back(around && !p.reader->direct() ? detail::open_reader(p.reader->path(), true) : p.reader);
+            wholes.push_back(std::async(std::launch::async, [rows = rows, through] {
+                std::vector<const format::FileReader*> each;
+                for (const auto& r : through) each.push_back(r.get());
+                rows->read_all(each);
+            }));
         }
     };
     for (size_t n = 0; n < lookups.size(); ++n) {
@@ -618,9 +635,8 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         t.row_source = lookups[n].file;
         t.data = nullptr;
         if (storage == LookupStorage::host) {
-            const format::FileSpan span = file.span(i);
-            held.push_back({lookups[n].file, file_index(span.file)});
-            held_bytes += span.bytes;
+            held.push_back(lookups[n].file);
+            held_bytes += lookups[n].file->bytes();
         }
     }
     // Source roles' bytes, read from their spans in every mode for fill_tables and never placed; they go when the load ends (docs/src/inference-load.md).

@@ -280,6 +280,50 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
 - **Left:** landing gates on the head: CTest, the CPU suite, Qwen3-0.6B byte identity against main (`tools/landing_gate.py --revision`), the `server` component on the CPU and on an MI50 (`--device vulkan:0 --only server`), one timing round against main in ms per step, and the hosted run.
 - **Gotchas:** AGY's open drafting PRs touch `generate.hpp` and the scheduler's `draw`; stacking with them needs a rebase of one side.
 
+## Qwen4 FP8 Hugging Face directory (2026-12-10, branch feat/qwen4-hf-fp8 on main ec49c9239)
+
+**Goal.** llmx reads the Qwen4-35B-A3B FP8 Hugging Face directory (`model_type` qwen4_moe, per-expert FP8 128 x 128 blocks with F32 `weight_scale_inv`, the PLE n-gram table in 128 F8_E4M3 shards under one BF16 `weight_scale`) as the qwen4exp architecture, with logits equal to its F32 GGUF twin within the F32 bound and to the HF reference on the real directory.
+
+**Done.**
+- `hf_config`: `hf::join_parts` makes numbered parts one composite of kind `join` (experts stacked, PLE shards' rows concatenated, numeric order), `rest` with `split_rows` reads the indexer's fused q and k rows as two tensors, `constant` holds the stored PLE integer vectors equal to the derived keys and drops them, and `interleaved_rope` is shared by qwen35's and qwen4exp's derives ([hf_config](src/model-arch-hf_config.md)).
+- `hf_quant` fp8: `weight_per_tensor` and `act_per_tensor` read when false, `modules_to_convert` takes one per-tensor `weight_scale`, joined scale grids widen part by part, and I64 vectors are left to the table ([hf_quant](src/format-hf_quant.md)).
+- `qwen4exp::hf_table` and `hf_derive` ([qwen4exp](src/model-arch-qwen4exp.md)); the PLE multipliers, head offsets and head sizes are computed as HF computes them.
+- Every key of the released config.json is read: `attention_bias` must be false and `hidden_act` silu, `output_router_logits`, `router_aux_loss_coef` and `full_attention_interval` (HF reads it only without `layer_types`) change nothing, and `layer_types`' `full_attention` is an indexed layer, as HF's config renames it; the tiny directory carries them all.
+- `WeightRows` reads a lookup table from its parts, each a file reader and a span of whole rows, so a joined PLE table is read from its shards in every lookup storage mode ([weight_rows](src/model-weight_rows.md)).
+- `ple_key` width: HF's `Qwen4MoeTextPLELayer` (`modeling_qwen4_moe.py` at the pinned transformers source) builds `key_proj` as `nn.Linear(ple_embed_dim, hidden_size * hc_count)`, which is llmx's [ple_embed_dim, hc_count * hidden]; nothing to change.
+- The tiny FP8 directory (`tests/qwen4exp_dir.py`, a 144-row PLE table over two scale grid rows) against its F32 twin: worst logit difference 1.0e-6 (print precision) over 14 positions x 257 logits under lookup storage `file`, `host` and `device` and load modes `auto`, `direct` and `mapped`, all 9 on the CPU.
+  The earlier run of these 9 used a 96-row table within one grid row, which never staged fewer grid rows than the table holds (Gotchas).
+- A lookup table read per pass (`--lookup-storage file` or `host`) stages each row's scale grid row after its rows, gathered on the device from the whole grid with the embedding op, and reads it at shift 0 (`Model::finish_lookup`, `PreparedLookup::scales`); before, the staged rows kept the table's whole grid and shift, which the backends refused once the table spans more than one grid row, as the released 160M-row table does.
+  The tiny table has 144 rows, two grid rows, and the safetensors component runs its logits in memory, `file` and `host`; on the base the `file` run is refused with `F8_E4M3 scale grid does not match its matrices` on the CPU.
+- `tools/qwen4exp_file_reference.py --hf-dir` runs the pinned HF model on a safetensors directory under HF names, FP8 decoded times its scale in F32 ([ASSETS](ASSETS.md)); on the tiny FP8 directory its logits equal those of `--gguf` on the F32 twin, max abs difference 0.0 over 14 x 257.
+- Tokenizer: the directory's tokenizer is `tokenizer-compat/`, the BPE form of the release's tiktoken tokenizer, with no normalizer and `ignore_merges`, read as pre `qwen4`, which now runs no NFC ([hf_tokenizer](src/tokenizer-hf_tokenizer.md)).
+  Qwen's own `Qwen4Tokenizer` (pinned transformers e5f7ee364) equals raw tiktoken and `tokenizer-compat/tokenizer.json` on 16 of 16 texts and differs from its own NFC-applied ids on all 5 non-NFC ones, so the release does not normalize.
+  On Qwen4-35B-A3B-MTP-Q8_0.gguf (pre `qwen4`) main ec49c9239 gives the official ids on 11 of 16 texts, NFC ids on all 5 non-NFC ones, and this branch gives the official ids on 16 of 16, on the GGUF and on the FP8 directory: a fix for every existing Qwen4 GGUF, which `tokenizer-encode` holds.
+- Gates on a CPU build machine, on binaries built from this head's code before one comment was split: CTest 96 of 96, the suite components safetensors, qwen35 and dead-code pass, and Qwen3-0.6B Q8_0 greedy ids and logits are identical to main ec49c9239 (`--dtype f32` and the default, 2048-token prompts included); docs found that comment block of three sentences.
+  Every run in this block used binaries of that code; on one MI50 the safetensors component passes with `--device rocm:0`, the Qwen4 FP8 directory's worst logit difference 0 against its twin in memory, `file` and `host`.
+
+**Left.**
+- The landing gates; the feature's own checks are done. The HF check on the released Qwen4-35B-A3B FP8 directory ran on two MI50s (layer split, `--dtype f32`, f32 caches, `--lookup-storage file`, `--load-mode mapped`), 62 prompt ids, whole-vocabulary rows against the pinned HF model (`tools/qwen4exp_file_reference.py --hf-dir`, transformers e5f7ee364) on the same ids:
+
+  | Check | Observed | Bound |
+  |---|---|---|
+  | top-1 | 62 of 62 | none, recorded |
+  | top-5 overlap, minimum | 5 | 5 |
+  | max abs logit difference over HF's top 64 | 1.86e-5 | none, recorded |
+  | max abs NLL difference | 9.63e-6 (position 30) | 0.02, headroom 0.01999 |
+  | mean NLL, HF and llmx | 1.899183 and 1.899183 | |
+
+  The CPU arm was not run: a CPU build machine with a 26 GB memory limit ran out of memory after the tensors loaded, since the CPU keeps the stacked experts in host memory; on the cards the container's memory peaked at 40.8 GB on a cold read of the files and at 2.8 GB with them cached ([QWEN38-FLASH](QWEN38-FLASH.md), section 1.4).
+  Without the staged grid rows the same run was refused at the first pass with `rocm: a scale grid that does not match its matrices`.
+
+**Gotchas.**
+- `ple_layer_ids` is one-based in config.json.
+- The FP8 text config gives no `seed`; HF's default is 1234.
+- `hf_quant::apply` refuses integer tensors no rule reads but I64 vectors, which the table's `constant` rows read and drop.
+- HF orders the PLE shards and the experts by number, not by text: `shard_10` comes after `shard_9`.
+- A test table within one scale grid row (128 rows at shift 7) stages as many grid rows as the table holds, so the backends never compare the staged grid with the staged rows; the fixture's table has two.
+  Its one per-tensor scale, as the release has, makes every grid row equal, so the logits cannot show which grid row a staged row reads.
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

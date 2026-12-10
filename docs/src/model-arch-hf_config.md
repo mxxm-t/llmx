@@ -18,8 +18,14 @@ Each architecture module that reads directories has one `hf::Table` (`qwen3::hf_
 A name's `{N}` is a decoder layer, below the block count less `nextn_predict_layers`, and `{L}` in its GGUF name the MTP layer after them; a directory whose `config.json` gives no MTP layer refuses a tensor named for one.
 An HF name ending in `*` matches every name it begins, and an empty GGUF name drops the tensor unread, as qwen35 drops the vision tower `model.visual.*`, since images come from an mmproj file; a dropped tensor that is quantized is refused.
 A kept tensor of more than 4 dimensions is refused by name.
+A row with `rest` reads a 2-D tensor as two: its leading rows, as many as the product of the table's `split_rows` keys gives, named by `gguf`, and the rows after them named by `rest` (`GGUFModel::insert_after` places the second); Qwen4's indexer stores its q and k rows fused that way.
+`joins` (`hf::Join`) name tensors stored in numbered parts, `from`, a part number and `.`, which `join_parts` makes one composite of kind `join` at part 0's place before any other name is read: stacked as a new slowest dimension, as Qwen4's per-expert weights, or their rows concatenated, as its PLE table's 128 shards; the parts run in numeric order from 0, must agree in type and shape, and a tensor stored both whole and in parts, or a part of two joins, is refused.
+A dropped tensor that is a join, or an FP8 scale grid, is dropped whole with its parts; another quantized form is refused.
+A row with transform `constant` is not a tensor: an I64 vector whose GGUF name is a metadata key under the prefix, which the table's `derive` computes; `apply` reads the vector, refuses it unless it equals the derived value, and drops it, as Qwen4's PLE layer stores the multipliers and head ranges its derive gives.
+`whole(v, key)` reads a `config.json` whole number from 0 to 2^32 - 1 for a derive, and `interleaved_rope(c, kv, p)` the interleaved rotary sections of `rope_parameters` over the leading `partial_rotary_factor` of each head, which qwen35's and qwen4exp's derives share.
 
 A name may carry a transform, which `apply` makes a composite (`gguf::GGUFModel::Composite`, kinds 16 to 19 beside hf_quant's) and `hf::transform` makes at load, called by the loader beside `hf_quant::repack` ([load](inference-load.md)):
+- `join`: the parts' bytes one after another, their type kept (above).
 - `plus_one`: F32 of 1 + w, one F32 addition after an exact widening, the value HF's `1.0 + weight.float()` computes; the qwen35 norms but `ssm_norm`.
 - `neg_exp`: F32 of -exp(w), exp taken in double and rounded once, so every platform gives the same bits; qwen35's `ssm_a` from `A_log`.
   HF takes the exponential in float32 at run time and the converter in float32 as it writes, so a value may differ from either's by an ulp; the HF checks bound that.

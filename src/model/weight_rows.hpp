@@ -71,20 +71,33 @@ public:
         std::future<void> pending_;          // a file read started and not yet finished
     };
 
-    WeightRows(uint32_t type, size_t columns, size_t rows,
-               std::shared_ptr<const format::FileReader> reader, uint64_t offset, size_t bytes)
-        : type_(type), columns_(columns), rows_(rows), row_bytes_(quant::row_bytes(type, columns)),
-          reader_(std::move(reader)), offset_(offset) {
+    // A run of whole rows of the table in one file: a table stored in parts, a directory's joined shards, has one for each, in row order.
+    struct Part {
+        std::shared_ptr<const format::FileReader> reader;
+        uint64_t offset = 0;
+        size_t bytes = 0;
+    };
+
+    WeightRows(uint32_t type, size_t columns, size_t rows, std::vector<Part> parts)
+        : type_(type), columns_(columns), rows_(rows), row_bytes_(quant::row_bytes(type, columns)) {
         if (!columns || (rows && rows - 1 > size_t(UINT32_MAX)))
             throw std::invalid_argument("weight rows: dimensions exceed row ID range");
         const size_t expected = backend::size_mul(row_bytes_, rows);
-        if (!reader_) throw std::invalid_argument("weight rows: no file reader");
-        if (bytes != expected || offset > reader_->size() || bytes > reader_->size() - offset)
-            throw std::invalid_argument("weight rows: file extent does not match its shape");
-        bytes_ = bytes;
+        if (parts.empty()) throw std::invalid_argument("weight rows: no file reader");
+        size_t counted = 0;
+        for (const Part& p : parts) {
+            if (!p.reader) throw std::invalid_argument("weight rows: no file reader");
+            if (p.bytes % row_bytes_ || p.offset > p.reader->size() || p.bytes > p.reader->size() - p.offset)
+                throw std::invalid_argument("weight rows: file extent does not match its shape");
+            counted = backend::size_add(counted, p.bytes);
+            if (p.reader->direct()) granule_ = std::max(granule_, p.reader->granule());
+        }
+        if (counted != expected) throw std::invalid_argument("weight rows: file extent does not match its shape");
+        bytes_ = expected;
+        parts_ = std::make_shared<const std::vector<Part>>(std::move(parts));
         readers_ = std::make_shared<Readers>();
-        if (reader_->direct())
-            for (size_t t = 0; t < kReadThreads; ++t) readers_->windows.emplace_back(reader_->granule());
+        if (granule_)
+            for (size_t t = 0; t < kReadThreads; ++t) readers_->windows.emplace_back(granule_);
     }
 
     uint32_t type() const { return type_; }
@@ -151,8 +164,8 @@ public:
             readers_->prefetch_gen.fetch_add(1, std::memory_order_release);
             if (!readers_->prefetch_thread.joinable()) {
                 readers_->prefetch_started.store(true, std::memory_order_release);
-                readers_->prefetch_thread = std::thread([readers = readers_, reader = reader_, offset = offset_, row_bytes = row_bytes_] {
-                    run_prefetch(readers, reader, offset, row_bytes);
+                readers_->prefetch_thread = std::thread([readers = readers_, parts = parts_, row_bytes = row_bytes_, granule = granule_] {
+                    run_prefetch(readers, parts, row_bytes, granule);
                 });
             }
         }
@@ -172,31 +185,59 @@ public:
         { std::lock_guard<std::mutex> lk(readers_->io_m); }
         readers_->io_cv.notify_all();
     }
-    // Reads the whole table held by hold_all into host memory through `through`, the table's file opened as the load reads it, on threads of its own, a chunk a reader at a time.
-    // A direct reader reads straight into the buffer, whose first page carries the table's offset within its granule, each chunk's pages populated just before its read (docs/src/model-weight_rows.md).
-    void read_all(const format::FileReader& through) const {
+    const std::vector<Part>& parts() const { return *parts_; }
+
+    // Reads the whole table held by hold_all into host memory through `through`, each part's file opened as the load reads it, on threads of its own (docs/src/model-weight_rows.md).
+    // Each part lands in a region carrying its offset within the granule, and the later parts then move down to follow the first.
+    void read_all(const std::vector<const format::FileReader*>& through) const {
         {
             std::lock_guard<std::mutex> lk(readers_->store_m);
             if (!readers_->all) throw std::logic_error("weight rows: read_all without hold_all");
             if (readers_->whole.data() || !bytes_) return;
         }
-        const bool direct = through.direct();
-        const size_t g = direct ? through.granule() : 1, chunk = (kWholeChunk + g - 1) / g * g;
-        const uint64_t first = offset_ / g * g;
-        const size_t lead = size_t(offset_ - first), end = lead + bytes_, span = (end + g - 1) / g * g;
-        core::HostPages whole(span);
-        const size_t chunks = (span + chunk - 1) / chunk, lanes = std::min(chunks, kReadThreads);
+        const std::vector<Part>& parts = *parts_;
+        if (through.size() != parts.size()) throw std::invalid_argument("weight rows: read_all needs a reader for each part");
+        struct Region {
+            uint64_t first;
+            size_t g, lead, end, span, at;
+        };
+        struct Chunk {
+            size_t part, at, bytes;
+        };
+        std::vector<Region> regions;
+        std::vector<Chunk> chunks;
+        size_t total = 0;
+        for (size_t k = 0; k < parts.size(); ++k) {
+            const size_t g = through[k]->direct() ? through[k]->granule() : 1, chunk = (kWholeChunk + g - 1) / g * g;
+            const uint64_t first = parts[k].offset / g * g;
+            const size_t lead = size_t(parts[k].offset - first), end = lead + parts[k].bytes, span = (end + g - 1) / g * g;
+            total = (total + g - 1) / g * g;
+            regions.push_back({first, g, lead, end, span, total});
+            for (size_t at = 0; at < span; at += chunk) chunks.push_back({k, at, std::min(chunk, span - at)});
+            total = backend::size_add(total, span);
+        }
+        core::HostPages whole(total);
+        const size_t lanes = std::min(chunks.size(), kReadThreads);
         core::JobThreads(lanes - 1).run(lanes, [&](size_t lane) {
-            for (size_t c = lane; c < chunks; c += lanes) {
-                const size_t at = c * chunk, n = std::min(chunk, span - at);
-                if (direct) whole.populate(at, n);
-                if (through.read(first + at, whole.data() + at, n) < std::min(n, end - at)) throw std::runtime_error("weight rows: short file read");
+            for (size_t c = lane; c < chunks.size(); c += lanes) {
+                const Chunk& ch = chunks[c];
+                const Region& r = regions[ch.part];
+                if (through[ch.part]->direct()) whole.populate(r.at + ch.at, ch.bytes);
+                if (through[ch.part]->read(r.first + ch.at, whole.data() + r.at + ch.at, ch.bytes) < std::min(ch.bytes, r.end - ch.at))
+                    throw std::runtime_error("weight rows: short file read");
             }
         });
+        // Each later part moves down to follow the one before; no part moves up, so none is overwritten before it moves.
+        uint8_t* rows = whole.data() + regions[0].lead;
+        for (size_t k = 1, at = regions[0].end - regions[0].lead; k < parts.size(); ++k) {
+            const size_t bytes = regions[k].end - regions[k].lead;
+            std::memmove(rows + at, whole.data() + regions[k].at + regions[k].lead, bytes);
+            at += bytes;
+        }
         std::lock_guard<std::mutex> lk(readers_->store_m);
         if (!readers_->all || readers_->whole.data()) return;
         readers_->whole = std::move(whole);
-        readers_->whole_rows.store(readers_->whole.data() + lead, std::memory_order_release);
+        readers_->whole_rows.store(rows, std::memory_order_release);
     }
     // The host bytes of the table's store (store_bytes_for).
     size_t store_bytes() const {
@@ -210,8 +251,13 @@ public:
             std::lock_guard<std::mutex> lk(readers_->store_m);
             all = readers_->all;
         }
-        if (all) return backend::size_add(bytes_, backend::size_mul(2, reader_->granule()));
-        return backend::size_add(store_bytes(), reader_->direct() ? backend::size_mul(kReadThreads, reader_->granule()) : 0);
+        if (all) {
+            // Each part's region has its lead and its rounded end, and each after the first its alignment, under a granule each.
+            size_t g = 1;
+            for (const Part& p : *parts_) g = std::max(g, p.reader->granule());
+            return backend::size_add(bytes_, backend::size_mul(3 * parts_->size() - 1, g));
+        }
+        return backend::size_add(store_bytes(), backend::size_mul(kReadThreads, granule_));
     }
 
     // Reads `ids` into `scratch` on the table's threads, returning at once; finish takes the rows.
@@ -260,7 +306,7 @@ public:
         // Increment foreground before returning so any prefetch_lookups queued right after start() yields until this read finishes I/O.
         readers_->foreground.fetch_add(1, std::memory_order_acq_rel);
         try {
-            scratch.pending_ = std::async(std::launch::async, [readers = readers_, reader = reader_, offset = offset_, row_bytes = row_bytes_,
+            scratch.pending_ = std::async(std::launch::async, [readers = readers_, parts = parts_, granule = granule_, row_bytes = row_bytes_,
                                                                unique = scratch.unique_.data(), n = scratch.unique_count_, raw = scratch.raw_.data()] {
                 struct ForegroundRelease {
                     std::shared_ptr<Readers> r;
@@ -296,7 +342,7 @@ public:
                     if (held[i]) { ++i; continue; }
                     size_t end = i + 1;
                     while (end < n && !held[end] && unique[end] == unique[end - 1] + 1u) ++end;
-                    spans.push_back({offset + backend::size_mul(unique[i], row_bytes), raw + backend::size_mul(i, row_bytes), backend::size_mul(end - i, row_bytes)});
+                    spans.push_back({backend::size_mul(unique[i], row_bytes), raw + backend::size_mul(i, row_bytes), backend::size_mul(end - i, row_bytes)});
                     i = end;
                 }
                 if (spans.empty()) return;
@@ -306,12 +352,8 @@ public:
                     const size_t lanes = std::min(spans.size(), kReadThreads);
                     readers->threads->run(lanes, [&](size_t lane) {
                         for (size_t i = lane; i < spans.size(); i += lanes) {
-                            if (whole)
-                                std::memcpy(spans[i].destination, whole + (spans[i].source - offset), spans[i].bytes);
-                            else if (reader->direct())
-                                format::read_aligned(*reader, spans[i].source, spans[i].destination, spans[i].bytes, readers->windows[lane].data(), reader->granule(), "weight rows");
-                            else if (reader->read(spans[i].source, spans[i].destination, spans[i].bytes) != spans[i].bytes)
-                                throw std::runtime_error("weight rows: short file read");
+                            if (whole) std::memcpy(spans[i].destination, whole + spans[i].source, spans[i].bytes);
+                            else read_span(*parts, spans[i], granule ? readers->windows[lane].data() : nullptr, granule);
                         }
                     });
                 }
@@ -350,10 +392,32 @@ public:
 
 private:
     struct Span {
-        uint64_t source;
+        uint64_t source;   // the bytes' offset within the table
         uint8_t* destination;
         size_t bytes;
     };
+
+    // Reads span `s` from the parts it covers, a read for each part, a direct part's through `window` of `capacity` bytes.
+    static void read_span(const std::vector<Part>& parts, const Span& s, uint8_t* window, size_t capacity) {
+        uint64_t at = s.source;
+        uint8_t* to = s.destination;
+        size_t left = s.bytes;
+        for (const Part& p : parts) {
+            const size_t bytes = p.bytes;
+            if (at >= bytes) {
+                at -= bytes;
+                continue;
+            }
+            const size_t n = std::min(left, size_t(bytes - at));
+            if (p.reader->direct()) format::read_aligned(*p.reader, p.offset + at, to, n, window, capacity, "weight rows");
+            else if (p.reader->read(p.offset + at, to, n) != n) throw std::runtime_error("weight rows: short file read");
+            to += n;
+            left -= n;
+            at = 0;
+            if (!left) return;
+        }
+        throw std::out_of_range("weight rows: span is outside the table");
+    }
 
     // A table's hot rows: packed a slot each in an arena committed as slots fill, found through an open-addressing index of {row id, slot} at load 3/4 with linear probing and backward-shift deletion,
     // and given up by CLOCK, one reference byte a slot, which matched LRU's hit rate on the tables' row traces (docs/CACHE-PLAN.md, section 9).
@@ -507,8 +571,8 @@ private:
         readers_->prefetch_cv.wait(lk, [&] { return !readers_->prefetch_busy && !readers_->prefetch_pending; });
     }
 
-    static void run_prefetch(const std::shared_ptr<Readers>& readers, const std::shared_ptr<const format::FileReader>& reader,
-                             uint64_t offset, size_t row_bytes) {
+    static void run_prefetch(const std::shared_ptr<Readers>& readers, const std::shared_ptr<const std::vector<Part>>& parts,
+                             size_t row_bytes, size_t granule) {
         struct Range { uint32_t first; size_t count; };
         std::vector<uint8_t> buf;
         while (true) {
@@ -556,7 +620,7 @@ private:
                     spans.reserve(end - at);
                     size_t off_rows = 0;
                     for (size_t r = at; r < end; ++r) {
-                        spans.push_back({offset + backend::size_mul(ranges[r].first, row_bytes),
+                        spans.push_back({backend::size_mul(ranges[r].first, row_bytes),
                                          buf.data() + backend::size_mul(off_rows, row_bytes),
                                          backend::size_mul(ranges[r].count, row_bytes)});
                         off_rows += ranges[r].count;
@@ -571,13 +635,8 @@ private:
                         if (!readers->threads) readers->threads = std::make_unique<core::JobThreads>(kReadThreads - 1);
                         const size_t lanes = std::min(spans.size(), kReadThreads);
                         readers->threads->run(lanes, [&](size_t lane) {
-                            for (size_t i = lane; i < spans.size(); i += lanes) {
-                                if (reader->direct())
-                                    format::read_aligned(*reader, spans[i].source, spans[i].destination, spans[i].bytes,
-                                                         readers->windows[lane].data(), reader->granule(), "weight rows");
-                                else if (reader->read(spans[i].source, spans[i].destination, spans[i].bytes) != spans[i].bytes)
-                                    throw std::runtime_error("weight rows: short file read");
-                            }
+                            for (size_t i = lane; i < spans.size(); i += lanes)
+                                read_span(*parts, spans[i], granule ? readers->windows[lane].data() : nullptr, granule);
                         });
                     }
                     {
@@ -604,9 +663,9 @@ private:
 
     uint32_t type_;
     size_t columns_, rows_, row_bytes_, bytes_ = 0;
-    std::shared_ptr<const format::FileReader> reader_;
+    std::shared_ptr<const std::vector<Part>> parts_;
     std::shared_ptr<Readers> readers_;
-    uint64_t offset_ = 0;
+    size_t granule_ = 0;   // the largest granule of the direct parts, each read window's bytes; 0 for a table with none
 };
 
 } // namespace infer

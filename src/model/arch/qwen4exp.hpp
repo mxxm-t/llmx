@@ -17,6 +17,7 @@
 #include "model/rope.hpp"
 #include "model/arch/blocks.hpp"
 #include "model/arch/dflash.hpp"
+#include "model/arch/hf_config.hpp"
 
 // Qwen4Exp text configuration, integer n-gram selection and layer graph pieces.
 namespace infer::qwen4exp {
@@ -1598,6 +1599,241 @@ private:
         s.b.matmul(w[attn_output].operand(), s.slot(conv), s.x, H * D, E, s.rows, s.runs, s.dtype);
     }
 };
+
+// The keys of a Qwen4 directory's text_config no single value gives (hf::Table::derive): the layers and their kinds, the rotary keys, the gate's activation, the experts' norm and the PLE keys.
+inline void hf_derive(const jmini::Value& c, hf::Meta& kv, const std::string& p) {
+    using hf::whole;
+    const auto put = [&](const std::string& key, uint32_t vtype, uint64_t value) {
+        gguf::MetaValue v;
+        v.vtype = vtype;
+        v.u = value;
+        v.i = int64_t(value);
+        v.b = value != 0;
+        kv.emplace_back(p + key, v);
+    };
+    const auto list = [&](const std::string& key, uint32_t vtype, const std::vector<uint64_t>& values) {
+        gguf::MetaValue a;
+        a.vtype = gguf::V_ARRAY;
+        a.u = vtype;
+        for (uint64_t value : values) {
+            gguf::MetaValue v;
+            v.vtype = vtype;
+            v.u = value;
+            v.i = int64_t(value);
+            v.b = value != 0;
+            a.arr.push_back(v);
+        }
+        kv.emplace_back(p + key, a);
+    };
+    const uint64_t layers = whole(c.get("num_hidden_layers"), "num_hidden_layers");
+    if (!layers) throw std::runtime_error("config.json num_hidden_layers is 0");
+    put("block_count", gguf::V_UINT32, layers);
+    put("ssm.inner_size", gguf::V_UINT32, whole(c.get("linear_value_head_dim"), "linear_value_head_dim") * whole(c.get("linear_num_value_heads"), "linear_num_value_heads"));
+    const jmini::Value* kinds = c.get("layer_types");
+    if (!kinds || !kinds->isArray() || kinds->arr.size() != layers) throw std::runtime_error("config.json layer_types does not give every layer");
+    const uint64_t ratio = whole(c.get("indexer_compress_ratio"), "indexer_compress_ratio");
+    std::vector<uint64_t> recurrent, ratios;
+    // The release names an indexed layer full_attention, which HF's config reads as indexed_attention.
+    for (const jmini::Value& kind : kinds->arr) {
+        const bool linear = kind.isString() && kind.str == "linear_attention";
+        if (!linear && !(kind.isString() && (kind.str == "indexed_attention" || kind.str == "full_attention")))
+            throw std::runtime_error("config.json layer_types holds a kind other than linear_attention, indexed_attention and full_attention");
+        recurrent.push_back(linear);
+        ratios.push_back(linear ? 0 : ratio);
+    }
+    list("attention.recurrent_layers", gguf::V_BOOL, recurrent);
+    list("attention.compress_ratios", gguf::V_INT32, ratios);
+    hf::interleaved_rope(c, kv, p);
+    gguf::MetaValue gate;
+    gate.vtype = gguf::V_STRING;
+    gate.s = "sigmoid";
+    kv.emplace_back(p + "ssm.output_gate_activation", gate);
+    if (const jmini::Value* norm = c.get("norm_topk_prob")) {
+        if (norm->t != jmini::Value::T::Bool) throw std::runtime_error("config.json norm_topk_prob is not true or false");
+        put("expert_weights_norm", gguf::V_BOOL, norm->b);
+    }
+    // The PLE layer, one at most since the GGUF holds one table, and its keys.
+    const jmini::Value* ple = c.get("ple_layer_ids");
+    if (!ple || !ple->isArray()) throw std::runtime_error("config.json ple_layer_ids is not an array");
+    if (ple->arr.empty()) return;
+    if (ple->arr.size() != 1) throw std::runtime_error("config.json ple_layer_ids names more than one layer, and llmx reads one PLE table");
+    const uint64_t one_based = whole(&ple->arr[0], "ple_layer_ids");
+    if (!one_based || one_based > layers) throw std::runtime_error("config.json ple_layer_ids names no layer");
+    list("ple.layers", gguf::V_UINT32, {one_based - 1});
+    const uint64_t ngram = whole(c.get("ngram_size"), "ngram_size"), per_ngram = whole(c.get("heads_per_ngram"), "heads_per_ngram");
+    const uint64_t heads = (ngram ? ngram - 1 : 0) * per_ngram, width = whole(c.get("ple_embed_dim"), "ple_embed_dim");
+    if (!heads || width % heads) throw std::runtime_error("config.json ple_embed_dim does not split over the PLE heads");
+    put("ple.ngram_size", gguf::V_UINT32, ngram);
+    put("ple.heads_per_ngram", gguf::V_UINT32, per_ngram);
+    put("ple.conv_kernel", gguf::V_UINT32, whole(c.get("ple_conv_kernel_size"), "ple_conv_kernel_size"));
+    put("ple.eos_token_id", gguf::V_UINT32, whole(c.get("eos_token_id"), "eos_token_id"));
+    put("embedding_length_per_layer_input", gguf::V_UINT32, width / heads);
+    // HF's hash constants of the PLE layer at index 0 of ple_layer_ids (modeling_qwen4_moe.py): odd multipliers from splitmix64 over the seed, and each head's table rows the next primes from the base.
+    const auto splitmix64 = [](uint64_t v) {
+        v += 0x9E3779B97F4A7C15ull;
+        v = (v ^ (v >> 30)) * 0xBF58476D1CE4E5B9ull;
+        v = (v ^ (v >> 27)) * 0x94D049BB133111EBull;
+        return v ^ (v >> 31);
+    };
+    const jmini::Value* seed_key = c.get("seed");
+    const uint64_t seed = seed_key ? whole(seed_key, "seed") : 1234, vocab = whole(c.get("vocab_size"), "vocab_size");
+    const uint64_t half = std::max<uint64_t>(1, uint64_t(std::numeric_limits<int64_t>::max()) / std::max<uint64_t>(vocab, 1) / 2);
+    std::vector<uint64_t> multipliers, offsets, sizes;
+    for (uint64_t i = 0; i < ngram; ++i) multipliers.push_back(2 * (splitmix64(seed + 0x9E3779B97F4A7C15ull * (i + 1)) % half) + 1);
+    for (uint64_t candidate = whole(c.get("ngram_vocab_size_base"), "ngram_vocab_size_base"), offset = 0; sizes.size() < heads; ++candidate) {
+        bool prime = candidate > 1;
+        for (uint64_t d = 2; prime && d * d <= candidate; ++d) prime = candidate % d != 0;
+        if (!prime) continue;
+        offsets.push_back(offset);
+        sizes.push_back(candidate);
+        offset += candidate;
+    }
+    list("ple.layer_multipliers", gguf::V_UINT64, multipliers);
+    list("ple.head_offsets", gguf::V_UINT64, offsets);
+    list("ple.head_vocab_sizes", gguf::V_UINT64, sizes);
+}
+
+// The table of a Qwen4 MoE directory (hf::Table), whose text model's keys sit in text_config; the vision tower and the MTP layer are dropped.
+// Experts stored one by one are stacked and the PLE table's shards concatenated (hf::Join), and the indexer's fused q and k rows read as two tensors.
+inline const hf::Table& hf_table() {
+    using hf::Rule;
+    using hf::VHeads;
+    static const hf::Table table = [] {
+        hf::Table t{"qwen4_moe", "Qwen4MoeForConditionalGeneration",
+            {{"hidden_size", "embedding_length", Rule::integer, nullptr},
+             {"max_position_embeddings", "context_length", Rule::integer, nullptr},
+             {"num_attention_heads", "attention.head_count", Rule::integer, nullptr},
+             {"num_key_value_heads", "attention.head_count_kv", Rule::integer, nullptr},
+             {"head_dim", "attention.key_length", Rule::integer, nullptr},
+             {"head_dim", "attention.value_length", Rule::integer, nullptr},
+             {"rms_norm_eps", "attention.layer_norm_rms_epsilon", Rule::real, nullptr},
+             {"hc_count", "hyper_connection.count", Rule::integer, nullptr},
+             {"hc_lowrank", "hyper_connection.low_rank", Rule::integer, nullptr},
+             {"num_experts", "expert_count", Rule::integer, nullptr},
+             {"num_experts_per_tok", "expert_used_count", Rule::integer, nullptr},
+             {"moe_intermediate_size", "expert_feed_forward_length", Rule::integer, nullptr},
+             {"shared_expert_intermediate_size", "expert_shared_feed_forward_length", Rule::integer, nullptr},
+             {"linear_conv_kernel_dim", "ssm.conv_kernel", Rule::integer, nullptr},
+             {"linear_key_head_dim", "ssm.state_size", Rule::integer, nullptr},
+             {"linear_num_key_heads", "ssm.group_count", Rule::integer, nullptr},
+             {"linear_num_value_heads", "ssm.time_step_rank", Rule::integer, nullptr},
+             {"indexer_n_heads", "attention.indexer.head_count", Rule::integer, nullptr},
+             {"indexer_head_dim", "attention.indexer.key_length", Rule::integer, nullptr},
+             {"indexer_budget", "attention.indexer.top_k", Rule::integer, nullptr},
+             {"model_type", nullptr, Rule::check, "\"qwen4_moe_text\""},
+             {"output_gate_type", nullptr, Rule::check, "\"sigmoid\""},
+             {"attention_bias", nullptr, Rule::check, "false"},
+             {"hidden_act", nullptr, Rule::check, "\"silu\""},
+             {"indexer_kv_heads", nullptr, Rule::check, "1"},
+             {"mamba_ssm_dtype", nullptr, Rule::check, "\"float32\""},
+             {"mtp_use_dedicated_embeddings", nullptr, Rule::check, "false"},
+             {"tie_word_embeddings", nullptr, Rule::check, "true|false"},
+             {"dtype", nullptr, Rule::check, "\"bfloat16\"|\"float16\"|\"float32\""},
+             // Read by hf_derive.
+             {"num_hidden_layers", nullptr, Rule::check, nullptr},
+             {"layer_types", nullptr, Rule::check, nullptr},
+             {"linear_value_head_dim", nullptr, Rule::check, nullptr},
+             {"indexer_compress_ratio", nullptr, Rule::check, nullptr},
+             {"rope_parameters", nullptr, Rule::check, nullptr},
+             {"partial_rotary_factor", nullptr, Rule::check, nullptr},
+             {"norm_topk_prob", nullptr, Rule::check, nullptr},
+             {"ple_layer_ids", nullptr, Rule::check, nullptr},
+             {"ngram_size", nullptr, Rule::check, nullptr},
+             {"heads_per_ngram", nullptr, Rule::check, nullptr},
+             {"ple_embed_dim", nullptr, Rule::check, nullptr},
+             {"ple_conv_kernel_size", nullptr, Rule::check, nullptr},
+             {"eos_token_id", nullptr, Rule::check, nullptr},
+             {"seed", nullptr, Rule::check, nullptr},
+             {"vocab_size", nullptr, Rule::check, nullptr},
+             // The PLE table's size, which the loader holds the offsets and sizes to, its shards, which the join reads, and the MTP layer, which is dropped.
+             {"ngram_vocab_size_base", nullptr, Rule::check, nullptr},
+             {"make_ngram_vocab_size_divisible_by", nullptr, Rule::check, nullptr},
+             {"split_ngram_parts", nullptr, Rule::check, nullptr},
+             {"mtp", nullptr, Rule::check, nullptr},
+             {"mtp_num_hidden_layers", nullptr, Rule::check, nullptr},
+             // Read elsewhere (vocab_size against the embedding, the token ids beside the tokenizer's) or of no effect on inference: the router's training outputs, and the interval HF reads only to make layer_types, which llmx requires.
+             {"bos_token_id", nullptr, Rule::check, nullptr},
+             {"pad_token_id", nullptr, Rule::check, nullptr},
+             {"attention_dropout", nullptr, Rule::check, nullptr},
+             {"initializer_range", nullptr, Rule::check, nullptr},
+             {"use_cache", nullptr, Rule::check, nullptr},
+             {"output_router_logits", nullptr, Rule::check, nullptr},
+             {"router_aux_loss_coef", nullptr, Rule::check, nullptr},
+             {"full_attention_interval", nullptr, Rule::check, nullptr}},
+            {},
+            "token_embd.weight", "output.weight"};
+        t.config = "text_config";
+        t.outer = {{"tie_word_embeddings", nullptr, Rule::check, "true|false"},
+                   {"transformers_version", nullptr, Rule::check, nullptr},
+                   {"vision_config", nullptr, Rule::check, nullptr},
+                   {"image_token_id", nullptr, Rule::check, nullptr},
+                   {"video_token_id", nullptr, Rule::check, nullptr},
+                   {"vision_start_token_id", nullptr, Rule::check, nullptr},
+                   {"vision_end_token_id", nullptr, Rule::check, nullptr},
+                   {"language_model_only", nullptr, Rule::check, "false"}};
+        t.derive = hf_derive;
+        t.k_heads = "ssm.group_count";
+        t.v_heads = "ssm.time_step_rank";
+        t.k_width = "ssm.state_size";
+        t.joins = {{".experts.", ".experts.", true}, {".shard_", ".", false}};
+        t.split_rows = {"attention.indexer.head_count", "attention.indexer.key_length"};
+        std::vector<hf::Name> layer = {
+            {"self_attn.q_proj.weight", "attn_q.weight"},
+            {"self_attn.k_proj.weight", "attn_k.weight"},
+            {"self_attn.v_proj.weight", "attn_v.weight"},
+            {"self_attn.o_proj.weight", "attn_output.weight"},
+            {"self_attn.q_norm.weight", "attn_q_norm.weight", hf::plus_one},
+            {"self_attn.k_norm.weight", "attn_k_norm.weight", hf::plus_one},
+            {"self_attn.indexer.index_qk_proj.weight", "indexer.q_proj.weight", hf::none, VHeads::none, "blk.{N}.indexer.k_proj.weight"},
+            {"self_attn.indexer.q_layernorm.weight", "indexer.q_norm.weight", hf::plus_one},
+            {"self_attn.indexer.k_layernorm.weight", "indexer.k_norm.weight", hf::plus_one},
+            {"linear_attn.in_proj_qkv.weight", "attn_qkv.weight", hf::none, VHeads::rows_after_qk},
+            {"linear_attn.in_proj_z.weight", "attn_gate.weight", hf::none, VHeads::rows},
+            {"linear_attn.in_proj_b.weight", "ssm_beta.weight", hf::none, VHeads::rows},
+            {"linear_attn.in_proj_a.weight", "ssm_alpha.weight", hf::none, VHeads::rows},
+            {"linear_attn.conv1d.weight", "ssm_conv1d.weight", hf::widen, VHeads::rows_after_qk},
+            {"linear_attn.dt_bias", "ssm_dt.bias", hf::none, VHeads::rows},
+            {"linear_attn.A_log", "ssm_a", hf::neg_exp, VHeads::rows},
+            {"linear_attn.norm.weight", "ssm_norm.weight"},
+            {"linear_attn.out_proj.weight", "ssm_out.weight", hf::none, VHeads::columns},
+            {"ple.key_proj.weight", "ple_key.weight"},
+            {"ple.value_proj.weight", "ple_value.weight"},
+            {"ple.norm_key.weight", "ple_norm_key.weight", hf::plus_one},
+            {"ple.norm_query.weight", "ple_norm_query.weight", hf::plus_one},
+            {"ple.norm_conv.weight", "ple_norm_conv.weight", hf::plus_one},
+            {"ple.conv1d.weight", "ple_conv1d.weight", hf::widen},
+            {"mlp.gate.weight", "ffn_gate_inp.weight"},
+            {"mlp.experts.gate_proj.weight", "ffn_gate_exps.weight"},
+            {"mlp.experts.up_proj.weight", "ffn_up_exps.weight"},
+            {"mlp.experts.down_proj.weight", "ffn_down_exps.weight"},
+            {"mlp.shared_expert.gate_proj.weight", "ffn_gate_shexp.weight"},
+            {"mlp.shared_expert.up_proj.weight", "ffn_up_shexp.weight"},
+            {"mlp.shared_expert.down_proj.weight", "ffn_down_shexp.weight"},
+            {"mlp.shared_expert_gate.weight", "ffn_gate_inp_shexp.weight"}};
+        for (const char* side : {"attn", "mlp"}) {
+            const std::string hf_side = std::string(side) + "_hyper_connection.", gguf_side = std::string(side == std::string("attn") ? "hc_attn" : "hc_ffn");
+            layer.push_back({hf_side + "hc_norm.weight", gguf_side + "_norm.weight", hf::plus_one});
+            layer.push_back({hf_side + "input_mix_weight_down.weight", gguf_side + "_down.weight"});
+            layer.push_back({hf_side + "input_mix_weight_up.weight", gguf_side + "_up.weight"});
+            layer.push_back({hf_side + "block_inject_weight.weight", gguf_side + "_inject.weight"});
+        }
+        t.names = {{"model.language_model.embed_tokens.weight", "token_embd.weight"},
+                   {"model.language_model.norm.weight", "output_norm.weight", hf::plus_one},
+                   {"lm_head.weight", "output.weight"},
+                   {"model.language_model.hyper_connection_mixer.hc_norm.weight", "output_hc_norm.weight", hf::plus_one},
+                   {"model.language_model.hyper_connection_mixer.input_mix_weight_down.weight", "output_hc_down.weight"},
+                   {"model.language_model.hyper_connection_mixer.input_mix_weight_up.weight", "output_hc_up.weight"},
+                   {"model.language_model.layers.{N}.ple.ple_embedding.ngram_embedding.weight", "per_layer_token_embd.weight"},
+                   {"model.language_model.layers.{N}.ple.ple_embedding.layer_multipliers", "ple.layer_multipliers", hf::constant},
+                   {"model.language_model.layers.{N}.ple.ple_embedding.ngram_heads_offsets", "ple.head_offsets", hf::constant},
+                   {"model.language_model.layers.{N}.ple.ple_embedding.ngram_heads_vocab_sizes", "ple.head_vocab_sizes", hf::constant},
+                   {"model.visual.*", ""},
+                   {"mtp.*", ""}};
+        for (const hf::Name& n : layer) t.names.push_back({"model.language_model.layers.{N}." + n.hf, "blk.{N}." + n.gguf, n.transform, n.heads, n.rest});
+        return t;
+    }();
+    return table;
+}
 
 inline std::shared_ptr<const Architecture> open(const gguf::GGUFModel& m, const std::string& prefix, const rope::Request& request) {
     for (const gguf::TensorInfo& tensor : m.tensors)

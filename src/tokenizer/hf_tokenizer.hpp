@@ -10,9 +10,10 @@
 
 #include "core/json.hpp"
 #include "format/gguf.hpp"
+#include "tokenizer/tokenizer.hpp"
 
 // A Hugging Face directory's tokenizer.json, tokenizer_config.json and chat_template.jinja read into the tokenizer keys the GGUF converter writes, so bpe::Tokenizer and the chat template read a directory as they read its GGUF file.
-// Strict: a tokenizer other than byte-level BPE with the qwen2 or qwen35 split and the NFC normalizer, or an option the tokenizer does not implement, is refused.
+// Strict: a tokenizer other than byte-level BPE with a split, normalizer and ignore_merges of a pre row of kPres, or an option the tokenizer does not implement, is refused.
 
 namespace bpe::hf {
 
@@ -109,18 +110,28 @@ inline uint32_t token_id(const jmini::Value& v, uint64_t n_vocab, const std::str
 
 } // namespace detail
 
+// The folder of the directory `dir` that holds its tokenizer files: `dir` itself, else tokenizer-compat/, where a Qwen4 release keeps the BPE form of its tiktoken tokenizer.
+inline std::filesystem::path tokenizer_folder(const std::string& dir) {
+    const std::filesystem::path root = std::filesystem::u8path(dir);
+    if (std::filesystem::exists(root / "tokenizer.json")) return root;
+    if (std::filesystem::exists(root / "tokenizer-compat" / "tokenizer.json")) return root / "tokenizer-compat";
+    throw std::runtime_error(dir + " has no tokenizer.json, at the top or in tokenizer-compat/; llmx reads a directory's tokenizer from a Hugging Face tokenizer.json");
+}
+
 // The tokenizer keys of the directory `dir` whose embedding has `n_vocab` rows, and whose config.json is `config`.
 // Token ids the files do not use are padded as "[PAD<id>]" of type unused up to `n_vocab`, as the converter pads them.
 inline KeyValues read_keys(const std::string& dir, const jmini::Value& config, uint64_t n_vocab) {
     using detail::check;
-    const std::filesystem::path root = std::filesystem::u8path(dir);
+    const std::filesystem::path root = tokenizer_folder(dir);
     const jmini::Value tj = detail::read_json(root / "tokenizer.json");
     const jmini::Value tc = detail::read_json(root / "tokenizer_config.json");
 
     check(&tj, "tokenizer.json", {{"version", nullptr}, {"truncation", nullptr}, {"padding", nullptr}, {"added_tokens", nullptr},
         {"normalizer", nullptr}, {"pre_tokenizer", nullptr}, {"post_processor", nullptr}, {"decoder", nullptr}, {"model", nullptr}},
         {"added_tokens", "normalizer", "pre_tokenizer", "model"});
-    check(tj.get("normalizer"), "tokenizer.json normalizer", {{"type", "\"NFC\""}}, {"type"});
+    // NFC is the one normalizer the tokenizer implements; a null normalizer runs none.
+    const bool nfc = tj.get("normalizer")->t != jmini::Value::T::Null;
+    if (nfc) check(tj.get("normalizer"), "tokenizer.json normalizer", {{"type", "\"NFC\""}}, {"type"});
     const jmini::Value* pre = tj.get("pre_tokenizer");
     check(pre, "tokenizer.json pre_tokenizer", {{"type", "\"Sequence\""}, {"pretokenizers", nullptr}}, {"type", "pretokenizers"});
     const jmini::Value* steps = pre->get("pretokenizers");
@@ -130,8 +141,8 @@ inline KeyValues read_keys(const std::string& dir, const jmini::Value& config, u
     const jmini::Value* pattern = steps->arr[0].get("pattern");
     check(pattern, "tokenizer.json Split pattern", {{"Regex", nullptr}}, {"Regex"});
     const jmini::Value* regex = pattern->get("Regex");
-    const char* pre_name = !regex->isString() ? nullptr : regex->str == qwen2_pattern ? "qwen2" : regex->str == qwen35_pattern ? "qwen35" : nullptr;
-    if (!pre_name) throw std::runtime_error("tokenizer.json Split pattern is not the qwen2 or qwen35 pattern, the ones llmx implements for this format");
+    const char* pattern_pre = !regex->isString() ? nullptr : regex->str == qwen2_pattern ? "qwen2" : regex->str == qwen35_pattern ? "qwen35" : nullptr;
+    if (!pattern_pre) throw std::runtime_error("tokenizer.json Split pattern is not the qwen2 or qwen35 pattern, the ones llmx implements for this format");
     const std::initializer_list<detail::Rule> byte_level = {{"type", "\"ByteLevel\""}, {"add_prefix_space", "false"}, {"trim_offsets", "true|false"},
         {"use_regex", "false"}};
     check(&steps->arr[1], "tokenizer.json ByteLevel pre_tokenizer", byte_level, {"type"});
@@ -141,8 +152,16 @@ inline KeyValues read_keys(const std::string& dir, const jmini::Value& config, u
     check(tj.get("decoder"), "tokenizer.json decoder", byte_level, {"type"});
     const jmini::Value* model = tj.get("model");
     check(model, "tokenizer.json model", {{"type", "\"BPE\""}, {"dropout", "null"}, {"unk_token", "null"}, {"continuing_subword_prefix", "null|\"\""},
-        {"end_of_word_suffix", "null|\"\""}, {"fuse_unk", "false"}, {"byte_fallback", "false"}, {"ignore_merges", "false"}, {"vocab", nullptr},
+        {"end_of_word_suffix", "null|\"\""}, {"fuse_unk", "false"}, {"byte_fallback", "false"}, {"ignore_merges", "false|true"}, {"vocab", nullptr},
         {"merges", nullptr}}, {"type", "vocab", "merges"});
+    // With ignore_merges the qwen35 split is qwen4, the Qwen4 release's pretokenizer; the pre row's NFC must be the normalizer's.
+    const bool whole = model->get("ignore_merges") && model->get("ignore_merges")->b;
+    const char* pre_name = !whole ? pattern_pre : std::string(pattern_pre) == "qwen35" ? "qwen4" : nullptr;
+    const Pre* row = nullptr;
+    for (const Pre& p : kPres)
+        if (pre_name && std::string(p.name) == pre_name) row = &p;
+    if (!row || row->nfc != nfc)
+        throw std::runtime_error(std::string("tokenizer.json's normalizer and ignore_merges are not those of a pretokenizer llmx implements for the ") + pattern_pre + " split");
 
     // Tokens: the model's vocabulary and the added tokens, each id once.
     std::vector<std::string> tokens(n_vocab);
@@ -230,7 +249,7 @@ inline KeyValues read_keys(const std::string& dir, const jmini::Value& config, u
         {"added_tokens_decoder", nullptr}, {"additional_special_tokens", nullptr}, {"bos_token", nullptr}, {"chat_template", nullptr},
         {"clean_up_tokenization_spaces", "false"}, {"eos_token", nullptr}, {"errors", "\"replace\""}, {"model_max_length", nullptr},
         {"pad_token", nullptr}, {"split_special_tokens", "false"}, {"tokenizer_class", nullptr}, {"unk_token", nullptr},
-        {"extra_special_tokens", nullptr}, {"_commit_hash", nullptr}, {"max_length", nullptr}, {"stride", nullptr}, {"truncation_side", nullptr},
+        {"extra_special_tokens", nullptr}, {"_commit_hash", nullptr}, {"max_length", nullptr}, {"model_input_names", nullptr}, {"stride", nullptr}, {"truncation_side", nullptr},
         {"truncation_strategy", nullptr}, {"padding_side", nullptr}, {"pretokenize_regex", nullptr},
         {"response_template", nullptr}});
     // The slow tokenizer's split pattern, which Qwen 3.5 files repeat, must be the fast one's.

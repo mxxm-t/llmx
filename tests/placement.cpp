@@ -56,7 +56,7 @@ std::shared_ptr<const infer::WeightRows> table_source(uint32_t type, size_t colu
         if (!out) throw std::runtime_error("cannot write " + path.string());
     }
     table_files.push_back(path);
-    return std::make_shared<const infer::WeightRows>(type, columns, rows, std::make_shared<const format::FileReader>(path.u8string()), 0, size);
+    return std::make_shared<const infer::WeightRows>(type, columns, rows, std::vector<infer::WeightRows::Part>{{std::make_shared<const format::FileReader>(path.u8string()), 0, size}});
 }
 
 struct CountingCpu : backend::CpuBackend {

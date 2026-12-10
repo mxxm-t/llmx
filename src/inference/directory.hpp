@@ -33,12 +33,13 @@ inline gguf::GGUFModel read_directory(const std::string& dir) {
     const jmini::Value* type = config.isObject() ? config.get("model_type") : nullptr;
     if (!type || !type->isString()) throw std::runtime_error("config.json gives no model_type");
     const std::string model_type = type->str;
+    const ArchEntry& entry = hf_architecture(model_type);
     gguf::GGUFModel m = safetensors::read_directory(dir);
-    // hf_quant owns quantization_config: it makes the quantized linears composites, and the key goes before the architecture's table reads the rest.
+    // Parts stored apart are one tensor before any rule reads them; hf_quant owns quantization_config, which goes before the architecture's table reads the rest.
+    hf::join_parts(entry.hf_table(), m);
     const auto quantization = std::find_if(config.obj.begin(), config.obj.end(), [](const auto& item) { return item.first == "quantization_config"; });
     hf_quant::apply(quantization == config.obj.end() ? nullptr : &quantization->second, m);
     if (quantization != config.obj.end()) config.obj.erase(quantization);
-    const ArchEntry& entry = hf_architecture(model_type);
     hf::apply(entry.hf_table(), entry.name, config, m);
     // hf::apply has held vocab_size to the embedding's rows; the token ids are read beside it.
     const jmini::Value& keys = hf::keys_of(entry.hf_table(), config);
@@ -57,11 +58,10 @@ inline gguf::GGUFModel read_model(const std::string& path) {
 
 // The files of a directory its metadata is read from, in a fixed order, those present.
 inline std::vector<std::string> directory_metadata_files(const std::string& dir) {
+    const std::filesystem::path root = std::filesystem::u8path(dir), tokenizer = bpe::hf::tokenizer_folder(dir);
     std::vector<std::string> files;
-    for (const char* name : {"config.json", "tokenizer.json", "tokenizer_config.json", "chat_template.jinja", "model.safetensors.index.json"}) {
-        const std::filesystem::path p = std::filesystem::u8path(dir) / name;
+    for (const std::filesystem::path& p : {root / "config.json", tokenizer / "tokenizer.json", tokenizer / "tokenizer_config.json", tokenizer / "chat_template.jinja", root / "model.safetensors.index.json"})
         if (std::filesystem::exists(p)) files.push_back(p.u8string());
-    }
     return files;
 }
 

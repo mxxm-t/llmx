@@ -138,10 +138,7 @@ inline Config read_config(const gguf::GGUFModel& m, const std::string& p, bool m
 
 // The keys of a directory's text_config no single value gives (hf::Table::derive): the blocks with the MTP layer, the V side's width, the layer kinds and the rotary keys.
 inline void hf_derive(const jmini::Value& c, hf::Meta& kv, const std::string& p) {
-    const auto whole = [&](const jmini::Value* v, const std::string& key) -> uint64_t {
-        if (!v || !v->isNumber() || !v->whole || v->num < 0 || v->num > 4294967295.0) throw std::runtime_error("config.json " + key + " is not a whole number");
-        return uint64_t(v->num);
-    };
+    using hf::whole;
     const auto uint = [&](const std::string& key, uint64_t value) {
         gguf::MetaValue v;
         v.vtype = gguf::V_UINT32;
@@ -167,39 +164,7 @@ inline void hf_derive(const jmini::Value& c, hf::Meta& kv, const std::string& p)
         if (!kinds->arr[l].isString() || kinds->arr[l].str != ((l + 1) % interval == 0 ? "full_attention" : "linear_attention"))
             throw std::runtime_error("config.json layer_types does not follow full_attention_interval");
     uint("full_attention_interval", interval);
-    // rope_parameters: the interleaved sections of the default rope over the leading partial_rotary_factor of each head.
-    const jmini::Value* rope = c.get("rope_parameters");
-    if (!rope || !rope->isObject()) throw std::runtime_error("config.json gives no rope_parameters");
-    for (const auto& [key, value] : rope->obj) {
-        const std::string text = hf::detail::text(value);
-        if ((key == "rope_type" && text == "\"default\"") || (key == "mrope_interleaved" && text == "true") || key == "rope_theta" || key == "partial_rotary_factor" ||
-            key == "mrope_section")
-            continue;
-        throw std::runtime_error("config.json rope_parameters " + key + " = " + text + " is not supported");
-    }
-    const jmini::Value* theta = rope->get("rope_theta");
-    const jmini::Value* factor = rope->get("partial_rotary_factor");
-    const jmini::Value* sections = rope->get("mrope_section");
-    if (!theta || !factor || !factor->isNumber() || !sections || !sections->isArray() || sections->arr.size() != 3 || !rope->get("mrope_interleaved"))
-        throw std::runtime_error("config.json rope_parameters lacks rope_theta, partial_rotary_factor, mrope_section or mrope_interleaved");
-    // Qwen 3.6 repeats the factor beside rope_parameters, which HF's rope reads.
-    if (const jmini::Value* outer = c.get("partial_rotary_factor"); outer && (!outer->isNumber() || outer->num != factor->num))
-        throw std::runtime_error("config.json partial_rotary_factor differs from rope_parameters'");
-    kv.emplace_back(p + "rope.freq_base", hf::detail::meta(*theta, hf::Rule::real, "rope_parameters rope_theta"));
-    const double rotated = double(whole(c.get("head_dim"), "head_dim")) * factor->num;
-    if (!(rotated > 0) || rotated != double(uint64_t(rotated))) throw std::runtime_error("config.json partial_rotary_factor does not give whole rotated dims");
-    uint("rope.dimension_count", uint64_t(rotated));
-    // The converter writes four sections, the fourth 0.
-    gguf::MetaValue list;
-    list.vtype = gguf::V_ARRAY;
-    list.u = gguf::V_INT32;
-    for (size_t k = 0; k < 4; ++k) {
-        gguf::MetaValue e;
-        e.vtype = gguf::V_INT32;
-        e.i = k < 3 ? int64_t(whole(&sections->arr[k], "rope_parameters mrope_section")) : 0;
-        list.arr.push_back(e);
-    }
-    kv.emplace_back(p + "rope.dimension_sections", list);
+    hf::interleaved_rope(c, kv, p);
 }
 
 // The table of a Qwen 3.5 or 3.6 dense directory (hf::Table), whose text model's keys sit in text_config; the vision tower is dropped, since images come from an mmproj file.

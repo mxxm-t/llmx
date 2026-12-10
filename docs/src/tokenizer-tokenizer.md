@@ -8,7 +8,7 @@ The byte encoding and merge algorithm are GPT-2's; the pretokenizer is not.
 - `build_byte_encoder`: GPT-2 `bytes_to_unicode()` byte <-> printable char map.
 - `SpecialToken`: named control/user-defined token.
 - `Split`, `Pre`, `kPres`: the pretokenizer each `tokenizer.ggml.pre` name selects, a row per name: its split (`qwen2`, `joyai` or `o200k`, named by the pattern), whether HF's NFC normalizer runs first, and whether a whole piece the vocabulary holds is that token before BPE (`whole_pieces`, HF's `ignore_merges`).
-  The rows are `qwen2` and `qwen35` (split `qwen2`, NFC), `joyai-llm` (split `joyai`), `minimax-m2` (split `o200k`, NFC) and `inkling2` (split `o200k`, whole pieces); a file naming no pretokenizer is read as `qwen2`.
+  The rows are `qwen2` and `qwen35` (split `qwen2`, NFC), `qwen4` (split `qwen2`, whole pieces, the Qwen4 release tokenizer), `joyai-llm` (split `joyai`), `minimax-m2` (split `o200k`, NFC) and `inkling2` (split `o200k`, whole pieces); a file naming no pretokenizer is read as `qwen2`.
   GGUF files carry no `ignore_merges` key, so the name decides it.
 - `pretokenize(text)`: splits text before BPE, implementing the Qwen2/Qwen3 `Split` regex from `tokenizer.json` rather than GPT-2's.
   Alternatives are ordered and the first match wins.
@@ -55,7 +55,7 @@ The byte encoding and merge algorithm are GPT-2's; the pretokenizer is not.
 In `pretokenize`, character classes are approximated for UTF-8 without a Unicode table: any byte at or above 0x80 counts as a letter.
 This matches Qwen's classes on the scripts the fixtures cover; it is not a general `\p{L}` implementation.
 
-Before the split, `encode` puts the text between special tokens in NFC (`unicode_nfc::normalize`, [core-unicode_nfc.md](core-unicode_nfc.md)) for `qwen2`, `qwen35` and `minimax-m2`, whose `tokenizer.json` names the NFC normalizer, as HF does; `joyai-llm`, whose `tokenizer.json` names an empty normalizer sequence, and `inkling2`, which names none, keep the text as it is.
+Before the split, `encode` puts the text between special tokens in NFC (`unicode_nfc::normalize`, [core-unicode_nfc.md](core-unicode_nfc.md)) for `qwen2`, `qwen35` and `minimax-m2`, whose `tokenizer.json` names the NFC normalizer, as HF does; `joyai-llm`, whose `tokenizer.json` names an empty normalizer sequence, and `qwen4` and `inkling2`, which name none, keep the text as it is; the Qwen4 release's own tokenizer, tiktoken over `tiktoken.model`, normalizes nothing either.
 Special tokens are matched before it, as HF matches its added tokens, which are not normalized.
 
 Known differences from HF's `tokenizer.json`, shared by Qwen3 and Qwen3.5 files unless noted:

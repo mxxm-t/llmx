@@ -6,6 +6,7 @@
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -116,7 +117,7 @@ inline Gptq gptq_config(const jmini::Value& qc) {
 }
 
 // Each `X.<main>` of `m` that holds integers, or F8_E4M3 codes under `fp8`, and its companions `X.<suffix>`, the first `required` of them required: made one composite `X.weight` at the main's place, the companions leaving the table.
-// Under `fp8` the main stays as it is and the composite is its scale grid `X.scale` at the first companion's place, made from that companion alone; `make` checks the parts and sets the composite's kind and the tensor's type and shape.
+// Under `fp8` the main stays and the composite is its scale grid `X.scale` (docs/src/format-hf_quant.md); `make` checks the parts and sets the kind, type and shape.
 template <class Make> void linears(gguf::GGUFModel& m, const std::string& main, const std::vector<std::string>& companions, size_t required, Make make, bool fp8 = false) {
     std::map<std::string, size_t> index;
     for (size_t i = 0; i < m.tensors.size(); ++i) index[m.tensors[i].name] = i;
@@ -147,10 +148,13 @@ template <class Make> void linears(gguf::GGUFModel& m, const std::string& main, 
             }
             if (fp8 && j == 0) {
                 at = found->second;
-                c.parts.push_back({m.tensors[at], m.offsets[at]});
+                const auto joined = m.composites.find(at);   // a scale joined from parts (infer::hf::join_parts) is read from them
+                if (joined != m.composites.end()) c.parts = joined->second.parts;
+                else c.parts.push_back({m.tensors[at], m.offsets[at]});
                 continue;
             }
             if (!fp8) c.parts.push_back({m.tensors[found->second], m.offsets[found->second]});
+            else m.composites.erase(found->second);   // a joined companion that leaves unapplied
             drop.push_back(found->second);
         }
         gguf::TensorInfo& made = m.tensors[at];
@@ -376,6 +380,7 @@ struct Fp8 {
     std::string scale;
     Fp8Scales scales = Fp8Scales::block;
     std::string activations, kv;
+    std::vector<std::string> convert;   // modules_to_convert: modules whose F8_E4M3 weight takes one per-tensor `weight_scale`
 };
 
 // quant_method fp8's quantization_config: E4M3 codes with `weight_scale_inv` scales (a multiplier despite its name) per 128 x 128 block, or one a tensor without weight_block_size.
@@ -392,6 +397,12 @@ inline Fp8 fp8_config(const jmini::Value& qc) {
         } else if (key == "activation_scheme") {
             if (!v.isString() || (v.str != "dynamic" && v.str != "static")) throw std::runtime_error(what + " is neither dynamic nor static");
             q.activations = "8-bit float by tensor, " + v.str + "; not applied, activations follow --dtype";
+        } else if (key == "weight_per_tensor" || key == "act_per_tensor") {
+            if (v.t != jmini::Value::T::Bool || v.b) throw std::runtime_error(what + ": llmx reads fp8 with it false only");
+        } else if (key == "modules_to_convert") {
+            if (!v.isArray() || !std::all_of(v.arr.begin(), v.arr.end(), [](const jmini::Value& x) { return x.isString(); }))
+                throw std::runtime_error(what + " is not a list of module names");
+            for (const auto& x : v.arr) q.convert.push_back(x.str);
         } else if (key == "modules_to_not_convert") {
             if (v.t != jmini::Value::T::Null && !(v.isArray() && std::all_of(v.arr.begin(), v.arr.end(), [](const jmini::Value& x) { return x.isString(); })))
                 throw std::runtime_error(what + " is not a list of module names");
@@ -405,21 +416,41 @@ inline Fp8 fp8_config(const jmini::Value& qc) {
 // FP8 linears: an F8_E4M3 weight [in, out] and its scales of BF16, F16 or F32, one a tensor, [1, out] by channel or [in / 128, ceil(out / 128)] by block, made the F32 grid `X.scale` (gguf::fp8_grid).
 // A static `input_scale` and a KV cache's `k_scale` and `v_scale` leave the table unapplied; the modules listed to leave out need no match, since a linear is FP8 exactly where its weight is.
 inline void fp8(const Fp8& q, gguf::GGUFModel& m) {
-    const char* form = q.scales == Fp8Scales::tensor ? "tensor" : q.scales == Fp8Scales::channel ? "channel" : "block";
+    const auto converted = [&](const std::string& base) {
+        return std::any_of(q.convert.begin(), q.convert.end(), [&](const std::string& module) { return base == module || ends_with(base, "." + module); });
+    };
+    // A module of modules_to_convert has one `weight_scale` a tensor whatever form the others take; it is read as the scale companion.
+    if (q.scale != "weight_scale") {
+        std::set<std::string> names;
+        for (const auto& t : m.tensors) names.insert(t.name);
+        for (auto& t : m.tensors) {
+            if (!ends_with(t.name, ".weight_scale")) continue;
+            const std::string base = t.name.substr(0, t.name.size() - 13);
+            if (!converted(base)) continue;
+            if (names.count(base + "." + q.scale)) throw std::runtime_error("FP8 linear " + base + " has both a weight_scale and a " + q.scale);
+            t.name = base + "." + q.scale;
+        }
+    }
     linears(m, "weight", {q.scale, "input_scale"}, 1, [&](const std::string& base, gguf::GGUFModel::Composite& c, gguf::TensorInfo& t) {
-        const gguf::TensorInfo& s = c.parts[0].first;
+        const gguf::TensorInfo& s = c.parts[0].first;   // one part's scales; stacked experts' scales are one part an expert (infer::hf::join_parts)
         if (s.type != quant::GGML_TYPE_F32 && s.type != quant::GGML_TYPE_F16 && s.type != quant::GGML_TYPE_BF16)
             throw std::runtime_error("tensor " + s.name + " holds " + quant::storage_type(s.type)->name + " scales; llmx reads BF16, F16 and F32 FP8 scales");
-        if (t.ne.size() != 2 || !t.ne[0] || !t.ne[1] || t.ne[0] % gguf::kFp8ScaleInputs) throw std::runtime_error("FP8 linear " + base + " is not a matrix of whole 128-input blocks");
-        const uint64_t in = t.ne[0], out = t.ne[1];
-        const bool fits = q.scales == Fp8Scales::tensor    ? s.n_elements() == 1 && s.ne.size() <= 1
-                          : q.scales == Fp8Scales::channel ? s.ne == std::vector<uint64_t>{1, out}
-                                                           : s.ne == gguf::fp8_grid_shape(t.ne, 7);
-        if (!fits) throw std::runtime_error("FP8 linear " + base + " has scales that do not match one " + (q.scales == Fp8Scales::tensor ? "scale" : std::string("scale a ") + form) +
+        const uint64_t parts = c.parts.size();
+        if (!(t.ne.size() == 2 && parts == 1) && !(t.ne.size() == 3 && t.ne[2] == parts))
+            throw std::runtime_error("FP8 linear " + base + " has scales in " + std::to_string(parts) + " parts, not one a matrix");
+        const std::vector<uint64_t> w(t.ne.begin(), t.ne.begin() + std::min<size_t>(t.ne.size(), 2));
+        if (w.size() != 2 || !w[0] || !w[1] || w[0] % gguf::kFp8ScaleInputs) throw std::runtime_error("FP8 linear " + base + " is not a matrix of whole 128-input blocks");
+        const uint64_t in = w[0], out = w[1];
+        const Fp8Scales scales = converted(base) ? Fp8Scales::tensor : q.scales;
+        const char* form = scales == Fp8Scales::tensor ? "tensor" : scales == Fp8Scales::channel ? "channel" : "block";
+        const bool fits = scales == Fp8Scales::tensor    ? s.n_elements() == 1 && s.ne.size() <= 1
+                          : scales == Fp8Scales::channel ? s.ne == std::vector<uint64_t>{1, out}
+                                                         : s.ne == gguf::fp8_grid_shape(w, 7);
+        if (!fits) throw std::runtime_error("FP8 linear " + base + " has scales that do not match one " + (scales == Fp8Scales::tensor ? "scale" : std::string("scale a ") + form) +
                                             " over " + std::to_string(in) + " inputs and " + std::to_string(out) + " outputs");
         c.kind = fp8_grid;
         t.type = quant::GGML_TYPE_F32;
-        t.ne = gguf::fp8_grid_shape(t.ne, q.scales == Fp8Scales::channel ? 0 : 7);
+        t.ne = gguf::fp8_grid_shape(t.ne, scales == Fp8Scales::channel ? 0 : 7);
     }, true);
     if (!q.kv.empty()) {
         std::vector<size_t> drop;
@@ -507,7 +538,8 @@ inline std::string fp8_weight_of(const std::string& grid) { return grid.substr(0
 // The scale grid beside an FP8 weight `X.weight`: `X.scale`.
 inline std::string fp8_grid_of(const std::string& weight) { return weight.substr(0, weight.size() - 7) + ".scale"; }
 
-// Reads `qc`, config.json's quantization_config or null, and makes `m`'s quantized linears composites; integer tensors no rule consumed are refused by name.
+// Reads `qc`, config.json's quantization_config or null, and makes `m`'s quantized linears composites.
+// Integer tensors no rule consumed are refused by name, but I64 vectors, which the architecture's table reads (docs/src/format-hf_quant.md).
 inline void apply(const jmini::Value* qc, gguf::GGUFModel& m) {
     if (qc) {
         if (!qc->isObject()) throw std::runtime_error("quantization_config is not an object");
@@ -522,7 +554,7 @@ inline void apply(const jmini::Value* qc, gguf::GGUFModel& m) {
     std::map<std::string, size_t> names;
     for (size_t i = 0; i < m.tensors.size(); ++i) names[m.tensors[i].name] = i;
     for (const auto& t : m.tensors) {
-        if (t.type == quant::GGML_TYPE_I8 || t.type == quant::GGML_TYPE_I32 || t.type == quant::GGML_TYPE_I64)
+        if (t.type == quant::GGML_TYPE_I8 || t.type == quant::GGML_TYPE_I32 || (t.type == quant::GGML_TYPE_I64 && t.ne.size() != 1))
             throw std::runtime_error("tensor " + t.name + " holds integers that no quantization rule of the directory reads");
         if (t.type != quant::GGML_TYPE_F8_E4M3) continue;
         const auto grid = detail::ends_with(t.name, ".weight") ? names.find(fp8_grid_of(t.name)) : names.end();
@@ -535,8 +567,13 @@ inline void apply(const jmini::Value* qc, gguf::GGUFModel& m) {
 // Each weight is (q - z) * s, held as d = s in F16 and an integer code; what no code holds exactly is refused by tensor (docs/src/format-hf_quant.md).
 inline void repack(const gguf::GGUFModel::Composite& c, const gguf::TensorInfo& t, const std::vector<const uint8_t*>& parts, uint8_t* out) {
     if (c.kind == fp8_grid) {
-        if (parts.size() != 1 || c.parts.size() != 1) throw std::logic_error("hf_quant: unknown repack of " + t.name);
+        if (parts.empty() || parts.size() != c.parts.size() || (parts.size() > 1 && !c.order.empty())) throw std::logic_error("hf_quant: unknown repack of " + t.name);
         const size_t count = size_t(t.n_elements()), n = size_t(c.parts[0].first.n_elements());
+        if (parts.size() > 1) {   // stacked experts' grids, one part an expert
+            const size_t each = count / parts.size();
+            for (size_t p = 0; p < parts.size(); ++p) gguf::fp8_grid(parts[p], c.parts[p].first.type, size_t(c.parts[p].first.n_elements()), out + 4 * p * each, each);
+            return;
+        }
         if (c.order.empty()) return gguf::fp8_grid(parts[0], c.parts[0].first.type, n, out, count);
         // A grid that follows its weight's V-head order (infer::hf::apply) is widened, then moved by whole scales.
         std::vector<uint8_t> grid(4 * count);

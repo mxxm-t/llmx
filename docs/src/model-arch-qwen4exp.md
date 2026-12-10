@@ -58,6 +58,11 @@ Legal widths depend on the plan's head, vocabulary and quant-block spans.
 - `normalize_drafter`: a `dflash` sidecar goes to `dflash::normalize_beside`; otherwise it adapts a sidecar's private and shared converter headers through the registry callback after tokenizer equality.
   It validates before it swaps headers, keeps private globals under the MTP namespace, fills a complete PLE omission and any other omitted scalar key from the target, which the pairing check would require to equal the target's anyway, and restores only the legacy zero compression prefix.
   File spans, tensor order, offsets and payload owners are unchanged.
+- `hf_table()`, `hf_derive(config, kv, prefix)`: the table that reads a Qwen4 MoE Hugging Face directory (`Qwen4MoeForConditionalGeneration`, `model_type` `qwen4_moe`), as Qwen publishes the FP8 checkpoint, as the qwen4exp GGUF file ([hf_config](model-arch-hf_config.md)): the text model's keys from `text_config`, the vision tower and the MTP layer dropped, per-expert weights stacked and the PLE table's numbered shards concatenated (`joins`), and the indexer's fused `index_qk_proj` rows read as its q and k (`rest`, `split_rows`).
+  `attention_bias` must be false and `hidden_act` silu; the router's training keys and `full_attention_interval`, which HF reads only where `layer_types` is absent, are accepted and change nothing.
+  `hf_derive` writes the layers and their kinds, an indexed layer named `full_attention` as the release names it, the rotary keys (`hf::interleaved_rope`), the gate's activation, the experts' norm and the PLE keys; the PLE multipliers, head offsets and head sizes are computed as HF computes them (splitmix64 multipliers from the config's seed, head sizes the primes after `ngram_vocab_size_base`), and the integer copies the checkpoint stores beside the layer must equal them (`hf::constant`).
+  `ple.key_proj` is [ple_embed_dim, hc_count * hidden] in HF's module, as `ple_key` is here.
+  The suite's `safetensors` component holds a tiny FP8 directory in the released checkpoint's layout to its F32 twin (`tests/qwen4exp_dir.py`).
 
 The model takes resident PLE tables and explicit file-backed row sources.
 The loader builds bounded sources from declared lookup tensor spans, and `PlacementRequest::lookup_storage` selects `auto`, `device`, `file` or `host` residency.

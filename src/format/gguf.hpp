@@ -195,6 +195,16 @@ struct GGUFModel {
         for (auto& [i, c] : composites) moved.emplace(i - size_t(std::lower_bound(drop.begin(), drop.end(), i) - drop.begin()), std::move(c));
         composites = std::move(moved);
     }
+    // Tensor `t` at `offset` among `offsets` placed right after tensor i, in i's file, such as the second of two tensors a stored one is read as.
+    void insert_after(size_t i, TensorInfo t, size_t offset) {
+        tensors.insert(tensors.begin() + std::ptrdiff_t(i + 1), std::move(t));
+        offsets.insert(offsets.begin() + std::ptrdiff_t(i + 1), offset);
+        for (Segment& s : segments)
+            if (s.first > i) ++s.first;
+        std::map<size_t, Composite> moved;
+        for (auto& [k, c] : composites) moved.emplace(k > i ? k + 1 : k, std::move(c));
+        composites = std::move(moved);
+    }
     // A mapped tensor no host reads in place: its pages leave the host's working set first (MappedFile::drop). Nothing for an in-memory model or a file not mapped.
     void drop_pages(size_t i) const {
         if (segments.empty() || composites.count(i)) return;

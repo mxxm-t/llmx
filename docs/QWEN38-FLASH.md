@@ -39,7 +39,8 @@ The CPU backend runs the complete graph, which the tiny fixtures check against H
 | Follow-ups, multiple users, reset, cut and failure recovery | Yes, through the shared runtime and server | Tiny fixtures against fresh controls (`tests/qwen4exp_fixture.py`) |
 | MTP | Embedded block or sidecar file (section 4) | Tiny graph against a scalar oracle; on the released file, replies with MTP on equal those with it off, and natural-text acceptance is in section 6 (MTP development checkpoint, below) |
 | Image input | Separate `mmproj`, CLI images and compatible chat image parts | Implemented through the shared image path; model-specific qualification is recorded in [VISION](VISION.md) and STATUS |
-| Video, native HF-directory loading | No | Separate follow-on work, never inferred from text or image support |
+| Hugging Face directory | The Qwen4 MoE directory as Qwen publishes it, FP8 experts and PLE table read as they are stored ([hf_config](src/model-arch-hf_config.md), [qwen4exp](src/model-arch-qwen4exp.md)) | Tiny FP8 directory against its F32 GGUF twin in the suite's `safetensors` component; the released FP8 directory against HF on two MI50s at f32 (section 1.4, STATUS) |
+| Video | No | Separate follow-on work, never inferred from text or image support |
 | Further quantization types | Only the types the existing decoders read; another is refused by name | The decoder owners' own gates |
 
 The runtime does not invent a model-file layout or convert weights.
@@ -91,10 +92,11 @@ The other converter writes no gate key for any of the three classes and its grap
 No dense Qwen4 config is released yet: if it names `output_gate_type` `sigmoid` as the routed release does, the dense default follows it, and until then a dense file without the key takes HF's class default.
 A file may hold each of four projection pairs as two tensors or as one tensor whose rows are the first's then the second's: `attn_qkv` and `attn_gate` as `attn_qkv_gate`, `ssm_beta` and `ssm_alpha` as `ssm_beta_alpha`, `hc_attn_down` and `hc_attn_inject` as `hc_attn_down_inject`, and `hc_ffn_down` and `hc_ffn_inject` as `hc_ffn_down_inject`.
 The two roles of a merged pair read their rows of the one tensor in place; a file holding a merged tensor beside one of its halves, or on a layer without the pair, is refused, and `ffn_gate_inp_shexp` may be stored as `[E]` or `[E, 1]`.
-`tokenizer.ggml.pre` `qwen4` is the `qwen35` split with ignore_merges: a piece the vocabulary holds whole is that token before BPE.
+`tokenizer.ggml.pre` `qwen4` is the `qwen35` split with ignore_merges and without NFC, as the release tokenizer runs: a piece the vocabulary holds whole is that token before BPE.
 As in HF, only the second and third entries of `rope.dimension_sections` place rotary pairs and the first stream takes the rest, so the sections need not sum to half the rotary width; a full-rotary file with HF's default sections `[11, 11, 10]` loads.
 The indexer's head count and width come from the metadata, 16 heads of 256 on the dense default.
 A file may store a norm or a convolution table, such as `ple_conv1d`, in BF16 or F16, as ggml-org's Qwen4-35B-A3B conversion stores `ple_conv1d` in BF16; the loader widens it exactly to F32, so it runs with the values an F32 file holds ([load](src/inference-load.md)).
+The released Qwen4-35B-A3B FP8 Hugging Face directory on two MI50s at `--dtype f32`, `--lookup-storage file` and `--load-mode mapped` places 17.8 GiB of weights on each card; the run's container memory peaked at 40.8 GB with the 54 GB of files read cold through the page cache and at 2.8 GB with them already cached, so a host with about 41 GB of free memory loads it, and a CPU run, which keeps the stacked experts in host memory, needs more.
 
 Qwen4-35B-A3B drafts with the official MTP head as unsloth publishes it, `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (Apache-2.0), given as `--drafter FILE` beside the model.
 That file marks token ids 248060 to 248065 control where llmx's conversion marks them user defined, and leaves out `expert_weights_norm` and `ssm.output_gate_activation`; it pairs as published, since the two kinds of special tokenize alike and the joined block runs under the target's configuration ([pair](src/inference-pair.md)).

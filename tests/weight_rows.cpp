@@ -104,7 +104,7 @@ void store_checks(const std::filesystem::path& dir) {
     const auto path = dir / "weight-rows-store.bin";
     save(path, v1);
     auto reader = std::make_shared<const format::FileReader>(path.u8string());
-    const infer::WeightRows table(quant::GGML_TYPE_Q8_0, 160, rows, reader, 0, v1.size());
+    const infer::WeightRows table(quant::GGML_TYPE_Q8_0, 160, rows, {{reader, 0, v1.size()}});
 
     // The store's bytes are its real allocation, whole pages each part, and the slots a size holds the most whose store fits it.
     for (size_t bytes : {size_t(0), size_t(1), size_t(100000), size_t(1) << 20, size_t(5000000)}) {
@@ -190,7 +190,7 @@ void prefetch_checks(const std::filesystem::path& dir) {
     const auto path = dir / "weight-rows-prefetch.bin";
     save(path, v1);
     auto reader = std::make_shared<const format::FileReader>(path.u8string());
-    const infer::WeightRows table(quant::GGML_TYPE_Q8_0, 160, rows, reader, 0, v1.size());
+    const infer::WeightRows table(quant::GGML_TYPE_Q8_0, 160, rows, {{reader, 0, v1.size()}});
 
     require(!table.can_prefetch(), "a table without a store should not report can_prefetch");
     const size_t budget = infer::WeightRows::store_bytes_for(512, row_bytes);
@@ -248,7 +248,7 @@ void prefetch_checks(const std::filesystem::path& dir) {
     const auto short_path = dir / "weight-rows-prefetch-short.bin";
     save(short_path, v1);
     auto short_reader = std::make_shared<const format::FileReader>(short_path.u8string());
-    const infer::WeightRows short_table(quant::GGML_TYPE_Q8_0, 160, rows, short_reader, 0, v1.size());
+    const infer::WeightRows short_table(quant::GGML_TYPE_Q8_0, 160, rows, {{short_reader, 0, v1.size()}});
     short_table.hold(budget);
     std::filesystem::resize_file(short_path, v1.size() - 1);
     std::vector<uint32_t> bad_ids{uint32_t(rows - 1)};
@@ -270,7 +270,7 @@ void whole_checks(const std::filesystem::path& dir, bool direct) {
     const auto path = dir / (direct ? "weight-rows-whole-direct.bin" : "weight-rows-whole.bin");
     save(path, file);
     auto reader = std::make_shared<const format::FileReader>(path.u8string(), direct);
-    const infer::WeightRows table(quant::GGML_TYPE_Q8_0, 160, rows, reader, 37, v1.size());
+    const infer::WeightRows table(quant::GGML_TYPE_Q8_0, 160, rows, {{reader, 37, v1.size()}});
     const size_t windows = direct ? infer::WeightRows::kReadThreads * reader->granule() : 0;
     table.hold_all();
     require(table.store_bytes() == 0 && table.host_bytes() == v1.size() + 2 * reader->granule(), "a whole table does not count its bytes once");
@@ -282,7 +282,7 @@ void whole_checks(const std::filesystem::path& dir, bool direct) {
     table.hold(0);
     require(table.host_bytes() == windows, "a store set after hold_all kept the whole table");
     table.hold_all();
-    table.read_all(*reader);
+    table.read_all({reader.get()});
     std::vector<uint32_t> ids;
     for (uint32_t r = 0; r < 3000; ++r) ids.push_back(uint32_t((size_t(r) * 7919) % rows));
     ids.push_back(uint32_t(rows - 1));
@@ -306,6 +306,41 @@ void whole_checks(const std::filesystem::path& dir, bool direct) {
 #endif
 }
 
+// A table in three parts, two in one file with bytes between them and one in another, read row by row across their boundaries from the files and whole by read_all.
+void parts_checks(const std::filesystem::path& dir, bool direct) {
+    const size_t row_bytes = quant::row_bytes(quant::GGML_TYPE_Q8_0, 160), rows = infer::WeightRows::kWholeChunk / row_bytes + 301;
+    const size_t a = 113, b = rows / 2 + 7;
+    const auto v1 = payload(rows, row_bytes);
+    std::vector<uint8_t> first(37, 0xa5), second(11, 0x3c);
+    first.insert(first.end(), v1.begin(), v1.begin() + std::ptrdiff_t(a * row_bytes));
+    first.insert(first.end(), 29, 0x5a);
+    first.insert(first.end(), v1.begin() + std::ptrdiff_t(a * row_bytes), v1.begin() + std::ptrdiff_t(b * row_bytes));
+    first.insert(first.end(), 4096, 0x77);
+    second.insert(second.end(), v1.begin() + std::ptrdiff_t(b * row_bytes), v1.end());
+    second.insert(second.end(), 4096, 0x77);
+    const auto first_path = dir / (direct ? "weight-rows-parts-direct-a.bin" : "weight-rows-parts-a.bin");
+    const auto second_path = dir / (direct ? "weight-rows-parts-direct-b.bin" : "weight-rows-parts-b.bin");
+    save(first_path, first);
+    save(second_path, second);
+    auto x = std::make_shared<const format::FileReader>(first_path.u8string(), direct);
+    auto y = std::make_shared<const format::FileReader>(second_path.u8string(), direct);
+    const std::vector<infer::WeightRows::Part> parts = {{x, 37, a * row_bytes}, {x, 37 + a * row_bytes + 29, (b - a) * row_bytes}, {y, 11, (rows - b) * row_bytes}};
+    std::vector<uint32_t> ids = {uint32_t(a - 1), uint32_t(a), uint32_t(b - 1), uint32_t(b), 0, uint32_t(rows - 1)};
+    for (uint32_t r = 0; r < 500; ++r) ids.push_back(uint32_t((size_t(r) * 7919) % rows));
+    for (uint32_t r = uint32_t(a - 3); r < uint32_t(a + 3); ++r) ids.push_back(r);
+    for (uint32_t r = uint32_t(b - 3); r < uint32_t(b + 3); ++r) ids.push_back(r);
+    const infer::WeightRows file(quant::GGML_TYPE_Q8_0, 160, rows, parts);
+    check_rows(file, v1, row_bytes, ids, ids.size());
+    const infer::WeightRows whole(quant::GGML_TYPE_Q8_0, 160, rows, parts);
+    whole.hold_all();
+    whole.read_all({x.get(), x.get(), y.get()});
+    check_rows(whole, v1, row_bytes, ids, ids.size());
+    bool refused = false;
+    try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 160, rows, {parts[0], parts[2]}); }
+    catch (const std::invalid_argument&) { refused = true; }
+    require(refused, "a table whose parts miss rows was accepted");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -326,28 +361,28 @@ int main(int argc, char** argv) {
         const auto path = dir / "weight-rows.bin";
         save(path, file_bytes);
         auto reader = std::make_shared<const format::FileReader>(path.u8string());
-        const infer::WeightRows file(quant::GGML_TYPE_Q8_0, 160, rows, reader, 37, data.size());
+        const infer::WeightRows file(quant::GGML_TYPE_Q8_0, 160, rows, {{reader, 37, data.size()}});
         check_rows(file, data, row_bytes, ids, 8);
         require(file.host_bytes() == 0, "a buffered source counts I/O windows it does not hold");
 
         bool bad_width = false;
-        try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 159, rows, reader, 37, data.size()); }
+        try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 159, rows, {{reader, 37, data.size()}}); }
         catch (const std::runtime_error&) { bad_width = true; }
         require(bad_width, "a partial quantized row was accepted");
         bool bad_extent = false;
-        try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 160, rows, reader, 37, data.size() - 1); }
+        try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 160, rows, {{reader, 37, data.size() - 1}}); }
         catch (const std::invalid_argument&) { bad_extent = true; }
         require(bad_extent, "a file extent that disagrees with its shape was accepted");
         bool zero_columns = false;
-        try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 0, 1, reader, 37, 0); }
+        try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 0, 1, {{reader, 37, 0}}); }
         catch (const std::invalid_argument&) { zero_columns = true; }
         require(zero_columns, "a table with zero columns was accepted");
         bool ids_overflow = false;
-        try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 160, size_t(uint64_t(UINT32_MAX) + 2), reader, 37, SIZE_MAX); }
+        try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 160, size_t(uint64_t(UINT32_MAX) + 2), {{reader, 37, SIZE_MAX}}); }
         catch (const std::invalid_argument&) { ids_overflow = true; }
         require(ids_overflow, "a table with rows outside the ID range was accepted");
         bool no_reader = false;
-        try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 160, rows, nullptr, 37, data.size()); }
+        try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 160, rows, {{nullptr, 37, data.size()}}); }
         catch (const std::invalid_argument&) { no_reader = true; }
         require(no_reader, "a table without a file reader was accepted");
 
@@ -378,7 +413,7 @@ int main(int argc, char** argv) {
         catch (const std::invalid_argument&) { missing_ids = true; }
         require(missing_ids, "a nonempty null-ID request was accepted");
         bool bad_file_extent = false;
-        try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 160, rows, reader, 37, data.size() + 1); }
+        try { infer::WeightRows bad(quant::GGML_TYPE_Q8_0, 160, rows, {{reader, 37, data.size() + 1}}); }
         catch (const std::invalid_argument&) { bad_file_extent = true; }
         require(bad_file_extent, "a file span beyond the reader extent was accepted");
         // A row wider than the I/O window is assembled from bounded reads.
@@ -389,7 +424,7 @@ int main(int argc, char** argv) {
         wide_file.insert(wide_file.end(), wide.begin(), wide.end());
         save(wide_path, wide_file);
         auto wide_reader = std::make_shared<const format::FileReader>(wide_path.u8string());
-        const infer::WeightRows wide_source(quant::GGML_TYPE_Q8_0, 4096, 4, wide_reader, 11, wide.size());
+        const infer::WeightRows wide_source(quant::GGML_TYPE_Q8_0, 4096, 4, {{wide_reader, 11, wide.size()}});
         check_rows(wide_source, wide, wide_row, {3, 0, 3}, 3);
         bool incompatible = false;
         infer::WeightRows::Scratch wide_scratch(wide_source, ids.size());
@@ -438,6 +473,7 @@ int main(int argc, char** argv) {
         store_checks(dir);
         prefetch_checks(dir);
         whole_checks(dir, false);
+        parts_checks(dir, false);
 
         // Many spans, more than the read threads, each read into its own place: a table of 600 rows asked for every third row and some twice.
         {
@@ -448,7 +484,7 @@ int main(int argc, char** argv) {
             const auto table_path = dir / "weight-rows-many.bin";
             save(table_path, table_file);
             auto table_reader = std::make_shared<const format::FileReader>(table_path.u8string());
-            const infer::WeightRows table_source(quant::GGML_TYPE_Q8_0, 160, many, table_reader, 5, table.size());
+            const infer::WeightRows table_source(quant::GGML_TYPE_Q8_0, 160, many, {{table_reader, 5, table.size()}});
             std::vector<uint32_t> spread;
             for (uint32_t r = 0; r < many; r += 3) spread.push_back(r);
             for (uint32_t r = 0; r < many; r += 30) spread.push_back(r + 1);
@@ -482,7 +518,7 @@ int main(int argc, char** argv) {
         const auto short_path = dir / "weight-rows-short.bin";
         save(short_path, file_bytes);
         auto short_reader = std::make_shared<const format::FileReader>(short_path.u8string());
-        const infer::WeightRows short_source(quant::GGML_TYPE_Q8_0, 160, rows, short_reader, 37, data.size());
+        const infer::WeightRows short_source(quant::GGML_TYPE_Q8_0, 160, rows, {{short_reader, 37, data.size()}});
         std::filesystem::resize_file(short_path, 37 + data.size() - 1);
         infer::WeightRows::Scratch short_scratch(short_source, ids.size());
         bool short_read = false;
@@ -504,7 +540,7 @@ int main(int argc, char** argv) {
             eof_file.insert(eof_file.end(), data.begin(), data.end());
             save(eof_path, eof_file);
             auto direct = std::make_shared<const format::FileReader>(eof_path.u8string(), true);
-            const infer::WeightRows direct_source(quant::GGML_TYPE_Q8_0, 160, rows, direct, 37, data.size());
+            const infer::WeightRows direct_source(quant::GGML_TYPE_Q8_0, 160, rows, {{direct, 37, data.size()}});
             check_rows(direct_source, data, row_bytes, ids, 8);
             require(direct_source.host_bytes() == infer::WeightRows::kReadThreads * direct->granule(),
                     "a direct source does not count an aligned window for each of its readers");
@@ -520,10 +556,11 @@ int main(int argc, char** argv) {
                 const auto large_path = dir / "weight-rows-direct-wide.bin";
                 save(large_path, large_file);
                 auto large_reader = std::make_shared<const format::FileReader>(large_path.u8string(), true);
-                const infer::WeightRows large_source(quant::GGML_TYPE_Q8_0, columns, 2, large_reader, 11, large.size());
+                const infer::WeightRows large_source(quant::GGML_TYPE_Q8_0, columns, 2, {{large_reader, 11, large.size()}});
                 check_rows(large_source, large, large_row, {1, 0}, 2);
             }
             whole_checks(dir, true);
+            parts_checks(dir, true);
             std::cout << "weight-rows: direct reads, granule " << direct->granule() << "\n";
         } catch (const format::DirectUnavailable& e) {
             require(std::string(e.what()).find((dir / "weight-rows-direct-eof.bin").u8string()) != std::string::npos,

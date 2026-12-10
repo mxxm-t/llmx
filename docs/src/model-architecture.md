@@ -125,6 +125,8 @@ never sees devices, placements, stages or caches beyond what a call hands it.
   Where a tensor group splits the table by rows, `f32` is set: `data` holds
   the F32 rows the members summed, the IDs in order, and `operand` gives the
   view the gather reads.
+  An F8_E4M3 table with a scale grid stages each row's grid row after the
+  rows: `scales` and `scale_count` give `operand` the rows' own grid at shift 0.
 - `Architecture`: the interface an architecture implements, immutable once
   read from a file, so models built from one set of weights share it.
   - `plan(index)`: the plan of a file's tensors, looked up through the

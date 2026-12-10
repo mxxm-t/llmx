@@ -1104,7 +1104,7 @@ infer::ModelWeights with_ple_row_source(const infer::ModelWeights& base, gguf::G
     const format::FileSpan span = gguf.span(table_tensor);
     retained_reader = std::make_shared<const format::FileReader>(span.file);
     view.row_source = std::make_shared<const infer::WeightRows>(
-        view.type, size_t(view.shape[0]), size_t(view.shape[1]), retained_reader, span.offset, span.bytes);
+        view.type, size_t(view.shape[0]), size_t(view.shape[1]), std::vector<infer::WeightRows::Part>{{retained_reader, span.offset, span.bytes}});
     view.data = nullptr;
     return result;
 }

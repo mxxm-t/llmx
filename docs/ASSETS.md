@@ -626,6 +626,7 @@ A checked row is explained by a `parted` or `open` cut at or before its position
 Against llmx every cut is `open`, as llmx does not expose its indexer picks or margins, so an early cut explains every later row; an exact llmx probe needs llmx's picks at each recorded cut, as llmx-route-probe gives a router's.
 The file reference records no router margins, so a routed file's router near-ties are not probed.
 
+`--hf-dir DIR` in place of `--gguf` reads a Hugging Face safetensors directory under HF's own names, such as the Qwen4-35B-A3B FP8 release: an F8_E4M3 weight is decoded and multiplied in float32 by its [128, 128] `weight_scale_inv` grid or its one `weight_scale`, the PLE table's rows are read from its numbered shards, and the stored PLE integer vectors must equal HF's own construction.
 `--input-ids JSON` or `--input-ids-file FILE` (a JSON array) gives the ids.
 `--attention eager|sdpa` selects HF attention, eager by default; SDPA first checks the pinned `transformers.integrations.sdpa_attention` source by SHA-256.
 `--last N` passes `N` to HF's `logits_to_keep`, zero keeping every row, and the NLL is computed in float64 as log-sum-exp minus the next token's logit over the transitions the returned rows cover.

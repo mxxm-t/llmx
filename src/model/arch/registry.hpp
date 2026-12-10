@@ -43,7 +43,7 @@ inline const ArchEntry kArchitectures[] = {
     {"qwen3moe", qwen3::open_routed, backend::Dtype::bf16},
     {"qwen35", qwen35::open_dense, backend::Dtype::bf16, dflash::normalize_beside, qwen35::hf_table},
     {"qwen35moe", qwen35::open_routed, backend::Dtype::bf16, dflash::normalize_beside},
-    {"qwen4exp", qwen4exp::open, backend::Dtype::bf16, qwen4exp::normalize_drafter},
+    {"qwen4exp", qwen4exp::open, backend::Dtype::bf16, qwen4exp::normalize_drafter, qwen4exp::hf_table},
     {"deepseek41", deepseek4::open_v41, backend::Dtype::bf16, deepseek4::normalize_drafter, nullptr, true},
     {"minimax-m3", minimax_m3::open, backend::Dtype::bf16},
     {"inkling2_loop", inkling2::open, backend::Dtype::bf16, inkling2::normalize_drafter, nullptr, true},

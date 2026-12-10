@@ -405,6 +405,7 @@ struct ExecContext {
         struct LookupScratch {
             std::vector<uint32_t> ids;
             std::vector<uint32_t> local, order;   // a split table's ids into this member's share, and 0 to count - 1 (Model::group_lookup)
+            std::vector<uint32_t> grid_rows;      // each staged row's grid row of an F8_E4M3 table (Model::finish_lookup)
             backend::BufferPtr data;
             PreparedLookup view;
         };

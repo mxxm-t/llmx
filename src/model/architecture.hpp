@@ -348,9 +348,17 @@ struct PreparedLookup {
     const uint32_t* ids = nullptr;
     size_t rows = 0;
     bool f32 = false;
+    // An F8_E4M3 table's staged grid rows, one per row after the rows, read at shift 0 (Model::finish_lookup).
+    backend::CSlice scales = {};
+    size_t scale_count = 0;
     // The table's operand reading these rows.
     backend::WeightView operand(backend::WeightView table) const {
         table.data = data;
+        if (scale_count) {
+            table.scales = scales;
+            table.scale_count = scale_count;
+            table.scale_shift = 0;
+        }
         if (f32) table = {quant::GGML_TYPE_F32, data};
         return table;
     }

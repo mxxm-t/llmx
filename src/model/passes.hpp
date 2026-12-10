@@ -957,6 +957,15 @@ inline void Model::finish_lookup(ExecContext& ctx, const Pass& p, size_t group, 
         target.view = {};
         devices_[dev]->b->write(*target.data, 0, rows.data, bytes);
         target.view = {{target.data.get(), 0}, prepared.ids.data(), rows.unique};
+        // An F8_E4M3 table's grid stays whole on the device, so each staged row's grid row is gathered after the rows.
+        const Weight& t = home_row(devices_[dev]->member, size_t(l))[lookup->role];
+        if (!rows.unique || !t.scale_count || t.type != quant::GGML_TYPE_F8_E4M3) continue;
+        const size_t per = t.nin / gguf::kFp8ScaleInputs, at = bytes / sizeof(float);
+        if (m == 0)
+            for (size_t i = 0; i < rows.unique; ++i) prepared.grid_rows[i] = rows.ids[i] >> t.scale_shift;
+        devices_[dev]->b->embed({target.data.get(), at}, {quant::GGML_TYPE_F32, {t.scales.get(), 0}}, per, t.scale_count / per, prepared.grid_rows.data(), rows.unique);
+        target.view.scales = {target.data.get(), at};
+        target.view.scale_count = backend::size_mul(rows.unique, per);
     }
 }
 
@@ -1773,13 +1782,17 @@ inline void Model::ensure(ExecContext& ctx, size_t rows, size_t want, size_t buf
             if (count > UINT32_MAX) throw std::length_error("inference: lookup staging exceeds row ID range");
             if (result.empty()) result.resize(plan_.layers.size());
             auto& target = result[l];
-            if (device % width_ == 0) target.ids.resize(count);
+            const bool scaled = source && home_[l][lookup->role].scale_count;
+            if (device % width_ == 0) {
+                target.ids.resize(count);
+                if (scaled) target.grid_rows.resize(count);
+            }
             if (split) {
                 target.local.resize(count);
                 target.order.resize(count);
                 for (size_t i = 0; i < count; ++i) target.order[i] = uint32_t(i);
             }
-            target.data = devices_[device]->b->alloc(mul(count, split ? mul(split->in, sizeof(float)) : source->row_bytes()));
+            target.data = devices_[device]->b->alloc(mul(count, split ? mul(split->in, sizeof(float)) : staged_row_bytes(*source, scaled)));
         }
         return result;
     };

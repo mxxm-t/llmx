@@ -1892,7 +1892,7 @@ void early_reads(const std::string& path) {
         if (t.name.find("engram_embed.weight") == std::string::npos) continue;
         const format::FileSpan span = file.span(i);
         if (!reader) reader = std::make_shared<const format::FileReader>(span.file);
-        t.row_source = std::make_shared<const infer::WeightRows>(t.type, size_t(t.shape[0]), size_t(t.shape[1]), reader, span.offset, span.bytes);
+        t.row_source = std::make_shared<const infer::WeightRows>(t.type, size_t(t.shape[0]), size_t(t.shape[1]), std::vector<infer::WeightRows::Part>{{reader, span.offset, span.bytes}});
         t.data = nullptr;
         ++tables;
     }

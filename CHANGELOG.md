@@ -11,6 +11,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Added
 
 - Inkling-2-Mini drafts with its DSpark drafter (`--drafter FILE`) on the CPU, ROCm and Vulkan ([speculative decoding](docs/SPECULATIVE.md)).
+- llmx reads Qwen's FP8 Qwen4 MoE Hugging Face directory directly, with no conversion ([Qwen4 files](docs/QWEN38-FLASH.md)).
 
 ### Changed
 
@@ -34,6 +35,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - A DFlash drafter beside a model with no recurrent layers drafts instead of failing at its first draft ([SPECULATIVE](docs/SPECULATIVE.md)).
 - A GPU wait another process blocks now fails after 30 s with an error instead of hanging ([GPU backends](docs/src/backends-gpu.md#grid-barrier-deadline)).
+- Qwen4 files no longer NFC-normalize prompt text, so accented text tokenizes as Qwen's tokenizer does ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 
 ## [0.3.0] - 2026-12-10
 

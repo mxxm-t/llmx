@@ -33,7 +33,8 @@ fills dedicated IDs from the pass and its preceding-token snapshots;
 request remap. The runtime converts the remap to U32, writes the packed rows
 into each member's own backend buffer, and supplies a `PreparedLookup` through
 `mixer_part`. The graph gathers with the original storage type and column width
-against the unique-row count. The first group member owns the reader scratch
+against the unique-row count.
+An F8_E4M3 table's scale grid stays whole on each device, so `finish_lookup` gathers each staged row's grid row after the rows with the same embedding op over the F32 grid, the grid row ids in the first member's scratch, and the rows read their own scales at shift 0; `staged_row_bytes` ([weights](model-weights.md)) sizes a staged row with them, here and in the placement's lookup memory. The first group member owns the reader scratch
 and remapped IDs, so the source is read once per layer and pass, not once per
 member. Every member borrows those IDs until its gather calls consume them.
 Resident tables retain their ordinary path.

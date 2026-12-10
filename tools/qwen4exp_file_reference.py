@@ -121,6 +121,167 @@ class Shards:
                 "decoded_source_tensors": len(self.seen), "largest_decoded_span_bytes": self.largest_decode}
 
 
+def _e4m3_values():
+    """F8_E4M3 (fn) byte to value from the format's definition: bias 7, subnormals at exponent 0, NaN at S.1111.111 and no infinity."""
+    import numpy as np
+    table = np.empty(256, dtype=np.float32)
+    for byte in range(256):
+        sign = -1.0 if byte & 0x80 else 1.0
+        exponent, mantissa = (byte >> 3) & 15, byte & 7
+        if exponent == 15 and mantissa == 7:
+            table[byte] = np.nan
+        elif exponent == 0:
+            table[byte] = sign * mantissa * 2.0 ** -9
+        else:
+            table[byte] = sign * (1 + mantissa / 8) * 2.0 ** (exponent - 7)
+    return table
+
+
+class HFDirectory:
+    """A Hugging Face safetensors directory read under HF names, FP8 weights decoded times their scale in float32."""
+
+    SIZES = {"F8_E4M3": 1, "BF16": 2, "F16": 2, "F32": 4, "I64": 8}
+
+    def __init__(self, root, max_decoded_bytes):
+        root = Path(root)
+        index = root / "model.safetensors.index.json"
+        files = sorted(set(json.loads(index.read_text(encoding="utf-8"))["weight_map"].values())) if index.exists() else ["model.safetensors"]
+        self.root, self.max_decoded_bytes, self.tensors = root, max_decoded_bytes, {}
+        self.seen, self.files_read, self.largest_decode = set(), set(), 0
+        for file in files:
+            with open(root / file, "rb") as handle:
+                size = int.from_bytes(handle.read(8), "little")
+                header = json.loads(handle.read(size))
+            for name, entry in header.items():
+                if name == "__metadata__":
+                    continue
+                if entry["dtype"] not in self.SIZES or name in self.tensors:
+                    raise ValueError("unsupported or repeated safetensors tensor " + name)
+                begin, end = entry["data_offsets"]
+                shape = tuple(entry["shape"])
+                count = 1
+                for extent in shape:
+                    count *= extent
+                if end - begin != count * self.SIZES[entry["dtype"]]:
+                    raise ValueError("safetensors span disagrees with its shape: " + name)
+                self.tensors[name] = (file, entry["dtype"], shape, 8 + size + begin)
+        self.fp8 = _e4m3_values()
+        shards = {}
+        for name in self.tensors:
+            match = re.fullmatch(r"(.+\.ngram_embedding)\.shard_(\d+)\.weight", name)
+            if match:
+                shards.setdefault(match.group(1), {})[int(match.group(2))] = name
+        if len(shards) > 1:
+            raise ValueError("reference reads one PLE table")
+        self.ple_parts = []
+        for prefix, parts in shards.items():
+            if sorted(parts) != list(range(len(parts))):
+                raise ValueError("PLE table shards are not numbered 0..N-1")
+            # HF concatenates the shards' rows in numeric order and multiplies the rows by the table's one scale.
+            self.ple_parts = [parts[index] for index in range(len(parts))]
+            self.ple_scale = prefix + ".weight_scale"
+
+    def _raw(self, name, first=0, count=None):
+        import numpy as np
+        file, dtype, shape, offset = self.tensors[name]
+        total = 1
+        for extent in shape:
+            total *= extent
+        count = total - first if count is None else count
+        if count * 4 > self.max_decoded_bytes:
+            raise ValueError("decoded span exceeds reference memory limit: " + name)
+        size = self.SIZES[dtype]
+        with open(self.root / file, "rb") as handle:
+            handle.seek(offset + first * size)
+            raw = handle.read(count * size)
+        if len(raw) != count * size:
+            raise ValueError("short safetensors read: " + name)
+        self.files_read.add(file)
+        if dtype == "F8_E4M3":
+            values = self.fp8[np.frombuffer(raw, dtype=np.uint8)]
+        elif dtype == "BF16":
+            values = (np.frombuffer(raw, dtype="<u2").astype(np.uint32) << 16).view(np.float32)
+        elif dtype == "F16":
+            values = np.frombuffer(raw, dtype="<f2").astype(np.float32)
+        elif dtype == "F32":
+            values = np.frombuffer(raw, dtype="<f4").copy()
+        else:
+            return np.frombuffer(raw, dtype="<i8").copy()
+        if not np.all(np.isfinite(values)):
+            raise ValueError("nonfinite stored value: " + name)
+        return values
+
+    def read(self, name, shape):
+        """The F32 values of an HF tensor; an FP8 weight is multiplied by its [128, 128] block scale_inv grid or its one weight_scale."""
+        import numpy as np
+        if name not in self.tensors:
+            raise ValueError("missing safetensors tensor " + name)
+        if self.tensors[name][2] != tuple(shape):
+            raise ValueError("unexpected safetensors tensor shape: " + name)
+        values = self._raw(name).reshape(shape)
+        if self.tensors[name][1] == "F8_E4M3":
+            base = name.removesuffix(".weight")
+            if base + ".weight_scale_inv" in self.tensors:
+                rows, columns = shape
+                grid_shape = ((rows + 127) // 128, (columns + 127) // 128)
+                grid = self._raw(base + ".weight_scale_inv").reshape(self.tensors[base + ".weight_scale_inv"][2])
+                if grid.shape != grid_shape:
+                    raise ValueError("FP8 block scale grid disagrees with its weight: " + name)
+                values = values * np.repeat(np.repeat(grid, 128, axis=0), 128, axis=1)[:rows, :columns]
+            elif base + ".weight_scale" in self.tensors:
+                values = values * self._raw(base + ".weight_scale").reshape(-1)[0]
+            else:
+                raise ValueError("FP8 weight without a scale: " + name)
+        self.largest_decode = max(self.largest_decode, values.nbytes)
+        self.seen.add(name)
+        return np.ascontiguousarray(values, dtype=np.float32 if values.dtype != np.int64 else np.int64)
+
+    def ple_rows(self):
+        rows = [self.tensors[name][2] for name in self.ple_parts]
+        if any(shape[1:] != rows[0][1:] for shape in rows):
+            raise ValueError("PLE table shards differ in width")
+        return sum(shape[0] for shape in rows), rows[0][1]
+
+    def embedding(self, name, ids):
+        """Rows of the PLE table, read from the shards that hold them and multiplied by the table's scale."""
+        import numpy as np
+        if name != "per_layer_token_embd.weight" or not self.ple_parts:
+            raise ValueError("directory holds no PLE table for " + name)
+        flat = ids.detach().cpu().numpy().reshape(-1)
+        total, columns = self.ple_rows()
+        if flat.size and (flat.min() < 0 or flat.max() >= total):
+            raise ValueError("embedding row outside the PLE table")
+        unique, inverse = np.unique(flat, return_inverse=True)
+        if unique.size * columns * 4 > self.max_decoded_bytes:
+            raise ValueError("selected embedding rows exceed reference memory limit")
+        scale = self._raw(self.ple_scale).reshape(-1)
+        if scale.size != 1 or self.tensors[self.ple_parts[0]][1] != "F8_E4M3":
+            raise ValueError("PLE table needs FP8 rows and one scale")
+        per_shard = self.tensors[self.ple_parts[0]][2][0]
+        if any(self.tensors[name][2][0] != per_shard for name in self.ple_parts[:-1]):
+            raise ValueError("PLE table shards before the last differ in rows")
+        packed = np.empty((len(unique), columns), dtype=np.float32)
+        for slot, row in enumerate(unique.tolist()):
+            part = self.ple_parts[row // per_shard]
+            packed[slot] = self._raw(part, (row % per_shard) * columns, columns)
+        self.seen.update(self.ple_parts)
+        return packed * scale[0], inverse.reshape(tuple(ids.shape))
+
+    def labels(self):
+        files = []
+        for file in sorted(self.files_read):
+            path = self.root / file
+            print("hash begin " + file, file=sys.stderr, flush=True)
+            files.append({"file": file, "bytes": path.stat().st_size, "sha256": reference._sha256_file(path)})
+            print("hash end " + file, file=sys.stderr, flush=True)
+        types = {}
+        for name in sorted(self.seen):
+            kind = self.tensors[name][1]
+            types[kind] = types.get(kind, 0) + 1
+        return {"directory": self.root.name, "files": files, "types": types, "source_tensors": len(self.tensors),
+                "decoded_source_tensors": len(self.seen), "largest_decoded_span_bytes": self.largest_decode}
+
+
 class ExpertWeight:
     """HF's original expert loop indexes one decoded expert at a time."""
 
@@ -135,6 +296,14 @@ class ExpertWeight:
             raise ValueError("expert index outside reference configuration")
         count = c.hidden_size * c.moe_intermediate_size
         prefix = "blk.%d." % self.layer
+        if isinstance(owner.source, HFDirectory):
+            base = "model.language_model.layers.%d.mlp.experts.%d." % (self.layer, expert)
+            inner = (c.moe_intermediate_size, c.hidden_size)
+            if self.gate_up:
+                values = np.concatenate([owner.source.read(base + part + "_proj.weight", inner) for part in ("gate", "up")], axis=0)
+            else:
+                values = owner.source.read(base + "down_proj.weight", inner[::-1])
+            return owner.torch.from_numpy(values)
         if self.gate_up:
             gate = owner.source.read(prefix + "ffn_gate_exps.weight", expert * count, count)
             up = owner.source.read(prefix + "ffn_up_exps.weight", expert * count, count)
@@ -177,70 +346,73 @@ class FileReference:
         if max_tokens <= 0 or max_decoded_bytes <= 0:
             raise ValueError("reference limits must be positive")
         self.max_tokens = max_tokens
-        self.source = Shards(paths, max_decoded_bytes)
+        self.source = paths if isinstance(paths, HFDirectory) else Shards(paths, max_decoded_bytes)
+        hf = isinstance(self.source, HFDirectory)
         self.indexer_cuts = None
         c = self.config
         dense = variant == "qwen4"
         P = "qwen4exp."
-        if variant != "qwen4exp" and dense != (self.source.value(P + "feed_forward_length") is not None):
-            raise ValueError("file-exact reference needs a %s GGUF" % variant)
-        if dense:
-            ffn = {"feed_forward_length": c.intermediate_size}
-        else:
-            ffn = {"expert_count": c.num_experts, "expert_used_count": c.num_experts_per_tok,
-                   "expert_feed_forward_length": c.moe_intermediate_size, "expert_shared_feed_forward_length": c.shared_expert_intermediate_size}
-        # A file naming no gate takes the loader's default: silu when dense, else sigmoid.
-        if self.source.value(P + "ssm.output_gate_activation") is None:
-            if gate != ("silu" if dense else "sigmoid"):
-                raise ValueError("HF gate %s disagrees with the GGUF default gate" % gate)
-        elif variant != "qwen4exp":
-            ffn["ssm.output_gate_activation"] = gate
-        expected = {"embedding_length": c.hidden_size, "attention.head_count": c.num_attention_heads,
-                    "attention.head_count_kv": c.num_key_value_heads, "attention.key_length": c.head_dim,
-                    "attention.layer_norm_rms_epsilon": c.rms_norm_eps, "rope.freq_base": c.rope_parameters["rope_theta"],
-                    "rope.dimension_count": int(c.head_dim * c.rope_parameters.get("partial_rotary_factor", 1)), **ffn,
-                    "hyper_connection.count": c.hc_count, "hyper_connection.low_rank": c.hc_lowrank,
-                    "ssm.conv_kernel": c.linear_conv_kernel_dim, "ssm.state_size": c.linear_key_head_dim,
-                    "ssm.group_count": c.linear_num_key_heads, "ssm.time_step_rank": c.linear_num_value_heads,
-                    "ssm.inner_size": c.linear_num_value_heads * c.linear_value_head_dim,
-                    "attention.indexer.head_count": c.indexer_n_heads, "attention.indexer.key_length": c.indexer_head_dim,
-                    "attention.indexer.top_k": c.indexer_budget}
-        for key, value in expected.items():
-            if self.source.value(P + key) != (spec_decode.to_f32(value) if isinstance(value, float) else value):
-                raise ValueError("HF configuration disagrees with GGUF metadata: " + key)
-        if self.source.value(P + "block_count") - self.source.value(P + "nextn_predict_layers", 0) != c.num_hidden_layers:
-            raise ValueError("HF layer count disagrees with GGUF metadata")
-        recurrent = self.source.value(P + "attention.recurrent_layers")
-        interval = self.source.value(P + "full_attention_interval")
-        kinds = recurrent[1][:c.num_hidden_layers] if recurrent is not None else None
-        if interval is not None:
-            if not isinstance(interval, int) or interval <= 0:
-                raise ValueError("invalid GGUF full-attention interval")
-            periodic = [(index + 1) % interval != 0 for index in range(c.num_hidden_layers)]
-            if kinds is not None and kinds != periodic:
-                raise ValueError("GGUF layer kinds contradict full-attention interval")
-            kinds = periodic
-        if kinds != [kind == "linear_attention" for kind in c.layer_types]:
-            raise ValueError("HF layer kinds disagree with GGUF metadata")
-        ratios = self.source.value(P + "attention.compress_ratios")[1][:c.num_hidden_layers]
-        if ratios != [0 if kind == "linear_attention" else c.indexer_compress_ratio for kind in c.layer_types]:
-            raise ValueError("HF compression ratios disagree with GGUF metadata")
-        sections = list(c.rope_parameters.get("mrope_section", [11, 11, 10]))
-        if self.source.value(P + "rope.dimension_sections")[1] != (sections + [0] * 4)[:4]:
-            raise ValueError("HF rotary sections disagree with GGUF metadata")
-        ple_layers = self.source.value(P + "ple.layers", (4, []))[1]
-        ple_ids = list(getattr(c, "ple_layer_ids", None) or ())
-        if len(ple_ids) > 1 or ple_layers != [layer - 1 for layer in ple_ids]:
-            raise ValueError("HF PLE layer IDs disagree with GGUF metadata")
-        if ple_layers:
-            eos = c.eos_token_id[0] if isinstance(c.eos_token_id, list) else c.eos_token_id
-            for key, value in (("ngram_size", c.ngram_size), ("heads_per_ngram", c.heads_per_ngram),
-                               ("conv_kernel", c.ple_conv_kernel_size), ("eos_token_id", eos)):
-                if self.source.value(P + "ple." + key) != value:
-                    raise ValueError("HF PLE configuration disagrees with GGUF metadata: " + key)
-            image = self.source.value(P + "ple.image_token_id")
-            if image is not None and image != config.get("image_token_id"):
-                raise ValueError("HF image token disagrees with GGUF PLE metadata")
+        # A GGUF names its configuration in metadata, which must equal HF's; a directory carries HF's own config.
+        if not hf:
+            if variant != "qwen4exp" and dense != (self.source.value(P + "feed_forward_length") is not None):
+                raise ValueError("file-exact reference needs a %s GGUF" % variant)
+            if dense:
+                ffn = {"feed_forward_length": c.intermediate_size}
+            else:
+                ffn = {"expert_count": c.num_experts, "expert_used_count": c.num_experts_per_tok,
+                       "expert_feed_forward_length": c.moe_intermediate_size, "expert_shared_feed_forward_length": c.shared_expert_intermediate_size}
+            # A file naming no gate takes the loader's default: silu when dense, else sigmoid.
+            if self.source.value(P + "ssm.output_gate_activation") is None:
+                if gate != ("silu" if dense else "sigmoid"):
+                    raise ValueError("HF gate %s disagrees with the GGUF default gate" % gate)
+            elif variant != "qwen4exp":
+                ffn["ssm.output_gate_activation"] = gate
+            expected = {"embedding_length": c.hidden_size, "attention.head_count": c.num_attention_heads,
+                        "attention.head_count_kv": c.num_key_value_heads, "attention.key_length": c.head_dim,
+                        "attention.layer_norm_rms_epsilon": c.rms_norm_eps, "rope.freq_base": c.rope_parameters["rope_theta"],
+                        "rope.dimension_count": int(c.head_dim * c.rope_parameters.get("partial_rotary_factor", 1)), **ffn,
+                        "hyper_connection.count": c.hc_count, "hyper_connection.low_rank": c.hc_lowrank,
+                        "ssm.conv_kernel": c.linear_conv_kernel_dim, "ssm.state_size": c.linear_key_head_dim,
+                        "ssm.group_count": c.linear_num_key_heads, "ssm.time_step_rank": c.linear_num_value_heads,
+                        "ssm.inner_size": c.linear_num_value_heads * c.linear_value_head_dim,
+                        "attention.indexer.head_count": c.indexer_n_heads, "attention.indexer.key_length": c.indexer_head_dim,
+                        "attention.indexer.top_k": c.indexer_budget}
+            for key, value in expected.items():
+                if self.source.value(P + key) != (spec_decode.to_f32(value) if isinstance(value, float) else value):
+                    raise ValueError("HF configuration disagrees with GGUF metadata: " + key)
+            if self.source.value(P + "block_count") - self.source.value(P + "nextn_predict_layers", 0) != c.num_hidden_layers:
+                raise ValueError("HF layer count disagrees with GGUF metadata")
+            recurrent = self.source.value(P + "attention.recurrent_layers")
+            interval = self.source.value(P + "full_attention_interval")
+            kinds = recurrent[1][:c.num_hidden_layers] if recurrent is not None else None
+            if interval is not None:
+                if not isinstance(interval, int) or interval <= 0:
+                    raise ValueError("invalid GGUF full-attention interval")
+                periodic = [(index + 1) % interval != 0 for index in range(c.num_hidden_layers)]
+                if kinds is not None and kinds != periodic:
+                    raise ValueError("GGUF layer kinds contradict full-attention interval")
+                kinds = periodic
+            if kinds != [kind == "linear_attention" for kind in c.layer_types]:
+                raise ValueError("HF layer kinds disagree with GGUF metadata")
+            ratios = self.source.value(P + "attention.compress_ratios")[1][:c.num_hidden_layers]
+            if ratios != [0 if kind == "linear_attention" else c.indexer_compress_ratio for kind in c.layer_types]:
+                raise ValueError("HF compression ratios disagree with GGUF metadata")
+            sections = list(c.rope_parameters.get("mrope_section", [11, 11, 10]))
+            if self.source.value(P + "rope.dimension_sections")[1] != (sections + [0] * 4)[:4]:
+                raise ValueError("HF rotary sections disagree with GGUF metadata")
+            ple_layers = self.source.value(P + "ple.layers", (4, []))[1]
+            ple_ids = list(getattr(c, "ple_layer_ids", None) or ())
+            if len(ple_ids) > 1 or ple_layers != [layer - 1 for layer in ple_ids]:
+                raise ValueError("HF PLE layer IDs disagree with GGUF metadata")
+            if ple_layers:
+                eos = c.eos_token_id[0] if isinstance(c.eos_token_id, list) else c.eos_token_id
+                for key, value in (("ngram_size", c.ngram_size), ("heads_per_ngram", c.heads_per_ngram),
+                                   ("conv_kernel", c.ple_conv_kernel_size), ("eos_token_id", eos)):
+                    if self.source.value(P + "ple." + key) != value:
+                        raise ValueError("HF PLE configuration disagrees with GGUF metadata: " + key)
+                image = self.source.value(P + "ple.image_token_id")
+                if image is not None and image != config.get("image_token_id"):
+                    raise ValueError("HF image token disagrees with GGUF PLE metadata")
         self.head_order = sorted(range(c.linear_num_value_heads),
                                  key=lambda index: (index % c.linear_num_key_heads) * (c.linear_num_value_heads // c.linear_num_key_heads) + index // c.linear_num_key_heads)
         self.vision = None
@@ -283,7 +455,11 @@ class FileReference:
                 for field, key, values in (("layer_multipliers", "layer_multipliers", multipliers),
                                            ("ngram_heads_offsets", "head_offsets", ngram.head_offsets),
                                            ("ngram_heads_vocab_sizes", "head_vocab_sizes", ngram.head_vocab_sizes)):
-                    if self.source.value(P + "ple." + key) != (10, values):
+                    if hf:
+                        stored = self.source.read("model.language_model.layers.%d.ple.ple_embedding.%s" % (i, field), (len(values),))
+                        if stored.tolist() != list(values):
+                            raise ValueError("stored PLE integer vector disagrees with independent HF construction: " + field)
+                    elif self.source.value(P + "ple." + key) != (10, values):
                         raise ValueError("GGUF PLE constants disagree with independent HF construction: " + key)
                     self.ple_buffers["model.layers.%d.ple.ple_embedding.%s" % (i, field)] = values
                 embedding = ngram.ngram_embedding
@@ -300,13 +476,19 @@ class FileReference:
         if self.vision is not None:
             self.vision_state(decode=False)
             self.modules.insert(0, ("visual", self.model.model.visual))
-        if not dense:
+        if not dense and not hf:
             for i in range(c.num_hidden_layers):
                 for name, shape in (("ffn_gate_exps.weight", (c.hidden_size, c.moe_intermediate_size, c.num_experts)),
                                     ("ffn_up_exps.weight", (c.hidden_size, c.moe_intermediate_size, c.num_experts)),
                                     ("ffn_down_exps.weight", (c.moe_intermediate_size, c.hidden_size, c.num_experts))):
                     self._shape("blk.%d.%s" % (i, name), shape)
-        if self.ple_embeddings:
+        if self.ple_embeddings and hf:
+            columns = c.ple_embed_dim // ((c.ngram_size - 1) * c.heads_per_ngram)
+            rows, width = self.source.ple_rows()
+            ngram = self.ple_embeddings[0]
+            if (rows, width) != (ngram.num_embeddings, columns):
+                raise ValueError("HF PLE table geometry disagrees with the directory's shards")
+        elif self.ple_embeddings:
             columns = c.ple_embed_dim // ((c.ngram_size - 1) * c.heads_per_ngram)
             _, table = self.source.tensors["per_layer_token_embd.weight"]
             self._shape("per_layer_token_embd.weight", (columns, table.shape[1]))
@@ -328,6 +510,13 @@ class FileReference:
 
     def _parts(self, name, shape, validate=False):
         import numpy as np
+        if isinstance(self.source, HFDirectory):
+            if ".ple.ple_embedding." in name:
+                return None if validate else np.asarray(self.ple_buffers[name], dtype=np.int64)
+            stored = name if name.startswith("lm_head.") else "model.language_model." + name.removeprefix("model.")
+            if stored not in self.source.tensors or self.source.tensors[stored][2] != tuple(shape):
+                raise ValueError("missing or misshapen safetensors tensor " + stored)
+            return None if validate else self.source.read(stored, shape)
         kind = "plain"
         match = re.fullmatch(r"model\.layers\.(\d+)\.(.+)", name)
         if name == "model.embed_tokens.weight":
@@ -595,7 +784,9 @@ def output_values(torch, logits, input_ids, top=0):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True, type=Path)
-    parser.add_argument("--gguf", required=True, nargs="+", type=Path)
+    weights = parser.add_mutually_exclusive_group(required=True)
+    weights.add_argument("--gguf", nargs="+", type=Path)
+    weights.add_argument("--hf-dir", type=Path, help="a Hugging Face safetensors directory read under HF names, FP8 decoded times its scale")
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--input-ids", help="JSON list of token IDs")
     inputs.add_argument("--input-ids-file", type=Path, help="file containing a JSON list of token IDs")
@@ -636,7 +827,10 @@ def main(argv=None):
         parser.error("input token ID outside configured vocabulary")
     if args.top > vocab:
         parser.error("--top exceeds configured vocabulary")
-    runner = FileReference(args.gguf, config, args.max_tokens, args.max_decoded_mib << 20, attention=args.attention, mmproj=args.mmproj,
+    if args.hf_dir is not None and args.mmproj is not None:
+        parser.error("--hf-dir reads the text model only")
+    source = HFDirectory(args.hf_dir, args.max_decoded_mib << 20) if args.hf_dir is not None else args.gguf
+    runner = FileReference(source, config, args.max_tokens, args.max_decoded_mib << 20, attention=args.attention, mmproj=args.mmproj,
                            indexer_ties=args.indexer_ties)
     torch = runner.torch
     torch.set_num_threads(args.threads)
@@ -668,7 +862,8 @@ def main(argv=None):
                 "experts_implementation": "eager",
                 "operation_mode": "original HF full forward with native logits_to_keep",
                 "nll_scoring": "float64 logsumexp minus next-token logit",
-                "mapping": "tests/spec_decode.py; GGUF V-head order, norm offsets and negative-exp A restored for original HF modules",
+                "mapping": ("safetensors under HF names; FP8 times its block scale_inv or its one scale in float32" if args.hf_dir is not None else
+                            "tests/spec_decode.py; GGUF V-head order, norm offsets and negative-exp A restored for original HF modules"),
                 "mapping_limits": "A_log uses float64 log then float32 rounding; HF exp and norm offset restoration may round",
                 "mapping_roundtrip": runner.mapping_roundtrip,
                 "threads": args.threads, "input_ids": ids[0].tolist(), "last": args.last, "top": args.top, **values,

@@ -136,7 +136,7 @@ def raw_weights(fixture):
 
     add("model.embed_tokens.weight", [VOCAB, width])
     for index in range(LAYERS):
-        layer("model.layers.%d." % index, full_attention(index))
+        layer("model.layers.%d." % index, (index + 1) % config["full_attention_interval"] == 0)
     add("model.norm.weight", [width])
     if not fixture["tied"]:
         add("lm_head.weight", [VOCAB, width])

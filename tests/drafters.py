@@ -334,6 +334,15 @@ def check_dspine_served(target, sidecar, variant, short, context):
         srv.close()
 
 
+def check_stateless(directory):
+    """The DFlash sidecar beside a qwen35 target of full attention alone, which keeps no state, so a history is fed once it has a length, at a context of 1024 that holds a chat of two turns: generate and chat with it print their output without drafts."""
+    spec = dict(next(f for f in qwen35.FIXTURES if f["name"] == "hv3"), name="hv3-full", config={"full_attention_interval": 1, "context_length": 1024})
+    target = qwen35.write_fixture(directory, spec)
+    sidecar = os.path.join(directory, "full-dflash.gguf")
+    fixture_dspine.write_sidecar(sidecar, target, 1, "dflash")
+    common.check_drafts("drafters dflash on a target without state", target, prompt="ababab", drafter=sidecar, chat=True)
+
+
 def run(require=False):
     if common.f32_cache_skip("drafters") or common.tensor_width_skip("drafters"):
         return common.SKIPPED
@@ -352,6 +361,7 @@ def run(require=False):
         check_refusals(directory, embedded, split, side)
         check_draft_models(directory)
         check_drafting_set(directory)
+        check_stateless(directory)
         dspine = max([check_dspine(directory, tool, variant) for variant in fixture_dspine.VARIANTS] + [check_dspine(directory, tool, "dflash2c", "qwen4exp")])
     print("drafters: the MTP block split beside its model drafts as embedded and embedded back, bit for bit, and gives generate, chat, bench and serve "
           "their output without drafts; qwen35 and qwen3 draft models give generate's and chat's; every pairing check, a DFlash drafter and a file cut short refused by name; the drafting set's driver reads generate's lines; the DSpine and DFlash2 sidecars' drafts the reference's beside qwen35 and qwen4exp, logits within %.8f  [ok]" % dspine)

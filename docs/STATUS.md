@@ -88,6 +88,23 @@
     - `pp524` (identical greedy output hash `f7a3991678f628da` across all 9 runs): `M 116.02` `[116.19, 116.02, 115.92]` / `C 115.86` `[115.86, 115.89, 115.83]` / `B 138.55` `[138.97, 138.36, 138.55]` tok/s (**+19.42% vs M, +19.58% vs C, 3/3**); `tg16` `23.36 / 23.35 / 23.28` tok/s.
     - `pp2173` (identical greedy output hash `c47f55b556f776b1` across all 9 runs): `M 116.25` `[116.39, 116.25, 116.24]` / `C 116.26` `[116.26, 116.33, 116.16]` / `B 141.00` `[141.08, 141.00, 140.51]` tok/s (**+21.29% vs M, +21.28% vs C, 3/3**); `tg16` `23.28 / 23.31 / 23.24` tok/s.
 
+## Stage rounds for one sequence alone (2026-12-10, on main 322d131e0)
+
+- **Goal:** stage rounds serve one sequence with no passes in flight, as bench, generate and perplexity run; a server keeps its passes filling the stages and pays the extra crossings for nothing, so `serve --max-seqs 1` takes one stage a device like every other server.
+- **Done:** `split_layers` (`src/model/layer_split.hpp`), the one owner of R, takes `alone` in place of the request count, and `one_sequence` in `src/model/place.hpp` (no slots, at most one decode row) gives it at every `split_layers` call, the CPU experts' call now passing the asked rounds too; a server of any `--max-seqs` and a bench of several sequences take one round, and an asked `--rounds` is still taken. `tests/placement.cpp` (`server_rounds`) fails on main, which gives a server of `--max-seqs 1` the rule's two rounds.
+- **Gates** (Qwen3.8-27B Q8_0, four MI50s, ROCm, `--tensor-width 2 --dtype int8`, 2 rotated rounds, r1 main then branch on renderD128 to 131 at host load 25 to 31, r2 branch then main on renderD132 to 135 at host load 24 to 27; main `0.2.1+g322d131e04fe` sha `f2cf6e8a`, branch `0.2.1+g07dbc2a29cec` sha `465f7a39`): `serve --max-seqs 1` runs 2 stages where main runs 16; serve reply hashes identical in every cell and generate text identical after the 2048- and 17,394-token prompts in all 4 runs. CPU CTest passes 96 of 96, the failing test fails `placement` on its own commit, and the suite's `dead-code`, `docs` and `server` components pass.
+
+  | cell | main r1 / r2 | branch r1 / r2 | change (mean) |
+  |---|---|---|---|
+  | `--max-seqs 1` time to first token, 2048-token prompt (ms) | 3066.3 / 3410.8 | 2375.7 / 2399.6 | -26.3% |
+  | `--max-seqs 1` time to first token, 17,394-token prompt (ms) | 19149.0 / 19295.6 | 16122.1 / 16244.7 | -15.8% |
+  | `--max-seqs 1` one request decode (tok/s) | 45.6 / 44.5 | 46.6 / 47.1 | +4.0% |
+  | default `--max-seqs`, one request decode (tok/s, control, 2 stages both) | 47.4 / 46.3 | 46.7 / 46.4 | -0.6% |
+  | default `--max-seqs`, 4 requests total decode (tok/s, control) | 159.4 / 161.0 | 157.8 / 159.4 | -1.0% |
+
+- **Left:** lands by fast-forward in the next landing stack.
+- **Gotchas:** bench, generate and perplexity keep the rounds rule, where one request's prompt runs faster at R above 1 (Contiguous stages for servers, below).
+
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
 
 - **Goal:** stop non-overlapping device-to-device copies (`Model::save()` recurrent state saves during verify and Layer 0 PLE table copies) from splitting decode HIP graph runs, propagate `asked_` across flushed tensor-group peers so rank 1 does not trigger a spurious second first-chunk flush mid-layer, and raise `kFirstChunk` from 8 to 32 so Chunk 0 and ~22-op MTP draft steps stay in cached HIP graphs.

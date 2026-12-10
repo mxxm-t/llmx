@@ -573,6 +573,9 @@ inline size_t fitted_rows(const PlacementRequest& request) {
 // The rows of the replies' arena a server keeps beside its passes' above one pass in flight: its generated tokens' and a verify's drafts (Scheduler, Model::reserve_passes).
 inline size_t reply_rows(const PlacementRequest& request) { return request.slots > 1 ? request.decode_rows + request.draft_rows : 0; }
 
+// Whether the split runs one sequence with no passes in flight (bench, generate, perplexity), the one caller the stage rounds rule serves (split_layers); a server of any --max-seqs and a batched bench take one round.
+inline bool one_sequence(const PlacementRequest& request) { return !request.slots && request.decode_rows < 2; }
+
 
 // The backends and names put in the permutation the listing's first backend picks (Backend::member_order), which forms the groups and orders their members (docs/TENSOR-SPLIT.md, section 4.1).
 inline void order_members(std::vector<backend::BackendPtr>& backends, PlacementRequest& request, size_t summed) {
@@ -823,7 +826,7 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
                                 throw std::runtime_error("a KV buffer of " + std::to_string(n) + " bytes passes " + device.name + "'s largest allocation of " +
                                                          std::to_string(*device.allocation_limit) + " bytes");
                 split_layers(fp, group_budgets(budgets, request.width, sum_width(plan)), rows, request.shares, host_room,
-                             std::max<size_t>(1, request.slots), logits, reply_rows(request), request.rounds, request.decode_rows);
+                             std::max<size_t>(1, request.slots), logits, reply_rows(request), request.rounds, one_sequence(request));
                 return true;
             } catch (const std::runtime_error& e) {
                 why = e.what();
@@ -1307,7 +1310,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             try {
                 selected = split_layers(lookup_footprint(), group_budgets(budgets, request.width, sum_width(plan)), fitted_rows(request), request.shares,
                                         host_room, std::max<size_t>(1, request.slots), request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt,
-                                        reply_rows(request), request.rounds, request.decode_rows);
+                                        reply_rows(request), request.rounds, one_sequence(request));
                 return true;
             } catch (const std::runtime_error& e) {
                 selected.reset();
@@ -1498,7 +1501,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             if (unbounded)
                 for (DeviceBudget& b : at) b.bytes.reset();
             return split_layers(fp, at, rows, request.shares, room, request.slots, request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt,
-                                reply_rows(request), request.rounds, request.decode_rows);
+                                reply_rows(request), request.rounds, one_sequence(request));
         };
         auto fit = [&] {
             try {
@@ -1563,7 +1566,8 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             reserve_slot(fp, weights, plan, request);
             fp.host_state = backend::size_add(fp.host_state, host_experts);
             const LayerSplit split = split_layers(fp, one, fitted_rows(request), request.shares, room, request.slots,
-                                                  request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt, reply_rows(request));
+                                                  request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt, reply_rows(request),
+                                                  request.rounds, one_sequence(request));
             place.expert_slots = cached_slots(weights, plan, request, split, one);
         }
         placed.placement = std::move(place);

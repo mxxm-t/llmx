@@ -48,6 +48,7 @@ backends its caller made. It reads the plan
   and `drafter`, the file's embedded drafter planned and loaded
   with the model), and the placed model with its split's description and the
   KV tokens its fitted checkpoint slots took from the budget.
+- `one_sequence(request)`: whether a split runs one sequence with no passes in flight (`slots` 0 and `decode_rows` below 2), the one case `split_layers` takes the stage rounds rule for; every call of it passes this (docs/MULTI-DEVICE.md, Placement and balance).
 - `settle(budgets, backends, names, settled, level = false)`: a fit the devices' free
   memory falls short of, a split's placement or a KV budget, tried
   again every `kSettleWait` (250 ms), up to `kSettleReads` (120) reads, each

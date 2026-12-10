@@ -19,6 +19,7 @@ import perf
 import tokenizer
 import perplexity
 import f32
+import bench_parity
 import safetensors_dir
 import int8
 import half_weights
@@ -165,6 +166,7 @@ def main():
                   ("tokenizer", tokenizer.run),
                   ("perplexity", perplexity.run),
                   ("f32", f32.run),
+                  ("bench-parity", bench_parity.run),
                   ("safetensors", safetensors_dir.run),
                   ("half-weights", lambda: half_weights.run(require=args.require_tools)),
                   ("bf16-tile", bf16_tile.run),

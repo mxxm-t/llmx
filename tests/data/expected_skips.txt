@@ -31,6 +31,7 @@ rocm-width2 | always | inkling2 | do not split whole at tensor width 2 | a fixtu
 rocm-width2 | always | image | do not split whole at tensor width 2 | a fixture a group refuses
 rocm-width2 | always | drafters | do not split whole at tensor width 2 | a fixture a group refuses
 rocm-width2 | always | shards | do not split whole at tensor width 2 | a fixture a group refuses
+rocm-width2 | always | bench-parity | do not split whole at tensor width 2 | a fixture a group refuses
 
 # CTest: what is skipped.
 ctest-cpu,ctest-rocm | always | server-resume-device | no Vulkan device, device cases skipped | its device half is Vulkan's; ctest-vulkan runs it

@@ -1,0 +1,103 @@
+name: Bug report
+description: A crash, an error, a wrong answer or a slowdown
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting. Paste real commands and real output; we can only fix what we can reproduce.
+        If an AI tool helped write this report, say so at the end and check that every command and output below is copied from your terminal, not retyped or summarized.
+
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What went wrong, and what you expected instead.
+      placeholder: "After about 300 tokens the reply turns into repeated text. Expected a normal answer."
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: llmx version
+      description: The full line printed by `llmx --version`.
+      placeholder: "llmx 0.3.0+g0ef64fceaf63 numerics 26889a25804248f9"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: build
+    attributes:
+      label: Where llmx came from
+      options:
+        - Release download (zip or tarball)
+        - Nightly pre-release
+        - Docker image
+        - Built from source (say the commit below if --version shows .dirty)
+    validations:
+      required: true
+
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact command you ran, with every flag.
+      render: shell
+      placeholder: "llmx generate Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf --file prompt.txt -n 256 --device rocm:0,rocm:1 --tensor-width 2"
+    validations:
+      required: true
+
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The full output, or the end of it with the error. Add `--verbose` if the command takes it.
+      render: text
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    attributes:
+      label: Model
+      description: File name and where it came from (Hugging Face repo link, revision if you know it).
+      placeholder: "Qwen4-35B-A3B-Q8_0 from https://huggingface.co/<org>/<repo>"
+    validations:
+      required: true
+
+  - type: input
+    id: hardware
+    attributes:
+      label: Hardware and system
+      description: CPU, GPU model and count, driver or ROCm/CUDA version, operating system.
+      placeholder: "2x MI50 32 GB, ROCm 7.2.1, Ubuntu 24.04, EPYC 7262"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: often
+    attributes:
+      label: How often
+      options:
+        - Every time
+        - Sometimes
+        - Once
+    validations:
+      required: true
+
+  - type: textarea
+    id: tried
+    attributes:
+      label: Already tried (optional)
+      description: "Anything that changes the result helps us most: another device, `--kernels generic`, `--numerics exact`, a smaller model, an older version."
+    validations:
+      required: false
+
+  - type: input
+    id: ai
+    attributes:
+      label: AI tool used for this report (optional)
+      description: Name and version, or leave empty.
+    validations:
+      required: false

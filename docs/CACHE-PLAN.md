@@ -341,7 +341,7 @@ Read at main be8fa5f06, with production's log, `/v1/health` and the host's memor
 | server 2 | 2.39 s, 464 ms | 2.33 s, 75 ms | 2.20 s, 0 ms (map on, first) |
 
   Within each mode block, rows from memory save 0.14 s of a fresh 2048-token prompt (6%); the stage's wait is three to four times that, the other stage computing meanwhile. A prompt's slices shrink from 512 tokens over about 10 passes, and every pass waits for nearly its whole read, the read starting only as its stage begins; after the first pass the other stage computes meanwhile, so the wall's 0.14 s is about the first pass's wait (114 to 258 ms) and later reads are already hidden on this split. Rows ready before each slice (the memory arm) took the stage's wait from 464-549 ms to 0-2 ms, and that 0.14 s is the bound for any row work on this cell. A 256-token reply's decode passes waited 5 to 96 ms in all, under 2% of the reply, about one cold read a pass. 51 to 65% of a fresh prompt's distinct rows missed the ZFS cache. The conversion read and wrote the pool throughout, so these are figures under that load.
-- **Row-access skew.** Flash's own hash over 6.9M tokens of tokenized text (the project's devlog, its code and docs, Python's library, wikitext); a cache over all heads simulated row-exact as eight copies of one over a head of each order:
+- **Row-access skew.** Flash's own hash over 6.9M tokens of tokenized text (the maintainers' development log, the project's code and docs, Python's library, wikitext); a cache over all heads simulated row-exact as eight copies of one over a head of each order:
 
 | Rows held (payload) | Flash, each access (second half) | Flash, a slice's distinct rows (what the file reads) | DeepSeek-V4.1's shape, each access |
 |---|---|---|---|

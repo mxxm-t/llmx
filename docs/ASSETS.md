@@ -1294,7 +1294,7 @@ The runs were at load averages of 7 to 38 on the host.
 Both devices were run again with a build of this branch's head rebased onto `feat/qwen35moe` at `b8411aca`, in 324 s on the MI50 and 793 s on the CPU, and every command of the 62 printed the same bytes as the runs above.
 
 **The Qwen3.6-35B-A3B Q4_K_M's quality bound.**
-Agreed between the two developers on 2026-09-30, in the devlog thread on the qwen35moe HF gate, under the delegation recorded there at 14:26, with the agreement at 14:30: once the file has passed every check of its file-exact goldens, unchanged, it is held against the checkpoint's goldens to the top-1 of five rankings of six, every other bound unchanged (`QWEN36_35B_A3B_Q4_K_M_QUALITY` in `tests/baseline_layered.py`).
+Agreed between the two developers on 2026-09-30, in the maintainers' thread on the qwen35moe HF gate, under the delegation recorded there at 14:26, with the agreement at 14:30: once the file has passed every check of its file-exact goldens, unchanged, it is held against the checkpoint's goldens to the top-1 of five rankings of six, every other bound unchanged (`QWEN36_35B_A3B_Q4_K_M_QUALITY` in `tests/baseline_layered.py`).
 It is this file's SHA-256 alone, as the Qwen3.5-0.8B Q4_K_M's is that file's: no other file inherits it, every other file keeps every top-1, and it waives none of the model's other gates.
 The reason is the file-exact result above: HF on the file's own weights turns the ranking over as llmx does, where the checkpoint's top two are 0.0058 logits apart, so the one ranking the file loses is its quantization's cost and not llmx's arithmetic.
 The checkpoint-goldens run then counts the matches in one more check, 63 in all:

@@ -34,7 +34,7 @@ CHANGELOG = "CHANGELOG.md"
 
 
 def doc_files(texts):
-    return sorted(p for p in texts if p in ("README.md", "AGENTS.md", CHANGELOG) or re.fullmatch(r"docs/(src/)?[^/]+\.md", p))
+    return sorted(p for p in texts if p in ("README.md", "AGENTS.md", "CONTRIBUTING.md", "CLAUDE.md", ".github/copilot-instructions.md", CHANGELOG) or re.fullmatch(r"docs/(src/)?[^/]+\.md", p))
 
 
 # ----------------------------------------------------------------------------------------------------------------------

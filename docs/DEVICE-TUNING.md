@@ -15,7 +15,7 @@ Profile before changing a hot path and keep the trace: the rocm-perfetto-profile
 ### Source keys (2026-11-23)
 
 Sources are abbreviated in the sections below.
-D:N is line N of the shared devlog `collab/llmx/devlog.md`, A:N line N of its archive `devlog-archive-20261120.md`, and I:N line N of the ideas ledger `collab/llmx/ideas.md`, all on the rig under `<work>/`.
+D:N is line N of the maintainers' shared development log, A:N line N of its archive, and I:N line N of their ideas ledger; none of the three is part of this repository.
 A bare stream name such as keff33 is that stream's directory there (its `handoff.md` and `out/`); a hex string is an llmx commit.
 Percent of HBM always names its denominator: the MI50's nominal 1024 GB/s, or a measured read ceiling.
 
@@ -112,7 +112,7 @@ Percent of HBM always names its denominator: the MI50's nominal 1024 GB/s, or a 
 ### CPU (Ryzen 7 5800X, AVX2)
 
 About 50 GB/s; DOT_ROWS is the fused kernel's width, not a tunable; no software prefetch on sequential weight streams ([backends-cpu](src/backends-cpu.md)).
-On the rig host, `CpuBackend::moe_step` read about 27 GB/s at host load 20 (A:19587).
+On the maintainers' MI50 machine, `CpuBackend::moe_step` read about 27 GB/s at host load 20 (A:19587).
 
 ## Radeon AI PRO R9700 (gfx1201), measured 2026-11-28
 
@@ -701,14 +701,14 @@ In one translation unit, an unrelated edit moves the hot path: unused-function p
 The band depends on where the edit is: an end-of-file probe in cpu_backend.hpp moved -1.16 to +0.63%, a four-line edit in Tokenizer::decode -3.13 / -2.17 / -3.09%.
 Those cells are in `docs/benchmarks/code-read-20260921/`; perturb the same file as the change, as the Principles of [AGENTS](../AGENTS.md) say.
 Build identity alone moved 0.6B prefill -8.03% against -0.08% with both arms built from detached worktrees; build both arms the same way and record `--version`.
-On the rig, run ABCCBA with a same-file layout control and treat a 1-4% move as inside the band (D:2177).
+On a multi-card machine, run ABCCBA with a same-file layout control and treat a 1-4% move as inside the band (D:2177).
 
 ### Contention
 
 tools/ab_runner.py flags a pair when either arm's whole-run CPU exceeds the session median by 25%, never drops it, and advances on mean and median paired ratio at least 0.97 with baseline wins under the binomial 5% threshold.
-On the rig, host load of 20-70 swamped 0.15-0.3 ms effects (37.5 vs 51.6 tok/s from a 1 s stall, D:665); wrap timed blocks in arc-cap.sh and log load, clocks and card activity in every arm.
+Host load of 20-70 swamped 0.15-0.3 ms effects (37.5 vs 51.6 tok/s from a 1 s stall, D:665); wrap timed blocks in arc-cap.sh and log load, clocks and card activity in every arm.
 Timing runs at default clocks; a 2 ms idle drops the next call 22%, so warm up and run sustained blocks.
-The rig timing cores 12-15 are SMT siblings of cores 4-7, so load on cores 0-11 reaches a timed run: 27B Q8_0 int8 tg256 at tw4 fell from 71.58-71.79 tok/s quiet to 68.22 under eight nice-19 compiles, as host issue per token rose from 9.3 to 14.1 ms (sums97, D:18041).
+On the maintainers' machine the timing cores 12-15 are SMT siblings of cores 4-7, so load on cores 0-11 reaches a timed run: 27B Q8_0 int8 tg256 at tw4 fell from 71.58-71.79 tok/s quiet to 68.22 under eight nice-19 compiles, as host issue per token rose from 9.3 to 14.1 ms (sums97, D:18041).
 
 ### Microbenchmark harnesses
 
@@ -718,7 +718,7 @@ In the tree:
 - llmx-moe-kernel-bench (tools/moe_kernel_bench.cpp) and tools/decode_probe.cpp;
 - tools/sums_vs_reference.py for llmx sums against RCCL, and tools/ab_runner.py for paired end-to-end arms.
 
-On the rig, as records:
+On the maintainers' machine, as records:
 - keff rw*.hip arms with mk*.py, go*.sh and a predeclared rule*.txt; keff1 r.sh and vgt.sh (VGPR, LDS, scratch);
 - bypass20/23/25 mb1, mb2 and mb4a.hip (read arms); bypass31 lp.cpp (launch floors); cuts27 hl2.sh (slope and intercept fit); cuts22 ds7 (code eviction);
 - inkgpu13 mb/go.sh (routed planes with bitdiff); sums29 lk probe and limits2 kernel_sum_ceiling; vksum43 probe/dfloor.cpp;
@@ -1022,7 +1022,7 @@ Scores, with the constants in `tools/speed_matrix.py` (proposed 2026-11-28, to b
 - Alerts are one line a stream, `covmat-TYPE-FAMILY-PHASE-BACKEND-GPU`, with its worst cell and how many cells fall short, at most 20 lines (`--limit`); a device whose identity matches no `tuned_devices` row in `backends/device_profile.hpp` runs on the profile defaults and alerts as `covmat-profile-BACKEND-GPU`, and `speed_matrix.py profiles` lists each device's row.
 - A drop: slower than the median of the last `HISTORY` nights by more than `DROP` or `DROP_MAD` times their median deviation, on two nights running, so one slow night neither alerts nor rebases.
 
-Where it runs, on the rig: `coordcl/covmat/nightly.sh` from cron in the early morning, one single-card hold of at most 25 minutes per backend and model, so waiting tickets run between chunks; `stream-watch.sh` prints every alert whose stream (`covmat-TYPE-CLASS-BACKEND-GPU`) has no ledger row; the landing gate reruns the families a diff reaches (`speed_matrix.py families`) on base and head interleaved and fails on `compare`.
+Where it runs: a nightly job on the maintainers' test machine, one single-card hold of at most 25 minutes per backend and model; the landing gate reruns the families a diff reaches (`speed_matrix.py families`) on base and head interleaved and fails on `compare`.
 The `docs` component's `matrix` check fails a generated table older than 14 days or older than the last commit touching a kernel path it covers (`docs/TESTS.md`, Suite components), so the table below is regenerated by `speed_matrix.py table` at each landing that touches a kernel.
 A decode cell (one row) runs behind a spacer and takes the wall net of the spacer's own blocks; under `NOISE_FIXED` launches that difference is noise (R9700 0.6B: -0.4 to 3.2 us for 2-4 MB products), so such cells are listed but not scored.
 Synthetic blocks are random bytes whose halves are finite fp16, so a K-quant's sub-scales are random; the kernel column shows which path ran.

@@ -3,6 +3,12 @@
 Guidance for AI agents (and humans) working in this repo. Read this before
 making changes.
 
+## Outside contributors and AI agents
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) first; it says what you run and what the maintainers run.
+The Merge gates below, gate pushes, Radeon VII and MI50 runs, STATUS landing records and the fast-forward landing are maintainer steps.
+Run what your hardware allows, say in the pull request what you could not run, and open an issue when a step needs a decision, such as a new architecture's design page and reference choice.
+
 ## What this is
 
 **llmx** - a ground-up, dependency-free LLM inference runtime. It reads/writes
@@ -256,6 +262,8 @@ matters: **each layer depends only on the layers below it** -
 | `cli/`       | thin argument parsing + dispatch               |
 
 ## Starting a feature
+
+Outside contributors: open an issue first and see [CONTRIBUTING.md](CONTRIBUTING.md); the STATUS block, branch landing and gates below are the maintainers' side.
 
 A fresh agent (or human) can jump straight into a feature by reading, in order:
 1. `AGENTS.md` - this file: what the project is, how to build and verify.

@@ -163,7 +163,7 @@
   Device time a token is 1.8% below main in every round (-68 to -314 us) against the control's -0.9% (-41 to -174 us), and 0.85% below the control (3 of 4 rounds), which matches the route saving but is the size of the layout band, so the route kernel's own time is the resolved figure.
   An earlier whole-token tok/s A/B on renderD136+137 moved main's tg128 from 100.6 to 137.7 tok/s between rounds and could not resolve 1%.
 - **Left:** nothing for this change; it landed with the landing stack land-20261209, whose gates are recorded there (Landing stack land-20261209, below).
-- **Gotchas:** one value with low bits in the router or the row gate keeps `llmx_moe_step_route_j4` for good; whole-token tok/s on the rig cannot see a 1% change, so time a decode kernel of this size by its device time in `bench --profile`.
+- **Gotchas:** one value with low bits in the router or the row gate keeps `llmx_moe_step_route_j4` for good; whole-token tok/s on the test machine cannot see a 1% change, so time a decode kernel of this size by its device time in `bench --profile`.
 
 ## Barrier-free 4-kernel Q8_0 hyper-connection path for 16 to 128 columns (2026-12-09, branch perf/hc-q8-wide-rows on perf/hc-q8-overlap-rows 3a89c3eb1; landed with land-20261209 by fast-forward)
 
@@ -243,7 +243,7 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 
 ## backend-rocm busy times under host load (2026-11-25, branch tests/busy-wait-calibration on main 63657ff21; landed with land-20261209 by fast-forward)
 
-- **Goal:** `busy_times` in `tests/backend_rocm.cpp` stops failing under host load: on the rig at load about 50 it held the reader 0.033 ms behind only 34.5 ms of the sender's copies against its 45 ms floor.
+- **Goal:** `busy_times` in `tests/backend_rocm.cpp` stops failing under host load: on the test machine at load about 50 it held the reader 0.033 ms behind only 34.5 ms of the sender's copies against its 45 ms floor.
 - **Done:** the cause is the calibration, not the device: the device starts on held copies at the 8th op and every 64th, so a host descheduled between flushes leaves the device idle inside a submission's span, which `busy_ms` counts; one calibration batch read about 0.248 ms a copy against 0.171 ms, and the 201 copies it chose held the sender 34.5 ms. The test now keeps the least time per copy it sees and retries the setup (sender held 45 ms, wall at least 0.9 of it) up to four times, rescaling the count from a short run; the reader's own time under 10 ms is required on every attempt. Test-only, no runtime change, so there is no failing-first commit; the flake cannot be forced on demand.
 - **Left:** nothing for this change; it landed with the landing stack land-20261209, whose gates are recorded there (Landing stack land-20261209, below).
 - **Gotchas:** none.

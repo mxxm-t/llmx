@@ -25,7 +25,7 @@ Constants (docs/DEVICE-TUNING.md, Device limits, MI50 gfx906 under ROCm):
 | Small dependent kernel | about 7 us each in a decode token (27B: 3.55 ms over about 480 non-product launches; Inkling: 10.2 ms over about 1540) | fitted below |
 | Topology | renderD128-131 one complex, 132-135 another, 136 and 137 alone | the test rig |
 
-Widths 8 and 10 cross root complexes on this rig; their sums are extrapolated (about 33-40 us at 5120 floats), not measured.
+Widths 8 and 10 cross root complexes on this machine; their sums are extrapolated (about 33-40 us at 5120 floats), not measured.
 
 ## 2. Microbenchmarks against the model (2026-11-27)
 
@@ -198,7 +198,7 @@ Count, real routing:
 ## 3. Per op class: does N help? (crossover N, best split per phase)
 
 From section 2, the shapes in the GGUF files (`<work>/split2/m*.txt`) and the model.
-"Crossover" is the N past which adding cards stops making that op faster on this rig.
+"Crossover" is the N past which adding cards stops making that op faster on this machine.
 
 ### 3.1 Per op, measured (decode unless named, us a call or a layer)
 

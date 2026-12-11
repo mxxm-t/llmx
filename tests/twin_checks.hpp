@@ -1440,7 +1440,9 @@ struct Bits {
                         const RowRun tail[1] = {{1, rows}};
                         launches(g);
                         g.matmul(wt, {xb.get(), (rows - 1) * nin}, {y1.get(), 0}, nin, nout, 1, {tail, 1}, Dtype::bf16);
-                        require(launches(g).count("llmx_bf16_tile_bf16") == 1, "a " + at + " prompt's one-row tail takes the BF16 tile");
+                        // A run of extent 1 is a prompt of one row, which takes the one-tile decode columns as its call without runs does.
+                        const auto tail_ran = launches(g);
+                        require(tail_ran.count(prompt) == 1 && (rows > 1 || tail_ran.size() == 1), "a " + at + " prompt's one-row tail takes " + (rows == 1 ? "the one-tile decode columns alone" : "the BF16 tile"));
                         require(std::memcmp(read(g, *y1, nout).data(), all.data() + (rows - 1) * nout, nout * 4) == 0, "a " + at + " prompt's one-row tail has its row's bits");
                     }
                 }

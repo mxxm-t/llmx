@@ -1696,6 +1696,28 @@ def check_tool_calls_real(model):
         srv.close()
 
 
+def check_long_lookup(model, excerpt):
+    """A reply that copies its prompt, served with lookup drafts of up to 127 tokens of which a pass verifies 63, gives generate's greedy text without drafts and with the same drafts, and drafts are fed and kept.
+    How deep they go follows the passes' measured times, so server-spec's unpriced long-draft case holds the drafts past the 63rd."""
+    # Twice the excerpt and the start of a third copy: the reply goes on copying, so its lookups find long drafts.
+    prompt = excerpt + "\n\n" + excerpt + "\n\n" + excerpt[:excerpt.rfind(" ", 0, 300)]
+    n, flags = 512, ["--drafter", "lookup", "--draft-max", "127"]
+    srv = Server(model, *flags)
+    try:
+        status, reply = srv.post("/v1/generate", {"prompt": prompt, "max_tokens": n, "temperature": 0})
+        assert status == 200, reply
+        positions = srv.wait(lambda h: h["requests"]["now"]["active"] == 0, "the lookup request stayed active")["drafting"]["since_start"]["by_position"]
+    finally:
+        srv.close()
+    plain = cli_greedy_text(model, prompt, n)
+    assert reply["text"] == plain, (reply["text"], plain)
+    drafted = cli_greedy_text(model, prompt, n, flags)
+    assert drafted == plain, (drafted, plain)
+    kept = sum(row["kept"] for row in positions)
+    assert 0 < len(positions) <= 127 and kept > 0, positions
+    return len(positions), kept
+
+
 def check_context_overflow_real(model, excerpt):
     """The same on the real model, whose template ends every turn with the tokenizer's end token, on a pool of 2048 tokens: a chat that grows past it keeps answering, its cuts at turn ends, and the turn after a cut reuses what the cut turn read, the cut being at the same message; a text prompt in the chat format is cut at a turn end with its leading turn kept.
     The pool is that large so that a kept window is past 449 tokens, where a device's tile takes one split whatever the length and a follow-up may fork the rows."""
@@ -3282,6 +3304,9 @@ def run(require=False):
               % (os.path.basename(real), arguments, answer[:80]))
         cuts = check_context_overflow_real(real, excerpt)
         print("server: %s, a chat past a 2048-token pool with --context-overflow shift cut by %s messages at turn ends, the turn after a cut reusing it, and a text prompt in the chat format cut at a turn end  [ok]" % (os.path.basename(real), cuts))
+        fed, kept = check_long_lookup(real, excerpt)
+        print("server: %s, a copying reply with lookup at --draft-max 127 is generate's greedy text with and without drafts, drafts fed to position %d and %d kept  [ok]"
+              % (os.path.basename(real), fed, kept))
         check_uncapped(real)
         check_paused_prefill(real)
         turns = check_conversation(real, excerpt)

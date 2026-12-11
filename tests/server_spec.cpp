@@ -365,6 +365,37 @@ void columns_to_likelier(const Make& plain, const Make& drafting, const bpe::Tok
     std::cout << "server-spec: " << what << ": B kept " << own_both << " of its own drafts beside A against " << own_solo << " alone, A kept " << a_kept << std::endl;
 }
 
+// A host proposer that drafts the next tokens of one request's reply alone, so its verifies keep every draft.
+struct Oracle final : infer::spec::Proposer {
+    std::vector<uint32_t> prompt;
+    Reply reply;
+    void draft(infer::Sequence*, const std::vector<uint32_t>& h, size_t k, std::vector<uint32_t>& out, const infer::spec::ImageRows& = {}) override {
+        out.clear();
+        if (h.size() < prompt.size() || !std::equal(prompt.begin(), prompt.end(), h.begin())) return;
+        for (size_t i = h.size() - prompt.size(); i < reply.size() && out.size() < k; ++i) out.push_back(reply[i].id);
+    }
+    bool on_device() const override { return false; }
+};
+
+// One request at --draft-max 127 on marks of 64 rows: a draft longer than a pass verifies goes on in the next pass after one that kept every draft, so drafts past the 63rd are fed and kept, and the reply is its reply alone.
+void long_draft(const Make& plain, const Make& drafting, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const std::string what = "Q8_0 with a host proposer at 127 drafts over passes of 63";
+    const Req r{prompt_of(3, 40, vocab), 300};
+    Oracle proposer;
+    proposer.prompt = r.prompt;
+    {
+        auto model = plain(4096, 0);
+        proposer.reply = serve(*model, tok, 1, {{r}}).back();
+    }
+    require(proposer.reply.size() > 128, what + ": the reply alone has " + std::to_string(proposer.reply.size()) + " tokens");
+    server::Scheduler::Stats stats;
+    auto model = drafting(4096, 0);
+    same(proposer.reply, serve(*model, tok, 1, {{r}}, &stats, 1, 0, &proposer, 127).back(), what);
+    const size_t past = stats.kept.size() > 63 ? std::accumulate(stats.kept.begin() + 63, stats.kept.end(), size_t(0)) : 0;
+    require(stats.drafted.size() > 63 && past > 0, what + ": drafts fed to position " + std::to_string(stats.drafted.size()) + ", " + std::to_string(past) + " kept past the 63rd");
+    std::cout << "server-spec: " << what << ": " << total(stats.kept) << " of " << total(stats.drafted) << " drafts kept, " << past << " past the 63rd" << std::endl;
+}
+
 // A wide CPU backend that runs `hook` as the model submits its work (Hooked), so a case acts while a pass is in flight.
 struct WideHooked : Hooked {
     WideHooked() { set_threads(1); }
@@ -1195,6 +1226,7 @@ int main(int argc, char** argv) {
             against_alone(plain, deep, lookup, q8_tok, 4096, 3, 3, reqs, "Q8_0 with lookup at 63 drafts over three CPUs at three passes", false, false,
                           infer::spec::kVerifyRows - 1);
         }
+        long_draft(on(q8, [] { return cpus(1); }), on(q8, [] { return wide(1); }, 8, 0, 4, infer::spec::kVerifyRows), q8_tok, q8_vocab);
         const gguf::GGUFModel hybrid = served_hybrid(kHybrid, true);
         const bpe::Tokenizer hybrid_tok(hybrid);
         const uint32_t hybrid_vocab = (uint32_t)kHybrid.vocab;

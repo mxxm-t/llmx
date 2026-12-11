@@ -251,9 +251,8 @@ def check_usage_errors():
                        (["bench", "--size", "48"], "bench"), (["bench", "--p", "0"], "bench"), (["bench", "--depth", "-1"], "bench"),
                        (["bench", "--load-mode", "auto"], "bench")):
         usage_error(args, page)
-    # serve verifies a reply's drafts in one pass, so it refuses more drafts than a pass checks, which generate and chat verify over several.
-    usage_error(["serve", model, "--draft-max", "64"], "serve", "--draft-max: '64' is not a whole number from 1 to 63")
-    for command in (["generate", model, "a"], ["chat", model]):
+    # generate, chat and serve take one bound, verifying a draft longer than a pass checks over several.
+    for command in (["generate", model, "a"], ["chat", model], ["serve", model]):
         usage_error(command + ["--draft-max", "1024"], command[0], "--draft-max: '1024' is not a whole number from 1 to 1023")
     # --draft-max sizes a drafter's drafts, so a line that names no drafter, or only off, is refused rather than ignored.
     for command in (["generate", model, "a"], ["chat", model], ["serve", model, "--no-auth"], ["bench", "--model", model]):

@@ -3966,7 +3966,7 @@ function renderLookupStorage(raw) {
     const size = value => Number.isSafeInteger(value) && value >= 0 ? bytes(value) : 'Unavailable';
     const type = typeof lookup?.type === 'string' && lookup.type ? lookup.type : 'Unavailable';
     const headline = element('div', 'lookup-item-head');
-    const location = lookup?.storage === 'file' ? 'File-backed' : lookup?.storage === 'device' ? 'Backend storage' : 'Storage unavailable';
+    const location = lookup?.storage === 'file' ? 'File-backed' : lookup?.storage === 'host' ? 'Host memory' : lookup?.storage === 'device' ? 'Backend storage' : 'Storage unavailable';
     headline.append(element('strong', '', location));
     const logicalSize = element('div', 'big lookup-size', size(lookup?.bytes));
     logicalSize.append(element('span', 'unit', 'Logical size'));
@@ -3978,6 +3978,8 @@ function renderLookupStorage(raw) {
     const members = ids === null ? 'Unavailable' : ids.length ? ids.map(id => deviceNames.get(id) || ('Backend ' + id)).join(' + ') : 'None';
     if (lookup?.storage === 'device') {
       item.append(element('span', '', 'Stored in backend allocation(s): ' + members));
+    } else if (lookup?.storage === 'host') {
+      item.append(element('span', '', 'Held in host memory; row upload backends: ' + members));
     } else if (lookup?.storage === 'file') {
       item.append(element('span', '', 'Row upload backends: ' + members));
     } else {

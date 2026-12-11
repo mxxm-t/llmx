@@ -7,6 +7,7 @@ Each release's notes on the [releases page](https://github.com/mxxm-t/llmx/relea
 Each entry is one short line that links the doc explaining it; reasons, flags and figures belong there ([RELEASE](docs/RELEASE.md#the-changelog)).
 
 ## [Unreleased]
+- Report `device`, `host`, or `file` lookup storage in `/v1/health`, `generate --verbose`, and `bench --model` ([USAGE](docs/USAGE.md)).
 
 ### Added
 

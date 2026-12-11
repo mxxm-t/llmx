@@ -929,12 +929,23 @@ void matrix_record(infer::LoadedModel& loaded) {
     std::cerr << "]}\n";
 }
 
+// Names each bounded lookup table's resolved storage from the model's topology.
+void show_lookup_storage(const infer::Model& model, const char* prefix = "") {
+    const auto& lookups = model.topology().lookups;
+    if (lookups.empty()) return;
+    printf("%slookup storage:", prefix);
+    for (size_t i = 0; i < lookups.size(); ++i)
+        printf("%s layer %zu=%s", i ? "," : "", lookups[i].layer, infer::lookup_storage_name(lookups[i].storage));
+    printf("\n");
+}
+
 // generate's --verbose tail after a reply: the cache's bytes, the lookup reads and passes run ahead since `reads` and `ahead`, the reply's ids and, with drafts, those its verifies kept.
 void show_reply(const infer::Model& model, const std::vector<uint32_t>& gen, const infer::spec::Drafting* drafting, const infer::Model::LookupReads& reads = {},
                 const infer::Model::Ahead& ahead = {}) {
     printf("kv: allocated %zu bytes, peak %zu bytes, used %zu bytes", model.kv_allocated_bytes(), model.kv_peak_bytes(), model.kv_used_bytes());
     if (model.keeps_state()) printf(", recurrent state %zu bytes f32", model.state_bytes());
     printf("\n");
+    show_lookup_storage(model);
     const infer::Model::LookupReads r = model.lookup_reads();
     const size_t kept = r.kept - reads.kept, restarted = r.restarted - reads.restarted, late = r.late - reads.late;
     if (kept + restarted + late) printf("lookup reads: kept %zu, restarted %zu, late %zu\n", kept, restarted, late);
@@ -1519,6 +1530,7 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
         if (exec.verbose) printf("bench: %s%d runs launched/built %s\n", tg_what.c_str(), G, tg_runs.c_str());
     } else
         printf("bench: %s skipped: the depth, the prompt and %d generated tokens reach %d tokens, past the context of %d\n", tg_what.c_str(), G, D + P + G, model.context_length());
+    show_lookup_storage(model, "bench: ");
     matrix_record(*loaded);
     printf("bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed\n");
     tg_forced({});

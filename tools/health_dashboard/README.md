@@ -201,7 +201,7 @@ for each bounded table's layer, row count, packed row and logical table bytes
 (row count times packed row size, not replicated allocation), storage
 type, storage choice and layer-group members. `device` means the table is
 resident in backend allocations, including host memory when a listed backend is
-the CPU; it is not a VRAM measurement. `file` means rows are read from the
+the CPU; it is not a VRAM measurement. `host` means the whole table is held in plain host memory and staged to the listed backends. `file` means rows are read from the
 model-file source and staged to the listed backends. File mapping and successful
 load do not show whether OS pages are resident or warm, so the card labels
 residency unknown. Older health responses without lookup metadata show an

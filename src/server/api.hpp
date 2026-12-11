@@ -593,7 +593,7 @@ private:
             lookups += (lookups.empty() ? "" : ",") + std::string("{\"layer\":") + n(lookup.layer) + ",\"rows\":" + n(lookup.rows) +
                        ",\"row_bytes\":" + n(lookup.row_bytes) + ",\"bytes\":" + n(lookup.bytes) +
                        ",\"type\":" + jmini::quote(type ? type->name : std::to_string(lookup.type)) +
-                       ",\"storage\":" + jmini::quote(lookup.file_backed ? "file" : "device") + ",\"members\":" + members(lookup.members) + "}";
+                       ",\"storage\":" + jmini::quote(infer::lookup_storage_name(lookup.storage)) + ",\"members\":" + members(lookup.members) + "}";
         }
         return std::string("{\"mode\":\"") + mode + "\",\"mixed_roles\":" + (t.mixed_roles ? "true" : "false") +
                ",\"tensor_width\":" + n(t.tensor_width) + ",\"devices\":[" + devices + "],\"stages\":[" + stages +

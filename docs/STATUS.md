@@ -1,5 +1,10 @@
 # llmx - Development Status
 
+## Report device, host and file lookup storage in topology, health, generate and bench (2026-12-11, branch feat/lookup-storage-visibility)
+
+- **Done:** Moved `LookupStorage` into `src/model/weight_rows.hpp` with `WeightRows::holds_all()`, replaced `Topology::Lookup::file_backed` with `LookupStorage storage` so `/v1/health` `topology.lookups[].storage` distinguishes `device`, `host`, and `file`, printed `lookup storage:` in `generate --verbose` and `bench --model` from the same topology owner, updated the health dashboard for `host` storage, and documented `chat`'s single-conversation prefix and checkpoint reuse rule in `docs/USAGE.md`.
+- **Verification:** Failing-first witness on base (`ec49c9239`): `serve --lookup-storage host` reported `topology.lookups[0]["storage"] == "file"`. On candidate: `cli-output`, `weight-rows`, `qwen4exp-model`, `test_native_server_lookup_storage` (`device`, `host`, `file` across `/v1/health`, `generate --verbose`, and `bench --model`), `flags` (494 cases), `server`, `cli`, `dead-code`, and `docs` (0 findings) all pass.
+
 ## Unify device-fed draft rounds into Model::draft_round (2026-12-11, branch feat/draft-round-owner on feat/fed-pass-owner 58ebe9564)
 
 - **Goal:** unify single-device device-fed draft-and-verify rounds (`Model::draft_verify` and `server::Scheduler`) into one model-layer owner (`Model::draft_round`) so `serve c1` queues chain and verify back-to-back via `BatchEntry::drafted` with no host wait between them and observes coupled round timing in `DraftPolicy`.

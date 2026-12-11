@@ -372,25 +372,6 @@ inline std::vector<size_t> one_root_order(const std::vector<std::string>& roots,
     return order;
 }
 
-// `host` reads a table's rows as `file` does, from the whole table held in plain host memory (WeightRows::hold_all) rather than from the file.
-enum class LookupStorage { automatic, device, file, host };
-
-inline const char* lookup_storage_name(LookupStorage storage) {
-    switch (storage) {
-    case LookupStorage::automatic: return "auto";
-    case LookupStorage::device: return "device";
-    case LookupStorage::file: return "file";
-    case LookupStorage::host: return "host";
-    }
-    throw std::invalid_argument("lookup storage: unknown policy");
-}
-
-inline LookupStorage lookup_storage_of(std::string_view name) {
-    for (LookupStorage storage : {LookupStorage::automatic, LookupStorage::device, LookupStorage::file, LookupStorage::host})
-        if (lookup_storage_name(storage) == name) return storage;
-    throw std::invalid_argument("--lookup-storage: expected auto, device, file or host");
-}
-
 // A loader's bounded source for one declared lookup tensor; placement chooses storage before the loader materializes any whole table.
 struct LookupCandidate {
     size_t tensor;

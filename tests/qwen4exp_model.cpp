@@ -1070,11 +1070,13 @@ void loader_checks(const std::string& path, const std::string& device, const std
             // A host table is read through its WeightRows from the whole table in host memory, as a file table from its file, so both stage their rows.
             const bool external = storage == infer::LookupStorage::file || storage == infer::LookupStorage::host || (storage == infer::LookupStorage::automatic && own_memory);
             if (loaded->model->stage_reads(0) != external) throw std::runtime_error("loader: wrong table storage selected");
+            // The topology names the storage `auto` chose.
+            const infer::LookupStorage resolved = storage != infer::LookupStorage::automatic ? storage : own_memory ? infer::LookupStorage::host : infer::LookupStorage::device;
             const auto& topology = loaded->model->topology();
             if (topology.lookups.size() != 1) throw std::runtime_error("loader: topology lookup count is wrong");
             const auto& lookup = topology.lookups.front();
             if (lookup.layer >= topology.layers.size() || lookup.rows != table_rows || lookup.row_bytes != table_row_bytes ||
-                lookup.bytes != table_bytes || lookup.type != table_type || lookup.file_backed != external ||
+                lookup.bytes != table_bytes || lookup.type != table_type || lookup.storage != resolved ||
                 lookup.members != topology.layers[lookup.layer].mixer_members)
                 throw std::runtime_error("loader: topology lookup details are wrong");
             if (!reports || done != total || total != payload - (external ? table_bytes : 0))

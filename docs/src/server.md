@@ -22,7 +22,7 @@ target means eligible for prompts at the reported threshold rather than active
 on the current request. `topology.lookups` lists each declared bounded lookup's
 layer, row count, exact packed row size and logical table bytes (rows times row
 size; not replicated allocation), GGUF type, resolved
-`device` or `file` storage, and the layer group's backend members. It is built
+`device`, `host` or `file` storage, and the layer group's backend members. It is built
 from the model's resolved role and row source after weights are resolved. A
 CPU backend's device allocation is host memory, not VRAM. File-backed metadata
 does not establish physical page residency or warmth; `--load-mode` selects how

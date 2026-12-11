@@ -514,7 +514,7 @@ public:
         struct Lookup {
             size_t layer = 0, rows = 0, row_bytes = 0, bytes = 0;
             uint32_t type = 0;
-            bool file_backed = false;
+            LookupStorage storage = LookupStorage::device;
             std::vector<size_t> members;
         };
         struct Layer {
@@ -1705,7 +1705,9 @@ private:
                 const size_t rows = weight.row_source ? weight.row_source->rows() : weight.nout;
                 const size_t row_bytes = weight.row_source ? weight.row_source->row_bytes() : quant::row_bytes(weight.type, weight.nin);
                 const size_t bytes = weight.row_source ? weight.row_source->bytes() : backend::size_mul(rows, row_bytes);
-                t.lookups.push_back(Topology::Lookup{l, rows, row_bytes, bytes, weight.type, bool(weight.row_source), layer.mixer_members});
+                const LookupStorage storage = !weight.row_source ? LookupStorage::device
+                    : (weight.row_source->holds_all() ? LookupStorage::host : LookupStorage::file);
+                t.lookups.push_back(Topology::Lookup{l, rows, row_bytes, bytes, weight.type, storage, layer.mixer_members});
             }
             t.layers.push_back(std::move(layer));
         }

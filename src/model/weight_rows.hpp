@@ -22,6 +22,25 @@
 
 namespace infer {
 
+// `host` reads a table's rows as `file` does, from the whole table held in plain host memory (WeightRows::hold_all) rather than from the file.
+enum class LookupStorage { automatic, device, file, host };
+
+inline const char* lookup_storage_name(LookupStorage storage) {
+    switch (storage) {
+    case LookupStorage::automatic: return "auto";
+    case LookupStorage::device: return "device";
+    case LookupStorage::file: return "file";
+    case LookupStorage::host: return "host";
+    }
+    throw std::invalid_argument("lookup storage: unknown policy");
+}
+
+inline LookupStorage lookup_storage_of(std::string_view name) {
+    for (LookupStorage storage : {LookupStorage::automatic, LookupStorage::device, LookupStorage::file, LookupStorage::host})
+        if (lookup_storage_name(storage) == name) return storage;
+    throw std::invalid_argument("--lookup-storage: expected auto, device, file or host");
+}
+
 // Bounded immutable access to rows stored in their original GGUF format, read from the table's file on its own readers, started ahead of their use (start) and taken when needed (finish).
 // Its hot rows can be held in host memory (hold), or the whole table (hold_all, read_all), where a row is copied from and never read from the file (docs/src/model-weight_rows.md).
 class WeightRows {
@@ -142,6 +161,11 @@ public:
         readers_->store = nullptr;
         readers_->has_store.store(false, std::memory_order_release);
         readers_->all = true;
+    }
+    // Whether the whole table is held in host memory.
+    bool holds_all() const {
+        std::lock_guard<std::mutex> lk(readers_->store_m);
+        return readers_->all;
     }
     // Whether this file-backed table holds a hot-row store that background prefetch can warm.
     bool can_prefetch() const {

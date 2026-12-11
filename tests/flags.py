@@ -10,6 +10,7 @@ import urllib.error
 import urllib.request
 
 import common
+import threads
 
 COMMANDS = ("generate", "chat", "logits", "perplexity", "bench", "serve")
 PROMPT = "abcabcabcab"
@@ -374,8 +375,14 @@ def run_serve(model, args, files, name):
     return (rc if not up else 0), text + "\n" + "\n".join(lines), " ".join(argv)
 
 
-def judge(outcome, rc, out, runs, base):
+def run_case(command, model, args, files, name):
+    """A row's run: its exit status, its output and its command line."""
+    return run_serve(model, args, files, name) if command == "serve" else run_cli(command, model, args, files)
+
+
+def judge(outcome, run, runs, base):
     """None when the run is what `outcome` declares, else the failure's class and its evidence."""
+    rc, out = run[:2]
     if rc is None or (isinstance(rc, int) and (rc < 0 or rc > 128)) or re.search(r"terminate called|Segmentation|Assertion|Aborted", out):
         return "CRASH"
     kind = outcome[0]
@@ -397,6 +404,36 @@ def judge(outcome, rc, out, runs, base):
     return None if any(re.search(outcome[1], l) for l in changed) else "CHANGED-OTHER (%s)" % changed[:3]
 
 
+def narrowed(model, files):
+    """The same arguments run before and after the test's affinity loses a CPU, as a container's cpuset update takes one, are equal (Linux, an automatic count of 2 or more)."""
+    count = threads.expected_automatic()
+    if not hasattr(os, "sched_setaffinity") or count < 2:
+        print("flags: the narrowed runs are skipped, the affinity cannot be narrowed here")
+        return []
+    problems = []
+    for command, args in (("serve", []), ("generate", G)):
+        allowed = os.sched_getaffinity(0)
+        ran = []
+        for cpus in (min(count, 5), min(count, 5) - 1):  # from five CPUs, one fewer also takes a sampling thread
+            try:
+                os.sched_setaffinity(0, sorted(allowed)[:cpus])
+                ran.append(run_case(command, model, args, files, "narrowed"))
+            except OSError as e:
+                print("flags: the narrowed %s is skipped, the cpuset moved: %s" % (command, e))
+                break
+            finally:
+                try:
+                    os.sched_setaffinity(0, allowed)
+                except OSError:
+                    pass  # the cpuset left every CPU the test had, and the kernel has given it the new ones
+        if len(ran) < 2 or device() != "cpu" and ran[0][0] != 0 and common.DEVICE_REFUSAL in ran[0][1]:
+            continue
+        failure = judge(("equal", "first"), ran[1], {"first": ran[0]}, "first")
+        if failure:
+            problems.append("%s run twice with the same arguments, the second on one CPU fewer: %s" % (command, failure))
+    return problems
+
+
 def run():
     if common.tensor_width() > 1 or any(os.environ.get(v) for v in ("LLMX_LAYER_SHARES", "LLMX_CACHE_TYPE", "LLMX_DTYPE", "LLMX_LOAD_MODE")):
         print("flags: skipped, each flag is compared against a base run without the suite's configured flags")
@@ -412,6 +449,7 @@ def run():
         for key, content in (("template", TEMPLATE), ("ids", "97,98"), ("prompt", PROMPT), ("text", TEXT)):
             with open(files[key], "w", encoding="utf-8", newline="") as f:
                 f.write(content)
+        problems += narrowed(next(iter(fixtures.values()))[0], files)
         checked = 0
         for index, (fixture, (model, arch, tags)) in enumerate(fixtures.items()):
             runs = {}
@@ -424,10 +462,8 @@ def run():
                     continue
                 if command == "serve":
                     shutil.rmtree(files["disk"], ignore_errors=True)
-                    rc, out, line = run_serve(model, args, files, name)
-                else:
-                    rc, out, line = run_cli(command, model, args, files)
-                runs[name] = (rc, out)
+                runs[name] = run_case(command, model, args, files, name)
+                rc, out, line = runs[name][:3]
                 if outcome is None:
                     if rc != 0 and not cpu and common.DEVICE_REFUSAL in out:
                         print("flags: %s skipped, %s refuses its base run: %s" % (fixture, device(), out.splitlines()[-1:]))
@@ -435,7 +471,7 @@ def run():
                     if rc != 0:
                         problems.append("%s %s: the base run failed: %s\n  %s" % (fixture, name, out.splitlines()[-1:], line))
                     continue
-                failure = judge(outcome, rc, out, runs, base)
+                failure = judge(outcome, runs[name], runs, base)
                 checked += 1
                 if failure:
                     problems.append("%s %s: %s\n  %s" % (fixture, name, failure, line))

@@ -296,6 +296,33 @@ class SkipRule(unittest.TestCase):
         self.assertEqual(suite_faults(self.expected(line), outcome, ["a", "b"]), ["b: did not run to its end"])
         self.assertEqual(suite_faults(self.expected(), outcome, ["a"]), [])
 
+    def test_a_shard_holds_only_its_own_lines(self):
+        lines, outcome = ("rocm | always | a | gone | r", "rocm | always | b | gone | r"), [("a", True, "a: checked")]
+        self.assertEqual(len(suite_faults(self.expected(*lines), outcome, ["a"])), 2)
+        faults = suite_faults(self.expected(*lines), outcome, ["a"], sharded=True)
+        self.assertEqual(len(faults), 1)
+        self.assertIn("(a)", faults[0])
+
+    def test_shards_split_every_component_once_by_time(self):
+        names, times = ["a", "b", "c", "d", "e", "f"], {"a": 1, "b": 9, "c": 5, "d": 4, "e": 3, "f": 0}
+        parts = [shard(names, times, k, 3) for k in (1, 2, 3)]
+        self.assertEqual(parts, [["b"], ["a", "c", "f"], ["d", "e"]])
+        self.assertEqual(sorted(sum(parts, [])), names)
+        self.assertEqual(shard(names, times, 1, 1), names)
+        self.assertEqual(shard(["x", "y"], {}, 2, 2), ["y"])
+        with tempfile.TemporaryDirectory(prefix="llmx_gate_") as directory:
+            path = os.path.join(directory, "times.txt")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write("# c\nrocm a 5\nrocm-width2 a 9\nrocm-width2 b 2.5\n")
+            self.assertEqual(read_times("rocm", path), {"a": 5.0, "b": 2.5})
+            self.assertEqual(read_times("cpu", path), {"a": 9.0, "b": 2.5})
+            for bad in ("rocm a", "rocm a x", "nogate a 1", "rocm a 1 2"):
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(bad + "\n")
+                with self.assertRaises(ValueError, msg=bad):
+                    read_times("rocm", path)
+        self.assertTrue(read_times("rocm"))
+
     def run_pair_gate(self, stop):
         """The exit status and output of a rocm-pair gate whose second component is `stop`."""
         import deepseek4, inkling2, qwen35, run_tests

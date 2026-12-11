@@ -253,6 +253,11 @@ def self_test():
         except SystemExit:
             continue
         raise AssertionError("a cell taken as it is: " + text)
+    shards = argparse.Namespace(steps=["suite:rocm-width2", "docs"], shards=3, device="rocm:0,rocm:1", machine=None, machine_skips=None, build="b")
+    (_, suites), (_, docs) = command_steps(shards, "llmx")
+    assert [c[-2:] for c in suites] == [["--shard", "%d/3" % k] for k in (1, 2, 3)] and all(c[:-2] == suites[0][:-2] for c in suites) and len(docs) == 1, suites
+    text = "shard 1/2: a, b\ncomponent a: START\nnoise PASS\n\n  a          PASS\n  b          FAIL\ngate rocm: 1 fault(s)\n"
+    assert merged([text, "  c          STOPPED\n"], [0, 1]) == "shard 1/2 exit 0\nshard 1/2: a, b\n  a          PASS\n  b          FAIL\ngate rocm: 1 fault(s)\nshard 2/2 exit 1\n  c          STOPPED\n"
     print("landing-gate: %d identity verdicts" % len(cases))
     return True
 

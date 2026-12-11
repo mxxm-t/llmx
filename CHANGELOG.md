@@ -14,15 +14,15 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
-- Unified draft depth, rest/backoff, plain re-measurement and round pricing across `generate` and `serve` into `spec::DraftPolicy`.
+- `generate` and `serve` choose draft depth, rests and round prices by one rule ([speculative](docs/SPECULATIVE.md)).
 - Grouped Q8_0 MoE steps split gate+up to 8 channels a block with inline down quantization on ROCm ([backends-gpu](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 multi-column `serve` and MTP-3 decode run 3 to 5% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
 - MI50 keeps 2-row Q8_0 half8 builds up to 32 waves/CU at 2-4 columns for faster concurrent decode ([device profile](docs/src/backends-device_profile.md)).
 - BF16 exact prompt products on MI50 run ~20% faster with identical bits ([GPU backend](docs/src/backends-gpu.md)).
 - A single-request `serve` reaches its first token 23% to 30% sooner on Qwen3.8-27B Q8_0 over four MI50s ([split](docs/MULTI-DEVICE.md#placement-and-balance)).
-- `generate` prices lookup and drafters per source with Laplace wakeup, fixing wide `--draft-max` and DFlash2 resting ([speculative](docs/SPECULATIVE.md)).
+- Lookup at `--draft-max 63` decodes 19% and DFlash2 3% faster on Qwen4-35B-A3B Q8_0 over two MI50s ([speculative](docs/SPECULATIVE.md)).
 - `bench --model` times the path `generate` runs, with a prompt `--file` and any drafter ([usage](docs/USAGE.md)).
-- Qwen4 compacts activation slots and omits unused dense-attention scratch, keeping 2048-row prefill with MTP ([qwen4exp](docs/src/model-arch-qwen4exp.md)).
+- Qwen4 with MTP reads 8k and 16k prompts 28% to 30% faster on two MI50s, keeping 2048-row prefill ([qwen4exp](docs/src/model-arch-qwen4exp.md)).
 - Multi-row Q8_0 MoE decode reads exact BF16 router and gate copies on MI50 with identical bits ([GPU backend](docs/src/backends-gpu.md)).
 
 ### Fixed

@@ -120,7 +120,7 @@
 - **Gotchas:** the tiny qwen35 fixture's layer kinds follow its `full_attention_interval`, which `tests/qwen35.py` now reads from a fixture's config.
   Its context of 16 holds `generate` but not a chat of two turns, so the check's fixture takes a context of 1024.
 
-## Unify generate and serve draft policy into spec::DraftPolicy (2026-12-10, branch feat/draft-policy-owner on fix/draft-depth-wide cf37c4ff4)
+## Unify generate and serve draft policy into spec::DraftPolicy (2026-12-10, branch feat/draft-policy-owner on fix/draft-depth-wide cf37c4ff4; landed with land-20261211b by fast-forward)
 
 - **Goal:** eliminate the second draft-policy implementation between `generate` (`RoundTimes`, `paid_depth`, `kPlainSteps`) and `serve` (`PassTimes` + `Scheduler::propose`, which lacked unpaid rest/backoff and plain warmup) so both entry points share one owner (`spec::DraftPolicy`) and `serve c1` matches `generate` on depth, rest and probe decisions.
 - **Done:** added `spec::DraftPolicy` in `src/inference/spec.hpp` owning plain warmup (`kPlainWarmup = 4`), periodic plain refresh (`kPlainAged = 256`), per-width pass/chain/coupled timing cells plus `PassTimes` line and stage-time reconciliation, `kLearn = 7` unpriced/probe cap, `kExplore = 2`, narrow-width probing, and `Acceptance::paid`/`unpaid` backoff; removed `RoundTimes`, `paid_depth`, and `kPlainSteps`; wired both `src/inference/generate.hpp` and `src/server/scheduler.hpp` onto `DraftPolicy::plan`; added failing-first native CTest `draft-policy-parity` (`tests/draft_policy_parity.cpp`, `cmake/tests.cmake`), ported `tests/sampler.cpp` and `tests/spec.cpp`, and updated `docs/SPECULATIVE.md`, `docs/TESTS.md`, `docs/src/inference-spec.md`, `docs/src/inference-generate.md`, `docs/src/server.md`, and `CHANGELOG.md`.
@@ -146,9 +146,9 @@
   | `gen_8k_mtp3` | 176.96 / 175.78 / 176.96 | +0.00% | +0.67% | flat |
   | `gen_prose_df7` | 144.64 / 144.79 / 142.36 | -1.58% | -1.68% | rests cleanly (`8` verifies) |
 
-- **Left:** ready for review and landing; followed by Step 2 (`Model::fed_pass` + `Scheduler::form_fed` with a resting drafter) and Step 3 (`Model::draft_round`).
+- **Left:** Step 2 (`Model::fed_pass` + `Scheduler::form_fed` with a resting drafter) and Step 3 (`Model::draft_round`), separate follow-ups; this change landed with the landing stack land-20261211b, whose gates are recorded there (Landing stack land-20261211b, below).
 
-## Price per-source draft depth with Laplace single-request prior and clean post-rest wakeup (2026-12-10, branch fix/draft-depth-wide on main ec49c9239)
+## Price per-source draft depth with Laplace single-request prior and clean post-rest wakeup (2026-12-10, branch fix/draft-depth-wide on main ec49c9239; landed with land-20261211b by fast-forward)
 
 - **Goal:** price each draft source (`lookup` and proposer) on its own round times so wide `--draft-max` (63/127) does not slow non-copying prompts, while preventing premature resting and backoff lock-in on block drafters (DFlash2) and long-context MTP (16k-32k).
 - **Root cause:** the prior `fix/draft-depth-wide` attempt gained `+13.8%` on `lookup --draft-max 63` by pricing lookup on its own `RoundTimes` and capping unpriced rounds at `kLearn = 7`, but regressed DFlash2 7/63 by `-31%` (`213 -> 148 tok/s`), and `main` itself randomly collapsed to `167 tok/s` on DFlash2 and rested MTP at 16k-32k. `paid_depth` passed an empty `Acceptance` to `keeps(j, prior)` (injecting `kPrior = 4.0` phantom `0.50`-acceptance verifies) and `unpaid()` retained `kProbeWeight = 2.0` pre-rest failures, capping post-rest `c_0 <= 0.50` below DFlash2 (`2.26`) and MTP (`1.15`) break-even; meanwhile single-width `RoundTimes::cost()` extrapolated extra rows at `0 ms/row` and post-rest probes ran at full `reach` instead of `kLearn`.
@@ -169,18 +169,18 @@
   | `16k MTP d3` (256 tok) | 189.78 / 189.96 / 190.09 | +0.16% | +0.07% | `71/82` verifies; on pre-stack181 slower verify rescued `156.2->176.9` (`+13.3%`) |
   | `32k MTP d3` (256 tok) | 167.31 / 167.34 / 167.31 | +0.00% | -0.02% | `72/91` verifies |
 
-- **Left:** ready for review and landing; followed by unifying `generate` and `serve` onto one `spec::DraftPolicy` owner.
+- **Left:** nothing for this change; it landed with the landing stack land-20261211b, whose gates are recorded there (Landing stack land-20261211b, below).
 
-## bench times generate's path (2026-12-10, branch feat/bench-generate-path on main ec49c9239)
+## bench times generate's path (2026-12-10, branch feat/bench-generate-path on main ec49c9239; landed with land-20261211b by fast-forward)
 
 **Goal:** `bench --model` measures what `generate` runs, so a bench figure is a model speed (one-path plan, step 4).
 **Done:** pp runs through `prefill_turn`, tg through `infer::generate` after it on the model opened as `generate` opens it; `--file` gives a real prompt and `--drafter`/`--draft-max` take generate's values through `Drafts`; fixed-id cells are relabelled `pp-synthetic`, `tg-forced`, `xN tg-forced-batched` and `draft-phase` with a line calling them kernel views; `matrix-paths` covers the pp and tg cells; `generate --verbose` prints `matrix-paths` and shares its tail with bench (`show_reply`).
 The `bench-parity` component holds bench's last tg round to generate's ids, slices, ahead passes and matrix paths, and under `--drafter lookup` to its ids and tally.
-**Left:** the landing's CPU gates (CTest, CPU suite, Qwen3-0.6B byte identity against main).
+**Left:** nothing for this change; it landed with the landing stack land-20261211b, whose gates are recorded there (Landing stack land-20261211b, below).
 **Gotchas:** under a drafter the draft depth is priced on wall time, so tallies and ahead passes differ run to run; only ids are compared there until a scripted clock exists.
 `--file` and lookup are refused with `--seqs` above 1, which decodes fixed ids.
 
-## Compact Qwen4 activation slots and omit unused dense-attention scratch (2026-12-10, branch perf/mtp-prefill-ubatch on main 0ef64fcea)
+## Compact Qwen4 activation slots and omit unused dense-attention scratch (2026-12-10, branch perf/mtp-prefill-ubatch on main 0ef64fcea; landed with land-20261211b by fast-forward)
 
 - **Goal:** recover the 23% 8k/16k prompt slowdown on Qwen4-35B-A3B Q8_0 (`--tensor-width 2 --dtype int8`) with the MTP drafter attached, where `place_fit` dropped prefill micro-batch from `2048` rows (`4`/`9` slices) to `512` rows (`16`/`33` slices) on two 32 GiB MI50s.
 - **Root cause:** `qwen4exp` unconditionally set `widths.dense_attention = true` even on QSA-only Qwen4 models with compressed MTP (`887 MiB/GPU` unused dense-attention scratch at 2048 rows), appended 5 extra MTP arena slots (`272 MiB/GPU`), and allocated separate arena slots for non-overlapping intra-step scratch (`value_gate`, `recurrent`, `expert_gate`, `expert_up`, `expert_act`, `query`, `ple_keys`, `ple_values`, `ple_queries`, `ple_output`, `412 MiB/GPU`).
@@ -194,16 +194,16 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
   | `8k MTP d3` (7,838 tok) | 2188.9 / 2188.5 / 2847.0 | 2188.1 / 2190.3 / 2860.4 | 2190.4 / 2190.0 / 2860.5 | 2188.9 / 2190.0 / 2860.4 | +30.68% / +30.61% | 16 / 4 | 0.86 (512r) / 1.38 GiB (2048r) |
   | `16k MTP d3` (16,428 tok) | 2132.2 / 2131.3 / 2718.5 | 2131.9 / 2131.3 / 2736.7 | 2131.3 / 2130.9 / 2734.2 | 2131.9 / 2131.3 / 2734.2 | +28.25% / +28.29% | 33 / 9 | 0.87 (512r) / 1.41 GiB (2048r) |
 
-- **Left:** ready for review and landing.
+- **Left:** nothing for this change; it landed with the landing stack land-20261211b, whose gates are recorded there (Landing stack land-20261211b, below).
 
-## Remove `llmx_q8_0_half8_16y_r4` spill on CUDA `sm_86` (2026-12-10, branch fix/cuda-half8-16y-spill on main ec49c9239)
+## Remove `llmx_q8_0_half8_16y_r4` spill on CUDA `sm_86` (2026-12-10, branch fix/cuda-half8-16y-spill on main ec49c9239; landed with land-20261211b by fast-forward)
 
 - **Goal:** make CTest `cuda-sass` pass on `sm_86` (`llmx_q8_0_half8_16y_r4` spilled 8 bytes stack frame, 4 bytes spill stores, 16 bytes spill loads at 255 registers because `llmx_q8_0_half8_16_r4` already sat at 254/255 registers under `#pragma unroll 2`), without changing any `gfx906` code (`rocm-isa` unchanged).
 - **Done:** guarded the K-loop unroll factor in `q8_0_rows_half` (`src/backends/gpu/kernels/int16.gpu`) with `#if defined(__HIP_PLATFORM_AMD__)` keeping `#pragma unroll 2` identically on HIP/ROCm and using `#pragma unroll (C >= 16 && R >= 4 ? 1 : 2)` on CUDA. Updated `docs/STATUS.md`.
 - **Checked:** compiled `int16.fatbin` for `sm_86` with CUDA toolkit 12.9 on the build host: `llmx_q8_0_half8_16y_r4` drops to `0 bytes stack frame, 0 bytes spill stores, 0 bytes spill loads` at `255` registers (`llmx_q8_0_half8_16_r4` drops `254 -> 250` registers, `0` spills), and `tests/cuda_sass.py` PASSes all checks (`PASS no kernel spills to local memory outside the listed families`). Preprocessor-identical on HIP (`gfx906` unchanged). `docs` and `dead-code` pass on the build host.
-- **Left:** ready for review and landing alongside PR #946.
+- **Left:** nothing for this change; it landed with the landing stack land-20261211b, whose gates are recorded there (Landing stack land-20261211b, below).
 
-## BF16-copy grouped MoE router for multi-row decode (2026-12-10, branch perf/moe-route-g-bf16 on main 38aa58b5c)
+## BF16-copy grouped MoE router for multi-row decode (2026-12-10, branch perf/moe-route-g-bf16 on main 38aa58b5c; landed with land-20261211b by fast-forward)
 
 - **Goal:** halve HBM weight reads (`2.0 -> 1.0 MiB` per layer) and weight VGPRs (`32 -> 16`) in the multi-row grouped Q8_0 MoE router (`llmx_moe_step_route_g`) on `gfx906` by reading the already-packed exact BF16 copies (`exact_half`) of the F32 router and shared row gate, keeping every output bit identical to `llmx_moe_step_route_g`.
 - **Done:** templated `step_route_g<bool BF16, class Prefetch>` in `src/backends/gpu/kernels/f32.gpu` and added `llmx_moe_step_route_g_bf16` + `GPU_CODE_STOP(llmx_moe_step_route_g_bf16_stop)` loading `uint2 w2[8]` and widening each BF16 lane via `__uint_as_float(w << 16)` / `w & 0xffff0000u` in `exact_sum<ExactF32>`'s exact order; wired `kMoeStepRouteGBF16` dispatch in `src/backends/gpu/backend_core.hpp` when both `exact_half(router)` and `exact_half(row_gate)` exist; extended `moe_route_bf16` in `tests/backend_rocm.cpp` to verify multi-row (`rows = 4, ff = 256`) dispatch, bit-exactness, and inexact-bit fallback; added `llmx_moe_step_route_g_bf16` to `STEP_ROUTES` in `tests/rocm_isa.py`; updated `docs/src/backends-gpu.md`, `docs/TESTS.md`, `docs/STATUS.md`, and `CHANGELOG.md`.
@@ -223,9 +223,9 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
   | `mtp3 samp4` (256 tok) | 289.80 / 290.70 / 292.10 | +0.79% | +0.48% | 3/3 |
   | `mtp3 het2` (256 tok) | 195.90 / 196.00 / 197.40 | +0.77% | +0.71% | 3/3 |
 
-- **Left:** ready for review and landing.
+- **Left:** nothing for this change; it landed with the landing stack land-20261211b, whose gates are recorded there (Landing stack land-20261211b, below).
 
-## Indexer probe for 16k rows over their limits (2026-12-10, branch tools/indexer-probe on main ec49c9239)
+## Indexer probe for 16k rows over their limits (2026-12-10, branch tools/indexer-probe on main ec49c9239; landed with land-20261211b by fast-forward)
 
 - **Goal:** say which missed or over-limit 16k rows an indexer cut within the reference's margin floor can explain, so a cell over its frozen limits is told from a real error.
 - **Done:** `tools/indexer_probe.py` reads a `--indexer-ties` record HF output and a second record-mode HF arm or the stdout of `llmx logits --last`, checks the rows `common.hf_depth_top1` calls a miss or whose NLL differs by more than `--nll-limit`, and explains a row by a cut at or before it that the two sides did not both take the same way.
@@ -235,6 +235,7 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
 - **Left:** (a) the HF-versus-llmx probe stays weak until llmx exposes its indexer picks per layer and query position, with no runtime flag, as `llmx-route-probe` exposes router picks: without them every cut is open and any cut before the scored window explains every row.
   (b) The file reference records no router margins in record mode, so a routed file's router near-ties are not probed.
   Records written before this change have row 0 for every cut, and the probe refuses them.
+  The tool landed with the landing stack land-20261211b, whose gates are recorded there (Landing stack land-20261211b, below).
 - **Gotchas:** HF's indexer scores one query per top-k, so a cut's position is the last index of the nonzero call in its per-query loop; a cut explains a row only at or before the row's position.
 
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
@@ -1214,6 +1215,58 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261211b (2026-12-11, 10 commits on main b02cc77b7, lands by fast-forward)
+
+**What lands.** In order: fix/draft-depth-wide: Price per-source draft depth with Laplace single-request prior and clean post-rest wakeup (above). feat/draft-policy-owner: Unify generate and serve draft policy into spec::DraftPolicy (above). feat/bench-generate-path: bench times generate's path (above). perf/mtp-prefill-ubatch: Compact Qwen4 activation slots and omit unused dense-attention scratch (above). fix/cuda-half8-16y-spill: Remove `llmx_q8_0_half8_16y_r4` spill on CUDA `sm_86` (above). perf/moe-route-g-bf16: BF16-copy grouped MoE router for multi-row decode (above). tools/indexer-probe: Indexer probe for 16k rows over their limits (above).
+Branches with a failing test land it first, and this record is a tenth commit of Markdown only.
+The stack was rebased onto main b02cc77b7 with no conflict in code; its head before the rebase, 800dd7593, differs from the head 8b9e08b3b only by main's record of land-20261210b in this file and CHANGELOG.md.
+This record puts the timing below in the CHANGELOG lines of fix/draft-depth-wide and perf/mtp-prefill-ubatch, and words the line of feat/draft-policy-owner for someone running llmx.
+
+**Builds.** gfx906 ROCm, Vulkan and CPU builds of the head 8b9e08b3b (`llmx 0.3.0+g8b9e08b3bb85`, numerics 5430a10274958b22) and ROCm and CPU builds of main b02cc77b7 (`llmx 0.3.0+gb02cc77b7d26`, numerics 1fe413dfbd3776a2), made the same way by one script.
+
+**Gates.** At 8b9e08b3b: CTest ROCm passes on MI50s, `rocm-isa` included; CTest Vulkan passes on an MI50; CTest of the CPU build passes.
+Greedy ids identical to main: Qwen4-35B-A3B Q8_0 over two MI50s at tensor width 2 and int8 after a 2k and a 16k prompt, Qwen3-0.6B Q8_0 on `rocm:0` at f16 and int8 after a 2k and a 16k prompt, and Qwen3-0.6B Q8_0 on the CPU.
+Carried from 800dd7593 and its code-equal predecessor 8101589cb, as the rebase changed no source, test, fixture or build input: CTest ROCm 110 of 110 and Vulkan 126 of 126 on MI50s, CTest of the CPU build, and `backend-rocm` repeated 5 times under host load all pass.
+The suite on `rocm:0`, at tensor width 2 on two MI50s and on the CPU passes, and the suite's `server` component on `vulkan:0` on an MI50 passes.
+Greedy ids identical to main: Qwen3-0.6B Q8_0 on `rocm:0` at f16 and int8, Qwen3-8B Q8_0 at int8 and f16, Qwen3.5-9B Q4_K_M at int8, Qwen4-35B-A3B Q8_0 over two MI50s at tensor width 2 at int8 after 2154- and 17449-token prompts and at f16, and Qwen4-35B-A3B Q4_K_M at tensor width 2 and int8.
+Drafted greedy ids on Qwen4-35B-A3B Q8_0 are the plain ids in 8 of 8 runs, plain, MTP at depth 3, DFlash2 at depth 7 and lookup at depth 63, on the head and on its base.
+CUDA: a build for sm_86 passes `gpu-core`, `gpu-core-host-ring` and `cuda-sass` in 3 of 3 runs, and `cuda-sass` no longer finds the spill in `llmx_q8_0_half8_16y_r4` that the previous landing stack recorded.
+Radeon VII: fresh Vulkan Release builds of the head, `--version` llmx 0.3.0+g8b9e08b3bb85, and of main, llmx 0.3.0+gb02cc77b7d26, built the same way.
+Greedy ids are identical to main on `vulkan:0` for Qwen3-0.6B Q8_0 and Qwen3-8B Q8_0, and the suite's `server` component on `vulkan:0` passes.
+CTest fails only `vulkan-lifetime`, and skips `format-output-link`; main's build fails `vulkan-lifetime` the same way on the same card, as at the previous landing stack, so it does not come from this stack.
+
+**After the hosted run.** The hosted run of the record on 8b9e08b3b failed the Vulkan job's check of the linked binaries on `DraftPolicy::fix`, a fixed pricing that only `tests/spec.cpp` set.
+feat/draft-policy-owner now drops it, and the spec test gives each run an unpriced policy, which drafts the most every round, so its deepest verifies run and no host timing changes its drafts; docs/TESTS.md says so in place of the `free_verifies` that fix/draft-depth-wide had removed.
+The product never set that pricing, so the code head 0113cc10b runs the passes of 8b9e08b3b and the gates above carry; at 0113cc10b, CTest `spec`, `sampler`, `server-spec` and `draft-policy-parity` of a CPU build, `tests/dead_code.py --linked` and the suite's `docs` and `dead-code` pass.
+
+**Timing** (two MI50s, ROCm, tensor width 2, `--dtype int8`; main b02cc77b7 and the head 8b9e08b3b on the same timing lane, one rotated round after a warm-up arm, no layout control; host load average 11 to 28; tok/s).
+Qwen4-35B-A3B Q8_0, `generate`, 256 tokens.
+
+| cell | prompt tokens | pp main / head | pp head | tg main / head | tg head |
+|---|---|---|---|---|---|
+| plain | 7966 | 2884.95 / 2896.18 | +0.4% | 135.08 / 134.61 | -0.3% |
+| MTP, depth 3 | 7966 | 2196.61 / 2865.58 | +30.5% | 152.93 / 153.38 | +0.3% |
+| MTP, depth 3 | 17449 | 2132.35 / 2732.99 | +28.2% | 128.25 / 127.07 | -0.9% |
+| lookup, `--draft-max 63` | 269 | 2130.92 / 2132.49 | +0.1% | 116.70 / 139.04 | +19.1% |
+| DFlash2, `--draft-max 7` | 269 | 2136.75 / 2137.77 | +0.0% | 140.79 / 144.88 | +2.9% |
+
+MTP prompts now read at about the plain prompt rate (perf/mtp-prefill-ubatch), and lookup and DFlash2 decode faster as each source is priced on its own (fix/draft-depth-wide); plain prompts and decode are level.
+A round at 800dd7593 against its own base gave +29.8% and +27.1% for the MTP prompts, +19.3% for lookup and +2.7% for DFlash2, and +10.6% for MTP decode after 17449 tokens, a cell that is level against main b02cc77b7, so no MTP decode gain is claimed.
+
+`serve --max-seqs 8 --host-cache-bytes 0` with 1, 4 and 8 requests of a 549-token prompt, 32 tokens each, two rounds in the order main, head, head, main.
+
+| requests | round | prompt mean main / head | decode mean main / head | output tok/s main / head |
+|---|---|---|---|---|
+| 1 | 1 | 2151.1 / 2146.4 | 146.6 / 146.4 | 66.4 / 66.2 |
+| 1 | 2 | 2141.2 / 2144.4 | 147.3 / 146.5 | 66.3 / 66.2 |
+| 4 | 1 | 715.6 / 714.9 | 109.0 / 108.5 | 66.5 / 66.4 |
+| 4 | 2 | 949.2 / 716.5 | 92.8 / 109.2 | 82.9 / 66.6 |
+| 8 | 1 | 551.7 / 579.4 | 121.8 / 113.8 | 69.1 / 69.1 |
+| 8 | 2 | 522.2 / 551.4 | 125.1 / 122.7 | 69.5 / 69.4 |
+
+As at the previous landing stacks, a request's reuse of the prompt's prefix moves an arm's prompt and decode means at 4 and 8 requests: main's second round stands apart at 4, and the prompt means differ in both rounds at 8.
+Where the prompt means match, 1 and 4 requests are level (-0.5% to -0.1% decode); the cells at 8 are recorded, not claimed, and the CHANGELOG line of perf/moe-route-g-bf16 claims no speed.
 
 ## Landing stack land-20261210b (2026-12-10, 16 commits on main ec49c9239, lands by fast-forward)
 

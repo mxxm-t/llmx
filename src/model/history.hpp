@@ -1648,6 +1648,7 @@ inline std::unique_ptr<Model::Chain> Model::draft_begin(const DraftAsk* asks, si
         for (size_t p = 0; p < c->prepared; ++p) c->kv[p]->abort();
         throw;
     }
+    prefetch_draft_seeds(asks, c->order);
     for (size_t p = 0; p < R; ++p) ++asks[c->order[p]].seq->flights_;
     return c;
 }

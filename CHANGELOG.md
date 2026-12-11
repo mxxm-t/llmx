@@ -7,7 +7,6 @@ Each release's notes on the [releases page](https://github.com/mxxm-t/llmx/relea
 Each entry is one short line that links the doc explaining it; reasons, flags and figures belong there ([RELEASE](docs/RELEASE.md#the-changelog)).
 
 ## [Unreleased]
-- Report `device`, `host`, or `file` lookup storage in `/v1/health`, `generate --verbose`, and `bench --model` ([USAGE](docs/USAGE.md)).
 
 ### Added
 
@@ -46,6 +45,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Unified fed decode into `Model::fed_pass`; `serve` now runs fed passes while a drafter rests on feeding models ([server](docs/SERVER.md)).
 - Unified device-fed draft rounds into `Model::draft_round`, removing the host wait between chain and verify in `serve` ([speculative](docs/SPECULATIVE.md)).
 - Run `bench --model --seqs N` through `server::Scheduler` (`xN tg`, supporting `--file` and `--drafter lookup`) ([USAGE](docs/USAGE.md)).
+- Report `device`, `host`, or `file` lookup storage in `/v1/health`, `generate --verbose`, and `bench --model` ([USAGE](docs/USAGE.md)).
+- File-backed lookup tables overlap drafter seed reads, serve hot-row hits inline, and avoid prefetch I/O stalls ([weight rows](docs/src/model-weight_rows.md)).
 
 ### Fixed
 
@@ -56,6 +57,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A GPU wait another process blocks now fails after 30 s with an error instead of hanging ([GPU backends](docs/src/backends-gpu.md#grid-barrier-deadline)).
 - Qwen4 files no longer NFC-normalize prompt text, so accented text tokenizes as Qwen's tokenizer does ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - `serve` reads a waiting prompt beside replies slower than 8 tokens a second, not one chunk each 10 s ([SERVER](docs/SERVER.md#the-service-rule)).
+
+### Changed
 
 ## [0.3.0] - 2026-12-10
 

@@ -2219,6 +2219,7 @@ private:
                                                                   std::vector<std::vector<double>>& stage_ms);
     void single_prepare(Pass& p, size_t s);
     void start_lookups(ExecContext& ctx, Pass& p, size_t rows);
+    void prefetch_draft_seeds(const DraftAsk* asks, const std::vector<size_t>& order) const;
     void start_lookup(ExecContext& ctx, Pass& p, size_t group, int l);
     void finish_lookup(ExecContext& ctx, const Pass& p, size_t group, size_t width, int l);
     const Role* split_lookup(size_t l) const;

@@ -1,5 +1,33 @@
 # llmx - Development Status
 
+## Optimize file-backed WeightRows reads and overlap drafter seed lookup prefetch (2026-12-11, branch perf/lookup-host-file-io on main ec49c9239)
+
+- **Goal:** improve `--lookup-storage file` decode and speculative throughput (and verify `--lookup-storage host` parity against `device`) on Qwen4-35B-A3B Q8_0 (`2x MI50`, `--tensor-width 2 --dtype int8`).
+- **Root causes found:**
+  - `--lookup-storage host` on `main` is already within 0.3-1.0% of `--lookup-storage device` (`lkp_ms = 0-2 ms`, `plain_host` `139.03` vs `device` `139.62 tok/s` in `serve` `t2` and `140.56` vs `139.75 tok/s` in `generate`, saving `20.3 GiB` VRAM).
+  - Under `--lookup-storage file` with MTP drafting, `Model::draft_begin` waited for the full drafter chain before `start_lookups` began reading the already-known seed token's PLE rows; `WeightRows::start` also spawned a `std::async` thread per read even on store hits, checked `store_m` before `io_m` (allowing a read arriving behind a finishing prefetch to miss and double-read), and `WeightRows::prefetch` / `cancel_prefetch` acquired `io_m` (held across blocking disk reads) just to notify `io_cv`, stalling the scheduler and `Model::prefill` behind Slice 1 I/O.
+- **Done:**
+  - `src/model/weight_rows.hpp`: replaced per-read `std::async` with a persistent per-table foreground worker, packed 64-bit `(row_id, pos)` dedup sort, inline hot-row store hit fast path (`<= kInlineBytes` when `!prefetch_active`), strict `io_m -> store_m` publish order so foreground reads see every row published by a finishing prefetch, and split `wait_m` out of `io_m` so `prefetch()` / `cancel_prefetch()` never block on disk I/O.
+  - `src/model/passes.hpp`, `src/model/runtime.hpp`, `src/model/history.hpp`: added `Model::prefetch_draft_seeds` called from `Model::draft_begin` when any lookup layer `can_prefetch()` so the known seed token's file-backed rows read in parallel with the GPU drafter chain.
+  - `tests/qwen4exp_mtp.cpp`, `tests/qwen4exp_mtp_fixture.hpp`, `tests/weight_rows.cpp`: added `ple_draft_seed_prefetch` (fails on `main ec49c9239` with `draft_begin did not prefetch seed PLE rows into the hot-row store`, passes on branch) and inline store-hit checks. Updated `docs/src/model-weight_rows.md` and `CHANGELOG.md`.
+- **Checked:**
+  - Failing-first witness on `ec49c9239` on the build host: `llmx-qwen4exp-mtp-test` failed with `draft_begin did not prefetch seed PLE rows into the hot-row store`.
+  - CPU CTests (`weight-rows`, `placement`, `qwen4exp-mtp`, `qwen4exp-model`, `server-spec`, `server-passes-cpu`), `dead-code`, and `docs` pass on the build host.
+- **Timing** (Qwen4-35B-A3B Q8_0 on a 6x SATA SSD ZFS RAIDZ1 dataset (`recordsize=4K`), two MI50s `renderD130+131`, `--tensor-width 2 --dtype int8 --lookup-storage file`, 1,964-tok code prompt + 256 greedy tokens, uncounted ARC warmup followed by 3 rotated rounds `M C B / C B M / B M C`; `M` detached `ec49c9239` `0.3.0+gec49c9239199` sha `6e16d8c8471d`, same-files control `C` `a082b16f0` touching `weight_rows.hpp` + `passes.hpp` `0.3.0+ga082b16f0a32` sha `9c624c0afdb9`, candidate `B` `b7ed1dcc0` `0.3.0+gb7ed1dcc0a98` sha `d048043b1088`; greedy output hashes bit-exact across 100% of runs; loadavg 7.9-14.8):
+
+  | cell | 3-round median M / C / B | B vs M / vs C | notes |
+  |---|---|---|---|
+  | `serve mtp_file t2` (256 tg) | 95.15 / 99.48 / 101.00 tok/s | +6.15% / +1.53% | `lkp_ms` 832 / 735 -> 559 ms (-32.8% / -24.0%) |
+  | `serve mtp_file t3_store_pp` (1966pp+64tg) | 40.88 / 41.71 / 42.31 tok/s | +3.50% / +1.44% | `lkp_ms` 223 / 210 -> 151 ms (-32.3% / -28.1%) |
+  | `serve mtp_file c4` (4x128 tg) | 164.45 / 160.58 / 160.95 tok/s | -2.13% / +0.23% | `lkp_ms` 868 / 793 -> 777 ms (-10.5% / -2.0%) |
+  | `serve plain_file t2` (256 tg) | 102.90 / 97.68 / 100.54 tok/s | -2.29% / +2.93% | beats C 3/3 (R1 M ran at lower loadavg 7.9 vs 12-13) |
+  | `serve plain_file c4` (4x128 tg) | 157.76 / 137.84 / 142.95 tok/s | -9.39% / +3.71% | beats C 3/3 |
+  | `generate gen_mtp_file tg` (256 tg) | 127.49 / 126.57 / 130.78 tok/s | +2.58% / +3.33% | 3/3 sweep over both M and C |
+  | `generate gen_file pp` (1964 pp) | 1015.60 / 995.46 / 1016.24 tok/s | +0.06% / +2.09% | `wait_m` split removes `prefetch()` `io_m` stall |
+  | `generate gen_file tg` (256 tg) | 105.96 / 106.98 / 106.64 tok/s | +0.64% / -0.32% | flat vs C, +0.64% vs M |
+
+- **Left:** ready for landing review; hosted gates at the landing head.
+
 ## Report device, host and file lookup storage in topology, health, generate and bench (2026-12-11, branch feat/lookup-storage-visibility)
 
 - **Done:** Moved `LookupStorage` into `src/model/weight_rows.hpp` with `WeightRows::holds_all()`, replaced `Topology::Lookup::file_backed` with `LookupStorage storage` so `/v1/health` `topology.lookups[].storage` distinguishes `device`, `host`, and `file`, printed `lookup storage:` in `generate --verbose` and `bench --model` from the same topology owner, updated the health dashboard for `host` storage, and documented `chat`'s single-conversation prefix and checkpoint reuse rule in `docs/USAGE.md`.

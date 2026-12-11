@@ -918,6 +918,55 @@ inline void Model::prefetch_lookups(const uint32_t* tokens, size_t count, const 
     }
 }
 
+// Prefetch the lookup rows for the known seed tokens of a drafter chain so file-backed reads overlap with the chain's GPU work.
+inline void Model::prefetch_draft_seeds(const DraftAsk* asks, const std::vector<size_t>& order) const {
+    if (order.empty()) return;
+    const size_t L = plan_.layers.size();
+    bool any = false;
+    for (size_t l = 0; l < L && !any; ++l) {
+        const auto& lookup = plan_.layers[l].lookup;
+        if (lookup && home_[l][lookup->role].row_source && home_[l][lookup->role].row_source->can_prefetch()) any = true;
+    }
+    if (!any) return;
+    const size_t W = token_width_, R = order.size();
+    std::vector<uint32_t> tokens, previous;
+    std::vector<backend::StateView> views;
+    tokens.reserve(R); previous.reserve(backend::size_mul(R, W)); views.reserve(R);
+    for (size_t idx : order) {
+        const DraftAsk& a = asks[idx];
+        const Sequence& q = *a.seq;
+        if (W) {
+            const size_t len = history(q);
+            if (q.stage_length(token_stage_) != len) continue;
+            const size_t src = q.from_[token_stage_] == Sequence::kLive ? q.state_.slot() : q.from_[token_stage_];
+            const size_t base = previous.size();
+            previous.resize(base + W, token_padding_);
+            if (len) std::copy_n(token_tails_.data() + src * W, W, previous.data() + base);
+        }
+        tokens.push_back(a.last);
+        backend::StateView v{}; v.nq = 1; views.push_back(v);
+    }
+    if (tokens.empty()) return;
+    try {
+        for (size_t l = 0; l < L; ++l) {
+            const auto& lookup = plan_.layers[l].lookup;
+            if (!lookup) continue;
+            const WeightRows* src = home_[l][lookup->role].row_source.get();
+            if (!src || !src->can_prefetch()) continue;
+            const LayerPlan& layer = plan_.layers[l];
+            const size_t group = size_t(place_.mixer_device[l]);
+            const size_t id_count = backend::size_mul(tokens.size(), layer.lookup->rows);
+            std::vector<uint32_t> ids(id_count);
+            Step step{*devices_[group]->b, nullptr, nullptr, {}, tokens.size(), {}, home_row(devices_[group]->member, l), layer.kind, nullptr, 1, 0, nullptr, nullptr, nullptr};
+            step.layer = int(l); step.states = views.data(); step.n_views = views.size();
+            step.indices = ids.data(); step.indices_size = ids.size();
+            if (layer.token_history) { step.tokens = tokens.data(); step.previous_tokens = previous.data(); step.previous_count = W; }
+            arch_->lookup_ids(step);
+            src->prefetch(ids.data(), id_count);
+        }
+    } catch (const std::exception&) {}
+}
+
 inline void Model::cancel_lookup_prefetch() const {
     const size_t L = plan_.layers.size();
     for (size_t l = 0; l < L; ++l) {

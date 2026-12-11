@@ -6,7 +6,8 @@
 #include <cstdint>
 #include <cstring>
 #include <exception>
-#include <future>
+#include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -62,20 +63,40 @@ public:
         size_t unique = 0, requested = 0, row_bytes = 0;
     };
 
+private:
+    struct Span {
+        uint64_t source;   // the bytes' offset within the table
+        uint8_t* destination;
+        size_t bytes;
+    };
+
+    struct FgState {
+        std::mutex m;
+        std::condition_variable cv;
+        bool done = true;
+        std::exception_ptr err;
+        void reset() { std::lock_guard<std::mutex> lk(m); done = false; err = nullptr; }
+        void complete(std::exception_ptr e = nullptr) { { std::lock_guard<std::mutex> lk(m); err = std::move(e); done = true; } cv.notify_all(); }
+        void wait() { std::unique_lock<std::mutex> lk(m); cv.wait(lk, [&] { return done; }); }
+        void get() { std::unique_lock<std::mutex> lk(m); cv.wait(lk, [&] { return done; }); if (err) { auto e = err; err = nullptr; std::rethrow_exception(e); } }
+    };
+
+public:
     class Scratch {
     public:
         Scratch(const WeightRows& source, size_t max_rows)
             : type_(source.type_), columns_(source.columns_), row_bytes_(source.row_bytes_),
               max_rows_(max_rows),
               raw_(backend::size_mul(max_rows, source.row_bytes_)),
-              order_(max_rows), remap_(max_rows), unique_(max_rows) {}
+              keys_(max_rows), remap_(max_rows), unique_(max_rows), held_(max_rows) {
+            spans_.reserve(max_rows);
+        }
         Scratch(const Scratch&) = delete;
         Scratch& operator=(const Scratch&) = delete;
-        Scratch(Scratch&&) = default;
-        Scratch& operator=(Scratch&&) = default;
         // A read in flight writes only memory this scratch owns, so it is waited for before that memory goes.
         ~Scratch() {
-            if (pending_.valid()) pending_.wait();
+            if (pending_ && fg_) fg_->wait();
+            active_readers_.reset();
         }
 
     private:
@@ -83,11 +104,16 @@ public:
         uint32_t type_;
         size_t columns_, row_bytes_, max_rows_;
         core::HostPages raw_;
-        std::vector<size_t> order_, remap_;
+        std::vector<uint64_t> keys_;
+        std::vector<size_t> remap_;
         std::vector<uint32_t> unique_;
+        std::vector<char> held_;
+        std::vector<Span> spans_;
         size_t unique_count_ = 0, requested_ = 0;
         bool started_ = false;
-        std::future<void> pending_;          // a file read started and not yet finished
+        bool pending_ = false;
+        std::shared_ptr<FgState> fg_;
+        std::shared_ptr<void> active_readers_;
     };
 
     // A run of whole rows of the table in one file: a table stored in parts, a directory's joined shards, has one for each, in row order.
@@ -185,6 +211,7 @@ public:
             std::lock_guard<std::mutex> lk(readers_->prefetch_m);
             readers_->prefetch_ids = std::move(unique);
             readers_->prefetch_pending = true;
+            readers_->prefetch_active.store(true, std::memory_order_release);
             readers_->prefetch_gen.fetch_add(1, std::memory_order_release);
             if (!readers_->prefetch_thread.joinable()) {
                 readers_->prefetch_started.store(true, std::memory_order_release);
@@ -193,7 +220,7 @@ public:
                 });
             }
         }
-        { std::lock_guard<std::mutex> lk(readers_->io_m); }
+        { std::lock_guard<std::mutex> lk(readers_->wait_m); }
         readers_->io_cv.notify_all();
         readers_->prefetch_cv.notify_one();
     }
@@ -206,7 +233,7 @@ public:
             readers_->prefetch_pending = false;
             readers_->prefetch_gen.fetch_add(1, std::memory_order_release);
         }
-        { std::lock_guard<std::mutex> lk(readers_->io_m); }
+        { std::lock_guard<std::mutex> lk(readers_->wait_m); }
         readers_->io_cv.notify_all();
     }
     const std::vector<Part>& parts() const { return *parts_; }
@@ -287,9 +314,10 @@ public:
     // Reads `ids` into `scratch` on the table's threads, returning at once; finish takes the rows.
     // A read the caller abandoned is waited for and dropped first, since a scratch holds one at a time; the ids are not kept, a request the table refuses throws here and a failed file read at finish.
     void start(const uint32_t* ids, size_t count, Scratch& scratch) const {
-        if (scratch.pending_.valid()) {
-            scratch.pending_.wait();
-            scratch.pending_ = {};
+        if (scratch.pending_) {
+            scratch.fg_->wait();
+            scratch.pending_ = false;
+            scratch.active_readers_.reset();
         }
         scratch.started_ = false;
         if (scratch.type_ != type_ || scratch.columns_ != columns_ || scratch.row_bytes_ != row_bytes_)
@@ -301,100 +329,187 @@ public:
             if (ids[i] >= rows_) throw std::out_of_range("weight rows: row id is outside the table");
         scratch.unique_count_ = 0;
         scratch.requested_ = count;
-        // A read counts as started only once it is under way, so a start that fails leaves finish refusing rather than giving the last read's rows.
         if (!count) {
             scratch.started_ = true;
             return;
         }
 
-        for (size_t i = 0; i < count; ++i) scratch.order_[i] = i;
-        std::sort(scratch.order_.begin(), scratch.order_.begin() + count,
-                  [&](size_t a, size_t b) { return ids[a] < ids[b]; });
+        for (size_t i = 0; i < count; ++i) scratch.keys_[i] = (uint64_t(ids[i]) << 32) | uint32_t(i);
+        std::sort(scratch.keys_.begin(), scratch.keys_.begin() + count);
         for (size_t i = 0; i < count; ++i) {
-            const uint32_t id = ids[scratch.order_[i]];
+            const uint32_t id = uint32_t(scratch.keys_[i] >> 32);
+            const size_t pos = size_t(uint32_t(scratch.keys_[i]));
             if (!scratch.unique_count_ || scratch.unique_[scratch.unique_count_ - 1] != id)
                 scratch.unique_[scratch.unique_count_++] = id;
-            scratch.remap_[scratch.order_[i]] = scratch.unique_count_ - 1;
+            scratch.remap_[pos] = scratch.unique_count_ - 1;
         }
 
-        // A whole table's few rows, a decode step's, are copied here on the calling thread without its readers' mutex, since the table no longer changes once read.
+        const size_t n = scratch.unique_count_;
+        uint8_t* raw = scratch.raw_.data();
+        const uint32_t* unique = scratch.unique_.data();
+
+        // A whole table's few rows are copied inline on the calling thread without locks.
         const uint8_t* whole = readers_->whole_rows.load(std::memory_order_acquire);
-        if (whole && backend::size_mul(scratch.unique_count_, row_bytes_) <= kInlineBytes) {
-            for (size_t i = 0; i < scratch.unique_count_; ++i)
-                std::memcpy(scratch.raw_.data() + i * row_bytes_, whole + backend::size_mul(scratch.unique_[i], row_bytes_), row_bytes_);
+        if (whole && backend::size_mul(n, row_bytes_) <= kInlineBytes) {
+            for (size_t i = 0; i < n; ++i)
+                std::memcpy(raw + i * row_bytes_, whole + backend::size_mul(unique[i], row_bytes_), row_bytes_);
             scratch.started_ = true;
             return;
         }
 
-        // Store lookups and publish hold only store_m; file I/O runs under io_m outside store_m so background prefetch never blocks store hits or queues foreground reads behind it.
-        // Increment foreground before returning so any prefetch_lookups queued right after start() yields until this read finishes I/O.
+        // Whole table above kInlineBytes (--lookup-storage host wide/prefill pass): copy on the persistent foreground worker without store_m or per-call thread creation.
+        if (whole) {
+            if (!scratch.fg_) scratch.fg_ = std::make_shared<FgState>();
+            scratch.fg_->reset();
+            scratch.active_readers_ = readers_;
+            try {
+            Readers* readers = readers_.get();
+            enqueue_fg(scratch.fg_, [readers, whole, unique, n, raw, row_bytes = row_bytes_] {
+                const size_t max_lanes = std::min<size_t>(n / 64 + 1, 8);
+                if (max_lanes <= 1) {
+                    for (size_t i = 0; i < n; ++i)
+                        std::memcpy(raw + i * row_bytes, whole + backend::size_mul(unique[i], row_bytes), row_bytes);
+                    return;
+                }
+                std::lock_guard<std::mutex> lk(readers->io_m);
+                if (!readers->threads) {
+                    readers->threads = std::make_unique<core::JobThreads>(kReadThreads - 1);
+                    readers->threads_cap = kReadThreads;
+                }
+                const size_t lanes = std::min(max_lanes, readers->threads_cap);
+                readers->threads->run(lanes, [&](size_t lane) {
+                    const size_t chunk = (n + lanes - 1) / lanes;
+                    const size_t begin = lane * chunk, end = std::min(n, begin + chunk);
+                    for (size_t i = begin; i < end; ++i)
+                        std::memcpy(raw + i * row_bytes, whole + backend::size_mul(unique[i], row_bytes), row_bytes);
+                });
+            });
+            } catch (...) {
+                scratch.fg_->complete();
+                scratch.active_readers_.reset();
+                throw;
+            }
+            scratch.pending_ = true;
+            scratch.started_ = true;
+            return;
+        }
+
+        // Check the hot-row store inline first so cache hits complete without waking the worker or touching io_m.
+        bool prechecked = false;
+        if (readers_->has_store.load(std::memory_order_acquire) && !readers_->prefetch_active.load(std::memory_order_acquire) && backend::size_mul(n, row_bytes_) <= kInlineBytes) {
+            std::lock_guard<std::mutex> lk(readers_->store_m);
+            whole = readers_->whole_rows.load(std::memory_order_acquire);
+            if (!whole && !readers_->all) {
+                if (Store* store = readers_->store.get()) {
+                    prechecked = true;
+                    std::memset(scratch.held_.data(), 0, n);
+                    scratch.spans_.clear();
+                    for (size_t i = 0; i < n; ++i) {
+                        const size_t slot = store->find(unique[i]);
+                        if (slot == Store::npos) continue;
+                        std::memcpy(raw + i * row_bytes_, store->row(slot), row_bytes_);
+                        store->touch(slot);
+                        scratch.held_[i] = 1;
+                    }
+                    for (size_t i = 0; i < n;) {
+                        if (scratch.held_[i]) { ++i; continue; }
+                        size_t end = i + 1;
+                        while (end < n && !scratch.held_[end] && unique[end] == unique[end - 1] + 1u) ++end;
+                        scratch.spans_.push_back({backend::size_mul(unique[i], row_bytes_),
+                                                  raw + backend::size_mul(i, row_bytes_),
+                                                  backend::size_mul(end - i, row_bytes_)});
+                        i = end;
+                    }
+                    if (scratch.spans_.empty()) {
+                        scratch.started_ = true;
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Store lookups and publish hold only store_m; file I/O runs under io_m outside store_m so background prefetch never blocks foreground reads.
+        if (!scratch.fg_) scratch.fg_ = std::make_shared<FgState>();
+        scratch.fg_->reset();
+        scratch.active_readers_ = readers_;
         readers_->foreground.fetch_add(1, std::memory_order_acq_rel);
         try {
-            scratch.pending_ = std::async(std::launch::async, [readers = readers_, parts = parts_, granule = granule_, row_bytes = row_bytes_,
-                                                               unique = scratch.unique_.data(), n = scratch.unique_count_, raw = scratch.raw_.data()] {
+            Readers* readers = readers_.get();
+            enqueue_fg(scratch.fg_, [readers, parts = parts_, granule = granule_, row_bytes = row_bytes_,
+                                     unique, n, raw, held = scratch.held_.data(), spans = &scratch.spans_, prechecked] {
                 struct ForegroundRelease {
-                    std::shared_ptr<Readers> r;
+                    Readers* r;
                     bool held = true;
                     void release() {
                         if (!held) return;
                         held = false;
                         if (r->foreground.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                            std::lock_guard<std::mutex> lk(r->io_m);
+                            std::lock_guard<std::mutex> lk(r->wait_m);
                             r->io_cv.notify_all();
                         }
                     }
                     ~ForegroundRelease() { release(); }
                 } fg{readers};
-                const uint8_t* whole = nullptr;
-                std::vector<char> held(n, 0);
+                const uint8_t* whole_now = nullptr;
                 {
-                    std::lock_guard<std::mutex> lk(readers->store_m);
-                    Store* store = readers->store.get();
-                    whole = readers->whole_rows.load(std::memory_order_acquire);
-                    if (readers->all && !whole) throw std::logic_error("weight rows: a whole table read before read_all");
-                    if (store)
-                        for (size_t i = 0; i < n; ++i) {
-                            const size_t slot = store->find(unique[i]);
-                            if (slot == Store::npos) continue;
-                            std::memcpy(raw + i * row_bytes, store->row(slot), row_bytes);
-                            store->touch(slot);
-                            held[i] = 1;
+                    std::lock_guard<std::mutex> iolk(readers->io_m);
+                    if (!prechecked) {
+                        std::memset(held, 0, n);
+                        spans->clear();
+                        {
+                            std::lock_guard<std::mutex> slk(readers->store_m);
+                            Store* store = readers->store.get();
+                            whole_now = readers->whole_rows.load(std::memory_order_acquire);
+                            if (readers->all && !whole_now) throw std::logic_error("weight rows: a whole table read before read_all");
+                            if (store)
+                                for (size_t i = 0; i < n; ++i) {
+                                    const size_t slot = store->find(unique[i]);
+                                    if (slot == Store::npos) continue;
+                                    std::memcpy(raw + i * row_bytes, store->row(slot), row_bytes);
+                                    store->touch(slot);
+                                    held[i] = 1;
+                                }
                         }
-                }
-                std::vector<Span> spans;
-                for (size_t i = 0; i < n;) {
-                    if (held[i]) { ++i; continue; }
-                    size_t end = i + 1;
-                    while (end < n && !held[end] && unique[end] == unique[end - 1] + 1u) ++end;
-                    spans.push_back({backend::size_mul(unique[i], row_bytes), raw + backend::size_mul(i, row_bytes), backend::size_mul(end - i, row_bytes)});
-                    i = end;
-                }
-                if (spans.empty()) return;
-                {
-                    std::lock_guard<std::mutex> lk(readers->io_m);
-                    if (!readers->threads) readers->threads = std::make_unique<core::JobThreads>(kReadThreads - 1);
-                    const size_t lanes = std::min(spans.size(), kReadThreads);
+                        for (size_t i = 0; i < n;) {
+                            if (held[i]) { ++i; continue; }
+                            size_t end = i + 1;
+                            while (end < n && !held[end] && unique[end] == unique[end - 1] + 1u) ++end;
+                            spans->push_back({backend::size_mul(unique[i], row_bytes),
+                                              raw + backend::size_mul(i, row_bytes),
+                                              backend::size_mul(end - i, row_bytes)});
+                            i = end;
+                        }
+                        if (spans->empty()) return;
+                    }
+                    if (!readers->threads || readers->threads_cap < kReadThreads) {
+                        readers->threads = std::make_unique<core::JobThreads>(kReadThreads - 1);
+                        readers->threads_cap = kReadThreads;
+                    }
+                    const size_t lanes = std::min(spans->size(), kReadThreads);
                     readers->threads->run(lanes, [&](size_t lane) {
-                        for (size_t i = lane; i < spans.size(); i += lanes) {
-                            if (whole) std::memcpy(spans[i].destination, whole + spans[i].source, spans[i].bytes);
-                            else read_span(*parts, spans[i], granule ? readers->windows[lane].data() : nullptr, granule);
+                        for (size_t i = lane; i < spans->size(); i += lanes) {
+                            const Span& sp = (*spans)[i];
+                            if (whole_now) std::memcpy(sp.destination, whole_now + sp.source, sp.bytes);
+                            else read_span(*parts, sp, granule ? readers->windows[lane].data() : nullptr, granule);
                         }
                     });
+                    std::lock_guard<std::mutex> slk(readers->store_m);
+                    if (Store* store = readers->store.get())
+                        for (size_t i = 0; i < n; ++i)
+                            if (!held[i] && store->find(unique[i]) == Store::npos) store->put(unique[i], raw + i * row_bytes);
                 }
                 fg.release();
-                // Only rows whose whole read succeeded reach the store; check find() in case another reader published the same row concurrently.
-                std::lock_guard<std::mutex> lk(readers->store_m);
-                if (Store* store = readers->store.get())
-                    for (size_t i = 0; i < n; ++i)
-                        if (!held[i] && store->find(unique[i]) == Store::npos) store->put(unique[i], raw + i * row_bytes);
             });
         } catch (...) {
+            scratch.fg_->complete();
+            scratch.active_readers_.reset();
             if (readers_->foreground.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                std::lock_guard<std::mutex> lk(readers_->io_m);
+                std::lock_guard<std::mutex> lk(readers_->wait_m);
                 readers_->io_cv.notify_all();
             }
             throw;
         }
+        scratch.pending_ = true;
         scratch.started_ = true;
     }
 
@@ -402,9 +517,11 @@ public:
     Rows finish(Scratch& scratch) const {
         if (!scratch.started_) throw std::logic_error("weight rows: no read started");
         scratch.started_ = false;
-        if (scratch.pending_.valid()) {
+        if (scratch.pending_) {
+            scratch.pending_ = false;
+            struct Drop { std::shared_ptr<void>& r; ~Drop() { r.reset(); } } drop{scratch.active_readers_};
             try {
-                scratch.pending_.get();
+                scratch.fg_->get();
             } catch (...) {
                 scratch.unique_count_ = 0;
                 throw;
@@ -415,12 +532,6 @@ public:
     }
 
 private:
-    struct Span {
-        uint64_t source;   // the bytes' offset within the table
-        uint8_t* destination;
-        size_t bytes;
-    };
-
     // Reads span `s` from the parts it covers, a read for each part, a direct part's through `window` of `capacity` bytes.
     static void read_span(const std::vector<Part>& parts, const Span& s, uint8_t* window, size_t capacity) {
         uint64_t at = s.source;
@@ -552,10 +663,13 @@ private:
                 prefetch_ids.clear();
                 prefetch_gen.fetch_add(1, std::memory_order_release);
             }
-            { std::lock_guard<std::mutex> lk(io_m); }
+            { std::lock_guard<std::mutex> lk(wait_m); }
             io_cv.notify_all();
             prefetch_cv.notify_all();
             if (prefetch_thread.joinable()) prefetch_thread.join();
+            { std::lock_guard<std::mutex> lk(fg_m); fg_stop = true; }
+            fg_cv.notify_all();
+            if (fg_thread.joinable()) fg_thread.join();
         }
         std::mutex store_m;
         std::unique_ptr<Store> store;
@@ -565,21 +679,66 @@ private:
         std::atomic<bool> has_store{false};
 
         std::mutex io_m;
+        std::mutex wait_m;
         std::condition_variable io_cv;
         std::atomic<size_t> foreground{0};
         std::unique_ptr<core::JobThreads> threads;
+        size_t threads_cap = 0;
         std::vector<core::HostPages> windows;
+
+        struct FgJob {
+            std::shared_ptr<FgState> state;
+            std::function<void()> fn;
+        };
+        std::mutex fg_m;
+        std::condition_variable fg_cv;
+        bool fg_stop = false;
+        std::deque<FgJob> fg_queue;
+        std::thread fg_thread;
 
         std::mutex prefetch_m;
         std::condition_variable prefetch_cv;
         std::atomic<uint64_t> prefetch_gen{0};
         std::atomic<bool> prefetch_started{false};
+        std::atomic<bool> prefetch_active{false};
         bool prefetch_stop = false;
         bool prefetch_pending = false;
         bool prefetch_busy = false;
         std::vector<uint32_t> prefetch_ids;
         std::thread prefetch_thread;
     };
+
+    void enqueue_fg(const std::shared_ptr<FgState>& state, std::function<void()> fn) const {
+        {
+            std::lock_guard<std::mutex> lk(readers_->fg_m);
+            if (!readers_->fg_thread.joinable()) {
+                Readers* r = readers_.get();
+                readers_->fg_thread = std::thread([r] { run_fg(r); });
+            }
+            readers_->fg_queue.push_back({state, std::move(fn)});
+        }
+        readers_->fg_cv.notify_one();
+    }
+
+    static void run_fg(Readers* r) {
+        while (true) {
+            Readers::FgJob job;
+            {
+                std::unique_lock<std::mutex> lk(r->fg_m);
+                r->fg_cv.wait(lk, [&] { return r->fg_stop || !r->fg_queue.empty(); });
+                if (r->fg_stop && r->fg_queue.empty()) return;
+                job = std::move(r->fg_queue.front());
+                r->fg_queue.pop_front();
+            }
+            std::exception_ptr err;
+            try {
+                job.fn();
+            } catch (...) {
+                err = std::current_exception();
+            }
+            job.state->complete(std::move(err));
+        }
+    }
 
     void drain_prefetch() const {
         if (!readers_->prefetch_started.load(std::memory_order_acquire)) return;
@@ -589,7 +748,7 @@ private:
             readers_->prefetch_pending = false;
             readers_->prefetch_gen.fetch_add(1, std::memory_order_release);
         }
-        { std::lock_guard<std::mutex> lk(readers_->io_m); }
+        { std::lock_guard<std::mutex> lk(readers_->wait_m); }
         readers_->io_cv.notify_all();
         std::unique_lock<std::mutex> lk(readers_->prefetch_m);
         readers_->prefetch_cv.wait(lk, [&] { return !readers_->prefetch_busy && !readers_->prefetch_pending; });
@@ -605,12 +764,14 @@ private:
             {
                 std::unique_lock<std::mutex> lk(readers->prefetch_m);
                 readers->prefetch_busy = false;
+                readers->prefetch_active.store(false, std::memory_order_release);
                 readers->prefetch_cv.notify_all();
                 readers->prefetch_cv.wait(lk, [&] { return readers->prefetch_stop || readers->prefetch_pending; });
                 if (readers->prefetch_stop) return;
                 ids = std::move(readers->prefetch_ids);
                 readers->prefetch_pending = false;
                 readers->prefetch_busy = true;
+                readers->prefetch_active.store(true, std::memory_order_release);
                 gen = readers->prefetch_gen.load(std::memory_order_acquire);
             }
             try {
@@ -650,21 +811,27 @@ private:
                         off_rows += ranges[r].count;
                     }
                     {
-                        std::unique_lock<std::mutex> lk(readers->io_m);
-                        readers->io_cv.wait(lk, [&] {
+                        std::unique_lock<std::mutex> wlk(readers->wait_m);
+                        readers->io_cv.wait(wlk, [&] {
                             return readers->foreground.load(std::memory_order_acquire) == 0 ||
                                    readers->prefetch_gen.load(std::memory_order_acquire) != gen;
                         });
+                    }
+                    if (readers->prefetch_gen.load(std::memory_order_acquire) != gen) break;
+                    {
+                        std::lock_guard<std::mutex> lk(readers->io_m);
                         if (readers->prefetch_gen.load(std::memory_order_acquire) != gen) break;
-                        if (!readers->threads) readers->threads = std::make_unique<core::JobThreads>(kReadThreads - 1);
+                        if (readers->foreground.load(std::memory_order_acquire) != 0) continue;
+                        if (!readers->threads || readers->threads_cap < kReadThreads) {
+                            readers->threads = std::make_unique<core::JobThreads>(kReadThreads - 1);
+                            readers->threads_cap = kReadThreads;
+                        }
                         const size_t lanes = std::min(spans.size(), kReadThreads);
                         readers->threads->run(lanes, [&](size_t lane) {
                             for (size_t i = lane; i < spans.size(); i += lanes)
                                 read_span(*parts, spans[i], granule ? readers->windows[lane].data() : nullptr, granule);
                         });
-                    }
-                    {
-                        std::lock_guard<std::mutex> lk(readers->store_m);
+                        std::lock_guard<std::mutex> slk(readers->store_m);
                         Store* store = readers->store.get();
                         if (!store || readers->whole_rows.load(std::memory_order_acquire)) break;
                         size_t row_off = 0;

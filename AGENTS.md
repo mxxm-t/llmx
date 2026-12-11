@@ -105,6 +105,9 @@ That leaves the shared machine's packages untouched.
   find the concern's owner; if a second caller needs the same steps, move them
   into the owner instead of copying them. The CLI and the server read flags
   and requests and call down; they hold no model, placement or loading logic.
+  Every entry point (`generate`, `chat`, `serve`, `bench`, `perplexity` and the logits tools) runs one path from load to sample: placement, lookup storage, the prompt and decode passes, drafting and sampling are the same code with the same limits, and a flag means the same thing in each.
+  The server adds only scheduling and transport, and `bench --model` times what `generate` runs.
+  A difference between entry points that is neither scheduling nor transport is a bug, fixed by moving the logic into its one owner, not by matching it in a second place.
   Remove what nothing reaches (functions, flags, kernels, diagnostic switches,
   experiment code) in the change that leaves it unreached.
   Every job checks this (Dead code and stale docs, below).

@@ -165,6 +165,7 @@ using RocmBackend = GpuBackend<HipApi>;
 BackendPtr make_rocm_backend(int device, bool diagnostics) { return std::make_shared<RocmBackend>(device, diagnostics); }
 
 std::map<std::string, size_t> rocm_take_launches(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_launches(); }
+std::map<std::string, size_t> rocm_take_rules(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_rules(); }
 void rocm_route_only(Backend& backend, std::string build) { dynamic_cast<RocmBackend&>(backend).route_only(std::move(build)); }
 void rocm_delay_launches(Backend& backend, std::chrono::microseconds delay) { dynamic_cast<RocmBackend&>(backend).delay_launches(delay); }
 void rocm_barrier_timeout(Backend& backend, std::chrono::milliseconds timeout) { dynamic_cast<RocmBackend&>(backend).barrier_timeout(unsigned(timeout.count())); }

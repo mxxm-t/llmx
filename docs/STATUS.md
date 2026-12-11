@@ -1,5 +1,22 @@
 # llmx - Development Status
 
+## Kernel plan step 3: the layout column and rule ids (2026-12-11, branch refactor/kernel-plan-step3 on refactor/kernel-plan-step1 f653008cf)
+
+- **Goal:** the kernel plan's rows say which buffer layout they read, a load's repack choice and a call's layout check read the table, and each row that takes a call is counted under a rule id, with every launch and bit unchanged.
+- **Depends on:** `refactor/kernel-plan-step1` (head f653008cf, not on main yet), which adds `kernel_plan.hpp` and the tables; this branch lands after it.
+- **Done:** layer backends, owner the kernel plan (`src/backends/gpu/kernel_plan.hpp` and its tables in `backend_core.hpp`).
+  `Row` and `Call` have a layout; a row holds only a call in its layout, which replaces the `kLt8` call flag of the set's prompt tile and the route's own check of its BF16 copies.
+  `kRepackRows` holds the load's two choices, lt8 and the BF16 copy, with the conditions `tiles_q4k` and `route_copy` held inline, both removed; `repack_layout` asks it (`gpu_plan::repack`) and writes a layout only where a live row reads it (`gpu_plan::reads`).
+  `take_rules` reads the calls each row took by rule id (`repack:0`), reached by tests through `rocm_take_rules`.
+  The type families' guards of a repacked matrix (`bytes`, `tile8_of`, `rows_launch`, `tile`) stay with the families, which the plan does not migrate.
+  `docs/src/backends-gpu.md` has the plan's section, Kernel selection.
+- **Checked:** on a build of this change before two comment edits (`llmx 0.3.0+g51d234db9172`, numerics eae839139ffef496), on two MI50s: CTest backend-rocm, backend-rocm-sixteen, -queues and -scratch, backend-group, gpu-core, gpu-core-host-ring, gpu-port and rocm-isa pass, 9 of 9, with no FAIL line.
+  backend-rocm's prompt-tile check takes `prompt_tile:1` and `prompt_tile:0` once each at 256 rows of a 4096 x 2048 Q4_K matrix; 128 rows of a 64 x 2048 matrix split the inner dimension and stay on the generic tile, as on the base.
+  Kernel names per `bench --profile` section and 48-token greedy text against the base f653008cf and main ec49c9239, default and `--kernels generic`, on Qwen4-35B-A3B Q8_0 and Q4_K_M at int8 and tensor width 2 over two MI50s and Qwen3-0.6B Q8_0 on one: kernel sets and text equal the base's in every cell, and the default Qwen4 loads repack 230 marked matrices on all three arms.
+  One Q4_K_M `--kernels generic` cell first lacked a sampled `llmx_dilated_conv_silu_add` line on the base, and the rerun of all three arms gave equal sets; against main the generic cells differ exactly as the base does, whose `--kernels generic` turns every plan row off, with equal text.
+  The CPU's greedy text equals the base's and main's for all three models; the witness ran on an earlier build whose sources differ from these checks' only in the test file, with the same numerics hash, and dead-code and docs pass on the head.
+- **Left:** step 4 (the fused-op predicates return a reason, one log line a kind), step 5 (table-driven twin test and rocm-isa properties in place of the hand lists) and the fold of `kernels/shapes.h`'s regime table into the plan; `cuda_take_rules` when a CUDA check reads rule ids.
+- **Gotchas:** lt8 is now written only where the set's lt8 tile row is live, which adds `llmx_q4_kt_tile8_gfx906` to the kernels the repack needs; the set module holds it wherever it loads. `exact_half` now runs before the route's plan call on every fused step, and returns at once for a weight without a copy.
 ## Split grouped Q8_0 MoE gate+up to 8 channels a block with inline activation quantization in down (2026-12-10, branch perf/moe-split8 on main 322d131e0; landed with land-20261210b by fast-forward)
 
 - **Goal:** eliminate the 25% CU tail wave and static LDS occupancy cap in `llmx_moe_step_up_q8_0_g` (`48.8 us` avg, `68` VGPRs, `20,544 B` static LDS = `3` WGs/CU, `~208` active WGs across `60` MI50 CUs) on Qwen4-35B-A3B Q8_0 multi-row and speculative decode (`rows <= 64`) without regressing 1-row decode or changing any output bits.

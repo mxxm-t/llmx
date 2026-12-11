@@ -20,6 +20,8 @@ BackendPtr make_rocm_backend(int device, bool diagnostics = false);
 
 // The kernels a ROCm backend launched since the last reading, by name, and how often: the witness of which build, tile or exact kernel ran.
 std::map<std::string, size_t> rocm_take_launches(Backend& backend);
+// The kernel plan's rows that took a call on a ROCm backend since the last reading, by rule id (an op's name and the row's place in its table, as repack:0), and how often.
+std::map<std::string, size_t> rocm_take_rules(Backend& backend);
 
 // A ROCm backend's routed tile calls launch only the builds whose kernel name holds `build`, every build again once it is empty: the witness of which build computes a group.
 void rocm_route_only(Backend& backend, std::string build);

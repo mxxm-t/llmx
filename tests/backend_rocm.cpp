@@ -937,8 +937,10 @@ void q4k_repack_in_place(Backend& g) {
     auto pg = g.alloc(wg.size());
     g.write(*pg, 0, wg.data(), wg.size());
     const WeightView gate{quant::GGML_TYPE_Q4_K, {pg.get(), 0}};
+    (void)rocm_take_rules(g);
     g.repack_matrix(gate, nin, ng);
     g.sync();
+    require(rocm_take_rules(g) == std::map<std::string, size_t>{{"repack:0", 1}}, "the repack table's lt8 row, repack:0, takes the marked Q4_K matrix once");
     const std::optional<size_t> after = g.memory_available();
     require(pg->size() == lt8, "the repacked buffer holds the lt8 records, 148 bytes a row's superblock");
     if (before && after) {
@@ -961,10 +963,12 @@ void q4k_repack_in_place(Backend& g) {
         for (int arm = 0; arm < 2; ++arm) {
             y[arm][0] = g.alloc(ng * c.rows * 4), y[arm][1] = g.alloc(nb * c.rows * 4), y[arm][2] = g.alloc(nb * c.rows * 4);
             g.generic_kernels(arm != 0);
+            (void)rocm_take_rules(g);
             const BufferPtr& wgate = arm == 0 ? pg : rg;
             g.matmul_group({Projection{{quant::GGML_TYPE_Q4_K, {wgate.get(), 0}}, {y[arm][0].get(), 0}, ng}, Projection{{quant::GGML_TYPE_Q4_K, {(arm == 0 ? pb : rb).get(), 0}}, {y[arm][1].get(), 0}, nb}},
                            X, nin, c.rows, runs, Dtype::int8);
             g.matmul({quant::GGML_TYPE_F32, {(arm == 0 ? pa : ra).get(), 0}}, X, {y[arm][2].get(), 0}, nin, nb, c.rows, runs, Dtype::int8);
+            if (arm) require(rocm_take_rules(g).empty(), name + ": no plan row takes a call under the generic switch");
         }
         const size_t n[3] = {ng, nb, nb};
         for (int i = 0; i < 3; ++i) {
@@ -973,6 +977,34 @@ void q4k_repack_in_place(Backend& g) {
             g.read(*y[1][i], 0, b.data(), b.size() * 4);
             require(std::memcmp(a.data(), b.data(), a.size() * 4) == 0, name + ", member " + std::to_string(i) + ": the default group has the generic bits");
         }
+    }
+    // The set's prompt tile has a row a layout: 256 prompt rows of a 4096 x 2048 matrix, which the generic tile runs unsplit, take prompt_tile:1 on lt8 records and prompt_tile:0 on the file's rows, with the same bits.
+    {
+        const size_t tin = 2048, tout = 4096, trows = 256;
+        const std::vector<uint8_t> wt = typed_matrix(quant::GGML_TYPE_Q4_K, tin, tout, 4104);
+        auto pt = g.alloc(wt.size()), rt = g.alloc(wt.size());
+        g.write(*pt, 0, wt.data(), wt.size());
+        g.write(*rt, 0, wt.data(), wt.size());
+        g.generic_kernels(false);
+        require(g.repack_matrix({quant::GGML_TYPE_Q4_K, {pt.get(), 0}}, tin, tout), "a 4096 x 2048 Q4_K matrix is repacked");
+        const std::vector<float> tx = row_classes::values(tin * trows, 4105);
+        auto txb = g.adopt(tx.data(), tx.size() * 4);
+        const RowRun trun[1] = {{trows, trows}};
+        std::vector<float> out[2];
+        for (int arm = 0; arm < 2; ++arm) {
+            auto ty = g.alloc(tout * trows * 4);
+            (void)rocm_take_rules(g);
+            g.matmul({quant::GGML_TYPE_Q4_K, {(arm == 0 ? pt : rt).get(), 0}}, {txb.get(), 0}, {ty.get(), 0}, tin, tout, trows, {trun, 1}, Dtype::int8);
+            const std::map<std::string, size_t> rules = rocm_take_rules(g);
+            const char* const id = arm == 0 ? "prompt_tile:1" : "prompt_tile:0";
+            std::string got;
+            for (const auto& [rule, n] : rules) got += " " + rule + " x" + std::to_string(n);
+            require(rules == std::map<std::string, size_t>{{id, 1}}, std::string("256 prompt rows of ") + (arm == 0 ? "lt8 records" : "file rows") + " take the rule " + id + " alone, got" + (got.empty() ? " none" : got));
+            out[arm].resize(tout * trows);
+            g.read(*ty, 0, out[arm].data(), out[arm].size() * 4);
+        }
+        require(std::memcmp(out[0].data(), out[1].data(), out[0].size() * 4) == 0, "the set's lt8 tile has its file-row tile's bits");
+        g.generic_kernels(true);
     }
     bool wrote = false, read16 = false;
     try {

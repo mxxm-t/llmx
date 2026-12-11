@@ -134,7 +134,8 @@ A row's layout is the layout of the buffers its kernel reads, 0 for the file's r
 The repack table (`kRepackRows`) is the load's: a row there holds a marked matrix by its type, rows and width, and its layout is the one the load writes (`gpu_plan::repack`), whose row `repack_layout` returns only where a live row of another table reads that layout (`reads_layout_`, set by `plan_rows`).
 `repack_layout` counts nothing, since a fit's estimate asks it too, and `repack_matrix` counts the row where it schedules the repack; the stand-in row is likewise counted by the product that launches the wide tile (`took`), not by `prompt_tile`, which fits ask.
 A rule id is an op's name and the row's place in its table, as `repack:0` or `prompt_tile:4`; the backend counts the calls each row took, and `take_rules` reads and clears the counts, the tests' witness of which row chose a kernel.
-`row_of` gives the row that holds a call were every row live, which the tests ask through `rocm_row_of` where a rule's edges lie.
+`row_of` gives the row that holds a call were every row live, which the tests ask through `rocm_row_of` and `cuda_row_of` where a rule's edges lie.
+The fast-path list in `tests/twin_checks.hpp` (`fast_paths`) has a line per row of these tables, in table order, with calls inside and just past its edges and the kernels whose compiled code `rocm-isa` reads; the table and the list change together, and `plan_edges` fails a row added without its line.
 A held kernel keeps the plan's latest choice (`Held::rule`), which nothing reads yet: the per-launch record of a later step of the plan's work reads it.
 The type families' own guards stay with them: a family kernel that does not read a repacked matrix's layout throws (`bytes`, `tile8_of`, `rows_launch`, `tile`).
 

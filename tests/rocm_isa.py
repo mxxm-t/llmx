@@ -19,12 +19,21 @@ WAVE64_TILES = ["llmx_q4_kt_tile8"]
 INT16_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "backends", "gpu", "kernels", "int16.gpu")
 # Those bounded by a stop function after the kernel, whose prefetch ends at the symbol end exactly.
 STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"] + TILE_KERNELS
-# The fused hyper-connection mixes of one and of 2 to 128 columns, built in the int16 modules, read their code to a stop function too and hold no scratch.
-MIXES, MIX_BUNDLES = ["llmx_hc_mix_q8", "llmx_hc_join_q8", "llmx_hc_mix_q8c"], ["int16.hipfb", "int16dot.hipfb"]
-# Wide multi-row Q8_0 hyper-connection kernels (16 to 128 columns), no scratch and no spill.
-HC_WIDE = ["llmx_hc_wide_prep", "llmx_hc_wide_injg", "llmx_hc_wide_down", "llmx_hc_wide_up_mix"]
-# The mixes that take a pending inject keep their spilled scalar registers in vector lanes, so they are held to no scratch and no vector spill alone.
-LANE_SPILLS = ["llmx_hc_mix_q8c"]
+# The plan's fast paths (twin_checks.hpp, fast_paths) name the kernels whose code is read here and what each is held to.
+TWIN_CHECKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "twin_checks.hpp")
+FAST_PATH = re.compile(r'^\s*\{Op::(\w+), (\d+), .*"([^"]*)", "([^"]*)"\},$')
+
+
+def fast_path_kernels(prop):
+    """The fast paths' kernels held to `prop`: prefetch-stop, no-spill or no-vector-spill."""
+    return [k for m in (FAST_PATH.match(l) for l in open(TWIN_CHECKS, encoding="utf-8")) if m and prop in m.group(4).split() for k in m.group(3).split()]
+
+
+# The fused hyper-connection mixes, built in the int16 modules, read their code to a stop function and hold no scratch; those keeping spilled scalars in vector lanes are held to no vector spill alone.
+MIXES, MIX_BUNDLES = fast_path_kernels("prefetch-stop"), ["int16.hipfb", "int16dot.hipfb"]
+LANE_SPILLS = fast_path_kernels("no-vector-spill")
+# The wide multi-row Q8_0 hyper-connection kernels, no scratch and no spill.
+HC_WIDE = [k for k in fast_path_kernels("no-spill") if k not in MIXES]
 # The 64-lane targets, the only ones its body is built for.
 MIX_TARGETS = ["gfx906", "gfx942"]
 # A routed tile thread writes its four adjacent outputs of a row as one 16-byte store, one a row it holds (4 in a tile, 2 in a mid), beside the scalar twin (kernels/int16.gpu, quad_store).
@@ -844,6 +853,9 @@ def main():
     bad = planted()
     if bad:
         print("FAIL planted cases not reported right: %s" % ", ".join(bad))
+        return 1
+    if not MIXES or not LANE_SPILLS or not HC_WIDE:
+        print("FAIL no fast path kernels read from %s" % TWIN_CHECKS)
         return 1
     wave = wave_findings()
     for why in wave:

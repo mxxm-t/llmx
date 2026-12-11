@@ -1791,7 +1791,7 @@ void staged_rows_bits(Backend& g) {
         };
         const std::string staged = "llmx_matmul_rows_staged_" + tname, rows = "llmx_matmul_rows_" + tname;
         const auto want_staged = [&](size_t n) { return built && (!f32 || staged_box(n, nin, sh.nout)); };
-        require(staged_box(512, 2048, 1) && !staged_box(513, 2048, 1) && staged_box(192, 2048, 16) && !staged_box(193, 2048, 16) && staged_box(12, 2048, 256) && !staged_box(13, 2048, 256) && !staged_box(255, 2048, 256) && staged_box(256, 2048, 256) && !staged_box(159, 2048, 512) && staged_box(160, 2048, 512) && !staged_box(256, 2304, 256), "the staged rows hold their boxes to the edge");
+        require(twin_checks::plan_edges(rocm_row_of, require) > 0, "the plan's fast paths hold their boxes to the edge (twin_checks.hpp, fast_paths)");
         std::vector<size_t> ns = {1, 12, 13, 63, 64, 159, 160, 192, 193, 255, 256, 512, 1021, 2048};
         if (sh.nout == 129) { ns.push_back(23); ns.push_back(24); ns.push_back(508); ns.push_back(509); }
         size_t took_exact = 0;

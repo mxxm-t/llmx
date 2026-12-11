@@ -990,6 +990,7 @@ int main(int argc, char** argv) {
     require(d.caps.subgroup_size == 32, "the warp is 32 lanes");
     require(std::stoi(d.arch.substr(3)) >= 70, "the device is sm_70 or newer: " + d.arch);
     require(d.caps.shared_bytes >= 48u << 10 && d.caps.compute_units > 0 && d.total_memory > 0, "the device reports its shared memory, units and memory");
+    std::printf("kernel plan: %zu calls at its fast paths' edges\n", twin_checks::plan_edges(cuda_row_of, require));
 
     BackendPtr g = make_backend("cuda:0");
     BackendPtr cpu = make_backend("cpu");

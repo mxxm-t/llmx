@@ -2,6 +2,7 @@
 #include "backends/backend.hpp"
 #include "backends/device_profile.hpp"
 #include "backends/gpu/gpu_backend.hpp"
+#include "backends/gpu/kernel_plan.hpp"
 
 #include <chrono>
 #include <map>
@@ -20,6 +21,8 @@ BackendPtr make_cuda_backend(int device, bool diagnostics = false);
 
 // The kernels a CUDA backend launched since the last reading, by name, and how often: the witness of which kernel ran.
 std::map<std::string, size_t> cuda_take_launches(Backend& backend);
+// The row of an op's table that holds a call were every row live (GpuBackend::row_of), for the tests.
+gpu_plan::Choice cuda_row_of(gpu_plan::Op op, const gpu_plan::Call& call);
 
 // Limits the routed tile builds a CUDA backend's calls may take to those whose name holds `build`, or lifts the limit when it is empty: the routed builds' witness.
 void cuda_route_only(Backend& backend, std::string build);

@@ -55,6 +55,77 @@ using backend::dtype_name;
 using Require = std::function<void(bool, const std::string&)>;
 using Launches = std::function<std::map<std::string, size_t>(Backend&)>;
 
+// A fast path, a row of an op's plan table: calls inside its box and at its edges, which its rule id (rule_id) witnesses, and calls just past each edge, which leave it for another row or the twin.
+// `kernels` are the row's own kernels whose compiled code rocm-isa reads, held to `isa`: prefetch-stop (code prefetch to a stop function), no-spill, or no-vector-spill for a kernel keeping spilled scalars in vector lanes.
+struct FastPath {
+    gpu_plan::Op op;
+    uint8_t rule;
+    std::vector<gpu_plan::Call> inside, outside;
+    const char* kernels;
+    const char* isa;
+};
+inline std::string rule_id(gpu_plan::Op op, uint8_t rule) { return std::string(gpu_plan::kOpNames[(size_t)op]) + ":" + std::to_string(rule); }
+// Every row of the backends' plan tables (src/backends/gpu/backend_core.hpp), in table order; the table and this list change together.
+inline const std::vector<FastPath>& fast_paths() {
+    using gpu_plan::Op;
+    constexpr int A = gpu_plan::kAnyType, F32 = (int)quant::GGML_TYPE_F32, BF16 = (int)quant::GGML_TYPE_BF16, Q8 = (int)quant::GGML_TYPE_Q8_0, Q4K = (int)quant::GGML_TYPE_Q4_K, Q6K = (int)quant::GGML_TYPE_Q6_K;
+    constexpr uint8_t I8 = gpu_plan::kInt8, TS = gpu_plan::kTypedShared, IJ = gpu_plan::kInject, FP4 = gpu_plan::kFp4Keys, LT8 = gpu_plan::kLayoutLt8, CB = gpu_plan::kCopyBF16;
+    const auto c = [](int t0, int t1, int t2, unsigned long long rows, unsigned long long nin, unsigned long long nout, unsigned long long cols = 1, uint8_t flags = 0, uint8_t layout = 0) {
+        return gpu_plan::Call{{t0, t1, t2}, rows, nin, nout, cols, flags, layout};
+    };
+    static const std::vector<FastPath> rows = {
+        {Op::rows_place, 0, {c(Q4K, A, A, 1, 4096, 4096), c(Q4K, A, A, 1, 4096, 12288)}, {c(Q4K, A, A, 1, 4096, 12289), c(Q8, A, A, 1, 4096, 4096)}, "", ""},
+        {Op::rows_staged, 0, {c(F32, A, A, 512, 2048, 1), c(F32, A, A, 192, 2048, 16), c(F32, A, A, 12, 2048, 256)}, {c(F32, A, A, 513, 2048, 1), c(F32, A, A, 193, 2048, 16), c(F32, A, A, 13, 2048, 256), c(F32, A, A, 512, 2047, 1), c(F32, A, A, 512, 2049, 1)}, "", ""},
+        {Op::rows_staged, 1, {c(F32, A, A, 256, 2048, 256)}, {c(F32, A, A, 255, 2048, 256), c(F32, A, A, 256, 2304, 256)}, "", ""},
+        {Op::rows_staged, 2, {c(F32, A, A, 160, 2048, 512)}, {c(F32, A, A, 159, 2048, 512), c(F32, A, A, 160, 2049, 512)}, "", ""},
+        {Op::prompt_tile, 0, {c(Q4K, A, A, 64, 2048, 4096)}, {c(Q4K, A, A, 63, 2048, 4096), c(Q4K, A, A, 64, 2048, 4096, 2)}, "", ""},
+        {Op::prompt_tile, 1, {c(Q4K, A, A, 128, 2048, 1024), c(Q4K, A, A, 128, 2048, 4095)}, {c(Q4K, A, A, 127, 2048, 1024)}, "", ""},
+        {Op::prompt_tile, 2, {c(Q4K, A, A, 128, 2048, 1023), c(Q4K, A, A, 1023, 2048, 64)}, {c(Q4K, A, A, 127, 2048, 64), c(Q4K, A, A, 1024, 2048, 64)}, "", ""},
+        {Op::prompt_tile, 3, {c(Q4K, A, A, 1024, 5120, 4096), c(Q4K, A, A, 1, 2049, 4096), c(Q4K, A, A, 1024, 4096, 8192)}, {c(Q4K, A, A, 1025, 5120, 4096), c(Q4K, A, A, 1024, 5121, 4096), c(Q4K, A, A, 1024, 4096, 8193)}, "", ""},
+        {Op::prompt_tile, 4, {c(Q4K, A, A, 512, 2048, 64, 1, 0, LT8)}, {c(Q4K, A, A, 513, 2048, 64, 1, 0, LT8), c(Q4K, A, A, 512, 2049, 64, 1, 0, LT8), c(Q4K, A, A, 512, 2048, 64)}, "", ""},
+        {Op::prompt_tile, 5, {c(Q4K, A, A, 513, 2048, 1024, 1, 0, LT8), c(Q4K, A, A, 8191, 2048, 1024, 1, 0, LT8)}, {c(Q4K, A, A, 8192, 2048, 1024, 1, 0, LT8), c(Q4K, A, A, 513, 2048, 1023, 1, 0, LT8)}, "", ""},
+        {Op::repack, 0, {c(Q4K, A, A, 8, 1024, 1, 1, I8, LT8)}, {c(Q4K, A, A, 8, 1024, 1, 1, 0, LT8), c(Q4K, A, A, 12, 1024, 1, 1, I8, LT8), c(Q4K, A, A, 8, 1536, 1, 1, I8, LT8)}, "", ""},
+        {Op::repack, 1, {c(F32, A, A, 1, 2048, 1, 1, I8, CB), c(F32, A, A, 256, 2048, 1, 1, I8, CB)}, {c(F32, A, A, 2, 2048, 1, 1, I8, CB), c(F32, A, A, 1, 2047, 1, 1, I8, CB), c(F32, A, A, 1, 2048, 1, 1, 0, CB)}, "", ""},
+        {Op::moe_route, 0, {c(F32, F32, A, 1, 2048, 256, 1, 0, CB)}, {c(F32, F32, A, 1, 2048, 256)}, "", ""},
+        {Op::moe_route, 1, {c(F32, F32, A, 1, 2048, 256)}, {c(F32, F32, A, 2, 2048, 256), c(F32, F32, A, 1, 2048, 255), c(BF16, F32, A, 1, 2048, 256)}, "", ""},
+        {Op::moe_up, 0, {c(Q8, Q8, Q8, 1, 2048, 512, 1, I8)}, {c(Q8, Q8, Q8, 1, 2048, 512), c(Q8, Q8, Q8, 1, 4096, 512, 1, I8), c(Q8, Q8, Q4K, 1, 2048, 512, 1, I8)}, "", ""},
+        {Op::moe_down, 0, {c(Q4K, A, A, 1, 256, 2048, 8, I8 | TS)}, {c(Q4K, A, A, 1, 256, 2048, 9, I8 | TS), c(Q4K, A, A, 1, 512, 2048, 8, I8 | TS), c(Q4K, A, A, 1, 256, 2048, 8, I8)}, "", ""},
+        {Op::moe_down, 1, {c(Q6K, A, A, 1, 256, 2048, 8, I8 | TS)}, {c(Q6K, A, A, 1, 256, 2048, 9, I8 | TS), c(Q6K, A, A, 1, 256, 2048, 8, I8)}, "", ""},
+        {Op::moe_down, 2, {c(Q8, A, A, 1, 256, 2048, 8, I8), c(Q8, A, A, 1, 32, 2048, 1, I8)}, {c(Q8, A, A, 1, 256, 2048, 8, I8 | TS), c(Q8, A, A, 1, 256, 2048, 9, I8), c(Q8, A, A, 1, 257, 2048, 8, I8)}, "", ""},
+        {Op::moe_grouped, 0, {c(Q8, Q8, F32, 2, 2048, 256, 1, I8)}, {c(Q8, Q8, F32, 1, 2048, 256, 1, I8), c(Q8, Q8, F32, 2, 2048, 257, 1, I8), c(Q8, Q8, F32, 2, 2048, 256)}, "", ""},
+        {Op::attention_tile, 0, {c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 512, 1)}, "", ""},
+        {Op::hyper_mix, 0, {c(Q8, A, A, 4, 2048, 256, 16, IJ), c(Q8, A, A, 4, 2048, 237, 128, IJ)}, {c(Q8, A, A, 4, 2048, 256, 15, IJ), c(Q8, A, A, 4, 2048, 256, 129, IJ), c(Q8, A, A, 4, 2048, 236, 16, IJ), c(Q8, A, A, 5, 2048, 256, 16, IJ)}, "llmx_hc_wide_prep llmx_hc_wide_injg llmx_hc_wide_down llmx_hc_wide_up_mix", "no-spill"},
+        {Op::hyper_mix, 1, {c(Q8, A, A, 4, 2048, 256, 2, IJ), c(Q8, A, A, 4, 2048, 256, 15, IJ)}, {c(Q8, A, A, 4, 2048, 256, 1, IJ), c(Q8, A, A, 4, 2048, 257, 2, IJ)}, "llmx_hc_mix_q8c", "prefetch-stop no-vector-spill"},
+        {Op::hyper_mix, 2, {c(Q8, A, A, 4, 2048, 256, 1, IJ)}, {c(Q8, A, A, 4, 2048, 256), c(Q8, A, A, 4, 2048, 257, 1, IJ), c(Q8, A, A, 4, 2049, 256, 1, IJ)}, "llmx_hc_mix_q8", "prefetch-stop no-spill"},
+        {Op::hyper_join, 0, {c(Q8, A, A, 4, 2048, 256, 1, IJ)}, {c(Q8, A, A, 4, 1824, 256, 1, IJ), c(Q8, A, A, 4, 2048, 256, 2, IJ)}, "llmx_hc_join_q8", "prefetch-stop no-spill"},
+        {Op::select_kv, 0, {c(A, A, A, 1, 1, 1)}, {}, "", ""},
+        {Op::index_scores, 0, {c(A, A, A, 1, 128, 1, 1, FP4)}, {c(A, A, A, 1, 64, 1, 1, FP4), c(A, A, A, 1, 128, 1)}, "", ""},
+        {Op::index_scores, 1, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 64, 1, 1, FP4)}, {c(A, A, A, 1, 128, 1, 1, FP4)}, "", ""},
+        {Op::dense_columns, 0, {c(A, A, A, 1, 1, 1, 17)}, {c(A, A, A, 1, 1, 1, 16)}, "", ""},
+        {Op::dense_group, 0, {c(BF16, A, A, 1, 2048, 2048)}, {c(BF16, A, A, 2, 2048, 2048), c(F32, A, A, 1, 2048, 2048)}, "", ""},
+        {Op::attention_lanes, 0, {c(A, A, A, 1, 1, 1)}, {}, "", ""},
+        {Op::prompt_stand_in, 0, {c(A, A, A, 1, 1, 1)}, {}, "", ""},
+    };
+    return rows;
+}
+// The plan's answer were every row live (row_of, a backend's test hook) holds each fast path's inside calls under its rule id, and gives its outside calls to a listed row of the op or to the family; returns the calls asked.
+// The list holds each op's rows in order from 0, so a table row added without a line here shows where a call past a listed edge lands on it.
+inline size_t plan_edges(gpu_plan::Choice (*row_of)(gpu_plan::Op, const gpu_plan::Call&), const Require& require) {
+    size_t asked = 0, listed[(size_t)gpu_plan::Op::kOps] = {};
+    for (const FastPath& f : fast_paths()) require(f.rule == listed[(size_t)f.op]++, rule_id(f.op, f.rule) + ": the list holds the op's rows in order from 0");
+    for (const FastPath& f : fast_paths()) {
+        const std::string id = rule_id(f.op, f.rule);
+        for (const gpu_plan::Call& in : f.inside) require(row_of(f.op, in).rule == f.rule, id + " holds a call inside its box");
+        for (const gpu_plan::Call& out : f.outside) {
+            const uint8_t rule = row_of(f.op, out).rule;
+            require(rule != f.rule && (rule == 0xff || rule < listed[(size_t)f.op]), id + " leaves a call past its edge to a listed row or the family");
+        }
+        asked += f.inside.size() + f.outside.size();
+    }
+    for (size_t op = 0; op < (size_t)gpu_plan::Op::kOps; ++op) require(listed[op] > 0, std::string(gpu_plan::kOpNames[op]) + ": the op's rows are listed");
+    return asked;
+}
+
 // Every value within 1e-4 * (1 + |reference|) of the CPU's, the bound the device tests hold F32 ops to; the first value outside it is printed.
 inline bool f32_close(const std::vector<float>& got, const std::vector<float>& want) {
     bool ok = got.size() == want.size();

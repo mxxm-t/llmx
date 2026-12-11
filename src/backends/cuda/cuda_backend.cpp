@@ -182,6 +182,7 @@ using CudaBackend = GpuBackend<CudaApi>;
 BackendPtr make_cuda_backend(int device, bool diagnostics) { return std::make_shared<CudaBackend>(device, diagnostics); }
 
 std::map<std::string, size_t> cuda_take_launches(Backend& backend) { return dynamic_cast<CudaBackend&>(backend).take_launches(); }
+gpu_plan::Choice cuda_row_of(gpu_plan::Op op, const gpu_plan::Call& call) { return CudaBackend::row_of(op, call); }
 void cuda_route_only(Backend& backend, std::string build) { dynamic_cast<CudaBackend&>(backend).route_only(std::move(build)); }
 void cuda_delay_launches(Backend& backend, std::chrono::microseconds delay) { dynamic_cast<CudaBackend&>(backend).delay_launches(delay); }
 DeviceProfile& cuda_profile(Backend& backend) { return dynamic_cast<CudaBackend&>(backend).profile(); }

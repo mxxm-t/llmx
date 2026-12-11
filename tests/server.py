@@ -615,7 +615,7 @@ def check_server(model, prompts, n, long_n, chat, texts, prefix=None, flags=()):
             stream = layer["expert_stream"]
             assert stream is None or (stream["members"] and stream["min_prompt_tokens"] >= 2), topology
         for lookup in topology["lookups"]:
-            assert lookup["storage"] in ("device", "file") and lookup["type"], lookup
+            assert lookup["storage"] in ("device", "file", "host") and lookup["type"], lookup
             assert lookup["layer"] < len(topology["layers"]) and lookup["rows"] > 0, lookup
             assert lookup["row_bytes"] > 0 and lookup["bytes"] == lookup["rows"] * lookup["row_bytes"], lookup
             assert lookup["members"] == topology["layers"][lookup["layer"]]["mixer_members"], lookup

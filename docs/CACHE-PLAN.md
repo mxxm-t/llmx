@@ -401,7 +401,7 @@ Decided on 2026-10-26, all as recommended, after the reviewer's and a developer'
 | 2 | Production keeps its donors' 4 GiB by giving `--host-cache-bytes 6656mb` once step 1 lands? If no, step 1's gate weighs the donors' lost 2 GiB by the reused conversation's latency | yes; production's flags change only by this decision | yes, applied at the production restart that ships step 1, not before |
 | 3 | The whole Flash table on production (26.8 GiB beside the 16 GiB ZFS cache)? | no, not on this host: at most the 2% of a fresh prompt steps 1 and 2 leave | no |
 | 4 | `device` becomes the table split by rows, one slice a card, in place of a copy on each member of the group, only on step 4's measured gain over the copy? | yes | yes, only on a measured gain over today's copy where the copy fits |
-| 5 | Whether `auto` prefers host memory over the devices where both hold a table? | deferred to step 3's measurement against today's device copy | no (owner, 2026-12-07): the devices first where they hold it, host memory only where they do not and the host's free memory less `--host-cache-bytes` holds it, then the file |
+| 5 | Whether `auto` prefers host memory over the devices where both hold a table? | deferred to step 3's measurement against today's device copy | yes (owner, 2026-12-11, replacing the owner's 2026-12-07 no, which put the devices first): host memory first where the host's free memory less `--host-cache-bytes` holds the table, then the devices, then the file; where every device's memory is the host's, the devices first, since host storage there only adds a copy |
 
 ## 10. The long-context queue (planned, revision 9, 2026-10-27, decided by the owner on 2026-10-27)
 

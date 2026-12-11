@@ -1,5 +1,19 @@
 # llmx - Development Status
 
+## Automatic lookup storage tries host memory first (2026-12-11, branch feat/lookup-host-first on main 2383d111d)
+
+- **Goal:** the owner's decision of 2026-12-11 (docs/CACHE-PLAN.md, row 5, replacing the 2026-12-07 one): `--lookup-storage auto` holds a table in host memory where the host's free memory less `--host-cache-bytes` holds it, then on the devices, then reads it from the file, so the devices keep their memory for layers and KV.
+- **Done:** `plan_placement`'s automatic loop (`src/model/place.hpp`, the one owner, so `generate`, `bench` and `serve` share it) tries `in_host` first where any backend is a device with memory of its own; where every backend's memory is the host's (the CPU, or a device that reads host memory in place) it keeps the old order, devices first, since host storage there would only add a copy each pass, the owner's exception for CPU-only runs.
+  The load line says why host memory did or did not hold each table; the pace probe now runs only for a named `device`, as `auto` leaves a table on devices with memory of their own only where host memory does not hold it.
+  CTest `placement` (`lookup_storage_auto_host`, `lookup_keeps_pace`, `lookup_storage_planned`) and `qwen4exp-model` hold the order and the CPU exception; the suite's `server` component accepts `host` in its topology.
+- **Checked:** at 7d770ab5e (llmx 0.3.0+g7d770ab5eac4) against main b02cc77b7 on Qwen4-35B-A3B Q8_0 over two MI50s at tensor width 2 and int8: greedy ids equal to main after 2048- and 16384-token prompts (`tools/landing_gate.py ids`, logits and generate); the load line reads `lookup table per_layer_token_embd.weight: host` on the branch and `device, rows split over the tensor group` on main, with 20.27 GiB of host tables and staging.
+  `bench --model` in 3 rotated rounds, the branch's own binary under `auto` (host) and `--lookup-storage device`, and main: `pp2048` 3390 against 3408 and 3408 tok/s in the round means (-0.5%), `pp512 @ d16384` 2105 against 2118 and 2119 (-0.6%), and decode level where the machine was quiet, `tg256` 154.3 and 151.9 against 153.2 and 153.7 (device) and 153.1 and 151.7 (main), `tg128 @ d16384` 136.7 against 136.8 and 134.9; rounds under heavy background load (load average 20 to 60 on 16 CPUs, recorded) dropped decode in both storages of the branch binary, so they are not read as a storage effect.
+  The prompt cost of about 0.6% is the copy of each pass's rows from host memory, taken for the devices' memory the owner's order frees, about 10 GiB a card for this table.
+  CTest `placement` and `weight-rows` and the suite's `server`, `dead-code` and `reference-consumer` (which runs `llmx-qwen4exp-model-test`) pass on the CPU build, and `reference-consumer` on rocm:0; `docs` passes after this commit's STATUS and CHANGELOG fixes.
+  CPU-only runs keep the old order by construction, so their bytes are main's.
+- **Left:** the landing stack's gates; the change lands by fast-forward.
+- **Gotchas:** each llmx process holds its own whole table, counted against the free memory at its load, so a second process loading the same model sees less and may keep its table on the devices.
+
 ## No spill in the CUDA 16-column chunk builds (2026-12-11, branch fix/cuda-half8-16y-spill on main b02cc77b7)
 
 - **Goal:** `cuda-sass` passes on an sm_86 build; on main `llmx_q8_0_half8_16y_r4` spills on sm_86 (255 registers, 4 bytes of spill stores, 16 of loads) and also on sm_70, sm_75, sm_80, sm_89 and sm_90.

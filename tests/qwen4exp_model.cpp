@@ -1062,10 +1062,13 @@ void loader_checks(const std::string& path, const std::string& device, const std
                 ++reports;
             };
             loaded.reset();
-            loaded = infer::load_model(path, {test_backend(device)}, request, model_options(), progress, mode);
+            const backend::BackendPtr backend = test_backend(device);
+            // `auto` holds the small table in host memory beside a device with memory of its own, and keeps it on a device whose memory is the host's.
+            const bool own_memory = !backend->is_cpu() && !backend->memory_is_host();
+            loaded = infer::load_model(path, {backend}, request, model_options(), progress, mode);
             if (!loaded->tok) throw std::runtime_error("loader: missing tokenizer");
             // A host table is read through its WeightRows from the whole table in host memory, as a file table from its file, so both stage their rows.
-            const bool external = storage == infer::LookupStorage::file || storage == infer::LookupStorage::host;
+            const bool external = storage == infer::LookupStorage::file || storage == infer::LookupStorage::host || (storage == infer::LookupStorage::automatic && own_memory);
             if (loaded->model->stage_reads(0) != external) throw std::runtime_error("loader: wrong table storage selected");
             const auto& topology = loaded->model->topology();
             if (topology.lookups.size() != 1) throw std::runtime_error("loader: topology lookup count is wrong");

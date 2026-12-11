@@ -1528,7 +1528,7 @@ struct LookupArchitecture : infer::Architecture {
 };
 
 void lookup_storage_planned() {
-    // Host memory that holds the hot rows of a file table but not the whole table, so automatic storage weighs only the devices and the file.
+    // Host memory that holds the hot rows of a file table but not the whole table, so automatic storage, which tries host memory first, weighs only the devices and the file.
     constexpr size_t kShortHost = size_t(12) << 20;
     const auto file = fixture();
     infer::ModelWeights weights = infer::gguf_weights(file);
@@ -1560,7 +1560,7 @@ void lookup_storage_planned() {
     request.names = {"device"};
     request.ubatch = 2;
     infer::ModelOptions options;
-    const auto resident = infer::plan_placement(weights, {device}, request, options, candidates);
+    const auto resident = infer::plan_placement(weights, {device}, request, options, candidates, false, kShortHost);
     require(resident.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} &&
                 !weights.tensors[tensor].row_source && device->allocations == 0 && device->adoptions == 0 && device->writes == 0,
             "lookup planning allocated model buffers, mutated its input or failed to preserve device residency");
@@ -1587,7 +1587,7 @@ void lookup_storage_planned() {
         infer::PlacementRequest group = request;
         group.names = {"a", "b"};
         group.width = 2;
-        const auto split = infer::plan_placement(weights, members, group, options, candidates);
+        const auto split = infer::plan_placement(weights, members, group, options, candidates, false, kShortHost);
         bool rows = false;
         for (const infer::Role& role : split.architecture.layers[0].roles) rows = rows || (role.tensor == tensor && role.shard.axis == infer::Axis::rows);
         require(split.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && rows,
@@ -1601,7 +1601,7 @@ void lookup_storage_planned() {
             member->set_threads(1);
             roomy.push_back(member);
         }
-        const auto whole = infer::plan_placement(weights, roomy, group, options, candidates);
+        const auto whole = infer::plan_placement(weights, roomy, group, options, candidates, false, kShortHost);
         bool copied = false;
         for (const infer::Role& role : whole.architecture.layers[0].roles) copied = copied || (role.tensor == tensor && role.shard.axis == infer::Axis::none);
         require(whole.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && copied,
@@ -1724,7 +1724,7 @@ void lookup_storage_planned() {
     tiny.tensors[tensor].row_source.reset();
     require(packed_short, "the tiny-table fixture did not exceed its resident budget with bounded row staging");
     request.lookup_storage = infer::LookupStorage::automatic;
-    const auto tiny_auto = infer::plan_placement(tiny, {device}, request, options, tiny_candidate);
+    const auto tiny_auto = infer::plan_placement(tiny, {device}, request, options, tiny_candidate, false, std::nullopt);
     require(tiny_auto.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device},
             "automatic lookup planning required packed staging for a smaller resident table");
     request.lookup_storage = infer::LookupStorage::device;
@@ -1744,7 +1744,7 @@ void lookup_storage_planned() {
     const auto host_fit = infer::split_layers(infer::footprint(weights, full_plan, options), infer::budgets_for({host, device}, request.names),
                                               request.ubatch, request.shares, core::host_memory_available());
     host->room = host_fit.host;
-    const auto no_staging = infer::plan_placement(weights, {host, device}, request, options, candidates);
+    const auto no_staging = infer::plan_placement(weights, {host, device}, request, options, candidates, false, kShortHost);
     require(no_staging.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && no_staging.options.kv_tokens == full_plan.context_length,
             "automatic lookup fitting rejected residency when only bounded host staging exceeded its budget, or cut the KV budget");
 
@@ -1866,8 +1866,8 @@ void repacked_matrices_priced() {
     checked += 3;
 }
 
-// Under `auto` a table on layer 0 that leaves its device too few layers goes to host memory where the host holds it, keeping the split within pace_cap of the one with it there.
-// A named `device` keeps it, and the load line of either names both splits.
+// Under `auto` a table goes to host memory where the host holds it, so a table on layer 0 that would leave its device too few layers leaves the split even, and stays on the devices only where the host does not hold it.
+// A named `device` keeps it, and its load line names both splits where the one with it on the devices is outside pace_cap of the other.
 void lookup_keeps_pace() {
     const size_t columns = 16, rows = size_t(1) << 18;   // a 16 MiB F32 table
     std::vector<float> table(columns * rows);
@@ -1900,22 +1900,26 @@ void lookup_keeps_pace() {
     const std::optional<size_t> roomy = size_t(1) << 32;
     const auto [moved, moved_layers] = placed(uneven, infer::LookupStorage::automatic, roomy);
     require(moved.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::host} && moved_layers == std::vector<int>{4, 4},
-            ("auto kept a lookup table on the devices at a split outside the pace band: " + std::to_string(moved_layers[0]) + "/" + std::to_string(moved_layers[1])).c_str());
-    require(moved.lookup_why.size() == 1 && moved.lookup_why[0].find("1/7") != std::string::npos && moved.lookup_why[0].find("4/4") != std::string::npos,
-            "the load line of a table moved to keep the pace does not name both splits");
+            ("auto kept a lookup table the host holds on the devices: " + std::to_string(moved_layers[0]) + "/" + std::to_string(moved_layers[1])).c_str());
+    require(moved.lookup_why.size() == 1 && moved.lookup_why[0].find("host's free memory") != std::string::npos,
+            "the load line of a table in host memory does not say the host's free memory holds it");
     const auto [short_host, short_layers] = placed(uneven, infer::LookupStorage::automatic, size_t(12) << 20);
     require(short_host.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && short_layers == std::vector<int>{1, 7},
             "auto did not keep a table the host cannot hold on the devices");
+    require(short_host.lookup_why.size() == 1 && short_host.lookup_why[0].find("host memory does not hold it") != std::string::npos,
+            "the load line of a table on the devices does not say host memory does not hold it");
     const auto [named, named_layers] = placed(uneven, infer::LookupStorage::device, roomy);
     require(named.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && named_layers == std::vector<int>{1, 7} &&
                 named.lookup_why.size() == 1 && named.lookup_why[0].find("--lookup-storage device") != std::string::npos,
             "a named device lookup storage was not obeyed, or its load line does not say why the split is uneven");
-    const auto [kept, kept_layers] = placed(even, infer::LookupStorage::automatic, roomy);
-    require(kept.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && kept_layers == std::vector<int>{3, 5},
-            ("auto moved a lookup table whose split stays inside the pace band: " + std::to_string(kept_layers[0]) + "/" + std::to_string(kept_layers[1])).c_str());
+    const auto [kept, kept_layers] = placed(even, infer::LookupStorage::device, roomy);
+    require(kept.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && kept_layers == std::vector<int>{3, 5} &&
+                (kept.lookup_why.empty() || kept.lookup_why[0].find("layer split") == std::string::npos),
+            ("a named device lookup storage at a split inside the pace band was moved or named both splits: " + std::to_string(kept_layers[0]) + "/" +
+             std::to_string(kept_layers[1])).c_str());
 }
 
-// Automatic storage keeps a table on the devices where they hold it, else in host memory where the host's free memory holds it beside the given host budget, and in its file otherwise.
+// Automatic storage holds a table in host memory where the host's free memory holds it beside the given host budget, else on the devices where they hold it, and in its file otherwise.
 void lookup_storage_auto_host() {
     const auto file = fixture();
     infer::ModelWeights weights = infer::gguf_weights(file);
@@ -1965,23 +1969,37 @@ void lookup_storage_auto_host() {
     // Free host memory nobody states is not room for the table.
     const auto unknown = infer::plan_placement(weights, {device}, request, options, candidates, false, std::nullopt);
     require(unknown.lookups == std::vector<S>{S::file}, "automatic lookup storage held a table in host memory of unknown size");
-    // A server whose device holds the table beside the automatic KV floor keeps it there even where host memory would hold it and leave more KV, as Qwen4's table on two MI50s.
+    // A device that holds the table still leaves it to host memory where that holds it, and keeps it only where host memory does not, naming why.
+    device->room = size_t(64) << 20;
+    const auto roomy_device = infer::plan_placement(weights, {device}, request, options, candidates, false, roomy);
+    require(roomy_device.lookups == std::vector<S>{S::host}, "automatic lookup storage put a table on a device before host memory that holds it");
+    const auto device_only = infer::plan_placement(weights, {device}, request, options, candidates, false, short_host);
+    require(device_only.lookups == std::vector<S>{S::device} && device_only.lookup_why.size() == 1 &&
+                device_only.lookup_why[0].find("host memory does not hold it") != std::string::npos,
+            "automatic lookup storage did not keep a table host memory does not hold on the device that holds it, or did not say why");
+    // A server's host budget for evicted prefixes stays beside the table there too, so a host holding it only in that room leaves it to the device.
+    request.host_budget = roomy - (size_t(8) << 20);
+    const auto budget_device = infer::plan_placement(weights, {device}, request, options, candidates, false, roomy);
+    require(budget_device.lookups == std::vector<S>{S::device}, "automatic lookup storage held a table in the room of the host budget beside a device that holds it");
+    request.host_budget.reset();
+    // A server takes host memory before a device that holds the table, keeping the automatic KV budget whole, as Qwen4's table on two MI50s.
     infer::PlacementRequest served = request;
     served.slots = 1;
     served.kv_auto = true;
-    device->room = size_t(64) << 20;
-    const auto served_device = infer::plan_placement(weights, {device}, served, options, candidates, false, roomy);
-    require(served_device.lookups == std::vector<S>{S::device} && served_device.options.kv_tokens >= served_device.architecture.context_length,
-            "a server's automatic lookup storage moved a table the device holds off the device");
-    // A server whose device does not hold the table takes host memory where it holds the table and the file otherwise, as Flash-Next's table on four MI50s.
-    device->room = size_t(8) << 20;
     const auto served_host = infer::plan_placement(weights, {device}, served, options, candidates, false, roomy);
-    require(served_host.lookups == std::vector<S>{S::host} && served_host.lookup_why.size() == 1 && served_host.lookup_why[0].find("host memory") != std::string::npos &&
-                served_host.lookup_why[0].find("KV") != std::string::npos,
-            "a server's automatic lookup storage read a table no device holds from its file where host memory holds it, or did not name the choice and the KV budget");
+    require(served_host.lookups == std::vector<S>{S::host} && served_host.options.kv_tokens >= served_host.architecture.context_length &&
+                served_host.lookup_why.size() == 1 && served_host.lookup_why[0].find("host's free memory") != std::string::npos,
+            "a server's automatic lookup storage did not take host memory first, cut KV or did not name the choice");
+    // Where host memory does not hold it, the device does, beside the automatic KV floor, and the file where neither does.
+    const auto served_device = infer::plan_placement(weights, {device}, served, options, candidates, false, short_host);
+    require(served_device.lookups == std::vector<S>{S::device} && served_device.options.kv_tokens >= served_device.architecture.context_length,
+            "a server's automatic lookup storage did not keep a table host memory does not hold on the device that holds it");
+    device->room = size_t(8) << 20;
     const auto served_file = infer::plan_placement(weights, {device}, served, options, candidates, false, short_host);
-    require(served_file.lookups == std::vector<S>{S::file}, "a server's automatic lookup storage held a table in host memory that does not hold it");
-    checked += 11;
+    require(served_file.lookups == std::vector<S>{S::file} && served_file.lookup_why.size() == 1 &&
+                served_file.lookup_why[0].find("host memory does not hold it") != std::string::npos && served_file.lookup_why[0].find("KV") != std::string::npos,
+            "a server's automatic lookup storage held a table neither host memory nor the device holds, or did not name both and the KV budget");
+    checked += 14;
 }
 
 // Copies that do not fit are given up for the fit without them, with its KV and its file-read table's hot rows; copies that fit are kept; a run asked for none is never told it may make them.

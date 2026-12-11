@@ -72,6 +72,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Windows ROCm configure searches TheRock's sibling `_rocm_sdk_core` beside `HIP_PATH` when `_rocm_sdk_devel` lacks `lib\llvm\bin` ([build](docs/BUILD.md)).
 - A drafter file that repeats the model's embedding and head reuses them, saving 0.63 GiB on the head card ([load](docs/src/inference-load.md)).
 - A DFlash drafter beside a model with no recurrent layers drafts instead of failing at its first draft ([SPECULATIVE](docs/SPECULATIVE.md)).
+- Per-kernel timing no longer hangs on an R9700 at int8 ([GPU backends](docs/src/backends-gpu.md)).
 - A GPU wait another process blocks now fails after 30 s with an error instead of hanging ([GPU backends](docs/src/backends-gpu.md#grid-barrier-deadline)).
 - Qwen4 files no longer NFC-normalize prompt text, so accented text tokenizes as Qwen's tokenizer does ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - `serve` reads a waiting prompt beside replies slower than 8 tokens a second, not one chunk each 10 s ([SERVER](docs/SERVER.md#the-service-rule)).

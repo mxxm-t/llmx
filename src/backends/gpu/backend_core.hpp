@@ -27,6 +27,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -8059,6 +8060,13 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             if (b->sum_held_) return true;
         return false;
     }
+    // Whether `ops` hold a kernel this backend has not issued before, which notes them all as issued.
+    bool first_launch(const std::vector<Held>& ops) {
+        bool first = false;
+        for (const Held& op : ops)
+            if (op.kind == Held::kernel) first |= issued_.insert(op.f).second;
+        return first;
+    }
     // Whether this submission launches its kernels in graph runs: a decode submission of a backend that does not time each kernel.
     bool runs_on() const { return Api::kRunGraphs && !timing_ && !wide(); }
     // A call of more rows than a decode step holds makes the submission a prompt's, which launches no runs.
@@ -8099,7 +8107,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             ~Timed() { ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - from).count(); }
         } timed_launches{launch_ms_, std::chrono::steady_clock::now()};
         // A timing backend's stream waits behind its gate word until the host has issued the whole chunk, so a host behind its device shows as idle before the chunk's first op rather than inside one (docs/src/backends-gpu.md).
-        uint64_t* const gate = timing_ ? (uint64_t*)as_gpu<Api>(*gate_).data() : nullptr;
+        // A chunk holding a kernel's first launch goes out ungated: on gfx1201 the first launch of a kernel that keeps scratch memory never returned while its stream waited behind the gate (docs/src/backends-gpu.md).
+        uint64_t* const gate = timing_ && !first_launch(ops) ? (uint64_t*)as_gpu<Api>(*gate_).data() : nullptr;
         if (gate) gate_fence().gate_enter();
         size_t i = 0;
         try {
@@ -8401,6 +8410,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     std::vector<uint8_t> op_bytes_;   // their kernels' arguments
     const bool timing_;   // made for diagnostics, so flush times its kernels, copies and fills (kernel_times)
     bool head_ = false;   // on a timing backend, the products being issued are the output head's
+    std::set<typename Api::Function> issued_;   // on a timing backend, the kernels a flush has issued (first_launch)
     struct TimedOp {
         const char* name;
         bool head, kernel;

@@ -285,6 +285,8 @@ The image needs Python with numpy, git that reads the tree (`safe.directory` whe
 A `--cell` is `"MODEL DEVICE[,DEVICE...] DTYPE [kinds=KIND,...] [--flag ...]"`, and both arms take its flags, such as `--tensor-width 2 --kv-tokens 4k`.
 A kind is `logits`, `per-token`, `generate`, `lookup`, `shortN` (the logits after the prompt's first N words) or `idlN` and `idpN` (the logits after the ids of `--ids-dir`'s file `idsN`, in batches and one by one, for files whose tokenizer reads no text); without `kinds=` a cell compares all but the last two.
 A generation is compared by its whole text and its ids, a logits listing by every line but the timed ones.
+`--shards N` runs each suite step as N `run_tests.py --shard K/N` processes at once on the step's devices (docs/TESTS.md, The skip rule): each writes `STEP.K.txt`, the step's log gathers each part's exit status, verdicts and gate report, and the step passes only if every part does.
+A width-2 suite (`suite:rocm-width2`) is refused with `--shards` above 1 and runs as one part, since the parts start tensor groups on the same cards at once and their sums give up waiting for their peers.
 `--machine CLASS --machine-skips FILE` names the machine's class and the file outside the tree that has the `may` lines of that class (docs/TESTS.md, The skip rule).
 The suite gates that run `baseline` need `LLMX_BASELINE_GGUF` to name an existing `Qwen3-0.6B-Q8_0.gguf`, and the ROCm ones of those a Hub cache with the two `mmproj-BF16.gguf` files of the `vision` component.
 

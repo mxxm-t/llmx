@@ -24,6 +24,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import common
 
 LIST = os.path.join(common.ROOT, "tests", "data", "expected_skips.txt")
+# Each suite component's recorded seconds in a gate, `gate component seconds` a line, by which --shard balances its shards.
+TIMES = os.path.join(common.ROOT, "tests", "data", "component_times.txt")
+# The seconds a shard counts for a component that no gate has a time for.
+UNTIMED = 60.0
 
 # The suite's gates: the devices' backend and count, the tensor width and dtype each must be run with, and the components it runs where that is not all of them.
 SUITE_GATES = {
@@ -97,9 +101,10 @@ class Expected:
         self.seen.update(hits)
         return bool(hits)
 
-    def stale(self):
+    def stale(self, within=None):
+        """The `always` lines that did not occur, of the components `within` where a shard ran only those."""
         return ["line %d of expected_skips.txt (%s) did not occur: the skip is gone, so its line goes too" % (at[1], name)
-                for at, when, name, _ in self.lines if when == "always" and at not in self.seen]
+                for at, when, name, _ in self.lines if when == "always" and at not in self.seen and (within is None or name in within)]
 
 
 def read_expected(gate, machine=None, machine_skips=None):
@@ -169,8 +174,8 @@ def history_fault(root):
     return None
 
 
-def suite_faults(expected, outcomes, names=()):
-    """The faults of a suite run of the components `names`, whose outcomes are (component, result, printed text)."""
+def suite_faults(expected, outcomes, names=(), sharded=False):
+    """The faults of a suite run of the components `names`, whose outcomes are (component, result, printed text); a shard's run holds only its own components' lines."""
     faults = []
     for name, result, text in outcomes:
         lines = [l.strip() for l in text.splitlines() if SUITE_SKIP.search(l) and not UNITTEST_TOTAL.match(l)]
@@ -185,7 +190,32 @@ def suite_faults(expected, outcomes, names=()):
     faults += ["%s: did not run to its end" % n for n in unfinished]
     failed = {name for name, result, _ in outcomes if not result} | set(unfinished)
     # A component that failed or was cut stopped before its later skips.
-    return faults + [s for s in expected.stale() if not any("(%s)" % name in s for name in failed)]
+    return faults + [s for s in expected.stale(set(names) if sharded else None) if not any("(%s)" % name in s for name in failed)]
+
+
+def read_times(gate, path=TIMES):
+    """Each component's recorded seconds in the gate, or where the gate has none, its longest in any gate."""
+    own, longest = {}, {}
+    with open(path, encoding="utf-8") as f:
+        for number, line in enumerate(f, 1):
+            fields = line.split()
+            if not fields or line.startswith("#"):
+                continue
+            if len(fields) != 3 or fields[0] not in SUITE_GATES or not re.fullmatch(r"\d+(?:\.\d+)?", fields[2]):
+                raise ValueError("%s:%d: not `gate component seconds` of a suite gate" % (path, number))
+            if fields[0] == gate:
+                own[fields[1]] = float(fields[2])
+            longest[fields[1]] = max(float(fields[2]), longest.get(fields[1], 0.0))
+    return {**longest, **own}
+
+
+def shard(names, times, k, n):
+    """The components of shard k of n, in the suite's order: longest first, each goes to the shard with the least time so far, the lowest on a tie."""
+    load, owner = [0.0] * n, {}
+    for name in sorted(names, key=lambda c: (-times.get(c, UNTIMED), names.index(c))):
+        owner[name] = min(range(n), key=lambda s: (load[s], s))
+        load[owner[name]] += times.get(name, UNTIMED)
+    return [c for c in names if owner[c] == k - 1]
 
 
 def ctest_faults(expected, names, report):

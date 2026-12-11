@@ -3,6 +3,7 @@ import signal
 import sys
 import time
 import argparse
+import re
 import traceback
 
 # llmx test runner: each test generates its own fixtures and cleans up.
@@ -110,7 +111,12 @@ def main():
                         help="hold the run to a landing gate (tests/skips.py): its configuration, every component, --require-tools, and no skip that tests/data/expected_skips.txt does not list for it")
     parser.add_argument("--only", default=None, metavar="NAMES",
                         help="run only these components, comma separated, e.g. baseline or split,server")
+    parser.add_argument("--shard", default=None, metavar="K/N",
+                        help="run the K-th of N parts of the components, split by tests/data/component_times.txt so the parts take about as long, e.g. 2/4")
     args = parser.parse_args()
+    shard = re.fullmatch(r"([1-9]\d*)/([1-9]\d*)", args.shard or "")
+    if args.shard is not None and (not shard or int(shard.group(1)) > int(shard.group(2))):
+        parser.error("--shard is K/N with 1 <= K <= N, not %r" % args.shard)
     common.REQUIRED_DEVICE_TYPES = {}
     if args.require_device_types is not None:
         from spec_decode import TYPES
@@ -208,6 +214,7 @@ def main():
                   ("chat", chat.run),
                   ("threads", threads.run),
                   ("baseline", baseline.run)]
+    suite = list(components)
     # An empty name, from --only "" or a stray comma, is refused like any other name the suite does not have.
     if args.only is not None:
         only = args.only.split(",")
@@ -218,6 +225,19 @@ def main():
         components = [(name, fn) for name, fn in components if name in only]
     if args.gate and "only" in skips.SUITE_GATES[args.gate]:
         components = [(name, fn) for name, fn in components if name in skips.SUITE_GATES[args.gate]["only"]]
+    if shard:
+        try:
+            times = skips.read_times(args.gate)
+        except (ValueError, OSError) as e:
+            parser.error(str(e))
+        unknown = sorted(name for name in times if name not in {n for n, _ in suite})
+        if unknown:
+            parser.error("%s times components the suite does not have: %s" % (skips.TIMES, ", ".join(unknown)))
+        part = skips.shard([name for name, _ in components], times, int(shard.group(1)), int(shard.group(2)))
+        if not part:
+            parser.error("shard %s has no components" % args.shard)
+        components = [(name, fn) for name, fn in components if name in part]
+        print("shard %s: %s" % (args.shard, ", ".join(part)), flush=True)
     results = []
     outcomes = []
     running, stopped, stdout = None, False, sys.stdout
@@ -264,7 +284,7 @@ def main():
         print("::error title=Suite components failed::%s" % ", ".join(failed))
     held = True
     if args.gate:
-        faults = skips.suite_faults(expected, outcomes, [n for n, _ in components])
+        faults = skips.suite_faults(expected, outcomes, [n for n, _ in components], sharded=bool(shard))
         held = skips.report(args.gate, faults + (["the run was stopped before its end"] if stopped else []))
     sys.stdout.flush()
     return 1 if failed or not held else 0

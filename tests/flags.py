@@ -322,7 +322,7 @@ def run_cli(command, model, args, files):
         argv += ["--model", model]
     argv += args + ([] if "--device" in args else ["--device", device()])
     p = subprocess.run(argv, input="abc\n" if command == "chat" else "", capture_output=True, encoding="utf-8", errors="replace", timeout=300)
-    return p.returncode, p.stdout + p.stderr, " ".join(argv)
+    return p.returncode, p.stdout + common.strip_share_notes(p.stderr), " ".join(argv)
 
 
 def get(url, body=None):

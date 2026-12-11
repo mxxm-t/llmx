@@ -242,10 +242,22 @@ def pool_args(model):
     return ["--kv-tokens", str(context)] if context else []
 
 
+_SHARE_NOTE = re.compile(r"^(?:\S+ )?\S+ is (?:shared with another process: grid barriers end at a \d+ s deadline|no longer shared: grid barriers wait without a deadline)\r?\n", re.M)
+
+
+def strip_share_notes(err):
+    """A device another process also uses (a sharded suite's parts on one card) says so on stderr at moments no check controls; the checks read stderr without it (docs/TESTS.md, --shard)."""
+    if isinstance(err, bytes):
+        return re.sub(_SHARE_NOTE.pattern.encode(), b"", err, flags=re.M)
+    return _SHARE_NOTE.sub("", err)
+
+
 def run_process(args, input=None, cache=None, text=False, timeout=None):
     """Run the llmx CLI from the repository root with the configured device flags and `input` on stdin, returning the finished process; its output is bytes unless `text`."""
-    return subprocess.run([exe_path()] + device_args(args, cache), input=input, capture_output=True,
-                          encoding="utf-8" if text else None, cwd=ROOT, timeout=timeout)
+    p = subprocess.run([exe_path()] + device_args(args, cache), input=input, capture_output=True,
+                       encoding="utf-8" if text else None, cwd=ROOT, timeout=timeout)
+    p.stderr = strip_share_notes(p.stderr)
+    return p
 
 
 def run(args, cache=None):

@@ -4,6 +4,7 @@ It runs where it is started, so containers, cards, locks and queues belong to wh
 
     python -X utf8 tools/landing_gate.py --build build --revision 0123abcde --out OUT ctest:ctest-rocm repeat:llmx-backend-rocm-test
     python -X utf8 tools/landing_gate.py --build build --revision 0123abcde --out OUT --device rocm:0 suite:rocm suite:rocm-int8
+    python -X utf8 tools/landing_gate.py --build build --revision 0123abcde --out OUT --device rocm:0 --shards 4 suite:rocm
     python -X utf8 tools/landing_gate.py --build build --revision 0123abcde --out OUT --device vulkan:0 suite:vulkan-server
     python -X utf8 tools/landing_gate.py --build build --revision 0123abcde --out OUT --main MAIN/llmx --main-revision 4567cdef0 --cell "model.gguf rocm:0,rocm:1 int8 kinds=logits,generate --tensor-width 2" ids
 
@@ -18,6 +19,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
@@ -37,6 +39,8 @@ OWN_FLAGS = ("--device", "--dtype", "--top", "--last", "--per-token", "--ubatch"
 # Output lines that hold a time or a rate, which no two runs share.
 TIMED = re.compile(rb"(?:pp|tg|load|prompt|eval|total|draft)[ :]")
 TEXT = os.path.join(ROOT, "tests", "data", "wiki.test.raw")
+# The lines of a suite run's end that a sharded step's log gathers: each component's verdict and the gate's report.
+VERDICT = re.compile(r"  \S+ +(?:PASS|FAIL|SKIP|STOPPED|NOT RUN)$|gate \S+: |shard \d+/\d+: ")
 
 
 def version_of(exe):
@@ -205,7 +209,10 @@ def command_steps(args, exe):
             flags = ["--gate", what] + (["--device", args.device] if args.device else []) + machine
             flags += ["--tensor-width", "2"] if what.endswith("-width2") else []
             flags += ["--dtype", "int8"] if what.endswith("-int8") else []
-            steps.append((name, [suite + flags]))
+            if args.shards > 1 and what.endswith("-width2"):
+                sys.exit("--shards applies to width-1 suites: %s runs as one part, since its tensor groups of one card pair wait on each other when several start at once" % name)
+            shards = [["--shard", "%d/%d" % (k, args.shards)] for k in range(1, args.shards + 1)] if args.shards > 1 else [[]]
+            steps.append((name, [suite + flags + s for s in shards]))
         elif kind == "docs":
             steps.append((name, [suite + ["--only", "dead-code,docs"]]))
         elif kind == "repeat":
@@ -220,6 +227,34 @@ def command_steps(args, exe):
         else:
             raise SystemExit("landing_gate: unknown step %r" % name)
     return steps
+
+
+def run_together(commands, logs, timeout):
+    """The exit statuses of commands run at once, each into its own log; one still running at `timeout` is stopped and gives 124."""
+    processes = [subprocess.Popen(c, stdout=log, stderr=subprocess.STDOUT) for c, log in zip(commands, logs)]
+    end, statuses = time.time() + timeout, []
+    for p, log in zip(processes, logs):
+        try:
+            statuses.append(p.wait(timeout=max(0.0, end - time.time())))
+        except subprocess.TimeoutExpired:
+            p.terminate()
+            try:
+                p.wait(timeout=60)
+            except subprocess.TimeoutExpired:
+                p.kill()
+                p.wait()
+            log.write("landing_gate: ended at %g s\n" % timeout)
+            statuses.append(124)
+    return statuses
+
+
+def merged(texts, statuses):
+    """A sharded step's summary: each shard's exit status, its components and verdicts, and its gate's report."""
+    lines = []
+    for k, (text, status) in enumerate(zip(texts, statuses), 1):
+        lines.append("shard %d/%d exit %d" % (k, len(texts), status))
+        lines += [l.rstrip() for l in text.splitlines() if VERDICT.match(l)]
+    return "\n".join(lines) + "\n"
 
 
 def self_test():
@@ -253,9 +288,16 @@ def self_test():
         except SystemExit:
             continue
         raise AssertionError("a cell taken as it is: " + text)
-    shards = argparse.Namespace(steps=["suite:rocm-width2", "docs"], shards=3, device="rocm:0,rocm:1", machine=None, machine_skips=None, build="b")
+    shards = argparse.Namespace(steps=["suite:rocm", "docs"], shards=3, device="rocm:0", machine=None, machine_skips=None, build="b")
     (_, suites), (_, docs) = command_steps(shards, "llmx")
     assert [c[-2:] for c in suites] == [["--shard", "%d/3" % k] for k in (1, 2, 3)] and all(c[:-2] == suites[0][:-2] for c in suites) and len(docs) == 1, suites
+    try:
+        command_steps(argparse.Namespace(steps=["suite:rocm-width2"], shards=2, device="rocm:0,rocm:1", machine=None, machine_skips=None, build="b"), "llmx")
+    except SystemExit:
+        pass
+    else:
+        raise AssertionError("a width-2 suite taken as shards")
+    assert len(command_steps(argparse.Namespace(steps=["suite:rocm-width2"], shards=1, device="rocm:0,rocm:1", machine=None, machine_skips=None, build="b"), "llmx")[0][1]) == 1
     text = "shard 1/2: a, b\ncomponent a: START\nnoise PASS\n\n  a          PASS\n  b          FAIL\ngate rocm: 1 fault(s)\n"
     assert merged([text, "  c          STOPPED\n"], [0, 1]) == "shard 1/2 exit 0\nshard 1/2: a, b\n  a          PASS\n  b          FAIL\ngate rocm: 1 fault(s)\nshard 2/2 exit 1\n  c          STOPPED\n"
     print("landing-gate: %d identity verdicts" % len(cases))
@@ -280,11 +322,14 @@ def main():
     ap.add_argument("--timeout", type=float, default=1800, help="seconds for one run of ids")
     ap.add_argument("--step-timeout", type=float, default=14400, help="seconds for one command of a step other than ids")
     ap.add_argument("--repeat", type=int, default=2, help="how often a repeat step runs its binary")
+    ap.add_argument("--shards", type=int, default=1, help="run each suite step as this many run_tests.py --shard parts at once, on the same devices")
     ap.add_argument("--model", help="the long-context step's model")
     ap.add_argument("--dtype", default="auto", help="the long-context step's dtype")
     ap.add_argument("--cli", action="store_true", help="the long-context step runs generate rather than serve")
     ap.add_argument("steps", nargs="*", metavar="STEP", help="ctest:GATE, suite:GATE, repeat:BINARY, docs, ids, long-context, or self-test")
     args = ap.parse_args()
+    if args.shards < 1:
+        ap.error("--shards is 1 or more")
     if bool(args.machine) != bool(args.machine_skips):
         ap.error("--machine and --machine-skips go together")
     if args.machine and not any(n.startswith(("ctest:", "suite:")) for n in args.steps):
@@ -324,6 +369,20 @@ def main():
             with open(os.path.join(args.out, name.replace(":", "-") + ".txt"), "w", encoding="utf-8") as log:
                 if commands is None:
                     ok = ids(args, exe, log)
+                elif len(commands) > 1 and name.startswith("suite:"):
+                    paths = [os.path.join(args.out, "%s.%d.txt" % (name.replace(":", "-"), k)) for k in range(1, len(commands) + 1)]
+                    parts = [open(path, "w", encoding="utf-8") for path in paths]
+                    try:
+                        statuses = run_together(commands, parts, args.step_timeout)
+                    finally:
+                        for part in parts:
+                            part.close()
+                    texts = []
+                    for path in paths:
+                        with open(path, encoding="utf-8", errors="replace") as f:
+                            texts.append(f.read())
+                    log.write(merged(texts, statuses))
+                    ok = not any(statuses)
                 else:
                     statuses = []
                     for command in commands:

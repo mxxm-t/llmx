@@ -124,6 +124,16 @@
   The CPU's greedy text equals the base's and main's for all three models; the witness ran on an earlier build whose sources differ from these checks' only in the test file, with the same numerics hash, and dead-code and docs pass on the head.
 - **Left:** the fold of `kernels/shapes.h`'s regime table into the plan is in `refactor/kernel-plan-step4` (Kernel plan step 4, above); step 5 is in `refactor/kernel-plan-step5` (Kernel plan step 5, above), then step 4 (the fused-op predicates return a reason, one log line a kind) and step 6 (the per-launch record); `cuda_take_rules` when a CUDA check reads rule ids.
 - **Gotchas:** lt8 is now written only where the set's lt8 tile row is live, which adds `llmx_q4_kt_tile8_gfx906` to the kernels the repack needs; the set module holds it wherever it loads. `exact_half` now runs before the route's plan call on every fused step, and returns at once for a weight without a copy.
+
+## Suite shards on one card (2026-12-11, branch ci/suite-shards on main b02cc77b7)
+
+- **Goal:** a landing's suite steps hold their cards for about a third of the time: `run_tests.py --shard K/N` runs one of N parts of the components, split by `tests/data/component_times.txt`, and `tools/landing_gate.py --shards N` runs the N parts at once on the step's devices and merges their verdicts.
+- **Done:** the failing test, then `skips.read_times`, `skips.shard`, a shard's own expected-skip lines (`suite_faults(..., sharded=True)`), `--shard` in the runner, `--shards` in the landing gate, the recorded times of land183's `rocm` and `rocm-width2` suites, and docs/TESTS.md and docs/CI.md.
+  Measured on one MI50 (renderD136, ROCm image, binary of land184's head): q5-0, q2-k, q3-k and q5-1 took 302 s one after another and 79 s as 4 processes at once, every component passing with HF error lines identical to the serial run's.
+- **Measured:** suite:rocm with `--shards 4` on one MI50 (8 CPUs, 12g) passes in 1533 s against 3438 s serial (2.24x); `suite:rocm-width2` with `--shards 4` on two MI50s fails (peer sums give up waiting, HIP init), so the gate refuses `--shards` above 1 for a width-2 suite and it runs as one part.
+- **Left:** the hosted run, then the landing templates take `--shards 4` on width-1 suites only.
+- **Gotchas:** a component's time file line must name a component the suite has, so a change that removes a component removes its lines; the parts share the step's container, so its memory cap covers all of them.
+
 ## Split grouped Q8_0 MoE gate+up to 8 channels a block with inline activation quantization in down (2026-12-10, branch perf/moe-split8 on main 322d131e0; landed with land-20261210b by fast-forward)
 
 - **Goal:** eliminate the 25% CU tail wave and static LDS occupancy cap in `llmx_moe_step_up_q8_0_g` (`48.8 us` avg, `68` VGPRs, `20,544 B` static LDS = `3` WGs/CU, `~208` active WGs across `60` MI50 CUs) on Qwen4-35B-A3B Q8_0 multi-row and speculative decode (`rows <= 64`) without regressing 1-row decode or changing any output bits.

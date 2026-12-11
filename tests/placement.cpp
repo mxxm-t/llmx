@@ -2272,12 +2272,13 @@ void kv_fitted() {
 
 // A device that prefers a prompt chunk above the default (Backend::prompt_rows).
 struct ChunkDevice : SizedDevice {
-    size_t prompt_rows(size_t) const override { return 2048; }
+    size_t prompt_rows(size_t, size_t) const override { return 2048; }
 };
 
-// A device that prefers a wider prompt chunk as a member of a tensor group than alone.
+// A device that prefers a wider prompt chunk as a member of a tensor group than alone, and where `staged` a narrower one as a stage of a split of several (DeviceProfile::prompt_rows_staged).
 struct WideChunkDevice : SizedDevice {
-    size_t prompt_rows(size_t width) const override { return width > 1 ? 2560 : 2048; }
+    bool staged = false;
+    size_t prompt_rows(size_t width, size_t stages) const override { return staged && stages > 1 ? 1024 : width > 1 ? 2560 : 2048; }
 };
 
 // A request naming no chunk takes the backends' preferred one only where the whole request fits at it, so it never costs KV; a named chunk, a server's request and a listing with a backend preferring none keep theirs.
@@ -2354,13 +2355,15 @@ void preferred_chunk_fitted() {
     checked += 12;
 }
 
-// A group takes the chunk its members prefer at its width and a layer split the one they prefer alone; a group that holds its budget at the narrower chunk but not the wider keeps the narrower, not the default.
+// A group takes the chunk its members prefer at its width and a layer split the one they prefer alone, or as a stage where they prefer one there.
+// A group that holds its budget at the narrower chunk but not the wider keeps the narrower, not the default.
 void group_chunk_fitted() {
     const gguf::GGUFModel weights = infer::synthetic_model({2, 64, 128, 4, 2, 16, 64, 11u});
-    const auto place = [&](size_t room, size_t width, size_t budget, int ubatch) {
+    const auto place = [&](size_t room, size_t width, size_t budget, int ubatch, bool staged = false) {
         std::vector<backend::BackendPtr> two;
         for (int i = 0; i < 2; ++i) {
             auto device = std::make_shared<WideChunkDevice>();
+            device->staged = staged;
             device->room = room;
             device->set_threads(1);
             two.push_back(device);
@@ -2378,6 +2381,8 @@ void group_chunk_fitted() {
     const size_t roomy = size_t(1) << 30;
     require(place(roomy, 2, 0, 0).ubatch == 2560, "a group did not take the chunk its members prefer at its width");
     require(place(roomy, 1, 0, 0).ubatch == 2048, "a layer split took the chunk its devices prefer in a group");
+    require(place(roomy, 1, 0, 0, true).ubatch == 1024, "a layer split did not take the chunk its devices prefer as a stage");
+    require(place(roomy, 2, 0, 0, true).ubatch == 2560, "a group of one stage took the chunk its members prefer as a stage");
     // The room per device whose budget at the narrower chunk the wider one would cut; a room that holds no model is refused and passed over.
     // Every probe falls short of the budget asked and so waits for its memory to settle (kSettleQuiet reads), so the rooms double rather than step.
     size_t room = 0, budget = 0;
@@ -2394,7 +2399,7 @@ void group_chunk_fitted() {
     const infer::PlannedModel kept = place(room, 2, budget, 0);
     require(kept.ubatch == 2048 && infer::kv_tokens(kept.architecture, kept.options) == budget,
             "a group holding its budget only at the narrower chunk fell to the default or cut the budget");
-    checked += 4;
+    checked += 6;
 }
 
 // A load that cannot hold the model, or one KV block beside it, is refused as such, and experts on the CPU leave their bytes off the device.

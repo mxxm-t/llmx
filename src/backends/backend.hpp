@@ -1027,8 +1027,8 @@ public:
     // Whether this backend is the CPU itself, so experts placed on the CPU beside it are already where they run; a device may read in place and still not be the CPU.
     virtual bool is_cpu() const { return false; }
 
-    // Prompt rows a pass takes on this backend, as a member of a tensor group of `width`, where the caller names none and the fit leaves room for them (plan_placement); 0 leaves the model's default.
-    virtual size_t prompt_rows(size_t /*width*/) const { return 0; }
+    // Prompt rows a pass takes on this backend, as a member of a tensor group of `width` in a split of `stages`, where the caller names none and the fit leaves room for them (plan_placement); 0 leaves the model's default.
+    virtual size_t prompt_rows(size_t /*width*/, size_t /*stages*/) const { return 0; }
 
     // What makes this backend's arithmetic its own, as text: with the same build, two backends of one identity give the same bits for the same work at the same row classes (docs/DISK-TIER.md, The entry file).
     // A backend that cannot say gives an identity no other backend shares.

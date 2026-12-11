@@ -88,6 +88,8 @@ struct DeviceProfile {
     size_t prompt_rows = 0;
     // The same on a tensor group of four or more members, 0 for prompt_rows; 2560 read Qwen3.8-27B's 10240-token prompts 1 to 5 percent faster than 2048 over four MI50s, and tied over two (docs/STATUS.md).
     size_t prompt_rows_wide = 0;
+    // The same on a device that is one stage of a split of several, 0 for the two above; 1024 read 16k prompts 2.5 to 4.2 percent faster than 2048 over two R9700s as a layer split (docs/DEVICE-TUNING.md).
+    size_t prompt_rows_staged = 0;
     // Batch rows from which a matmul takes the tile kernel rather than the row kernel, for 8-bit and other types, narrow and wide rows; the crossover moves with the row width, and the values are measured (docs/VULKAN.md).
     size_t tile_from_8bit = 32, tile_from_8bit_narrow = 64, tile_from_other = 64;
     size_t tile_from_other_narrow = 64;
@@ -169,6 +171,7 @@ inline const TunedDevice* tuned_devices(size_t& count) {
              p.attention_matrix = true;
              p.exact_forms = true;
              p.prompt_rows = 2048;
+             p.prompt_rows_staged = 1024;
          }},
         {"Radeon VII", "AMD proprietary", [](DeviceProfile& p) {
              p.tile_from_8bit = 32;

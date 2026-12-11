@@ -20,6 +20,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `generate` and `serve` choose draft depth, rests and round prices by one rule ([speculative](docs/SPECULATIVE.md)).
 - `--lookup-storage auto` puts lookup tables in host memory first, saving GPU memory ([usage](docs/USAGE.md#bounded-lookup-tables---lookup-storage)).
 - Prompts on an R9700 under Vulkan read in passes of 2048 tokens, about 41% faster at 16k on one card ([device tuning](docs/DEVICE-TUNING.md)).
+- A layer split over two R9700s reads prompts in passes of 1024 rows, 16k prompts 2.5 to 4% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - Grouped Q8_0 MoE steps split gate+up to 8 channels a block with inline down quantization on ROCm ([backends-gpu](docs/src/backends-gpu.md)).
 - Inkling-2-Mini decodes 6.3% faster after a 16k-token prompt on two MI50s, with the same output ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 multi-column `serve` and MTP-3 decode run 3 to 5% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).

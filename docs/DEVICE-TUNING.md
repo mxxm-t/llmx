@@ -285,6 +285,38 @@ Two of the 72 runs failed on the connection to the box (one card, 2005 tokens at
 The R9700 row takes 2048: 37 percent over 512 at 16323 tokens on one card and 23 percent on the group, and level on the layer split, whose slices are the slicer's own (`src/model/slicing.hpp`) and take the pass size only as their cap: 10 slices at 2005 tokens at every size, and 38, 24, 19 and 17 at 16323.
 4096 reads 3 percent more on one card and 9 percent more on the group, and 3.6 percent less than 512 on the layer split at twice the scratch (6.83 against 3.47 GiB a card), so it is not the default; a width-2 value of its own and the layer split's cut on this card are open.
 
+### Layer split prompt rows shared among its stages, measured 2026-12-11
+
+`generate` on Qwen4-35B-A3B Q8_0 over the box's two R9700 cards as a layer split (`--device vulkan:1,vulkan:2`, automatic lookup storage), a 2005-token and a 16323-token prompt, 64 greedy tokens, with af8a1d0de of perf/r9700-ls-rows, which gives a layer split the preferred chunk back after the pace moves its lookup table to host memory, as the base and the stage share fcc0db1dc (the same source on af8a1d0de as perf/r9700-ls-pipeline-rows), which gives each of the two stages 1024 of the R9700's 2048 rows; `--ubatch 1024` on the base is a third arm at 20480 tokens.
+Medians in tok/s of 3 rounds, lowest and highest in brackets; greedy ids equal in every cell.
+At 20480 tokens the share's 2005-token figure is the median of rounds 2 to 5, its round 1 being the first run of a newly copied executable (428 tok/s), and its round 3 (1185) ran beside the other account's llama-server and is kept.
+
+| `--kv-tokens` | Cell | base (2048 rows) | share (1024 rows) | base `--ubatch 1024` |
+|---|---|---|---|---|
+| 131072 | 2005 | 1422 [1408-1423] | 1424 [1421-1424] | |
+| 131072 | 16323 | 2161 [2159-2164] | 2216 [2213-2219] | |
+| 20480 | 2005 | 1422 [1419-1427] (5 rounds) | 1421 [1185-1426] (4 rounds) | 1423 [1411-1425] |
+| 20480 | 16323 | 2127 [2120-2138] | 2217 [2163-2224] | 2215 [2214-2220] |
+
+A 16323-token prompt reads 2.5 percent faster at 131072 tokens and 4.2 percent at 20480, in 24 slices against 19, and the share equals `--ubatch 1024` named on the base; 2005 tokens is level (10 slices in every arm).
+Decode is level at 20480 tokens (89.9 against 90.3) and 1.7 percent lower at 131072 (88.9 against 90.5), where two of the share's three 16k runs ran beside the other account's llama-server at about 42 percent system CPU.
+A layer split runs its prompt through its stages as slices no larger than the pass (`Model::prefill_slices`), so a smaller pass gives more slices and the stages wait less for each other as the pipeline fills and drains.
+
+The first build shared every device's rows among the stages; on the MI50 rig that lost, so the share became the device profile's `prompt_rows_staged`, set on the R9700 row alone (1024).
+On 2026-12-12, `generate` on Qwen4-35B-A3B Q8_0 at `--dtype int8` over four MI50s under ROCm 7.2.1, automatic KV budget and lookup storage, a 2049-token and a 17449-token prompt, 256 greedy tokens, the model's page cache dropped before each run, 3 rounds with the arms rotated, all built the same way on one build host for gfx906: base f50c7e7f1 (2048 rows), the first build's share 75c3f826d (512 rows on the layer split of four, 1024 on two groups of two) and a layout control bf6956cfa, the share's source with the division never taken.
+Medians in tok/s, lowest and highest in brackets; greedy ids equal in every cell; the host's load average 7 to 23 through the runs.
+
+| Layout | Cell | base | share | control |
+|---|---|---|---|---|
+| layer split of 4 | 2049 | 4076 [4056-4105] | 4069 [4061-4115] | 4089 [4057-4107] |
+| layer split of 4 | 17449 | 5298 [5197-5301] | 5256 [5175-5261] | 5301 [5197-5303] |
+| 2 groups of 2 | 2049 | 3077 [3075-3101] | 3080 [3045-3118] | 3082 [3072-3101] |
+| 2 groups of 2 | 17449 | 4216 [4178-4235] | 4023 [4019-4052] | 4218 [4187-4257] |
+
+On two groups of two the share reads 17449 tokens 4.6 percent slower (29 slices against 25), below the base in every round and outside the base's 1.4 percent round spread and the control's 0.05 percent; on the layer split of four, 0.8 percent slower in every round (45 slices against 30), inside the base's 2.0 percent spread.
+2049 tokens is level on both, decode level (98.8 to 99.0 on the layer split, 118.4 to 123.1 on the groups).
+The MI50 row keeps `prompt_rows_staged` 0, so its splits take what the base took; why the R9700 gains from the smaller pass and the MI50 loses is not measured.
+
 ### Tile crossover on the R9700, measured 2026-11-29
 
 Two sweeps forced each kernel (`tile_from_*` patched to SIZE_MAX and to 1, not committed) and swept llmx-shape-bench at the prompt extent on the R9700 under the AMD Vulkan driver, two interleaved repeats, on Qwen3-0.6B (every product under 4096 inputs, narrow), Qwen3-8B and Qwen3.6-27B (wide).

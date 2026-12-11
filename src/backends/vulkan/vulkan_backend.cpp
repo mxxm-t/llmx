@@ -1078,7 +1078,8 @@ public:
     }
     const std::string& name() const { return dev_->caps.device; }
     std::string identity() const override { return dev_->identity; }
-    size_t prompt_rows(size_t width) const override {
+    size_t prompt_rows(size_t width, size_t stages) const override {
+        if (stages > 1 && dev_->profile.prompt_rows_staged) return dev_->profile.prompt_rows_staged;
         return width >= 4 && dev_->profile.prompt_rows_wide ? dev_->profile.prompt_rows_wide : dev_->profile.prompt_rows;
     }
     std::string queue_report() const override { return dev_->queue_report; }

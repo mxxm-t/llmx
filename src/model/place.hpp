@@ -1104,14 +1104,15 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // A width the model's shards cannot take is refused by its name here, before the fit reads a member's shards, and so is a malformed split.
     shard::check_plan(plan, weights.tensors, request.width);
     check_split(backends.size() / request.width, request.shares);
-    // A caller other than a server that names no chunk takes the smallest the backends prefer at the request's width (Backend::prompt_rows) above the default, kept by fitted_kv only where the whole request fits at it.
+    // A caller other than a server that names no chunk takes the smallest the backends prefer at the request's width and stage count (Backend::prompt_rows) above the default, kept by fitted_kv only where the whole request fits at it.
     // Where that is wider than the smallest they prefer alone (`narrower`), the fit tries that one before the default.
     int preferred = 0, narrower = 0;
     if (request.ubatch <= 0 && !request.slots) {
         size_t rows = SIZE_MAX, alone = SIZE_MAX;
+        const size_t stages = std::max<size_t>(1, backends.size() / std::max<size_t>(1, request.width));
         for (const auto& b : backends) {
-            rows = std::min(rows, b ? b->prompt_rows(request.width) : 0);
-            alone = std::min(alone, b ? b->prompt_rows(1) : 0);
+            rows = std::min(rows, b ? b->prompt_rows(request.width, stages) : 0);
+            alone = std::min(alone, b ? b->prompt_rows(1, stages) : 0);
         }
         if (rows > kDefaultUbatch && rows <= size_t(std::numeric_limits<int32_t>::max())) preferred = int(rows);
         if (preferred && alone > kDefaultUbatch && alone < rows) narrower = int(alone);

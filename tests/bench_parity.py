@@ -20,15 +20,19 @@ def lines(args):
     return out
 
 
-def compare(model, text, drafter):
+def compare(model, text, drafter, seqs=1):
     extra = ["--drafter", drafter] if drafter else []
+    seq_args = ["--seqs", str(seqs)] if seqs > 1 else []
     gen = lines(["generate", model, "--file", text, "--temp", "0", "--ignore-eos", "-n", str(N), "--verbose"] + extra)
-    bench = lines(["bench", "--model", model, "--file", text, "--n", str(N), "--r", "2", "--verbose"] + extra)
-    assert re.search(r"^bench: tg%d @ d\d+ " % N, bench, re.M), "bench --file printed no tg cell: " + bench
+    bench = lines(["bench", "--model", model, "--file", text, "--n", str(N), "--r", "2", "--verbose"] + seq_args + extra)
+    cell = (r"^bench: x%d tg%d @ d\d+ " % (seqs, N)) if seqs > 1 else (r"^bench: tg%d @ d\d+ " % N)
+    assert re.search(cell, bench, re.M), "bench --file printed no tg cell: " + bench
     assert re.search(r"^bench: .*not a model speed$", bench, re.M), "bench did not say its fixed-id cells are kernel views: " + bench
-    for pattern in (DRAFTED if drafter else STRICT):
+    patterns = DRAFTED if (drafter or seqs > 1) else STRICT
+    for pattern in patterns:
         g, b = re.findall(pattern, gen, re.M), re.findall(pattern, bench, re.M)
-        assert len(g) == 1 and g == b, "bench%s gives %r where generate gives %r (%s)" % (" --drafter " + drafter if drafter else "", b, g, pattern)
+        assert len(g) == 1 and g == b, "bench%s%s gives %r where generate gives %r (%s)" % (
+            " --seqs " + str(seqs) if seqs > 1 else "", " --drafter " + drafter if drafter else "", b, g, pattern)
     ids = re.findall(r"^ids:(.*)$", gen, re.M)[0].split(",")
     assert len(ids) == N, "generate gave %d ids, not %d: %s" % (len(ids), N, gen)
     if drafter:
@@ -46,7 +50,9 @@ def run():
             f.write(TEXT)
         compare(model, text, None)
         compare(model, text, "lookup")
-    print("bench-parity: bench --file gives generate's ids, slices, ahead passes and matrix paths, and its ids and tally under --drafter lookup")
+        compare(model, text, None, seqs=2)
+        compare(model, text, "lookup", seqs=2)
+    print("bench-parity: bench --file gives generate's ids, slices, ahead passes and matrix paths, its ids and tally under --drafter lookup, and the same greedy ids and lookup tally over --seqs 2")
     return True
 
 

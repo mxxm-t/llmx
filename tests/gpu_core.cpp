@@ -908,8 +908,12 @@ int main(int argc, char** argv) {
         for (const auto& k : t.kernels) names += " " + k.first;
         require(names == " copy fill llmx_add readback upload" && t.dispatches == 1 && t.gaps.size() == 5 && t.unresolved == 0,
                 "a diagnostics backend times its fills, upload, kernel, device copy and readback apart:" + names);
-        // Each flush waits behind a word the host sets once the flush has issued every op, so the host's time to issue them is idle before the first (docs/src/backends-gpu.md).
-        require(fake.first_wait_closed, "the timing gate is closed when the first flush issues its wait");
+        // The flush that issues a kernel for the first time waits behind no word, since a first launch behind a closed gate can hang (docs/src/backends-gpu.md).
+        require(!fake.waited_word.load(), "a diagnostics backend's flush with a kernel's first launch waits behind no gate word");
+        // Every later flush waits behind a word the host sets once the flush has issued every op, so the host's time to issue them is idle before the first (docs/src/backends-gpu.md).
+        b.add({buf.get(), 0}, {buf.get(), 0}, 1024);
+        (void)b.submit();
+        require(fake.first_wait_closed, "the timing gate is closed when the first gated flush issues its wait");
         uint64_t* const gate = fake.waited_word;
         require(gate && *gate >= fake.waited_value && fake.waited_value > 0, "a diagnostics backend's flush waits behind its gate word and releases it");
         fake.refuse_launch = true;

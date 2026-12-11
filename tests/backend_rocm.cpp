@@ -8926,10 +8926,13 @@ int main(int argc, char** argv) {
     const bool queues_only = argc > 1 && std::string(argv[1]) == "queues";
     if (queues_only) set_env("GPU_MAX_HW_QUEUES", "8");
     // Every HIP device the backend opens, in HIP's order; one this build has no kernels for, which the backend refuses by name (GpuBackend), is skipped and named.
-    for (int i = 0;; ++i) {
+    // `timing K` runs the timing checks on HIP device K and opens no other.
+    const int only = argc > 2 && std::string(argv[1]) == "timing" ? std::stoi(argv[2]) : -1;
+    for (int i = std::max(only, 0);; ++i) {
         try {
             make_rocm_backend(i);
             used.push_back(i);
+            if (only >= 0) break;
         } catch (const RocmUnavailable& e) {
             if (i > 0) break;
             std::cout << "backend-rocm: skipped, " << e.what() << "\n";
@@ -9008,6 +9011,7 @@ int main(int argc, char** argv) {
         }
         // `timing` runs only the checks of a backend timing its ops.
         if (argc > 1 && std::string(argv[1]) == "timing") {
+            moe().timed_first_launch(*rocm_backend(0, true), *g);
             twin_checks::kernel_times(*rocm_backend(0, true), *g, rocm_take_launches, require);
             twin_checks::host_stall(*rocm_backend(0, true), rocm_profile, rocm_delay_launches, require);
             twin_checks::gated_drop(*rocm_backend(0, true), *g, rocm_delay_launches, require);
@@ -9315,6 +9319,7 @@ int main(int argc, char** argv) {
         ds4::sparse_grouped(*g, rocm_caps, rocm_profile, rocm_take_launches, require);
         ds4::sparse_phased(*g, rocm_caps, rocm_profile, rocm_take_launches, require);
         pass_args(*g);
+        moe().timed_first_launch(*rocm_backend(0, true), *g);
         twin_checks::kernel_times(*rocm_backend(0, true), *g, rocm_take_launches, require);
         twin_checks::host_stall(*rocm_backend(0, true), rocm_profile, rocm_delay_launches, require);
         twin_checks::gated_drop(*rocm_backend(0, true), *g, rocm_delay_launches, require);

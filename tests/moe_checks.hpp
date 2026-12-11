@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cfloat>
 #include <chrono>
 #include <cmath>
@@ -17,6 +18,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace moe_checks {
@@ -646,6 +648,40 @@ struct Moe {
                 }
             }
         }
+    }
+
+    // A timing backend's first submission holding a routed 8-bit Q4_K prompt returns, with the plain backend's bits: its flush issues kernels the backend never launched while its stream waits behind the gate.
+    // HIP stalls a device's queues to grow its scratch memory at such a launch (the 8-bit stream's on gfx1201), which under a closed gate never returned, so a watchdog ends the process after a minute.
+    void timed_first_launch(Backend& timed, Backend& plain) {
+        const size_t n_expert = 20, ff = 128, nin = 2560, sizes[] = {4, 5, 8, 9, 16, 17, 32, 33}, rows = 256;
+        const uint32_t type = quant::GGML_TYPE_Q4_K;
+        const std::vector<uint8_t> w = typed_matrix(type, nin, n_expert * ff, 4409);
+        const std::vector<float> x = row_classes::values(rows * nin, 67), wts(rows, 1.0f);
+        std::vector<uint32_t> ids(rows, Backend::kNoExpert);
+        for (size_t i = 0, r = 0; i < std::size(sizes); r += sizes[i], ++i)
+            for (size_t j = 0; j < sizes[i]; ++j) ids[r + j] = uint32_t(2 * i + 1);
+        std::atomic<bool> done{false};
+        std::thread watchdog([&] {
+            const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+            while (!done && std::chrono::steady_clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            if (done) return;
+            std::printf("timed_first_launch: a timing backend's first routed 8-bit Q4_K prompt hung the process: FAIL\n");
+            std::fflush(stdout);
+            std::_Exit(1);
+        });
+        std::vector<float> got[2];
+        for (Backend* b : {&timed, &plain}) {
+            auto wb = b->adopt(w.data(), w.size()), xb = b->adopt(x.data(), x.size() * 4), tb = b->adopt(wts.data(), wts.size() * 4), ib = b->adopt(ids.data(), ids.size() * 4);
+            auto yb = b->alloc(rows * ff * 4, backend::Memory::device);
+            const RowRun run{rows, rows};
+            b->matmul_experts({Projection{{type, {wb.get(), 0}}, {yb.get(), 0}, ff}}, {xb.get(), 0}, nin, rows, {{ib.get(), 0}, {tb.get(), 0}, 1, n_expert}, RowRuns{&run, 1}, Dtype::int8);
+            // After a sync: a read alone came back before the routed kernels' writes on a timing backend on gfx1201 under Windows, which this check does not hold (docs/STATUS.md).
+            b->sync();
+            got[b == &plain] = read(*b, *yb, rows * ff);
+        }
+        done = true;
+        watchdog.join();
+        require(std::memcmp(got[0].data(), got[1].data(), rows * ff * 4) == 0, "a timing backend's first routed 8-bit Q4_K prompt has the plain backend's bits");
     }
 
     // matmul_experts_add: Y plus each row's slots, product by product in slot order, the products those of matmul_experts over a row an entry.

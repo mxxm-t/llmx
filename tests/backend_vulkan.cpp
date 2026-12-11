@@ -3515,8 +3515,14 @@ size_t check_q6_dots(const std::vector<std::pair<std::string, std::string>>& rep
 }
 
 struct ContractionChecks {
-    size_t same = 0, whole_columns = 0, two_rows = 0, repair_rows = 0, decode = 0, kinds_only = 0, grouped = 0;
+    size_t same = 0, whole_columns = 0, rolled_columns = 0, two_rows = 0, repair_rows = 0, decode = 0, kinds_only = 0, grouped = 0;
+    std::vector<std::string> cross_row; // the listed builds taken with their counts, each a line the --isa run prints
 };
+
+// Row kernels whose builds RADV copies with another column than the one-column build, listed with both counts (docs/TESTS.md, backend-vulkan).
+// On an R9700 under exact forms matmul_row_k's copy holds one multiply more and one fused product and two adds fewer than its one-column build; main's builds there are no whole copies either.
+struct CrossRowException { const char* kernel; FloatOps one, copy; };
+const CrossRowException cross_row_exceptions[] = {{"matmul_row_k", {16, 0, 25, 10, 0}, {17, 0, 24, 8, 0}}};
 
 // Expected Q8_0 float operations for a build's columns, rows, steps and reduction forms.
 // The count derivation is in docs/src/backends-vulkan.md, Instruction-count checks.
@@ -3626,17 +3632,51 @@ ContractionChecks check_contraction(const std::vector<std::pair<std::string, std
         bool repair;
     };
     std::vector<TwoRow> two_row;
+    // The copies of one column a build holds beyond its one-column build: the largest number its excess divides into whole equal copies, each no more than the one-column build of every kind, or 0.
+    // Counting the most copies makes one column's copy the same in every build that holds such copies, however many it holds.
+    auto column_copies = [](const FloatOps& got, const FloatOps& ref, FloatOps& per) -> size_t {
+        const size_t g[5] = {got.mul, got.mad, got.fused, got.add, got.lane_add}, r[5] = {ref.mul, ref.mad, ref.fused, ref.add, ref.lane_add};
+        size_t d[5], k = 0;
+        for (int i = 0; i < 5; ++i) {
+            if (g[i] < r[i]) return 0;
+            d[i] = g[i] - r[i];
+            for (size_t a = k, b = d[i]; ; ) {
+                if (!b) { k = a; break; }
+                const size_t t = a % b;
+                a = b, b = t;
+            }
+        }
+        if (!k || !(d[0] + d[1] + d[2])) return 0;
+        for (int i = 0; i < 5; ++i)
+            if (d[i] / k > r[i]) return 0;
+        per = FloatOps{d[0] / k, d[1] / k, d[2] / k, d[3] / k, d[4] / k};
+        return k;
+    };
+    // The copies of a listed kernel's column a build holds beside its one-column build, both at the listed counts, or 0.
+    auto listed_copies = [](const std::string& kernel, const FloatOps& got, const FloatOps& ref) -> size_t {
+        for (const auto& e : cross_row_exceptions) {
+            if (kernel != e.kernel || !(ref == e.one)) continue;
+            for (size_t k = 1; k < 64; ++k)
+                if (got == FloatOps{ref.mul + k * e.copy.mul, ref.mad + k * e.copy.mad, ref.fused + k * e.copy.fused, ref.add + k * e.copy.add, ref.lane_add + k * e.copy.lane_add})
+                    return k;
+        }
+        return 0;
+    };
     for (const auto& o : ops) {
         if (!ends(o.first, grouped_suffix)) continue;
         const std::string wide = o.first.substr(0, o.first.size() - grouped_suffix.size());
         const FloatOps* w = find(wide);
         if (!w || wide == vec || wide == vec8) continue;
-        // A driver may keep the grouped build's column loop rolled, leaving it one column's operations, the one-column build's.
+        // A driver may keep the grouped build's column loop rolled, leaving it the one-column build's operations, or copy its body another number of times than in the wide build.
         const FloatOps* col1 = find(wide + one_suffix);
-        if (!(o.second == *w) && !(col1 && o.second == *col1))
+        FloatOps per_wide, per_grouped;
+        const bool copies = col1 && column_copies(*w, *col1, per_wide) && column_copies(o.second, *col1, per_grouped) && per_wide == per_grouped;
+        const bool listed = col1 && listed_copies(wide, *w, *col1) && listed_copies(wide, o.second, *col1);
+        if (!(o.second == *w) && !(col1 && o.second == *col1) && !copies && !listed)
             throw std::runtime_error("a grouped build's float multiplies and adds differ from its wide build's and its one-column build's: " + o.first);
         ++n.grouped;
     }
+    std::map<std::string, FloatOps> column_copy;
     for (const auto& one : ops) {
         if (!ends(one.first, one_suffix)) continue;
         const std::string kernel = one.first.substr(0, one.first.size() - one_suffix.size());
@@ -3706,10 +3746,29 @@ ContractionChecks check_contraction(const std::vector<std::pair<std::string, std
             }
             // Each kind the one-column build's and a whole number of one column's copies, one column's no more than the one-column build holds.
             const size_t g[5] = {got.mul, got.mad, got.fused, got.add, got.lane_add}, r[5] = {ref.mul, ref.mad, ref.fused, ref.add, ref.lane_add};
+            bool whole = true;
             for (int i = 0; i < 5; ++i)
-                if (g[i] < r[i] || (g[i] - r[i]) % (cols - 1) != 0 || (g[i] - r[i]) / (cols - 1) > r[i])
-                    fail("a build's float multiplies and adds are not its one-column build's and whole columns of it");
-            ++n.whole_columns;
+                if (g[i] < r[i] || (g[i] - r[i]) % (cols - 1) != 0 || (g[i] - r[i]) / (cols - 1) > r[i]) whole = false;
+            if (whole) {
+                ++n.whole_columns;
+                continue;
+            }
+            // A driver may copy the column loop's body fewer times than the build has columns and keep the loop, every such build of the kernel adding the same copy.
+            FloatOps per;
+            const size_t k = column_copies(got, ref, per);
+            // A listed kernel's build is reported with its counts, its cross-row coverage left to the decode-column identity check.
+            if (const size_t c = k ? 0 : listed_copies(kernel, got, ref); c && c < cols - 1) {
+                char line[256];
+                std::snprintf(line, sizeof line, "%s: one-column mul %zu, mad %zu, fused %zu, add %zu, lane add %zu and %zu copies of a column of mul %zu, mad %zu, fused %zu, add %zu, lane add %zu",
+                              b.c_str(), ref.mul, ref.mad, ref.fused, ref.add, ref.lane_add, c, (got.mul - ref.mul) / c, (got.mad - ref.mad) / c, (got.fused - ref.fused) / c,
+                              (got.add - ref.add) / c, (got.lane_add - ref.lane_add) / c);
+                n.cross_row.push_back(line);
+                continue;
+            }
+            if (!k || k >= cols - 1) fail("a build's float multiplies and adds are not its one-column build's and whole columns of it");
+            const auto seen = column_copy.emplace(kernel, per);
+            if (!(seen.first->second == per)) fail("builds of one kernel copy its column loop with other operations a copy");
+            ++n.rolled_columns;
         }
     }
     // Two-row builds differ by whole copies of one row and column's products, retaining the one-column build's proportion of fused products.
@@ -3859,6 +3918,45 @@ void check_decode_contraction() {
     try { check_contraction({{"matmul_row_fixture_1col", row_one}, {"matmul_row_fixture_2col", row_two}, {"matmul_row_fixture_16col", row_wide}}); }
     catch (const std::runtime_error&) { no_increments = true; }
     require(no_increments, "cross-row repair builds escaped without established same-row increments");
+    // RADV on an R9700 copies a column loop 6 times in the wide build and 5 in the grouped one and keeps the loop for the rest, each copy 32 fused products, 6 multiplies and 3 adds beside 4 fused products outside the loop.
+    auto rolled = [&](size_t mul, size_t fused, size_t add) {
+        std::string out = code("", mul, add, 0);
+        for (size_t i = 0; i < fused; ++i) out += "v_fma_f32 v0, v1, v2, v3\n";
+        return out;
+    };
+    const std::string rolled_one = rolled(6, 36, 5);
+    auto rolled_checks = [&](const std::string& wide, const std::string& grouped) {
+        return check_contraction({{"matmul_row_rolled_1col", rolled_one}, {"matmul_row_rolled", wide}, {"matmul_row_rolled_grouped", grouped}});
+    };
+    const auto rolled_ok = rolled_checks(rolled(42, 228, 23), rolled(36, 196, 20));
+    require(rolled_ok.grouped == 1 && rolled_ok.rolled_columns == 2, "builds copying a column loop fewer times than their columns were not held to whole copies of one column");
+    auto refuses_rolled = [&](const std::string& wide, const std::string& grouped) {
+        bool refused = false;
+        try { rolled_checks(wide, grouped); }
+        catch (const std::runtime_error&) { refused = true; }
+        require(refused, "a build's changed arithmetic escaped as copies of its column loop");
+    };
+    refuses_rolled(rolled(42, 228, 23), rolled(36, 196, 19));
+    refuses_rolled(rolled(42, 228, 23), rolled(37, 195, 21));
+    refuses_rolled(rolled(42, 228, 23), rolled(36, 196, 15));
+    refuses_rolled(rolled(54, 292, 29), rolled(54, 292, 29));
+    // matmul_row_k on an R9700: a column copied 6 times in the wide build and 4 in the grouped one, at the listed counts only, and reported.
+    auto listed_checks = [&](const std::string& kernel, const std::string& one, const std::string& wide, const std::string& grouped) {
+        return check_contraction({{kernel + "_1col", one}, {kernel, wide}, {kernel + "_grouped", grouped}});
+    };
+    const auto listed_ok = listed_checks("matmul_row_k", rolled(16, 25, 10), rolled(118, 169, 58), rolled(84, 121, 42));
+    require(listed_ok.grouped == 1 && listed_ok.cross_row.size() == 2 && listed_ok.rolled_columns == 0, "a listed cross-row build was not reported with its counts");
+    auto refuses_listed = [&](const std::string& kernel, const std::string& one, const std::string& wide, const std::string& grouped) {
+        bool refused = false;
+        try { listed_checks(kernel, one, wide, grouped); }
+        catch (const std::runtime_error&) { refused = true; }
+        require(refused, "a build escaped as a listed cross-row exception");
+    };
+    refuses_listed("matmul_row_k5", rolled(16, 25, 10), rolled(118, 169, 58), rolled(84, 121, 42));
+    refuses_listed("matmul_row_k", rolled(16, 25, 10), rolled(119, 168, 58), rolled(84, 121, 42));
+    refuses_listed("matmul_row_k", rolled(16, 25, 10), rolled(118, 169, 58), rolled(84, 120, 42));
+    refuses_listed("matmul_row_k", rolled(16, 26, 10), rolled(118, 170, 58), rolled(84, 122, 42));
+    refuses_listed("matmul_row_k", rolled(16, 25, 10), rolled(135, 193, 66), rolled(84, 121, 42));
 }
 
 std::vector<uint8_t> pattern(size_t bytes, uint32_t seed) {
@@ -6369,10 +6467,12 @@ int main(int argc, char** argv) {
             std::cout << "backend-vulkan: " << check_q6_dots(representations) << " Q6 builds retain native 16-bit dots\n";
             const ContractionChecks c = check_contraction(representations);
             std::cout << "backend-vulkan: row kernel builds against their one-column build's float multiplies and adds: " << c.same << " the same, "
-                      << c.whole_columns << " those and whole columns, " << c.two_rows << " pairs of two-row builds whole columns apart, "
+                      << c.whole_columns << " those and whole columns, " << c.rolled_columns << " those and fewer copies of one column under a kept loop, " << c.two_rows << " pairs of two-row builds whole columns apart, "
                       << c.repair_rows << " cross-row repair pairs checked by kinds and same-row increments, " << c.decode
                       << " Q8_0 decode builds those their shape and forms give, "
                       << c.kinds_only << " their kinds only; " << c.grouped << " grouped builds the same as their wide build\n";
+            for (const auto& line : c.cross_row)
+                std::cout << "backend-vulkan: cross-row exception, held by the decode-column identity check: " << line << "\n";
             // Where only the backend taking the integer dot built the Q8_0 decode kernel, its builds are written and held to their shapes too.
             if (q8b && q8_forced) {
                 std::vector<std::pair<std::string, std::string>> q8_builds;

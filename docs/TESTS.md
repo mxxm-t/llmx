@@ -1075,6 +1075,21 @@ With `--isa`, row builds retain their one-column build's operation kinds:
 float multiplies, rounded multiply-adds, fused products, ordinary adds and
 shuffled adds. A rolled column loop keeps the same counts; an unrolled loop
 adds whole copies of a column's products.
+A compiler may also copy the loop's body fewer times than the build has columns
+and keep the loop for the rest, as RADV does for `matmul_row_k5` on an R9700
+under exact forms. Such a build holds the one-column build and fewer copies than
+its columns less one: its excess over the one-column build divided into the
+most equal copies, each no more than the one-column build of every kind, and
+every such build of a kernel adds the same copy. They are reported as their own tally.
+A kernel whose copy differs from its one-column build is a cross-row exception,
+listed in `cross_row_exceptions` with both counts: on an R9700 a copy of
+`matmul_row_k`'s column holds 17 multiplies, 24 fused products and 8 adds
+against the one-column build's 16, 25 and 10 under exact forms, and on main its
+builds hold no whole copies either (one-column 9, 32 and 2, wide 65, 222 and 5). Its
+builds pass only at those counts, with fewer copies than their columns less one,
+and the run prints each with its counts; the decode-column identity check, which
+compares every Q4_K decode column of plain and grouped calls with the same column
+alone bit for bit, holds their cross-row arithmetic.
 
 Q8_0 decode counts follow the shape and forms in the representation header.
 Each product has two multiplies and a separate add, with no fused multiply-add.
@@ -1082,8 +1097,9 @@ The half-block order must agree with the one-column build. Beside product adds,
 each row and column has the baseline shuffled reduction and one residual add,
 or the transposed reduction's pairwise adds and one residual add per 64 values.
 
-A grouped row build matches its plain build at that shape, or the one-column
-build when the compiler keeps the column loop rolled. Builds with equal row
+A grouped row build matches its plain build at that shape, the one-column
+build when the compiler keeps the column loop rolled, or holds the same copy of
+one column as the plain build another number of times. Builds with equal row
 counts differ by whole copies of one row and column's products: the same
 per-column increment in every pair, no larger than the baseline and with its
 fusion proportion. Transposed reduction and lane-store adds are removed first.

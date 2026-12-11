@@ -537,7 +537,12 @@ build of its rows with all six.
 
 Other row builds must retain the baseline counts or whole additional copies
 of one column's products, depending on whether the compiler unrolls the
-column loop. Builds of the same row count keep whole copies and the baseline
+column loop. A compiler that copies the loop's body fewer times than the
+build has columns and keeps the loop leaves fewer copies, the most equal copies its excess divides
+into, each no more than the one-column build, the same copy in every such build of a kernel,
+the grouped build's included. A kernel listed in `cross_row_exceptions`, `matmul_row_k`
+on an R9700, passes only at its listed one-column and copy counts and is printed with them,
+its cross-row arithmetic held by decode-column identity (docs/TESTS.md, backend-vulkan). Builds of the same row count keep whole copies and the baseline
 fusion ratio. Across different row counts, the weight-operation equation applies
 only when the kernel declares no whole-row repair. A repair loop may remain
 rolled in one build and be copied in another, so static counts cannot establish

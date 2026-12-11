@@ -206,7 +206,8 @@ public:
         return fd;
     }
     // A copy source or destination over host memory the device reads and writes in place: `memory` imported as device memory of a type among `types`, both it and `bytes` on the import alignment.
-    VulkanBuffer(std::shared_ptr<Device> dev, void* memory, size_t bytes, uint32_t types)
+    // With `storage` kernels bind it too, as a tensor group's inbox in host memory is bound by its sum.
+    VulkanBuffer(std::shared_ptr<Device> dev, void* memory, size_t bytes, uint32_t types, bool storage = false)
         : dev_(std::move(dev)), size_(bytes) {
         VkExternalMemoryBufferCreateInfo ei{};
         ei.sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO;
@@ -215,7 +216,7 @@ public:
         bi.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
         bi.pNext = &ei;
         bi.size = bytes;
-        bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        bi.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | (storage ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0);
         dev_->share(bi);
         check(dev_->fn.vkCreateBuffer(dev_->device, &bi, nullptr, &buffer_), "vkCreateBuffer");
         try {

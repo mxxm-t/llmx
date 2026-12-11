@@ -722,6 +722,8 @@ public:
     virtual ~Collective() = default;
     // Where member `member` writes the partial rows of its next sum: storage the collective owns, on that member, for the rows and width it was made for.
     virtual Slice partial(size_t member) = 0;
+    // The sums made so far by each route the collective has, for --verbose; empty where it has one route.
+    virtual std::string report() const { return {}; }
     // Each member's residual rows, `rows` rows of `width` floats at residual[m], gain ((p0 + p1) + ...) + p(W-1) of the members' partial rows, enqueued on every member.
     virtual void sum_into(const std::vector<Slice>& residual, size_t rows, size_t width) = 0;
     // Each member's partial rows, `rows` rows of `width` floats, replaced by ((p0 + p1) + ...) + p(W-1), the sum sum_into adds, for any width the reserved rows hold.

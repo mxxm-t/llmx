@@ -645,7 +645,12 @@ public:
             m4.pNext = p2.pNext;
             p2.pNext = &m4;
         }
+        VkPhysicalDeviceIDProperties ids{};
+        ids.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+        ids.pNext = p2.pNext;
+        p2.pNext = &ids;
         fn.vkGetPhysicalDeviceProperties2(d.physical, &p2);
+        if (ids.deviceLUIDValid) std::memcpy(d.luid, ids.deviceLUID, sizeof(d.luid));
         d.allocation_limit = (size_t)m3.maxMemoryAllocationSize;
         if (has_maintenance4) d.allocation_limit = std::min(d.allocation_limit, (size_t)m4.maxBufferSize);
         if (has_pci) d.pci_root = pci_root_of(pci.pciDomain, pci.pciBus, pci.pciDevice, pci.pciFunction);
@@ -728,7 +733,9 @@ public:
         check(fn.vkEnumerateDeviceExtensionProperties(d.physical, nullptr, &ext_count, exts.data()),
               "vkEnumerateDeviceExtensionProperties");
         std::vector<const char*> enabled;
-        int exchange_exts = 0;
+        // Each platform's exchange reads its own of the two.
+        [[maybe_unused]] int exchange_exts = 0;
+        [[maybe_unused]] bool fences = false;
         bool has_matrix = false;
         for (const auto& e : exts)
             if (std::strcmp(e.extensionName, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) == 0 ||
@@ -736,6 +743,8 @@ public:
                 std::strcmp(e.extensionName, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) == 0 ||
                 std::strcmp(e.extensionName, VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME) == 0) {
                 ++exchange_exts;
+            } else if (std::strcmp(e.extensionName, "VK_KHR_external_semaphore_win32") == 0) {
+                fences = true;
             } else if (std::strcmp(e.extensionName, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME) == 0) {
                 enabled.push_back(VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME);
                 d.push_descriptor = true;
@@ -792,6 +801,12 @@ public:
             enabled.push_back(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
             enabled.push_back(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
             d.exchange = true;
+        }
+#else
+        // No dma-buf here: the group's rows go through host memory its members import and its timelines are D3D12 fences, which need the adapter's id.
+        if (fences && d.host_import_align && ids.deviceLUIDValid) {
+            enabled.push_back("VK_KHR_external_semaphore_win32");
+            d.exchange = d.exchange_host = true;
         }
 #endif
         VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR estat{};
@@ -902,7 +917,7 @@ public:
         d.families[0] = d.queue_family;
         d.family_count = 1;
         for (uint32_t c : candidates)
-            if (d.exchange && c != d.queue_family && d.receive_family == UINT32_MAX) {
+            if (d.exchange && !d.exchange_host && c != d.queue_family && d.receive_family == UINT32_MAX) {
                 d.receive_family = c;
                 d.families[d.family_count++] = c;
                 qi[di.queueCreateInfoCount++].queueFamilyIndex = c;
@@ -930,7 +945,12 @@ public:
         }
         if (d.host_import_align)
             d.host_pointer_props = (PFN_vkGetMemoryHostPointerPropertiesEXT)fn.vkGetDeviceProcAddr(d.device, "vkGetMemoryHostPointerPropertiesEXT");
-        if (d.exchange) {
+        if (d.exchange_host) {
+#if defined(_WIN32)
+            d.import_semaphore_win32 = (PFN_vkImportSemaphoreWin32HandleKHR)fn.vkGetDeviceProcAddr(d.device, "vkImportSemaphoreWin32HandleKHR");
+            d.exchange = d.exchange_host = d.import_semaphore_win32 && d.host_pointer_props;
+#endif
+        } else if (d.exchange) {
             d.get_memory_fd = (PFN_vkGetMemoryFdKHR)fn.vkGetDeviceProcAddr(d.device, "vkGetMemoryFdKHR");
             d.memory_fd_props = (PFN_vkGetMemoryFdPropertiesKHR)fn.vkGetDeviceProcAddr(d.device, "vkGetMemoryFdPropertiesKHR");
             d.get_semaphore_fd = (PFN_vkGetSemaphoreFdKHR)fn.vkGetDeviceProcAddr(d.device, "vkGetSemaphoreFdKHR");
@@ -1378,7 +1398,7 @@ public:
         span(src, src_off, bytes);
         if (!bytes) return;
         VkBufferMemoryBarrier release = external_ownership_barrier(dst_b, dst_off, bytes, false);
-        if (dev_->receive_family == UINT32_MAX) release.srcQueueFamilyIndex = dev_->copy_family;
+        if (dev_->receive_family == UINT32_MAX && !dev_->exchange_host) release.srcQueueFamilyIndex = dev_->copy_family;
         if (!copy_open_) {
             copies_done(copy_ring_value_[copy_index_]);
             VkCommandBuffer cmd = copy_ring_[copy_index_];
@@ -1501,7 +1521,7 @@ public:
     size_t collective_bytes_per_row(size_t members, size_t width) const override;
     static size_t two_shot_crossover(size_t members);
     static size_t tagged_crossover(size_t members);
-    void tagged_push(Slice rows, Buffer& control, const VkDescriptorBufferInfo* peers, size_t n, uint32_t epoch, size_t self, size_t members, uint32_t gen, uint32_t slots, uint32_t cap);
+    void tagged_push(Slice rows, Buffer& control, const VkDescriptorBufferInfo* peers, size_t n, uint32_t epoch, size_t self, size_t members, uint32_t gen, uint32_t slots, uint32_t cap, const VkDescriptorBufferInfo* recv, Slice into);
     void record_receiver(VkCommandBuffer cmd, const VkDescriptorBufferInfo* buffers, const uint32_t* push, size_t push_words, uint32_t groups);
 
     // While held, each submission is followed by a wait on the device that the next submission or kHoldMs of the device's clock ends, keeping the device busy between stages (Backend::hold_between_submissions).
@@ -3412,6 +3432,11 @@ bool vulkan_prefer_integer_dot(Backend& backend) {
 
 void vulkan_attention_group_from(Backend& backend, size_t tokens) {
     if (auto* v = dynamic_cast<VulkanBackend*>(&backend)) v->attention_group_from(tokens);
+}
+
+bool vulkan_abort_tagged(Collective& sum) {
+    auto* v = dynamic_cast<VulkanCollective*>(&sum);
+    return v && v->abort_tagged();
 }
 
 std::string vulkan_kernel_statistics(const Backend& backend) {

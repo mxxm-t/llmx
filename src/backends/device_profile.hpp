@@ -158,6 +158,7 @@ struct TunedDevice {
 inline const TunedDevice* tuned_devices(size_t& count) {
     static const TunedDevice table[] = {
         {"R9700", "AMD proprietary", [](DeviceProfile& p) {
+             p.driver_memory_kept = size_t(230) << 20;   // 146 to 153 MiB measured beside the backend's allocations under Windows, plus half
              p.tile_from_8bit = 32;
              p.tile_from_8bit_narrow = 64;
              p.tile_from_other = 40;

@@ -41,6 +41,10 @@ bool vulkan_prefer_integer_dot(Backend& backend);
 // Has a test's backend group a KV head's query heads from a history of `tokens`, as a profile with that attention_group_from would; 0 groups every causal decode row, SIZE_MAX none.
 void vulkan_attention_group_from(Backend& backend, size_t tokens);
 
+// Has a test's collective abort its next batch of tagged sums as a member's timeout does, so the peers' receivers spin to their bound and the sums go by fences from then on.
+// False for a collective whose receivers do not run in its members' streams, as without a host exchange, and while a batch is open.
+bool vulkan_abort_tagged(Collective& sum);
+
 // Whether the device may flush a subnormal F32 result of a matrix module to zero, having no guaranteed 32-bit denormal preservation; false for another backend.
 bool vulkan_may_flush_float32(const Backend& backend);
 

@@ -37,6 +37,7 @@ test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_attention_group_from
 test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_kernel_writes | 1 | each kernel's write set as the backend derives it from its SPIR-V to drop overwritten twins, which backend-vulkan holds to the shaders' qualifiers; goes only with that check
 test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_may_flush_float32 | 1 | says a device lacks guaranteed 32-bit denormal preservation, where the Vulkan range checks accept a flushed subnormal result (testq::flushed); goes only with those checks
 test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_row_reads_float | 1 | the row plan rule for a row reading F32 activations, which backend-vulkan feeds its reference by (fed); goes only with that check
+test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_abort_tagged | 1 | has a test's gated collective abort its next batch of tagged sums as a receiver's timeout does, which backend-vulkan's collective check needs to reach the abort and its fallback to fences; goes only with that check
 
 # Functions only test executables keep, from the linked build (tests/dead_code.py --linked, in the Vulkan job).
 linked-test-only | src/backends/cpu/cpu_backend.hpp | backend::CpuKVStorage::k(unsigned long, int) const | 1 | the const read of a key block, which kv-cache takes on a storage it holds const; product code holds its storage mutable
@@ -50,6 +51,7 @@ linked-test-only | src/backends/vulkan/vulkan_backend.cpp | backend::VulkanBacke
 linked-test-only | src/backends/vulkan/vulkan_backend.cpp | backend::VulkanBackend::attention_group_from(unsigned long) | 1 | what vulkan_attention_group_from calls; goes with it
 linked-test-only | src/backends/vulkan/vulkan_backend.cpp | backend::VulkanBackend::preserves_float32() const | 1 | what vulkan_may_flush_float32 calls; goes with it
 linked-test-only | src/backends/vulkan/vulkan_backend.cpp | backend::VulkanBackend::profile() const | 1 | what vulkan_device_profile returns; goes with it
+linked-test-only | src/backends/vulkan/vulkan_collective.hpp | backend::VulkanCollective::abort_tagged() | 1 | what vulkan_abort_tagged calls; goes with it
 linked-test-only | src/model/kv_cache.hpp | infer::KVSequence::operator=(infer::KVSequence&&) | 1 | the move assignment beside the move constructor product code uses, which kv-cache takes to replace a sequence in place; a movable type without it would surprise its next user
 linked-test-only | src/server/cache.hpp | server::PairMemo::size() const | 1 | the memo's pair count, which server-resume reads to hold the memo to its bound as dead pairs come and go; no product reader needs the count
 linked-test-only | src/backends/device_profile.hpp | backend::sparse_few_heads(backend::DeviceCaps const&, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long, unsigned long) | 1 | the few-row sparse pair's head split, which the GPU core of the ROCm and CUDA products calls and deepseek4_checks.hpp reads; a linked build without either sees only the tests

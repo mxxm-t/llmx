@@ -6,12 +6,20 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <tuple>
+#include <utility>
 #include <vector>
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#include <d3d12.h>
+#include <dxgi.h>
+// rpcndr.h, which these pull in, defines `small` as char, which breaks any later name `small`.
+#undef small
+#else
 #include <unistd.h>
 #endif
 #include "backends/vulkan/vulkan_buffer.hpp"
 #include "backends/vulkan/vulkan_device.hpp"
+#include "core/host_memory.hpp"
 #include "core/job_threads.hpp"
 
 namespace backend {
@@ -19,12 +27,14 @@ namespace {
 
 // Per peer, an inbox for each of two parities of each of two lanes (Collective::send); lane 0's also take every sum made in one call.
 constexpr size_t kInboxes = 4;
+// With a host exchange, the largest sum in place that goes by tagged rows the receiver polls in its own stream; larger sums and lanes go by fences.
+constexpr size_t kHostTagged = 8192;
 
 // Partial, scratch and per-peer inbox rows for both parities of both lanes; two-shot sums also reserve each peer's gather share.
-// Imports consume no memory on the importing device.
+// Imports consume no memory on the importing device, and with a host exchange the inboxes and gather shares are host memory.
 inline size_t VulkanBackend::collective_bytes_per_row(size_t members, size_t width) const {
     if (!dev_->exchange || !members) return 0;
-    const size_t rows = size_add(size_add(2, size_mul(kInboxes, members - 1)), two_shot_crossover(members) != SIZE_MAX ? 2 : 0);
+    const size_t rows = dev_->exchange_host ? 2 : size_add(size_add(2, size_mul(kInboxes, members - 1)), two_shot_crossover(members) != SIZE_MAX ? 2 : 0);
     return size_mul(rows, size_mul(width, sizeof(float)));
 }
 
@@ -40,11 +50,11 @@ inline size_t VulkanBackend::tagged_crossover(size_t) { return 0; }
 // One tagged sum's sender on this member (flag_push mode 16 | 8, lag 1) and the gate after it (mode 8, lag 0), which holds the stream until its own receiver acked the epoch.
 // The receiver on the other queue wrote `rows` in place, so the main stream forgets it was written here.
 inline void VulkanBackend::tagged_push(Slice rows, Buffer& control, const VkDescriptorBufferInfo* peers, size_t n, uint32_t epoch, size_t self, size_t members, uint32_t gen,
-                                       uint32_t slots, uint32_t cap) {
+                                       uint32_t slots, uint32_t cap, const VkDescriptorBufferInfo* recv, Slice into) {
     constexpr uint32_t C = 256;
     const uint32_t G = u32(((n + 2) / 3 + C - 1) / C);
     const VkDescriptorBufferInfo src = bind(rows), ctl = bind(Slice{&control, 0});
-    uint32_t pc[13] = {u32(n), epoch, u32(self), u32(members), G, C, G, 0, 1, cap, 16u | 8u, gen, slots};
+    uint32_t pc[13] = {u32(n), epoch, u32(self), u32(members), G, C, G, 0, 1, cap, recv ? 16u : 16u | 8u, gen, slots};
     static_assert(kMaxTensorWidth == 16 && 2 + kMaxTensorWidth <= kMaxBuffers, "a tagged region a member below");
     // On RADV coherent bindings load from L2, so after compute writers execution order suffices and a write-back is all the gate needs; the Vulkan model promises neither, so other drivers take full barriers (docs/src/backends-vulkan.md).
     // A transfer writer's data may not be in L2, so it takes the full barrier.
@@ -74,6 +84,14 @@ inline void VulkanBackend::tagged_push(Slice rows, Buffer& control, const VkDesc
         }
         pc[8] = 0;
         pc[10] = 8u;
+        // With `recv` the receiver itself is the gate: it runs here, after the barrier that lands the peers' stores, polls each slot of its own uncached rows for the epoch and sums in member order.
+        if (recv) {
+            // With `into` the sum is added to those rows, as sum_rows adds it, and the partial rows stay.
+            const uint32_t rc[15] = {u32(n), epoch - 1, 1, u32(self), u32(members), G, C, G, 0, 0, G, cap, into.buffer ? 8u : 8u | 2u, gen, slots};
+            const VkDescriptorBufferInfo* b = recv;
+            dispatch(K_FLAG_RECV, {into.buffer ? bind(into) : b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15], b[16], b[17], b[18], b[19], b[20]}, rc, sizeof(rc), G, 1, 0, {n});
+            break;
+        }
     }
     // What follows reads the rows the receiver wrote and the writes whose barrier waited, so the full barrier, or the one owed, follows the gate.
     barrier(open());
@@ -94,10 +112,11 @@ inline VkBufferMemoryBarrier VulkanBackend::external_ownership_barrier(Buffer& b
     mb.sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
     mb.srcAccessMask = acquire ? 0 : VK_ACCESS_TRANSFER_WRITE_BIT;
     mb.dstAccessMask = acquire ? VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT : 0;
-    // A buffer concurrent over two families (Device::share) names no family of its own in a transfer.
-    const uint32_t own = dev_->receive_family == UINT32_MAX ? dev_->queue_family : VK_QUEUE_FAMILY_IGNORED;
-    mb.srcQueueFamilyIndex = acquire ? VK_QUEUE_FAMILY_FOREIGN_EXT : own;
-    mb.dstQueueFamilyIndex = acquire ? own : VK_QUEUE_FAMILY_FOREIGN_EXT;
+    // A buffer concurrent over two families (Device::share) names no family of its own in a transfer, and host memory every member imports has no owner to pass, so its barrier names none.
+    const uint32_t own = dev_->receive_family == UINT32_MAX && !dev_->exchange_host ? dev_->queue_family : VK_QUEUE_FAMILY_IGNORED;
+    const uint32_t peer = dev_->exchange_host ? VK_QUEUE_FAMILY_IGNORED : VK_QUEUE_FAMILY_FOREIGN_EXT;
+    mb.srcQueueFamilyIndex = acquire ? peer : own;
+    mb.dstQueueFamilyIndex = acquire ? own : peer;
     mb.buffer = b.handle();
     mb.offset = offset;
     mb.size = bytes;
@@ -137,7 +156,7 @@ inline void VulkanBackend::sum_rows(Slice residual, const CSlice* sources, size_
 inline size_t share_size(size_t n, size_t members, size_t align) { return ((n + members - 1) / members + align - 1) / align * align; }
 inline size_t share_begin(size_t k, size_t n, size_t members, size_t align) { return std::min(n, k * share_size(n, members, align)); }
 
-// A tensor group's ordered sum through per-peer dma-buf inboxes and timeline semaphores, alternating two parities (docs/TENSOR-SPLIT.md, section 4.3).
+// A tensor group's ordered sum through per-peer shared inboxes and timeline semaphores, alternating two parities (docs/TENSOR-SPLIT.md, section 4.3).
 // Each inbox and gather buffer has one importer to avoid serializing unrelated peers.
 class VulkanCollective final : public Collective {
 public:
@@ -156,8 +175,7 @@ public:
                 for (size_t t = 0; t < W; ++t)
                     for (size_t d = 0; d < W; ++d) {
                         if (d == t) continue;
-                        inbox_[p][t][d] = std::make_shared<VulkanBuffer>(members[t]->device(), bytes, -1);
-                        imported_[p][t][d] = std::make_shared<VulkanBuffer>(members[d]->device(), bytes, inbox_[p][t][d]->export_fd());
+                        std::tie(inbox_[p][t][d], imported_[p][t][d]) = shared(*members[t], *members[d], bytes);
                     }
             }
             for (VulkanBackend* m : members)
@@ -170,8 +188,7 @@ public:
                     for (size_t t = 0; t < W; ++t)
                         for (size_t d = 0; d < W; ++d) {
                             if (d == t) continue;
-                            gather_[p][t][d] = std::make_shared<VulkanBuffer>(members[t]->device(), share, -1);
-                            gathered_[p][t][d] = std::make_shared<VulkanBuffer>(members[d]->device(), share, gather_[p][t][d]->export_fd());
+                            std::tie(gather_[p][t][d], gathered_[p][t][d]) = shared(*members[t], *members[d], share);
                         }
                 }
             make_semaphores();
@@ -216,11 +233,24 @@ public:
         if (received_) received();
     }
 
+    // A test's abort of the next batch of tagged sums, as a receiver's timeout stores it: member 0 then stores nothing, so its peers' receivers spin to the bound.
+    // False where the receivers do not run in the members' streams or a batch is open.
+    bool abort_tagged() {
+        if (!inline_ || !tagged_limit_ || !runs_.empty()) return false;
+        *static_cast<volatile uint32_t*>(ctl_[0]->mapped()) = gen_;
+        return true;
+    }
+
+    std::string report() const override { return "tagged " + std::to_string(tagged_sums_) + ", fenced " + std::to_string(fenced_sums_) + (inline_ ? "" : ", no gate"); }
+
     void sum_into(const std::vector<Slice>& residual, size_t rows, size_t width) override {
         aborted();
         if (residual.size() != members_.size() || rows > rows_ || width != width_)
             throw std::logic_error("backend: a sum of other members, rows or width than its collective was made for");
-        summed(residual, size_mul(rows, width), false);
+        const size_t n = size_mul(rows, width);
+        if (sent_[0] < 0 && sent_[1] < 0 && tagged_fits(n)) return tagged_sum(n, &residual);
+        ++fenced_sums_;
+        summed(residual, n, false);
     }
 
     // Each member's own partial rows are its residual, which the sum replaces.
@@ -230,10 +260,8 @@ public:
         // A lane's sum stages in the same partials, so none is made in one call between its send and finish.
         if (sent_[0] >= 0 || sent_[1] >= 0) throw std::logic_error("backend: a sum made in one call while a lane's sum is sent and not finished");
         aborted();
-        if (n && n <= tagged_limit_ && epoch_ < 0x7fff0000u) {
-            close_behind();
-            if (n <= tagged_limit_) return tagged_sum(n);
-        }
+        if (tagged_fits(n)) return tagged_sum(n, nullptr);
+        ++fenced_sums_;
         std::vector<Slice> own;
         for (size_t m = 0; m < members_.size(); ++m) own.push_back(partial(m));
         summed(own, n, true);
@@ -299,11 +327,31 @@ public:
 
 private:
     friend struct VulkanSumTest;
-    // An abort a wait read, thrown once by the next sum, which with every later one goes by sync files.
+    // An abort a wait read, thrown once by the next sum, which with every later one goes by fences.
     void aborted() {
         if (!aborted_) return;
         aborted_ = false;
-        throw std::runtime_error("vulkan: a tensor group's tagged sum aborted; its sums go by sync files from now on");
+        throw std::runtime_error("vulkan: a tensor group's tagged sum aborted; its sums go by fences from now on");
+    }
+    // `bytes` of an owner's memory and the same memory on `to`, its only importer: the owner's as a dma-buf, or with a host exchange host pages both import, which have no stale reads across submissions (docs/TENSOR-SPLIT.md, section 4.3).
+    std::pair<std::shared_ptr<VulkanBuffer>, BufferPtr> shared(VulkanBackend& owner, VulkanBackend& to, size_t bytes) {
+        if (!owner.device()->exchange_host) {
+            auto own = std::make_shared<VulkanBuffer>(owner.device(), bytes, -1);
+            return {own, std::make_shared<VulkanBuffer>(to.device(), bytes, own->export_fd())};
+        }
+        const size_t align = std::max(owner.device()->host_import_align, to.device()->host_import_align);
+        pages_.emplace_back(size_mul((bytes + align - 1) / align, align));
+        const core::HostPages& pages = pages_.back();
+        if ((uintptr_t)pages.data() % align || pages.size() % align) throw std::runtime_error("vulkan: host pages off the devices' import alignment");
+        auto import = [&](VulkanBackend& b) {
+            const Device& d = *b.device();
+            VkMemoryHostPointerPropertiesEXT hp{};
+            hp.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
+            check(d.host_pointer_props(d.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, pages.data(), &hp), "vkGetMemoryHostPointerPropertiesEXT");
+            return std::make_shared<VulkanBuffer>(b.device(), pages.data(), pages.size(), hp.memoryTypeBits, true);
+        };
+        auto own = import(owner);
+        return {own, import(to)};
     }
     static constexpr size_t kReceivers = 4;   // receiver command buffers a member, reused once the receive timeline passed their batch
 
@@ -311,19 +359,54 @@ private:
     // Each owner's tagged rows for one sender, 8 rows of `slots_` 16-byte slots, are exported by the owner and imported by that sender alone, as the inboxes are.
     void tag(size_t limit) {
         const size_t W = members_.size();
-        if (!pools_.empty()) return;
+        if (!pools_.empty() || inline_) return;
+        const bool host = members_[0]->device()->exchange_host;
         for (VulkanBackend* m : members_) {
             const Device& d = *m->device();
-            if (!d.receive_queue || !d.device_clock || !d.uncached_memory || !(d.timestamp_ns > 0)) return;
+            if ((!host && !d.receive_queue) || !d.device_clock || !d.uncached_memory || !(d.timestamp_ns > 0)) {
+                if (host) std::fprintf(stderr, "vulkan: %s has no device clock or uncached memory, so the tensor group's sums go by fences\n", d.caps.device.c_str());
+                return;
+            }
         }
         limit = std::min(limit, size_mul(rows_, width_));
         rsent_.assign(W, 0);
         slots_ = uint32_t((limit + 2) / 3);
         const uint32_t G = (slots_ + 255) / 256;
-        cap_ = (uint32_t)std::min<double>(4.0e9, 1.0e9 / members_[0]->device()->timestamp_ns);
+        cap_ = (uint32_t)std::min<double>(4.0e9, (host ? 0.5e9 : 1.0e9) / members_[0]->device()->timestamp_ns);
         const size_t tag_bytes = size_t(8) * slots_ * 16, ctl_bytes = size_t(16) * (G + 2) * sizeof(uint32_t);
         tags_.assign(W, std::vector<std::shared_ptr<VulkanBuffer>>(W));
         tagged_in_.assign(W, std::vector<BufferPtr>(W));
+        if (host) {
+            // No dma-buf: each owner's rows and control words are uncached host-visible memory of its own driver, and the sender imports the rows' mapping; a refusal leaves the sums on fences, said once.
+            try {
+                size_t align = 1;
+                for (VulkanBackend* m : members_) align = std::max(align, m->device()->host_import_align);
+                const size_t bytes = (tag_bytes + align - 1) / align * align;
+                for (size_t t = 0; t < W; ++t) {
+                    ctl_.push_back(std::make_shared<VulkanBuffer>(members_[t]->device(), ctl_bytes, true, true));
+                    for (size_t d = 0; d < W; ++d) {
+                        if (d == t) continue;
+                        tags_[t][d] = std::make_shared<VulkanBuffer>(members_[t]->device(), bytes, true, true);
+                        void* rows = tags_[t][d]->mapped();
+                        if ((uintptr_t)rows % align) throw std::runtime_error("a mapping off the import alignment");
+                        const Device& to = *members_[d]->device();
+                        VkMemoryHostPointerPropertiesEXT hp{};
+                        hp.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT;
+                        check(to.host_pointer_props(to.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, rows, &hp), "vkGetMemoryHostPointerPropertiesEXT");
+                        tagged_in_[t][d] = std::make_shared<VulkanBuffer>(members_[d]->device(), rows, bytes, hp.memoryTypeBits, true);
+                    }
+                }
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "vulkan: a tensor group's members cannot import each other's rows (%s), so its sums go by fences\n", e.what());
+                tagged_in_.clear();
+                tags_.clear();
+                ctl_.clear();
+                return;
+            }
+            inline_ = true;
+            tagged_limit_ = limit;
+            return;
+        }
         const std::vector<uint8_t> zeros(std::max(tag_bytes, ctl_bytes), 0);
         for (size_t t = 0; t < W; ++t) {
             ctl_.push_back(std::make_shared<VulkanBuffer>(members_[t]->device(), ctl_bytes, -1, true));
@@ -362,8 +445,19 @@ private:
         if (self != open.end() && std::any_of(self + 1, open.end(), [this](const VulkanCollective* o) { return shares_member(*o); })) close_open(*submitter_, nullptr, true);
     }
 
-    // One sum in place by the tagged route, recorded on every member and left in the open batch; consecutive sums of one n extend one receiver run.
-    void tagged_sum(size_t n) {
+    // Whether the tagged route takes a sum of n floats now, with the open batches behind it closed.
+    bool tagged_fits(size_t n) {
+        if (!n || n > tagged_limit_ || epoch_ >= 0x7fff0000u) return false;
+        close_behind();
+        return n <= tagged_limit_;
+    }
+
+    // One sum by the tagged route, in place or with a host exchange added to `residual`, recorded on every member and left in the open batch; consecutive sums of one n extend one receiver run.
+    void tagged_sum(size_t n, const std::vector<Slice>* residual) {
+        if (residual && !inline_) {
+            ++fenced_sums_;
+            return summed(*residual, n, false);
+        }
         const size_t W = members_.size();
         const uint32_t e = ++epoch_;
         if (runs_.empty() || runs_.back().n != n) runs_.push_back({n, e - 1, 0});
@@ -373,7 +467,10 @@ private:
             VkDescriptorBufferInfo peers[kMaxTensorWidth];
             for (size_t k = 0; k < kMaxTensorWidth; ++k)
                 peers[k] = k < W && k != m ? VkDescriptorBufferInfo{static_cast<VulkanBuffer&>(*tagged_in_[k][m]).handle(), 0, VK_WHOLE_SIZE} : VkDescriptorBufferInfo{ctl_[m]->handle(), 0, VK_WHOLE_SIZE};
-            members_[m]->tagged_push(partial(m), *ctl_[m], peers, n, e, m, W, gen_, slots_, cap_);
+            const VkDescriptorBufferInfo own{static_cast<VulkanBuffer&>(*partial_[m]).handle(), 0, VK_WHOLE_SIZE}, ctl{ctl_[m]->handle(), 0, VK_WHOLE_SIZE};
+            VkDescriptorBufferInfo recv[5 + kMaxTensorWidth] = {own, own, own, ctl, ctl};
+            for (size_t k = 0; k < kMaxTensorWidth; ++k) recv[5 + k] = inline_ && k < W && k != m ? VkDescriptorBufferInfo{tags_[m][k]->handle(), 0, VK_WHOLE_SIZE} : ctl;
+            members_[m]->tagged_push(partial(m), *ctl_[m], peers, n, e, m, W, gen_, slots_, cap_, inline_ ? recv : nullptr, residual ? (*residual)[m] : Slice{});
         }
         for (VulkanBackend* m : members_) m->defer_chunk = false;
         std::vector<VulkanCollective*>& open = submitter_->open_batches;
@@ -392,7 +489,7 @@ public:
             VulkanCollective& g = *open[c];
             values[c] = g.received_ + 1;
             try {
-                for (size_t t = 0; t < g.members_.size(); ++t) g.record_receivers(t, values[c] % kReceivers);
+                for (size_t t = 0; !g.inline_ && t < g.members_.size(); ++t) g.record_receivers(t, values[c] % kReceivers);
             } catch (...) {
                 for (VulkanCollective* o : open) o->drop_batch();
                 throw;
@@ -449,7 +546,7 @@ private:
 
     // On the queue thread: each member's receivers of batch `value` on its receive queue, which signal its receive timeline at that value.
     void submit_receivers(uint64_t value) {
-        for (size_t t = 0; t < members_.size(); ++t) {
+        for (size_t t = 0; !inline_ && t < members_.size(); ++t) {
             const Device& d = *members_[t]->device();
             VkTimelineSemaphoreSubmitInfo tsi{};
             tsi.sType = VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO;
@@ -471,7 +568,7 @@ private:
     // Receivers given up still reach their value, so no wait on them hangs; the route goes off.
     // Those already on their receive queue signal it themselves, and a host signal beside a pending one would be invalid.
     void give_up_receivers(uint64_t value) noexcept {
-        for (size_t t = 0; t < members_.size(); ++t) {
+        for (size_t t = 0; !inline_ && t < members_.size(); ++t) {
             if (rsent_[t] >= value) continue;
             const Device& d = *members_[t]->device();
             VkSemaphoreSignalInfo si{};
@@ -534,7 +631,7 @@ private:
     }
 
     bool wait_received(size_t t, uint64_t value) noexcept {
-        if (!value) return true;
+        if (!value || inline_) return true;
         const Device& d = *members_[t]->device();
         VkSemaphoreWaitInfo wi{};
         wi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO;
@@ -547,7 +644,7 @@ private:
     // After the last closed batch's receivers: a batch any member's control word 0 names as aborted turns the route off, and the next tagged sum throws.
     void received() noexcept {
         for (size_t t = 0; t < members_.size(); ++t) {
-            const uint32_t word = wait_received(t, received_) ? static_cast<const uint32_t*>(report_[t]->mapped())[0] : UINT32_MAX;
+            const uint32_t word = wait_received(t, received_) ? static_cast<const uint32_t*>((inline_ ? ctl_ : report_)[t]->mapped())[0] : UINT32_MAX;
             if (word > reported_) {
                 reported_ = word;
                 aborted_ = true;
@@ -737,17 +834,34 @@ private:
     }
 
     // A timeline a member signals once a submission, exported once as an opaque descriptor to each peer, which imports it for good as the semaphore its submissions wait on.
+    // With a host exchange the timeline is a D3D12 fence of the member's adapter, shared across adapters, which the member and each peer import.
     void make_semaphores() {
         const size_t W = members_.size();
         count_ = 0;
         signal_.assign(W, VK_NULL_HANDLE);
         wait_.assign(W, std::vector<VkSemaphore>(W, VK_NULL_HANDLE));
         for (size_t m = 0; m < W; ++m) {
-            if (W > 1) signal_[m] = semaphore(*members_[m]->device());
+            const Device& from = *members_[m]->device();
+#if defined(_WIN32)
+            if (from.exchange_host) {
+                if (W < 2) continue;
+                const HANDLE fence = shared_fence(from);
+                try {
+                    signal_[m] = semaphore(from, fence);
+                    for (size_t t = 0; t < W; ++t)
+                        if (t != m) wait_[t][m] = semaphore(*members_[t]->device(), fence);
+                } catch (...) {
+                    CloseHandle(fence);
+                    throw;
+                }
+                CloseHandle(fence);
+                continue;
+            }
+#endif
+            if (W > 1) signal_[m] = semaphore(from);
             for (size_t t = 0; t < W; ++t) {
                 if (t == m) continue;
                 wait_[t][m] = semaphore(*members_[t]->device());
-                const Device& from = *members_[m]->device();
                 VkSemaphoreGetFdInfoKHR gi{};
                 gi.sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR;
                 gi.semaphore = signal_[m];
@@ -768,6 +882,54 @@ private:
             }
         }
     }
+#if defined(_WIN32)
+    // A fence of the adapter `d` is on, shared across adapters and kept in fences_ until the semaphores go; its handle, which the caller closes once every member imported it.
+    HANDLE shared_fence(const Device& d) {
+        static const HMODULE d3d = LoadLibraryA("d3d12.dll"), dxgi = LoadLibraryA("dxgi.dll");
+        const auto factory = dxgi ? (HRESULT(WINAPI*)(REFIID, void**))GetProcAddress(dxgi, "CreateDXGIFactory1") : nullptr;
+        const auto device = d3d ? (HRESULT(WINAPI*)(IUnknown*, D3D_FEATURE_LEVEL, REFIID, void**))GetProcAddress(d3d, "D3D12CreateDevice") : nullptr;
+        if (!factory || !device) throw std::runtime_error("vulkan: no D3D12 to share a fence through");
+        Held<IDXGIFactory1> f;
+        if (FAILED(factory(__uuidof(IDXGIFactory1), (void**)&f.p))) throw std::runtime_error("vulkan: CreateDXGIFactory1 failed");
+        Held<IDXGIAdapter1> adapter;
+        for (UINT i = 0; !adapter.p; ++i) {
+            Held<IDXGIAdapter1> a;
+            if (f.p->EnumAdapters1(i, &a.p) != S_OK) throw std::runtime_error("vulkan: no DXGI adapter has the device's id");
+            DXGI_ADAPTER_DESC1 desc{};
+            if (SUCCEEDED(a.p->GetDesc1(&desc)) && std::memcmp(&desc.AdapterLuid, d.luid, sizeof(d.luid)) == 0) std::swap(adapter.p, a.p);
+        }
+        Held<ID3D12Device> dev;
+        if (FAILED(device(adapter.p, D3D_FEATURE_LEVEL_11_0, __uuidof(ID3D12Device), (void**)&dev.p))) throw std::runtime_error("vulkan: D3D12CreateDevice failed");
+        Held<ID3D12Fence> fence;
+        if (FAILED(dev.p->CreateFence(0, D3D12_FENCE_FLAG_SHARED | D3D12_FENCE_FLAG_SHARED_CROSS_ADAPTER, __uuidof(ID3D12Fence), (void**)&fence.p)))
+            throw std::runtime_error("vulkan: no D3D12 fence shared across adapters");
+        HANDLE h = nullptr;
+        if (FAILED(dev.p->CreateSharedHandle(fence.p, nullptr, GENERIC_ALL, nullptr, &h))) throw std::runtime_error("vulkan: a D3D12 fence gave no shared handle");
+        fences_.push_back(fence.p);
+        fence.p = nullptr;
+        return h;
+    }
+    // A timeline on `d` that is the fence behind `fence`, whose handle stays the caller's.
+    static VkSemaphore semaphore(const Device& d, HANDLE fence) {
+        VkSemaphoreTypeCreateInfo ti{};
+        ti.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
+        ti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;
+        VkSemaphoreCreateInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
+        si.pNext = &ti;
+        VkSemaphore s = VK_NULL_HANDLE;
+        check(d.fn.vkCreateSemaphore(d.device, &si, nullptr, &s), "vkCreateSemaphore");
+        VkImportSemaphoreWin32HandleInfoKHR ii{};
+        ii.sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_WIN32_HANDLE_INFO_KHR;
+        ii.semaphore = s;
+        ii.handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT;
+        ii.handle = fence;
+        const VkResult r = d.import_semaphore_win32(d.device, &ii);
+        if (r != VK_SUCCESS) d.fn.vkDestroySemaphore(d.device, s, nullptr);
+        check(r, "vkImportSemaphoreWin32HandleKHR");
+        return s;
+    }
+#endif
     static VkSemaphore semaphore(const Device& d) {
         VkSemaphoreTypeCreateInfo ti{};
         ti.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO;
@@ -845,6 +1007,10 @@ private:
                 if (wait_[a][b]) members_[a]->device()->fn.vkDestroySemaphore(members_[a]->device()->device, wait_[a][b], nullptr);
         signal_.clear();
         wait_.clear();
+#if defined(_WIN32)
+        for (ID3D12Fence* f : fences_) f->Release();
+        fences_.clear();
+#endif
     }
 
     std::vector<VulkanBackend*> members_;
@@ -859,6 +1025,18 @@ private:
     std::vector<VkBufferMemoryBarrier> acquires_;   // recording-thread scratch, sized once for every peer
     static inline VkResult (*queue_probe_)(const VulkanBackend&, bool receivers) = nullptr;   // tests only: called before each queue call, a failure it returns standing in for the call's
     static inline std::atomic<size_t> host_signals_{0};   // receivers given up by a host signal, which tests count
+    std::vector<core::HostPages> pages_;   // with a host exchange, the memory behind each inbox and gather share, which outlives the buffers over it
+#if defined(_WIN32)
+    // A COM object released when it goes.
+    template <class T>
+    struct Held {
+        T* p = nullptr;
+        ~Held() {
+            if (p) p->Release();
+        }
+    };
+    std::vector<ID3D12Fence*> fences_;   // with a host exchange, each member's fence, kept while its semaphores are
+#endif
     std::vector<BufferPtr> partial_, scratch_;
     std::vector<std::vector<std::shared_ptr<VulkanBuffer>>> inbox_[kInboxes];   // [parity][owner][sender]: the owner's inbox for that sender's partial rows
     std::vector<std::vector<BufferPtr>> imported_[kInboxes];                    // [parity][owner][sender]: that inbox on the sender, its only importer
@@ -877,11 +1055,12 @@ private:
         uint32_t base, epochs;   // the run's sums are epochs base + 1 to base + epochs
     };
     std::atomic<size_t> tagged_limit_{0};   // the largest sum in place it takes, zero while it is off; a give-up on the queue thread clears it
-    uint32_t slots_ = 0, cap_ = 0;   // 16-byte slots a tagged row; the spin bound in device clock ticks, a second
+    uint32_t slots_ = 0, cap_ = 0;   // 16-byte slots a tagged row; the spin bound in device clock ticks, a second, or half of one with a host exchange
+    bool inline_ = false;            // with a host exchange: each member's receiver runs in its main stream after the push, with no receive queue and no fence
     uint32_t epoch_ = 8, gen_ = 1;   // the last epoch recorded, which only grows; the open batch's generation
     uint32_t reported_ = 0;          // the latest aborted generation a wait read
     std::atomic<bool> aborted_{false};
-    size_t tagged_sums_ = 0;
+    size_t tagged_sums_ = 0, fenced_sums_ = 0;   // sums recorded by each route, for report()
     std::vector<Run> runs_;          // the open batch's receiver runs, empty with no batch open
     uint64_t received_ = 0;          // batches closed, the value each member's receive timeline reaches once that batch's receivers finish
     uint64_t rqueued_[kReceivers] = {};
@@ -896,7 +1075,7 @@ private:
 
 inline Ticket VulkanBackend::close_batches(bool report) { return VulkanCollective::close_open(*submitter_, this, report); }
 
-// A collective over Vulkan devices of one profile, each opened once, that share memory as dma-buf and semaphores as sync files, under any PCI root complexes; none where a device lacks them, as on Windows.
+// A collective over Vulkan devices of one profile, each opened once, sharing memory and semaphores as dma-buf and opaque descriptors or as imported host memory and D3D12 fences, under any PCI roots; none where a device lacks both.
 std::unique_ptr<Collective> VulkanBackend::join(const std::vector<Backend*>& members, size_t rows, size_t width) {
     if (members.empty() || members[0] != this) throw std::logic_error("backend: a collective is joined by its first member");
     if (members.size() > kMaxTensorWidth) throw std::runtime_error("backend: a Vulkan collective of more than " + std::to_string(kMaxTensorWidth) + " devices");
@@ -913,7 +1092,7 @@ std::unique_ptr<Collective> VulkanBackend::join(const std::vector<Backend*>& mem
     }
     // Members may sit under different PCI root complexes, which cost the same on the machines measured (docs/TENSOR-SPLIT.md, section 4.5); a group is refused only where its memory or semaphores cannot be shared.
     try {
-        return std::make_unique<VulkanCollective>(group, rows, width, VulkanBackend::tagged_crossover(group.size()));
+        return std::make_unique<VulkanCollective>(group, rows, width, dev_->exchange_host ? kHostTagged : VulkanBackend::tagged_crossover(group.size()));
     } catch (const std::exception& e) {
         std::string names;
         for (const VulkanBackend* v : group) names += (names.empty() ? "" : ", ") + v->dev_->caps.device + (v->dev_->pci_root.empty() ? "" : " under " + v->dev_->pci_root);

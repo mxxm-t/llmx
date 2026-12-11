@@ -1781,3 +1781,21 @@ The 8B runs on `cuda:0`, the 27B on `cuda:0,cuda:1 --tensor-width 2`, both at dt
 - Path witness from the profile: main runs decode rows of two and four through `llmx_matmul_rows_f8_e4m3`, 661 and 684 ms of the 8B bench's device time, which settles that main's decode columns did not take the tile; the change runs `llmx_matmul_cols_few_f8_e4m3` (154 ms) at two and `llmx_matmul_cols_many_f8_e4m3` (215 ms) at four, and on the 27B 121 ms a card against 530.
 - A single request runs `llmx_matmul_f8_e4m3`, whose SASS is the same in both arms, so its -0.1 to -1.1% is code layout, inside the band `AGENTS.md` (Principles) describes.
 - Main's decode at two requests is below its one-request rate on both models, since every decode row ran the rows kernel on its own; the change puts the 8B's 2-request rate at 0.9 of one request's and its 4-request total at 2.5 times one request's.
+
+## Vulkan tensor group on Windows (2026-12-11, perf/r9700-tw2)
+
+Two Radeon AI PRO R9700 cards under AMD's Windows Vulkan driver, a tensor group of width 2 on Qwen3-8B Q8_0 and Q4_K_M.
+Windows has no dma-buf or sync files, so the group's exchange is host memory both cards import and D3D12 fences shared across adapters (docs/TENSOR-SPLIT.md, section 4.3).
+
+- **Fences:** a sum through the shared D3D12 fences, the producer's submission signalling and the peer's next one waiting, took about 107 us; a submission alone took 85 to 109 us, so a gate made of one submission per dispatch costs as much as the fence it would replace.
+- **What works:** each card spins on uncached host-visible memory of its own driver, and the peer writes into it through an import of that mapping, which the peer's stores reach while the receiver's dispatch polls.
+  The receiver runs in the member's main stream after the push and its barrier, so a decode pass of Qwen3-8B makes all its sums by the gate (`group sums: tagged 9344, fenced 0` over 128 tokens) with greedy ids equal to the fenced group's, one card's and the CPU's on both files.
+  The timing of the gate against the fenced group and the layer split is not recorded yet (docs/STATUS.md, Vulkan tensor group on Windows).
+- **The bound:** the driver resets a device whose dispatch runs past 2 seconds, so the receiver gives up after half a second; an aborted batch in `backend-vulkan --collective` ended after 0.50 s and the sums after it were exact by fences.
+
+Routes that did not work:
+
+- A gate polling host pages both cards import: the polling dispatch never saw the peer's stores before it ended, so only memory of the receiver's own driver serves.
+- A host thread relaying each sum between the cards' mappings: 15.5 to 17.8 us a sum, and it read slots the peer had not yet rewritten, so it was neither faster than the gate nor exact without another handshake.
+- A D3D12 heap shared across adapters: it imports into both cards, but a dispatch polling it gave no gate, as with imported host pages.
+- The peer's device memory through its host-visible (ReBAR) mapping: the import is accepted, but the first submission that uses it fails with `VK_ERROR_OUT_OF_DEVICE_MEMORY`.

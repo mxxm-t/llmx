@@ -934,6 +934,7 @@ void show_reply(const infer::Model& model, const std::vector<uint32_t>& gen, con
     const infer::Model::LookupReads r = model.lookup_reads();
     const size_t kept = r.kept - reads.kept, restarted = r.restarted - reads.restarted, late = r.late - reads.late;
     if (kept + restarted + late) printf("lookup reads: kept %zu, restarted %zu, late %zu\n", kept, restarted, late);
+    for (const std::string& s : model.sum_reports()) printf("group sums: %s\n", s.c_str());
     const infer::Model::Ahead a = model.ahead_passes();
     printf("ahead: %zu passes recorded ahead, %zu abandoned\n", a.recorded - ahead.recorded, a.abandoned - ahead.abandoned);
     // The generated ids, which `logits --then-ids` reads back as the tokens they were, where their text could tokenize otherwise (tools/long_context_check.py).

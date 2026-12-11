@@ -20,6 +20,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <vulkan/vulkan_win32.h>
 #else
 #include <dlfcn.h>
 #include <unistd.h>
@@ -301,8 +302,13 @@ struct Device {
     // Host memory imported as device memory, which a copy reads in place (VK_EXT_external_memory_host), and the alignment of its address and size.
     PFN_vkGetMemoryHostPointerPropertiesEXT host_pointer_props = nullptr;
     size_t host_import_align = 0;
-    // A tensor group's exchange (docs/TENSOR-SPLIT.md, section 4.3): device memory shared as dma-buf and binary semaphores shared as sync files, which only Linux offers.
-    bool exchange = false;
+    // A tensor group's exchange (docs/TENSOR-SPLIT.md, section 4.3): device memory shared as dma-buf and timelines as opaque descriptors, as Linux offers.
+    // With `exchange_host`, as on Windows, host memory every member imports and D3D12 fences shared across adapters stand in for them.
+    bool exchange = false, exchange_host = false;
+    uint8_t luid[8] = {};   // the adapter's locally unique id, which names it to D3D12; zeros where the driver gives none
+#if defined(_WIN32)
+    PFN_vkImportSemaphoreWin32HandleKHR import_semaphore_win32 = nullptr;
+#endif
     std::string pci_root;   // the PCI root complex above the device (pci_root_of), empty where the system does not say
     PFN_vkGetMemoryFdKHR get_memory_fd = nullptr;
     PFN_vkGetMemoryFdPropertiesKHR memory_fd_props = nullptr;

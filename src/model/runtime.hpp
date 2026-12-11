@@ -1210,6 +1210,15 @@ public:
         return paths;
     }
 
+    // Each tensor group's count of sums by route (Collective::report), for --verbose.
+    std::vector<std::string> sum_reports() const {
+        std::vector<std::string> r;
+        for (const ExecContext* c : {&ctx_, &ahead_ctx_})
+            for (const auto& s : c->collectives)
+                if (s && !s->report().empty()) r.push_back(s->report());
+        return r;
+    }
+
     // Defined in model/passes.hpp, the owner of a pass and its stages.
     void reserve_passes(ExecContext& ctx, size_t slots, size_t rows, size_t logit_rows, size_t reply_rows = 0);
     void begin_pass(ExecContext& ctx, size_t slot, const BatchEntry* entries, size_t n_entries, size_t logits_base, bool replies = false);

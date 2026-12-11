@@ -4961,8 +4961,7 @@ size_t check_float_workspace(backend::Backend& vk) {
     return checked;
 }
 
-// A tensor group's collective must add partials in member order on every device, with alternating inbox parities (docs/TENSOR-SPLIT.md, section 4.3).
-// docs/TESTS.md describes the widths, tails and refusals.
+// A tensor group's collective must add partials in member order on every device, with alternating inbox parities (docs/TENSOR-SPLIT.md, section 4.3, and docs/TESTS.md).
 // The members are devices `base` and up; with `required`, two devices that give no collective fail instead of skipping.
 size_t check_collective(const backend::BackendPtr& first, int base = 0, bool required = false) {
     backend::BackendPtr second;
@@ -5059,6 +5058,14 @@ size_t check_collective(const backend::BackendPtr& first, int base = 0, bool req
     };
     in_place(members, *sum, width, {1, 7, 64});
     in_place(members, *sum, width / 4, {1, 64, 256});
+    // With a host exchange whose members import each other's rows, every sum so far went by the tagged gate and none by a fence (Collective::report).
+    const std::string routes = sum->report();
+    const bool gated = routes.rfind("tagged ", 0) == 0 && routes.find(", no gate") == std::string::npos;
+    if (gated) {
+        require(routes == "tagged 12, fenced 0", "sums a tagged gate takes did not all go by it");
+        ++checks;
+    }
+    std::cout << "backend-vulkan: the collective's sums, " << (routes.empty() ? "no routes reported" : routes) << (gated ? "" : ", so the tagged gate is not checked") << "\n";
     // A pass cut in two parts (Collective::send): lane 0 sent, lane 1 written and sent while lane 0's copies may run, then lane 0 finished in place and lane 1 into residuals.
     for (size_t round = 0; round < 5; ++round) {
         const size_t W = members.size(), a = 40, b = 24, n = (a + b) * width;
@@ -5233,33 +5240,68 @@ size_t check_collective(const backend::BackendPtr& first, int base = 0, bool req
             std::cout << "backend-vulkan: a collective of " << W << " devices, the oracle's sums and sums in one shot and in two\n";
         }
     }
-    // After the exchange each member adds every source and its residual in one kernel (sum_rows), in member order, and records no add of its own.
+    // After the exchange each member adds every source and its residual in one kernel, in member order, with no add of its own: sum_rows for a fenced sum, the member's receiver (flag_recv) for one the tagged gate takes.
     // Among three devices the same holds below the two-shot size, and from it a sum_rows per share beside the gather's adds of the other shares.
     {
-        auto witness = [&](std::vector<backend::BackendPtr> group, size_t wide, std::initializer_list<size_t> counts, bool gathered) {
+        auto witness = [&](std::vector<backend::BackendPtr> group, size_t wide, std::initializer_list<size_t> counts, bool gathered, bool tagged) {
             std::vector<backend::Backend*> raw;
             for (const auto& g : group) raw.push_back(g.get());
             std::unique_ptr<backend::Collective> c = raw[0]->join(raw, 96, wide);
             for (backend::Backend* m : raw) m->kernel_times();
             sums(raw, *c, wide, counts);
+            require(!tagged || c->report() == "tagged " + std::to_string(counts.size()) + ", fenced 0", "a witnessed sum the tagged gate takes did not go by it");
             for (backend::Backend* m : raw) {
                 const auto times = m->kernel_times().kernels;
                 if (times.empty()) return false;
-                bool summed = false;
+                bool summed = false, received = false;
                 for (const auto& t : times) {
                     require(gathered || t.first != "add", "a member added a source of the sum in a kernel of its own");
                     summed = summed || t.first == "sum_rows";
+                    received = received || t.first == "flag_recv";
                 }
-                require(summed, "a member's sum took no sum_rows");
+                require(tagged || summed, "a member's sum took no sum_rows");
+                require(tagged || !received, "a member's fenced sum ran a tagged receiver");
+                require(!tagged || received, "a member's tagged sum took no flag_recv");
+                require(!tagged || !summed, "a member's tagged sum took a sum_rows beside its receiver");
             }
             return true;
         };
-        const bool timed = witness({backend::make_vulkan_backend(base, true), backend::make_vulkan_backend(base + 1, true)}, width, {1, 7, 64}, false);
+        auto two = [&] { return std::vector<backend::BackendPtr>{backend::make_vulkan_backend(base, true), backend::make_vulkan_backend(base + 1, true)}; };
+        const bool timed = witness(two(), width, {1, 7, 64}, false, gated);
+        // 96 rows of this width are past the largest sum a host exchange's gate takes, so they go by fences on a gated collective too.
+        if (timed && gated) witness(two(), width, {96}, false, false);
         if (timed && third) {
-            witness({backend::make_vulkan_backend(base, true), backend::make_vulkan_backend(base + 1, true), backend::make_vulkan_backend(base + 2, true)}, 4097, {79}, false);
-            witness({backend::make_vulkan_backend(base, true), backend::make_vulkan_backend(base + 1, true), backend::make_vulkan_backend(base + 2, true)}, 4097, {80}, true);
+            witness({backend::make_vulkan_backend(base, true), backend::make_vulkan_backend(base + 1, true), backend::make_vulkan_backend(base + 2, true)}, 4097, {79}, false, false);
+            witness({backend::make_vulkan_backend(base, true), backend::make_vulkan_backend(base + 1, true), backend::make_vulkan_backend(base + 2, true)}, 4097, {80}, true, false);
         }
-        std::cout << "backend-vulkan: " << (timed ? "each member's sum one sum_rows and no add, in one shot and in two" : "the devices time no dispatches, so the sum's kernels are not witnessed") << "\n";
+        const char* seen = gated ? "each member's tagged sum one flag_recv and no sum_rows, each fenced sum a sum_rows and no add" : "each member's sum one sum_rows and no add, in one shot and in two";
+        std::cout << "backend-vulkan: " << (timed ? seen : "the devices time no dispatches, so the sum's kernels are not witnessed") << "\n";
+    }
+    // A tagged batch member 0 gives up: member 1's receiver spins to its bound, the wait reads the abort, the next sum throws it once, and the sums after it are exact by fences.
+    if (gated) {
+        std::unique_ptr<backend::Collective> gate = first->join(members, reserved, width);
+        in_place(members, *gate, width, {1, 7});
+        sums(members, *gate, width, {7});
+        require(gate->report() == "tagged 3, fenced 0", "a second collective's sums did not go by the tagged gate");
+        require(backend::vulkan_abort_tagged(*gate), "a collective with a tagged gate took no abort");
+        const auto begun = std::chrono::steady_clock::now();
+        gate->sum_in_place(1, width);
+        for (backend::Backend* m : members) m->submit();
+        gate->wait(0);
+        const double spun = std::chrono::duration<double>(std::chrono::steady_clock::now() - begun).count();
+        require(spun >= 0.25, "an aborted tagged batch ended before its receiver reached its bound");
+        std::string why;
+        try { gate->sum_in_place(1, width); } catch (const std::exception& e) { why = e.what(); }
+        require(why.find("tagged sum aborted") != std::string::npos, "the sum after an aborted tagged batch did not throw the abort");
+        require(!backend::vulkan_abort_tagged(*gate), "a collective whose tagged gate is off took an abort");
+        sums(members, *gate, width, {1, 7, 64});
+        in_place(members, *gate, width, {1, 7, 64});
+        require(gate->report() == "tagged 4, fenced 6", "the sums after an aborted tagged batch did not go by fences");
+        // The first collective's gate is its own, so its sums stay tagged.
+        const std::string before = sum->report();
+        in_place(members, *sum, width, {7});
+        require(sum->report() != before && sum->report().substr(sum->report().find(", fenced ")) == before.substr(before.find(", fenced ")), "an abort on one collective turned another's gate off");
+        std::cout << "backend-vulkan: an aborted tagged batch ended after " << spun << " s, then " << gate->report() << " with exact sums\n";
     }
     auto refused = [](const std::function<void()>& f) {
         try { f(); } catch (const std::exception&) { return true; }

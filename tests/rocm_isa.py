@@ -7,13 +7,13 @@ import subprocess
 import sys
 import tempfile
 
-TARGETS = ["gfx906", "gfx942", "gfx1151"]
+TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950", "gfx1030", "gfx1100", "gfx1151", "gfx1201"]
 # The kernels that prefetch their own code into L2, beside the fast paths' (fast_path_kernels("prefetch"), below).
 KERNELS = ["llmx_delta_step", "llmx_delta_step_split", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_route_step_f32", "llmx_route_step_bf16", "llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
 # The int16 modules' kernels that prefetch their code, in the plain module on every target and in the dot module on gfx906.
 TILE_KERNELS = ["llmx_q4_k_tile8", "llmx_q4_kt_tile8", "llmx_q4_k_routed_tile8"]
 TILE_BUNDLES = ["int16.hipfb", "int16dot.hipfb"]
-WAVE32 = ["gfx1151"]
+WAVE32 = ["gfx1030", "gfx1100", "gfx1151", "gfx1201"]
 # The lt8 tile reads the Q4_K repack, which only wave64 targets build.
 WAVE64_TILES = ["llmx_q4_kt_tile8"]
 INT16_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "backends", "gpu", "kernels", "int16.gpu")
@@ -40,7 +40,7 @@ HC_WIDE = [k for k in fast_path_kernels("no-spill") if k not in MIXES]
 # The entry builds for rows already injected, of 2 to 8 rows and of one: on gfx906 they keep 16 and 14 scalar registers in vector lanes, so they are held to no scratch and no vector spill.
 HC_ENTRY_ROWS = ["llmx_hc_entry_rows", "llmx_hc_entry_row"]
 # The 64-lane targets, the only ones its body is built for.
-MIX_TARGETS = ["gfx906", "gfx942"]
+MIX_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]
 # A routed tile thread writes its four adjacent outputs of a row as one 16-byte store, one a row it holds (4 in a tile, 2 in a mid), beside the scalar twin (kernels/int16.gpu, quad_store).
 QUAD, QUAD_ROWS = re.compile(r"llmx_\w+_routed_(tile|mid)(?:8|16)$"), {"tile": 4, "mid": 2}
 # The routed tiles Qwen4-35B-A3B's Q8_0 and Q4_K_M prompt passes run, which every target the int16 modules hold must have.
@@ -67,7 +67,8 @@ SHARES = "llmx_group_shares"
 FLUSHES = 2
 # The kernel that holds its whole state in registers, on the read targets that build it.
 HELD = ["llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short"]
-HELD_TARGETS = ["gfx906", "gfx942"]
+HELD_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]
+WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short"]
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"
 # The 256-wide tile in gfx906 assembly, in a bundle of its own for xnack- alone: its metadata and its instructions as written.
@@ -92,16 +93,17 @@ EARLY = "llmx_delta_step"
 
 # The one-row delta step on the 64-lane targets: its registers as built, and its state's sixteen vectors a direction, which pass the caches on gfx906 alone.
 ROW = "llmx_delta_step_row"
+ROW_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]
 ROW_META = {"gfx906": {".vgpr_count": "149", ".sgpr_count": "65"}, "gfx942": {".vgpr_count": "162", ".sgpr_count": "65"}}
 ROW_VECTORS = 16
 # The state pointer's offset in the kernel's arguments (DeltaStepArgs::st).
 ROW_STATE = 0x50
 # The cache drop of a fence as each held target writes it: gfx906 drops its L1, gfx942 invalidates after the write-back it waited for.
 DROP = ("buffer_wbinvl1", "buffer_inv")
-ROW_DROP = {"gfx906": "buffer_wbinvl1_vol", "gfx942": "buffer_inv sc1"}
-ROW_WRITEBACK = {"gfx942": "buffer_wbl2"}
+ROW_DROP = {"gfx906": "buffer_wbinvl1_vol", "gfx908": "buffer_wbinvl1_vol", "gfx90a": "buffer_wbinvl1_vol", "gfx942": "buffer_inv sc1", "gfx950": "buffer_inv sc1"}
+ROW_WRITEBACK = {"gfx942": "buffer_wbl2", "gfx950": "buffer_wbl2"}
 # The flag that makes the counter's atomic return its old value.
-ROW_RETURN = {"gfx906": "glc", "gfx942": "sc0"}
+ROW_RETURN = {"gfx906": "glc", "gfx908": "glc", "gfx90a": "glc", "gfx942": "sc0", "gfx950": "sc0"}
 # The stores the last wave of a K head makes after the counter: the q or k channels' six carried values and the counter's reset.
 ROW_LAST = 7
 LANE = re.compile(r"^v_and_b32\w* v\d+, 63, v\d+$")
@@ -203,10 +205,10 @@ def unbundle(bin_dir, bundle, target, out):
 def prefetch_finding(dis, start, size, slack=END_SLACK):
     """None when the kernel's one code prefetch reads only its own code up to within `slack` bytes of its end, else what is wrong."""
     end = start + size
-    # gfx11's s_delay_alu only schedules, so it is not the instruction that follows.
-    ins = [(int(m.group(2), 16), m.group(1).strip()) for m in (INS.search(l) for l in dis.splitlines()) if m and not m.group(1).startswith("s_delay_alu")]
-    # A pc followed by s_add_u32 is a pc-relative address of data; any other is the prefetch's read of the kernel's code.
-    at = [i for i, (_, t) in enumerate(ins) if t.startswith("s_getpc_b64") and not (i + 1 < len(ins) and ins[i + 1][1].startswith("s_add_u32"))]
+    # gfx11's s_delay_alu and gfx12's s_wait_alu only schedule, so neither is the instruction that follows.
+    ins = [(int(m.group(2), 16), m.group(1).strip()) for m in (INS.search(l) for l in dis.splitlines()) if m and not m.group(1).startswith(("s_delay_alu", "s_wait_alu"))]
+    # A pc followed by s_add_u32 (gfx9-11), or s_sext_i32_i16 then s_add_co_u32 (gfx12), is a pc-relative address of data; any other is the prefetch's read of the kernel's code.
+    at = [i for i, (_, t) in enumerate(ins) if t.startswith("s_getpc_b64") and not pc_data(ins, i, lambda x: x[1])]
     if len(at) != 1:
         return "%d code reads from s_getpc_b64, want the prefetch's one" % len(at)
     i = at[0]
@@ -250,10 +252,17 @@ def step_finding(dis, name, start, size):
     return prefetch_finding(symbol_text(dis, name), start, size, 0)
 
 
+def pc_data(ins, i, text=lambda x: x):
+    """Whether ins[i] (s_getpc_b64) is a pc-relative data address: s_add_u32 on gfx9-11, or s_sext_i32_i16 then s_add_co_u32 on gfx12."""
+    if i + 1 < len(ins) and text(ins[i + 1]).startswith("s_add_u32"):
+        return True
+    return i + 2 < len(ins) and text(ins[i + 1]).startswith("s_sext_i32_i16") and text(ins[i + 2]).startswith("s_add_co_u32")
+
+
 def early_finding(dis):
     """None when the kernel's one code prefetch comes before its first vector-memory load, by text order, else what is wrong."""
-    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m]
-    at = [i for i, t in enumerate(ins) if t.startswith("s_getpc_b64") and not (i + 1 < len(ins) and ins[i + 1].startswith("s_add_u32"))]
+    ins = [m.group(1).strip() for m in (INS.search(l) for l in dis.splitlines()) if m and not m.group(1).startswith(("s_delay_alu", "s_wait_alu"))]
+    at = [i for i, t in enumerate(ins) if t.startswith("s_getpc_b64") and not pc_data(ins, i)]
     if len(at) != 1:
         return "%d code reads from s_getpc_b64, want the prefetch's one" % len(at)
     first = next((i for i, t in enumerate(ins) if VMEM.match(t) and VMEM.match(t).group(1) == "load"), None)
@@ -263,9 +272,9 @@ def early_finding(dis):
 
 
 def uncached(t):
-    """Whether a load reads past the caches: glc, or sc0 and sc1 on gfx94x."""
+    """Whether a load reads past the caches: glc, sc0 and sc1 on gfx94x/gfx95x, or scope:SCOPE_SYS on gfx12."""
     words = t.replace(",", " ").split()
-    return "glc" in words or ("sc0" in words and "sc1" in words)
+    return "glc" in words or ("sc0" in words and "sc1" in words) or "scope:SCOPE_SYS" in words
 
 
 def store(t):
@@ -275,6 +284,14 @@ def store(t):
 
 def waited(t):
     return t.startswith("s_waitcnt") and "vmcnt(0)" in t
+
+
+def waited_load(t):
+    return waited(t) or (t.startswith(("s_wait_loadcnt ", "s_wait_loadcnt_dscnt ")) and t.split()[1] in ("0", "0x0"))
+
+
+def waited_store(t):
+    return waited(t) or (t.startswith(("s_wait_storecnt ", "s_wait_storecnt_dscnt ")) and t.split()[1] in ("0", "0x0"))
 
 
 def flush_finding(dis):
@@ -297,14 +314,14 @@ def flush_finding(dis):
         if n.group(1) != "load" or len(ops) < 2 or ops[1].split()[0] != addr or not uncached(ins[nxt]):
             continue
         bar = next((j for j in range(nxt + 1, len(ins)) if ins[j].startswith("s_barrier")), None)
-        if bar is None or not any(waited(ins[j]) for j in range(nxt + 1, bar)):
+        if bar is None or not any(waited_load(ins[j]) for j in range(nxt + 1, bar)):
             return "the readback of %s is not waited for before a barrier" % addr
         # The slot's stores come before the flush: a barrier precedes it with no store between, and the last store before that barrier is waited for.
         pb = next((j for j in range(i - 1, -1, -1) if ins[j].startswith("s_barrier")), None)
         if pb is None or any(store(ins[j]) for j in range(pb + 1, i)):
             return "the flush of %s follows no barrier after the slot's stores" % addr
         last = next((j for j in range(pb - 1, -1, -1) if store(ins[j])), -1)
-        if not any(waited(ins[j]) for j in range(last + 1, pb)):
+        if not any(waited_store(ins[j]) for j in range(last + 1, pb)):
             return "the stores before the flush of %s are not waited for" % addr
         found += 1
     if found != FLUSHES:
@@ -428,7 +445,7 @@ def row_finding(dis, notes, target):
     keys = metadata(notes, ROW)
     if keys is None:
         return "no metadata"
-    wrong = ["%s %s, want %s" % (k, keys.get(k, "absent"), v) for k, v in ROW_META[target].items() if keys.get(k) != v]
+    wrong = ["%s %s, want %s" % (k, keys.get(k, "absent"), v) for k, v in ROW_META.get(target, {}).items() if keys.get(k) != v]
     spill = spill_finding(notes, ROW)
     return ", ".join(wrong + ([spill] if spill else [])) or None
 
@@ -617,6 +634,8 @@ def planted():
         "zero": (dis((0x1100, "s_getpc_b64 s[4:5]"), (0x1104, "s_mov_b32 s6, 0")), True),
         "two": (good + dis((0x1200, "s_getpc_b64 s[8:9]"), (0x1204, "s_mov_b32 s6, 0x1de4")), True),
         "address": (good + dis((0x1200, "s_getpc_b64 s[8:9]"), (0x1204, "s_add_u32 s8, s8, 0xffed96b4")), False),
+        "address gfx12": (good + dis((0x1200, "s_getpc_b64 s[0:1]"), (0x1204, "s_wait_alu 0xfffe"), (0x1208, "s_sext_i32_i16 s1, s1"), (0x120C, "s_add_co_u32 s0, s0, 0xffffd778")), False),
+        "unbounded gfx12": (good + dis((0x1200, "s_getpc_b64 s[0:1]"), (0x1204, "s_sext_i32_i16 s1, s1"), (0x1208, "s_and_b32 s0, s0, -64")), True),
         "unbounded": (dis((0x1100, "s_getpc_b64 s[8:9]"), (0x1104, "s_andn2_b32 s8, s8, 63"), (0x1200, "s_getpc_b64 s[4:5]"), (0x1204, "s_add_u32 s4, s4, 0xffed96b4")), True),
         "address only": (dis((0x1200, "s_getpc_b64 s[4:5]"), (0x1204, "s_add_u32 s4, s4, 0xffed96b4")), True),
         "none": (dis((0x1100, "s_endpgm")), True),
@@ -639,6 +658,7 @@ def planted():
         "early good": (dis(*pf, (0x10C, "global_load_dwordx4 v[34:37], v[2:3], off")), False),
         "early no load": (dis(*pf), False),
         "early beside an address": (dis(*pf, (0x110, "s_getpc_b64 s[4:5]"), (0x114, "s_add_u32 s4, s4, 0xffdc9eec"), (0x11C, "global_load_dword v1, v[2:3], off")), False),
+        "early beside gfx12 address": (dis(*pf, (0x110, "s_getpc_b64 s[0:1]"), (0x114, "s_wait_alu 0xfffe"), (0x118, "s_sext_i32_i16 s1, s1"), (0x11C, "s_add_co_u32 s0, s0, 0xffffd778"), (0x124, "global_load_b128 v[4:7], v[2:3], off")), False),
         "early late": (dis((0xF0, "global_load_dwordx4 v[34:37], v[2:3], off"), *pf), True),
         "early late gfx11": (dis((0xF0, "global_load_b128 v[43:46], v[2:3], off"), *pf), True),
         "early late flat": (dis((0xF0, "flat_load_dword v1, v[2:3]"), *pf), True),
@@ -657,6 +677,18 @@ def planted():
         "flush good": (flush() + flush(), False),
         "flush gfx942": (flush("global_load_dword v1, v[1:2], off sc0 sc1") * 2, False),
         "flush gfx11": (flush("global_load_b32 v1, v[1:2], off glc dlc") * 2, False),
+        "flush gfx12": (dis((0, "flat_store_b128 v[7:8], v[1:4]"), (8, "s_wait_storecnt 0x0"), (12, "s_barrier_signal -1"), (16, "s_barrier_wait 0xffff"),
+                            (20, "flat_store_b32 v[1:2], v3 scope:SCOPE_SYS"), (28, "s_wait_storecnt 0x0"), (32, "flat_load_b32 v1, v[1:2] scope:SCOPE_SYS"),
+                            (40, "s_wait_loadcnt 0x0"), (44, "s_barrier_signal -1"), (48, "s_barrier_wait 0xffff")) * 2, False),
+        "flush gfx12 unwaited load": (dis((0, "flat_store_b128 v[7:8], v[1:4]"), (8, "s_wait_storecnt 0x0"), (12, "s_barrier_signal -1"), (16, "s_barrier_wait 0xffff"),
+                                          (20, "flat_store_b32 v[1:2], v3 scope:SCOPE_SYS"), (28, "s_wait_storecnt 0x0"), (32, "flat_load_b32 v1, v[1:2] scope:SCOPE_SYS"),
+                                          (40, "s_wait_loadcnt 0x1"), (44, "s_barrier_signal -1"), (48, "s_barrier_wait 0xffff")) * 2, True),
+        "flush gfx12 unfenced store": (dis((0, "flat_store_b128 v[7:8], v[1:4]"), (8, "s_wait_loadcnt 0x0"), (12, "s_barrier_signal -1"), (16, "s_barrier_wait 0xffff"),
+                                           (20, "flat_store_b32 v[1:2], v3 scope:SCOPE_SYS"), (28, "s_wait_storecnt 0x0"), (32, "flat_load_b32 v1, v[1:2] scope:SCOPE_SYS"),
+                                           (40, "s_wait_loadcnt 0x0"), (44, "s_barrier_signal -1"), (48, "s_barrier_wait 0xffff")) * 2, True),
+        "flush gfx12 cached": (dis((0, "flat_store_b128 v[7:8], v[1:4]"), (8, "s_wait_storecnt 0x0"), (12, "s_barrier_signal -1"), (16, "s_barrier_wait 0xffff"),
+                                   (20, "flat_store_b32 v[1:2], v3 scope:SCOPE_SYS"), (28, "s_wait_storecnt 0x0"), (32, "flat_load_b32 v1, v[1:2]"),
+                                   (40, "s_wait_loadcnt 0x0"), (44, "s_barrier_signal -1"), (48, "s_barrier_wait 0xffff")) * 2, True),
         "flush one": (flush() + other, True),
         "flush cached": (flush() + flush("flat_load_dword v1, v[1:2]"), True),
         "flush sc0 alone": (flush("global_load_dword v1, v[1:2], off sc0") * 2, True),
@@ -782,6 +814,10 @@ def planted():
     g942 = lambda seq, keep=False: [t if keep else t.replace(" glc slc", "") for t in seq[:9]] + ["buffer_wbl2 sc1"] + [(t if keep else t.replace(" glc slc", "")).replace("buffer_wbinvl1_vol", "buffer_inv sc1").replace("off glc", "off sc0") for t in seq[9:]]
     rows = {
         "row good": (text(row), note(), "gfx906", False), "row good elsewhere": (text(g942(row)), note(), "gfx942", False),
+        "row good gfx908": (text([t.replace(" glc slc", "") for t in row]), note(v="99"), "gfx908", False),
+        "row good gfx90a": (text([t.replace(" glc slc", "") for t in row]), note(v="99"), "gfx90a", False),
+        "row good gfx950": (text(g942(row)), note(v="99"), "gfx950", False),
+        "row spill gfx950": (text(g942(row)), note(v="99", sp="1"), "gfx950", True),
         "row gfx906 drop elsewhere": (text([t.replace("buffer_inv sc1", "buffer_wbinvl1_vol") for t in g942(row)]), note(), "gfx942", True),
         "row gfx942 drop on gfx906": (text([t.replace("buffer_wbinvl1_vol", "buffer_inv sc1") for t in row]), note(), "gfx906", True),
         "row no write-back elsewhere": (text([t for t in g942(row) if t != "buffer_wbl2 sc1"]), note(), "gfx942", True),
@@ -891,10 +927,10 @@ def main():
         co = os.path.join(tmp.name, t + ".co")
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
         notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
-        prefetching = [(k, (lambda d, s, n: prefetch_finding(d, s, n, 0)) if k in STOPPED else prefetch_finding, "code prefetch to the kernel's end" if k in STOPPED else "code prefetch inside the kernel") for k in KERNELS + [ROW] * (t in ROW_META)]
-        row = [(ROW, lambda d, s, n: row_finding(d, notes, t), "two barriers, the counter behind its fence, state loads and stores, and registers as written")] if t in ROW_META else []
+        prefetching = [(k, (lambda d, s, n: prefetch_finding(d, s, n, 0)) if k in STOPPED else prefetch_finding, "code prefetch to the kernel's end" if k in STOPPED else "code prefetch inside the kernel") for k in KERNELS + [ROW] * (t in ROW_TARGETS)]
+        row = [(ROW, lambda d, s, n: row_finding(d, notes, t), "two barriers, the counter behind its fence, state loads and stores, and registers as written")] if t in ROW_TARGETS else []
         # A target of 32-lane waves builds no one-row step.
-        if t not in ROW_META and any(l.split()[-1:] == [ROW] for l in sym.splitlines()):
+        if t not in ROW_TARGETS and any(l.split()[-1:] == [ROW] for l in sym.splitlines()):
             print("FAIL %s: %s is built for a target it is not written for" % (t, ROW))
             fails += 1
         # The cache instructions read here are gfx906's.
@@ -920,9 +956,8 @@ def main():
             why = width_finding(notes, kernel, want)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "built for %d threads a block" % want))
             fails += why is not None
-        if t not in HELD_TARGETS:
-            continue
-        for kernel in HELD + (["llmx_matmul_rows_staged_bf16"] if t == "gfx906" else []):
+        held_kernels = (HELD + (["llmx_matmul_rows_staged_bf16"] if t == "gfx906" else [])) if t in HELD_TARGETS else (WAVE32_HELD if t in WAVE32 else [])
+        for kernel in held_kernels:
             why = spill_finding(notes, kernel)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
             fails += why is not None

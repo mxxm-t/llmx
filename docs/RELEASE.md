@@ -69,6 +69,7 @@ docker run --rm --network host -v /path/to/llmx.key:/run/llmx.key:ro ghcr.io/mxx
 `docker/release/images.sh` owns the images: their four targets in `docker/release/Dockerfile`, their tag names, pushing, the Docker Hub copies and the cosign signatures.
 `images.sh build VERSION CONTEXT [push]` builds every target from the extracted tarball and with `push` sends each to GHCR by its digest alone, signs it and prints `TARGET=sha256:DIGEST` lines, so an image gains a tag only when its run publishes.
 `images.sh tag NAME [hub] [floating] TARGET=sha256:DIGEST...` points NAME's tags at those digests, or with `tags` in place of the digests at NAME's existing GHCR tags; it tags Docker Hub too with `hub` and the floating tags too with `floating`, signs the Docker Hub copies, and refuses to run without one source for each target.
+Each cosign signature is retried up to 5 times at 30 s steps, since the public Rekor log fails now and then, and a signature that still fails fails the job.
 
 While the release is a draft only the versioned tags exist, and they can already be pulled from GHCR before the smoke runs: a draft keeps the release unpublished, not those tags.
 Publishing it adds the floating tags `vulkan`, `rocm7`, `rocm10` and `chat` and copies all eight to Docker Hub, by digest, when its secrets are set.

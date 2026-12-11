@@ -21,7 +21,11 @@ sign() {
     curl -fsSL -o "$dir/cosign" "https://github.com/sigstore/cosign/releases/download/$COSIGN_VERSION/cosign-linux-amd64"
     echo "$COSIGN_SHA256  $dir/cosign" | sha256sum -c - >&2
     chmod +x "$dir/cosign"
-    for ref in "$@"; do "$dir/cosign" sign --yes --key env://COSIGN_PRIVATE_KEY "$ref" >&2; done
+    # The public Rekor log fails transiently, so each ref is retried 5 times at 30 s steps.
+    # A digest signed twice just gains a second signature, and the tlog entry stays for cosign verify.
+    for ref in "$@"; do
+        n=0; until "$dir/cosign" sign --yes --key env://COSIGN_PRIVATE_KEY "$ref" >&2; do n=$((n+1)); [ $n -ge 5 ] && return 1; sleep $((n*30)); done
+    done
     rm -rf "$dir"
 }
 

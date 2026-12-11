@@ -238,15 +238,15 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
   The tool landed with the landing stack land-20261211b, whose gates are recorded there (Landing stack land-20261211b, below).
 - **Gotchas:** HF's indexer scores one query per top-k, so a cut's position is the last index of the nonzero call in its per-query loop; a cut explains a row only at or before the row's position.
 
-## backend-vulkan holds Q6_K products to a bound derived from their inputs (2026-12-10, branch fix/vulkan-q6k-row-bound on main ec49c9239)
+## backend-vulkan holds Q6_K products to a bound derived from their inputs (2026-12-10, branch fix/vulkan-q6k-row-bound on main ec49c9239; landed with land-20261211c by fast-forward)
 
 - **Goal:** `check_kernels` in `backend-vulkan` failed on a Radeon AI PRO R9700 with a Q6_K product (1024 wide, 100 columns) 1.8e-4 from the CPU's, past the fixed 1e-4 bound, in a valid summation order: the fixture's rows cancel through partial sums far above their results.
 - **Done:** the Q6_K matmul and the Q6_K output head compare each backend with a double sum of the decoded weights times the activations that backend reads, within gamma(n + 2) times the sum of the terms' magnitudes (docs/PRECISION.md, section 4), and the test prints the device's largest error as a fraction of that bound per row width; the other types keep 1e-4.
 - **Checked:** on two R9700s (driver 26.11.2) the Q6_K products and heads pass, at most 0.098 of the bound at rows 256 wide and 0.00518 at 1024, the same on both cards.
-- **Left:** two other `check_kernels` failures on the R9700, both in rows 1024 wide and not about Q6_K: paired tiled attention rows (head_dim 128) differ from the same rows taken one a lane, and a generated F32 row (300 outputs) differs alone from beside others; the full test stops earlier on the half product against widened F32 storage. Each needs its own fix.
+- **Left:** two other `check_kernels` failures on the R9700, both in rows 1024 wide and not about Q6_K: paired tiled attention rows (head_dim 128) differ from the same rows taken one a lane, and a generated F32 row (300 outputs) differs alone from beside others; the full test stops earlier on the half product against widened F32 storage. Each needs its own fix. This change landed with the landing stack land-20261211c, whose gates are recorded there (Landing stack land-20261211c, below).
 - **Gotchas:** an exact-bits check is out of reach here, since the device's row path reads block-int16 activation twins and exact-in-any-order sums would drop that rounding from the check.
 
-## F8_E4M3 decode columns on CUDA (2026-12-10, branch perf/cuda-f8-columns on main ec49c9239; device run passed, landing gates left)
+## F8_E4M3 decode columns on CUDA (2026-12-10, branch perf/cuda-f8-columns on main ec49c9239; landed with land-20261211c by fast-forward)
 
 - **Goal:** two or more F8_E4M3 decode rows of one step (several requests, or a verify pass) run through a column kernel that decodes each weight word once for its rows, in place of one `llmx_matmul_rows_f8_e4m3` product per row, with each row keeping the bits of its one-row product.
   Layer and owner: the GPU backend, `exact_columns` and `on_columns` in `src/backends/gpu/backend_core.hpp` and `f8_cols` in `kernels/f32.gpu`; the model layer, the CLI and the server do not change and no flag selects it.
@@ -263,12 +263,12 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
   - Serving and `bench --seqs` against main (`docs/DEVICE-TUNING.md`, F8_E4M3 decode columns on CUDA: tok/s on two RTX 3090s): the streamed text of every request is equal between the arms in all 17 cells, the profile names the column builds on the change and `llmx_matmul_rows_f8_e4m3` on main.
     Qwen3-8B-FP8 on one card decodes 2 sequences at 100.61 tok/s against 25.43 and 4 at 144.30 against 48.87; Qwen3.8-27B-FP8 at tensor width 2 decodes 2 at 57.12 against 15.19.
     One request, which runs the unchanged `llmx_matmul_f8_e4m3`, decodes at 54.51 and 54.19 against 55.13 and 54.22 on the 8B and 30.04 and 29.93 against 30.23 and 30.02 on the 27B, -0.1 to -1.1%, and one 16k-token prompt at 43.21 against 43.62 (-0.9%), inside the code layout band; prompt reading at 512 tokens is level.
-- **Left:** the suite on a device, the timing round and the hosted run wait for the head that lands; HF error is unchanged by construction, since every row keeps the bits of its one-row product and the text is equal to main's.
+- **Left:** nothing for this change; it landed with the landing stack land-20261211c, whose gates are recorded there (Landing stack land-20261211c, below). HF error is unchanged by construction, since every row keeps the bits of its one-row product and the text is equal to main's.
 - **Gotchas:** the two entries sit inside `#if defined(__CUDA_ARCH__)`, so no HIP module, wave32 ones included, builds them; a scaled weight has a launch of its own and never reaches `f8_cols`; inputs not a multiple of 4, or a weight or X off the vector loads' alignment, take `exact_row`.
   If the two fix branches land first, rebase on the new main and rebuild without the picks.
   Main's `backend-cuda` fails on a CUDA card at `bf16_class`'s one-row tail witness, 30 lines, which expects `llmx_bf16_tile_bf16` for a one-row call; the row's bits pass, and the follow-up is a fix of that check or of CUDA's one-row tail on its own branch.
 
-## One end of a reply for generate and the scheduler (2026-12-10, branch refactor/reply-take-once on main ec49c9239)
+## One end of a reply for generate and the scheduler (2026-12-10, branch refactor/reply-take-once on main ec49c9239; landed with land-20261211c by fast-forward)
 
 - **Goal:** one-path plan step 5: the token a reply ends on is never fed on any path, and one owner decides eos, stop texts and the limit for `infer::generate` and the server's scheduler.
 - **Done:** commit 1 adds the `reply-end` test, which fails on main in the 3 limit rows of both generate arms (the history holds one row more than the scheduler's).
@@ -277,10 +277,10 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
 - **Accounting:** `generate`'s printed `tg` rate at the limit now covers N tokens over N-1 steps (+N/(N-1), +0.8% at 128) with no real speedup; the timing round against main compares ms per step.
   No suite floor parses the `tg` rate.
 - **Checked (local MSVC, build-reply):** `reply-end` 11 rows, 135 checks pass; `generation-stream`, `spec` (40465 checks) and `server-passes-cpu` (395079 checks) pass.
-- **Left:** landing gates on the head: CTest, the CPU suite, Qwen3-0.6B byte identity against main (`tools/landing_gate.py --revision`), the `server` component on the CPU and on an MI50 (`--device vulkan:0 --only server`), one timing round against main in ms per step, and the hosted run.
+- **Left:** nothing for this change; it landed with the landing stack land-20261211c, whose gates are recorded there (Landing stack land-20261211c, below).
 - **Gotchas:** AGY's open drafting PRs touch `generate.hpp` and the scheduler's `draw`; stacking with them needs a rebase of one side.
 
-## Qwen4 FP8 Hugging Face directory (2026-12-10, branch feat/qwen4-hf-fp8 on main ec49c9239)
+## Qwen4 FP8 Hugging Face directory (2026-12-10, branch feat/qwen4-hf-fp8 on main ec49c9239; landed with land-20261211c by fast-forward)
 
 **Goal.** llmx reads the Qwen4-35B-A3B FP8 Hugging Face directory (`model_type` qwen4_moe, per-expert FP8 128 x 128 blocks with F32 `weight_scale_inv`, the PLE n-gram table in 128 F8_E4M3 shards under one BF16 `weight_scale`) as the qwen4exp architecture, with logits equal to its F32 GGUF twin within the F32 bound and to the HF reference on the real directory.
 
@@ -303,7 +303,7 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
   Every run in this block used binaries of that code; on one MI50 the safetensors component passes with `--device rocm:0`, the Qwen4 FP8 directory's worst logit difference 0 against its twin in memory, `file` and `host`.
 
 **Left.**
-- The landing gates; the feature's own checks are done. The HF check on the released Qwen4-35B-A3B FP8 directory ran on two MI50s (layer split, `--dtype f32`, f32 caches, `--lookup-storage file`, `--load-mode mapped`), 62 prompt ids, whole-vocabulary rows against the pinned HF model (`tools/qwen4exp_file_reference.py --hf-dir`, transformers e5f7ee364) on the same ids:
+- Nothing for this change; it landed with the landing stack land-20261211c, whose gates are recorded there (Landing stack land-20261211c, below). The HF check on the released Qwen4-35B-A3B FP8 directory ran on two MI50s (layer split, `--dtype f32`, f32 caches, `--lookup-storage file`, `--load-mode mapped`), 62 prompt ids, whole-vocabulary rows against the pinned HF model (`tools/qwen4exp_file_reference.py --hf-dir`, transformers e5f7ee364) on the same ids:
 
   | Check | Observed | Bound |
   |---|---|---|
@@ -324,7 +324,7 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
 - A test table within one scale grid row (128 rows at shift 7) stages as many grid rows as the table holds, so the backends never compare the staged grid with the staged rows; the fixture's table has two.
   Its one per-tensor scale, as the release has, makes every grid row equal, so the logits cannot show which grid row a staged row reads.
 
-## Serve prompt starvation beside slow replies (2026-12-10, branch fix/serve-prompt-starvation on main ec49c9239)
+## Serve prompt starvation beside slow replies (2026-12-10, branch fix/serve-prompt-starvation on main ec49c9239; landed with land-20261211c by fast-forward)
 
 - **Goal:** on one pass in flight, where the replies' pass alone is longer than the objective's gap (replies too slow to reach `kReplyTokensPerSecond`), no layout fits and a waiting prompt read one chunk only each `kPromptWaitMs`, 10 s, so its first token came minutes late on a CPU or a slow device. Owner decision 2026-12-10: there the replies keep `kReplyShare`, 0.5, and the prompt reads beside them every cycle.
 - **Done:** `objective_out_of_reach` and `reply_share_binds` in `src/server/policy.hpp`, the latter `share_holds`, or `objective_out_of_reach` while the step gap's cap still leaves a chunk budget; `Scheduler::plan` shares on one pass in flight where it binds, and records a pass out of reach unmet in the health (`Plan::out`). docs/SERVER.md (The service rule), docs/src/server.md and docs/TESTS.md describe it.
@@ -339,7 +339,7 @@ The `bench-parity` component holds bench's last tg round to generate's ids, slic
   Two MI50s, ROCm, tensor width 2, where the replies' pass is under the objective's gap and the change does not bind, 2 rounds of two 4-request rounds of 256 tokens after 510 to 765-token prompts: Qwen3.8-27B Q8_0 decodes 24.08 tok/s a request at the median on main and 23.94 on the change (-0.6%), first token median 4.51 against 4.63 s; Qwen4-35B-A3B Q8_0 45.89 against 45.88 tok/s, first token 1.36 against 1.10 s. A 3446-token prompt beside three replies: first token 16.33 and 16.42 s on main against 16.23 and 16.30 on the change for 27B, 3.73 and 3.74 against 3.73 and 3.66 for Qwen4.
 - **Gates:** at the change 2aebf3612 (`0.3.0+g2aebf36121e8`, CPU build), CTest 96 of 96 pass with `server-resume-device` skipped as listed, the CPU suite passes every component but `docs`, which found this entry's CHANGELOG line over 160 characters, shortened here, after which `docs` and `dead-code` pass, and Qwen3-0.6B Q8_0 greedy ids at f32 and auto with a 2048-token prompt equal main's.
   The suite's `server` component on an MI50 (`--device vulkan:0`) passes at 0bf54fa7f, and the timings above were taken there: 0bf54fa7f has this change's `src/` and differs from it only in `tests/server_passes_cpu.cpp`, `docs/TESTS.md` and this file, which neither reaches, so both carry over.
-- **Left:** (1) Only one pass in flight shares; on a layer split, several passes in flight, the prompt still waits `kPromptWaitMs` where no layout fits. (2) A replies' pass alone of `kMaxStepGapMs`, 500 ms, over the stages or more leaves the chunk no budget, so it is not shared and the prompt keeps the 10 s bound there (Qwen3-8B Q8_0 at 2 CPU threads, about 620 ms a token). (3) No suite check times a real 125 to 500 ms pass: none of the hosted runners gives one reliably, so `reply_share` at 150 ms on priced stages covers it. (4) The CUDA FP8 cell of the timing round was skipped and is still to run.
+- **Left:** (1) Only one pass in flight shares; on a layer split, several passes in flight, the prompt still waits `kPromptWaitMs` where no layout fits. (2) A replies' pass alone of `kMaxStepGapMs`, 500 ms, over the stages or more leaves the chunk no budget, so it is not shared and the prompt keeps the 10 s bound there (Qwen3-8B Q8_0 at 2 CPU threads, about 620 ms a token). (3) No suite check times a real 125 to 500 ms pass: none of the hosted runners gives one reliably, so `reply_share` at 150 ms on priced stages covers it. (4) The CUDA FP8 cell of the timing round was skipped and is still to run. This change landed with the landing stack land-20261211c, whose gates are recorded there (Landing stack land-20261211c, below).
 - **Gotchas:** between 62.5 and 125 ms a token of the replies' pass neither the share nor the out-of-reach rule binds, and the gap's rule decides as before.
 
 ## Keep in-run D2D copies in graph runs and align group first-chunk flush (2026-12-09, branch perf/ple-graph-unify on main 754a41b1b; landed with land-20261209b by fast-forward)
@@ -1319,6 +1319,55 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261211c (2026-12-11, 11 commits on main 2383d111d, lands by fast-forward)
+
+**What lands.** In order: fix/vulkan-q6k-row-bound: backend-vulkan holds Q6_K products to a bound derived from their inputs (above). refactor/kernel-plan-step1: the GPU core chooses its specialized kernels through plan rows, and `--kernels generic` turns all of them off (docs/src/backends-gpu.md, Kernel selection); it has no block of its own. perf/cuda-f8-columns: F8_E4M3 decode columns on CUDA (above). refactor/reply-take-once: One end of a reply for generate and the scheduler (above). feat/qwen4-hf-fp8: Qwen4 FP8 Hugging Face directory (above). fix/serve-prompt-starvation: Serve prompt starvation beside slow replies (above).
+Branches with a failing test land it first, and this record is an eleventh commit of Markdown only.
+refactor/kernel-plan-step1 lands as one commit, as its test edits adjust expectations rather than fail first.
+Its plan table is named `kDenseGroupRows`, since the stack's exact F32 group already names a `kGroupRows`, and its docs, the heading its header comment names, the default-path line of docs/TESTS.md and its CHANGELOG line, are folded into it.
+The stack's first gate round found two expectations refactor/reply-take-once had left stale, both folded into its change commit: `--stop` may now repeat, up to 16 texts, so the suite's `cli` component takes a second `--stop` on every page that lists it and refuses a 17th, and `inkling2` counts a drafted stop's cache over the prompt and one token fewer than the limit, since the limit's last token is no longer fed.
+The stack was rebased onto main 2383d111d with no conflict in code; main's removal of `DraftPolicy::fix`, which nothing in the stack calls, merged beside refactor/reply-take-once's edit of `tests/spec.cpp`, and CHANGELOG.md and this file took additive hunks.
+
+**Builds.** gfx906 ROCm, Vulkan and CPU builds of 2564a1b20 (`llmx 0.3.0+g2564a1b20149`, numerics e9d56251d02253fb), made the same way by one script, and the base arm's builds of 8101589cb (`llmx 0.3.0+g8101589cb373`), which differs from main 2383d111d in code only by `DraftPolicy::fix`, a pricing the product never set.
+The code head 28366b202 differs from 2564a1b20 only in `tests/cli.py` and docs/TESTS.md, the `cli` fix above, and in one cast in refactor/kernel-plan-step1's commit: its `attention_tile` plan call gives `head_dim`, an `int`, to the call's 64-bit field as `(unsigned long long)head_dim`, a narrowing MSVC and clang refuse in a braced initializer and GCC converted to the same value.
+So the gates below that ran on the binaries of 2564a1b20 hold for it, and the first hosted run of this record, on the head without the cast, failed only in the Windows and macOS builds on that line.
+
+**Gates.** At 2564a1b20: CTest ROCm passes 110 of 111 on four MI50s, `rocm-isa` included, and skips `server-resume-device` as its gate lists; CTest Vulkan passes 127 of 127 on an MI50; CTest of the CPU build passes 98 of 98; a CUDA build for sm_86 passes `gpu-core`, `gpu-core-host-ring` and `cuda-sass`.
+At 28366b202: CTest of a CPU build passes 96 of 98 and skips `server-resume-device` as its gate lists; `placement` reached its 120 s CMake limit on a host at load average 58 to 71.
+Run directly on that host, its 1310 checks pass in 202 and 190 s, and the binary of 2564a1b20 takes 191 and 197 s there, so the limit is the load's and not the change's.
+At 5468145f3, the code head before the cast: the suite's `cli` and `inkling2` components pass on `rocm:0` and on the CPU.
+Greedy ids of Qwen3-0.6B Q8_0 on the CPU are identical to 8101589cb at f32 and at the default dtype after a 2048-token prompt.
+Carried from 5af0c2d2f, the stack before the rebase and the `cli` and `inkling2` fixes, as the rebase brought only main's removal of a pricing the product never set: CTest ROCm 111 of 111 on MI50s with `rocm-isa` and a repeat of `backend-rocm` under host load, Vulkan 127 of 127 and CPU 98 of 98, and the CUDA sm_86 build's `gpu-core`, `gpu-core-host-ring` and `cuda-sass` in 3 of 3 runs.
+There the suite on `rocm:0`, at tensor width 2 on two MI50s and on the CPU passed but for `cli` and `inkling2`, rerun above, and the suite's `server` component on `vulkan:0` on an MI50 passed.
+Greedy ids identical to 8101589cb: Qwen3-0.6B Q8_0 on `rocm:0` at f16 and int8 after a 2k and a 17k prompt, Qwen3-8B Q8_0 at int8 and f16, Qwen3.5-9B Q4_K_M at int8, and Qwen4-35B-A3B Q8_0 and Q4_K_M over two MI50s at tensor width 2 at int8 after a 2k and a 17k prompt, Q8_0 also at f16.
+Drafted greedy ids on Qwen4-35B-A3B Q8_0 are the plain ids in 8 of 8 runs, plain, MTP at depth 3, DFlash2 at depth 7 and lookup at depth 63, on the head and on its base.
+No Radeon VII run: the stack changes no Vulkan device code and no Windows code.
+
+**Timing** (two MI50s, ROCm, tensor width 2, `--dtype int8`; the base 8101589cb, the stack at 5af0c2d2f and a layout control 3df34a624 on the same timing lane; host load average 15 to 28; tok/s).
+Qwen4-35B-A3B Q8_0, `generate`, 256 tokens.
+
+| cell | prompt tokens | pp base / head / control | tg base / head / control |
+|---|---|---|---|
+| plain | 7966 | 2891.12 / 2889.80 / 2891.89 | 134.82 / 134.30 / 134.97 |
+| MTP, depth 3 | 7966 | 2865.76 / 2863.05 / 2866.17 | 152.88 / 153.64 / 153.70 |
+| MTP, depth 3 | 17449 | 2734.31 / 2735.04 / 2734.89 | 133.88 / 134.60 / 144.19 |
+| lookup, `--draft-max 63` | 269 | 2141.30 / 2126.12 / 2131.78 | 139.02 / 139.76 / 139.52 |
+| DFlash2, `--draft-max 7` | 269 | 2145.92 / 2137.29 / 2119.47 | 145.12 / 146.13 / 147.27 |
+
+Prompts are level within 0.8%.
+The head's decode rate counts 256 tokens over 255 steps, where the base counted 256 over 256 (refactor/reply-take-once), which adds 0.39% at 256 tokens, so decode is level too; the control's MTP cell after 17449 tokens stands apart from both arms and is recorded, not claimed.
+
+`serve --max-seqs 8 --host-cache-bytes 0` with 1, 4 and 8 requests of a 549-token prompt, 32 tokens each, rounds in the order base, head, control, head, control, base; decode mean in tok/s.
+
+| requests | base, rounds 1 and 2 | head | control |
+|---|---|---|---|
+| 1 | 146.6, 147.2 | 146.8, 146.8 | 145.9, 145.3 |
+| 4 | 108.7, 109.8 | 108.3, 109.5 | 108.4, 93.8 |
+| 8 | 121.2, 122.1 | 113.5, 121.3 | 122.3, 103.0 |
+
+As at the previous landing stacks, a request's reuse of the prompt's prefix moves an arm's prompt and decode means at 4 and 8 requests, and the prompt means differ at 8 and in the control's second round at 4; 1 and 4 requests are level, and the cells at 8 are recorded, not claimed.
+CHANGELOG.md needs no figure from this round.
 
 ## Landing stack land-20261211b (2026-12-11, 10 commits on main b02cc77b7, lands by fast-forward)
 

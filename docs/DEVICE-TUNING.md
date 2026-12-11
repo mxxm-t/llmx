@@ -1441,8 +1441,7 @@ The Q8_0 file launches no Q4_K tile, and the same arms on it stayed within main'
 
 ## Regime table
 
-`gpu_shape::kWins` (`src/backends/gpu/kernels/shapes.h`) is the one place that says where a kernel runs in place of the generic kernel that gives the same bits, but for the gfx906 set's Q4_K tile.
-That tile keeps its own rule, `gpu_shape::hand_tile`, since it reads a repacked layout and a projection count that no span of a row holds.
+The kernel plan's tables in `src/backends/gpu/backend_core.hpp` (docs/src/backends-gpu.md, Kernel selection) are the one place that says where a kernel runs in place of the generic kernel that gives the same bits: `kPlaceRows` for Q4_K's in-place rows, `kStagedRows` for F32's staged rows and `kSetTileRows` for the gfx906 set's Q4_K tile, whose rows also name the layout they read and take one projection.
 A row is one measured box of a call: its rows, the weight's width and outputs, its columns, its weights and its outputs times rows, each an inclusive span.
 A call no row holds runs the generic kernel, and what a kernel can compute at all (block counts, grid fits, a repacked layout) stays with that kernel's launch code, not here.
 A row is added or moved with its measurement on this page: the kernel's time at the edge shapes against the generic kernel, its launch in a model's profile, and the model's tok/s for both arms.

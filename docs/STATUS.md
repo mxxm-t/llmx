@@ -1,5 +1,20 @@
 # llmx - Development Status
 
+## Kernel plan step 4: the regime table and the relaxed rows in the plan (2026-12-11, branch refactor/kernel-plan-step4 on refactor/kernel-plan-step3 36d002939)
+
+- **Goal:** the shapes `kernels/shapes.h` held for the regime table and the set's tile, and the two reads of `--numerics relaxed`, become rows of the kernel plan, with every launch and bit unchanged.
+- **Depends on:** `refactor/kernel-plan-step3` (head 36d002939, PR 977, not on main yet) on `refactor/kernel-plan-step1`; this branch lands after both.
+- **Done:** layer backends, owner the kernel plan (`src/backends/gpu/kernel_plan.hpp` and its tables in `backend_core.hpp`).
+  `kernels/shapes.h`'s regime table (`kWins`, `hand_tile`) is folded into rows: `kPlaceRows`, `kStagedRows` and `kSetTileRows` hold its boxes, a row has spans of weights and outputs beside rows, width, outputs and columns, and `kRuleRows` goes from 4 to 8, so the set tile's file rows are `prompt_tile:0` to `:3` and its lt8 rows `prompt_tile:4` and `:5`.
+  Attention's `_wide` lanes and the wide tile standing in for a 16-bit tile are rows of another order (`Tier::order`, `kLaneRows`, `kStandInRows`), live under `--numerics relaxed` alone and naming their budget (`Budget`, docs/PRECISION.md, 9b), which `gpu_plan::sound` asserts; a build without both `_wide` lanes kernels now keeps the exact lanes under `--numerics relaxed`.
+  `repack_layout` counts nothing and `repack_matrix` counts its row, `reads_layout_` is a bit a layout, `prompt_stand_in` counts launching calls (`took`) rather than fit asks, and a held kernel keeps its rule (`Held::rule`); tests reach `row_of` through `rocm_row_of`, listed in `tests/data/known_findings.txt`.
+- **Checked:** ROCm build of this change before comment, doc and list edits (`out-b`, rc 0) and CUDA build (sm_86) with main's 9e014393 under it, rc 0; the base 36d002939 does not compile under nvcc without that commit.
+  On one MI50 (renderD136): CTest backend-rocm, backend-rocm-sixteen, -queues, -scratch and rocm-isa pass, 5 of 5.
+  Kernel names per `bench --profile` section and 48-token greedy text against step 3 36d002939 and main b02cc77b7, default and `--kernels generic`, on Qwen4-35B-A3B Q8_0 and Q4_K_M at int8 and tensor width 2 over two MI50s and Qwen3-0.6B Q8_0 on one: kernel sets and text equal step 3's in every cell, text equal main's in every cell, and the generic cells differ from main exactly as step 3's do; the default Q4_K_M cell's one differing line is a profile line cut by the `matrix-paths` line, the same kernel.
+  dead-code and docs pass on the head.
+- **Left:** step 5 (table-driven twin test and rocm-isa properties in place of the hand lists), then step 4 (the fused-op predicates return a reason, one log line a kind) and step 6 (the per-launch record, which reads `Held::rule`); `cuda_take_rules` when a CUDA check reads rule ids.
+- **Gotchas:** `prompt_tile:1` of step 3 is `prompt_tile:4` here. `prompt_tile` takes an optional row out-parameter because fits ask it; count a row only where the product launches.
+
 ## Inkling attention lanes load a step ahead (2026-12-11, branch perf/inkling-lanes-load-ahead on main b02cc77b7)
 
 - **Goal:** win back Inkling-2-Mini's decode after long prompts under default numerics, which the exact 256-thread lanes order cost about 10% at 16k tokens against the 512-thread order (Inkling attention lanes back to the exact order, below), without changing a bit.
@@ -47,7 +62,7 @@
   Kernel names per `bench --profile` section and 48-token greedy text against the base f653008cf and main ec49c9239, default and `--kernels generic`, on Qwen4-35B-A3B Q8_0 and Q4_K_M at int8 and tensor width 2 over two MI50s and Qwen3-0.6B Q8_0 on one: kernel sets and text equal the base's in every cell, and the default Qwen4 loads repack 230 marked matrices on all three arms.
   One Q4_K_M `--kernels generic` cell first lacked a sampled `llmx_dilated_conv_silu_add` line on the base, and the rerun of all three arms gave equal sets; against main the generic cells differ exactly as the base does, whose `--kernels generic` turns every plan row off, with equal text.
   The CPU's greedy text equals the base's and main's for all three models; the witness ran on an earlier build whose sources differ from these checks' only in the test file, with the same numerics hash, and dead-code and docs pass on the head.
-- **Left:** step 4 (the fused-op predicates return a reason, one log line a kind), step 5 (table-driven twin test and rocm-isa properties in place of the hand lists) and the fold of `kernels/shapes.h`'s regime table into the plan; `cuda_take_rules` when a CUDA check reads rule ids.
+- **Left:** the fold of `kernels/shapes.h`'s regime table into the plan is in `refactor/kernel-plan-step4` (Kernel plan step 4, above); step 5 (table-driven twin test and rocm-isa properties in place of the hand lists), then step 4 (the fused-op predicates return a reason, one log line a kind) and step 6 (the per-launch record); `cuda_take_rules` when a CUDA check reads rule ids.
 - **Gotchas:** lt8 is now written only where the set's lt8 tile row is live, which adds `llmx_q4_kt_tile8_gfx906` to the kernels the repack needs; the set module holds it wherever it loads. `exact_half` now runs before the route's plan call on every fused step, and returns at once for a weight without a copy.
 ## Split grouped Q8_0 MoE gate+up to 8 channels a block with inline activation quantization in down (2026-12-10, branch perf/moe-split8 on main 322d131e0; landed with land-20261210b by fast-forward)
 

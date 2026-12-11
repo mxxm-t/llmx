@@ -1,22 +1,26 @@
 // The kernel plan: the rows a GPU backend's specialized kernels are chosen by, and the one call that reads them (docs/src/backends-gpu.md, Kernel selection).
 #pragma once
 
-#include "backends/gpu/kernels/shapes.h"
-
 #include <cstddef>
 #include <cstdint>
 
 namespace gpu_plan {
 
-using gpu_shape::Span;
+// An inclusive span of one of a call's numbers; the default holds every value.
+struct Span { unsigned long long lo = 0, hi = ~0ull; };
+constexpr bool within(const Span& s, unsigned long long v) { return v >= s.lo && v <= s.hi; }
+// Numbers that rows of several tables and the tests share: the most weights of a matrix Q4_K's in-place rows take, and the step route's box of one row of 256 experts 2048 wide.
+constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Experts = 256, kRouteBF16In = 2048;
+// What a weight's buffer holds beyond the file's rows, 0: lt8 records, or F32 rows with a BF16 copy beside them, which is no layout of its own.
+constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2;
 
 // The choices that have rows, each with a table of its own in the backend so a call reads only its rows.
-enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, kOps };
+enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, kOps };
 // The ops' names, which a rule id starts with (kRuleRows).
-constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group"};
+constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in"};
 static_assert(sizeof(kOpNames) / sizeof(*kOpNames) == (size_t)Op::kOps);
 // The most rows a table holds, which bounds a rule id: an op's name and the row's place in its table, as hyper_mix:1.
-constexpr size_t kRuleRows = 4;
+constexpr size_t kRuleRows = 8;
 // What a row gives in place of the op's type family; `family` is no row, the generic kernel.
 enum class Pick : uint8_t {
     family,
@@ -41,9 +45,13 @@ enum class Pick : uint8_t {
     index_int_tile,
     columns_wide,
     group_bf16,
+    rel_lanes_wide,
+    wide_stand_in,
 };
 // A row's numerics against the family's: the same bits, another order of sums, or another precision (docs/PRECISION.md).
 enum class Tier : uint8_t { bits, order, precision };
+// The budget a row of another order is held to (docs/PRECISION.md, 9b): none for a twin, the wide prompt tile's frozen HF budget, or a measurement by hand against HF with no frozen budget.
+enum class Budget : uint8_t { twin, wide_tile, by_hand };
 // What a row needs of the backend, constant once it is built.
 enum : uint8_t { kWave64 = 1, kDotModule = 2, kTileModule = 4, kSetModule = 8 };
 // What a call says of itself beyond its spans.
@@ -57,17 +65,18 @@ struct Call {
     unsigned long long rows = 1, nin = 1, nout = 1, cols = 1;
     uint8_t flags = 0, layout = 0;
 };
-// One row: a pick, the types and flags it takes, the kernels (each id plus one, 0 for none) and backend properties it needs, its inclusive spans, an optional further rule of the call and the layout it reads.
+// One row: a pick, the types and flags it takes, the kernels (each id plus one, 0 for none) and backend properties it needs, spans of the call's numbers, tier, further rule, layout read and budget.
 // A row of the repack table holds a matrix a load marked, its rows the matrix's, and its layout is the one the load writes.
 struct Row {
     Pick pick;
     int types[3];
     uint16_t need_kernels[8];
     uint8_t needs, flags_mask, flags_want;
-    Span rows, nin, nout, cols;
+    Span rows, nin, nout, cols, weights, outputs;
     Tier tier = Tier::bits;
     bool (*also)(const Call&) = nullptr;
     uint8_t layout = 0;
+    Budget budget = Budget::twin;
 };
 // The row that took a call, by its place in the op's table; no row leaves the family, by choice.
 struct Choice {
@@ -78,20 +87,15 @@ struct Choice {
 // A hyper-connection call, its rows the streams, its width the dim and its outputs the low rank: the up blocks of the width fit the grid of one column, and a join's streams are whole blocks of 256.
 constexpr bool hc_grid(const Call& c) { return c.nin / 32 <= (c.nout + 3) / 4 + c.rows; }
 constexpr bool hc_join_grid(const Call& c) { return hc_grid(c) && c.nin % 256 == 0; }
-// The regime table's boxes and the gfx906 set tile's, which hold products of a call's numbers that no span does (kernels/shapes.h).
-constexpr bool place_box(const Call& c) { return gpu_shape::wins(gpu_shape::Pick::q4_k_place, {c.rows, c.nin, c.nout, c.cols}); }
-constexpr bool staged_box(const Call& c) { return gpu_shape::wins(gpu_shape::Pick::staged_f32, {c.rows, c.nin, c.nout, c.cols}); }
-constexpr bool set_tile_file(const Call& c) { return gpu_shape::hand_tile(false, c.cols, c.rows, c.nin, c.nout); }
 // The matrices a load repacks: lt8 takes whole 8-row tiles of whole 1024-value spans, and the BF16 copy a router of the route_bf16 box's experts or its one-row gate.
 constexpr bool lt8_whole(const Call& c) { return c.rows && c.rows % 8 == 0 && c.nin && c.nin % 1024 == 0; }
-constexpr bool route_copy_rows(const Call& c) { return c.rows == 1 || c.rows == gpu_shape::kRouteBF16Experts; }
-constexpr bool set_tile_lt8(const Call& c) { return gpu_shape::hand_tile(true, c.cols, c.rows, c.nin, c.nout); }
+constexpr bool route_copy_rows(const Call& c) { return c.rows == 1 || c.rows == kRouteBF16Experts; }
 
 constexpr bool holds(const Row& r, const Call& c) {
     for (int i = 0; i < 3; ++i)
         if (r.types[i] != kAnyType && r.types[i] != c.types[i]) return false;
-    return r.layout == c.layout && (c.flags & r.flags_mask) == r.flags_want && gpu_shape::within(r.rows, c.rows) && gpu_shape::within(r.nin, c.nin) && gpu_shape::within(r.nout, c.nout) &&
-           gpu_shape::within(r.cols, c.cols) && (!r.also || r.also(c));
+    return r.layout == c.layout && (c.flags & r.flags_mask) == r.flags_want && within(r.rows, c.rows) && within(r.nin, c.nin) && within(r.nout, c.nout) && within(r.cols, c.cols) &&
+           within(r.weights, c.nin * c.nout) && within(r.outputs, c.rows * c.nout) && (!r.also || r.also(c));
 }
 // The first live row holding the call; `live` has a bit a row, resolved when the backend is built and when a flag changes, so a call tests spans alone.
 template <size_t N>
@@ -108,12 +112,13 @@ constexpr Choice repack(const Row (&rows)[N], uint64_t live, Call c) {
         if ((live >> i & 1) && (c.layout = rows[i].layout, holds(rows[i], c))) return {rows[i].pick, (uint8_t)i};
     return {};
 }
-// Whether a live row of a table reads a layout, without which no load writes it.
+// A table is sound where its rows fit a rule id (kRuleRows), each row of the family's bits names no budget and each other row names its own.
 template <size_t N>
-constexpr bool reads(const Row (&rows)[N], uint64_t live, uint8_t layout) {
+constexpr bool sound(const Row (&rows)[N]) {
+    if (N > kRuleRows) return false;
     for (size_t i = 0; i < N; ++i)
-        if ((live >> i & 1) && rows[i].layout == layout) return true;
-    return false;
+        if ((rows[i].tier == Tier::bits) != (rows[i].budget == Budget::twin)) return false;
+    return true;
 }
 
 }  // namespace gpu_plan

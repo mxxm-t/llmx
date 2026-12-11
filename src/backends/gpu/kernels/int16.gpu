@@ -4658,7 +4658,7 @@ extern "C" __global__ void __launch_bounds__(kThreads)
     mxfp4_quad_rows(c, q, dx, nin, ncols, add);
 }
 LLMX_ROUTED(llmx_mxfp4_quad_routed8, signed char, mxfp4_quad_rows)
-// Q4_K's in-place one-column rows are a build of their own, which the host picks by the regime table (gpu_shape::wins), so llmx_q4_k_rows8_1 keeps k_rows' registers on wider calls.
+// Q4_K's in-place one-column rows are a build of their own, which the host picks by the plan's rows_place row (kPlaceRows), so llmx_q4_k_rows8_1 keeps k_rows' registers on wider calls.
 extern "C" __global__ void __launch_bounds__(kThreads)
     llmx_q4_k_place8_1(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int, int add) {
     k45_rows1<rq::Q4_K>(c, q, dx, nin, add);

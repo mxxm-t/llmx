@@ -3,6 +3,7 @@
 // A test passes its own types, classes, wave width, launches reader and require, so each keeps its own reporting.
 #include "backends/backend.hpp"
 #include "backends/device_profile.hpp"
+#include "backends/gpu/kernel_plan.hpp"
 #include "backends/gpu/kernels/shapes.h"
 #include "core/bf16.hpp"
 #include "core/cpus.hpp"
@@ -340,13 +341,9 @@ inline bool twin_close(uint32_t type, const std::vector<uint8_t>& w, const std::
 // Whether a one-column 8-bit MXFP4 row of nin values runs the quad rows' builds on a wave of W lanes: gpu_shape::quad_rows at the 32-lane cluster a 64-lane wave gives rows of 16 blocks or more.
 inline bool quad_build(uint32_t type, Dtype dt, size_t nin, size_t W) { return type == quant::GGML_TYPE_MXFP4 && dt == Dtype::int8 && W == 64 && gpu_shape::quad_rows(32, nin / 32); }
 // Whether a one-column 8-bit Q4_K call of nout rows of nin values runs the in-place build: the regime table's q4_k_place rows.
-inline bool place_build(uint32_t type, Dtype dt, size_t nin, size_t nout) { return type == quant::GGML_TYPE_Q4_K && dt == Dtype::int8 && gpu_shape::wins(gpu_shape::Pick::q4_k_place, {1, nin, nout, 1}); }
+inline bool place_build(uint32_t type, Dtype dt, size_t nin, size_t nout) { return type == quant::GGML_TYPE_Q4_K && dt == Dtype::int8 && nin * nout <= gpu_plan::kPlaceValues; }
 // The table's spans are inclusive at both ends, and a span of one field does not read another.
-static_assert(gpu_shape::within({2, 4}, 2) && gpu_shape::within({2, 4}, 4) && !gpu_shape::within({2, 4}, 1) && !gpu_shape::within({2, 4}, 5));
-static_assert(gpu_shape::wins(gpu_shape::Pick::q4_k_place, {1, 4096, 12288, 1}) && !gpu_shape::wins(gpu_shape::Pick::q4_k_place, {1, 4096, 12289, 1}) && gpu_shape::wins(gpu_shape::Pick::q4_k_place, {2048, 2048, 8192, 4}));
-static_assert(gpu_shape::wins(gpu_shape::Pick::staged_f32, {512, 2048, 1, 1}) && !gpu_shape::wins(gpu_shape::Pick::staged_f32, {513, 2048, 1, 1}) && gpu_shape::wins(gpu_shape::Pick::staged_f32, {192, 2048, 16, 1}) && !gpu_shape::wins(gpu_shape::Pick::staged_f32, {193, 2048, 16, 1}));
-static_assert(gpu_shape::wins(gpu_shape::Pick::staged_f32, {12, 2048, 256, 1}) && !gpu_shape::wins(gpu_shape::Pick::staged_f32, {13, 2048, 256, 1}) && !gpu_shape::wins(gpu_shape::Pick::staged_f32, {255, 2048, 256, 1}) && gpu_shape::wins(gpu_shape::Pick::staged_f32, {256, 2048, 256, 1}));
-static_assert(!gpu_shape::wins(gpu_shape::Pick::staged_f32, {159, 2048, 512, 1}) && gpu_shape::wins(gpu_shape::Pick::staged_f32, {160, 2048, 512, 1}) && !gpu_shape::wins(gpu_shape::Pick::staged_f32, {256, 2304, 256, 1}));
+static_assert(gpu_plan::within({2, 4}, 2) && gpu_plan::within({2, 4}, 4) && !gpu_plan::within({2, 4}, 1) && !gpu_plan::within({2, 4}, 5));
 
 // Whether row_form takes the quarter form for a Q4_0, Q4_1, Q5_0 or Q5_1 row of nin values on a wave of W lanes: in the F16 class where four lanes a block fill the cluster's steps fuller than one, never in the int8 class.
 inline bool quarter_form(uint32_t type, size_t nin, size_t W, bool int8) {
@@ -468,7 +465,7 @@ inline void twin_types(Backend& g, Backend& c, const std::vector<uint32_t>& kind
         }
         // Q4_K's one-column 8-bit edge: a call of kPlaceValues weights takes the in-place build, one row more takes rows8_1, and the shared rows keep the same bits.
         if (type == quant::GGML_TYPE_Q4_K && std::find(dtypes.begin(), dtypes.end(), Dtype::int8) != dtypes.end()) {
-            const size_t nin = 4096, edge = size_t(gpu_shape::kPlaceValues / nin);
+            const size_t nin = 4096, edge = size_t(gpu_plan::kPlaceValues / nin);
             require(place_build(type, Dtype::int8, nin, edge) && !place_build(type, Dtype::int8, nin, edge + 1), "Q4_K's place rule ends at kPlaceValues");
             const std::vector<uint8_t> w = typed_matrix(type, nin, edge + 1, 4099);
             const std::vector<float> x = row_classes::values(nin, 4097);

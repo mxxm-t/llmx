@@ -67,6 +67,14 @@ using twin_checks::typed_matrix;
 void close(const std::vector<float>& got, const std::vector<float>& want, const std::string& what) { require(twin_checks::f32_close(got, want), what); }
 using twin_checks::same;
 
+// The plan's own answer for a shape were every row live (rocm_row_of): whether an F32 call sits in a staged box, and whether a one-projection Q4_K call sits in a box of the set's tile at its layout.
+static bool staged_box(size_t rows, size_t nin, size_t nout) {
+    return rocm_row_of(gpu_plan::Op::rows_staged, {{(int)quant::GGML_TYPE_F32, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, nout}).pick == gpu_plan::Pick::staged_f32;
+}
+static bool hand_tile(bool lt8, size_t rows, size_t nin, size_t nout) {
+    return rocm_row_of(gpu_plan::Op::prompt_tile, {{(int)quant::GGML_TYPE_Q4_K, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, nout, 1, 0, (uint8_t)(lt8 ? gpu_plan::kLayoutLt8 : 0)}).pick == gpu_plan::Pick::set_tile;
+}
+
 void buffers(Backend& g) {
     const std::vector<float> x = row_classes::values(1000, 1);
     auto d = g.alloc(4000), h = g.alloc(4000, Memory::host_visible);
@@ -511,8 +519,10 @@ void tile_checks(Backend& g) {
     g.relaxed_numerics(true);
     for (const size_t n : {rows - 1, rows}) {
         if (n < 2) continue;
-        rocm_take_launches(g);
+        rocm_take_launches(g), rocm_take_rules(g);
         g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, n, {}, Dtype::f16);
+        const std::map<std::string, size_t> rules = rocm_take_rules(g);
+        require((rules.count("prompt_stand_in:0") ? rules.at("prompt_stand_in:0") : 0u) == (n >= keep ? 1u : 0u), "a BF16 call of " + std::to_string(n) + " rows counts the plan's stand-in row once where it launches the wide tile");
         require(rocm_take_launches(g).count("llmx_bf16_tile_wide") == (n >= keep ? 1u : 0u), "a BF16 call of " + std::to_string(n) + " rows takes the wide tile under relaxed numerics from stand_in_rows_from " + std::to_string(keep));
     }
     const size_t a = keep - 1, b = keep + 8;
@@ -978,7 +988,7 @@ void q4k_repack_in_place(Backend& g) {
             require(std::memcmp(a.data(), b.data(), a.size() * 4) == 0, name + ", member " + std::to_string(i) + ": the default group has the generic bits");
         }
     }
-    // The set's prompt tile has a row a layout: 256 prompt rows of a 4096 x 2048 matrix, which the generic tile runs unsplit, take prompt_tile:1 on lt8 records and prompt_tile:0 on the file's rows, with the same bits.
+    // The set's prompt tile has a row a layout: 256 prompt rows of a 4096 x 2048 matrix, which the generic tile runs unsplit, take prompt_tile:4 on lt8 records and prompt_tile:0 on the file's rows, with the same bits.
     {
         const size_t tin = 2048, tout = 4096, trows = 256;
         const std::vector<uint8_t> wt = typed_matrix(quant::GGML_TYPE_Q4_K, tin, tout, 4104);
@@ -996,7 +1006,7 @@ void q4k_repack_in_place(Backend& g) {
             (void)rocm_take_rules(g);
             g.matmul({quant::GGML_TYPE_Q4_K, {(arm == 0 ? pt : rt).get(), 0}}, {txb.get(), 0}, {ty.get(), 0}, tin, tout, trows, {trun, 1}, Dtype::int8);
             const std::map<std::string, size_t> rules = rocm_take_rules(g);
-            const char* const id = arm == 0 ? "prompt_tile:1" : "prompt_tile:0";
+            const char* const id = arm == 0 ? "prompt_tile:4" : "prompt_tile:0";
             std::string got;
             for (const auto& [rule, n] : rules) got += " " + rule + " x" + std::to_string(n);
             require(rules == std::map<std::string, size_t>{{id, 1}}, std::string("256 prompt rows of ") + (arm == 0 ? "lt8 records" : "file rows") + " take the rule " + id + " alone, got" + (got.empty() ? " none" : got));
@@ -1780,7 +1790,8 @@ void staged_rows_bits(Backend& g) {
             ++cases;
         };
         const std::string staged = "llmx_matmul_rows_staged_" + tname, rows = "llmx_matmul_rows_" + tname;
-        const auto want_staged = [&](size_t n) { return built && (!f32 || gpu_shape::wins(gpu_shape::Pick::staged_f32, {n, nin, sh.nout, 1})); };
+        const auto want_staged = [&](size_t n) { return built && (!f32 || staged_box(n, nin, sh.nout)); };
+        require(staged_box(512, 2048, 1) && !staged_box(513, 2048, 1) && staged_box(192, 2048, 16) && !staged_box(193, 2048, 16) && staged_box(12, 2048, 256) && !staged_box(13, 2048, 256) && !staged_box(255, 2048, 256) && staged_box(256, 2048, 256) && !staged_box(159, 2048, 512) && staged_box(160, 2048, 512) && !staged_box(256, 2304, 256), "the staged rows hold their boxes to the edge");
         std::vector<size_t> ns = {1, 12, 13, 63, 64, 159, 160, 192, 193, 255, 256, 512, 1021, 2048};
         if (sh.nout == 129) { ns.push_back(23); ns.push_back(24); ns.push_back(508); ns.push_back(509); }
         size_t took_exact = 0;
@@ -1798,7 +1809,7 @@ void staged_rows_bits(Backend& g) {
                 took_exact += l.count(rows);
                 check(n, add, what);
             }
-        if (built && f32) require(took_exact > 0, "a " + at + " product outside kWins takes " + rows);
+        if (built && f32) require(took_exact > 0, "a " + at + " product outside kStagedRows takes " + rows);
         // A ragged buffer ending right at the last row checks both sides of each F32 switch edge with no trailing padding.
         if (f32 && sh.nout == 129)
             for (size_t n : {size_t(23), size_t(24), size_t(508), size_t(509)}) {
@@ -1906,7 +1917,7 @@ void nvfp4_scales(Backend& g, Backend& c) {
     profile.prompt_rows_below = keep;
 }
 
-// By default the gfx906 set's Q4_K tile gives the generic 8-bit tile's bits over a model's shapes, both adds and the tall build's calls, on both sides of gpu_shape::hand_tile's edges.
+// By default the gfx906 set's Q4_K tile gives the generic 8-bit tile's bits over a model's shapes, both adds and the tall build's calls, on both sides of hand_tile's edges.
 // Fewer than 16 rows, a split call, a group or a shape hand_tile does not name runs the generic tile by default; every other 64-output or tall call takes the gfx906 tile.
 void set_tile(Backend& g) {
     const bool gfx906 = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0;
@@ -1949,7 +1960,7 @@ void set_tile(Backend& g) {
                 else if (gfx906 && tiled && split) {
                     require(!ran && (has(tl, "llmx_q4_k_tile8") || has(tl, "llmx_q4_k_tile8_tall")), cell + ": a split call runs the generic tile by default");
                     ++routed;
-                } else if (gfx906 && tiled && gpu_shape::hand_tile(false, 1, rows, s.nin, s.nout)) {
+                } else if (gfx906 && tiled && hand_tile(false, rows, s.nin, s.nout)) {
                     require(ran && !has(tl, "llmx_q4_k_tile8") && !has(tl, "llmx_q4_k_tile8_tall"), cell + ": the default takes the gfx906 tile in place of the generic tile");
                     took += ran;
                 } else if (gfx906 && tiled) {
@@ -2031,7 +2042,7 @@ void set_tile(Backend& g) {
                     const bool ran = count(tl, "llmx_q4_kt_tile8_gfx906") > 0;
                     const bool tiled = count(gl, "llmx_q4_kt_tile8") > 0, split = count(gl, "llmx_tile_reduce") > 0;
                     if (rows < 16 || split || !gfx906) require(!ran, cell + ": the call runs the generic tiles by default");
-                    else if (tiled && gpu_shape::hand_tile(true, 1, rows, nin, nouts[i])) {
+                    else if (tiled && hand_tile(true, rows, nin, nouts[i])) {
                         require(ran && !count(tl, "llmx_q4_kt_tile8") && !count(tl, "llmx_q4_k_tile8_gfx906"), cell + ": the default takes the gfx906 lt8 tile in place of the generic lt8 tile");
                         ++lt8_took;
                     } else if (tiled) {
@@ -2058,8 +2069,8 @@ void set_tile(Backend& g) {
             // The generic group already launches a call for each layout at the group's split, so each call is the one-projection call hand_tile timed.
             const bool whole = gfx906 && !count(gl, "llmx_tile_reduce");
             const size_t lt8_tiles = count(gl, "llmx_q4_kt_tile8"), file_tiles = count(gl, "llmx_q4_k_tile8") + count(gl, "llmx_q4_k_tile8_tall");
-            const bool hand_lt8 = whole && lt8_tiles && gpu_shape::hand_tile(true, 1, rows, nin, nouts[0]);
-            const bool hand_file = whole && file_tiles && gpu_shape::hand_tile(false, 1, rows, nin, nouts[1]);
+            const bool hand_lt8 = whole && lt8_tiles && hand_tile(true, rows, nin, nouts[0]);
+            const bool hand_file = whole && file_tiles && hand_tile(false, rows, nin, nouts[1]);
             require(count(tl, "llmx_q4_kt_tile8_gfx906") == size_t(hand_lt8) && count(tl, "llmx_q4_kt_tile8") == (hand_lt8 ? size_t(0) : lt8_tiles), cell + ": the repacked call takes the gfx906 lt8 tile where hand_tile names its shape alone");
             require(count(tl, "llmx_q4_k_tile8_gfx906") == size_t(hand_file) && count(tl, "llmx_q4_k_tile8") + count(tl, "llmx_q4_k_tile8_tall") == (hand_file ? size_t(0) : file_tiles),
                     cell + ": the file-row call takes the gfx906 tile where hand_tile names its shape alone");
@@ -7948,9 +7959,10 @@ void rel_lanes_order(Backend& g, size_t n) {
             };
             call(0, hist);
             g.sync();
-            rocm_take_launches(g);
+            rocm_take_launches(g), rocm_take_rules(g);
             call(hist, 1);
             const auto ran = rocm_take_launches(g);
+            require(rocm_take_rules(g).count("attention_lanes:0") == (relaxed ? 1u : 0u), "the plan's lanes row takes a decode row of " + std::to_string(n) + " keys under relaxed numerics alone");
             const std::string base = "llmx_attention_rel_lanes_g" + std::to_string(G), at = std::to_string(G) + " heads a kv head under " + (relaxed ? "relaxed" : "default") + " numerics";
             require(ran.count(relaxed ? base + "_wide" : base) == 1 && !ran.count(relaxed ? base : base + "_wide"), "a decode row of " + std::to_string(n) + " keys at " + at + " runs " + (relaxed ? base + "_wide" : base));
             const std::vector<float> got = read(g, *o, HD);

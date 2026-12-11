@@ -825,13 +825,13 @@ public:
     }
     // Each buffer as hipMalloc takes it (alloc_bytes), so a weight's fit counts its pages, a matrix a load repacks at its layout's bytes (repack_matrix).
     size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool repack) const override {
-        const uint8_t id = repack ? repack_layout(type, nin, rows) : 0;
+        const uint8_t id = repack ? layout_of(repack_layout(type, nin, rows)) : 0;
         if (id == kCopyBF16) return size_add(alloc_bytes(bytes), alloc_bytes(size_mul(size_mul(nin, rows), 2)));
         return id ? alloc_bytes(layout_bytes(id, nin, rows)) : allocation_bytes(bytes);
     }
     // The record layouts a repack writes, by the id a buffer records: bytes a row's 256-value superblock, the rows its records group and the name errors give; 0 is the file's Q4_K rows.
     // A further layout adds its id here, its row in kRepackRows, its pack kernel in pack_matrix and its builds' check in rows_launch and tile.
-    static constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2;  // kCopyBF16 is no layout: F32 rows with a BF16 copy beside them (copy_half)
+    static constexpr uint8_t kLayoutLt8 = gpu_plan::kLayoutLt8, kCopyBF16 = gpu_plan::kCopyBF16;  // kCopyBF16 is no layout: F32 rows with a BF16 copy beside them (copy_half)
     static size_t layout_record(uint8_t id) { return id == kLayoutLt8 ? 148 : 144; }
     static size_t layout_rows_group(uint8_t id) { return id == kLayoutLt8 ? 8 : 1; }
     static const char* layout_name(uint8_t id) { return id == kLayoutLt8 ? "lt8" : "file rows"; }
@@ -839,12 +839,20 @@ public:
         const size_t g = layout_rows_group(id);
         return size_mul((rows + g - 1) / g * g, nin / 256 * layout_record(id));
     }
-    // The layout a load repacks a marked matrix into, 0 where it keeps the file's rows: the repack table's row for an int8 run that keeps copies, where a live row of the prompt tile's or the route's table reads that layout.
-    uint8_t repack_layout(uint32_t type, size_t nin, size_t rows) const {
+    // The repack table's row for a marked matrix of an int8 run that keeps copies, where a live row of another table reads the row's layout (reads_layout_); no row keeps the file's rows.
+    // It counts nothing, as a fit's estimate asks it too: repack_matrix counts the row once it schedules the repack.
+    gpu_plan::Choice repack_layout(uint32_t type, size_t nin, size_t rows) const {
         const gpu_plan::Choice c = gpu_plan::repack(kRepackRows, live_[(size_t)gpu_plan::Op::repack], {{(int)type, kAnyT, kAnyT}, rows, nin, 1, 1, (uint8_t)(run_dtype_ == Dtype::int8 && copies_ ? gpu_plan::kInt8 : 0)});
-        const uint8_t id = c.rule == 0xff ? 0 : kRepackRows[c.rule].layout;
-        if (!id || !(gpu_plan::reads(kSetTileRows, live_[(size_t)gpu_plan::Op::prompt_tile], id) || gpu_plan::reads(kRouteRows, live_[(size_t)gpu_plan::Op::moe_route], id))) return 0;
-        return ++ruled_[(size_t)gpu_plan::Op::repack][c.rule], id;
+        return c.rule != 0xff && (reads_layout_ >> kRepackRows[c.rule].layout & 1) ? c : gpu_plan::Choice{};
+    }
+    static uint8_t layout_of(const gpu_plan::Choice& c) { return c.rule == 0xff ? 0 : kRepackRows[c.rule].layout; }
+    // The row of an op's table that holds a call were every row live, which the tests ask where a rule's edges lie.
+    static gpu_plan::Choice row_of(gpu_plan::Op op, const gpu_plan::Call& c) {
+        gpu_plan::Choice ch;
+        tables([&](gpu_plan::Op o, const auto& rows) {
+            if (o == op) ch = gpu_plan::plan(rows, ~0ull, c);
+        });
+        return ch;
     }
 private:
     Dtype run_dtype_ = Dtype::f16;   // set_run_dtype's, which repack_layout reads
@@ -853,13 +861,14 @@ public:
     // A load's repack of a whole product matrix in place, once its rows are whole: at once for a written matrix, or at the write that completes a streamed upload (wrote).
     // A host buffer or a matrix sharing its buffer keeps the file's rows, and so does a device out of memory at the pack.
     bool repack_matrix(WeightView weight, size_t nin, size_t rows) override {
-        const uint8_t id = weight.data.buffer ? repack_layout(weight.type, nin, rows) : 0;
+        const gpu_plan::Choice row = weight.data.buffer ? repack_layout(weight.type, nin, rows) : gpu_plan::Choice{};
+        const uint8_t id = layout_of(row);
         if (!id) return false;
         GpuBuffer<Api>& b = const_cast<GpuBuffer<Api>&>(as_gpu<Api>(*weight.data.buffer));
         const uint8_t had = b.layout ? b.layout : b.half ? kCopyBF16 : b.pending;
         if (had) return had == id && b.layout_rows == rows && b.layout_nin == nin && !weight.data.offset;
         if (b.host_ptr() || weight.data.offset || b.size() != quant::row_bytes(weight.type, nin, rows)) return false;
-        b.pending = id, b.layout_rows = rows, b.layout_nin = nin;
+        b.pending = id, b.layout_rows = rows, b.layout_nin = nin, ++ruled_[(size_t)gpu_plan::Op::repack][row.rule];
         return b.tracks || pack_matrix(b);
     }
     // The pack of a marked matrix's whole file rows on the same stream as their upload: the records go to fresh memory and take the buffer's place, the file's rows freed behind the pack.
@@ -3435,8 +3444,9 @@ public:
             if ((heads / kv_heads) % d == 0) gq = d;
         if (D != 128 || R > 16) gq = 1;
         // The grid depth is the most key parts a narrow row takes (gpu_shape::rel_lane_parts in the lanes build, else rel_parts).
-        // The lanes builds run 256-thread blocks; --numerics relaxed takes the _wide builds, whose 512 threads and fewer parts sum in another order (docs/PRECISION.md).
-        const unsigned lane_threads = relaxed_ ? gpu_shape::kRelLaneWideThreads : gpu_shape::kRelLaneThreads;
+        // The lanes builds run 256-thread blocks; the plan's lanes row, live under --numerics relaxed, takes the _wide builds, whose 512 threads and fewer parts sum in another order (docs/PRECISION.md).
+        const bool wide_lanes = gq > 1 && plan(gpu_plan::Op::attention_lanes, kLaneRows, {}).pick == gpu_plan::Pick::rel_lanes_wide;
+        const unsigned lane_threads = wide_lanes ? gpu_shape::kRelLaneWideThreads : gpu_shape::kRelLaneThreads;
         size_t most = 1;
         for (size_t i = 0; i < n_views; ++i) {
             const size_t nq = tab[7 * i + 1], end = size_add(tab[7 * i + 2], nq);
@@ -3487,7 +3497,7 @@ public:
             Args args(o, f32(q), f32(rel), f32(table), f32(sink), a, nv, hh, kvh, dd, nr, ex, wn, scale, tr, gp, gs, ghs, store, t.q, t.d, t.s, t.level, t.map, t.major, pp, cp, u32(g0));
             // Only the one-head instance takes the clip (the lanes builds never clip); a group of three or four heads takes its lanes build, ring or pooled keys alike.
             if (gq == 1) args.put(cq), args.put(cr), args.put(cs), args.put(clip_in ? clip.q_limit : 0.0f), args.put(clip.rel_limit);
-            const Kernel lanes = gq == 3 ? (relaxed_ ? kAttentionRelLanesG3Wide : kAttentionRelLanesG3) : (relaxed_ ? kAttentionRelLanesG4Wide : kAttentionRelLanesG4);
+            const Kernel lanes = gq == 3 ? (wide_lanes ? kAttentionRelLanesG3Wide : kAttentionRelLanesG3) : (wide_lanes ? kAttentionRelLanesG4Wide : kAttentionRelLanesG4);
             launch(gq == 1 ? kAttentionRelSink : lanes, u32(std::min(slice, rows - g0)), u32(heads / gq), args, u32(most), gq == 1 ? kThreads : lane_threads);
         }
         // A row chunk a workgroup beside the row's column blocks, at most kStoreChunks, so a prompt's rows store in parallel; a ring moving to another slot copies every row, chunked as those.
@@ -5981,8 +5991,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         float* y = f32(Y);
         unsigned long long ni = nin, no = nout;
         int add = accumulate;
-        const Kernel tile = prompt_tile(kinds, weight, w, x, nin, nbatch, runs, dtype);
-        if (tile != kKernels) return half_product(kinds, tile, weight, w, x, y, nin, nout, nbatch, add, runs, !as_gpu<Api>(*X.buffer).host_ptr());
+        gpu_plan::Choice stood;
+        const Kernel tile = prompt_tile(kinds, weight, w, x, nin, nbatch, runs, dtype, &stood);
+        if (tile != kKernels) return took(gpu_plan::Op::prompt_stand_in, stood), half_product(kinds, tile, weight, w, x, y, nin, nout, nbatch, add, runs, !as_gpu<Api>(*X.buffer).host_ptr());
         if (on_columns(kinds, nbatch, nin)) {
             const Proj one[1] = {{w, y, nout}};
             exact_columns(kinds, one, 1, x, nin, nbatch, add, &weight);
@@ -6000,9 +6011,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         // Every product here reads F32 activations, whatever dtype was asked for.
         record_matrix_path(MatrixPath::f32);
     }
-    // The tile a call's prompt rows take outside the F32 class, on whole steps of 32 values (half_product), however few share the call, or kKernels where they take none, as generated rows do.
-    // That is the BF16 tile at bf16, the half tile at f16 and int8, else the type's wide tile on F32 inputs whose weight asks for it (WeightView::wide) or standing in for a 16-bit tile the module lacks (BF16 on HIP and CUDA below sm_80).
-    Kernel prompt_tile(const TypeKernels& kinds, const WeightView& weight, const uint8_t* w, const float* x, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) const {
+    // The tile a call's prompt rows take outside the F32 class, on whole steps of 32 values (half_product), or kKernels where they take none; a fit asks it too, so the launching product counts `row` (took).
+    // That is the BF16 tile at bf16, the half tile at f16 and int8, else the type's wide tile on F32 inputs whose weight asks for it (WeightView::wide) or as the plan's stand-in row for a 16-bit tile the module lacks.
+    Kernel prompt_tile(const TypeKernels& kinds, const WeightView& weight, const uint8_t* w, const float* x, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype, gpu_plan::Choice* row = nullptr) const {
         // At bf16 one row takes the decode columns' kernel too, so a row's bits never depend on how many rows its call has; a prompt's one-row tail takes its run's tile.
         const bool one = nbatch == 1 && dtype == Dtype::bf16 && kinds.brain == kBF16TileBF16 && kernels_[kBF16Cols1];
         if ((nbatch < 2 && generated_rows(nbatch, runs) && !one) || dtype == Dtype::f32 || nin % 32 || ((uintptr_t)w | (uintptr_t)x) % 16) return kKernels;
@@ -6011,10 +6022,17 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         // A stand-in takes the prompts whose extent reaches the profile's stand_in_rows_from, below which the exact product is faster (half_product); a call without runs counts as one prompt.
         size_t reach = runs.n ? 0 : nbatch;
         for (size_t r = 0; r < runs.n; ++r) reach = std::max(reach, runs.runs[r].extent);
-        if (tile != kKernels ? (!relaxed_ || reach < dev_.profile.stand_in_rows_from) : !weight.wide) return kKernels;
-        return kinds.wide != kKernels && kernels_[kinds.wide] ? kinds.wide : kKernels;
+        if (tile != kKernels ? reach < dev_.profile.stand_in_rows_from : !weight.wide) return kKernels;
+        if (kinds.wide == kKernels || !kernels_[kinds.wide]) return kKernels;
+        // A weight that asks for the wide tile takes it; a stand-in is the plan's row, live under --numerics relaxed.
+        if (tile == kKernels) return kinds.wide;
+        const gpu_plan::Choice ch = gpu_plan::plan(kStandInRows, live_[(size_t)gpu_plan::Op::prompt_stand_in], {{(int)weight.type, kAnyT, kAnyT}, reach, nin});
+        if (ch.pick != gpu_plan::Pick::wide_stand_in) return kKernels;
+        if (row) *row = ch;
+        return kinds.wide;
     }
-    // A blocked exact product's launch: the type's staged build where it is loaded, the width is kStagedWidth, the rows are 16-byte aligned, every byte offset fits 31 bits and F32 sits in kWins, else exact_rows; both give the same bits.
+    // A blocked exact product's launch: the type's staged build where it is loaded, the width is kStagedWidth, the rows are 16-byte aligned, every byte offset fits 31 bits and F32 sits in a row of kStagedRows, else exact_rows.
+    // Both give the same bits.
     void rows_launch(const TypeKernels& kinds, const WeightView& weight, const uint8_t* w, const float* x, float* y, unsigned long long nin, unsigned long long nout, unsigned long long nrows, int add) {
         Args args(w, x, y, nin, nout, nrows, add);
         put_scales(args, kinds, weight);
@@ -7045,26 +7063,35 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     void relaxed_numerics(bool on) override { relaxed_ = on, plan_rows(); }
     // The plan's rows, a table an op (kernel_plan.hpp); a needed kernel is written as its id plus one, and each box's measurement is in docs/DEVICE-TUNING.md (Regime table).
     static constexpr int kAnyT = gpu_plan::kAnyType, kF32T = (int)quant::GGML_TYPE_F32, kQ8T = (int)quant::GGML_TYPE_Q8_0, kQ4KT = (int)quant::GGML_TYPE_Q4_K, kQ6KT = (int)quant::GGML_TYPE_Q6_K;
+    // Q4_K's in-place one-column 8-bit rows, by the matrix's weights.
     static constexpr gpu_plan::Row kPlaceRows[] = {
-        {gpu_plan::Pick::q4_k_place, {kQ4KT, kAnyT, kAnyT}, {}, 0, 0, 0, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::place_box},
+        {gpu_plan::Pick::q4_k_place, {kQ4KT, kAnyT, kAnyT}, {}, 0, 0, 0, {}, {}, {}, {}, {0, gpu_plan::kPlaceValues}},
     };
+    // F32's 2048-wide staged rows in the boxes where they beat exact_rows; the band between them loses up to 24%.
     static constexpr gpu_plan::Row kStagedRows[] = {
-        {gpu_plan::Pick::staged_f32, {kF32T, kAnyT, kAnyT}, {}, 0, 0, 0, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::staged_box},
+        {gpu_plan::Pick::staged_f32, {kF32T, kAnyT, kAnyT}, {}, 0, 0, 0, {0, 512}, {2048, 2048}, {}, {}, {}, {0, 3072}},
+        {gpu_plan::Pick::staged_f32, {kF32T, kAnyT, kAnyT}, {}, 0, 0, 0, {}, {2048, 2048}, {0, 256}, {}, {}, {65536, ~0ull}},
+        {gpu_plan::Pick::staged_f32, {kF32T, kAnyT, kAnyT}, {}, 0, 0, 0, {}, {2048, 2048}, {257, ~0ull}, {}, {}, {81920, ~0ull}},
     };
-    // The gfx906 set's Q4_K prompt tile over file rows and over lt8 records, a call's columns being its projections.
+    // The gfx906 set's Q4_K prompt tile for one projection, where it timed faster than the generic 8-bit tile: four boxes of file rows, then two of lt8 records (docs/DEVICE-TUNING.md, gfx906 kernel set).
+    // A group stays generic, as the set launches once a projection, and a group mixing layouts runs a call a layout anyway, each of one projection.
     static constexpr gpu_plan::Row kSetTileRows[] = {
-        {gpu_plan::Pick::set_tile, {kQ4KT, kAnyT, kAnyT}, {kQ4KTile8Gfx906 + 1}, gpu_plan::kSetModule, 0, 0, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::set_tile_file},
-        {gpu_plan::Pick::set_tile, {kQ4KT, kAnyT, kAnyT}, {kQ4KTTile8Gfx906 + 1}, gpu_plan::kSetModule, 0, 0, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::set_tile_lt8, kLayoutLt8},
+        {gpu_plan::Pick::set_tile, {kQ4KT, kAnyT, kAnyT}, {kQ4KTile8Gfx906 + 1}, gpu_plan::kSetModule, 0, 0, {64, ~0ull}, {0, 2048}, {4096, ~0ull}, {1, 1}},
+        {gpu_plan::Pick::set_tile, {kQ4KT, kAnyT, kAnyT}, {kQ4KTile8Gfx906 + 1}, gpu_plan::kSetModule, 0, 0, {128, ~0ull}, {0, 2048}, {1024, 4095}, {1, 1}},
+        {gpu_plan::Pick::set_tile, {kQ4KT, kAnyT, kAnyT}, {kQ4KTile8Gfx906 + 1}, gpu_plan::kSetModule, 0, 0, {128, 1023}, {0, 2048}, {0, 1023}, {1, 1}},
+        {gpu_plan::Pick::set_tile, {kQ4KT, kAnyT, kAnyT}, {kQ4KTile8Gfx906 + 1}, gpu_plan::kSetModule, 0, 0, {0, 1024}, {2049, 5120}, {4096, ~0ull}, {1, 1}, {0, 1ull << 25}},
+        {gpu_plan::Pick::set_tile, {kQ4KT, kAnyT, kAnyT}, {kQ4KTTile8Gfx906 + 1}, gpu_plan::kSetModule, 0, 0, {0, 512}, {0, 2048}, {}, {1, 1}, {}, {}, gpu_plan::Tier::bits, nullptr, kLayoutLt8},
+        {gpu_plan::Pick::set_tile, {kQ4KT, kAnyT, kAnyT}, {kQ4KTTile8Gfx906 + 1}, gpu_plan::kSetModule, 0, 0, {}, {0, 2048}, {1024, ~0ull}, {1, 1}, {}, {0, (1ull << 23) - 1}, gpu_plan::Tier::bits, nullptr, kLayoutLt8},
     };
     // What an int8 run that keeps copies repacks at load, a call's rows being the matrix's.
     // A Q4_K matrix goes into lt8 where the gfx906 set's code objects hold the pack and every lt8 build, and an F32 router or row gate of the route_bf16 box into rows with a BF16 copy.
     static constexpr gpu_plan::Row kRepackRows[] = {
-        {gpu_plan::Pick::lt8_repack, {kQ4KT, kAnyT, kAnyT}, {kPackQ4KTile8 + 1, kRowsQ4KTile8 + 1, kTileQ4KT8 + 1, kRowsQ4KT8x1 + 1, kRowsQ4KT8x2 + 1, kRowsQ4KT8x4 + 1, kRowsQ4KT8x8 + 1, kRowsQ4KT8x16 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::lt8_whole, kLayoutLt8},
-        {gpu_plan::Pick::bf16_copy, {kF32T, kAnyT, kAnyT}, {kPackBF16Exact + 1}, 0, gpu_plan::kInt8, gpu_plan::kInt8, {}, {gpu_shape::kRouteBF16In, gpu_shape::kRouteBF16In}, {}, {}, gpu_plan::Tier::bits, gpu_plan::route_copy_rows, kCopyBF16},
+        {gpu_plan::Pick::lt8_repack, {kQ4KT, kAnyT, kAnyT}, {kPackQ4KTile8 + 1, kRowsQ4KTile8 + 1, kTileQ4KT8 + 1, kRowsQ4KT8x1 + 1, kRowsQ4KT8x2 + 1, kRowsQ4KT8x4 + 1, kRowsQ4KT8x8 + 1, kRowsQ4KT8x16 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::lt8_whole, kLayoutLt8},
+        {gpu_plan::Pick::bf16_copy, {kF32T, kAnyT, kAnyT}, {kPackBF16Exact + 1}, 0, gpu_plan::kInt8, gpu_plan::kInt8, {}, {gpu_plan::kRouteBF16In, gpu_plan::kRouteBF16In}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::route_copy_rows, kCopyBF16},
     };
     // The step's route by its router's and row gate's types: one row of 256 experts, and in the measured box the same build over BF16 copies a load kept.
     static constexpr gpu_plan::Row kRouteRows[] = {
-        {gpu_plan::Pick::route_bf16, {kF32T, kF32T, kAnyT}, {kMoeStepRouteJ4 + 1, kMoeStepRouteJ4BF16 + 1, kPackBF16Exact + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, 0, 0, {1, 1}, {gpu_shape::kRouteBF16In, gpu_shape::kRouteBF16In}, {gpu_shape::kRouteBF16Experts, gpu_shape::kRouteBF16Experts}, {}, gpu_plan::Tier::bits, nullptr, kCopyBF16},
+        {gpu_plan::Pick::route_bf16, {kF32T, kF32T, kAnyT}, {kMoeStepRouteJ4 + 1, kMoeStepRouteJ4BF16 + 1, kPackBF16Exact + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, 0, 0, {1, 1}, {gpu_plan::kRouteBF16In, gpu_plan::kRouteBF16In}, {gpu_plan::kRouteBF16Experts, gpu_plan::kRouteBF16Experts}, {}, {}, {}, gpu_plan::Tier::bits, nullptr, kCopyBF16},
         {gpu_plan::Pick::moe_route_j4, {kF32T, kF32T, kAnyT}, {kMoeStepRouteJ4 + 1}, 0, 0, 0, {1, 1}, {}, {256, 256}},
     };
     // The step's gate and up by the experts', the shared gate's and the shared up's types.
@@ -7087,13 +7114,13 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     };
     // A hyper-connection mix of generated rows by its down type, its rows the streams, its width the dim, its outputs the low rank and its columns the rows of one launch; the three builds come and go together.
     static constexpr gpu_plan::Row kHcMixRows[] = {
-        {gpu_plan::Pick::hc_wide_q8, {kQ8T, kAnyT, kAnyT}, {kHcMixQ8 + 1, kHcMixQ8C + 1, kHcWidePrep + 1, kHcWideInjg + 1, kHcWideDown + 1, kHcWideUpMix + 1}, 0, gpu_plan::kInject, gpu_plan::kInject, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {gpu_shape::kHcQ8WideFrom, gpu_shape::kHcQ8Rows}, gpu_plan::Tier::bits, gpu_plan::hc_grid},
-        {gpu_plan::Pick::hc_mix_q8c, {kQ8T, kAnyT, kAnyT}, {kHcMixQ8 + 1, kHcMixQ8C + 1}, 0, gpu_plan::kInject, gpu_plan::kInject, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {2, gpu_shape::kHcQ8Rows}, gpu_plan::Tier::bits, gpu_plan::hc_grid},
-        {gpu_plan::Pick::hc_mix_q8, {kQ8T, kAnyT, kAnyT}, {kHcMixQ8 + 1, kHcMixQ8C + 1}, 0, gpu_plan::kInject, gpu_plan::kInject, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {1, 1}, gpu_plan::Tier::bits, gpu_plan::hc_grid},
+        {gpu_plan::Pick::hc_wide_q8, {kQ8T, kAnyT, kAnyT}, {kHcMixQ8 + 1, kHcMixQ8C + 1, kHcWidePrep + 1, kHcWideInjg + 1, kHcWideDown + 1, kHcWideUpMix + 1}, 0, gpu_plan::kInject, gpu_plan::kInject, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {gpu_shape::kHcQ8WideFrom, gpu_shape::kHcQ8Rows}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_grid},
+        {gpu_plan::Pick::hc_mix_q8c, {kQ8T, kAnyT, kAnyT}, {kHcMixQ8 + 1, kHcMixQ8C + 1}, 0, gpu_plan::kInject, gpu_plan::kInject, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {2, gpu_shape::kHcQ8Rows}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_grid},
+        {gpu_plan::Pick::hc_mix_q8, {kQ8T, kAnyT, kAnyT}, {kHcMixQ8 + 1, kHcMixQ8C + 1}, 0, gpu_plan::kInject, gpu_plan::kInject, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {1, 1}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_grid},
     };
     // The join a one-column Q8_0 mix runs in its stream blocks.
     static constexpr gpu_plan::Row kHcJoinRows[] = {
-        {gpu_plan::Pick::hc_join_q8, {kQ8T, kAnyT, kAnyT}, {kHcMixQ8 + 1, kHcMixQ8C + 1, kHcJoinQ8 + 1}, 0, gpu_plan::kInject, gpu_plan::kInject, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {1, 1}, gpu_plan::Tier::bits, gpu_plan::hc_join_grid},
+        {gpu_plan::Pick::hc_join_q8, {kQ8T, kAnyT, kAnyT}, {kHcMixQ8 + 1, kHcMixQ8C + 1, kHcJoinQ8 + 1}, 0, gpu_plan::kInject, gpu_plan::kInject, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {1, 1}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_join_grid},
     };
     // The selection several blocks share, from the device profile's count on (select_kv).
     static constexpr gpu_plan::Row kSelectKvRows[] = {
@@ -7112,31 +7139,49 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kDenseGroupRows[] = {
         {gpu_plan::Pick::group_bf16, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kMatmulGroupBF16 + 1}, 0, 0, 0, {1, 1}},
     };
-    // A table's live rows, a bit each: none under --kernels generic, the rows of the same bits unless --numerics relaxed, and those whose modules, wave size and kernels this backend has.
-    template <size_t N>
-    void plan_rows(gpu_plan::Op op, const gpu_plan::Row (&rows)[N]) {
-        uint64_t live = 0;
-        for (size_t i = 0; i < N && !generic_; ++i) {
-            const gpu_plan::Row& r = rows[i];
-            bool ok = (r.tier == gpu_plan::Tier::bits || relaxed_) && (!(r.needs & gpu_plan::kWave64) || dev_.caps.subgroup_size == 64) && (!(r.needs & gpu_plan::kDotModule) || dot_module_) &&
-                      (!(r.needs & gpu_plan::kTileModule) || tile_module_) && (!(r.needs & gpu_plan::kSetModule) || set_module_);
-            for (const uint16_t k : r.need_kernels) ok = ok && (!k || kernels_[k - 1]);
-            if (ok) live |= 1ull << i;
-        }
-        live_[(size_t)op] = live;
+    // The rows --numerics relaxed adds, each another order of the family's sums held to its budget (docs/PRECISION.md, 9b): attention's lanes in the _wide builds, and the wide prompt tile standing in for a 16-bit tile the module lacks.
+    static constexpr gpu_plan::Row kLaneRows[] = {
+        {gpu_plan::Pick::rel_lanes_wide, {kAnyT, kAnyT, kAnyT}, {kAttentionRelLanesG3Wide + 1, kAttentionRelLanesG4Wide + 1}, 0, 0, 0, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::by_hand},
+    };
+    static constexpr gpu_plan::Row kStandInRows[] = {
+        {gpu_plan::Pick::wide_stand_in, {kAnyT, kAnyT, kAnyT}, {}, 0, 0, 0, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::wide_tile},
+    };
+    // Every table with its op, the one list plan_rows and row_of walk.
+    template <class F>
+    static void tables(F&& f) {
+        f(gpu_plan::Op::rows_place, kPlaceRows), f(gpu_plan::Op::rows_staged, kStagedRows), f(gpu_plan::Op::prompt_tile, kSetTileRows), f(gpu_plan::Op::repack, kRepackRows);
+        f(gpu_plan::Op::moe_route, kRouteRows), f(gpu_plan::Op::moe_up, kStepUpRows), f(gpu_plan::Op::moe_down, kStepDownRows), f(gpu_plan::Op::moe_grouped, kStepGroupRows);
+        f(gpu_plan::Op::attention_tile, kAttentionRows), f(gpu_plan::Op::hyper_mix, kHcMixRows), f(gpu_plan::Op::hyper_join, kHcJoinRows), f(gpu_plan::Op::select_kv, kSelectKvRows);
+        f(gpu_plan::Op::index_scores, kIndexScoreRows), f(gpu_plan::Op::dense_columns, kColumnRows), f(gpu_plan::Op::dense_group, kDenseGroupRows), f(gpu_plan::Op::attention_lanes, kLaneRows);
+        f(gpu_plan::Op::prompt_stand_in, kStandInRows);
     }
+    static_assert(gpu_plan::sound(kPlaceRows) && gpu_plan::sound(kStagedRows) && gpu_plan::sound(kSetTileRows) && gpu_plan::sound(kRepackRows) && gpu_plan::sound(kRouteRows) && gpu_plan::sound(kStepUpRows) && gpu_plan::sound(kStepDownRows) && gpu_plan::sound(kStepGroupRows) && gpu_plan::sound(kAttentionRows) && gpu_plan::sound(kHcMixRows) && gpu_plan::sound(kHcJoinRows) && gpu_plan::sound(kSelectKvRows) && gpu_plan::sound(kIndexScoreRows) && gpu_plan::sound(kColumnRows) && gpu_plan::sound(kDenseGroupRows) && gpu_plan::sound(kLaneRows) && gpu_plan::sound(kStandInRows));
+    // Each table's live rows, a bit each, among those whose modules, wave size and kernels this backend has: the rows of the family's bits unless --kernels generic, and the rows of another order under --numerics relaxed.
+    // reads_layout_ takes a bit for each layout a live row outside the repack table reads, without which no load writes that layout.
     void plan_rows() {
-        plan_rows(gpu_plan::Op::rows_place, kPlaceRows), plan_rows(gpu_plan::Op::rows_staged, kStagedRows), plan_rows(gpu_plan::Op::prompt_tile, kSetTileRows);
-        plan_rows(gpu_plan::Op::repack, kRepackRows), plan_rows(gpu_plan::Op::moe_route, kRouteRows), plan_rows(gpu_plan::Op::moe_up, kStepUpRows);
-        plan_rows(gpu_plan::Op::moe_down, kStepDownRows), plan_rows(gpu_plan::Op::moe_grouped, kStepGroupRows), plan_rows(gpu_plan::Op::attention_tile, kAttentionRows);
-        plan_rows(gpu_plan::Op::hyper_mix, kHcMixRows), plan_rows(gpu_plan::Op::hyper_join, kHcJoinRows), plan_rows(gpu_plan::Op::select_kv, kSelectKvRows);
-        plan_rows(gpu_plan::Op::index_scores, kIndexScoreRows), plan_rows(gpu_plan::Op::dense_columns, kColumnRows), plan_rows(gpu_plan::Op::dense_group, kDenseGroupRows);
+        reads_layout_ = 0;
+        tables([&](gpu_plan::Op op, const auto& rows) {
+            uint64_t live = 0;
+            for (size_t i = 0; i < std::size(rows); ++i) {
+                const gpu_plan::Row& r = rows[i];
+                bool ok = (r.tier == gpu_plan::Tier::bits ? !generic_ : relaxed_) && (!(r.needs & gpu_plan::kWave64) || dev_.caps.subgroup_size == 64) && (!(r.needs & gpu_plan::kDotModule) || dot_module_) &&
+                          (!(r.needs & gpu_plan::kTileModule) || tile_module_) && (!(r.needs & gpu_plan::kSetModule) || set_module_);
+                for (const uint16_t k : r.need_kernels) ok = ok && (!k || kernels_[k - 1]);
+                if (!ok) continue;
+                live |= 1ull << i;
+                if (op != gpu_plan::Op::repack) reads_layout_ |= 1u << r.layout;
+            }
+            live_[(size_t)op] = live;
+        });
     }
     template <size_t N>
     gpu_plan::Choice plan(gpu_plan::Op op, const gpu_plan::Row (&rows)[N], const gpu_plan::Call& c) const {
-        static_assert(N <= gpu_plan::kRuleRows);
-        const gpu_plan::Choice ch = gpu_plan::plan(rows, live_[(size_t)op], c);
-        if (ch.rule != 0xff) ++ruled_[(size_t)op][ch.rule];
+        return took(op, gpu_plan::plan(rows, live_[(size_t)op], c));
+    }
+    // Counts the row that took a call and keeps it for the kernels held next (Held::rule).
+    gpu_plan::Choice took(gpu_plan::Op op, gpu_plan::Choice ch) const {
+        picked_ = ch.rule == 0xff ? 0 : (uint8_t)((size_t)op * gpu_plan::kRuleRows + ch.rule + 1);
+        if (picked_) ++ruled_[(size_t)op][ch.rule];
         return ch;
     }
     // The expert-grouped step's choice, which fused_step and moe_step both ask: the type of the experts' gate and down, of the shared expert's three and of the router and row gate where each group agrees.
@@ -7164,7 +7209,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             set_said_ |= 1u << kind;
             return false;
         }
-        // A shape the set's tile does not win is the generic tile's by choice, not a fallback (gpu_shape::hand_tile).
+        // A shape the set's tile does not win is the generic tile's by choice, not a fallback (kSetTileRows).
         if (plan(gpu_plan::Op::prompt_tile, kSetTileRows, {{kQ4KT, kAnyT, kAnyT}, rows, nblk * 32, widest, nproj, 0, (uint8_t)(lt8 ? kLayoutLt8 : 0)}).pick != gpu_plan::Pick::set_tile) return false;
         // -0 starts a sum the tile writes whole, as the generic tile's does.
         const unsigned tinit = add ? 0u : 0x80000000u;
@@ -7615,6 +7660,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         bool head = false;   // a kernel of the output head's products (matmul_logits)
         bool alone = false;   // a kernel whose arguments carry a decode position, which a run never holds (positional)
         bool pass = false;    // a copy of pass values into places no earlier operation of the submission reads, which a flush under runs issues first (pass_arg)
+        uint8_t rule = 0;     // a kernel's: the plan's latest choice when it was held, its op times kRuleRows plus the row's place plus one, 0 the family; no part of a run's key
     };
     void hold(const Held& op) {
         materialize();
@@ -7653,7 +7699,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         const size_t at = (op_bytes_.size() + 15) & ~size_t(15);
         op_bytes_.resize(at + args.size);
         std::memcpy(op_bytes_.data() + at, args.bytes, args.size);
-        hold({Held::kernel, f, gx, gy, gz, threads, name, at, args.size, nullptr, nullptr, shared, Api::kAnyCopy, head_, alone});
+        hold({Held::kernel, f, gx, gy, gz, threads, name, at, args.size, nullptr, nullptr, shared, Api::kAnyCopy, head_, alone, false, picked_});
     }
     // A copy named by what kernel_times calls it: an upload from host memory, a readback to it, or a copy on the device.
     void hold_copy(void* dst, const void* src, size_t bytes, typename Api::CopyKind dir, const char* name) { hold({Held::copy, nullptr, 0, 0, 0, 0, name, 0, 0, dst, src, bytes, dir}); }
@@ -8034,7 +8080,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     bool generic_ = false;   // --kernels generic: no row of the plan is live, so every op runs its type family on the file's rows
     uint64_t live_[(size_t)gpu_plan::Op::kOps] = {};  // each op's live rows, a bit a row (plan_rows)
     mutable size_t ruled_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {};  // the calls each row took since take_rules last read them
-    bool relaxed_ = false;   // --numerics relaxed: permit reordered prompt tiles (BF16 wide stand-in) and attention lanes (_wide builds) with their own frozen HF budget
+    uint32_t reads_layout_ = 0;  // the layouts live rows outside the repack table read, a bit a layout id (plan_rows)
+    mutable uint8_t picked_ = 0;  // plan's latest choice, as Held::rule holds it
+    bool relaxed_ = false;   // --numerics relaxed: the plan's rows of another order are live (kLaneRows, kStandInRows)
     unsigned set_said_ = 0;  // the set tile's fallback kinds already reported, a bit each
     BufferPtr parts_;  // attention's chunk partials, grown as calls need
     BufferPtr sparse_;  // sparse attention's scratch rows, grown as calls need

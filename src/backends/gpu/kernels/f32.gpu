@@ -6109,6 +6109,54 @@ __device__ __forceinline__ void rel_lanes(float* out, const float* q, const floa
             for (unsigned e = 0; e < E; ++e) d[e] = s[e];
         }
     };
+#if GPU_REL_LANES_AHEAD
+    // A pooled key's block entry is read a step ahead of its rows, so a step waits on one round of loads, not on three that depend on each other.
+    const unsigned v5 = view[5];
+    const auto entry = [&](unsigned i) { return !rung && lo + i < len ? a.tab[v5 + (lo + i) / 64u] : 0u; };
+    // A past key's [k|v] row by rel_key's rule, the ring's row stepped as idx = p mod R; a new key's from the pass's own rows.
+    const auto issue = [&](unsigned i, unsigned ix, unsigned en, float* kk, float* vv, float& tv) {
+        const unsigned p = lo + i, dist = pos - p;
+        const float* k = p >= len ? a.kn + (unsigned long long)(row0 + p - len) * a.kd
+                         : rung   ? ring + (unsigned long long)ix * kw
+                                  : a.aux + (unsigned long long)en * a.block_floats + a.rows_floats + (unsigned long long)(p % 64u) * a.width;
+        const float* v = p >= len ? a.vn + (unsigned long long)(row0 + p - len) * a.kd : k + a.kd;
+        load8(k + off, kk);
+        load8(v + off, vv);
+        tv = ln < NR && dist < extent ? table[(unsigned long long)ln * extent + dist] : 0.0f;
+    };
+    unsigned i = b0 + grp;
+    if (i < b1) {
+        float kk[E], vv[E], tv;
+        issue(i, idx, entry(i), kk, vv, tv);
+        unsigned en = i + NG < b1 ? entry(i + NG) : 0u;
+        for (;;) {
+            const unsigned j = i + NG;
+            if (rung) {
+                idx += NG;
+                while (idx >= a.R) idx -= a.R;
+            }
+#pragma unroll
+            for (unsigned u = 0; u < G; ++u) {
+                float d = 0.0f;
+#pragma unroll
+                for (unsigned e = 0; e < E; ++e) d = fmaf(qr[u][e], kk[e], d);
+                float s = fmaf(d, scale, rr[u] * tv);
+                // The 16-lane sum by DPP, which keeps shuffle_xor's pairs and order without a trip through LDS.
+                s = add_lane_xor<8>(s, s), s = add_lane_xor<4>(s, s), s = add_lane_xor<2>(s, s), s = add_lane_xor<1>(s, s);
+                const float mx = fmaxf(m[u], s), f = expf(m[u] - mx), pv = expf(s - mx);
+                l[u] = fmaf(l[u], f, pv);
+#pragma unroll
+                for (unsigned e = 0; e < E; ++e) acc[u][e] = fmaf(pv, vv[e], acc[u][e] * f);
+                m[u] = mx;
+            }
+            if (j >= b1) break;
+            // The next step's loads go out after this step's sums: issued before them they cost registers and waves (docs/DEVICE-TUNING.md).
+            issue(j, idx, en, kk, vv, tv);
+            en = j + NG < b1 ? entry(j + NG) : 0u;
+            i = j;
+        }
+    }
+#else
     for (unsigned i = b0 + grp; i < b1; i += NG) {
         const unsigned p = lo + i, dist = pos - p;
         // A past key's [k|v] row by rel_key's rule, the ring's row stepped as idx = p mod R; a new key's from the pass's own rows.
@@ -6139,6 +6187,7 @@ __device__ __forceinline__ void rel_lanes(float* out, const float* q, const floa
             m[u] = mx;
         }
     }
+#endif
     // A wave's four groups merge across lanes 16 and 32 apart; a group without keys holds m = -inf and weighs zero, a wave without any keeps M = -inf with weight one.
 #pragma unroll
     for (unsigned u = 0; u < G; ++u) {

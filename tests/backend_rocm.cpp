@@ -7891,9 +7891,9 @@ void inkling2(Backend& g) {
 }
 
 // attention_rel_sink's lanes builds sum a row as 256-thread blocks and 64-key parts doubled up to 16 do; --numerics relaxed takes the _wide builds, 512 threads and at most 8 parts of 32-key steps (docs/PRECISION.md).
-// With q, rel, table and sink zero every softmax weight is exactly 1, so the row is its keys' values summed in the build's order over n + 1 = 1024 terms, which the host repeats bit for bit.
-void rel_lanes_order(Backend& g) {
-    const size_t D = 128, R = 16, extent = 1024, n = 1023, hist = n - 1;
+// With q, rel, table and sink zero every softmax weight is exactly 1, so the row is its keys' values summed in the build's order over n + 1 terms, which the host repeats bit for bit.
+void rel_lanes_order(Backend& g, size_t n) {
+    const size_t D = 128, R = 16, extent = 1024, hist = n - 1;
     uint32_t s = 2463534242u;
     const auto next = [&] { return s ^= s << 13, s ^= s >> 17, s ^= s << 5; };
     // Values of mixed magnitude, so the order of their sums shows in the bits.
@@ -7927,7 +7927,7 @@ void rel_lanes_order(Backend& g) {
         const size_t heads = G, KD = D, HD = heads * D;
         for (const bool relaxed : {false, true}) {
             g.relaxed_numerics(relaxed);
-            std::unique_ptr<KVStorage> kv = g.kv_alloc(1, 0, 0, 2048, KVType::f32, KVType::f32, {0}, {{1, 2 * KD}});
+            std::unique_ptr<KVStorage> kv = g.kv_alloc(1, 0, 0, (n + 127) / 64 * 64, KVType::f32, KVType::f32, {0}, {{1, 2 * KD}});
             std::vector<int32_t> blocks;
             for (size_t b = 0; b < kv->max_blocks(); ++b) blocks.push_back(int32_t(b));
             const std::vector<float> zeros(hist * HD, 0.0f);
@@ -8756,7 +8756,8 @@ int main(int argc, char** argv) {
         // `inkling2` runs only Inkling-2-Mini's ops against the CPU and their own bits alone, beside others and sliced (inkling2_checks.hpp).
         if (argc > 1 && std::string(argv[1]) == "inkling2") {
             inkling2(*g);
-            rel_lanes_order(*g);
+            rel_lanes_order(*g, 1023);
+            rel_lanes_order(*g, 8200);
             normed_product_launches(*g);
             conv_store_launches(*g);
             step_conv_store(*g);
@@ -9016,7 +9017,8 @@ int main(int argc, char** argv) {
         qwen35(*g);
         vision_ops(*g);
         inkling2(*g);
-        rel_lanes_order(*g);
+        rel_lanes_order(*g, 1023);
+        rel_lanes_order(*g, 8200);
         deepseek4(*g);
         ds4::sparse_tile_pair(*g, rocm_caps, rocm_take_launches, require);
         ds4::router(*g, rocm_caps, rocm_take_launches, require);

@@ -1,5 +1,27 @@
 # llmx - Development Status
 
+## Inkling attention lanes load a step ahead (2026-12-11, branch perf/inkling-lanes-load-ahead on main b02cc77b7)
+
+- **Goal:** win back Inkling-2-Mini's decode after long prompts under default numerics, which the exact 256-thread lanes order cost about 10% at 16k tokens against the 512-thread order (Inkling attention lanes back to the exact order, below), without changing a bit.
+- **Done:** layer backends, owner `rel_lanes` (`src/backends/gpu/kernels/f32.gpu`), one body for its four builds and no second path. A pooled key's block entry is read a step ahead of its rows, the next step's key, value and table loads go out after the current step's sums, and the 16-lane sum is four `add_lane_xor` DPP adds in `shuffle_xor`'s order, so a step waits on one round of loads and none passes through LDS. The sums and their order are unchanged. backend-rocm's `rel_lanes_order(g, n)` runs at 1023 and at 8200 pooled keys, 9 parts of 1024 where every lane group loads a step ahead. Docs: `docs/src/backends-gpu.md`, `docs/TESTS.md`, `docs/DEVICE-TUNING.md` (one row in Patterns that worked with the removal arms, one in Patterns that failed), CHANGELOG.
+- **Checked:** MI50 ROCm, candidate `llmx 0.3.0+g2bf66673b93e` at the code of this commit (the commit adds docs only), main `llmx 0.3.0+gb02cc77b7d26`, layout control `llmx 0.3.0+g456d4d5b1205` (main plus one unused lanes build), all built the same way.
+  - Microbenchmark (attention_rel_sink's decode row at Inkling-2-Mini's shape, one MI50, us a call, median of 3 rotated rounds of 7 x 200 calls, main / candidate, the output's bits equal in every cell, each launch named):
+
+    | keys | g3 | g3_wide | g4 | g4_wide |
+    |---|---|---|---|---|
+    | 1024 | 39.4 / 37.7 (-4.4%) | 36.0 / 33.8 (-6.2%) | 42.9 / 47.5 (+10.7%) | 38.5 / 37.3 (-3.0%) |
+    | 8200 | 143.9 / 112.5 (-21.8%) | 100.6 / 84.7 (-15.8%) | 179.1 / 116.7 (-34.8%) | 114.8 / 95.7 (-16.7%) |
+    | 16384 | 183.5 / 146.3 (-20.3%) | 175.1 / 140.5 (-19.8%) | 212.1 / 208.9 (-1.5%) | 201.1 / 161.0 (-19.9%) |
+    | 32000 | 317.3 / 223.4 (-29.6%) | 312.0 / 250.2 (-19.8%) | 331.3 / 311.2 (-6.1%) | 360.0 / 287.5 (-20.1%) |
+
+    A second sweep of the four-head builds: g4 -7.6% at 300 keys, -6.9% at 513, +13.7% at 1024, -14.4% at 1100, +7.8% at 2048, -22.1% at 2100, +4.0% at 4096, -29.7% at 4200, -33.7% at 12000, -38.2% at 17000, -37.0% at 24000; g4_wide +4.6% at 300, +3.0% at 513, then -0.9 to -19.7%.
+  - Compiled code: on gfx906 g3 and g3_wide take 108 VGPRs (main 101) and no scratch, g4 132 (main 120) and g4_wide 128 with 8 bytes of scratch (main 120 and none); on gfx942 112 and 136 with none. The g3 loop is 337 instructions a step with no `ds_` instruction, its 6 loads after the sums. rocm-isa passes on a build for every arch, gfx906, gfx942 and gfx1151 (142 checks).
+  - backend-rocm passes in full on one MI50, and its `inkling2` section with `rel_lanes_order` at 1023 and 8200 keys, which proves the `_g3`, `_g4` and `_wide` launches.
+  - Inkling-2-Mini Q8_0, int8, tensor width 2 on two MI50s (renderD132 and renderD133), `bench --p 512 --n 128 --r 2 --depth 16384`, 3 rotated rounds, tg128 tok/s at the median: main 80.92, control 80.68, candidate 86.02, +6.3% against main and +6.6% against the control. 64 greedy tokens after a prompt of about 16k tokens are the same text on the three binaries.
+- **Left:** landing gates at the stacked head (suite on a device, hosted run). Phase B: the sawtooth just past a power of two remains at about half its size (two parts in a 512-thread block, or loads two steps ahead), and a four-head build under 129 VGPRs on gfx906.
+- **Gotchas:** no model llmx runs has four heads a kv head (Inkling-2-Mini has three at every tensor width), so the g4 builds are reached by the tests alone. On gfx906 g4's 132 VGPRs leave a SIMD one wave, which costs 4 to 14% where a row has 16 parts and the card is full (1024, 2048 and 4096 keys) and is outweighed elsewhere; one body was kept over a second loop for four heads. The loads go out after the sums on purpose: before them they hold two steps' rows live and lose (docs/DEVICE-TUNING.md, Patterns that failed).
+  Under CUDA `GPU_REL_LANES_AHEAD` is 0 and the key loop is main's, since the step-ahead order spills `llmx_attention_rel_lanes_g4` and `_g4_wide` at 128 registers on sm_86 (cuda-sass); HIP's code is unchanged by the switch.
+
 ## Flags component: CPU counts that move between two runs (2026-11-30, branch tests/flags-cpu-counts on main b02cc77b7)
 
 - **Goal:** the `flags` component compares two runs whatever happens to its container's cpuset between them; `s-state-checkpoints-0` differed from `s-base` once on vulkan:0.

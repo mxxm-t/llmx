@@ -3,9 +3,12 @@ What it holds and why is in docs/TESTS.md.
 """
 import os
 import re
+import shutil
 import subprocess
 import sys
 
+# The kernels whose hot loops tests/rocm_isa_loops.py holds on gfx906, to be held in SASS the same way (docs/TESTS.md).
+LOOP_KERNELS = ["llmx_q8_0_half8_1h5w", "llmx_q8_0_tile8", "llmx_group_sum", "llmx_delta_step", "llmx_rms_norm_32_twin8"]
 # The toolkit release the spill list below was made on.
 SPILL_TOOLKIT = "12.9"
 # The targets it was made on, the default list of that toolkit (CMakeLists.txt, LLMX_CUDA_ARCHS); another list may leave a family's spilling target out.
@@ -177,6 +180,12 @@ def main():
         print("usage: cuda_sass.py GENERATED_CUDA_DIR CUOBJDUMP ARCHS (the build's LLMX_CUDA_ARCHS, as 80;86)")
         return 2
     gen, cuobjdump = sys.argv[1], sys.argv[2]
+    # No annotation or landed counts hold the SASS of these yet, so each is reported and none passes.
+    for fn in LOOP_KERNELS:
+        print(f"not checked: {fn}'s loop against its annotation and the landed build")
+    if not shutil.which(cuobjdump):
+        print("FAIL cuobjdump is missing: " + cuobjdump)
+        return 1
     # The targets the build compiled, and the PTX it keeps: the lowest with the integer tensor cores, else the lowest (CMakeLists.txt, LLMX_CUDA_ARCHS).
     numbers = sorted(int(a) for a in sys.argv[3].split(";") if a)
     archs = ["sm_%d" % a for a in numbers]

@@ -4218,6 +4218,7 @@ LLMX_HELD_LIST(llmx_q8_0_half8_1h9_list, 9)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h2w, 2)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h3w, 3)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h4w, 4)
+// line: dot4 20, fma 7, ds128 5, load128 7, scratch 0, barrier 5, vgpr<=64
 LLMX_HELD_WALK(llmx_q8_0_half8_1h5w, 5)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h6w, 6)
 LLMX_HELD_WALK(llmx_q8_0_half8_1h7w, 7)
@@ -4285,6 +4286,7 @@ LLMX_BF16_COLS_WIDE(llmx_bf16_cols2_wide, 2)
 LLMX_BF16_COLS_WIDE(llmx_bf16_cols4_wide, 4)
 #endif
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_f8_e4m3_tile(LLMX_GRID_CONST TileCall c, const float* X, const float* grid, unsigned long long shift) { f8_tile(c, X, grid, (unsigned)shift); }
+// loop: dot4 512, fma 64, ds128 72, load128 4, scratch 0, barrier 2, vgpr<=84
 extern "C" __global__ void LLMX_TILE8_BOUNDS(2) LLMX_WAVES(3) llmx_q8_0_tile8(LLMX_GRID_CONST TileCall c, const signed char* q, const float* dx) { q8_0_tile<signed char, 4, false, kTileRows, 4>(c, q, dx); }
 
 // The parts of a split tile call added in part order, plus y when adding (the Vulkan reduce's order, matmul_reduce.comp): a thread an output, projection p's outputs from block c.start[p] on.

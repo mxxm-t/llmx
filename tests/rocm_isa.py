@@ -174,6 +174,16 @@ LIT = re.compile(r"s_mov_b32 s\d+, (-?0x[0-9a-fA-F]+|-?\d+)$")
 VMEM = re.compile(r"^(?:flat|global)_(load|store)_\w+\s+(.*)$")
 
 
+def unbundle(bin_dir, bundle, target, out):
+    """Writes the bundle's code object for the target to out; False when it holds none."""
+    run = lambda *a: subprocess.run([os.path.join(bin_dir, "clang-offload-bundler"), "--type=o", "--input=" + bundle, *a], capture_output=True, text=True, check=True).stdout
+    triple = "hipv4-amdgcn-amd-amdhsa--" + target
+    if triple not in run("--list").split():
+        return False
+    run("--unbundle", "--targets=" + triple, "--output=" + out)
+    return True
+
+
 def prefetch_finding(dis, start, size, slack=END_SLACK):
     """None when the kernel's one code prefetch reads only its own code up to within `slack` bytes of its end, else what is wrong."""
     end = start + size
@@ -842,25 +852,24 @@ def main():
         return 1
     bundle = os.path.join(gen, "f32.hipfb")
     tool = lambda n: os.path.join(bin_dir, n)
-    listed = subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + bundle], capture_output=True, text=True, check=True).stdout
     # A build for other targets is supported (docs/BUILD.md), so only the targets the bundle holds are read.
-    built = [t for t in TARGETS if "hipv4-amdgcn-amd-amdhsa--" + t in listed.split()]
+    tmp = tempfile.TemporaryDirectory()
+    built = []
     for t in TARGETS:
-        if t not in built:
+        if unbundle(bin_dir, bundle, t, os.path.join(tmp.name, t + ".co")):
+            built.append(t)
+        else:
             print("SKIP %s: not built in %s" % (t, bundle))
     if not built:
         return 77
     fails = 0
-    tmp = tempfile.TemporaryDirectory()
     if "gfx906" in built and os.name != "nt":
         for file, name, held, counts in ASSEMBLED:
             why = tile_check(gen, tool, tmp.name, file, name, held, counts)
             print("%s gfx906:xnack- %s %s" % ("FAIL" if why else "PASS", name, why or "registers, descriptor, LDS, waits and instruction counts as written"))
             fails += why is not None
     for t in built:
-        triple = "hipv4-amdgcn-amd-amdhsa--" + t
         co = os.path.join(tmp.name, t + ".co")
-        subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + bundle, "--targets=" + triple, "--output=" + co], check=True)
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
         notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout
         prefetching = [(k, (lambda d, s, n: prefetch_finding(d, s, n, 0)) if k in STOPPED else prefetch_finding, "code prefetch to the kernel's end" if k in STOPPED else "code prefetch inside the kernel") for k in KERNELS + [ROW] * (t in ROW_META)]
@@ -878,14 +887,13 @@ def main():
         # The int16 modules: the dot module is built for gfx906 alone, and a build that lists gfx906 must hold it.
         for file in TILE_BUNDLES:
             path = os.path.join(gen, file)
-            held = os.path.exists(path) and triple in subprocess.run([tool("clang-offload-bundler"), "--list", "--type=o", "--input=" + path], capture_output=True, text=True, check=True).stdout.split()
+            mco = os.path.join(tmp.name, t + "-" + file + ".co")
+            held = os.path.exists(path) and unbundle(bin_dir, path, t, mco)
             if not held:
                 if file == "int16.hipfb" or t == "gfx906":
                     print("FAIL %s: %s holds no code object for it" % (t, file))
                     fails += 1
                 continue
-            mco = os.path.join(tmp.name, t + "-" + file + ".co")
-            subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + path, "--targets=" + triple, "--output=" + mco], check=True)
             msym = subprocess.run([tool("llvm-readelf"), "-s", mco], capture_output=True, text=True, check=True).stdout
             for kernel in tile_kernels(t):
                 fails += read_kernel(tool, mco, msym, t + " " + file, kernel, lambda d, s, n: prefetch_finding(d, s, n, 0), "code prefetch to the kernel's end")

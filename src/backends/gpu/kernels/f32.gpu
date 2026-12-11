@@ -437,6 +437,8 @@ __device__ inline void group_take_rows(const GroupPeers* p, const float* own, fl
 
 // Member `rank`'s part of a group sum of n floats: out = the members' rows added in member order (flag 1), or out += them.
 // Fast (flag 2), it writes its rows into every peer's parity half (flag 4) and takes each peer's as they land, a sum that gave up leaving NaN; else the peers copied theirs into that half (docs/src/backends-gpu.md).
+
+// loop: fadd 4, flat_load128 1, load128 1, scratch 0, barrier 0, vgpr<=48
 extern "C" __global__ void LLMX_WAVES_BOUNDS(kThreads, 5) llmx_group_sum(const GroupPeers* p, const float* own, float* out, unsigned long long n, unsigned long long cap,
                                                                int members, int rank, int flags, unsigned long long timeout, unsigned long long tick) {
     __shared__ int failed;
@@ -1011,6 +1013,7 @@ LLMX_NORM(llmx_rms_norm_16_twin16, 16, short, 32767)
 LLMX_NORM(llmx_rms_norm_16_twin8, 16, signed char, 127)
 LLMX_NORM(llmx_rms_norm_32, 32, short, 0)
 LLMX_NORM(llmx_rms_norm_32_twin16, 32, short, 32767)
+// line: fma 168, trans 103, load32 48, scratch 0, barrier 5, vgpr<=64
 LLMX_NORM(llmx_rms_norm_32_twin8, 32, signed char, 127)
 LLMX_NORM_MAJOR(llmx_rms_norm_16_twin16_major, 16, short, 32767)
 LLMX_NORM_MAJOR(llmx_rms_norm_16_twin8_major, 16, signed char, 127)
@@ -3615,6 +3618,7 @@ LLMX_ATTENTION_TILE(llmx_attention_tile64, 64, __launch_bounds__(kThreads), fals
 // The f16 cache's tiles, built for wave64 alone, where the products widen the halves in v_fma_mix_f32; elsewhere the module lacks them and the launch takes the tiles above.
 #if GPU_WAVE == 64
 LLMX_ATTENTION_TILE(llmx_attention_tile_h, 128, LLMX_TILE_BOUNDS(3), true, false)
+// loop: fma 555, load128 10, scratch 0, barrier 2, vgpr<=128
 LLMX_ATTENTION_TILE(llmx_attention_tile256_h, 256, LLMX_TILE_BOUNDS(2), true, false)
 #endif
 // attention_rel_sink's prompt rows, 128-wide heads: the tile's REL form over the views whose prompt's extent reaches rt.tile_rows, a block a tile of a view and a head in view order.
@@ -9308,6 +9312,8 @@ struct DeltaStepArgs {
 
 // A block a (view, V head j), each of its 32 lane groups four adjacent V columns and each of a group's eight lanes 16 K rows, so a block holds the whole head at kd, vd <= 128.
 // It runs alpha and beta in the base product's order (DeltaStepArgs form), then the conv, delta rule and gated norm of the three chain ops, each output their bits, for at most 8 rows a view.
+
+// loop: fma 192, fadd 28, fmul 68, ds2x32 48, ds32 9, scratch 0, barrier 0, vgpr<=256
 extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step(DeltaStepArgs A) {
     constexpr unsigned kTb = 4, kRows = 16, kMaxQ = 8, P = 4, W = 128;
     const unsigned kd = A.kd, vd = A.vd;

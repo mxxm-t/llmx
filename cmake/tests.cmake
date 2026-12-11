@@ -999,6 +999,10 @@ if(LLMX_HAS_BACKEND_ROCM)
     get_filename_component(LLMX_HIP_LLVM_BIN ${LLMX_HIP_CLANG} DIRECTORY)
     add_test(NAME rocm-isa COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/rocm_isa.py ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm ${LLMX_HIP_LLVM_BIN})
     set_tests_properties(rocm-isa PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    if("gfx906" IN_LIST LLMX_ROCM_ARCHS)
+        add_test(NAME rocm-isa-loops COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/rocm_isa_loops.py ${CMAKE_CURRENT_BINARY_DIR}/generated/rocm ${LLMX_HIP_LLVM_BIN} ${LLMX_GPU_KERNEL_DIR})
+        set_tests_properties(rocm-isa-loops PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    endif()
 endif()
 
 # The tests whose --device takes a GPU, each on the first device of each backend built; one lock a backend keeps `ctest -j` from running two on one card.

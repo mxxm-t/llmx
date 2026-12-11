@@ -2438,6 +2438,13 @@ The control (a second build of main) is within 0.4% of main in every cell but In
 That repeat moved head and main apart in a model whose cells were level in the first pass; its cause is not known, and it is not claimed as a gain.
 Spreads above 1% in the 27B width-2 cells are recorded; none of those cells is below main.
 Qwen3-0.6B launches none of the changed kernels; for Inkling-2-Mini no launch was counted in this round, and its greedy ids stay equal to main's after a 16721-token prompt at width 4.
+## gfx906 compiled loops held (2026-12-11, branch isac3/check on main b02cc77b7; lands as two commits, the failing self-tests and then the check with its table)
+
+**Goal.** A change of a hot kernel's compiled gfx906 code fails a test that needs no device, unless the change records it row by row with its reason.
+**Done.** `rocm-isa-loops` holds six kernels' hot regions, whole-kernel counts, registers and spills to source annotations and `tests/data/rocm_loops.tsv` (docs/TESTS.md, which also says what it does not hold). Each changed row of the table needs a reason of its own that names every changed count, a deleted row or edited header fails, a held row missing from the table fails and is not taken as new (a kernel taken out of `HOT` and put back names every count from none), and another compiler than the table's is a skip that prints both compilers and that the `ctest-rocm` gate lists and fails on. `cuda-sass` prints its unheld loops, listed for `ctest-cuda`. Arms planted in ROCm builds of the check before these table rules read red for spills in all six kernels, for waves and for registers; three were inert. The table's rows are those of the clean gfx906 build of then and did not change with the rules.
+**Re-baselined (2026-12-11).** On main b02cc77b7 the table is rebuilt on gfx906 with `--update`, each changed row's reason naming its counts and the main commit that moved it; the `llmx_attention_tile256_h` annotation now reads `fma 555, load128 10, scratch 0, barrier 2` since c66dbae64 and 8dd560fa5 reshaped the tile and its 43 vector spills are gone, and `rocm-isa` passes on the same build.
+**Left.** The landing gates: CTest on a ROCm build with gfx906 and on a CUDA build, the CPU suite and the hosted run; the planted builds were not repeated with the table rules of this head, which the self-tests hold.
+**Gotchas.** A compiler bump needs an update of the table in the change that makes it, or `ctest-rocm` fails on the skip. No user notices the change, so CHANGELOG.md has no line.
 
 ## Landing stack land-20261201 (2026-12-01, 17 commits on main 634feea19, lands by fast-forward)
 

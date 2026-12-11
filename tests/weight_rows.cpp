@@ -235,6 +235,20 @@ void prefetch_checks(const std::filesystem::path& dir) {
     for (auto& th : threads) th.join();
     for (int k : ok) require(k == 1, "concurrent prefetch + foreground start disagreed");
 
+    // Repeated inline-sized store hits (<= kInlineBytes) after prefetch must serve original bytes without re-reading the file.
+#if !defined(_WIN32)
+    table.hold(infer::WeightRows::store_bytes_for(512, row_bytes));
+    std::vector<uint32_t> hot;
+    for (uint32_t r = 0; r < 16; ++r) hot.push_back(r * 7 + 3);
+    table.prefetch(hot.data(), hot.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    save(path, v2);
+    for (int iter = 0; iter < 4; ++iter)
+        require(rows_of(read_now(table, hot), v1, hot, row_bytes) == hot.size(),
+                "inline store hit path did not serve prefetched rows from memory");
+    save(path, v1);
+#endif
+
     // Supersede + hold(0) / hold_all() drain cleanly and disable prefetch.
     table.prefetch(wave1.data(), wave1.size());
     table.hold(0);

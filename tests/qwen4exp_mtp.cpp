@@ -5,7 +5,9 @@
 #include <cstring>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <future>
+#include <thread>
 #include <iostream>
 #include <map>
 #include <numeric>
@@ -739,6 +741,71 @@ void groups(bool split, int compression, const std::vector<std::string>& devices
     std::cout << " width=" << width << " stages=" << devices.size() / width << ' ' << (split ? "split" : "fused") << " compression=" << compression
               << " target_native_control_max_abs=" << target_error << " draft_native_control_max_abs=" << draft_error << '\n';
 }
+
+// A file-backed PLE table with a hot-row store prefetches the draft seed token's rows during draft_begin so they overlap with the drafter chain.
+void ple_draft_seed_prefetch() {
+#if !defined(_WIN32)
+    Fixture f(false, 0, false, true);
+    size_t ple_idx = f.weights.tensors.size();
+    for (size_t i = 0; i < f.weights.tensors.size(); ++i)
+        if (f.weights.tensors[i].name == "per_layer_token_embd.weight") ple_idx = i;
+    require(ple_idx < f.weights.tensors.size(), "PLE fixture exposes per_layer_token_embd.weight");
+    auto& view = f.weights.tensors[ple_idx];
+    const auto dir = std::filesystem::temp_directory_path() / ("llmx-qwen4-ple-seed-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    std::filesystem::create_directories(dir);
+    struct Clean { std::filesystem::path d; ~Clean() { std::error_code ec; std::filesystem::remove_all(d, ec); } } clean{dir};
+    const auto path = dir / "ple.bin";
+    const std::vector<uint8_t> orig(view.data, view.data + view.bytes);
+    auto write_file = [&](const std::vector<uint8_t>& bytes) {
+        std::ofstream out(path, std::ios::binary | std::ios::trunc);
+        out.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+        require(out.good(), "PLE fixture write failed");
+    };
+    write_file(orig);
+    auto reader = std::make_shared<const format::FileReader>(path.u8string());
+    auto source = std::make_shared<const infer::WeightRows>(view.type, size_t(view.shape[0]), size_t(view.shape[1]), std::vector<infer::WeightRows::Part>{{reader, 0, orig.size()}});
+    source->hold(infer::WeightRows::store_bytes_for(size_t(view.shape[1]), source->row_bytes()));
+    view.row_source = source;
+    view.data = nullptr;
+
+    auto m = model(f, true, "cpu");
+    auto seq = m->make_sequence();
+    const std::vector<uint32_t> prompt{1, 1, 1};
+    (void)feed(*m, seq, prompt, prompt.size());
+
+    // Reset the hot-row store so it is empty before draft_begin, then verify draft_begin warms the seed token's rows.
+    source->hold(infer::WeightRows::store_bytes_for(size_t(view.shape[1]), source->row_bytes()));
+    const uint32_t seed = 7;
+    std::vector<uint32_t> prev{1, 1};
+    std::vector<int32_t> seed_ids(f.c.ple_hash.head_offsets.size());
+    infer::blocks::ngram_rows(f.c.ple_hash, uint32_t(V), prev.data(), prev.size(), &seed, 1, seed_ids.data(), seed_ids.size());
+    std::vector<uint32_t> want;
+    for (int32_t id : seed_ids) want.push_back(uint32_t(id));
+
+    std::vector<uint32_t> out;
+    infer::Model::DraftAsk ask{&seq, seed, 2, &out};
+    auto chain = m->draft_begin(&ask, 1);
+    require(chain != nullptr, "draft_begin returns a chain");
+    m->draft_record(*chain);
+    m->draft_end(*chain);
+
+    // Wait briefly for the background prefetch queued by draft_begin to publish into the hot-row store, then poison the file on disk.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    std::vector<uint8_t> poisoned = orig;
+    for (uint8_t& b : poisoned) b ^= 0xff;
+    write_file(poisoned);
+
+    infer::WeightRows::Scratch sc(*source, want.size());
+    source->start(want.data(), want.size(), sc);
+    const auto got = source->finish(sc);
+    const size_t rb = source->row_bytes();
+    for (size_t i = 0; i < want.size(); ++i) {
+        const uint8_t* actual = got.data + got.remap[i] * rb;
+        const uint8_t* expected = orig.data() + size_t(want[i]) * rb;
+        require(std::equal(actual, actual + rb, expected), "draft_begin did not prefetch seed PLE rows into the hot-row store");
+    }
+#endif
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -771,6 +838,7 @@ int main(int argc, char** argv) {
         if (device_absent(device)) return 77;
         for (int compression : {0, 2, 4}) for (size_t length : {12, 13}) hf_rows(compression, length, device);
         qwen35_pairing();
+        ple_draft_seed_prefetch();
         routed_steps();
         image_rows_rope(0, {2, 2, 2, 7, 11, 7});
         image_rows_rope(2, {2, 2, 2, 7, 11, 7});

@@ -24,6 +24,7 @@ struct Observed final : infer::Architecture {
     void fill_tables(std::vector<std::vector<float>>& t, const std::vector<infer::TensorView>& sources) const override { base->fill_tables(t, sources); }
     const infer::rope::Policy& rope_policy() const override { return base->rope_policy(); }
     void embed(const infer::Step& s, const uint32_t* ids) const override { base->embed(s, ids); }
+    void lookup_ids(const infer::Step& s) const override { base->lookup_ids(s); }
     void mixer(const infer::Step& s) const override { base->mixer(s); }
     void ffn(const infer::Step& s) const override { base->ffn(s); }
     void join(const infer::Step& s) const override { base->join(s); }

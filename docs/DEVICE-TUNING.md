@@ -1799,3 +1799,21 @@ Routes that did not work:
 - A host thread relaying each sum between the cards' mappings: 15.5 to 17.8 us a sum, and it read slots the peer had not yet rewritten, so it was neither faster than the gate nor exact without another handshake.
 - A D3D12 heap shared across adapters: it imports into both cards, but a dispatch polling it gave no gate, as with imported host pages.
 - The peer's device memory through its host-visible (ReBAR) mapping: the import is accepted, but the first submission that uses it fails with `VK_ERROR_OUT_OF_DEVICE_MEMORY`.
+
+## Multi-row hyper-connection entry on one MI50 (2026-12-11, perf/hc-entry-rows on 2383d111d)
+
+`llmx_hc_entry_rows` replaces `llmx_hc_entry8` for 2 to 8 generated rows a launch, and `llmx_hc_entry_row` for one row whose inject already ran.
+What worked: loading a block's down weights and a chunk's up weights once for all rows, every row's twin in one LDS arena so each tree, gate and mix step syncs once a launch in place of once a row, and the mix operand held as one product a stream.
+p50 us a launch at 4 streams of 2560 and low rank 320, bits equal:
+
+| Rows a launch | `llmx_hc_entry8` (before) | candidate | change |
+|---|---|---|---|
+| 1 | 29.41 | 25.57 (`llmx_hc_entry_row`) | -13.1% |
+| 2 | 41.66 | 34.25 (`llmx_hc_entry_rows`) | -17.8% |
+| 4 | 67.38 | 51.41 (`llmx_hc_entry_rows`) | -23.7% |
+| 8 | 122.70 | 92.30 (`llmx_hc_entry_rows`) | -24.8% |
+
+The plan's target of 45 us for 4 rows is not met: 51.41 us measured.
+A first build with a runtime stream count in the mix loop lost at one row (31.50 us), and a build holding 3 up rows a thread spilled 13 to 17 vector registers with 56 to 72 bytes of scratch; 2 held up rows removed both.
+On gfx906 the builds keep 16 and 14 scalar registers in vector lanes (110 and 114 VGPRs, no scratch) and on gfx942 9 and 8 (111 and 115 VGPRs), not yet removed.
+In the model, Qwen3.8-Flash-Next UD-Q4_K_XL on four MI50s at int8 and tensor width 2, serving 4 requests decodes at 243.75 tok/s against main's 237.15 (+2.8%) and a layout control's 239.15 (+1.9%), median of 3 rotated rounds; one request is level (`docs/STATUS.md`, Multi-row hyper-connection entry).

@@ -16,6 +16,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- Qwen3.8-Flash-Next serving 4 requests decodes 3% faster on four MI50s, with the same bits ([GPU backends](docs/src/backends-gpu.md)).
 - `generate` and `serve` choose draft depth, rests and round prices by one rule ([speculative](docs/SPECULATIVE.md)).
 - `--lookup-storage auto` puts lookup tables in host memory first, saving GPU memory ([usage](docs/USAGE.md#bounded-lookup-tables---lookup-storage)).
 - Prompts on an R9700 under Vulkan read in passes of 2048 tokens, about 41% faster at 16k on one card ([device tuning](docs/DEVICE-TUNING.md)).

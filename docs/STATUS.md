@@ -133,6 +133,42 @@
 - **Measured:** suite:rocm with `--shards 4` on one MI50 (8 CPUs, 12g) passes in 1533 s against 3438 s serial (2.24x); `suite:rocm-width2` with `--shards 4` on two MI50s fails (peer sums give up waiting, HIP init), so the gate refuses `--shards` above 1 for a width-2 suite and it runs as one part.
 - **Left:** the hosted run, then the landing templates take `--shards 4` on width-1 suites only.
 - **Gotchas:** a component's time file line must name a component the suite has, so a change that removes a component removes its lines; the parts share the step's container, so its memory cap covers all of them.
+## Multi-row hyper-connection entry `llmx_hc_entry_rows` (2026-12-11, branch perf/hc-entry-rows on main 2383d111d)
+
+**Goal:** the generated rows of a Qwen3.8-Flash-Next batch (verify rows, serve's batched decode rows, a row whose inject was issued first) mix faster a launch, each row with `llmx_hc_entry`'s bits.
+
+**Done:**
+- Layer and owner: the GPU backend, `GpuBackend::entry_rows` in `src/backends/gpu/backend_core.hpp` and `hc_entry_rows` in `kernels/int16.gpu`; no caller changes and no flag.
+- `llmx_hc_entry_rows` takes 2 to 8 injected rows a launch and `llmx_hc_entry_row` one; `llmx_hc_entry8` and the rows parameter of `hc_entry` are removed, so `llmx_hc_entry` is the fused one-row launch alone.
+- One MI50 at Flash-Next's shape (4 streams of 2560, low rank 320), p50 us a launch over 21 interleaved rounds of 200 launches, measured at e3b0f1a3c, whose kernels this change keeps; bits equal at every count:
+
+| Rows a launch | `llmx_hc_entry8` (before) | candidate | change |
+|---|---|---|---|
+| 1 | 29.41 | 25.57 (`llmx_hc_entry_row`) | -13.1% |
+| 2 | 41.66 | 34.25 (`llmx_hc_entry_rows`) | -17.8% |
+| 4 | 67.38 | 51.41 (`llmx_hc_entry_rows`) | -23.7% |
+| 8 | 122.70 | 92.30 (`llmx_hc_entry_rows`) | -24.8% |
+
+- Compiled code on gfx906: `llmx_hc_entry_rows` 110 VGPRs and `llmx_hc_entry_row` 114, no vector spill and no scratch, with 16 and 14 scalar registers kept in vector lanes, which `rocm-isa` holds as it holds `llmx_hc_mix_q8c`.
+- backend-rocm `hc_entry` passes on one MI50 with the launch witnesses naming the new builds.
+- Qwen3.8-Flash-Next UD-Q4_K_XL on four MI50s (renderD128 to 131) at int8, tensor width 2 and layer shares 1,1, 519-token prompt and 256 generated tokens, 3 rounds rotated over main 2383d111d, this change built at bf71ed7b2 and a layout control (7e4ff6464, main plus this change's host row count in `entry_rows`, main's launches); medians in tok/s, serve over 2 samples a round:
+
+| Cell | main | control | candidate | vs main | vs control |
+|---|---|---|---|---|---|
+| `serve --max-seqs 4`, 4 requests, decode in all | 237.15 | 239.15 | 243.75 | +2.8% | +1.9% |
+| `serve`, 1 request, decode | 76.80 | 78.00 | 77.45 | +0.8% | -0.7% |
+| `generate` decode, 1 row a pass | 78.24 | 77.33 | 78.16 | -0.1% | +1.1% |
+
+- The 4-request serve, whose batched decode runs `llmx_hc_entry_rows`, is faster than main and the control in every round (round means 245.6, 242.6 and 243.8 against main's 237.2, 238.0 and 237.1).
+- The one-request cells run the fused `llmx_hc_entry`, whose source is the one-row function main had before `llmx_hc_entry8` but whose compiled code changes (gfx906 3517 instructions and 94 SGPRs against main's 3561 and 96, 118 VGPRs, no spill); they move inside the control's own move from main (-1.2% and +1.6%), so they are level.
+- Greedy output, text and ids, is identical in all 9 generate runs of the three arms.
+- Other llmx jobs ran on other cards throughout (load average 9.6 to 37.0, median 23.3); every arm ran in every round, and the control's slow first 4-request sample (215.7) is kept.
+- Compiled code on gfx942: `llmx_hc_entry_rows` 111 VGPRs with 9 scalar registers in vector lanes, `llmx_hc_entry_row` 115 with 8, `llmx_hc_entry` 121 and no spill; no scratch in any; `rocm-isa` passes on gfx906 and gfx942 (117 PASS, gfx1151 not built).
+- Full backend-rocm passes on one MI50 (0 FAIL lines), `hc_entry` included: 1, 2, 3, 4, 8 and 9 rows a call give each row `llmx_hc_entry`'s bytes, with and without inject gates and beside a prompt run.
+
+**Left:** the landing gates of the stack that takes it (byte identity on the CPU, the suite on a device and the hosted run); the branch lands by fast-forward with its stack.
+
+**Gotchas:** the planned 45 us for 4 rows is not met (51.41 us); the scalar lane spills remain; the model gain is 2.8% at 4 requests, so removing them is a small follow-up, not a gate.
 
 ## Split grouped Q8_0 MoE gate+up to 8 channels a block with inline activation quantization in down (2026-12-10, branch perf/moe-split8 on main 322d131e0; landed with land-20261210b by fast-forward)
 

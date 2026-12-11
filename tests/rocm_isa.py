@@ -34,6 +34,8 @@ MIXES, MIX_BUNDLES = fast_path_kernels("prefetch-stop"), ["int16.hipfb", "int16d
 LANE_SPILLS = fast_path_kernels("no-vector-spill")
 # The wide multi-row Q8_0 hyper-connection kernels, no scratch and no spill.
 HC_WIDE = [k for k in fast_path_kernels("no-spill") if k not in MIXES]
+# The entry builds for rows already injected, of 2 to 8 rows and of one: on gfx906 they keep 16 and 14 scalar registers in vector lanes, so they are held to no scratch and no vector spill.
+HC_ENTRY_ROWS = ["llmx_hc_entry_rows", "llmx_hc_entry_row"]
 # The 64-lane targets, the only ones its body is built for.
 MIX_TARGETS = ["gfx906", "gfx942"]
 # A routed tile thread writes its four adjacent outputs of a row as one 16-byte store, one a row it holds (4 in a tile, 2 in a mid), beside the scalar twin (kernels/int16.gpu, quad_store).
@@ -968,6 +970,10 @@ def main():
                 why = prefetch_finding(dis, int(found[0][0], 16), int(found[0][1], 0), 0) or spill_finding(notes, mix, lanes)
                 held = "no scratch and no vector spill" if lanes else "no scratch and no spill"
                 print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, mix, why or "code prefetch to the kernel's end, " + held))
+                fails += why is not None
+            for ek in HC_ENTRY_ROWS:
+                why = spill_finding(notes, ek, True)
+                print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, ek, why or "no scratch and no vector spill"))
                 fails += why is not None
             for wk in HC_WIDE:
                 why = spill_finding(notes, wk)

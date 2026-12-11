@@ -5835,7 +5835,7 @@ uint32_t max_ulp(const std::vector<float>& a, const std::vector<float>& b) {
 }
 
 // Batch invariance of the entry rule: 1 to 9 generated rows injected and mixed in one call give each row the bytes it gets alone as a decode row, one llmx_hc_entry launch.
-// Rows past one run llmx_hc_entry8, up to 8 rows a launch, so 9 rows take two launches.
+// Rows past one run llmx_hc_entry_rows, 2 to 8 rows a launch, and a last single row llmx_hc_entry_row, so 9 rows take two launches.
 void hc_entry_rows(Backend& g, bool with_inj) {
     const size_t H = 4, E = 2560, L = 320, R = H * E, kMax = 9;
     const float eps = 1e-6f;
@@ -5882,8 +5882,10 @@ void hc_entry_rows(Backend& g, bool with_inj) {
                     same(part(b.injg, r, H), alone[r].injg);
         const std::string at = std::to_string(n) + " generated rows" + (with_inj ? " with inject gates" : "");
         require(exact, at + " in one call give each row its decode bytes");
-        const char* k = n == 1 ? "llmx_hc_entry" : "llmx_hc_entry8";
-        require(!fuses || (b.ran.count(k) && b.ran.at(k) == (n + 7) / 8 && !b.ran.count("llmx_hc_mix") && !b.ran.count("llmx_hc_mix8")), at + " mix as one llmx_hc_entry for a row, else llmx_hc_entry8 launches of 8 rows at most");
+        const auto ran = [&](const char* k) { return b.ran.count(k) ? size_t(b.ran.at(k)) : size_t(0); };
+        const size_t many = n == 1 ? 0 : n / 8 + (n % 8 > 1), single = n > 1 && n % 8 == 1;
+        require(!fuses || (ran("llmx_hc_entry") == size_t(n == 1) && ran("llmx_hc_entry_rows") == many && ran("llmx_hc_entry_row") == single && !b.ran.count("llmx_hc_mix") && !b.ran.count("llmx_hc_mix8")),
+                at + " mix as one llmx_hc_entry for a row, else llmx_hc_entry_rows launches of 2 to 8 rows and llmx_hc_entry_row for a last single row");
     }
     // Generated rows beside another request's prompt run of 3 rows, as a server pass batches them, keep their bytes.
     const Run mixed = run(0, 5, {{1, 1}, {4, 3}, {5, 1}});
@@ -6169,7 +6171,7 @@ void hc_entry() {
               << " ulp (" << ho << " of its bound) of the host golden\n";
     hc_entry_rows(g, true);
     hc_entry_rows(g, false);
-    // Any operation between the inject and the mix issues the inject first, and the mix of the injected row is llmx_hc_entry8's, with the entry's bytes.
+    // Any operation between the inject and the mix issues the inject first, and the mix of the injected row is llmx_hc_entry_row's, with the entry's bytes.
     auto other = g.alloc(64 * 4), other2 = g.alloc(64 * 4), x2 = g.alloc(R * 4);
     const std::pair<const char*, std::function<void(Backend&)>> paths[] = {
         {"a launch", [&](Backend& b) { b.inject_streams({x2.get(), 0}, {bb.get(), 0}, {other.get(), 0}, 1, 1, 640); }},
@@ -6178,10 +6180,10 @@ void hc_entry() {
         {"a second inject", [&](Backend& b) { b.inject_streams({x2.get(), 0}, {bb.get(), 0}, {other.get(), 0}, 1, 4, 640); }}};
     for (const auto& [what, between] : paths) {
         const Run r = run(g, {bb.get(), 0}, between, false);
-        require(launched(r, "llmx_hc_entry") == 0 && launched(r, "llmx_hc_entry8") == 1, std::string("llmx_hc_entry8 and no llmx_hc_entry with ") + what + " between the inject and the mix");
+        require(launched(r, "llmx_hc_entry") == 0 && launched(r, "llmx_hc_entry_row") == 1, std::string("llmx_hc_entry_row and no llmx_hc_entry with ") + what + " between the inject and the mix");
         require(same(r.x, one.x) && same(r.out, one.out) && same(r.low, one.low) && same(r.injg, one.injg), std::string("with ") + what + " between the inject and the mix, the entry's bytes");
     }
-    std::cout << "backend-rocm: a launch, a read, a copy or a second inject between the inject and the mix gives llmx_hc_entry8 with the entry's bytes\n";
+    std::cout << "backend-rocm: a launch, a read, a copy or a second inject between the inject and the mix gives llmx_hc_entry_row with the entry's bytes\n";
     hc_take_pair(d, w, "llmx_hc_entry", nullptr);
 }
 

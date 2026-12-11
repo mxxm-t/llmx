@@ -705,9 +705,7 @@ void q4k_tile8_wide(Backend& g) {
         return cols <= 2 ? "llmx_q4_kt_rows8_2" : cols <= 4 ? "llmx_q4_kt_rows8_4" : cols <= 8 ? "llmx_q4_kt_rows8_8" : "llmx_q4_kt_rows8_16";
     };
     const auto repack = [&](const WeightView& w, size_t nin, size_t nout) {
-        g.generic_kernels(false);
         g.repack_matrix(w, nin, nout);
-        g.generic_kernels(true);
     };
     g.set_run_dtype(Dtype::int8, true);
     const Cell cells[] = {{1, false}, {2, false}, {3, false}, {4, false}, {7, false}, {8, false}, {12, false}, {16, false}, {33, false}, {9, true}, {32, true}, {63, true}, {64, true}, {65, true}, {512, true}};
@@ -725,6 +723,8 @@ void q4k_tile8_wide(Backend& g) {
                 const std::vector<float> x = row_classes::values(nin * c.rows, uint32_t(51 + c.rows)), base = row_classes::values(nout * c.rows, 29);
                 auto xb = g.adopt(x.data(), x.size() * 4), ya = g.alloc(base.size() * 4), yb = g.alloc(base.size() * 4);
                 const RowRun run[1] = {{c.rows, c.prompt ? c.rows : size_t(1)}};
+                // A prompt's checks name the generic tiles, which the gfx906 set's tile replaces by default.
+                g.generic_kernels(c.prompt);
                 for (const bool add : {false, true}) {
                     g.write(*ya, 0, base.data(), base.size() * 4);
                     g.write(*yb, 0, base.data(), base.size() * 4);
@@ -742,6 +742,7 @@ void q4k_tile8_wide(Backend& g) {
                     require(count(la, "llmx_tile_reduce") == count(lb, "llmx_tile_reduce"), name + ": the copy's tile takes the raw tile's parts");
                     same(ya, yb, base.size(), name + (add ? ", added" : ""));
                 }
+                g.generic_kernels(false);
             }
         }
     const size_t nin = 2048, nouts[3] = {512, 64, 8};
@@ -789,9 +790,7 @@ void q4k_tile8_wide(Backend& g) {
 void q4k_tile8(Backend& g) {
     const bool wave64 = rocm_device(0).caps.subgroup_size == 64;
     const auto repack = [&](const WeightView& w, size_t nin, size_t nout) {
-        g.generic_kernels(false);
         g.repack_matrix(w, nin, nout);
-        g.generic_kernels(true);
     };
     const auto count = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) ? l.at(k) : size_t(0); };
     const auto same = [&](const BufferPtr& a, const BufferPtr& b, size_t n, const std::string& what) {
@@ -938,7 +937,6 @@ void q4k_repack_in_place(Backend& g) {
     auto pg = g.alloc(wg.size());
     g.write(*pg, 0, wg.data(), wg.size());
     const WeightView gate{quant::GGML_TYPE_Q4_K, {pg.get(), 0}};
-    g.generic_kernels(false);
     g.repack_matrix(gate, nin, ng);
     g.sync();
     const std::optional<size_t> after = g.memory_available();
@@ -991,7 +989,7 @@ void q4k_repack_in_place(Backend& g) {
     }
     g.sync();
     require(wrote && read16, "a write into a repacked matrix and an f16 product of it throw");
-    g.generic_kernels(true);
+    g.generic_kernels(false);
     g.set_run_dtype(Dtype::f16, true);
 }
 // The fused decode builds that read their weights as file rows, the MoE step's and the hyper-connection mix's, take a repacked Q4_K matrix through the base's ops with the file rows' bits.
@@ -1005,14 +1003,11 @@ void q4k_repack_fused(Backend& g) {
     };
     const auto repacked = [&](const std::vector<uint8_t>& m, size_t nin, size_t rows, const std::string& what) {
         BufferPtr b = file_copy(m);
-        g.generic_kernels(false);
         require(g.repack_matrix({q4k, {b.get(), 0}}, nin, rows), what + " is repacked for the lt8 tile");
-        g.generic_kernels(true);
         return b;
     };
     // The default call, which must not throw; false when it did.
     const auto by_default = [&](const std::string& what, auto&& call) {
-        g.generic_kernels(false);
         bool ok = true;
         try {
             call();
@@ -1021,7 +1016,6 @@ void q4k_repack_fused(Backend& g) {
             ok = false;
             require(false, what + " throws: " + e.what());
         }
-        g.generic_kernels(true);
         return ok;
     };
     const RowRun decode[1] = {{1, 1}};
@@ -1130,7 +1124,6 @@ void q4k_repack_streamed(Backend& g) {
             }
         };
         if (sh.before) put(0, sh.before);
-        g.generic_kernels(false);
         rocm_take_launches(g);
         const bool marked = g.repack_matrix(wa, sh.nin, sh.nout);
         const size_t cut1 = w.size() / 3 + 7, cut2 = w.size() / 2 + 13;
@@ -1148,10 +1141,10 @@ void q4k_repack_streamed(Backend& g) {
             const std::vector<float> x = row_classes::values(sh.nin * rows, uint32_t(81 + rows));
             auto xb = g.adopt(x.data(), x.size() * 4), ya = g.alloc(sh.nout * rows * 4), yb = g.alloc(sh.nout * rows * 4);
             const RowRun run[1] = {{rows, prompt ? rows : size_t(1)}};
-            g.generic_kernels(false);
             g.matmul(wa, {xb.get(), 0}, {ya.get(), 0}, sh.nin, sh.nout, rows, {run, 1}, Dtype::int8);
             g.generic_kernels(true);
             g.matmul(wb, {xb.get(), 0}, {yb.get(), 0}, sh.nin, sh.nout, rows, {run, 1}, Dtype::int8);
+            g.generic_kernels(false);
             std::vector<float> oa(sh.nout * rows), ob(sh.nout * rows);
             g.read(*ya, 0, oa.data(), oa.size() * 4);
             g.read(*yb, 0, ob.data(), ob.size() * 4);
@@ -1166,7 +1159,6 @@ void q4k_repack_streamed(Backend& g) {
         g.sync();
         require(late, name + ": a write after the repack is final throws");
     }
-    g.generic_kernels(true);
     g.set_run_dtype(Dtype::f16, true);
 }
 // rms_norm_rows takes llmx_rms_norm_row64* from four rows a compute unit where it writes a twin, the held builds otherwise.
@@ -1909,7 +1901,7 @@ void set_tile(Backend& g) {
                     if (add) g.matmul_add({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::int8);
                     else g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::int8);
                     const std::map<std::string, size_t> l = rocm_take_launches(g);
-                    g.generic_kernels(true);
+                    g.generic_kernels(false);
                     return std::make_pair(read(g, *yb, s.nout * rows), l);
                 };
                 const auto [base, gl] = run(false);
@@ -1951,7 +1943,7 @@ void set_tile(Backend& g) {
                 rocm_take_launches(g);
                 g.matmul_group({{{type, {wb[0].get(), 0}}, {yb[0].get(), 0}, nouts[0]}, {{type, {wb[1].get(), 0}}, {yb[1].get(), 0}, nouts[1]}}, {xb.get(), 0}, nin, rows, {&rr, 1}, Dtype::int8);
                 const std::map<std::string, size_t> l = rocm_take_launches(g);
-                g.generic_kernels(true);
+                g.generic_kernels(false);
                 return std::make_tuple(read(g, *yb[0], nouts[0] * rows), read(g, *yb[1], nouts[1] * rows), l);
             };
             const auto [b0, b1, gl] = run(false);
@@ -1976,9 +1968,7 @@ void set_tile(Backend& g) {
             raw[i] = g.adopt(w[i].data(), w[i].size());
             rep[i] = g.alloc(w[i].size());
             g.write(*rep[i], 0, w[i].data(), w[i].size());
-            g.generic_kernels(false);
             require(g.repack_matrix({type, {rep[i].get(), 0}}, nin, nouts[i]), "a Q4_K matrix of whole tiles is repacked for the lt8 tile");
-            g.generic_kernels(true);
         }
         const auto count = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) ? l.at(k) : size_t(0); };
         for (size_t rows : {size_t(8), size_t(16), size_t(449), size_t(512), size_t(513), size_t(2047), size_t(2048)}) {
@@ -1997,7 +1987,7 @@ void set_tile(Backend& g) {
                         if (add) g.matmul_add({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, nouts[i], rows, {&rr, 1}, Dtype::int8);
                         else g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, nin, nouts[i], rows, {&rr, 1}, Dtype::int8);
                         const std::map<std::string, size_t> l = rocm_take_launches(g);
-                        g.generic_kernels(true);
+                        g.generic_kernels(false);
                         return std::make_pair(read(g, *yb, nouts[i] * rows), l);
                     };
                     const auto [base, bl] = run(raw[i], false);
@@ -2025,7 +2015,7 @@ void set_tile(Backend& g) {
                 rocm_take_launches(g);
                 g.matmul_group({{{type, {w0.get(), 0}}, {y[0].get(), 0}, nouts[0]}, {{type, {raw[1].get(), 0}}, {y[1].get(), 0}, nouts[1]}}, {xb.get(), 0}, nin, rows, {&rr, 1}, Dtype::int8);
                 const std::map<std::string, size_t> l = rocm_take_launches(g);
-                g.generic_kernels(true);
+                g.generic_kernels(false);
                 return std::make_tuple(read(g, *y[0], nouts[0] * rows), read(g, *y[1], nouts[1] * rows), l);
             };
             const auto [b0, b1, bl] = run(raw[0], false);
@@ -2722,14 +2712,12 @@ void moe_route_bf16(Backend& g) {
         return r;
     };
     const auto same_run = [](const Run& a, const Run& b) { return same(a.scores, b.scores) && same(a.ids, b.ids) && same(a.weights, b.weights) && same(a.rg, b.rg) && same(a.y, b.y); };
-    // An int8 run with the tuned kernels, as a load of Qwen4-35B-A3B at --dtype int8 sets it; the test's default is the generic kernels at f16.
+    // An int8 run with the tuned kernels, as a load of Qwen4-35B-A3B at --dtype int8 sets it; the test's default is f16.
     g.set_run_dtype(Dtype::int8, true);
-    g.generic_kernels(false);
     const Run base = run(router, rgw, false), copied = run(router, rgw, true);
     if (!fused) {
         require(!copied.marked, "a device without the fused step keeps no BF16 copy of an F32 router");
         require(same_run(base, copied), "a marked F32 router gives the unmarked one's bits on a device without the fused step");
-        g.generic_kernels(true);
         g.set_run_dtype(Dtype::f16, true);
         return;
     }
@@ -2799,7 +2787,6 @@ void moe_route_bf16(Backend& g) {
             require(same_run(plain, kept), "a marked multi-row " + what + " with an inexact value gives the F32 route's bits");
         }
     }
-    g.generic_kernels(true);
     g.set_run_dtype(Dtype::f16, true);
 }
 
@@ -8626,8 +8613,7 @@ int main(int argc, char** argv) {
     }
     std::cout << "backend-rocm: on HIP device " << used[0] << " (" << rocm_device(used[0]).caps.device << ") and " << used.size() - 1 << " more\n";
     BackendPtr g = rocm_backend(0);
-    // The generic path is the reference whose kernels the checks name; the set's checks turn the default on for the calls they hold to it.
-    g->generic_kernels(true);
+    // The default path is the baseline, as a load runs it; a check that names a generic kernel turns the generic path on around its calls.
     BackendPtr c = make_cpu_backend();
     c->set_threads(4);
     try {

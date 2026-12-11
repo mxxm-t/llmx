@@ -12,7 +12,7 @@ constexpr bool quad_rows(unsigned cluster, unsigned long long blocks) { return c
 struct Regime { unsigned long long rows = 1, nin = 1, nout = 1, cols = 1; };
 // The kernels a measured regime prefers over the generic one that gives the same bits.
 // They are Q4_K's in-place one-column 8-bit rows (llmx_q4_k_place8_1), F32's 2048-wide staged rows (llmx_matmul_rows_staged_f32) and the step route over a BF16 copy (llmx_moe_step_route_j4_bf16).
-enum class Pick { q4_k_place, staged_f32, route_bf16 };
+enum class Pick { q4_k_place, staged_f32 };
 struct Span { unsigned long long lo = 0, hi = ~0ull; };
 // One measured box of a pick: inclusive spans of the call's rows, width, outputs and columns, of its weights (nin * nout) and of its outputs (rows * nout).
 struct Win { Pick pick; Span rows, nin, nout, cols, weights, outputs; };
@@ -27,8 +27,6 @@ constexpr Win kWins[] = {
     {Pick::staged_f32, {0, kStagedF32LowRows}, {2048, 2048}, {}, {}, {}, {0, kStagedF32LowOut}},
     {Pick::staged_f32, {}, {2048, 2048}, {0, kStagedF32MidNout}, {}, {}, {kStagedF32HighOut, ~0ull}},
     {Pick::staged_f32, {}, {2048, 2048}, {kStagedF32MidNout + 1, ~0ull}, {}, {}, {kStagedF32WideOut, ~0ull}},
-    // On gfx906 the route over BF16 copies of the F32 router and row gate takes 14.88 us a launch against llmx_moe_step_route_j4's 17.44 (docs/DEVICE-TUNING.md, Regime table).
-    {Pick::route_bf16, {1, 1}, {kRouteBF16In, kRouteBF16In}, {kRouteBF16Experts, kRouteBF16Experts}, {}, {}, {}},
 };
 constexpr bool within(const Span& s, unsigned long long v) { return v >= s.lo && v <= s.hi; }
 // Whether a row of the table holds the call for this pick; no row leaves the generic kernel, by choice.

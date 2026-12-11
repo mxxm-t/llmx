@@ -49,6 +49,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Report `device`, `host`, or `file` lookup storage in `/v1/health`, `generate --verbose`, and `bench --model` ([USAGE](docs/USAGE.md)).
 - File-backed lookup tables overlap drafter seed reads, serve hot-row hits inline, and avoid prefetch I/O stalls ([weight rows](docs/src/model-weight_rows.md)).
 - Multi-sequence sparse KV scoring and selection batch across views on ROCm and CUDA ([GPU backends](docs/src/backends-gpu.md)).
+- Docs: add phased R9700 (`gfx1201`, RDNA 4) performance plan in `docs/R9700.md`, linked from `docs/ROCM.md` and `docs/ROADMAP.md`.
 
 ### Fixed
 

@@ -52,6 +52,11 @@ profile's defaults, which were measured on MI50 and Radeon VII. No llmx run on a
 MI300X is recorded, and gfx942 is not checked against HF; it follows the same
 qualification procedure as any newer device.
 
+Radeon AI Pro R9700 (`gfx1201`, RDNA 4, wave32) is also in the default Linux
+and Windows build targets; its phased performance plan (dot4, measured HIP
+profile, wave32 decode fusions, HIP WMMA tiles and native FP8/BF16) is in
+[R9700](R9700.md).
+
 GPU SDK/runtime dependencies are the existing backend exception. HIP is the
 foundation. Evaluate RCCL early as an optional ROCm-backend dependency for large
 collectives, pipeline transfers and fallback; excluding it in advance would

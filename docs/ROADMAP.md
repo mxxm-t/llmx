@@ -140,6 +140,8 @@ Branch on what a device reports, never on who made it.
   types, `--dtype` f16, f32 and int8, layer and tensor splits, the server and
   the embedded drafter; the remaining types, the image encoder's ops and the
   speed gates are open ([ROCM](ROCM.md), Scope on main, 2026-11-05).
+  The phased RDNA 4 / R9700 (`gfx1201`) performance plan (dot4, HIP profile,
+  wave32 decode fusions and HIP WMMA tiles) is in [R9700](R9700.md).
 - **CUDA**: NVIDIA. `LLMX_HAS_BACKEND_CUDA`
 - **SYCL**: Intel, through oneAPI/DPC++ over Level Zero. This is what llama.cpp
   calls its SYCL backend. `LLMX_HAS_BACKEND_SYCL`

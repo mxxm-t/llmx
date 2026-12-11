@@ -300,14 +300,18 @@ inline void VulkanBackend::wide_attention(CSlice Q, size_t layer, const std::vec
     const size_t limit = dev_->props.limits.maxComputeWorkGroupCount[0];
     size_t longest = 0;
     for (const Placed& pv : views) longest = std::max(longest, size_add(pv.view->length, pv.view->nq));
-    const size_t nsplit = (longest + part - 1) / part;
     const VulkanKVStorage& s = storage_of(views.front().view->storage);
-    const KernelId kernel = head_dim == 256 ? kv_variant(K_ATTENTION_TILE_D256, K_ATTENTION_TILE_D256_K16, s) : kv_variant(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, s);
-    // Two rows a lane, a workgroup of two 32-row tiles, once the paired workgroups of every part still give every compute unit one; below that the call is too small to fill the device and halving its workgroups slows it.
-    // A row's bits are the same either way (shaders/attention_tile.comp).
+    // The matrix build serves 128-wide heads over f16 K and V whose output no integer-dot tile reads next (DeviceProfile::attention_matrix).
+    const bool matrix = dev_->profile.attention_matrix && dev_->caps.matrix_f16 && head_dim == 128 && !quant && s.k_type() == KVType::f16 && s.v_type() == KVType::f16;
+    const KernelId kernel = matrix ? K_ATTENTION_TILE_MMA : head_dim == 256 ? kv_variant(K_ATTENTION_TILE_D256, K_ATTENTION_TILE_D256_K16, s)
+                                            : kv_variant(K_ATTENTION_TILE, K_ATTENTION_TILE_K16, s);
+    // The matrix build never splits a history, so no row's sums depend on the other rows of its call, and it always takes 64 rows a workgroup.
+    const size_t nsplit = matrix ? 1 : (longest + part - 1) / part;
     size_t pairs = 0;
     for (const Placed& pv : views) pairs += (pv.view->nq + kAttentionTileRows - 1) / kAttentionTileRows;
-    const bool pair = head_dim == 128 && size_mul(pairs * (size_t)n_head, nsplit) >= dev_->caps.compute_units;
+    // Two rows a lane, a workgroup of two 32-row tiles, once the paired workgroups of every part still give every compute unit one; below that the call is too small to fill the device and halving its workgroups slows it.
+    // A row's bits are the same either way (shaders/attention_tile.comp).
+    const bool pair = matrix || (head_dim == 128 && size_mul(pairs * (size_t)n_head, nsplit) >= dev_->caps.compute_units);
     const size_t wg_rows = pair ? kAttentionTileRows : kAttentionTileRowsOne;
     struct { uint32_t n_head, n_head_kv, bt; float scale; uint32_t quant, rows, major, pair, chunk, nsplit, wg0; }
         tc{(uint32_t)n_head, (uint32_t)n_head_kv, u32(kVkBlockTokens), scale, quant ? 1u : 0u, u32(rows), major, pair ? 1u : 0u, u32(part), 1u, 0u};

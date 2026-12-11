@@ -26,6 +26,7 @@ import half_weights
 import bf16_tile
 import moe
 import mxfp4
+import k_tile
 import q5_0
 import q2_k
 import q3_k
@@ -173,6 +174,7 @@ def main():
                   ("moe", moe.run),
                   ("int8", int8.run),
                   ("mxfp4", lambda: mxfp4.run(require=args.require_tools)),
+                  ("k-tile", k_tile.run),
                   ("q5-0", q5_0.run),
                   ("q2-k", q2_k.run),
                   ("q3-k", q3_k.run),

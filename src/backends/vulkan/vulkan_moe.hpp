@@ -64,7 +64,7 @@ inline bool VulkanBackend::moe_build(const MoeStep& m, size_t nin, size_t rows, 
     const RowPlan down = row_plan(m.down.type, ff, dtype);
     if (!routed_rows(m.down.type)) return false;
     const Projection sh_down{s ? s->down : m.down, Slice{}, nin};
-    const KernelId sh_dn = s && tile_from(&sh_down, 1, ff) > 1 ? row_plan(s->down.type, ff, dtype).kernel : K_COUNT;
+    const KernelId sh_dn = s && tile_from(&sh_down, 1, ff, dtype) > 1 ? row_plan(s->down.type, ff, dtype).kernel : K_COUNT;
     // A row-bodied shared slot runs in the routed rows' lanes, so its plan's cluster must be theirs.
     const bool sh_lanes = sh_dn == K_COUNT || is_vec_kernel(sh_dn) || row_plan(s->down.type, ff, dtype).cluster == down.cluster;
     const MoeSlots *both = nullptr, *alone = nullptr;
@@ -78,10 +78,10 @@ inline bool VulkanBackend::moe_build(const MoeStep& m, size_t nin, size_t rows, 
     plan.shared_down = both != nullptr;
     const Projection router{m.router.weight, m.router.out, n_expert};
     plan.route = m.rule.score == RouteRule::Score::softmax && m.router.weight.type == quant::GGML_TYPE_F32 && (!s || s->row_gate.weight.type == quant::GGML_TYPE_F32) &&
-                 tile_from(&router, 1, nin) > 1;
+                 tile_from(&router, 1, nin, dtype) > 1;
     if (s && routed_rows(m.gate.weight.type)) {
         const Projection group[2] = {s->gate, s->up};
-        const KernelId rk = row_plan(m.gate.weight.type, nin, dtype).kernel, sk = tile_from(group, 2, nin) > 1 ? row_plan(s->gate.weight.type, nin, dtype).kernel : K_COUNT;
+        const KernelId rk = row_plan(m.gate.weight.type, nin, dtype).kernel, sk = tile_from(group, 2, nin, dtype) > 1 ? row_plan(s->gate.weight.type, nin, dtype).kernel : K_COUNT;
         for (const MoeSlots& b : kMoeUpBuilds)
             if (b.routed == rk && b.shared == sk) plan.up = b.build;
     }

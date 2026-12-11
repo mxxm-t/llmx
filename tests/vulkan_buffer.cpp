@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <map>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -2137,6 +2138,34 @@ bool check_float_modes(const char* name, const uint32_t* words, size_t count, ui
     return ok;
 }
 
+// The float arithmetic results of a module without exactly one NoContraction decoration each, or with one where they are exact integers, every decoration before the first type.
+// `held` counts the decorated results and `integral` the exact integers left undecorated.
+size_t no_contraction_misses(const uint32_t* words, size_t count, size_t& held, size_t& integral) {
+    const std::vector<uint32_t> exempt = backend::exact_integer_results(words, count);
+    integral += exempt.size();
+    std::map<uint32_t, int> marks;
+    std::vector<uint32_t> results;
+    size_t misses = 0;
+    bool typed = false;
+    for (size_t at = 5; at < count; at += words[at] >> 16) {
+        const uint32_t op = words[at] & 0xffffu, len = words[at] >> 16;
+        if (!len) return count;
+        if (op >= 19 && op <= 39) typed = true;
+        if (op == 71 && len == 3 && words[at + 2] == 42) {
+            ++marks[words[at + 1]];
+            if (typed) ++misses;
+        }
+        if (len >= 3 && (op == 127 || op == 129 || op == 131 || op == 133 || op == 136 || (op >= 140 && op <= 148))) results.push_back(words[at + 2]);
+    }
+    for (uint32_t r : results) {
+        const auto it = marks.find(r);
+        const bool exact = std::binary_search(exempt.begin(), exempt.end(), r);
+        if (exact ? it != marks.end() : it == marks.end() || it->second != 1) ++misses;
+    }
+    held += results.size() - exempt.size();
+    return misses;
+}
+
 int float_control_checks(const char* output_dir = nullptr) {
     constexpr uint32_t supported = backend::kMxfp4Controls | backend::kF16InputControls;
     const backend::KernelId ids[] = {backend::K_MATMUL_ROW_MXFP4, backend::K_MATMUL_ROW_MXFP4_DOT,
@@ -2168,7 +2197,7 @@ int float_control_checks(const char* output_dir = nullptr) {
         }
         if (!half || !single || wide) ++failures;
     }
-    size_t checked = 0, refusals = 0;
+    size_t checked = 0, refusals = 0, contracted = 0, integral = 0;
     for (int id = 0; id < backend::K_COUNT; ++id) {
         const auto& source = backend::kKernels[id];
         for (const bool preserve : {false, true}) {
@@ -2186,6 +2215,16 @@ int float_control_checks(const char* output_dir = nullptr) {
                 if (!out) throw std::runtime_error("float controls: cannot write prepared module");
             }
             ++checked;
+            if (!preserve || !source.preserved_words) {
+                std::vector<uint32_t> exact_storage;
+                const auto ex = backend::kernel_module(static_cast<backend::KernelId>(id), preserve, supported, exact_storage, true);
+                if (!check_float_modes(backend::kKernelNames[id], ex.pCode, ex.codeSize / sizeof(uint32_t), wanted)) ++failures;
+                const size_t loose = no_contraction_misses(ex.pCode, ex.codeSize / sizeof(uint32_t), contracted, integral);
+                if (loose) {
+                    std::cout << backend::kKernelNames[id] << (preserve ? " preserved" : "") << ": " << loose << " float results without NoContraction under exact forms\n";
+                    ++failures;
+                }
+            }
             for (const uint32_t missing : {backend::kDenorm32, backend::kSpecial32, backend::kSpecial64,
                                           backend::kDenorm16, backend::kSpecial16, backend::kRte16, backend::kRte32}) {
                 if (!(wanted & missing)) continue;
@@ -2197,6 +2236,8 @@ int float_control_checks(const char* output_dir = nullptr) {
             }
         }
     }
+    // A bound that proves nothing would leave every exact sum decorated and the row kernels slow, so none found fails.
+    if (!integral) ++failures;
     for (unsigned mask = 0; mask <= supported; ++mask) {
         VkPhysicalDeviceFloatControlsProperties p{};
         p.shaderDenormPreserveFloat32 = mask & 1 ? VK_TRUE : VK_FALSE;
@@ -2209,7 +2250,7 @@ int float_control_checks(const char* output_dir = nullptr) {
         if (backend::float_control_support(p) != mask) ++failures;
     }
     std::cout << "float controls: " << checked << " prepared modules, " << refusals
-              << " missing-property refusals, " << failures << " failures\n";
+              << " missing-property refusals, " << contracted << " float results NoContraction and " << integral << " exact integers undecorated under exact forms, " << failures << " failures\n";
     return failures;
 }
 
@@ -2225,8 +2266,16 @@ int created_float_control_checks() {
         const auto& source = backend::kKernels[id];
         const uint32_t wanted = device.preserve_float32 && source.preserved_words ? source.preserved_controls : source.controls;
         if (wanted & ~device.float_controls) continue;
+        if (!backend::kernel_builds(static_cast<backend::KernelId>(id), device.caps)) continue;
         calls_for_modules.module_words.clear();
-        backend::VulkanLifetimeTest::kernel(b, static_cast<backend::KernelId>(id));
+        // A refusal is a failure here; unwinding past the intercepted calls would destroy their stand-in handles through the driver.
+        try {
+            backend::VulkanLifetimeTest::kernel(b, static_cast<backend::KernelId>(id));
+        } catch (const std::exception& e) {
+            std::cout << backend::kKernelNames[id] << " refused: " << e.what() << '\n';
+            ++failures;
+            continue;
+        }
         const auto& words = calls_for_modules.module_words;
         if (!check_float_modes(backend::kKernelNames[id], words.data(), words.size(), wanted)) ++failures;
         VkShaderModuleCreateInfo info{};

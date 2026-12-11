@@ -42,6 +42,7 @@ struct DeviceCaps {
     std::string driver;
 
     bool integer_dot = false;        // an integer dot-product instruction class
+    bool matrix_f16 = false;         // a 16x16x16 f16 by f16 into f32 matrix product a 64-lane subgroup computes together
 };
 
 // Numbers found by measuring the kernels on a device, which nothing in DeviceCaps implies.
@@ -90,6 +91,8 @@ struct DeviceProfile {
     // Batch rows from which a matmul takes the tile kernel rather than the row kernel, for 8-bit and other types, narrow and wide rows; the crossover moves with the row width, and the values are measured (docs/VULKAN.md).
     size_t tile_from_8bit = 32, tile_from_8bit_narrow = 64, tile_from_other = 64;
     size_t tile_from_other_narrow = 64;
+    // The same crossover where every projection takes the cooperative-matrix tile (VulkanBackend::matrix_tile), whose tile costs less per filled row.
+    size_t tile_from_matrix = 32, tile_from_matrix_narrow = 64;
     size_t tile_narrow_nin = 4096;
     // GPU core only: prompt extent below which a dense product takes the decode row builds, a column each, rather than the tile; 2 puts every prompt on the tile (docs/src/backends-gpu.md, prompt crossover).
     size_t prompt_rows_below = 2;
@@ -134,6 +137,11 @@ struct DeviceProfile {
     bool prefer_integer_dot = false;
     // Signed lookup decoding and dot instructions are tuned independently of other row families.
     bool lookup_integer_dot = false;
+    // Whether f16 prompt products of the types that have a cooperative-matrix tile take it rather than the float or integer-dot tile; cleared where the device lacks the matrix product.
+    bool prefer_matrix = false;
+    // Whether every module's float results are NoContraction, for a driver that contracts the same source apart in different builds (docs/VULKAN.md).
+    bool exact_forms = false;
+    bool attention_matrix = false;   // the prompt attention of 128-wide heads over f16 K and V takes the cooperative-matrix build (shaders/attention_tile_mma.comp) where the device has the matrix product
 };
 
 // A device and driver the profile was tuned on, with the numbers measured there: the table to extend when bringing up hardware, with the sweeps in docs/VULKAN.md.
@@ -151,6 +159,11 @@ inline const TunedDevice* tuned_devices(size_t& count) {
              p.tile_from_8bit_narrow = 64;
              p.tile_from_other = 40;
              p.tile_from_other_narrow = 112;
+             p.tile_from_matrix = 8;
+             p.tile_from_matrix_narrow = 12;
+             p.prefer_matrix = true;
+             p.attention_matrix = true;
+             p.exact_forms = true;
          }},
         {"Radeon VII", "AMD proprietary", [](DeviceProfile& p) {
              p.tile_from_8bit = 32;
@@ -232,13 +245,16 @@ inline DeviceProfile profile_for(const DeviceCaps& caps) {
         DeviceProfile p = defaults;
         table[i].tune(p);
         p.lookup_integer_dot = p.lookup_integer_dot && caps.integer_dot;
+        p.prefer_matrix = p.prefer_matrix && caps.matrix_f16;
         return p.prefer_integer_dot && !caps.integer_dot ? defaults : p;
     }
     return defaults;
 }
 
 // Batch rows from which a matmul of this shape should take the tile kernel.
-inline size_t tile_from_for(const DeviceProfile& profile, bool every_projection_8bit_or_float, size_t nin) {
+inline size_t tile_from_for(const DeviceProfile& profile, bool every_projection_8bit_or_float, size_t nin, bool every_projection_matrix = false) {
+    if (every_projection_matrix)
+        return nin < profile.tile_narrow_nin ? profile.tile_from_matrix_narrow : profile.tile_from_matrix;
     if (!every_projection_8bit_or_float)
         return nin < profile.tile_narrow_nin ? profile.tile_from_other_narrow : profile.tile_from_other;
     return nin < profile.tile_narrow_nin ? profile.tile_from_8bit_narrow : profile.tile_from_8bit;

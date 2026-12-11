@@ -71,7 +71,7 @@ Eligible Vulkan NVFP4 tiles can round F32 activations to binary16 inputs, then w
 - `f32`, `f16`, `bf16`: activations in that type;
 - `block-int16`: blocks of 32 scaled to 16-bit integers, which may implement the F16 class once it passes the F16 budget and its exact range checks (rule 4);
 - `block-int8`: blocks of 32 scaled to 8-bit integers, the form of the `int8` class (section 5), held to that class's own budget (section 4); auto never selects it.
-- `f16-mma`: the F16 class's binary16 activations and BF16 weights on CUDA's TF32 tensor cores, each 8-value group summed by the instruction's own alignment from zero and added in F32 in k order; it takes the F16 budget because its calibration record shows it within that budget (TF32 group sums, below).
+- `f16-mma`: the F16 class's binary16 activations and BF16 weights on CUDA's TF32 tensor cores, each 8-value group summed by the instruction's own alignment from zero and added in F32 in k order; it takes the F16 budget because its calibration record shows it within that budget (TF32 group sums, below). On Vulkan (Q8_0 prompt tiles where the device profile prefers the cooperative-matrix tile, docs/src/backends-vulkan.md) the group is a Q8_0 block of 32 exact codes by binary16 activations, summed by the matrix unit from zero into F32, scaled and added in F32 in block order; its calibration record is `dtypes["f16-mma-q8"]` (Q8_0 blocks of the Vulkan matrix tile, below); for Q4_K it is a superblock's 256 codes times their sub-block scales, exact in binary16, by binary16 activations, summed from zero into F32 and then scaled by d less the mins' product, with the record `dtypes["f16-mma-q4k"]` (Q4_K superblocks of the Vulkan matrix tile, below).
 - `bf16-mma`: the BF16 class's BF16 activations and BF16 weights on CUDA's BF16 tensor cores, each 16-value group summed by the instruction from zero and added in F32 in k order; it takes the BF16 budget because its calibration record shows it within that budget (BF16 group sums, below).
 The groups name weight types (`MXFP4`), `quantized` for packed quantized formats excluding F32, F16 and BF16 storage, or a phase (`prompts`, `decode`).
 
@@ -224,7 +224,7 @@ What each part of a forward pass computes in, on every backend; `--dtype` by bac
 |---|---|
 | Weight matrix products | Inputs follow `--dtype` (16-bit integer blocks of 32 under `f16`, the default; 8-bit blocks under `int8`); sums are F32 |
 | Output head | The same form as the other products; logits are F32 |
-| Attention | Queries, scores, softmax and the value sum in F32; `--dtype` does not touch it, and `int8` changes nothing here |
+| Attention | Queries, scores, softmax and the value sum in F32; `--dtype` does not touch it, and `int8` changes nothing here; on a profile with `attention_matrix` (the R9700) prompt attention of 128-wide heads over f16 K and V holds Q and the probabilities as two f16 parts each against the exact cache halves, sums in F32 (Split-f16 prompt attention on the Vulkan matrix unit, below) |
 | KV cache | `f16` by default, or `f32`, per side with `--cache-type-k` and `--cache-type-v`; read back exactly as stored; `native` only where the model declares a format (DeepSeek-V4.1, where it is the default; its `f32` holds the FP8 window rows and the FP4 entries and index keys as F32 values rounded to their formats, and `f16` is refused); no quantized cache types. A model's auxiliary plane is F32 under every cache type: MiniMax-M3.1's index key (Di values a position and layer, [MINIMAX](MINIMAX.md)) and Qwen3.8-Flash-Next's indexer keys, so that model's cache grows less than twice from `f16` to `f32` ([KV-CACHE](KV-CACHE.md)) |
 | Norms, RoPE, residuals, recurrent state | F32 |
 | Routers of mixture-of-experts models | F32 under every `--dtype` |
@@ -364,6 +364,37 @@ Each model's alignment cut changed a product in 0.52 to 4.0 million groups over 
 The record is `dtypes["f16-mma"]` in `tests/data/dtype_budget.json`, refrozen with the tile's fixture before any device run, and the tool refuses to write it at or above the F16 budget; `common.hf_bounds` then holds `f16-mma` runs to the F16 budget (0.00330472 and 0.00029664, 1.80 and 1.77 times the record's maxima), the stricter choice.
 The probe of the instruction on an RTX 3090 (sm_86, docs/STATUS.md, CUDA BF16 prompt tile) fits none of those 12 but fits `1:rz:rz:inputs:k4` bit for bit: two chained sums of 4, the first half's F32 result one more term of the second, each aligned to its terms' largest exponent (a product's the sum of its inputs' exponents), one guard bit, truncated toward zero, and the sum truncated to F32.
 That model (`PROBED` in the tool) is calibrated first and the 12 stay beside it for architectures not yet probed; a card that fits neither is recalibrated before any candidate HF run.
+
+### Q8_0 blocks of the Vulkan matrix tile
+
+The Vulkan cooperative-matrix tile (`shaders/matmul_tile_m.comp`) sums each Q8_0 block of 32 exact codes by binary16 activations in two 16x16x16 steps from zero into F32, then adds the block's sum times its scale to the F32 sum in block order.
+`python tools/calibrate_dtype.py --class f16-mma-q8 --output FILE` measures that class as f16-mma is measured, with every matrix rounded to Q8_0 (scale f16(peak / 127), codes rounded to nearest) in place of BF16 and 32 sum models (`Q8_MODELS`): two chained sums of 16 at the TF32 probe's alignment, F32 adds in k order with the first 16's sum added last or first, pairwise F32 adds, and the 12 single-sum envelope models, each with the scale product rounded apart from or fused into its add.
+No probe of the RDNA4 matrix unit exists, so the envelope stands in for one.
+On 2026-11-28 (torch 2.5.1+cpu, transformers 4.55.2, one thread), with the frozen F16 class reproduced on each of the 30 fixtures first, the models gave logit 0.00177068 to 0.00183395 and NLL at most 0.00023006 (mxfp4-moe seed 1), and plain F16 on the same Q8_0 weights 0.00176832 and 0.00023284, so the cost is binary16 rounding on Q8_0 weights and not the sums.
+The 30 fixtures' widths 37, 19 and 84 end in a block padded with zero codes, so the 10 `bf16-tile` fixtures, every width a multiple of 32, carry the whole-block sums; a split call's parts, summed apart and then added, are not reached at these widths.
+The record is `dtypes["f16-mma-q8"]` in `tests/data/dtype_budget.json`, frozen before any HF run of the tile on tiny fixtures, and `common.hf_bounds` holds the tile's `f16-mma` runs to the F16 budget (0.00330472 and 0.00029664, 1.80 and 1.29 times the record's maxima).
+
+### Q4_K superblocks of the Vulkan matrix tile
+
+The Q4_K build of the tile (`shaders/matmul_tile_m4.comp`) multiplies each code by its 6-bit sub-block scale, an integer below 1024 and so exact in binary16, by binary16 activations, sums the superblock's 256 products in 16 steps of 16 from zero into F32, and takes d times that sum less 32 dmin times the mins' product, which sums each mins value times its sub-block's mean of X held as three binary16 parts (high, middle and low) on the matrix unit; each superblock's result is added to the F32 sum in superblock order.
+`python tools/calibrate_dtype.py --class f16-mma-q4k --output FILE` measures it over the `q4-k` raw-block fixtures of the `k-tile` component (`tests/k_tile.py`), whose blocks take every scale and mins value and cancelling d and dmin products, under 12 sum models (`K_MODELS`): sequential with the running sum first or last and pairwise 16-product steps, each with d's or the mins' product fused or neither, and three aligned sums of the 16 products and the running sum.
+The record `dtypes["f16-mma-q4k"]` in `tests/data/dtype_budget.json` was frozen on 2026-12-01 before any output of the tile was compared: over 30 runs the largest logit error is 0.002228 and NLL 0.000250, inside the unwidened F16 budget that `common.hf_bounds` holds the tile's `f16-mma` runs to (0.003305 and 0.000297, 1.48 and 1.18 times the record's maxima), and about 6.6% of the superblock sums cancel, so the mins' term is reached.
+The same tool measures `f16-mma-q6k`, a Q6_K form with each code times its signed sub-block scale in binary16: 0.0388 logit and 0.00742 NLL, more than ten times the F16 budget, so Q6_K takes no matrix tile and its prompts keep the float tile; the record and the `q6-k` fixtures stay as the measure a more exact Q6_K form must meet.
+A kernel check that feeds the tile one column of a small value holds that column to the sum over the value's binary16 rounding, exact there, and to half that value's binary16 step beside it (`tests/matrix_precision.hpp`).
+
+### Split-f16 prompt attention on the Vulkan matrix unit
+
+`shaders/attention_tile_mma.comp` multiplies Q (as a high f16 part and the f16 rounding of its remainder) by the f16 K halves, and the probabilities, split the same way, by the f16 V halves, on the cooperative-matrix unit with F32 sums; the cache values are exact in f16, so only Q and P lose bits, about 22 of their 24.
+It is held to the F32 class's bounds, unwidened. Measured on the R9700 (driver 26.11.2) at 64e2034ef against cd3af70ad (the scalar tile), with the kernel witnessed by `bench --profile` at every prompt of 32 rows or more (31 rows take the row kernel):
+
+| check | scalar tile | split-f16 tile | bound |
+|---|---|---|---|
+| `tests/baseline.py` Qwen3-0.6B Q8_0, batched NLL delta at c=123 (worst cell) | 0.012392 | 0.012522 | 0.020 |
+| same, c=64 x4 / c=64 x2 / c=0 | 0.006594 / 0.002266 / 0.001258 | 0.006739 / 0.002315 / 0.001231 | 0.020 / 0.020 / 0.010 |
+| 16k raw vs file-exact f16 HF (`hf_depth_top1`, 0.1; scalar tile measured at a36ca9940) | 512 exact, 0 ties, 0 misses, max top-1 d 0.0250 | 512, 0, 0, 0.0209 | 0 misses |
+| 16k chat | 511, 1, 0, 0.0196 | 512, 0, 0, 0.0230 | 0 misses |
+
+Per-token cells and logits are the scalar tile's bits, since decode rows do not take the tile. The tightest cell keeps 0.0075 of its 0.020 bound.
 
 ### BF16 group sums of the CUDA BF16 tile
 

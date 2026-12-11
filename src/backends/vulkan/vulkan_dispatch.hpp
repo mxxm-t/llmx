@@ -67,11 +67,12 @@ inline Kernel& VulkanBackend::kernel(KernelId id, int variant) {
     Kernel k;
     try {
         Device& d = *dev_;
+        if (!kernel_builds(id, d.caps)) throw std::logic_error("vulkan: the cooperative-matrix tile on a device without the matrix product");
         const KernelSource& src = kKernels[id];
         const bool preserve = d.preserve_float32 && src.preserved_words;
         std::vector<uint32_t> words;
         // Keep any patched SPIR-V alive until Vulkan consumes the create info.
-        const auto mi = kernel_module(id, preserve, d.float_controls, words);
+        const auto mi = kernel_module(id, preserve, d.float_controls, words, d.profile.exact_forms);
         VkShaderModule module = VK_NULL_HANDLE;
         check(d.fn.vkCreateShaderModule(d.device, &mi, nullptr, &module), "vkCreateShaderModule");
         k.module = module;
@@ -115,7 +116,7 @@ inline Kernel& VulkanBackend::kernel(KernelId id, int variant) {
                                id == K_MATMUL_TILE_Q1_0_DOT_TALL || id == K_MATMUL_TILE_Q1_0_TALL || id == K_MATMUL_TILE_Q1_0_BF16_TALL ||
                                id == K_MATMUL_TILE_Q5_TALL || id == K_MATMUL_TILE_Q50_TALL || id == K_MATMUL_TILE_Q5I8_TALL || id == K_MATMUL_TILE_Q50I8_TALL || id == K_MATMUL_TILE_IQ4_TALL || id == K_MATMUL_TILE_IQ4_XS_TALL || id == K_MATMUL_TILE_WF32_TALL || id == K_MATMUL_TILE_WF16_TALL || id == K_MATMUL_TILE_WF16_BF16_TALL ||
                                id == K_MATMUL_TILE_IQ1_S_DOT_TALL || id == K_MATMUL_TILE_IQ1_M_DOT_TALL || id == K_MATMUL_TILE_IQ1_S_TALL || id == K_MATMUL_TILE_IQ1_M_TALL || id == K_MATMUL_TILE_IQ1_S_BF16_TALL || id == K_MATMUL_TILE_IQ1_M_BF16_TALL ||
-                               id == K_MATMUL_TILE_WBF16_TALL || id == K_MATMUL_TILE_WBF16_BF16_TALL || id == K_MATMUL_TILE_Q8MX_TALL || id == K_MATMUL_TILE_MXFP4_TALL || id == K_MATMUL_TILE_MXFP4_NARROW_TALL || id == K_MATMUL_TILE_MXFP4_BF16_TALL || (id == K_MATMUL_TILE_IQ3_XXS_DOT_TALL || id == K_MATMUL_TILE_IQ2_XXS_DOT_TALL || id == K_MATMUL_TILE_IQ2_XS_DOT_TALL) || id == K_MATMUL_TILE_TQ1_0_DOT_TALL || id == K_MATMUL_TILE_TQ2_0_DOT_TALL || id == K_MATMUL_TILE_IQ2_S_DOT_TALL || id == K_MATMUL_TILE_IQ3_S_DOT_TALL || (id == K_MATMUL_TILE_IQ3_XXS_TALL || id == K_MATMUL_TILE_IQ2_XXS_TALL || id == K_MATMUL_TILE_IQ2_XS_TALL) || id == K_MATMUL_TILE_TQ1_0_TALL || id == K_MATMUL_TILE_TQ2_0_TALL || id == K_MATMUL_TILE_IQ2_S_TALL || (id == K_MATMUL_TILE_IQ3_XXS_BF16_TALL || id == K_MATMUL_TILE_IQ2_XXS_BF16_TALL || id == K_MATMUL_TILE_IQ2_XS_BF16_TALL) || id == K_MATMUL_TILE_TQ1_0_BF16_TALL || id == K_MATMUL_TILE_TQ2_0_BF16_TALL || id == K_MATMUL_TILE_IQ2_S_BF16_TALL || id == K_MATMUL_TILE_IQ3_S_TALL || id == K_MATMUL_TILE_IQ3_S_BF16_TALL || id == K_MATMUL_TILE_TALL || id == K_MATMUL_TILE_BF16_TALL || id == K_MATMUL_TILE_Q_TALL || id == K_MATMUL_TILE_Q8_TALL ||
+                               id == K_MATMUL_TILE_WBF16_TALL || id == K_MATMUL_TILE_WBF16_BF16_TALL || id == K_MATMUL_TILE_Q8MX_TALL || id == K_MATMUL_TILE_MXFP4_TALL || id == K_MATMUL_TILE_MXFP4_NARROW_TALL || id == K_MATMUL_TILE_MXFP4_BF16_TALL || (id == K_MATMUL_TILE_IQ3_XXS_DOT_TALL || id == K_MATMUL_TILE_IQ2_XXS_DOT_TALL || id == K_MATMUL_TILE_IQ2_XS_DOT_TALL) || id == K_MATMUL_TILE_TQ1_0_DOT_TALL || id == K_MATMUL_TILE_TQ2_0_DOT_TALL || id == K_MATMUL_TILE_IQ2_S_DOT_TALL || id == K_MATMUL_TILE_IQ3_S_DOT_TALL || (id == K_MATMUL_TILE_IQ3_XXS_TALL || id == K_MATMUL_TILE_IQ2_XXS_TALL || id == K_MATMUL_TILE_IQ2_XS_TALL) || id == K_MATMUL_TILE_TQ1_0_TALL || id == K_MATMUL_TILE_TQ2_0_TALL || id == K_MATMUL_TILE_IQ2_S_TALL || (id == K_MATMUL_TILE_IQ3_XXS_BF16_TALL || id == K_MATMUL_TILE_IQ2_XXS_BF16_TALL || id == K_MATMUL_TILE_IQ2_XS_BF16_TALL) || id == K_MATMUL_TILE_TQ1_0_BF16_TALL || id == K_MATMUL_TILE_TQ2_0_BF16_TALL || id == K_MATMUL_TILE_IQ2_S_BF16_TALL || id == K_MATMUL_TILE_IQ3_S_TALL || id == K_MATMUL_TILE_IQ3_S_BF16_TALL || id == K_MATMUL_TILE_TALL || id == K_MATMUL_TILE_BF16_TALL || id == K_MATMUL_TILE_Q_TALL || id == K_MATMUL_TILE_Q8_TALL || id == K_MATMUL_TILE_M_TALL ||
                                id == K_MATMUL_TILE_QI8_TALL || id == K_MATMUL_TILE_Q8I8_TALL || id == K_MATMUL_TILE_NVFP4_TALL || id == K_MATMUL_TILE_NVFP4_F16_TALL || id == K_MATMUL_TILE_NVFP4_BF16_TALL ||
                                id == K_MATMUL_TILE_FP8_TALL || id == K_MATMUL_TILE_FP8_F16_TALL || id == K_MATMUL_TILE_FP8_BF16_TALL;
         const uint32_t spec_value = tile ? (tall_tile ? kTileRowsTall : variant == 1 ? kTileRowsSmall : kTileRowsShort)
@@ -142,6 +143,14 @@ inline Kernel& VulkanBackend::kernel(KernelId id, int variant) {
         spec.dataSize = sizeof(spec_data);
         spec.pData = spec_data;
         ci.stage.pSpecializationInfo = &spec;
+        // The cooperative-matrix kernels lay their matrices out over four whole subgroups of 64 (shaders/matmul_tile_m.comp, shaders/attention_tile_mma.comp).
+        VkPipelineShaderStageRequiredSubgroupSizeCreateInfo wave{};
+        wave.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO;
+        wave.requiredSubgroupSize = 64;
+        if (matrix_kernel(id)) {
+            ci.stage.pNext = &wave;
+            ci.stage.flags = VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
+        }
         ci.layout = k.layout;
         if (d.exec_stats) ci.flags = VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
         if (d.exec_ir) ci.flags |= VK_PIPELINE_CREATE_CAPTURE_INTERNAL_REPRESENTATIONS_BIT_KHR;

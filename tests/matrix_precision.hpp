@@ -307,7 +307,7 @@ inline size_t check_k23_cancellation(backend::Backend& b, uint32_t type, const s
     return checked + check_k23_wide_repair(b, type, packed, weights, x, expect_repair);
 }
 
-// A unit weight selects a small input beside a peak. Its error is bounded by half a 16-bit reconstruction step, independently of the encoder.
+// A unit weight selects a small input beside a peak. Its error is bounded by half a 16-bit reconstruction step, or for the superblock matrix tile by half its binary16 step, independently of the encoder.
 inline size_t check_matrix_precision(backend::Backend& device) {
     const auto require = [](bool ok, const std::string& message) { if (!ok) throw std::runtime_error(message); };
     take_matrix_paths(device);
@@ -316,6 +316,8 @@ inline size_t check_matrix_precision(backend::Backend& device) {
         const bool kquant = type == quant::GGML_TYPE_Q4_K || type == quant::GGML_TYPE_Q5_K || type == quant::GGML_TYPE_Q6_K;
         // Q5_1 takes the packed dots on decode rows only; its prompts, routed ones too, keep F32 activations.
         const bool q51 = type == quant::GGML_TYPE_Q5_1;
+        // The types whose matrix tile sums have a record of their own (tools/calibrate_dtype.py, f16-mma-q4k and f16-mma-q6k).
+        const bool superblock = !device.is_cpu() && (type == quant::GGML_TYPE_Q4_K || type == quant::GGML_TYPE_Q6_K);
         for (size_t width : {size_t(256), size_t(3840), size_t(4096), size_t(4352)})
         for (float selected : {1.0f / 1024.0f, 1.006111f}) {
             constexpr size_t rows = 37, cols = 3, count = rows * cols;
@@ -372,11 +374,20 @@ inline size_t check_matrix_precision(backend::Backend& device) {
                         device.read(*out, 0, y.data(), y.size() * sizeof(float));
                         const size_t values = op == 2 ? 2 * count : count;
                         const double scale = op == 5 ? 0.5 : 1.0;
+                        const auto paths = take_matrix_paths(device);
+                        // A column the superblock matrix tile ran equals the sum over X's binary16 value, held to half its step (docs/PRECISION.md, Q4_K superblocks of the Vulkan matrix tile).
+                        const bool tile = superblock && std::find(paths.begin(), paths.end(), "f16-mma") != paths.end();
                         for (size_t i = 0; i < values; ++i) {
                             const size_t column = (i % count) / rows;
                             const double small = (column == 1 ? -1.0 : 1.0) * selected;
                             const double expected = initial + scale * small;
-                            require(std::isfinite(y[i + 1]) && std::fabs(double(y[i + 1]) - expected) <= scale / 32767.0 + 3e-8,
+                            const bool half = tile && (paths.size() == 1 || !(runs.runs == decode || (runs.runs == mixed && column == 0)));
+                            const double rounded = f16_to_f32(f32_to_f16(float(small)));
+                            const double original = half ? std::ldexp(1.0, std::ilogb(rounded) - 11) : 1.0 / 32767.0;
+                            require(!half || double(y[i + 1]) == initial + scale * rounded,
+                                    "matrix tile differs from its binary16 input: type " + std::to_string(type) + " width " + std::to_string(width) +
+                                    " op " + std::to_string(op) + " got " + std::to_string(y[i + 1]));
+                            require(std::isfinite(y[i + 1]) && std::fabs(double(y[i + 1]) - expected) <= scale * original + 3e-8,
                                     "matrix activation precision: type " + std::to_string(type) + " width " + std::to_string(width) +
                                     " op " + std::to_string(op) + " got " + std::to_string(y[i + 1]) + " expected " + std::to_string(expected));
                             const bool wide = kquant && (op >= 4 || width >= 4096);
@@ -390,7 +401,6 @@ inline size_t check_matrix_precision(backend::Backend& device) {
                         }
                         require(y.front() == 19.0f && y.back() == 19.0f, "matrix precision output guard changed");
                         for (size_t i = values + 1; i + 1 < y.size(); ++i) require(y[i] == initial, "matrix precision wrote past output");
-                        const auto paths = take_matrix_paths(device);
                         if (device.is_cpu() && (kquant || q51)) {
                             const bool wide = kquant && (op >= 4 || width >= 4096);
                             std::vector<std::string> expected_paths;
@@ -398,8 +408,8 @@ inline size_t check_matrix_precision(backend::Backend& device) {
                             if (wide || runs.runs != prompt) expected_paths.push_back("block-int16");
                             require(paths == expected_paths, "CPU K activation precision witness");
                         }
-                        require(!paths.empty() && std::all_of(paths.begin(), paths.end(), [](const std::string& path) {
-                            return path == "f32" || path == "block-int16";
+                        require(!paths.empty() && std::all_of(paths.begin(), paths.end(), [superblock](const std::string& path) {
+                            return path == "f32" || path == "block-int16" || (superblock && path == "f16-mma");
                         }), "matrix precision used a narrower or unknown activation path");
                     }
                 }

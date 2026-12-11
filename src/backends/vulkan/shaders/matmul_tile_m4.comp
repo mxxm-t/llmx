@@ -1,0 +1,166 @@
+#version 450
+// Y[b*nout + o] = dot(row o, X column b) for wide batches of Q4_K rows through the 16x16x16 cooperative matrix product, each superblock summed from zero into F32 (docs/src/backends-vulkan.md).
+// It takes matmul_tile_m.comp's bindings and push constants, loads B straight from the f16 copy of X, and always runs 64 rows.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+layout(local_size_x = 256) in;
+layout(constant_id = 0) const uint TILE_ROWS = 64;
+const uint ROWS = 64u, COLS = 128u;
+layout(push_constant) uniform P {
+    uint nin; uint nbatch; uint type; uint accum; uint kper; uint nproj;
+    uint nout0; uint start0; uint nout1; uint start1; uint nout2; uint start2;
+    uint per; uint order0; uint xcols; uint xpad;
+} p;
+layout(set = 0, binding = 0) buffer Y { float y[]; } ys[3];
+layout(set = 0, binding = 1) readonly buffer W32 { uint w[]; } ws[3];
+layout(set = 0, binding = 2) readonly buffer X4 { vec4 x4[]; };
+layout(set = 0, binding = 4) readonly buffer XH { float16_t xh[]; };
+layout(set = 0, binding = 4) readonly buffer XH4 { f16vec4 xh4[]; };
+
+const uint KS = 64u, LD = KS + 8u;   // a quarter superblock staged per barrier, and the padded row stride
+const uint WM = ROWS / 2u, WN = COLS / 2u, TM = WM / 16u, TN = WN / 16u;
+shared uint wsh[ROWS * LD / 2u];     // two f16 products sc*q a word
+shared float16_t msh[ROWS * 32u];    // row r: its eight mins at j, 8+j and 16+j, zero from 24
+shared float16_t ssh[COLS * 32u];    // column c: its eight sub-block sums over 32 as hi, mid and lo f16 parts at j, 8+j and 16+j, zero from 24
+shared float dsh[ROWS], msc[ROWS];   // d and 32*dmin a row
+shared float outs[4u * 256u];
+
+#define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+uint sbyte(uvec3 s, uint i) { return (s[i >> 2u] >> (8u * (i & 3u))) & 255u; }
+uint scale_of(uvec3 s, uint j) { return j < 4u ? sbyte(s, j) & 63u : (sbyte(s, j + 4u) & 15u) | ((sbyte(s, j - 4u) >> 6u) << 4u); }
+uint min_of(uvec3 s, uint j) { return j < 4u ? sbyte(s, j + 4u) & 63u : (sbyte(s, j + 4u) >> 4u) | ((sbyte(s, j) >> 6u) << 4u); }
+// Two values below 1024 held in the low bits of each half, as two exact f16.
+uint ints2(uint v) { return packFloat2x16(unpackFloat2x16(v | 0x64006400u) - f16vec2(float16_t(1024.0))); }
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x, sg = gl_SubgroupID, lane = gl_SubgroupInvocationID;
+    const uint wg = gl_WorkGroupID.x;
+    uint pi = 0u;
+    if (p.nproj > 1u && wg >= p.start1) pi = 1u;
+    if (p.nproj > 2u && wg >= p.start2) pi = 2u;
+    const uint nout = pi == 0u ? p.nout0 : (pi == 1u ? p.nout1 : p.nout2);
+    const uint row_base = (wg - (pi == 0u ? p.start0 : (pi == 1u ? p.start1 : p.start2))) * ROWS;
+    const uint ncg = (p.nbatch + COLS - 1u) / COLS;
+    const uint part = gl_WorkGroupID.y / ncg;
+    const uint col_base = (gl_WorkGroupID.y - part * ncg) * COLS;
+    const uint nsb = p.nin / 256u, kps = p.kper / 8u;
+    const uint kbeg = part * kps, kend = min(nsb, kbeg + kps);
+    const uint parts = (nsb + kps - 1u) / kps;
+    const uint before = (pi > 0u ? p.nout0 : 0u) + (pi > 1u ? p.nout1 : 0u);
+    const uint yo = parts > 1u ? p.nbatch * (parts * before + part * nout) : 0u;
+    const uint sm = (sg & 1u) * WM, sn = (sg >> 1u) * WN;
+
+    ACC acc[TM][TN], pr[TM][TN];
+    [[unroll]] for (uint i = 0u; i < TM; ++i) [[unroll]] for (uint j = 0u; j < TN; ++j) acc[i][j] = ACC(0.0);
+    const ACC zero = ACC(float(p.nin >> 31u));
+
+    // Thread tid stages row tid / 4: 8 bytes of codes a quarter, so 16 products, and a quarter of its mins; it holds the next superblock a superblock ahead.
+    const uint wr = tid >> 2u, wq = tid & 3u;
+    const bool wrow = row_base + wr < nout;
+    uint cur[6], nxt[6];
+    #define FETCH(dst, kb) { const bool ok = wrow && (kb) < kend; const uint base = ok ? ((row_base + wr) * nsb + (kb)) * 36u : 0u; \
+        [[unroll]] for (uint i = 0u; i < 4u; ++i) dst[i] = ok ? ws[pi].w[base + i] : 0u; \
+        dst[4] = ok ? ws[pi].w[base + 4u + 2u * wq] : 0u; dst[5] = ok ? ws[pi].w[base + 5u + 2u * wq] : 0u; }
+    // The codes of quarter c are words 4 + 8c .. 11 + 8c, two of them this thread's; FETCH holds quarter 0's, so later quarters read theirs at the stage.
+    FETCH(cur, kbeg);
+    for (uint kb = kbeg; kb < kend; ++kb) {
+        const uvec3 s = uvec3(cur[1], cur[2], cur[3]);
+        for (uint c = 0u; c < 4u; ++c) {
+            uint q0 = cur[4], q1 = cur[5];
+            if (c > 0u) {
+                const bool ok = wrow;
+                const uint base = ok ? ((row_base + wr) * nsb + kb) * 36u + 4u + 8u * c + 2u * wq : 0u;
+                q0 = ok ? ws[pi].w[base] : 0u; q1 = ok ? ws[pi].w[base + 1u] : 0u;
+            }
+            const uint sl = scale_of(s, 2u * c), sh = scale_of(s, 2u * c + 1u);
+            // Low nibbles are sub-block 2c at k = 8wq + i, high nibbles sub-block 2c + 1 at 32 + 8wq + i.
+            [[unroll]] for (uint h = 0u; h < 4u; ++h) {
+                const uint x = ((h < 2u ? q0 : q1) >> (16u * (h & 1u))) & 0xFFFFu;
+                const uint lo = (x | (x << 8u)) & 0x000F000Fu, hi = ((x >> 4u) | (x << 4u)) & 0x000F000Fu;
+                wsh[(wr * LD + 8u * wq + 2u * h) / 2u] = ints2(lo * sl);
+                wsh[(wr * LD + 32u + 8u * wq + 2u * h) / 2u] = ints2(hi * sh);
+            }
+            if (c == 0u) {
+                [[unroll]] for (uint j = 0u; j < 8u; ++j) msh[wr * 32u + 8u * wq + j] = wq < 3u ? float16_t(float(min_of(s, j))) : float16_t(0.0);
+                if (wq == 0u) { const vec2 dd = unpackHalf2x16(cur[0]); dsh[wr] = dd.x; msc[wr] = 32.0 * dd.y; }
+                // Column tid / 2's sums of sub-blocks 4(tid & 1) .. +3, each summed in order in F32 from the f16 copy.
+                const uint col = col_base + (tid >> 1u), j0 = 4u * (tid & 1u);
+                const bool cok = col < p.nbatch;
+                [[unroll]] for (uint j = j0; j < j0 + 4u; ++j) {
+                    float t = 0.0;
+                    if (cok) for (uint e = 0u; e < 8u; ++e) {
+                        const vec4 v = vec4(xh4[(col * p.nin + kb * 256u + j * 32u) / 4u + e]);
+                        t += v.x; t += v.y; t += v.z; t += v.w;
+                    }
+                    t *= 0.03125;
+                    const float16_t a = float16_t(t); const float r = t - float(a);
+                    const float16_t b = float16_t(r); const float16_t d3 = float16_t(r - float(b));
+                    ssh[(tid >> 1u) * 32u + j] = a; ssh[(tid >> 1u) * 32u + 8u + j] = b; ssh[(tid >> 1u) * 32u + 16u + j] = d3;
+                    ssh[(tid >> 1u) * 32u + 24u + j] = float16_t(0.0);
+                }
+            }
+            barrier();
+            if (c == 0u && kb + 1u < kend) FETCH(nxt, kb + 1u);
+            [[unroll]] for (uint st = 0u; st < 4u; ++st) {
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> a[TM];
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> b[TN];
+                [[unroll]] for (uint i = 0u; i < TM; ++i)
+                    coopMatLoad(a[i], wsh, ((sm + i * 16u) * LD + st * 16u) / 2u, LD / 2u, gl_CooperativeMatrixLayoutRowMajor);
+                [[unroll]] for (uint j = 0u; j < TN; ++j)
+                    coopMatLoad(b[j], xh, (col_base + sn + j * 16u) * p.nin + kb * 256u + c * 64u + st * 16u, p.nin, gl_CooperativeMatrixLayoutColumnMajor);
+                if (c == 0u && st == 0u) {
+                    [[unroll]] for (uint i = 0u; i < TM; ++i) [[unroll]] for (uint j = 0u; j < TN; ++j) pr[i][j] = coopMatMulAdd(a[i], b[j], zero);
+                } else {
+                    [[unroll]] for (uint i = 0u; i < TM; ++i) [[unroll]] for (uint j = 0u; j < TN; ++j) pr[i][j] = coopMatMulAdd(a[i], b[j], pr[i][j]);
+                }
+            }
+            if (c == 3u) {
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> am[TM][2];
+                coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> bs[TN][2];
+                [[unroll]] for (uint i = 0u; i < TM; ++i) [[unroll]] for (uint h = 0u; h < 2u; ++h)
+                    coopMatLoad(am[i][h], msh, (sm + i * 16u) * 32u + h * 16u, 32u, gl_CooperativeMatrixLayoutRowMajor);
+                [[unroll]] for (uint j = 0u; j < TN; ++j) [[unroll]] for (uint h = 0u; h < 2u; ++h)
+                    coopMatLoad(bs[j][h], ssh, (sn + j * 16u) * 32u + h * 16u, 32u, gl_CooperativeMatrixLayoutColumnMajor);
+                [[unroll]] for (uint i = 0u; i < TM; ++i) {
+                    ACC dv, mv;
+                    coopMatLoad(dv, dsh, sm + i * 16u, 0, gl_CooperativeMatrixLayoutColumnMajor);
+                    coopMatLoad(mv, msc, sm + i * 16u, 0, gl_CooperativeMatrixLayoutColumnMajor);
+                    [[unroll]] for (uint j = 0u; j < TN; ++j) {
+                        ACC q = coopMatMulAdd(am[i][0], bs[j][0], zero);
+                        q = coopMatMulAdd(am[i][1], bs[j][1], q);
+                        acc[i][j] += pr[i][j] * dv - q * mv;
+                    }
+                }
+            }
+            barrier();
+        }
+        [[unroll]] for (uint i = 0u; i < 6u; ++i) cur[i] = nxt[i];
+    }
+
+    const bool whole = row_base + ROWS <= nout && col_base + COLS <= p.nbatch && p.accum == 0u && parts == 1u;
+    [[unroll]] for (uint i = 0u; i < TM; ++i) [[unroll]] for (uint j = 0u; j < TN; ++j) {
+        const uint r0 = row_base + sm + i * 16u, c0 = col_base + sn + j * 16u;
+        if (whole) {
+            coopMatStore(acc[i][j], ys[pi].y, c0 * nout + r0, nout, gl_CooperativeMatrixLayoutColumnMajor);
+            continue;
+        }
+        coopMatStore(acc[i][j], outs, sg * 256u, 16u, gl_CooperativeMatrixLayoutColumnMajor);
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+        for (uint e = lane; e < 256u; e += gl_SubgroupSize) {
+            const uint r = r0 + (e & 15u), c = c0 + (e >> 4u);
+            if (r >= nout || c >= p.nbatch) continue;
+            const uint at = yo + c * nout + r;
+            const float v = outs[sg * 256u + e];
+            if (p.accum != 0u) ys[pi].y[at] += v;
+            else ys[pi].y[at] = v;
+        }
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+    }
+}

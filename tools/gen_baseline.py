@@ -3,7 +3,7 @@
 Run this ONCE on a machine with the HF tooling, then commit the output.
 tests/baseline.py only reads the committed JSON, so running the test suite never needs torch, transformers, or network access -- llmx stays dependency-free at runtime and the suite stays self-contained.
 
-    python tools/gen_baseline.py [all|tokenizer|logits|perplexity|f32|moe|moe-q8|int8|mxfp4|nvfp4|q1-0|q2-0|q2-k|q3-k|q5-0|q5-1|iq4-nl|iq4-xs|iq3-s|iq2-s|iq2-xxs|iq2-xs|iq3-xxs|tokenizer-qwen35|tokenizer-deepseek41|tokenizer-minimax|tokenizer-inkling2|qwen35-tiny|qwen35-mtp|qwen4exp-tiny|minimax-tiny|deepseek41-tiny|deepseek41-vision|tensor-split|tensor-split-moe|image-decode|vision-tiny|image-tiny|image-qwen4exp]
+    python tools/gen_baseline.py [all|tokenizer|logits|perplexity|f32|moe|moe-q8|int8|mxfp4|nvfp4|q1-0|q2-0|q2-k|q3-k|q4-k|q6-k|q5-0|q5-1|iq4-nl|iq4-xs|iq3-s|iq2-s|iq2-xxs|iq2-xs|iq3-xxs|tokenizer-qwen35|tokenizer-deepseek41|tokenizer-minimax|tokenizer-inkling2|qwen35-tiny|qwen35-mtp|qwen4exp-tiny|minimax-tiny|deepseek41-tiny|deepseek41-vision|tensor-split|tensor-split-moe|image-decode|vision-tiny|image-tiny|image-qwen4exp]
     python tools/gen_baseline.py qwen35 --model Qwen3.5-0.8B|Qwen3.5-4B [--output-dir DIR]
     python tools/gen_baseline.py file-exact --weights-gguf FILE.gguf --output-dir DIR [--round int8]
     python tools/gen_baseline.py vision-file-exact --weights-gguf MMPROJ.gguf --checkpoint DIR [--output-dir DIR]
@@ -21,7 +21,7 @@ moe-q8 writes the goldens of tests/moe.py's Q8_0 model, HF holding each variant'
 int8 writes the goldens of tests/int8.py's 512-token Q8_0 fixtures, HF float32 holding each fixture's file's own weights at its own seed, with one thread; it needs numpy, takes only --output-dir, and is not part of all.
 q2-k writes the synthetic raw-Q2_K dense/tied and MoE references used by tests/q2_k.py, uses one thread, takes only --output-dir, and is not part of all.
 q3-k writes the synthetic raw-Q3_K dense/tied and MoE references used by tests/q3_k.py, uses one thread, takes only --output-dir, and is not part of all.
-all includes f32 and moe regardless of --repo; mxfp4, q2-k, q3-k, q5-0, q5-1, iq4-nl, iq4-xs, iq3-s, iq2-s, iq2-xxs, iq2-xs and iq3-xxs are generated explicitly.
+all includes f32 and moe regardless of --repo; mxfp4, q2-k, q3-k, q4-k, q6-k, q5-0, q5-1, iq4-nl, iq4-xs, iq3-s, iq2-s, iq2-xxs, iq2-xs and iq3-xxs are generated explicitly.
 tokenizer-qwen35 writes the qwen35 tokenizer golden from its own pinned tokenizer.json and tokenizer_config.json, takes only --output-dir, and is not part of all.
 tokenizer-deepseek41 and tokenizer-minimax write the deepseek41 and minimax tokenizer goldens from the pinned tokenizer.json in --checkpoint, with the token types of the GGUF shard --weights-gguf names, and are not part of all.
 qwen35-tiny writes the goldens of the tiny qwen35 fixtures of tests/qwen35.py from HF Qwen3_5ForCausalLM's token-by-token cached forward, takes only --output-dir, and is not part of all.
@@ -1263,6 +1263,16 @@ def gen_q5_0(output_dir=OUT_DIR):
     gen_block_family("q5-0", "Q5_0", fixture, output_dir)
 
 
+def gen_q4_k(output_dir=OUT_DIR):
+    from k_tile import fixture_q4
+    gen_block_family("q4-k", "Q4_K", fixture_q4, output_dir)
+
+
+def gen_q6_k(output_dir=OUT_DIR):
+    from k_tile import fixture_q6
+    gen_block_family("q6-k", "Q6_K", fixture_q6, output_dir)
+
+
 def gen_q3_k(output_dir=OUT_DIR):
     from q3_k import fixture
     gen_block_family("q3-k", "Q3_K", fixture, output_dir)
@@ -1980,6 +1990,8 @@ FIXED_KINDS = {
     "moe-q8": "uses fixed synthetic weights and one thread",
     "int8": "uses fixed synthetic weights and one thread",
     "mxfp4": "uses fixed synthetic raw blocks and one thread",
+    "q4-k": "uses fixed synthetic raw blocks and one thread",
+    "q6-k": "uses fixed synthetic raw blocks and one thread",
     "q5-0": "uses fixed synthetic raw blocks and one thread",
     "q2-k": "uses fixed synthetic raw blocks and one thread",
     "q3-k": "uses fixed synthetic raw blocks and one thread",
@@ -2012,7 +2024,7 @@ FIXED_KINDS = {
 
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Generate independent pinned HF reference fixtures on CPU.")
-    parser.add_argument("kind", nargs="?", default="all", choices=("all", "tokenizer", "logits", "perplexity", "f32", "yarn", "moe", "moe-q8", "int8", "mxfp4", "nvfp4", "q1-0", "q2-0", "q2-k", "q3-k", "q5-0", "q5-1", "iq4-nl", "iq4-xs", "iq3-s", "iq2-s", "iq2-xxs", "iq2-xs", "iq3-xxs", "iq1", "tq", "tokenizer-qwen35", "tokenizer-deepseek41", "tokenizer-minimax", "tokenizer-inkling2", "qwen35-tiny", "qwen35-mtp", "qwen4exp-tiny", "bf16-tile", "minimax-tiny", "deepseek41-tiny", "deepseek41-vision", "tensor-split", "tensor-split-moe", "qwen35", "file-exact", "image-decode", "vision-tiny", "vision-file-exact", "image-tiny", "image-qwen4exp"))
+    parser.add_argument("kind", nargs="?", default="all", choices=("all", "tokenizer", "logits", "perplexity", "f32", "yarn", "moe", "moe-q8", "int8", "mxfp4", "nvfp4", "q1-0", "q2-0", "q4-k", "q6-k", "q2-k", "q3-k", "q5-0", "q5-1", "iq4-nl", "iq4-xs", "iq3-s", "iq2-s", "iq2-xxs", "iq2-xs", "iq3-xxs", "iq1", "tq", "tokenizer-qwen35", "tokenizer-deepseek41", "tokenizer-minimax", "tokenizer-inkling2", "qwen35-tiny", "qwen35-mtp", "qwen4exp-tiny", "bf16-tile", "minimax-tiny", "deepseek41-tiny", "deepseek41-vision", "tensor-split", "tensor-split-moe", "qwen35", "file-exact", "image-decode", "vision-tiny", "vision-file-exact", "image-tiny", "image-qwen4exp"))
     parser.add_argument("--repo", default=TOKENIZER_REPO, help="HF model/tokenizer repository")
     parser.add_argument("--revision", help="full 40-character HF commit SHA (required for another repository)")
     parser.add_argument("--output-dir", help="fixture directory (required for another model/revision)")
@@ -2151,6 +2163,12 @@ def main(argv=None):
         gen_int8(args.output_dir)
     if args.kind == "mxfp4":
         gen_mxfp4(args.output_dir)
+    if args.kind == "q4-k":
+        gen_q4_k(args.output_dir)
+        return
+    if args.kind == "q6-k":
+        gen_q6_k(args.output_dir)
+        return
     if args.kind == "q5-0":
         gen_q5_0(args.output_dir)
     if args.kind == "q3-k":

@@ -1,0 +1,178 @@
+#version 450
+// Causal GQA for a wide pass on the cooperative-matrix product, the attention_tile build a profile with attention_matrix takes for f16 K and V of 128-wide heads (DeviceProfile::attention_matrix).
+// Q and the probabilities enter the products as two f16 parts each against the cache's exact halves, summed in f32; the layout and numerics are in docs/src/backends-vulkan.md.
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+#extension GL_KHR_shader_subgroup_shuffle : require
+#extension GL_KHR_shader_subgroup_vote : require
+layout(local_size_x = 256) in;
+layout(push_constant) uniform P {
+    uint n_head; uint n_head_kv; uint bt; float scale; uint quant; uint rows; uint major; uint pair; uint chunk; uint nsplit; uint wg0;
+} p;
+layout(set = 0, binding = 0) readonly buffer Q { float q[]; };
+layout(set = 0, binding = 1) writeonly buffer O { float o[]; };
+layout(set = 0, binding = 2) readonly buffer K { float16_t kb[]; };
+layout(set = 0, binding = 3) readonly buffer V { float16_t vb[]; };
+layout(set = 0, binding = 4) readonly buffer T { uint tab[]; };
+#include "views.glsl"
+const uint DIM = 128u, NC = DIM / 16u, WG_ROWS = 64u;
+// P is taken as 2^14 P, which keeps the low part of a probability near one a normal half; the division by l removes the scale.
+const float PSCALE = 16384.0, HALF_MIN = 6.103515625e-05;
+#define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#define MA coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA>
+#define MB coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB>
+// Per subgroup: Q's parts on their way to registers, later the tail tile's values; a 16x16 f32 tile for scores, corrections and the output; the probabilities' two parts.
+shared float16_t qs[4u][16u * DIM];
+shared float ss[4u][256u];
+shared float16_t ps[4u][2u][256u];
+shared uint rmax[4u][16u];
+
+// A half part of x, zero below the smallest normal half so the matrix unit and the scalar sums see the same value.
+float16_t half_part(float x) { return abs(x) < HALF_MIN ? float16_t(0.0) : float16_t(x); }
+
+void main() {
+    // A workgroup takes a tile's whole history, never a part of it, so a row's sums do not depend on the other rows of its call.
+    uint wg = gl_WorkGroupID.x + p.wg0;
+    uint n = view_count();
+    uint v = 0u, first = 0u;
+    for (uint i = 0u; i < n; ++i) {
+        uint tiles = (view_nq(i) + WG_ROWS - 1u) / WG_ROWS;
+        if (wg < first + tiles * p.n_head) { v = i; break; }
+        first += tiles * p.n_head;
+    }
+    uint local = wg - first;
+    uint tile = local / p.n_head;
+    uint h = local - tile * p.n_head;
+    const uint nq = view_nq(v), hist = view_hist(v), row0 = view_row0(v);
+    const uint sg = gl_SubgroupID, lane = gl_SubgroupInvocationID;
+    const uint r0 = tile * WG_ROWS + sg * 16u;       // the subgroup's first row of the view
+    if (r0 >= nq) return;
+    const uint kvh = h / (p.n_head / p.n_head_kv), qstride = p.n_head * DIM;
+    // A zero the compiler cannot fold: the driver faults on matrices it can prove start at a constant zero.
+    const float zf = float(p.n_head >> 31u);
+    // Each row is scaled by the power of two that puts its largest |q * scale| in [2^14, 2^15), so neither part of an element is lost to the halves' range.
+    if (lane < 16u) rmax[sg][lane] = 0u;
+    subgroupMemoryBarrierShared(); subgroupBarrier();
+    for (uint e = lane; e < 16u * DIM; e += 64u) {
+        const uint r = e / DIM, d = e - r * DIM;
+        atomicMax(rmax[sg][r], floatBitsToUint(abs(q[(row0 + min(r0 + r, nq - 1u)) * qstride + h * DIM + d] * p.scale)));
+    }
+    subgroupMemoryBarrierShared(); subgroupBarrier();
+    MA qa[2][NC];
+    [[unroll]] for (uint qp = 0u; qp < 2u; ++qp) {
+        for (uint e = lane; e < 16u * DIM; e += 64u) {
+            const uint r = e / DIM, d = e - r * DIM;
+            const float mx = uintBitsToFloat(rmax[sg][r]);
+            const int ex = mx > 0.0 ? clamp(14 - (int(floatBitsToUint(mx) >> 23u) - 127), -126, 126) : 0;
+            precise float x = q[(row0 + min(r0 + r, nq - 1u)) * qstride + h * DIM + d] * p.scale * ldexp(1.0, ex);
+            float16_t hp = half_part(x);
+            if (qp == 1u) { precise float rest = x - float(hp); hp = half_part(rest); }
+            qs[sg][e] = hp;
+        }
+        subgroupMemoryBarrierShared(); subgroupBarrier();
+        [[unroll]] for (uint c = 0u; c < NC; ++c) coopMatLoad(qa[qp][c], qs[sg], c * 16u, DIM, gl_CooperativeMatrixLayoutRowMajor);
+        subgroupMemoryBarrierShared(); subgroupBarrier();
+    }
+    // Four lanes a row, four tokens of the 16-token tile a lane.
+    const uint row = lane >> 2u, sub = lane & 3u, b = r0 + row;
+    float unscale = 1.0;
+    {
+        const float mx = uintBitsToFloat(rmax[sg][row]);
+        if (mx > 0.0) unscale = ldexp(1.0, -clamp(14 - (int(floatBitsToUint(mx) >> 23u) - 127), -126, 126));
+    }
+    ACC oc[NC], ol[NC];
+    [[unroll]] for (uint c = 0u; c < NC; ++c) { oc[c] = ACC(zf); ol[c] = ACC(zf); }
+    float m = -1.0 / 0.0, l = 0.0;
+    const uint tile_end = min(hist + tile * WG_ROWS + WG_ROWS, hist + nq);
+    const uint sub_end = min(hist + min(r0 + 16u, nq), tile_end);
+    // A row attends through its own position; a row past the view stops where its subgroup's live rows do, so it never meets tokens past the view.
+    const uint row_end = min(hist + b + 1u, sub_end);
+    // Blocks hold a power of two of tokens (kVkBlockTokens), so a tile finds its block by shift and mask.
+    const uint view_end = hist + nq, bf = p.n_head_kv * p.bt * DIM, bshift = findLSB(p.bt);
+    for (uint t0 = 0u; t0 < sub_end; t0 += 16u) {
+        // A 16-token tile never crosses a block: blocks hold a multiple of 16 tokens and tiles start at multiples of 16.
+        const uint kbase = view_block(v, t0 >> bshift) * bf + (kvh * p.bt + (t0 & (p.bt - 1u))) * DIM;
+        ACC s = ACC(zf), sl = ACC(zf);
+        [[unroll]] for (uint c = 0u; c < NC; ++c) {
+            MB kt;
+            coopMatLoad(kt, kb, kbase + c * 16u, DIM, gl_CooperativeMatrixLayoutColumnMajor);
+            s = coopMatMulAdd(qa[0][c], kt, s);
+            sl = coopMatMulAdd(qa[1][c], kt, sl);
+        }
+        s += sl;
+        coopMatStore(s, ss[sg], 0u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        subgroupMemoryBarrierShared(); subgroupBarrier();
+        // Scores past a row's end are masked by selection, so whatever the cache holds there never reaches the sums.
+        float sv[4];
+        float mt = -1.0 / 0.0;
+        [[unroll]] for (uint i = 0u; i < 4u; ++i) {
+            const uint t = 4u * sub + i;
+            sv[i] = t0 + t < row_end ? ss[sg][row * 16u + t] * unscale : -1.0 / 0.0;
+            mt = max(mt, sv[i]);
+        }
+        mt = max(mt, subgroupShuffleXor(mt, 1u));
+        mt = max(mt, subgroupShuffleXor(mt, 2u));
+        const float mn = max(m, mt);
+        // A row with nothing unmasked yet keeps m at -inf; its weights are zero rather than the NaN of inf - inf.
+        const float corr = mn == -1.0 / 0.0 ? 1.0 : exp(m - mn);
+        float sum = 0.0;
+        [[unroll]] for (uint i = 0u; i < 4u; ++i) {
+            const uint t = 4u * sub + i;
+            const float w = sv[i] == -1.0 / 0.0 ? 0.0 : exp(sv[i] - mn) * PSCALE;
+            const float16_t wh = half_part(w);
+            precise float rest = w - float(wh);
+            const float16_t wl = half_part(rest);
+            ps[sg][0][row * 16u + t] = wh;
+            ps[sg][1][row * 16u + t] = wl;
+            sum += float(wh) + float(wl);
+            // Each lane rewrites only the four scores it read, so the tile becomes the rows' corrections without a barrier between.
+            ss[sg][row * 16u + t] = corr;
+        }
+        sum += subgroupShuffleXor(sum, 1u);
+        sum += subgroupShuffleXor(sum, 2u);
+        l = l * corr + sum;
+        m = mn;
+        // The tail tile's values are staged with zeros past the view, since the cache past it may hold anything and 0 * NaN is NaN.
+        const bool tail = t0 + 16u > view_end;
+        if (tail)
+            for (uint e = lane; e < 16u * DIM; e += 64u) {
+                const uint t = e / DIM;
+                qs[sg][e] = t0 + t < view_end ? vb[kbase + e] : float16_t(0.0);
+            }
+        subgroupMemoryBarrierShared(); subgroupBarrier();
+        // Rows whose maximum did not move keep their sums as they are, bit for bit, so the rescale is skipped when no row of the subgroup moved.
+        if (!subgroupAll(corr == 1.0)) {
+            ACC cm;
+            coopMatLoad(cm, ss[sg], 0u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+            [[unroll]] for (uint c = 0u; c < NC; ++c) { oc[c] = oc[c] * cm; ol[c] = ol[c] * cm; }
+        }
+        MA ph, pl;
+        coopMatLoad(ph, ps[sg][0], 0u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        coopMatLoad(pl, ps[sg][1], 0u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        [[unroll]] for (uint c = 0u; c < NC; ++c) {
+            MB vt;
+            if (tail) coopMatLoad(vt, qs[sg], c * 16u, DIM, gl_CooperativeMatrixLayoutRowMajor);
+            else coopMatLoad(vt, vb, kbase + c * 16u, DIM, gl_CooperativeMatrixLayoutRowMajor);
+            oc[c] = coopMatMulAdd(ph, vt, oc[c]);
+            ol[c] = coopMatMulAdd(pl, vt, ol[c]);
+        }
+        subgroupMemoryBarrierShared(); subgroupBarrier();
+    }
+    // The output a 16x16 tile at a time through shared memory, each lane writing its row's four columns of it, only for rows of the view.
+    const bool live = b < nq;
+    const uint qbase = (row0 + min(b, nq - 1u)) * qstride + h * DIM;
+    [[unroll]] for (uint c = 0u; c < NC; ++c) {
+        coopMatStore(oc[c] + ol[c], ss[sg], 0u, 16u, gl_CooperativeMatrixLayoutRowMajor);
+        subgroupMemoryBarrierShared(); subgroupBarrier();
+        [[unroll]] for (uint i = 0u; i < 4u; ++i) {
+            const uint d = c * 16u + 4u * sub + i;
+            const float a = ss[sg][row * 16u + 4u * sub + i];
+            if (live) o[qbase + d] = a / l;
+        }
+        subgroupMemoryBarrierShared(); subgroupBarrier();
+    }
+}

@@ -304,6 +304,9 @@ The real-device `vulkan-lifetime` check uses its existing private test friend to
   F32 weights, explicit F32 requests, BF16 round/widen requests, and every type on other devices take the float tile
   (`shaders/matmul_tile.comp`), except when the unsplit wide-tile rule below applies.
   An unsplit call of F32, F16 or BF16 weights with at least 128 rows and 128 columns, whose 128 by 128 tiles give every compute unit one at least (`wide_tile_fits`), takes the wide float tile instead (`wide_tile_kernel`, `shaders/matmul_tile_wide.comp`), whose outputs are the float tile's bits.
+  Where the profile sets `prefer_matrix` and the device has the f16 matrix product (`DeviceCaps::matrix_f16`), an f16 prompt product of a type whose descriptor names a `matrix_tile`, Q8_0 and Q4_K, takes the cooperative-matrix tile instead (`VulkanBackend::matrix_tile`; `shaders/matmul_tile_m.comp` and `shaders/matmul_tile_m4.comp`), witnessed as `f16-mma`, from `tile_from_matrix` rows (docs/VULKAN.md).
+  Q4_K's tile, and Q8_0's from `kMatrixHalfFrom` (4096) inputs at 128 columns or more, load their B matrices from an f16 copy of X made once for the group (`shaders/x_half.comp`); `kernel_builds` builds none of these where the device lacks the matrix product.
+  Where the profile sets `attention_matrix`, prompt attention of 128-wide heads over f16 K and V that no integer-dot tile reads takes `shaders/attention_tile_mma.comp` in place of `attention_tile.comp`.
   Under `--dtype int8` every row of a quantized type but MXFP4 takes the 8-bit build of the kernel f16 gives it (`LLMX_I8`, `WeightKernels::int8_row`, `int8_tile` and `int8_tall_tile`): the row kernels `matmul_row_q4_i8`, `matmul_row_k4_i8`, `matmul_row_k5_i8` and `matmul_row_k_i8`, the Q8_0 decode kernel `matmul_vec_q8_i8` (`is_vec_kernel`, which shares `kVecBuilds`), and the tiles `matmul_tile_qi8`, `matmul_tile_q6i8` and `matmul_tile_q8i8`, each with a preserving variant but the Q8_0 tile, in the same lanes, blocks and order as the 16-bit build, its quants as signed bytes through the four-wide 8-bit dot.
   They read the 8-bit twin (`reads_x8`), which lives after the 16-bit twin in the same scratch at `x8_base_bytes`; `row_twin` and `tile_twin` bind it there, quantizing the input themselves where no kept twin of it holds the 8-bit one (`Twin::has8`).
   Where the tile reads a producer's output next in a pass of 32 rows or more, the 8-bit twin lies block-major (`x8_major`, `Twin::major`), which the tile reads through its `xpad` constant and `row_twin` has made again column after column.
@@ -791,6 +794,42 @@ From the comment at line 1:
 - `tile_nonfinite` tests the exponent bits rather than calling `isinf` or `isnan`, which a module without signed-zero, infinity and NaN preservation may fold away.
 - `tile_replay` sums one output's products again over [kbeg, kend) in the same blocks, the larger operand of each product scaled by 2^-32 and the total by 2^32: a power of two commutes with rounding outside the subnormal range, so this is the fold's own value where no partial left f32, and finite where the exact sum is; an infinite or NaN operand still gives a nonfinite result.
 - A block fold can leave f32 where one chain did not (-H, +H, +H at k 0, 256 and 257 with H = 2^127), and the replay gives the exact sum's rounding there (docs/VULKAN.md, Kernel notes).
+
+### `src/backends/vulkan/shaders/matmul_tile_m.comp`
+
+From the comment at line 2:
+
+- Y[b*nout + o] = dot(row o, X column b) for wide batches of Q8_0 rows through the 16x16x16 cooperative matrix product: exact codes and X rounded to f16, each block of 32 summed from zero into F32 and added times its scale in block order.
+- It takes `matmul_tile_q.comp`'s bindings and push constants, with X bound as floats in place of the twin; 256 threads as four subgroups of 64, two along the rows and two along the columns, a workgroup 128 columns.
+- Codes go to shared memory two to a word as exact f16 (`0x6400 | (c ^ 0x80)` less 1152), the next block's codes and scale fetched into registers a block ahead; a whole column tile loads B straight from the f16 copy of X, a partial one stages X.
+- A block's first product starts from a zero the compiler cannot see, since AMD's 26.11.2 Windows driver faults compiling a product into a constant zero (docs/VULKAN.md, Kernel notes).
+- A whole tile stores directly; a partial one, an accumulating call or a part of a split call goes through the subgroup's scratch, element by element. A split takes its height from the prompt's tiles, so a prompt's tail sums its blocks in the parts of the whole prompt.
+
+### `src/backends/vulkan/shaders/matmul_tile_m4.comp`
+
+From the comment at line 2:
+
+- The Q4_K build of the cooperative-matrix tile: each code times its 6-bit sub-block scale as an exact f16 integer, X rounded to f16, each superblock's 256 products summed from zero into F32 in 16-wide steps, then times d less 32*dmin times the mins' product with X's sub-block means (docs/PRECISION.md, Q4_K superblocks of the Vulkan matrix tile).
+- It takes `matmul_tile_m.comp`'s bindings and push constants, always runs 64 rows by 128 columns and loads B straight from the f16 copy of X.
+- A thread stages a quarter of its row's superblock (16 products and a quarter of its mins) a barrier and holds the next superblock's words a superblock ahead.
+- Each column's eight sub-block sums over 32 are summed in order in F32 from the f16 copy, divided by 32 and held as three f16 parts, so the mins' product on the matrix unit keeps their F32 value.
+
+### `src/backends/vulkan/shaders/x_half.comp`
+
+From the comment at line 2:
+
+- The f16 copy of a matmul input that the cooperative-matrix tiles load their B matrices from, each value rounded as the tile rounds what it stages.
+
+### `src/backends/vulkan/shaders/attention_tile_mma.comp`
+
+From the comment at line 2:
+
+- Causal GQA for a wide pass on the cooperative-matrix product, the build a profile with `attention_matrix` takes for f16 K and V of 128-wide heads.
+- Q and the probabilities enter the products as two f16 parts each (a high part and the f16 rounding of its remainder, zero below the smallest normal half) against the cache's exact halves, summed in F32, so they keep about 22 of their 24 bits (docs/PRECISION.md, Split-f16 prompt attention on the Vulkan matrix unit).
+- Each Q row is scaled by the power of two that puts its largest magnitude in [2^14, 2^15), and P is taken as 2^14 P, so neither part is lost to the halves' range; the division by l removes the scale.
+- A workgroup takes a tile's whole history, never a part of it, so a row's sums do not depend on the other rows and heads of its call.
+- Scores past a row's end are masked by selection, and the tail tile's values are staged with zeros past the view, so whatever the cache holds there never reaches the sums; a row with nothing unmasked keeps m at -inf with zero weights.
+- Rows whose maximum did not move keep their sums bit for bit, so the rescale is skipped when no row of a subgroup moved.
 
 ### `src/backends/vulkan/shaders/matmul_tile_q.comp`
 

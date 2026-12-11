@@ -2,8 +2,10 @@
 // The kernel table: the embedded modules, kernel ids, each weight format's kernels, the row and decode builds, and the bindings each kernel reads and writes.
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -274,6 +276,18 @@ const uint32_t kSpvMatmulTileQ6[] = {
 };
 const uint32_t kSpvMatmulTileQ8[] = {
 #include "vulkan/matmul_tile_q8.inc"
+};
+const uint32_t kSpvMatmulTileM[] = {
+#include "vulkan/matmul_tile_m.inc"
+};
+const uint32_t kSpvMatmulTileM4[] = {
+#include "vulkan/matmul_tile_m4.inc"
+};
+const uint32_t kSpvAttentionTileMma[] = {
+#include "vulkan/attention_tile_mma.inc"
+};
+const uint32_t kSpvXHalf[] = {
+#include "vulkan/x_half.inc"
 };
 const uint32_t kSpvMatmulTileQi8[] = {
 #include "vulkan/matmul_tile_qi8.inc"
@@ -1413,10 +1427,12 @@ const uint32_t kSpvFlagRecv[] = {
     X(K_ATTENTION_TILE_K16, "attention_tile_k16", kSpvAttentionTileK16, sizeof(kSpvAttentionTileK16), 7, nullptr) \
     X(K_ATTENTION_TILE_V16, "attention_tile_v16", kSpvAttentionTileV16, sizeof(kSpvAttentionTileV16), 7, nullptr) \
     X(K_ATTENTION_TILE_KV16, "attention_tile_kv16", kSpvAttentionTileKV16, sizeof(kSpvAttentionTileKV16), 7, nullptr) \
+    X(K_ATTENTION_TILE_MMA, "attention_tile_mma", kSpvAttentionTileMma, sizeof(kSpvAttentionTileMma), 7, nullptr, nullptr, 0, kF16InputControls, 0) \
     X(K_NORM_ROPE_KV_K16, "norm_rope_kv_k16", kSpvNormRopeKvK16, sizeof(kSpvNormRopeKvK16), 11, nullptr) \
     X(K_NORM_ROPE_KV_V16, "norm_rope_kv_v16", kSpvNormRopeKvV16, sizeof(kSpvNormRopeKvV16), 11, nullptr) \
     X(K_NORM_ROPE_KV_KV16, "norm_rope_kv_kv16", kSpvNormRopeKvKV16, sizeof(kSpvNormRopeKvKV16), 11, nullptr) \
     X(K_QUANTIZE_X, "quantize_x", kSpvQuantizeX, sizeof(kSpvQuantizeX), 2, nullptr) \
+    X(K_X_HALF, "x_half", kSpvXHalf, sizeof(kSpvXHalf), 2, nullptr, nullptr, 0, kF16InputControls, 0) \
     X(K_MATMUL_ROW_Q8W, "matmul_row_q8w", kSpvMatmulRowQ8W, sizeof(kSpvMatmulRowQ8W), 12, kMatmulRowCounts, kSpvMatmulRowQ8wPreserve, sizeof(kSpvMatmulRowQ8wPreserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_TALL, "matmul_tile_tall", kSpvMatmulTile, sizeof(kSpvMatmulTile), 6, nullptr, kSpvMatmulTilePreserve, sizeof(kSpvMatmulTilePreserve), 0, kPreserve32) \
     X(K_MATMUL_ROW_Q4_DOT, "matmul_row_q4_dot", kSpvMatmulRowQ4Dot, sizeof(kSpvMatmulRowQ4Dot), 12, kMatmulRowCounts, kSpvMatmulRowQ4DotPreserve, sizeof(kSpvMatmulRowQ4DotPreserve), 0, kPreserve32) \
@@ -1441,7 +1457,7 @@ const uint32_t kSpvFlagRecv[] = {
     X(K_MATMUL_TILE_Q6, "matmul_tile_q6", kSpvMatmulTileQ6, sizeof(kSpvMatmulTileQ6), 5, kMatmulTileQCounts, kSpvMatmulTileQ6Preserve, sizeof(kSpvMatmulTileQ6Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_Q8, "matmul_tile_q8", kSpvMatmulTileQ8, sizeof(kSpvMatmulTileQ8), 5, kMatmulTileQCounts) \
     X(K_MATMUL_TILE_Q8_TALL, "matmul_tile_q8_tall", kSpvMatmulTileQ8, sizeof(kSpvMatmulTileQ8), 5, kMatmulTileQCounts) \
-    X(K_MATMUL_TILE_QI8, "matmul_tile_qi8", kSpvMatmulTileQi8, sizeof(kSpvMatmulTileQi8), 5, kMatmulTileQCounts, kSpvMatmulTileQi8Preserve, sizeof(kSpvMatmulTileQi8Preserve), 0, kPreserve32) \
+    X(K_MATMUL_TILE_M, "matmul_tile_m", kSpvMatmulTileM, sizeof(kSpvMatmulTileM), 5, kMatmulTileQCounts, nullptr, 0, kF16InputControls, 0)     X(K_MATMUL_TILE_M_TALL, "matmul_tile_m_tall", kSpvMatmulTileM, sizeof(kSpvMatmulTileM), 5, kMatmulTileQCounts, nullptr, 0, kF16InputControls, 0)     X(K_MATMUL_TILE_M4, "matmul_tile_m4", kSpvMatmulTileM4, sizeof(kSpvMatmulTileM4), 5, kMatmulTileQCounts, nullptr, 0, kF16InputControls, 0)     X(K_MATMUL_TILE_QI8, "matmul_tile_qi8", kSpvMatmulTileQi8, sizeof(kSpvMatmulTileQi8), 5, kMatmulTileQCounts, kSpvMatmulTileQi8Preserve, sizeof(kSpvMatmulTileQi8Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_QI8_TALL, "matmul_tile_qi8_tall", kSpvMatmulTileQi8, sizeof(kSpvMatmulTileQi8), 5, kMatmulTileQCounts, kSpvMatmulTileQi8Preserve, sizeof(kSpvMatmulTileQi8Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_Q6I8, "matmul_tile_q6i8", kSpvMatmulTileQ6i8, sizeof(kSpvMatmulTileQ6i8), 5, kMatmulTileQCounts, kSpvMatmulTileQ6i8Preserve, sizeof(kSpvMatmulTileQ6i8Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_Q8I8, "matmul_tile_q8i8", kSpvMatmulTileQ8i8, sizeof(kSpvMatmulTileQ8i8), 5, kMatmulTileQCounts) \
@@ -1755,6 +1771,7 @@ struct WeightKernels {
     size_t DeviceProfile::*moe_from;
     const void* dictionary = nullptr;
     size_t dictionary_bytes = 0;
+    KernelId matrix_tile = K_COUNT, matrix_tall_tile = K_COUNT;   // the cooperative-matrix builds, f16 activations (DeviceProfile::prefer_matrix)
 };
 
 const WeightKernels weight_formats[] = {
@@ -1775,7 +1792,7 @@ const WeightKernels weight_formats[] = {
      K_COUNT, K_COUNT, K_COUNT, K_COUNT, K_COUNT, true, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from},
     {quant::GGML_TYPE_Q8_0, RowLayout::q8_pairs, K_EMBED, K_EMBED_IDS, K_MATMUL_ROW, K_MATMUL_ROW, K_MATMUL_ROW_FLOAT_X,
      K_MATMUL_TILE, K_MATMUL_TILE_TALL, K_MATMUL_TILE_BF16, K_MATMUL_TILE_BF16_TALL,
-     K_MATMUL_TILE_Q8, K_MATMUL_TILE_Q8_TALL, K_MATMUL_VEC_Q8_I8, K_MATMUL_TILE_Q8I8, K_MATMUL_TILE_Q8I8_TALL, true, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from},
+     K_MATMUL_TILE_Q8, K_MATMUL_TILE_Q8_TALL, K_MATMUL_VEC_Q8_I8, K_MATMUL_TILE_Q8I8, K_MATMUL_TILE_Q8I8_TALL, true, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from, nullptr, 0, K_MATMUL_TILE_M, K_MATMUL_TILE_M_TALL},
     {quant::GGML_TYPE_Q4_0, RowLayout::q4_pairs, K_EMBED, K_EMBED_IDS, K_MATMUL_ROW_Q4, K_MATMUL_ROW_Q4_DOT, K_MATMUL_ROW_FLOAT_X,
      K_MATMUL_TILE, K_MATMUL_TILE_TALL, K_MATMUL_TILE_BF16, K_MATMUL_TILE_BF16_TALL,
      K_MATMUL_TILE_Q, K_MATMUL_TILE_Q_TALL, K_MATMUL_ROW_Q4_I8, K_MATMUL_TILE_QI8, K_MATMUL_TILE_QI8_TALL, false, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from_q4},
@@ -1796,7 +1813,7 @@ const WeightKernels weight_formats[] = {
      K_MATMUL_TILE_Q3, K_MATMUL_TILE_Q3, K_COUNT, K_COUNT, K_COUNT, false, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from_q4k},
     {quant::GGML_TYPE_Q4_K, RowLayout::k_blocks, K_EMBED, K_EMBED_IDS, K_MATMUL_ROW_K4, K_MATMUL_ROW_K4_DOT, K_MATMUL_ROW_FLOAT_X,
      K_MATMUL_TILE, K_MATMUL_TILE_TALL, K_MATMUL_TILE_BF16, K_MATMUL_TILE_BF16_TALL,
-     K_MATMUL_TILE_Q, K_MATMUL_TILE_Q_TALL, K_MATMUL_ROW_K4_I8, K_MATMUL_TILE_QI8, K_MATMUL_TILE_QI8_TALL, false, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from_q4k},
+     K_MATMUL_TILE_Q, K_MATMUL_TILE_Q_TALL, K_MATMUL_ROW_K4_I8, K_MATMUL_TILE_QI8, K_MATMUL_TILE_QI8_TALL, false, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from_q4k, nullptr, 0, K_MATMUL_TILE_M4, K_MATMUL_TILE_M4},
     {quant::GGML_TYPE_Q5_K, RowLayout::k_blocks, K_EMBED, K_EMBED_IDS, K_MATMUL_ROW_K5, K_MATMUL_ROW_K5_DOT, K_MATMUL_ROW_FLOAT_X,
      K_MATMUL_TILE, K_MATMUL_TILE_TALL, K_MATMUL_TILE_BF16, K_MATMUL_TILE_BF16_TALL,
      K_MATMUL_TILE_Q, K_MATMUL_TILE_Q_TALL, K_MATMUL_ROW_K5_I8, K_MATMUL_TILE_QI8, K_MATMUL_TILE_QI8_TALL, false, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from_q5k},
@@ -1942,6 +1959,12 @@ inline uint32_t low_bits_tile_type(KernelId id) {
     }
 }
 
+// Whether a kernel takes the cooperative-matrix product over whole subgroups of 64: the matrix tile and the matrix attention tile.
+inline bool matrix_kernel(KernelId id) { return id == K_MATMUL_TILE_M || id == K_MATMUL_TILE_M_TALL || id == K_MATMUL_TILE_M4 || id == K_ATTENTION_TILE_MMA; }
+
+// Whether a device can build a kernel: the cooperative-matrix kernels need the matrix product, every other kernel builds on any device the backend opens.
+inline bool kernel_builds(KernelId id, const DeviceCaps& caps) { return !matrix_kernel(id) || caps.matrix_f16; }
+
 // Whether a kernel id is a tile kernel: they take their row count as specialization constant 0 and write only their outputs.
 inline bool is_tile_kernel(KernelId id) {
     if (low_bits_tile_type(id) != UINT32_MAX) return true;
@@ -1957,6 +1980,7 @@ inline bool is_tile_kernel(KernelId id) {
     case K_MATMUL_TILE_Q5: case K_MATMUL_TILE_Q50: case K_MATMUL_TILE_Q5_TALL: case K_MATMUL_TILE_Q50_TALL: case K_MATMUL_TILE_Q5I8: case K_MATMUL_TILE_Q50I8: case K_MATMUL_TILE_Q5I8_TALL: case K_MATMUL_TILE_Q50I8_TALL:
     case K_MATMUL_TILE_IQ4: case K_MATMUL_TILE_IQ4_TALL: case K_MATMUL_TILE_IQ4_XS: case K_MATMUL_TILE_IQ4_XS_TALL:
     case K_MATMUL_TILE_Q2: case K_MATMUL_TILE_Q3: case K_MATMUL_TILE_Q6: case K_MATMUL_TILE_Q8: case K_MATMUL_TILE_Q8_TALL:
+    case K_MATMUL_TILE_M: case K_MATMUL_TILE_M_TALL: case K_MATMUL_TILE_M4:
     case K_MATMUL_TILE_QI8: case K_MATMUL_TILE_QI8_TALL: case K_MATMUL_TILE_Q6I8: case K_MATMUL_TILE_Q8I8: case K_MATMUL_TILE_Q8I8_TALL:
     case K_MATMUL_TILE_IQ1_S_DOT: case K_MATMUL_TILE_IQ1_M_DOT:
     case K_MATMUL_TILE_IQ1_S_DOT_TALL: case K_MATMUL_TILE_IQ1_M_DOT_TALL:
@@ -2126,6 +2150,8 @@ inline uint32_t build_cols(KernelId id, int variant) {
 }
 
 // The tile kernel's row count, specialization constant 0: the shorter heights fill a device a taller tile would leave idle, the taller reads less shared memory per product.
+// The input width from which the cooperative-matrix tile reads an f16 copy of X: below it the copy costs more than the staging it saves (docs/DEVICE-TUNING.md, R9700 tuning results).
+const size_t kMatrixHalfFrom = 4096;
 const uint32_t kTileRowsSmall = 32, kTileRowsShort = 64, kTileRowsTall = 128;   // the small height is variant 1 of the short kernels
 
 inline uint32_t float_tile_rows_for(const DeviceCaps& caps, const DeviceProfile& profile, uint32_t type,
@@ -2206,9 +2232,138 @@ const KernelSource kKernels[K_COUNT] = { LLMX_VULKAN_KERNELS(LLMX_KERNEL_SOURCE)
 #undef LLMX_KERNEL_SOURCE
 #undef LLMX_VULKAN_KERNELS
 
+// The 32-bit float negations, sums, differences and products of a module that a bound on their operands proves are integers of magnitude at most 2^24, sorted.
+// Every order and contraction of such sums gives the same bits, so exact forms leave them undecorated (docs/VULKAN.md, contracted sums under 26.11.2).
+inline std::vector<uint32_t> exact_integer_results(const uint32_t* words, size_t count) {
+    const uint32_t bound = words[3];
+    // Per id: a type's kind (1 int, 2 float), width and scalar type; an integer's may-be-one bits and signed range; a float's magnitude bound, negative where unknown.
+    std::vector<uint8_t> kind(bound, 0), known(bound, 0);
+    std::vector<uint32_t> width(bound, 0), elem(bound, 0), type(bound, 0);
+    std::vector<uint64_t> mask(bound, 0);
+    std::vector<int64_t> lo(bound, 0), hi(bound, 0);
+    std::vector<double> mag(bound, -1.0);
+    std::vector<uint32_t> out;
+    const double limit = 16777216.0;
+    uint32_t glsl = UINT32_MAX;
+    auto ok = [&](uint32_t v) { return v < bound; };
+    auto scalar = [&](uint32_t t, uint8_t k) -> uint32_t { if (!ok(t) || !ok(elem[t])) return 0; t = elem[t]; return kind[t] == k ? width[t] : 0; };
+    auto full = [](uint32_t w) { return w >= 64 ? ~0ull : (1ull << w) - 1; };
+    auto set_mask = [&](uint32_t r, uint32_t w, uint64_t m) {
+        m &= full(w);
+        mask[r] = m; known[r] = 1;
+        if (!((m >> (w - 1)) & 1)) { lo[r] = 0; hi[r] = int64_t(m); }
+        else { lo[r] = -(int64_t(1) << (w - 1)); hi[r] = (int64_t(1) << (w - 1)) - 1; }
+    };
+    auto set_range = [&](uint32_t r, uint32_t w, int64_t a, int64_t b) {
+        if (a < -(int64_t(1) << (w - 1)) || b > (int64_t(1) << (w - 1)) - 1) { set_mask(r, w, full(w)); return; }
+        uint32_t bits = 0;
+        while (bits < 63 && (uint64_t(b) >> bits)) ++bits;
+        mask[r] = a >= 0 ? full(bits) : full(w); lo[r] = a; hi[r] = b; known[r] = 1;
+    };
+    // An integer operand's facts, those of any value of its width where nothing is known.
+    auto get = [&](uint32_t v, uint32_t w, uint64_t& m, int64_t& a, int64_t& b) {
+        if (ok(v) && known[v] == 1) { m = mask[v]; a = lo[v]; b = hi[v]; return; }
+        m = full(w); a = -(int64_t(1) << (w - 1)); b = (int64_t(1) << (w - 1)) - 1;
+    };
+    auto fmag = [&](uint32_t v) { return ok(v) ? mag[v] : -1.0; };
+    // The opcodes read here that carry a result type and id, and the loads, calls and phis whose types their operands need.
+    auto typed_result = [](uint32_t op) {
+        static const uint16_t ops[] = {12, 43, 44, 46, 57, 61, 79, 80, 81, 83, 111, 112, 113, 114, 124, 127, 128, 129, 130, 131, 132, 133, 169, 194, 195, 196, 197, 198, 199, 245};
+        return std::find(std::begin(ops), std::end(ops), op) != std::end(ops);
+    };
+    for (size_t at = 5; at < count;) {
+        const uint32_t op = words[at] & 0xffffu, len = words[at] >> 16;
+        if (!len || len > count - at) break;
+        const uint32_t* w = words + at;
+        if (op == 21 && len >= 4 && ok(w[1])) { kind[w[1]] = 1; width[w[1]] = w[2]; elem[w[1]] = w[1]; }
+        else if (op == 22 && len >= 3 && ok(w[1])) { kind[w[1]] = 2; width[w[1]] = w[2]; elem[w[1]] = w[1]; }
+        else if (op == 23 && len >= 4 && ok(w[1]) && ok(w[2])) elem[w[1]] = elem[w[2]];
+        else if (op == 11 && len >= 3 && ok(w[1]) && std::strncmp(reinterpret_cast<const char*>(w + 2), "GLSL.std.450", (len - 2) * 4) == 0) glsl = w[1];
+        else if (len >= 3 && ok(w[1]) && ok(w[2]) && typed_result(op)) {
+            const uint32_t r = w[2], iw = scalar(w[1], 1), fw = scalar(w[1], 2);
+            type[r] = w[1];
+            uint64_t ma = 0, mb = 0;
+            int64_t la = 0, ha = 0, lb = 0, hb = 0;
+            if (iw && iw <= 32) {
+                auto opw = [&](uint32_t v) { const uint32_t x = ok(v) ? scalar(type[v], 1) : 0; return x && x <= 32 ? x : iw; };
+                if (op == 43 && len >= 4) {
+                    const uint64_t v = w[3] & full(iw);
+                    const int64_t s = ((v >> (iw - 1)) & 1) ? int64_t(v) - int64_t(full(iw)) - 1 : int64_t(v);
+                    mask[r] = v; lo[r] = hi[r] = s; known[r] = 1;
+                } else if (op == 46) set_range(r, iw, 0, 0);
+                else if ((op == 44 || op == 80) && len >= 4) {
+                    uint64_t m = 0; int64_t a = INT64_MAX, b = INT64_MIN;
+                    for (uint32_t k = 3; k < len; ++k) { get(w[k], iw, ma, la, ha); m |= ma; a = std::min(a, la); b = std::max(b, ha); }
+                    mask[r] = m; lo[r] = a; hi[r] = b; known[r] = 1;
+                } else if ((op == 83 || op == 81) && len >= 4) { get(w[3], opw(w[3]), ma, la, ha); mask[r] = ma; lo[r] = la; hi[r] = ha; known[r] = 1; }
+                else if (op == 124 && len >= 4 && opw(w[3]) == iw && scalar(type[w[3]], 1)) { get(w[3], iw, ma, la, ha); mask[r] = ma; lo[r] = la; hi[r] = ha; known[r] = 1; }
+                else if (op == 113 && len >= 4) {
+                    const uint32_t ow = opw(w[3]);
+                    get(w[3], ow, ma, la, ha);
+                    if (iw < ow) set_mask(r, iw, ma); else set_range(r, iw, 0, int64_t(ma));
+                } else if (op == 114 && len >= 4) {
+                    const uint32_t ow = opw(w[3]);
+                    get(w[3], ow, ma, la, ha);
+                    if (iw < ow) set_mask(r, iw, ma); else set_range(r, iw, la, ha);
+                } else if ((op == 199 || op == 197 || op == 198) && len >= 5) {
+                    get(w[3], iw, ma, la, ha); get(w[4], iw, mb, lb, hb);
+                    set_mask(r, iw, op == 199 ? ma & mb : ma | mb);
+                } else if ((op == 194 || op == 195 || op == 196) && len >= 5 && ok(w[4]) && known[w[4]] == 1 && lo[w[4]] == hi[w[4]] && lo[w[4]] >= 0 && lo[w[4]] < int64_t(iw)) {
+                    const uint32_t k = uint32_t(lo[w[4]]);
+                    get(w[3], iw, ma, la, ha);
+                    if (op == 196) set_mask(r, iw, ma << k);
+                    else if (op == 194 || !((ma >> (iw - 1)) & 1)) set_mask(r, iw, ma >> k);
+                    else set_range(r, iw, la >> k, ha >> k);
+                } else if ((op == 128 || op == 130 || op == 132) && len >= 5) {
+                    get(w[3], iw, ma, la, ha); get(w[4], iw, mb, lb, hb);
+                    if (op == 128) set_range(r, iw, la + lb, ha + hb);
+                    else if (op == 130) set_range(r, iw, la - hb, ha - lb);
+                    else {
+                        const int64_t c[] = {la * lb, la * hb, ha * lb, ha * hb};
+                        set_range(r, iw, *std::min_element(c, c + 4), *std::max_element(c, c + 4));
+                    }
+                } else if (op == 169 && len >= 6) {
+                    get(w[4], iw, ma, la, ha); get(w[5], iw, mb, lb, hb);
+                    mask[r] = ma | mb; lo[r] = std::min(la, lb); hi[r] = std::max(ha, hb); known[r] = 1;
+                }
+            } else if (fw == 32) {
+                double m = -1.0;
+                if (op == 43 && len >= 4) {
+                    float f;
+                    std::memcpy(&f, &w[3], sizeof f);
+                    if (std::isfinite(f) && f == std::floor(f) && std::fabs(f) <= limit) m = std::fabs(f);
+                } else if (op == 46) m = 0.0;
+                else if ((op == 44 || op == 80) && len >= 4) {
+                    m = 0.0;
+                    for (uint32_t k = 3; k < len && m >= 0.0; ++k) m = fmag(w[k]) < 0.0 ? -1.0 : std::max(m, fmag(w[k]));
+                } else if ((op == 83 || op == 81) && len >= 4) m = fmag(w[3]);
+                else if (op == 79 && len >= 5) m = fmag(w[3]) < 0.0 || fmag(w[4]) < 0.0 ? -1.0 : std::max(fmag(w[3]), fmag(w[4]));
+                else if (op == 169 && len >= 6) m = fmag(w[4]) < 0.0 || fmag(w[5]) < 0.0 ? -1.0 : std::max(fmag(w[4]), fmag(w[5]));
+                else if ((op == 111 || op == 112) && len >= 4) {
+                    const uint32_t ow = ok(w[3]) ? scalar(type[w[3]], 1) : 0;
+                    if (ow && ow <= 32) {
+                        get(w[3], ow, ma, la, ha);
+                        if (op == 111 || la >= 0) m = double(std::max(-la, ha));
+                    }
+                } else if (op == 127 && len >= 4) m = fmag(w[3]);
+                else if ((op == 129 || op == 131 || op == 133) && len >= 5 && fmag(w[3]) >= 0.0 && fmag(w[4]) >= 0.0)
+                    m = op == 133 ? fmag(w[3]) * fmag(w[4]) : fmag(w[3]) + fmag(w[4]);
+                else if (op == 12 && len >= 8 && w[3] == glsl && w[4] == 50 && fmag(w[5]) >= 0.0 && fmag(w[6]) >= 0.0 && fmag(w[7]) >= 0.0)
+                    m = fmag(w[5]) * fmag(w[6]) + fmag(w[7]);
+                if (m > limit) m = -1.0;
+                mag[r] = m;
+                if (m >= 0.0 && (op == 127 || op == 129 || op == 131 || op == 133)) out.push_back(r);
+            }
+        }
+        at += len;
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
 // glslc may retain only one width for a repeated execution-mode id; the table declares the full requirement.
-// Complete modules use their embedded words, while missing controls are added to a temporary module copy.
-VkShaderModuleCreateInfo kernel_module(KernelId id, bool preserve, uint32_t supported, std::vector<uint32_t>& storage) {
+// Complete modules use their embedded words, while missing controls, and with `exact` NoContraction on every float result but the exact integers, are added to a temporary module copy.
+VkShaderModuleCreateInfo kernel_module(KernelId id, bool preserve, uint32_t supported, std::vector<uint32_t>& storage, bool exact = false) {
     const KernelSource& src = kKernels[id];
     preserve = preserve && src.preserved_words;
     const uint32_t wanted = preserve ? src.preserved_controls : src.controls;
@@ -2221,10 +2376,17 @@ VkShaderModuleCreateInfo kernel_module(KernelId id, bool preserve, uint32_t supp
                           {kDenorm16, 4459, 16, 4464}, {kSpecial16, 4461, 16, 4466},
                           {kRte16, 4462, 16, 4467}, {kRte32, 4462, 32, 4467}};
     uint32_t entry = 0, present = 0, capabilities = 0;
-    size_t mode_end = 0, capability_end = 5;
+    size_t mode_end = 0, capability_end = 5, decorate_at = 0;
+    // With exact forms every float arithmetic result but the proven exact integers is NoContraction, so a driver cannot contract two builds of one source apart (DeviceProfile::exact_forms).
+    std::vector<uint32_t> loose, held;
+    const std::vector<uint32_t> integral = exact ? exact_integer_results(words, count) : std::vector<uint32_t>{};
     for (size_t at = 5; at < count;) {
         const uint32_t op = words[at] & 0xffffu, len = words[at] >> 16;
         if (!len || len > count - at) throw std::logic_error("vulkan: a malformed kernel module");
+        if (exact && (op == 71 || op == 72) && !decorate_at) decorate_at = at;
+        if (exact && op == 71 && len >= 3 && words[at + 2] == 42) held.push_back(words[at + 1]);
+        if (exact && len >= 3 && (op == 127 || op == 129 || op == 131 || op == 133 || op == 136 || (op >= 140 && op <= 148)))
+            if (!std::binary_search(integral.begin(), integral.end(), words[at + 2])) loose.push_back(words[at + 2]);
         if (op == 17 && len == 2) {
             capability_end = at + len;
             for (const auto& m : modes) if (words[at + 1] == m.capability) capabilities |= m.bit;
@@ -2251,9 +2413,16 @@ VkShaderModuleCreateInfo kernel_module(KernelId id, bool preserve, uint32_t supp
     info.codeSize = count * sizeof(uint32_t);
     info.pCode = words;
     storage.clear();
-    if ((present & wanted) == wanted && (capabilities & wanted) == wanted) return info;
-    storage.assign(words, words + count);
+    std::sort(held.begin(), held.end());
     std::vector<uint32_t> extra;
+    for (uint32_t id : loose)
+        if (!std::binary_search(held.begin(), held.end(), id)) extra.insert(extra.end(), {uint32_t(3u << 16) | 71u, id, 42u});
+    if (!extra.empty() && !decorate_at) throw std::logic_error("vulkan: a kernel module without decorations");
+    if (extra.empty() && (present & wanted) == wanted && (capabilities & wanted) == wanted) return info;
+    storage.assign(words, words + count);
+    // The decorations sit past the modes and capabilities, so they go in first and leave those offsets in place.
+    storage.insert(storage.begin() + decorate_at, extra.begin(), extra.end());
+    extra.clear();
     for (const auto& m : modes) if ((wanted & m.bit) && !(present & m.bit))
         extra.insert(extra.end(), {uint32_t(4u << 16) | 16u, entry, m.mode, m.width});
     storage.insert(storage.begin() + mode_end, extra.begin(), extra.end());

@@ -89,7 +89,9 @@ if(LLMX_HAS_BACKEND_VULKAN)
         group_rms_norm silu_scaled mix_streams inject_streams signed_sqrt_gate
         kv_index_pool kv_index_scores_tile kv_index_select kv_index_select_wide add_bias gelu layer_norm_rows mix_rows hold flag_push flag_recv
         hc_coeffs hc_collapse_norm hc_expand sparse_softmax sparse_columns topk_rows compress_pool indexer_scores indexer_scores_tile raw_index_scores pool_write model_format_qdq route_biased
-        unit_rows sigmoid_gate_rows matmul_at_ids chain_pick tap_weighted_rows)
+        unit_rows sigmoid_gate_rows matmul_at_ids chain_pick tap_weighted_rows matmul_tile_m matmul_tile_m4 x_half attention_tile_mma)
+    # Modules that need Vulkan 1.3 SPIR-V, created only on devices that report what they use (the cooperative-matrix tile).
+    set(LLMX_VK_SHADERS_13 matmul_tile_m matmul_tile_m4 attention_tile_mma)
     # A variant is the same source compiled with a define, "name=source=DEFINE"; the row kernel is one module per family of types, since one module for all of them raised every path's registers.
     set(LLMX_VK_VARIANTS attention_rel_sink_tile=attention_rel_sink=LLMX_TILE moe_route_s1=moe_route=LLMX_SLOTS1 moe_route_s2=moe_route=LLMX_SLOTS2 moe_route_s4=moe_route=LLMX_SLOTS4 moe_route_s8=moe_route=LLMX_SLOTS8
         matmul_row_iq4_dot=matmul_row=LLMX_IQ4+LLMX_DOT+LLMX_PRESERVE_F32
@@ -399,9 +401,13 @@ if(LLMX_HAS_BACKEND_VULKAN)
             string(REPLACE "+" ";-D" define "-D${define}")
         endif()
         set(spv ${CMAKE_CURRENT_BINARY_DIR}/generated/vulkan/${shader}.inc)
+        set(env vulkan1.2)
+        if(shader IN_LIST LLMX_VK_SHADERS_13)
+            set(env vulkan1.3)
+        endif()
         add_custom_command(OUTPUT ${spv}
             COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/generated/vulkan
-            COMMAND ${LLMX_GLSLC} -fshader-stage=compute --target-env=vulkan1.2 -O
+            COMMAND ${LLMX_GLSLC} -fshader-stage=compute --target-env=${env} -O
                     -mfmt=num -I ${LLMX_VK_SHADER_DIR} ${define} -o ${spv} ${LLMX_VK_SHADER_DIR}/${source}.comp
             DEPENDS ${LLMX_VK_SHADER_DIR}/${source}.comp ${LLMX_VK_SHADER_INCLUDES}
             COMMENT "glslc ${shader}"

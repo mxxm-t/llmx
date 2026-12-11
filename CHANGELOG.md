@@ -56,6 +56,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Inkling-2-Mini runs on the CPU, Vulkan and ROCm ([Inkling-2](docs/INKLING2.md)).
 - SenseNova-Loop-9B runs on the CPU, with Vulkan and ROCm in development ([SenseNova-Loop](docs/SENSENOVA.md)).
 - Inkling-2-Mini reads images with `--mmproj` on the CPU, Vulkan and ROCm ([vision](docs/VISION.md#12-inkling-2-inkling2v)).
+- Faster Q8_0 prompts on Vulkan cooperative-matrix devices ([device tuning](docs/DEVICE-TUNING.md#r9700-tuning-results-2026-11-28)).
+- Faster Q4_K prompts on the R9700 under Vulkan, 35 to 49% on Qwen4-35B-A3B ([device tuning](docs/DEVICE-TUNING.md#r9700-tuning-results-2026-11-28)).
 - A `rocm10` release image runs llmx on the ROCm 10.2 runtime ([ROCm](docs/ROCM.md)).
 - A DFly2 drafter drafts beside Qwen4-35B-A3B on the CPU and ROCm ([speculative decoding](docs/SPECULATIVE.md)).
 - A DFly2 drafter (`--drafter FILE`) drafts beside DeepSeek-V4.1-Flash, not yet faster than plain decoding ([speculative decoding](docs/SPECULATIVE.md)).

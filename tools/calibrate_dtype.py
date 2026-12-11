@@ -22,10 +22,12 @@ Run once in the HF reference environment of tools/gen_baseline.py, then commit t
     python tools/calibrate_dtype.py --family iq1-m --output FILE
     python tools/calibrate_dtype.py --class f16-mma --output FILE
     python tools/calibrate_dtype.py --class bf16-mma --output FILE
+    python tools/calibrate_dtype.py --class f16-mma-q8 --output FILE
 
 The f16-mma class is the F16 class on BF16 weights with each matrix sum taken as the CUDA TF32 tile takes it (int16.gpu, bf16_tile): groups of 8 in k order, each group's exact products aligned to its largest, cut G bits below that product's 24, the cut sum rounded to F32, and the group added to the F32 sum; on sm_86 a group is two such sums of 4, the first's result a term of the second (PROBED).
 Its fixtures are the 16-bit classes' with every matrix rounded to BF16 in the reference and the candidate alike, then tests/bf16_tile.py's, whose every width the tile takes, at its own weights and at SEEDS; its error is the largest over the sum models given (by default ENVELOPE), and every Linear but the router takes the model, a superset of the tile's reach.
 The F16 class must reproduce first on the 16-bit fixtures, and on the tile's fixture, which the F16 record does not hold, plain F16 on its BF16 weights must stay below the F16 budget.
+The f16-mma-q8 class is the F16 class on Q8_0 weights with each block of 32 codes by binary16 activations summed as the Vulkan matrix tile sums it (matmul_tile_m.comp) by each of Q8_MODELS, then times the block's scale and added to the F32 sum in block order; it is recorded beside f16-mma and runs take the F16 budget.
 The bf16-mma class is the same over BF16 inputs and groups of 16, as the BF16 tile takes them at --dtype bf16 (bf16_tile<true>), the frozen BF16 class reproducing first and BF16_MODELS its default sum models.
 
 Q1_0 and Q2_0 also measure prospective F16 costs; each existing BF16 entry
@@ -49,13 +51,27 @@ MARGIN = 2.0              # budget over the largest error measured
 DTYPES = ("f16", "bf16", "int8")
 MMA = "f16-mma"
 BMMA = "bf16-mma"
+QMMA = "f16-mma-q8"
+# The superblock classes of the Vulkan matrix tile, each admitted by its own raw-block family's F16 budget.
+KCLASSES = {"f16-mma-q4k": "q4-k", "f16-mma-q6k": "q6-k"}
 # Each tensor-core class: the activations' type, the group of k one instruction sums, and the class whose frozen runs it reproduces first.
-CLASSES = {MMA: ("f16", 8), BMMA: ("bf16", 16)}
+CLASSES = {MMA: ("f16", 8), BMMA: ("bf16", 16), QMMA: ("f16", 32)}
 # Sum models G:align:final:reference[:kN] of the TF32 group sum: the one the sm_86 probe fits bit for bit, then the single-sum envelope kept for unprobed architectures (docs/PRECISION.md).
 PROBED = ("1:rz:rz:inputs:k4",)
 ENVELOPE = tuple("%d:%s:%s:norm" % (g, a, f) for g in (0, 2, 3) for a in ("rz", "floor") for f in ("rz", "rne"))
 # The BF16 group sum's models: single sums of 16 and chains of 4 and 8 at the probed TF32 alignment, with the single-sum envelope; sm_86's probe fits the chain of 8 (docs/PRECISION.md).
 BF16_MODELS = ("1:rz:rz:inputs", "1:rz:rz:inputs:k4", "1:rz:rz:inputs:k8") + ENVELOPE
+# The Vulkan matrix tile's Q8_0 block sum has no probe: chained, sequential and pairwise sums and the envelope (docs/PRECISION.md, Q8_0 blocks of the Vulkan matrix tile).
+# Each model's scale product is rounded apart from its add, or fused into it with the :fma suffix.
+Q8_MODELS = tuple(m + f for m in ("1:rz:rz:inputs:k16", "seq", "seqc", "tree") + ENVELOPE for f in ("", ":fma"))
+# The tile's 16-product sums have no probe either: sequential with the running sum first or last, pairwise, and three aligned sums of the 16 products and the running sum.
+# A suffix names the fused products: Q4_K's d (d) or mins (m) product of each superblock, Q6_K's sub-block (s) or superblock (d) scale product.
+K_MODELS = {"f16-mma-q4k": tuple(m + f for m in ("seq", "seqc", "tree") for f in ("", ":d", ":m")) + ("1:rz:rz:norm", "0:rz:rz:norm", "0:floor:rne:norm"),
+            "f16-mma-q6k": tuple(m + f for m in ("seq", "seqc", "tree") for f in ("", ":s", ":d", ":sd")) + ("1:rz:rz:norm", "0:rz:rz:norm", "0:floor:rne:norm")}
+CANCEL = 8.0              # a Q4_K superblock cancels when its two products' magnitudes are this many times their difference
+CANCEL_FLOOR = 0.01       # the least share of a run's superblock sums that must cancel, fixed before any run
+CANCELLED = [0, 0]        # superblock sums seen to cancel and all superblock sums, so a record shows the mins term was reached
+WIDE = "40:rz:rne:norm"   # near-exact sums: the F16 class up to F32 sum order
 BUDGET = os.path.join(HERE, "..", "tests", "data", "dtype_budget.json")
 CUTS = {}                 # sum model -> groups whose alignment cut changed a product, so a record shows the cut was reached
 
@@ -71,12 +87,32 @@ def round_int8(x, torch):
     return (q * d).reshape(x.shape)
 
 
+def aligned_sum(terms, leads, g, align, final, key, torch):
+    """The last dimension's float64 `terms` aligned to the largest of `leads`, cut `g` bits below 24 and summed into F32 as `final` rounds."""
+    top = leads.amax(-1, keepdim=True)
+    top = top.masked_fill(top == -100000, 0)   # an all-zero group sums to zero at any unit
+    unit = torch.ldexp(torch.ones_like(terms[..., :1]), top - 23 - int(g))
+    assert unit.min() > 0, "alignment unit underflowed"
+    cut = {"rz": torch.trunc, "floor": torch.floor}[align](terms / unit)
+    CUTS[key] = CUTS.get(key, 0) + int((cut * unit != terms).any(-1).sum())
+    v = cut.sum(-1) * unit[..., 0]   # exact for G below about 25, where each cut term stays below 2^27
+    if final == "rz":
+        m, e = torch.frexp(v)
+        v = torch.ldexp(torch.trunc(torch.ldexp(m, torch.full_like(e, 24))), e - 24)
+    return v.to(torch.float32).to(torch.float64)
+
+
 def mma_linear(x, w, bias, torch, spec, cls=MMA):
-    """`x` rounded to the class's input type times `w`, each group of k (8 for f16-mma, 16 for bf16-mma) summed by sum model `spec` (G:align:final:reference[:kN]) from zero and added to the F32 sum in k order.
+    """`x` rounded to the class's input type times `w`, each group of k (8 for f16-mma, 16 for bf16-mma, a Q8_0 block of 32 codes for f16-mma-q8, its sum then times the block's scale) summed by sum model `spec` (G:align:final:reference[:kN]) from zero and added to the F32 sum in k order.
 
     With kN a group is chained sums of N, as the probe found m16n8k8 on sm_86 at N = 4: each sum's F32 result joins the next N products as one more term, aligned by its own leading exponent.
     """
-    g, align, final, reference, *halves = spec.split(":")
+    key, fused = spec, spec.endswith(":fma")
+    spec = spec[:-4] if fused else spec
+    if spec in ("seq", "seqc", "tree"):
+        g, align, final, reference, halves = "0", "rz", "rz", "norm", []
+    else:
+        g, align, final, reference, *halves = spec.split(":")
     assert reference in ("norm", "inputs"), "unknown reference " + reference
     assert final in ("rz", "rne"), "unknown final rounding " + final
     form, size = CLASSES[cls]
@@ -86,6 +122,12 @@ def mma_linear(x, w, bias, torch, spec, cls=MMA):
     pad = -n % size   # zero products, which change no group's alignment, fill a last group of a width the tile would not take
     x = torch.nn.functional.pad(x.to({"f16": torch.float16, "bf16": torch.bfloat16}[form]).to(torch.float64).reshape(-1, n), (0, pad))
     w = torch.nn.functional.pad(w.to(torch.float64), (0, pad))
+    scale = None
+    if cls == QMMA:   # Q8_0 weights as codes and per-block scales: the largest code of a block is 127, so its scale is its peak / 127 exactly
+        blocks = w.reshape(w.shape[0], -1, size)
+        scale = blocks.abs().amax(-1) / 127
+        w = (blocks / scale.clamp_min(1e-300)[..., None]).reshape(w.shape)
+        assert torch.equal(w, w.round()) and w.abs().max() <= 127, "weights are not Q8_0"
     p = (x[:, None, :] * w[None, :, :]).reshape(x.shape[0], w.shape[0], (n + pad) // size, size)   # binary16 or BF16 times BF16 products are exact in float64
     if reference == "norm":
         lead = torch.frexp(p.abs())[1] - 1
@@ -94,31 +136,140 @@ def mma_linear(x, w, bias, torch, spec, cls=MMA):
         lead = (ex[:, None, :] + ew[None, :, :]).reshape(p.shape)
     lead = lead.masked_fill(p == 0, -100000)
 
-    def aligned_sum(terms, leads):
-        top = leads.amax(-1, keepdim=True)
-        top = top.masked_fill(top == -100000, 0)   # an all-zero group sums to zero at any unit
-        unit = torch.ldexp(torch.ones_like(terms[..., :1]), top - 23 - int(g))
-        assert unit.min() > 0, "alignment unit underflowed"
-        cut = {"rz": torch.trunc, "floor": torch.floor}[align](terms / unit)
-        CUTS[spec] = CUTS.get(spec, 0) + int((cut * unit != terms).any(-1).sum())
-        v = cut.sum(-1) * unit[..., 0]   # exact for G below about 25, where each cut term stays below 2^27
-        if final == "rz":
-            m, e = torch.frexp(v)
-            v = torch.ldexp(torch.trunc(torch.ldexp(m, torch.full_like(e, 24))), e - 24)
-        return v.to(torch.float32).to(torch.float64)
+    def float_sum(terms, tree):
+        terms = terms.to(torch.float32)
+        while tree and terms.shape[-1] > 1:
+            terms = terms[..., 0::2] + terms[..., 1::2]
+        v = terms[..., 0]
+        for k in range(1, terms.shape[-1]):
+            v = v + terms[..., k]
+        return v.to(torch.float64)
 
-    groups = aligned_sum(p[..., :chunk], lead[..., :chunk])
-    for at in range(chunk, size, chunk):
+    if spec == "seqc":   # products exact in F32, summed by F32 adds in k order, the block one chain of 32
+        groups = float_sum(p, False)
+    elif spec in ("seq", "tree"):   # the same in k order or pairwise per 16, the second 16's sum added to the first's last
+        groups = float_sum(p[..., :16], spec == "tree")
+        for at in range(16, size, 16):
+            groups = (float_sum(p[..., at:at + 16], spec == "tree").to(torch.float32) + groups.to(torch.float32)).to(torch.float64)
+    else:
+        groups = aligned_sum(p[..., :chunk], lead[..., :chunk], g, align, final, key, torch)
+    for at in range(chunk if spec not in ("seq", "seqc", "tree") else size, size, chunk):
         prior = (torch.frexp(groups)[1] - 1).masked_fill(groups == 0, -100000)
-        groups = aligned_sum(torch.cat([p[..., at:at + chunk], groups[..., None]], -1), torch.cat([lead[..., at:at + chunk], prior[..., None]], -1))
+        groups = aligned_sum(torch.cat([p[..., at:at + chunk], groups[..., None]], -1), torch.cat([lead[..., at:at + chunk], prior[..., None]], -1), g, align, final, key, torch)
     groups = groups.to(torch.float32)
     acc = torch.zeros(groups.shape[:2], dtype=torch.float32)
     for k in range(groups.shape[2]):
-        acc = acc + groups[..., k]
+        if scale is None:
+            acc = acc + groups[..., k]
+        elif fused:
+            acc = (acc.to(torch.float64) + groups[..., k].to(torch.float64) * scale[None, :, k]).to(torch.float32)
+        else:
+            acc = acc + groups[..., k] * scale[None, :, k].to(torch.float32)
     if bias is not None:
         acc = acc + bias.to(torch.float32)
     assert torch.isfinite(acc).all() or not torch.isfinite(x).all(), "non-finite tensor-core group sum"
     return acc.reshape(*shape, w.shape[0])
+
+
+def k_blocks(model, weights, packed, cls, torch):
+    """Give each Linear the codes and scales of its packed superblocks, checked to rebuild the module's weights bit for bit."""
+    import numpy as np
+    modules = dict(model.named_modules())
+    hf = {name: mapped if isinstance(mapped, list) else [mapped] for name, mapped, _, _ in weights}
+    for name, shape, _, payload in packed:
+        nin, per = shape[0], len(payload) // len(hf[name])
+        for at, target in enumerate(hf[name]):
+            # A tied output head multiplies by the embedding table.
+            module = model.lm_head if model.config.tie_word_embeddings and target == "model.embed_tokens.weight" else modules[target[:-len(".weight")]]
+            if not isinstance(module, torch.nn.Linear):
+                continue
+            raw = np.frombuffer(payload[at * per:(at + 1) * per], dtype=np.uint8).reshape(module.weight.shape[0], nin // 256, -1)
+            rows = raw.shape[:2]
+
+            def half(o):
+                return torch.tensor(raw[..., o:o + 2].copy().view("<f2")[..., 0].astype(np.float64))
+
+            def whole(v):
+                return torch.tensor(v.astype(np.float64))
+            if cls == "f16-mma-q4k":
+                sm, qs = raw[..., 4:16], raw[..., 16:144].reshape(*rows, 4, 32)
+                scale = np.concatenate([sm[..., 0:4] & 63, sm[..., 8:12] & 15 | (sm[..., 0:4] >> 6) << 4], -1)
+                low = np.concatenate([sm[..., 4:8] & 63, sm[..., 8:12] >> 4 | (sm[..., 4:8] >> 6) << 4], -1)
+                codes = np.stack([qs & 15, qs >> 4], -2).reshape(*rows, 8, 32)
+                k = {"d": half(0), "dmin": half(2), "min": whole(low), "code": whole(codes.astype(int) * scale[..., None].astype(int)).reshape(*rows, 256)}
+                w = k["d"][..., None] * k["code"] - (k["dmin"][..., None] * k["min"]).repeat_interleave(32, -1)
+            else:
+                low, high = raw[..., :128].reshape(*rows, 2, 2, 32), raw[..., 128:192].reshape(*rows, 2, 1, 32)
+                nibbles = np.concatenate([low & 15, low >> 4], -2)
+                codes = nibbles | (high >> np.array([0, 2, 4, 6], dtype=np.uint8)[:, None] & 3) << 4
+                k = {"d": half(208), "scale": whole(raw[..., 192:208].copy().view(np.int8)), "code": whole(codes.astype(int) - 32).reshape(*rows, 256)}
+                w = k["d"][..., None] * k["scale"].repeat_interleave(16, -1) * k["code"]
+            assert torch.equal(w.reshape(module.weight.shape).to(torch.float32), module.weight), "packed superblocks do not rebuild " + target
+            module.k_blocks = {key: v.to(torch.float32) for key, v in k.items()}
+
+
+def k_linear(x, k, torch, spec, cls):
+    """Binary16 `x` times the superblocks `k` as matmul_tile_m4.comp sums them: 16 exact products a step by sum model `spec`, Q4_K's steps chained over the superblock and less its mins' product with three binary16 parts of X's sub-block sums, Q6_K's steps each from zero and scaled."""
+    base, _, fused = (spec, "", "") if spec[0] in "0123456789" else spec.partition(":")
+    f32, f64 = torch.float32, torch.float64
+    shape, nsb = x.shape[:-1], x.shape[-1] // 256
+    x = x.to(torch.float16).to(f32).reshape(-1, 1, nsb, 256)
+
+    def step(a, b, acc):
+        """acc plus the sum of the last dimension's 16 products a * b."""
+        if base == "seq":
+            for i in range(16):
+                acc = acc + a[..., i] * b[..., i]
+            return acc
+        if base in ("seqc", "tree"):
+            t = a * b
+            while base == "tree" and t.shape[-1] > 1:
+                t = t[..., 0::2] + t[..., 1::2]
+            v = t[..., 0]
+            for i in range(1, t.shape[-1]):
+                v = v + t[..., i]
+            return acc + v
+        g, align, final, _ = base.split(":")
+        terms = torch.cat([a.to(f64) * b.to(f64), acc.to(f64)[..., None]], -1)
+        lead = (torch.frexp(terms)[1] - 1).masked_fill(terms == 0, -100000)
+        return aligned_sum(terms, lead, g, align, final, spec, torch).to(f32)
+
+    def fma(a, b, c):
+        return (a.to(f64) * b.to(f64) + c.to(f64)).to(f32)
+
+    zero = torch.zeros((x.shape[0],) + k["d"].shape, dtype=f32)
+    code, d = k["code"][None], k["d"][None]
+    if cls == "f16-mma-q4k":
+        parts = torch.zeros(x.shape[0], 1, nsb, 8, dtype=f32)
+        for i in range(32):
+            parts = parts + x.reshape(x.shape[0], 1, nsb, 8, 32)[..., i]
+        parts = parts * 0.03125
+        a = parts.to(torch.float16).to(f32)
+        b = (parts - a).to(torch.float16).to(f32)
+        c = (parts - a - b).to(torch.float16).to(f32)
+        mins, dm = k["min"][None], 32.0 * k["dmin"][None]
+        v = zero
+        for at in range(0, 256, 16):
+            v = step(code[..., at:at + 16], x[..., at:at + 16], v)
+        q = step(torch.cat([mins, mins], -1), torch.cat([a, b], -1), zero)
+        q = step(torch.cat([mins, 0 * mins], -1), torch.cat([c, 0 * c], -1), q)
+        one, two = v * d, q * dm
+        block = fma(v, d, -two) if fused == "d" else fma(-q, dm, one) if fused == "m" else one - two
+        CANCELLED[0] += int(((one.abs() + two.abs() > CANCEL * block.abs()) & (two != 0)).sum())
+        CANCELLED[1] += block.numel()
+        acc = torch.zeros(block.shape[:2], dtype=f32)
+        for s in range(nsb):
+            acc = acc + block[..., s]
+    else:
+        sb = zero
+        for j in range(16):
+            v, scale = step(code[..., 16 * j:16 * j + 16], x[..., 16 * j:16 * j + 16], zero), k["scale"][None, ..., j]
+            sb = v * scale if j == 0 else fma(v, scale, sb) if "s" in fused else sb + v * scale
+        acc = torch.zeros(sb.shape[:2], dtype=f32)
+        for s in range(nsb):
+            acc = fma(sb[..., s], d[..., s], acc) if "d" in fused else acc + sb[..., s] * d[..., s]
+    assert torch.isfinite(acc).all(), "non-finite superblock sum"
+    return acc.reshape(*shape, -1)
 
 
 def bf16_weights(model, torch):
@@ -129,9 +280,24 @@ def bf16_weights(model, torch):
                 p.copy_(p.to(torch.bfloat16).to(torch.float32))
 
 
+def q8_weights(model, torch):
+    """Every matrix of `model` rounded to Q8_0 in place along its rows, blocks of 32 (a last partial block padded with zeros), scale = f16(peak / 127) and codes = round(w / scale); vectors stay float32."""
+    with torch.no_grad():
+        for p in model.parameters():
+            if p.dim() >= 2:
+                w = p.reshape(-1, p.shape[-1]).to(torch.float64)
+                b = torch.nn.functional.pad(w, (0, -w.shape[-1] % 32)).reshape(w.shape[0], -1, 32)
+                d = (b.abs().amax(-1) / 127).to(torch.float16).to(torch.float64)
+                q = torch.where(d[..., None] > 0, (b / d.clamp_min(1e-300)[..., None]).round().clamp(-127, 127), torch.zeros_like(b))
+                p.copy_((q * d[..., None]).reshape(w.shape[0], -1)[:, :w.shape[-1]].reshape(p.shape).to(torch.float32))
+
+
 def rounding(model, torch, dtype):
     """Hooks rounding each matrix product's input to `dtype`, routers excepted; returns the handles."""
     cls, _, spec = dtype.partition(":")
+    if cls in KCLASSES:
+        return [module.register_forward_hook(lambda m, args, out: k_linear(args[0], m.k_blocks, torch, spec, cls))
+                for name, module in model.named_modules() if isinstance(module, torch.nn.Linear) and not name.endswith("mlp.gate")]
     if cls in CLASSES:
         return [module.register_forward_hook(lambda m, args, out: mma_linear(args[0], m.weight, m.bias, torch, spec, cls))
                 for name, module in model.named_modules()
@@ -223,7 +389,7 @@ def int8_models(directory):
             yield fixture, seed, model, sha256
 
 
-def family_models(family):
+def family_models(family, blocks=False):
     """Raw-block fixture weights, including split shapes, independent of runtime output."""
     from gen_baseline import tiny_block_model
     from block_fixture import VARIANTS, packed_hash
@@ -242,13 +408,15 @@ def family_models(family):
     import iq3_xxs
     import iq2_small
     import low_bits
-    assert family in ("q5-0", "q5-1", "q3-k", "iq4-xs", "iq3-s", "iq2-s", "iq2-xxs", "iq2-xs", "iq3-xxs", "iq1-s", "iq1-m", "tq1-0", "tq2-0", "nvfp4", "q1-0", "q2-0"), "unknown calibration family"
+    import k_tile
+    assert family in ("q5-0", "q5-1", "q3-k", "iq4-xs", "iq3-s", "iq2-s", "iq2-xxs", "iq2-xs", "iq3-xxs", "iq1-s", "iq1-m", "tq1-0", "tq2-0", "nvfp4", "q1-0", "q2-0", "q4-k", "q6-k"), "unknown calibration family"
     fixture = {"q5-0": q5_0.fixture, "q5-1": q5_1.fixture, "q3-k": q3_k.fixture, "iq4-xs": iq4_xs.fixture,
                "iq3-s": iq3_s.fixture, "iq2-s": iq2_s.fixture, "iq3-xxs": iq3_xxs.fixture,
                "iq2-xxs": iq2_small.fixture_xxs, "iq2-xs": iq2_small.fixture_xs,
                "iq1-s": partial(iq1.fixture, IQ1_S), "iq1-m": partial(iq1.fixture, IQ1_M),
                "tq1-0": tq.fixture_tq1, "tq2-0": tq.fixture_tq2, "nvfp4": nvfp4.fixture,
-               "q1-0": low_bits.fixture_q1, "q2-0": low_bits.fixture_q2}[family]
+               "q1-0": low_bits.fixture_q1, "q2-0": low_bits.fixture_q2,
+               "q4-k": k_tile.fixture_q4, "q6-k": k_tile.fixture_q6}[family]
     own_seed = (tq.TQ2_SEED if family == "tq2-0" else nvfp4.NVFP4_SEED if family == "nvfp4" else
                 12346 if family == "q2-0" else 12345)
     for split in (False, True):
@@ -259,8 +427,11 @@ def family_models(family):
                 identity = {"fixture": name, "split": split, "seed": seed,
                             "config": config, "weights_sha256": weight_hash(weights),
                             "packed_sha256": packed_hash(packed)}
-                del weights, packed
-                yield model, identity
+                if blocks:
+                    yield model, identity, weights, packed
+                else:
+                    del weights, packed
+                    yield model, identity
                 del model
 
 
@@ -285,7 +456,8 @@ def family_budget(family, torch, transformers):
     with open(BUDGET, encoding="utf-8") as f:
         doc = json.load(f)
     # Q3_K uses the generic F16 budget; Q1/Q2 measure F16 prospectively before candidate execution.
-    dtypes = (("bf16",) if family == "q3-k" else
+    # Q4_K and Q6_K measure F16 alone, the dtype of the Vulkan matrix tile.
+    dtypes = (("f16",) if family in ("q4-k", "q6-k") else ("bf16",) if family == "q3-k" else
               ("f16", "bf16") if family in ("tq1-0", "tq2-0", "nvfp4", "q1-0", "q2-0") else DTYPES)
     runs = {d: [] for d in dtypes}
     for model, identity in family_models(family):
@@ -319,6 +491,7 @@ def mma_budget(torch, transformers, specs, cls=MMA):
     import bf16_tile
     from gen_baseline import tiny_bf16_tile
     form = CLASSES[cls][0]
+    weights_kind = "q8_0" if cls == QMMA else "bf16"
     frozen = {(r["fixture"], r["seed"]): r for r in doc["dtypes"][form]["runs"]}
     f16 = doc["dtypes"][form]
     tile = ((("bf16-tile-%s" % ("tied" if tied else "untied"), seed) + tiny_bf16_tile(tied, seed)) for tied in (False, True) for seed in (12345,) + SEEDS)
@@ -327,6 +500,8 @@ def mma_budget(torch, transformers, specs, cls=MMA):
         texts = (bf16_tile.TEXTS, bf16_tile.CONTEXTS) if name.startswith("bf16-tile") else (None, (4, 16))
         digest = weight_hash(weights)
         if name.startswith("bf16-tile"):
+            if cls == QMMA:
+                q8_weights(model, torch)
             plain = errors(model, torch, form, *texts)
             if plain[0] >= f16["logit_budget"] or plain[1] >= f16["nll_budget"]:
                 raise ValueError("plain %s on %s seed %d costs more than its frozen budget" % (form, name, seed))
@@ -335,30 +510,74 @@ def mma_budget(torch, transformers, specs, cls=MMA):
             logit, nll = errors(model, torch, form)
             if (digest, logit, nll) != (prior["weights_sha256"], prior["logit_error"], prior["nll_error"]):
                 raise ValueError("frozen %s class does not reproduce on %s seed %d" % (form, name, seed))
-            bf16_weights(model, torch)
+            (q8_weights if cls == QMMA else bf16_weights)(model, torch)
             plain = errors(model, torch, form)
         check = errors(model, torch, cls + ":40:rz:rne:norm", *texts)   # near-exact group sums: the plain input class up to F32 sum order
         per = []
         for spec in specs:
             before = CUTS.get(spec, 0)
             l, n = errors(model, torch, cls + ":" + spec, *texts)
-            per.append({"model": spec, "logit_error": l, "nll_error": n, "cut_groups": CUTS[spec] - before})
+            per.append({"model": spec, "logit_error": l, "nll_error": n, "cut_groups": CUTS.get(spec, 0) - before})
         for r in per:
             worst = model_max.setdefault(r["model"], {"logit_error": 0.0, "nll_error": 0.0})
             worst.update(logit_error=max(worst["logit_error"], r["logit_error"]), nll_error=max(worst["nll_error"], r["nll_error"]))
             worst["cut_groups"] = worst.get("cut_groups", 0) + r["cut_groups"]
-        run = {"fixture": name, "seed": seed, "weights_sha256": digest, "weights": "bf16",
+        run = {"fixture": name, "seed": seed, "weights_sha256": digest, "weights": weights_kind,
                "logit_error": max(r["logit_error"] for r in per), "nll_error": max(r["nll_error"] for r in per),
                form + "_logit_error": plain[0], form + "_nll_error": plain[1], "wide_logit_error": check[0], "wide_nll_error": check[1]}
         runs.append(run)
-        print("%-18s seed %-6d %s logit %.8f nll %.8f (input class on bf16 weights %.8f %.8f, wide %.8f %.8f)" %
-              (name, seed, cls, run["logit_error"], run["nll_error"], plain[0], plain[1], check[0], check[1]), flush=True)
+        print("%-18s seed %-6d %s logit %.8f nll %.8f (input class on %s weights %.8f %.8f, wide %.8f %.8f)" %
+              (name, seed, cls, run["logit_error"], run["nll_error"], weights_kind, plain[0], plain[1], check[0], check[1]), flush=True)
         del model
-    if not all(m["cut_groups"] for m in model_max.values()):
+    if not all(m["cut_groups"] for s, m in model_max.items() if s.split(":")[0] not in ("seq", "seqc", "tree")):
         raise ValueError("a sum model's alignment cut changed no product")
-    measured = dict(budgets({cls: runs})[cls], sum_models=list(specs), model_max=model_max, weights="bf16")
+    measured = dict(budgets({cls: runs})[cls], sum_models=list(specs), model_max=model_max, weights=weights_kind)
     if measured["max_logit_error"] >= f16["logit_budget"] or measured["max_nll_error"] >= f16["nll_budget"]:
         raise ValueError("%s costs more than the %s budget allows; it needs a budget of its own" % (cls, form))
+    doc["dtypes"][cls] = measured
+    return doc
+
+
+def k_budget(torch, transformers, specs, cls):
+    """A superblock class over its own raw-block family's fixtures, after the family's frozen F16 class reproduces on each; refused at or above that family's F16 budget, which its runs then take."""
+    with open(BUDGET, encoding="utf-8") as f:
+        doc = json.load(f)
+    family = doc["families"][KCLASSES[cls]]["dtypes"]["f16"]
+    frozen = {(r["fixture"], r["split"], r["seed"]): r for r in family["runs"]}
+    runs, model_max = [], {}
+    for model, identity, weights, packed in family_models(KCLASSES[cls], blocks=True):
+        k_blocks(model, weights, packed, cls, torch)
+        del weights, packed
+        prior = frozen[(identity["fixture"], identity["split"], identity["seed"])]
+        plain = errors(model, torch, "f16")
+        if (identity["packed_sha256"],) + plain != (prior["packed_sha256"], prior["logit_error"], prior["nll_error"]):
+            raise ValueError("frozen family F16 does not reproduce on %(fixture)s split=%(split)s seed %(seed)d" % identity)
+        wide = errors(model, torch, cls + ":" + WIDE)
+        per, stable, calls = [], prior["status"] == "accepted", 0
+        for spec in specs:
+            before, routing = (CUTS.get(spec, 0), list(CANCELLED)), {}
+            l, n = errors(model, torch, cls + ":" + spec, routing=routing)
+            stable, calls = stable and routing["stable"], routing["calls"]
+            per.append({"model": spec, "logit_error": l, "nll_error": n, "cut_groups": CUTS.get(spec, 0) - before[0], "cancelled": CANCELLED[0] - before[1][0], "sums": CANCELLED[1] - before[1][1]})
+            if cls == "f16-mma-q4k" and per[-1]["cancelled"] < CANCEL_FLOOR * per[-1]["sums"]:
+                raise ValueError("too few superblock sums cancelled on %(fixture)s split=%(split)s seed %(seed)d" % identity)
+        status = "accepted" if stable else "refused"
+        for r in per if stable else ():
+            worst = model_max.setdefault(r["model"], {"logit_error": 0.0, "nll_error": 0.0, "cut_groups": 0, "cancelled": 0, "sums": 0})
+            for key in ("logit_error", "nll_error"):
+                worst[key] = max(worst[key], r[key])
+            for key in ("cut_groups", "cancelled", "sums"):
+                worst[key] += r[key]
+        runs.append(dict(identity, logit_error=max(r["logit_error"] for r in per), nll_error=max(r["nll_error"] for r in per),
+                         f16_logit_error=plain[0], f16_nll_error=plain[1], wide_logit_error=wide[0], wide_nll_error=wide[1], routing={"stable": stable, "calls": calls}, status=status))
+        print("%s %s split=%s seed=%d %s logit %.8f nll %.8f (f16 %.8f %.8f, wide %.8f %.8f)" % (cls, identity["fixture"], identity["split"], identity["seed"], status,
+              runs[-1]["logit_error"], runs[-1]["nll_error"], *plain, *wide), flush=True)
+        del model
+    if not all(m["cut_groups"] for s, m in model_max.items() if s[0] in "01"):
+        raise ValueError("a sum model's alignment cut changed no product")
+    measured = dict(budgets({cls: runs})[cls], sum_models=list(specs), model_max=model_max, weights=KCLASSES[cls])
+    if measured["max_logit_error"] >= family["logit_budget"] or measured["max_nll_error"] >= family["nll_budget"]:
+        raise ValueError("%s costs more than its family's F16 budget allows; it needs a budget of its own" % cls)
     doc["dtypes"][cls] = measured
     return doc
 
@@ -366,8 +585,8 @@ def mma_budget(torch, transformers, specs, cls=MMA):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--output", required=True, help="new result file; never overwrites a frozen budget")
-    parser.add_argument("--family", choices=("q5-0", "q5-1", "q3-k", "iq4-xs", "iq3-s", "iq2-s", "iq2-xxs", "iq2-xs", "iq3-xxs", "iq1-s", "iq1-m", "tq1-0", "tq2-0", "nvfp4", "q1-0", "q2-0"), help="measure this raw-block fixture family; Q3_K measures BF16 only, Q1_0/Q2_0 F16 and BF16")
-    parser.add_argument("--class", dest="cls", choices=tuple(CLASSES), help="measure the f16-mma class of the TF32 tile or the bf16-mma class of the BF16 tile on BF16 weights")
+    parser.add_argument("--family", choices=("q5-0", "q5-1", "q3-k", "iq4-xs", "iq3-s", "iq2-s", "iq2-xxs", "iq2-xs", "iq3-xxs", "iq1-s", "iq1-m", "tq1-0", "tq2-0", "nvfp4", "q1-0", "q2-0", "q4-k", "q6-k"), help="measure this raw-block fixture family; Q3_K measures BF16 only, Q1_0/Q2_0 F16 and BF16")
+    parser.add_argument("--class", dest="cls", choices=tuple(CLASSES) + tuple(KCLASSES), help="measure the f16-mma class of the TF32 tile or the bf16-mma class of the BF16 tile on BF16 weights, or f16-mma-q8, the Vulkan matrix tile's Q8_0 blocks")
     parser.add_argument("--sum-models", help="sum models G:align:final:reference[:kN], comma separated (default: f16-mma the probed model and the envelope, bf16-mma BF16_MODELS)")
     args = parser.parse_args(argv)
     import torch
@@ -376,8 +595,8 @@ def main(argv=None):
         raise SystemExit("calibration requires torch 2.5.1+cpu and transformers 4.55.2")
     torch.set_num_threads(1)
     if args.cls:
-        specs = args.sum_models.split(",") if args.sum_models else list(PROBED + ENVELOPE if args.cls == MMA else BF16_MODELS)
-        doc = mma_budget(torch, transformers, specs, args.cls)
+        specs = args.sum_models.split(",") if args.sum_models else list(K_MODELS[args.cls]) if args.cls in KCLASSES else list({MMA: PROBED + ENVELOPE, BMMA: BF16_MODELS, QMMA: Q8_MODELS}[args.cls])
+        doc = k_budget(torch, transformers, specs, args.cls) if args.cls in KCLASSES else mma_budget(torch, transformers, specs, args.cls)
         with open(args.output, "x", encoding="utf-8", newline="\n") as f:
             json.dump(doc, f, indent=1)
             f.write("\n")

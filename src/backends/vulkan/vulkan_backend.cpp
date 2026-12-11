@@ -575,7 +575,8 @@ public:
         VkApplicationInfo app{};
         app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
         app.pApplicationName = "llmx";
-        app.apiVersion = VK_API_VERSION_1_2;
+        // 1.3 where the loader has it, so a device of 1.3 can run the cooperative-matrix tile's 1.3 module; a 1.2 device still runs as 1.2.
+        app.apiVersion = version >= VK_API_VERSION_1_3 ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2;
         VkInstanceCreateInfo ii{};
         ii.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
         ii.pApplicationInfo = &app;
@@ -728,6 +729,7 @@ public:
               "vkEnumerateDeviceExtensionProperties");
         std::vector<const char*> enabled;
         int exchange_exts = 0;
+        bool has_matrix = false;
         for (const auto& e : exts)
             if (std::strcmp(e.extensionName, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) == 0 ||
                 std::strcmp(e.extensionName, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) == 0 ||
@@ -741,6 +743,8 @@ public:
                 // Core in 1.3, an extension on the 1.2 devices this targets; enabled where present so the dot-form kernels can run.
                 enabled.push_back(VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME);
                 d.caps.integer_dot = true;
+            } else if (std::strcmp(e.extensionName, VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME) == 0) {
+                has_matrix = true;
             } else if (std::strcmp(e.extensionName, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME) == 0) {
                 enabled.push_back(VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME);
                 d.exec_stats = true;
@@ -797,11 +801,58 @@ public:
             estat.pNext = e2.pNext;
             e2.pNext = &estat;
         }
+        // The cooperative-matrix tile needs a 1.3 device, the f16 product into f32 on 16x16x16 subgroup matrices, and 64-lane subgroups it can require of a compute pipeline.
+        VkPhysicalDeviceCooperativeMatrixFeaturesKHR ematrix{};
+        ematrix.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR;
+        VkPhysicalDeviceVulkan13Features e13{};
+        e13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+        if (has_matrix && d.f16_inputs && version >= VK_API_VERSION_1_3 && d.props.apiVersion >= VK_API_VERSION_1_3) {
+            e13.pNext = &ematrix;
+            VkPhysicalDeviceFeatures2 q{};
+            q.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+            q.pNext = &e13;
+            fn.vkGetPhysicalDeviceFeatures2(d.physical, &q);
+            VkPhysicalDeviceVulkan13Properties p13{};
+            p13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES;
+            VkPhysicalDeviceProperties2 p{};
+            p.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+            p.pNext = &p13;
+            fn.vkGetPhysicalDeviceProperties2(d.physical, &p);
+            const bool wave64 = e13.subgroupSizeControl && e13.computeFullSubgroups && p13.minSubgroupSize <= 64 && p13.maxSubgroupSize >= 64 &&
+                                (p13.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT);
+            bool shape = false;
+            const auto props = (PFN_vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR)d.loader.gipa(d.instance, "vkGetPhysicalDeviceCooperativeMatrixPropertiesKHR");
+            uint32_t n = 0;
+            if (ematrix.cooperativeMatrix && wave64 && props && props(d.physical, &n, nullptr) == VK_SUCCESS) {
+                std::vector<VkCooperativeMatrixPropertiesKHR> list(n);
+                for (auto& m : list) m.sType = VK_STRUCTURE_TYPE_COOPERATIVE_MATRIX_PROPERTIES_KHR;
+                if (props(d.physical, &n, list.data()) == VK_SUCCESS)
+                    for (uint32_t i = 0; i < n; ++i) {
+                        const auto& m = list[i];
+                        shape = shape || (m.MSize == 16 && m.NSize == 16 && m.KSize == 16 && m.AType == VK_COMPONENT_TYPE_FLOAT16_KHR && m.BType == VK_COMPONENT_TYPE_FLOAT16_KHR &&
+                                          m.CType == VK_COMPONENT_TYPE_FLOAT32_KHR && m.ResultType == VK_COMPONENT_TYPE_FLOAT32_KHR && m.scope == VK_SCOPE_SUBGROUP_KHR);
+                    }
+            }
+            if (shape) {
+                enabled.push_back(VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME);
+                e13 = VkPhysicalDeviceVulkan13Features{};
+                e13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES;
+                e13.subgroupSizeControl = VK_TRUE;
+                e13.computeFullSubgroups = VK_TRUE;
+                // The 1.3 features hold the integer dot's flag, which may then not be chained on its own too.
+                e13.shaderIntegerDotProduct = d.caps.integer_dot ? VK_TRUE : VK_FALSE;
+                ematrix.cooperativeMatrix = VK_TRUE;
+                ematrix.pNext = e2.pNext;
+                e13.pNext = &ematrix;
+                e2.pNext = &e13;
+                d.caps.matrix_f16 = true;
+            }
+        }
         // A feature struct of an extension the device lacks must not be chained.
         VkPhysicalDeviceShaderIntegerDotProductFeatures edot{};
         edot.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES;
         edot.shaderIntegerDotProduct = VK_TRUE;
-        if (d.caps.integer_dot) {
+        if (d.caps.integer_dot && !d.caps.matrix_f16) {
             edot.pNext = e2.pNext;
             e2.pNext = &edot;
         }
@@ -1000,7 +1051,7 @@ public:
         if (dtype == Dtype::bf16) return "bf16 (matrix inputs), f32 (routers)";
         if (dtype == Dtype::int8) return std::string(dev_->f16_inputs ? "f16 (F8_E4M3, which has no 8-bit form), " : "") + "block-int8 (quantized rows and tiles but Q1_0/Q2_0/Q2_K/Q3_K/MXFP4/TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ4_NL/IQ4_XS/IQ3_S), block-int16 (Q1_0/Q2_0/Q2_K/Q3_K rows on integer-dot profiles and eligible tiles; MXFP4, TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ3_S/IQ4_NL/IQ4_XS rows on lookup-dot profiles and eligible tiles), f32 (Q1_0/Q2_0/Q2_K/Q3_K, TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ3_S/IQ4_NL/IQ4_XS fallback rows, other products, routers)";
         if (dtype == Dtype::f16)
-            return std::string(dev_->f16_inputs ? "f16 (NVFP4 tile inputs, F8_E4M3), " : "") + (dev_->profile.prefer_integer_dot
+            return std::string(dev_->f16_inputs ? "f16 (NVFP4 tile inputs, F8_E4M3), " : "") + (dev_->profile.prefer_matrix ? "f16-mma (Q8_0 and Q4_K prompt tiles), " : "") + (dev_->profile.prefer_integer_dot
                 ? "block-int16 (quantized rows and eligible tiles; TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ3_S/IQ4_NL/IQ4_XS rows on lookup-dot profiles), f32 (TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ3_S/IQ4_NL/IQ4_XS fallback, other products, routers)"
                 : "block-int16 (quantized rows except Q1_0/Q2_0/Q2_K/Q3_K; TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ3_S/IQ4_NL/IQ4_XS rows on lookup-dot profiles), f32 (Q1_0/Q2_0/Q2_K/Q3_K, TQ1_0/TQ2_0/IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS/IQ3_XXS/IQ2_S/IQ3_S/IQ4_NL/IQ4_XS fallback rows, tiles, F32 weights, routers)");
         return "f32";
@@ -1169,7 +1220,7 @@ public:
     size_t row_class(size_t extent) const override {
         if (extent <= 1) return 1;
         const DeviceProfile& p = dev_->profile;
-        const size_t tile[] = {p.tile_from_8bit, p.tile_from_8bit_narrow, p.tile_from_other, p.tile_from_other_narrow};
+        const size_t tile[] = {p.tile_from_8bit, p.tile_from_8bit_narrow, p.tile_from_other, p.tile_from_other_narrow, p.tile_from_matrix, p.tile_from_matrix_narrow};
         const size_t other[] = {p.moe_tile_from, p.moe_tile_from_q4, p.moe_tile_from_q4k, p.moe_tile_from_q5k, p.attention_tile_rows};
         size_t reached = 0, least = SIZE_MAX;
         for (size_t t : tile) {
@@ -2837,7 +2888,7 @@ public:
                     size_t nbatch, RowRuns runs = {}, Dtype dtype = Dtype::f16) override;
     void matmul_group(std::initializer_list<Projection> projections, CSlice X,
                       size_t nin, size_t nbatch, RowRuns runs = {}, Dtype dtype = Dtype::f16) override;
-    size_t tile_from(const Projection* projections, size_t count, size_t nin) const;
+    size_t tile_from(const Projection* projections, size_t count, size_t nin, Dtype dtype) const;
     static size_t split_tiles_of(size_t extent);
     void matmul_runs(std::initializer_list<Projection> projections, CSlice X, size_t nin, size_t nbatch,
                      bool accumulate, RowRuns runs, Dtype dtype);
@@ -2910,6 +2961,7 @@ public:
     static size_t x8_base_bytes(size_t n);
     int twin_variant() const;
     bool integer_dot_tile(uint32_t type) const;
+    bool matrix_tile(uint32_t type, Dtype dtype) const;
 
     // An integer-dot tile call over up to three projections of one type: the height their rows and `column_groups` call for, its module, and each projection's first workgroup and rows.
     // Unused slots repeat the first projection, which no workgroup reaches.
@@ -2922,7 +2974,7 @@ public:
         const Projection* p[3] = {nullptr, nullptr, nullptr};
     };
     // A `narrow` call takes the build of 16 columns at the tall height, or the short one for a type with one integer module.
-    QTile qtile(const std::vector<const Projection*>& ps, size_t column_groups, size_t nin, bool i8 = false, bool narrow = false) const;
+    QTile qtile(const std::vector<const Projection*>& ps, size_t column_groups, size_t nin, bool i8 = false, bool narrow = false, bool matrix = false) const;
     void dispatch_qtile(const QTile& tile, std::array<VkDescriptorBufferInfo, 3> output,
                         VkDescriptorBufferInfo activation, VkDescriptorBufferInfo grouping,
                         const uint32_t (&pc)[16], uint32_t groups_y, std::array<size_t, 3> reach = {});
@@ -3265,6 +3317,7 @@ private:
     std::shared_ptr<VulkanBuffer> mx_copy_; // copies of one call, reused in queue order
     std::shared_ptr<VulkanBuffer> bindable_; // a matrix input off the storage offset alignment, copied to its start (bindable)
     std::shared_ptr<VulkanBuffer> parts_;     // a split integer-dot tile call's partial sums
+    std::shared_ptr<VulkanBuffer> xhalf_;     // the cooperative-matrix tile's f16 copy of its input
     std::shared_ptr<VulkanBuffer> argmax_parts_;   // an argmax's partials, a slice of a row each; likewise
     std::shared_ptr<VulkanBuffer> dot_rows_;   // matmul_at_ids's gathered head rows, grown as calls need
     std::shared_ptr<VulkanBuffer> moe_out_;   // a routed down projection's slots before they are combined, or a windowed stack's whole rows

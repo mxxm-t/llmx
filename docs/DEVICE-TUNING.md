@@ -98,6 +98,17 @@ Percent of HBM always names its denominator: the MI50's nominal 1024 GB/s, or a 
 | Channels | power-of-two-wide F32 rows hit one channel: 4096x2048 took 7-10x a 4096x2080 tile, on either card | VULKAN, Kernel notes |
 | Missing | no launch, barrier or sum figure is recorded | gap |
 
+### Radeon AI PRO R9700 (gfx1201, Windows, AMD driver 26.6.4, 2026-11-28)
+
+| Limit | Value | Source |
+|---|---|---|
+| Shape as Vulkan reports it | subgroup 64 by default, 32 to 64 under size control on compute; 64 CUs (4 SE x 2 SA x 8), 2 SIMD a CU, 16 waves a SIMD, 1536 VGPRs a SIMD; 32 KiB shared a workgroup; integer dot (4x8 signed accelerated, 16-bit not) | r97tune caps probe |
+| Cooperative matrix | VK_KHR_cooperative_matrix, subgroup scope, 16x16x16 only: f16 x f16 to f16 or f32, s8/u8 to s32 (saturating forms too), bf16 to bf16 or f32, two FP8 forms to f32; no 16-bit integer form | r97tune caps probe |
+| Q8_0 prompt product on cooperative matrix | 37-49 TFLOPS at 512 rows, exact codes and f16 activations, F32 sums a block of 32 then scaled in F32 (error 3e-8 to 2e-7 of the sum's magnitude): 1024x4096 47.7, 1024x3072 39.6, 3072x1024 33.1, 4096x6144 47.3, 4096x12288 49.1, 12288x4096 47.7; best tile 128x128 or 128x64 staging one block a barrier, 64x64 at two blocks for 1024-output calls | r97tune cmprobe (local microbench, not in the tree) |
+| The same products on llmx main | float tile (matmul_tile_tall, 146 VGPR) about 10.7 TFLOPS in situ, 0.6B pp512 | --profile, main 6adeee63d |
+| Scale per block in the cooperative product | folding the scale out entirely (wrong numbers, a bound) was 5% faster at 1024x4096 | cmprobe mode 1 |
+| Decode reads | Q8_0 rows 2560 wide 486 GB/s, 17408 wide 298 GB/s; Q4_K 480; Q6_K 17408 wide 320 (one column, f16) | llmx-backend-vulkan-test --decode-rates, main |
+
 ### CUDA
 
 | Limit | Value | Source |
@@ -266,6 +277,8 @@ The figure is a pass's tile time over its row time, summed over qkv, attn_output
 | tile_from_8bit_narrow | Q8_0 narrow (0.6B); F16 shares it | 48: 1.27; 64: 1.00 (F16 0.82) | 64 |
 | tile_from_other | Q4_K wide (8B, 27B) | 32: 1.23, 1.11; 40: 1.00, 0.90 | 40 |
 | tile_from_other_narrow | Q4_K narrow (0.6B) | 64: 1.34; 96: 1.05; 112: 0.93 | 112 |
+| tile_from_matrix | Q8_0 wide (8B) on the cooperative-matrix tile | 8: 1.02; 12: 0.68 | 8 |
+| tile_from_matrix_narrow | Q8_0 narrow (0.6B) on the cooperative-matrix tile | 8: 1.13; 12: 0.75 | 12 |
 
 The defaults the R9700 ran before (32, 64, 64, 64) left wide Q4_K prompts of 40 to 63 rows on the row kernel, about 15 percent slower at 48 rows, and put narrow Q4_K prompts of 64 to 111 rows on the tile, up to 34 percent slower.
 The tile's time is nearly flat in rows up to 64 (8B Q4_K qkv 784 us at 8 rows, 801 at 64), so its fixed cost sets the crossovers; a tile bounded by the real extent is the lever left (untried).
@@ -344,10 +357,12 @@ The knobs live in `src/backends/device_profile.hpp`; the table gives the rule th
 | dispatch_chunk | 64 | 4 and the host-overlap rule | not swept against per-launch cost |
 | held_push_members | 0 (3 / -) | sums: push pays only when the hop overlaps enough product | push lost at two members; agrees |
 | prefer_integer_dot, lookup_integer_dot | false | none: a compiler property | Mesa gains 15%, the AMD driver loses 2% |
+| prefer_matrix | false (R9700 AMD true) | the matrix unit: cooperative-matrix f16 tiles for Q8_0 and Q4_K prompts | R9700 pp512 +94% (0.6B), +123% (8B) Q8_0; Qwen4-35B-A3B Q4_K_M pp512 +49% |
+| attention_matrix | false (R9700 AMD true) | the matrix unit: prompt attention over f16 K and V of 128-wide heads in split-f16 cooperative-matrix products (`shaders/attention_tile_mma.comp`) | R9700 pp2048 attention 8B 137.8 to 58.8 ms, 0.6B 50.0 to 22.9 ms (one profiled run) |
 
 ### Numbers DeviceCaps lacks
 
-DeviceCaps holds subgroup size, CU count, shared bytes a workgroup and the integer-dot flag only.
+DeviceCaps holds subgroup size, CU count, shared bytes a workgroup, the integer-dot flag and the matrix-product flag only.
 A shape derived rather than swept would need these, each a probe:
 - practical read bandwidth by pattern (stream, row dot, routed) and loaded memory latency;
 - L2 size and line, VGPRs a SIMD with the waves each count allows, and LDS a CU;
@@ -434,6 +449,158 @@ None of these is probed today; the MI50 values above come from separate microben
 | Whole-line routed tile stores | a routed tile thread wrote its four adjacent outputs of a row as four 4-byte stores at a 16-byte stride, each a quarter of four 64-byte lines, so L2 saw four write requests a line; one 16-byte store a row (`quad_store`, one per row the thread holds) writes whole lines, with the scalar stores kept for calls of several parts, adding calls and unaligned outputs | harness, Qwen4-35B-A3B Q8_0 shapes, one MI50 at P 2048: down 610.2 to 446.8 us a call, gate and up 831.8 to 802.4 us, -15.4 ms a pass; model, two MI50s at tensor width 2, int8: prompt 2888.7 to 2943.7 tok/s at 2048 tokens (709-710 to 694-697 ms), +1.2 to +1.9% from 269 to 2048 tokens | llmx_q8_0_routed_tile8/16, mid16 (the K-quant tiles had it), MI50 ROCm | pfroute8, pfroute10 |
 | Whole-line dense tile stores on gfx906 | the dense prompt tiles wrote a thread's four adjacent outputs of a row as four 4-byte stores too; through `quad_store` they write one 16-byte store a row, adding calls and split parts' partials included, with the scalar stores kept for unaligned outputs | model, Qwen4-35B-A3B Q8_0, two MI50s at tensor width 2, int8, on main 84a262c69 without the routed stores: prompt 2171.76 to 2324.61 tok/s at 512 tokens (+7.0%); over the routed stores, 2 rounds: 2220.8 to 2332.9 tok/s at 512 tokens (+5.0%), 2941.0 to 3078.0 at 2048 (+4.7%), +4.3 to +5.3% from 269 to 2048 tokens; Q4_K_M, whose prompt pass runs `llmx_q4_k_tile8`, unchanged | llmx_q8_0_tile8/16, llmx_q4_k_tile16, MI50 ROCm | q8-grouped-prompt-stores |
 | Next step's loads after the sums in attention's lanes loop | removal arms named the loads as the limiting unit of `rel_lanes`' key loop: without the key and value loads a call took 47% less at 17000 keys and 57% at 32000, without `expf` 0 to 11%, without the lane shuffles -6 to +12%. A step waited on three rounds of loads that depend on each other (the block entry, then the rows, with the lane sum's LDS trip between); now the block entry is read a step ahead, the next step's key, value and table loads go out after the current step's sums, and the 16-lane sum is four DPP adds in `shuffle_xor`'s order. Same sums in the same order, 0 of 1536 floats differ at every count; 337 instructions a step against 305, 108 VGPRs against 101, no scratch | us a call on one MI50, main to this, 3 heads a kv head: 1024 keys 39.4 to 37.7, 8200 143.9 to 112.5 (-21.8%), 16384 183.5 to 146.3 (-20.3%), 32000 317.3 to 223.4 (-29.6%); the `_wide` build -6.2, -15.8, -19.8 and -19.8%. 4 heads a kv head: -7 to -38% where a row has 9 to 15 parts (8200 keys 178.3 to 116.7, 17000 326.5 to 201.7), and where it has 16 the build's 132 VGPRs leave a SIMD one wave: 1024 keys +13.7%, 2048 +7.8%, 4096 +4.0%, 16384 -1.5%, 32000 -6.1%; its `_wide` build +4.6% at 300 keys, +3.0% at 513, -0.9 to -20.1% from 1024. Inkling-2-Mini Q8_0 int8 tw2 tg128 at depth 16384: 80.92 to 86.02 tok/s (+6.3%), ids equal | llmx_attention_rel_lanes_g3, _g4 and their _wide builds, MI50 ROCm | perf/inkling-lanes-load-ahead |
+
+## R9700 tuning results (2026-11-28)
+
+Qwen3-0.6B Q8_0, Vulkan, llmx main 6adeee63d against llama.cpp b12818 (`-dev Vulkan0`; the box also has an integrated GPU), three interleaved rounds, tok/s: pp512 10297-10355 vs 31422-31607 (0.33), pp2048 5991-6027 vs 25726-26136 (0.23), tg128 567-570 vs 555-561 (1.02).
+Profile at pp512: float tile 70.8%, attention_tile 23.9%; at pp2048: attention_tile 52.9% (114 VGPR, 208 B scratch, about 2.7 TFLOPS), float tile 43.8%.
+Profile numbers swept on one binary, 0.6B, one round each (null results): `prefer_integer_dot` pp512 -20% (8333), tg +1.7% (583); the MI50 RADV tall-tile numbers pp512 -5%; `q8_decode_one_row_below_16bit` at 0 or every width and `row_decode_cols` 16 with the tree within 0.5%; `attention_tile_part` 2048 pp2048 +5.4% (6134 to 6463), 512 +1.6%, 256 0, 128 -2.3%, 64 -4.1% (bits not checked).
+Wave32 against wave64 for the cooperative-matrix product (required subgroup size, the same tiles over 8 or 4 subgroups), 1024x4096, 3072x1024 and 4096x12288 at 512 rows: within -9 to +7% a cell with no consistent winner (48.4/45.9, 33.8/33.2, 51.5/52.4 TFLOPS at each shape's best tile), so the device's default wave64 stands and no subgroup-size control is needed (null).
+So the prompt gap is the missing cooperative-matrix tile, not a number: the microbench above reads the Q8_0 products at 3.5-4.6x the float tile.
+
+The cooperative-matrix tile (`shaders/matmul_tile_m.comp`, two blocks a barrier), Qwen3 Q8_0, three interleaved rounds of llmx main 6adeee63d, the candidate on it and llama.cpp b12818, tok/s:
+
+| Model | Cell | main | candidate | llama.cpp | candidate / main | candidate / llama.cpp |
+|---|---|---|---|---|---|---|
+| 0.6B | pp512 | 10060-10252 | 19547-19853 | 27333-31234 | 1.94 | 0.67 |
+| 0.6B | pp2048 | 5965-6071 | 8361-8490 | 22971-25434 | 1.40 | 0.35 |
+| 0.6B | tg128 | 559-569 | 545-569 | 543-556 | 1.00 | 1.02 |
+| 8B | pp512 | 940-955 | 2107-2124 | 3728-3740 | 2.23 | 0.57 |
+| 8B | pp2048 | 804-818 | 1539-1550 | 3458-3464 | 1.90 | 0.45 |
+| 8B | tg128 | 72.0-72.2 | 72.0-72.3 | 71.2-71.3 | 1.00 | 1.01 |
+
+Profile of the candidate: 8B pp512 the tile 82% (195.5 ms, about 37 TFLOPS), attention_tile 12%; 8B pp2048 the tile 60%, attention_tile 36%; 0.6B pp2048 attention_tile 76%.
+One block a barrier instead of two, two rounds each: 8B pp512 2353 vs 2138 (+10%), pp2048 1677 vs 1566 (+7%), 0.6B within 2%, so the tile stages one block a barrier.
+No contention monitor runs on the box (its runner starts only programs in its bin), so the rounds are interleaved but the load beside them is unknown.
+128 columns a workgroup instead of 64 (three interleaved rounds against the committed one-block tile, both MSVC Release from build-m): 8B pp512 2277-2314 to 2375-2403 (+4%), pp2048 1612-1641 to 1659-1681 (+2.6%); 0.6B pp2048 7915-8185 to 8097-8233, pp512 6783-19426 to 8468-18811 (rounds disturbed on the box in both arms); decode unchanged.
+Removal arms on that build, 8B pp512, two rounds (wrong output, diagnostics only): staging only the first block 4144-4146, computing only the first block 3009-3015, against 2394-2396; the staging of codes and X into shared memory costs about twice the matrix products, so the next levers are staging (an f16 copy of X loaded straight into matrices, codes loaded without shared memory), not the products.
+Staging arms on the 128-column tile (each three interleaved rounds, MSVC Release from build-m, every arm exact on `check_matrix_tile`, tok/s; the packed-codes row is a separate run of three rounds beside the tile at 2425-2458, 1700-1725, 18792-18811 and 8225-8242):
+
+| Arm | 8B pp512 | 8B pp2048 | 0.6B pp512 | 0.6B pp2048 |
+|---|---|---|---|---|
+| 128-column tile | 2426-2463 | 1704-1729 | 18780-18802 | 8208-8234 |
+| codes two f16 a 32-bit shared word | 2448-2472 | 1712-1726 | 18939-19047 | 8264-8283 |
+| f16 copy of X, B loaded from it, every width (with packed codes) | 2661-2696 | 1814-1837 | 17493-17536 | 7947-7960 |
+| the copy from 2048 inputs | 2651-2682 | 1813-1828 | 18381-18440 | 8155-8162 |
+| the copy from 4096 inputs (taken) | 2651-2669 | 1813-1819 | 19077-19177 | 8300-8312 |
+
+The packed stores alone are within the layout band (+1%); the f16 copy gives 8B +9% at pp512 and +6.5% at pp2048, but at 0.6B's 1024-wide inputs its extra pass and global B loads cost 7%, so it starts at 4096 inputs (`kMatrixHalfFrom`), where 0.6B keeps its rate and 8B its gain.
+Perplexity over the box's 12000-byte corpus at 512 context is the 128-column tile's to every printed digit (8B NLL 3.865014503, 0.6B 4.447493312).
+A float32 B matrix loaded from X and converted in registers was not run: no f32 B entry is in the device's cooperative-matrix list.
+
+Weight staging and product order on the taken tile (three interleaved rounds each, MSVC Release from build-m, driver 26.6.4, every arm exact on `check_matrix_tile` with 107808 outputs, tok/s):
+
+| Arm | 8B pp512 | 8B pp2048 | 0.6B pp512 | 0.6B pp2048 |
+|---|---|---|---|---|
+| 57bc633ab's tile | 2671-2733 | 1814-1859 | 18886-19054 | 8230-8281 |
+| next block's codes and scale fetched into registers before the products | 2723-2774 | 1830-1874 | 19233-19427 | 8303-8360 |
+| that, the first products of every output issued before the second (no dependent pair back to back) | 2716-2753 | 1844-1861 | 19389-19728 | 8333-8374 |
+| that, codes decoded as `0x6400 \| (c ^ 0x80)` minus 1152 in f16, exact (taken) | 2746-2782 | 1859-1876 | 19503-19601 | 8378-8404 |
+| taken, copy of X padded to whole column tiles at every width, no X staging, codes double-buffered with one barrier a block | 2710-2756 | 1853-1859 | 17597-17624 | 7983-7989 |
+
+The taken arm gives 8B +2.8% at pp512 and +1.5% at pp2048 and 0.6B +2.8% and +1.6%; 8B is still at 0.74x llama.cpp's pp512 (3736-3744) and 0.54x its pp2048.
+The double-buffered arm, beside the taken one in its own three rounds, is flat at 8B and loses 10% at 0.6B: neither the barriers nor the shared memory a staged X holds limit the tile, and the copy still costs at 1024 inputs.
+The box's driver changed from 26.6.4 to 26.11.2 on 2026-11-28, and from then every build that creates the tile ended in an access violation inside `vkCreateComputePipelines`, which a stand-alone pipeline probe traced to a block's first product taking a constant zero as its accumulator (docs/VULKAN.md, Kernel notes); the tile now starts that product from a zero the compiler cannot fold, and `check_matrix_tile` is exact again at 107808 outputs.
+
+Under driver 26.11.2 (three interleaved rounds, the tile with that zero against main's Vulkan build and llama.cpp b12818 Vulkan, tok/s):
+
+| Arm | 8B pp512 | 8B pp2048 | 8B tg128 | 0.6B pp512 | 0.6B pp2048 | 0.6B tg128 |
+|---|---|---|---|---|---|---|
+| llmx main | 1045-1074 | 972-998 | 72 | 12188-12350 | 9256-9344 | 567-573 |
+| llmx tile | 3927-3993 | 3115-3156 | 72 | 28050-28148 | 16294-16443 | 537-575 |
+| llama.cpp | 3757-3777 | 3595-3638 | 71 | 33098-33249 | 30207-30520 | 563-566 |
+
+The new driver alone takes the tile from 2746-2782 to 3927-3993 at 8B pp512, now 1.05x llama.cpp; 8B pp2048 is 0.87x, 0.6B pp512 0.85x and 0.6B pp2048 0.54x, where the attention tile at depth dominates.
+The copy of X laid out in 16x16 fragments, so each direct B load reads 512 contiguous bytes instead of 16 columns `nin` apart, is exact and flat against that tile in its own three rounds (8B pp512 3926-3974 against 3962-4019, 0.6B pp512 28157-28386 against 28031-28272), so it is not taken.
+
+ROCm against Vulkan on the R9700 under driver 26.11.2 (three interleaved rounds, main's ROCm build at `rocm:1` against main's Vulkan build and llama.cpp b12818 Vulkan, tok/s):
+
+| Arm | 8B pp512 | 8B pp2048 | 8B tg128 | 0.6B pp512 | 0.6B pp2048 | 0.6B tg128 |
+|---|---|---|---|---|---|---|
+| llmx main, ROCm | 861-881 | 798-815 | 68 | 10444-10722 | 7751-7894 | 485-494 |
+| llmx main, Vulkan | 1048-1059 | 978-984 | 72 | 12192-12255 | 9276-9304 | 537-575 |
+| llama.cpp, Vulkan | 3763-3776 | 3609-3618 | 71 | 33107-33751 | 30449-30794 | 562-572 |
+
+Neither backend's main has a matrix-unit kernel on gfx1201 (the ROCm kernels in `src/backends/gpu/kernels` have integer and F32 tiles only), and ROCm main trails Vulkan main by 15-20% in every cell; llama.cpp b12818's Windows ROCm 10.0 release lists no ROCm device on the box, with or without its bundled `amdhip64_7.dll`, so there is no ROCm reference here.
+The Vulkan matrix tile already reaches 2746-2782 at 8B pp512 under 26.6.4, so prefill tuning stays on Vulkan; a ROCm WMMA tile would gain the 64 KiB shared memory and the HIP-only bf16, fp8 and int4 matrices, which this tile's exact f16 contract does not need.
+
+The attention tile at depth under 26.11.2 (MSVC Release from build-m, `attention_tile_kv16`, a dev-only hook timing 512 query rows of f16 K/V at the 0.6B and 8B head shapes, us a call, second of two runs, hashes over every output bit):
+
+| Arm | 0.6B hist 0 | 0.6B hist 1536 | 8B hist 0 | 8B hist 1536 | Bits |
+|---|---|---|---|---|---|
+| e98517456's tile | 192 | 1055 | 334 | 2018 | base |
+| no K/V buffer reads (constant staging) | 178 | 949 | 344 | 1833 | diagnostic |
+| no value products | 103 | 438 | 130 | 803 | diagnostic |
+| exp replaced by its argument | 270 | 1027 | 325 | 1959 | diagnostic |
+| no score products | 126 | 657 | 227 | 1293 | diagnostic |
+| phase one in token order 0, 4, 2, 6, 1, 5, 3, 7 with each butterfly step as its inputs exist | 193 | 1039 | 327 | 1999 | equal |
+| that, four rows a lane in 128-row workgroups | 497 | 2671 | 806 | 5376 | changed, 752 B scratch |
+| that, K and V kept in shared memory as the cache's f16 halves, widened at use (taken) | 136 | 748 | 240 | 1479 | equal |
+
+Removing the value or score products also removes the shared-memory reads that feed them, so the arms point at the shared-memory path rather than the arithmetic, and halving those reads is what pays: in the model the tile goes from 69.0 to 50.1 ms at 0.6B pp2048 and from 190 to 138 ms at 8B pp2048, still at 256 VGPRs (scratch 496 to 464 B, shared memory 20480 to 12288 B).
+Three interleaved rounds of the taken arm against the tile before it (both MSVC Release from build-m, `llmx 0.2.1+ge98517456782.dirty`, numerics 92441d204bcfa330 before and 0eb5886bae8f0f28 after) and llama.cpp b12818 Vulkan, tok/s:
+
+| Model | Cell | before | f16 halves in shared memory | llama.cpp | after / before | after / llama.cpp |
+|---|---|---|---|---|---|---|
+| 0.6B | pp512 | 28303-28441 | 30239-30524 | 31998-33504 | 1.07 | 0.92 |
+| 0.6B | pp2048 | 16373-16574 | 19467-19576 | 30259-30626 | 1.18 | 0.64 |
+| 0.6B | tg128 | 565-573 | 552-575 | 557-564 | 1.00 | 1.02 |
+| 8B | pp512 | 3959-4042 | 4025-4103 | 3760-3801 | 1.02 | 1.07 |
+| 8B | pp2048 | 3126-3201 | 3392-3441 | 3600-3643 | 1.08 | 0.94 |
+| 8B | tg128 | 72 | 72 | 71 | 1.00 | 1.01 |
+
+The halves tile did not land: it changed the Radeon VII's bits and failed backend-vulkan's paired-rows check there, and on the R9700 the split-f16 matrix build below takes the default prompt attention, so attention_tile is main's on every device.
+
+Every constant loop unrolled changes the bits and raises scratch to 528-592 B, 1-3% slower, so it is not taken; four rows a lane spills and is slower still.
+
+A cooperative-matrix attention probe (local microbench, not in the tree: 64 query rows a workgroup, 16 a subgroup, K and V loaded as B matrices straight from an f16 buffer, the online softmax through shared memory, 512 rows, error against a double reference on f32 Q and the f16 K/V; a sequential F32 implementation's error is the class reference):
+
+| Form | 0.6B hist 0 | 8B hist 1536 | Max error | F32 sequential |
+|---|---|---|---|---|
+| Q and P rounded to f16 | 44 us | 257 us | 1.6e-4 to 2.4e-4 | 7.2e-7 to 8.6e-7 |
+| Q and P each two f16 parts, Q rows scaled by a power of two and P by 2^14, low parts in accumulators of their own | 61 us | 392 us | 8.8e-7 to 1.5e-6 | 6e-7 to 8.6e-7 |
+
+The two-part form keeps 22 bits of every operand with F32 sums, near the F32 class and 70x inside the device tests' 1e-4 attention bound, at 5x the scalar tile's speed at 8B depth; the plain f16 form is the rounding of docs/PRECISION.md section 10, outside that bound, so it can only be an opt-in under an approved rule. Without the row scale the low parts underflow and a third Q part changes no bit. B matrices loaded from an unpadded 256-byte-stride shared tile were slower than from the buffer (520 against 380 us at 8B), so staging K/V for the four subgroups needs a padded stride.
+
+One rule for the R9700's contraction: `kernel_module` marks every float arithmetic result of every module `NoContraction` under `DeviceProfile::exact_forms`, in place of 76 `precise` twins of single kernels; routing needs no twin, since `moe_route.glsl` reads NaN and infinity from the scores' bits on every device. Two interleaved rounds on the R9700, `bench --p 512|2048 --n 128 --r 3`, Qwen3 Q8_0, f16, twins (de27c68d2) against the rule (4936b24c5), tok/s:
+
+| Model | Cell | twins | one rule | rule / twins |
+|---|---|---|---|---|
+| 0.6B | pp512 | 33075-33583 | 32962-33552 | 0.997-0.999 |
+| 0.6B | pp2048 | 28289-28749 | 28224-28706 | 0.998 |
+| 0.6B | tg128 | 570-576 | 567-576 | 0.99-1.00 |
+| 8B | pp512 | 4211-4261 | 4193-4227 | 0.992-0.996 |
+| 8B | pp2048 | 4000-4044 | 3991-4016 | 0.993-0.998 |
+| 8B | tg128 | 72.1-72.2 | 72.1-72.2 | 1.00 |
+
+Every cell is within 1%, inside the layout band, and `llmx.exe` shrinks from 24.9 to 20.8 MB with 66 fewer modules to compile. A second full SPIR-V set built under a define of its own would carry the same decorations at twice the build, so it was not built.
+
+The int8 cooperative-matrix GEMM probe (local microbench: Q8_0 codes times 8-bit activations, 128x128 a workgroup, four wave64 subgroups of 4x4 accumulators, codes straight from tile-packed buffers, each block of 32's s32 dot times both scales added in F32) is bound by its scale epilogue, not by registers or load latency. TOPS on the R9700 at the 8B shapes nin x nout / batch, with VGPRs from the pipeline statistics and no scratch in any arm:
+
+| Arm | 4096x4096/512 | 4096x12288/512 | 12288x4096/512 | 4096x4096/2048 | 4096x12288/2048 | 12288x4096/2048 | VGPRs |
+|---|---|---|---|---|---|---|---|
+| exact scale | 103.7 | 104.9 | 94.7 | 110.5 | 115.0 | 111.7 | 132 |
+| no scale, next block prefetched | 208.7 | 205.0 | 213.1 | 224.4 | 217.1 | 218.6 | 97 |
+| scale, codes prefetched | 93.0 | 99.9 | 90.0 | 105.4 | 110.1 | 106.1 | 142 |
+| scale, row scales loaded per tile row | 75.6 | 89.4 | 86.6 | 86.8 | 97.3 | 78.3 | 136 |
+| scale, epilogue one tile row late | 96.0 | 97.6 | 89.3 | 101.5 | 106.3 | 100.2 | 156 |
+| scale, ping-pong by two blocks | 101.6 | 102.4 | 96.2 | 107.3 | 110.5 | 109.2 | 147 |
+| scale, codes prefetched, 128x64 | 97.7 | 90.6 | 89.4 | 98.9 | 97.5 | 97.8 | 90 |
+
+Hiding load latency or cutting registers to 90 does not move the scaled arms, and contracting the epilogue made no difference, so the four f32 operations per accumulator element per block issue beside the 32 matrix products of a block rather than under them.
+
+The Q4_K cooperative-matrix tile (`shaders/matmul_tile_m4.comp`, 2026-12-10, AMD driver 26.11.2, one R9700, `--dtype f16 --lookup-storage file --kv-tokens 20480`, rounds 2 and 3 of three, llmx main 0ef64fcea against the same tree with the tile, Qwen4-35B-A3B Q4_K_M, tok/s; llama.cpp b13145 Vulkan read on random tokens, so it is a separate result):
+
+| Cell | main | Q4_K tile | llama.cpp |
+|---|---|---|---|
+| generate, real 2005-token prompt, prefill | 993-1019 | 1366-1396 (+37%) | - |
+| generate, real 16323-token prompt, prefill | 984 | 1330 (+35%) | - |
+| `bench` pp512 | 1215 | 1808 (+49%) | 2726 |
+| `bench` tg128 | 137.5 | 137.7 | 131.5 (tg256) |
+| two R9700s, layer split, real 2k / 16k prefill | 1046-1217 / 1802-1815 | 1697-1716 / 2416-2430 | - |
+
+Decode reads no tile and stays level. `bench --profile` at pp512 puts the tile at 36 ms (12%) of 292 ms of device time, and the float tall tile at 188 ms (64%): that is the file's Q6_K matrices (every layer's routed expert down projection, the shared expert's down and the output head), which keep the float tile because a Q6_K form of this tile costs 0.0388 logit and 0.00742 NLL in calibration, outside the F16 budget (docs/PRECISION.md, Q4_K superblocks of the Vulkan matrix tile).
+The tile stages a quarter superblock (64 codes times their sub-block scale as exact f16 integers) a barrier, loads B straight from the f16 copy of X, and fetches the next superblock's words a superblock ahead.
 
 ## Patterns that failed, to 2026-11-23
 

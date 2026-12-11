@@ -523,6 +523,8 @@ def hf_bounds(dtype, devices, family=None, fixture=None):
         doc = json.load(f)
     # The TF32 tile's sums take the F16 budget only once its own calibration record shows it within that budget (tools/calibrate_dtype.py, f16-mma).
     assert "f16-mma" not in paths or "f16-mma" in doc["dtypes"], "f16-mma has no frozen calibration record"
+    # A superblock family's matrix tile needs the record of its own sums (f16-mma-q4k, f16-mma-q6k).
+    assert "f16-mma" not in paths or family not in ("q4-k", "q6-k") or "f16-mma-" + family.replace("-", "") in doc["dtypes"], "the superblock tile has no frozen calibration record"
     # The BF16 tile's sums likewise take the BF16 budget only once its record shows it within that budget (tools/calibrate_dtype.py, bf16-mma).
     assert "bf16-mma" not in paths or "bf16-mma" in doc["dtypes"], "bf16-mma has no frozen calibration record"
     if family == "q3-k" and dtype != "bf16":

@@ -78,13 +78,14 @@ inline void VulkanBackend::matmul_group(std::initializer_list<Projection> projec
 
 // Batch rows from which a call takes the tile rather than the row kernel, by the types of the projections that have rows.
 // The row kernel costs a weight pass per eight columns and the tile a whole tile however little is filled, so the crossover depends on the row width and the types; measured per device (backends/device_profile.hpp).
-inline size_t VulkanBackend::tile_from(const Projection* projections, size_t count, size_t nin) const {
-    bool eight_bit_or_float = true;
+inline size_t VulkanBackend::tile_from(const Projection* projections, size_t count, size_t nin, Dtype dtype) const {
+    bool eight_bit_or_float = true, matrix = false, other = false;
     for (size_t i = 0; i < count; ++i) {
         const Projection& pr = projections[i];
         if (pr.rows && !weight_kernels(pr.weight.type)->fast_tile) eight_bit_or_float = false;
+        if (pr.rows) (matrix_tile(pr.weight.type, dtype) ? matrix : other) = true;
     }
-    return tile_from_for(dev_->profile, eight_bit_or_float, nin);
+    return tile_from_for(dev_->profile, eight_bit_or_float, nin, matrix && !other);
 }
 
 // Row runs choose kernels and tile splits by prompt extent, preserving results across batching (docs/VULKAN.md, batch invariance).
@@ -99,7 +100,7 @@ inline void VulkanBackend::matmul_runs(std::initializer_list<Projection> project
         matmul_group_impl(projections.begin(), projections.size(), X, nin, nbatch, accumulate, dtype);
         return;
     }
-    const size_t from = tile_from(projections.begin(), projections.size(), nin);
+    const size_t from = tile_from(projections.begin(), projections.size(), nin, dtype);
     auto tile_split = [&](const RowRun& r) {
         const bool tile = dtype == Dtype::bf16 || r.extent >= from;
         return std::make_pair(tile, tile ? split_tiles_of(r.extent) : size_t(0));
@@ -148,7 +149,7 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
     X = bindable(X, size_mul(nbatch, nin));
     // int8 takes f16's kernels but where a type has an 8-bit build.
     const bool sixteen = dtype == Dtype::f16 || dtype == Dtype::int8;
-    if (dtype == Dtype::bf16 || kernel_choice == 1 || (kernel_choice < 0 && nbatch >= tile_from(projections, count, nin))) {
+    if (dtype == Dtype::bf16 || kernel_choice == 1 || (kernel_choice < 0 && nbatch >= tile_from(projections, count, nin, dtype))) {
         const size_t gy = (nbatch + 63) / 64;
         std::vector<Projection> copies;
         std::vector<CSlice> packed;
@@ -173,8 +174,8 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
             }
         }
         auto integer = [&](const Projection* pr) {
-            return sixteen && integer_dot_tile(pr->weight.type) &&
-                   (pr->weight.type != quant::GGML_TYPE_MXFP4 || original(pr));
+            return matrix_tile(pr->weight.type, dtype) || (sixteen && integer_dot_tile(pr->weight.type) &&
+                   (pr->weight.type != quant::GGML_TYPE_MXFP4 || original(pr)));
         };
         if (gy > dev_->props.limits.maxComputeWorkGroupCount[1])
             throw std::runtime_error("vulkan: dispatch exceeds the workgroup count limit");
@@ -251,14 +252,19 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
             std::vector<const Projection*> group, rest;
             for (const Projection* pr : pending)
                 (pr->weight.type == pending[0]->weight.type ? group : rest).push_back(pr);
-            const bool i8 = dtype == Dtype::int8 && weight_kernels(group[0]->weight.type)->int8_tile != K_COUNT;
+            // The cooperative-matrix form reads X itself, rounding it to f16 as it stages it.
+            const bool matrix = matrix_tile(group[0]->weight.type, dtype);
+            const bool i8 = !matrix && dtype == Dtype::int8 && weight_kernels(group[0]->weight.type)->int8_tile != K_COUNT;
+            // The cooperative-matrix tile takes 128 columns a workgroup (shaders/matmul_tile_m.comp).
+            const size_t cg = matrix ? (nbatch + 127) / 128 : gy;
             // The split is the one the rows' whole prompt would take (matmul_runs), over the summed tiles of the projections given.
-            const size_t st = split_tiles ? split_tiles : gy;
+            const size_t st = split_tiles ? (matrix ? (split_tiles + 1) / 2 : split_tiles) : cg;
             auto split_of = [&](const std::vector<const Projection*>& ps) {
                 size_t rows = 0, gxs = 0;
                 for (const Projection* pr : ps) rows += pr->rows;
-                const uint32_t hs = tile_rows_for(dev_->caps, dev_->profile, kTileRowsSmall, kTileRowsShort, kTileRowsTall, rows, st, nin,
-                                                  i8 ? dev_->profile.qtile_tall_from_8bit : dev_->profile.qtile_tall_from, i8);
+                const uint32_t hs = matrix ? qtile(ps, st, nin, false, false, true).height
+                                           : tile_rows_for(dev_->caps, dev_->profile, kTileRowsSmall, kTileRowsShort, kTileRowsTall, rows, st, nin,
+                                                           i8 ? dev_->profile.qtile_tall_from_8bit : dev_->profile.qtile_tall_from, i8);
                 for (const Projection* pr : ps) gxs += groups(pr->rows, hs);
                 return split_blocks(dev_->profile, dev_->caps, gxs * st, nblk);
             };
@@ -271,12 +277,25 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
             }
             pending.swap(rest);
             uint32_t xpad = 0;
-            const VkDescriptorBufferInfo xt = tile_twin(X, nbatch * nin, nin, i8, xpad);
-            const QTile t = qtile(group, gy, nin, i8);
-            const size_t kper = own ? split_of({group[0]}) : split_of(group);
+            const VkDescriptorBufferInfo xt = matrix ? bind(X) : tile_twin(X, nbatch * nin, nin, i8, xpad);
+            // From kMatrixHalfFrom inputs its whole column tiles load B straight from an f16 copy of X, made once for the group (shaders/x_half.comp).
+            VkDescriptorBufferInfo xh = xt;
+            const bool m4x = matrix && weight_kernels(group[0]->weight.type)->matrix_tile == K_MATMUL_TILE_M4;
+            const bool halfx = matrix && (m4x || (nbatch >= 128 && nin >= kMatrixHalfFrom));
+            if (halfx) {
+                const size_t n = nbatch * nin, padded = (nbatch + 127) / 128 * 128 * nin;
+                if (!xhalf_ || xhalf_->size() < padded * 2) grow(xhalf_, padded * 2);
+                xh = VkDescriptorBufferInfo{xhalf_->handle(), 0, VK_WHOLE_SIZE};
+                const uint32_t hp[1] = {u32(n / 4)};
+                dispatch(K_X_HALF, {xt, xh}, hp, sizeof(hp), groups(n / 4, 256));
+            }
+            const QTile t = qtile(group, cg, nin, i8, false, matrix);
+            // The Q4_K matrix tile splits by whole superblocks of 8 blocks.
+            size_t kper = own ? split_of({group[0]}) : split_of(group);
+            if (m4x) kper = (kper + 7) / 8 * 8;
             const size_t parts = (nblk + kper - 1) / kper;
             const uint32_t pc[16] = {u32(nin), u32(nbatch), group[0]->weight.type, accumulate && parts == 1 ? 1u : 0u, u32(kper),
-                                     u32(group.size()), t.nout[0], t.start[0], t.nout[1], t.start[1], t.nout[2], t.start[2], 0, 0, u32(nbatch), xpad};
+                                     u32(group.size()), t.nout[0], t.start[0], t.nout[1], t.start[1], t.nout[2], t.start[2], halfx ? 1u : 0u, 0, u32(nbatch), xpad};
             const Projection &a = *t.p[0], &b = *t.p[1], &c = *t.p[2];
             const int small = t.height == kTileRowsSmall ? 1 : 0;
             const bool mx = a.weight.type == quant::GGML_TYPE_MXFP4;
@@ -290,9 +309,9 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
                 if (mx)
                     dispatch(t.kernel, {pb, pb, pb, bind(a.weight.data), bind(b.weight.data), bind(c.weight.data), xt, xt, xt,
                                        bind(*original(t.p[0])), bind(*original(t.p[1])), bind(*original(t.p[2]))},
-                             pc, sizeof(pc), u32(t.gx), u32(gy * parts), small);
+                             pc, sizeof(pc), u32(t.gx), u32(cg * parts), small);
                 else
-                    dispatch_qtile(t, {pb, pb, pb}, xt, xt, pc, u32(gy * parts));
+                    dispatch_qtile(t, {pb, pb, pb}, xt, xh, pc, u32(cg * parts));
                 const size_t n0 = nbatch * a.rows, n1 = group.size() > 1 ? nbatch * b.rows : 0,
                              n2 = group.size() > 2 ? nbatch * c.rows : 0;
                 const size_t start1 = groups(n0, 256), start2 = start1 + groups(n1, 256);
@@ -304,11 +323,11 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
             } else if (mx) {
                 dispatch(t.kernel, {bind(a.out), bind(b.out), bind(c.out), bind(a.weight.data), bind(b.weight.data), bind(c.weight.data), xt, xt, xt,
                                    bind(*original(t.p[0])), bind(*original(t.p[1])), bind(*original(t.p[2]))},
-                         pc, sizeof(pc), u32(t.gx), u32(gy), small, {reach[0], reach[1], reach[2]});
+                         pc, sizeof(pc), u32(t.gx), u32(cg), small, {reach[0], reach[1], reach[2]});
             } else {
-                dispatch_qtile(t, {bind(a.out), bind(b.out), bind(c.out)}, xt, xt, pc, u32(gy), reach);
+                dispatch_qtile(t, {bind(a.out), bind(b.out), bind(c.out)}, xt, xh, pc, u32(cg), reach);
             }
-            record_matrix_path(i8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
+            record_matrix_path(matrix ? MatrixPath::f16_mma : i8 ? MatrixPath::block_int8 : MatrixPath::block_int16);
         }
         return;
     }
@@ -802,13 +821,21 @@ inline bool VulkanBackend::integer_dot_tile(uint32_t type) const {
     return dev_->profile.prefer_integer_dot && weight_kernels(type)->integer_tile != K_COUNT;
 }
 
-inline VulkanBackend::QTile VulkanBackend::qtile(const std::vector<const Projection*>& ps, size_t column_groups, size_t nin, bool i8, bool narrow) const {
+// Whether a type's wide f16 matmul goes through the cooperative-matrix tile; profile_for prefers it only where the device has the matrix product.
+inline bool VulkanBackend::matrix_tile(uint32_t type, Dtype dtype) const {
+    return dtype == Dtype::f16 && dev_->profile.prefer_matrix && weight_kernels(type)->matrix_tile != K_COUNT;
+}
+
+inline VulkanBackend::QTile VulkanBackend::qtile(const std::vector<const Projection*>& ps, size_t column_groups, size_t nin, bool i8, bool narrow, bool matrix) const {
     QTile t;
     for (const Projection* pr : ps) t.rows += pr->rows;
     t.height = narrow ? kTileRowsTall : tile_rows_for(dev_->caps, dev_->profile, kTileRowsSmall, kTileRowsShort, kTileRowsTall, t.rows, column_groups, nin,
                                                       i8 ? dev_->profile.qtile_tall_from_8bit : dev_->profile.qtile_tall_from, i8);
     const WeightKernels& format = *weight_kernels(ps[0]->weight.type);
-    const KernelId tile = i8 ? format.int8_tile : format.integer_tile, tall = i8 ? format.int8_tall_tile : format.integer_tall_tile;
+    // The cooperative-matrix tile has no small height: its subgroups each take 16-row matrices of half the tile.
+    if (matrix && (t.height == kTileRowsSmall || format.matrix_tile == K_MATMUL_TILE_M4)) t.height = kTileRowsShort;
+    const KernelId tile = matrix ? format.matrix_tile : i8 ? format.int8_tile : format.integer_tile,
+                   tall = matrix ? format.matrix_tall_tile : i8 ? format.int8_tall_tile : format.integer_tall_tile;
     // Types with one integer module keep the short height to bound live half sums.
     if (tile == tall && t.height == kTileRowsTall) t.height = kTileRowsShort;
     t.kernel = t.height == kTileRowsTall ? tall : tile;

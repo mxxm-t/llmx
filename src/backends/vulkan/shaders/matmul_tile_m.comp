@@ -1,0 +1,139 @@
+#version 450
+// Y[b*nout + o] = dot(row o, X column b) for wide batches of Q8_0 rows through the 16x16x16 cooperative matrix product: exact codes and X rounded to f16, each block of 32 summed from zero into F32 and added times its scale in block order.
+// It takes matmul_tile_q.comp's bindings and push constants, X bound as floats in place of the twin (docs/src/backends-vulkan.md, Shader notes).
+#extension GL_KHR_cooperative_matrix : require
+#extension GL_KHR_memory_scope_semantics : require
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
+#extension GL_EXT_shader_16bit_storage : require
+#extension GL_EXT_control_flow_attributes : require
+#extension GL_KHR_shader_subgroup_basic : require
+// 256 threads as four subgroups of 64 (the pipeline requires that size), two along the rows and two along the columns.
+layout(local_size_x = 256) in;
+layout(constant_id = 0) const uint TILE_ROWS = 64;
+const uint COLS = 128u;
+layout(push_constant) uniform P {
+    uint nin; uint nbatch; uint type; uint accum; uint kper; uint nproj;
+    uint nout0; uint start0; uint nout1; uint start1; uint nout2; uint start2;
+    uint per; uint order0; uint xcols; uint xpad;
+} p;
+layout(set = 0, binding = 0) buffer Y { float y[]; } ys[3];
+layout(set = 0, binding = 1) readonly buffer W16 { uint16_t w[]; } ws[3];
+layout(set = 0, binding = 2) readonly buffer X4 { vec4 x4[]; };
+layout(set = 0, binding = 4) readonly buffer XH { float16_t xh[]; };   // X as f16 where p.per is set, which this tile otherwise leaves unused
+
+#define STEP 1u   // quant blocks staged per barrier (docs/DEVICE-TUNING.md, R9700 tuning results)
+const uint KS = STEP * 32u, LD = KS + 8u;   // staged values a row, and the padded row stride
+const uint WM = TILE_ROWS / 2u, WN = COLS / 2u, TM = WM / 16u, TN = WN / 16u;
+shared uint wsh[TILE_ROWS * LD / 2u];   // two f16 codes a word
+shared float16_t xsh[COLS * LD];
+shared float wsc[STEP * TILE_ROWS];  // block-major: block s's scales of every row
+shared float outs[4u * 256u];        // a subgroup's 16x16 result on its way out of a partial tile
+
+#define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+// Two int8 codes as two f16: 0x6400 | u is 1024 + u exactly, and u = c + 128, so subtracting 1152 gives c exactly (+0 for 0).
+uint dec2(uint v) {
+    const uint u = v ^ 0x8080u;
+    return packFloat2x16(unpackFloat2x16(((u | (u << 8u)) & 0x00FF00FFu) | 0x64006400u) - f16vec2(float16_t(1152.0)));
+}
+#define FETCH_W(kb) { \
+    wok = wthread && row_base + wr < nout && (kb) < kend; \
+    const uint base = wok ? ((row_base + wr) * nblk + (kb)) * 17u : 0u; \
+    [[unroll]] for (uint i = 0u; i < 8u; ++i) wv[i] = ws[pi].w[base + 1u + wh * 8u + i]; \
+    wsv = ws[pi].w[base]; }
+#define PUT_W() if (wthread) { \
+    if (wh == 0u) wsc[wr] = wok ? float(uint16BitsToHalf(wsv)) : 0.0; \
+    [[unroll]] for (uint i = 0u; i < 8u; ++i) wsh[(wr * LD + wh * 16u) / 2u + i] = wok ? dec2(uint(wv[i])) : 0u; }
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x, sg = gl_SubgroupID, lane = gl_SubgroupInvocationID;
+    const uint wg = gl_WorkGroupID.x;
+    uint pi = 0u;
+    if (p.nproj > 1u && wg >= p.start1) pi = 1u;
+    if (p.nproj > 2u && wg >= p.start2) pi = 2u;
+    const uint nout = pi == 0u ? p.nout0 : (pi == 1u ? p.nout1 : p.nout2);
+    const uint row_base = (wg - (pi == 0u ? p.start0 : (pi == 1u ? p.start1 : p.start2))) * TILE_ROWS;
+    const uint ncg = (p.nbatch + COLS - 1u) / COLS;
+    const uint part = gl_WorkGroupID.y / ncg;
+    const uint col_base = (gl_WorkGroupID.y - part * ncg) * COLS;
+    const uint nblk = p.nin / 32u;
+    const uint kbeg = part * p.kper, kend = min(nblk, kbeg + p.kper);
+    const uint parts = (nblk + p.kper - 1u) / p.kper;
+    const uint before = (pi > 0u ? p.nout0 : 0u) + (pi > 1u ? p.nout1 : 0u);
+    const uint yo = parts > 1u ? p.nbatch * (parts * before + part * nout) : 0u;
+    const uint sm = (sg & 1u) * WM, sn = (sg >> 1u) * WN;
+
+    ACC acc[TM][TN];
+    [[unroll]] for (uint i = 0u; i < TM; ++i) [[unroll]] for (uint j = 0u; j < TN; ++j) acc[i][j] = ACC(0.0);
+    // A block's first product starts from a zero the compiler cannot see: AMD's 26.11.2 Windows driver faults compiling a product into a constant zero (docs/VULKAN.md, Kernel notes).
+    const ACC zero = ACC(float(p.nin >> 31u));
+
+    // A whole column tile loads its B matrices straight from the f16 copy; a partial one stages X.
+    const bool xdirect = p.per != 0u && col_base + COLS <= p.nbatch;
+    // Thread tid < 2 * TILE_ROWS holds a half block of row tid / 2, fetched a block ahead so its load overlaps the products.
+    const uint wr = tid >> 1u, wh = tid & 1u;
+    const bool wthread = tid < 2u * TILE_ROWS;
+    uint16_t wv[8];
+    uint16_t wsv = uint16_t(0);
+    bool wok = false;
+    FETCH_W(kbeg);
+    for (uint k0 = kbeg; k0 < kend; k0 += STEP) {
+        // Weights fetched in the previous iteration go to shared memory.
+        PUT_W();
+        // Activations: COLS columns of KS values, rounded to f16; zero past the batch or the part.
+        if (!xdirect) for (uint e = tid; e < COLS * KS / 4u; e += 256u) {
+            const uint c = e / (KS / 4u), q = e % (KS / 4u), col = col_base + c, kb = k0 + q / 8u;
+            const bool ok = col < p.nbatch && kb < kend;
+            const vec4 v = x4[ok ? (col * p.nin + kb * 32u) / 4u + q % 8u : 0u];
+            [[unroll]] for (uint i = 0u; i < 4u; ++i) xsh[c * LD + q * 4u + i] = ok ? float16_t(v[i]) : float16_t(0.0);
+        }
+        barrier();
+        FETCH_W(k0 + 1u);
+        [[unroll]] for (uint s = 0u; s < STEP; ++s) {
+            coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> a[TM][2];
+            coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> b[TN][2];
+            [[unroll]] for (uint i = 0u; i < TM; ++i) [[unroll]] for (uint h = 0u; h < 2u; ++h)
+                coopMatLoad(a[i][h], wsh, ((sm + i * 16u) * LD + s * 32u + h * 16u) / 2u, LD / 2u, gl_CooperativeMatrixLayoutRowMajor);
+            if (xdirect) {
+                [[unroll]] for (uint j = 0u; j < TN; ++j) [[unroll]] for (uint h = 0u; h < 2u; ++h)
+                    coopMatLoad(b[j][h], xh, (col_base + sn + j * 16u) * p.nin + (k0 + s) * 32u + h * 16u, p.nin, gl_CooperativeMatrixLayoutColumnMajor);
+            } else {
+                [[unroll]] for (uint j = 0u; j < TN; ++j) [[unroll]] for (uint h = 0u; h < 2u; ++h)
+                    coopMatLoad(b[j][h], xsh, (sn + j * 16u) * LD + s * 32u + h * 16u, LD, gl_CooperativeMatrixLayoutColumnMajor);
+            }
+            [[unroll]] for (uint i = 0u; i < TM; ++i) {
+                // Element (r, c) is row r's scale: a column-major load whose columns all start at the same place.
+                ACC sc;
+                coopMatLoad(sc, wsc, s * TILE_ROWS + sm + i * 16u, 0, gl_CooperativeMatrixLayoutColumnMajor);
+                ACC t[TN];
+                [[unroll]] for (uint j = 0u; j < TN; ++j) t[j] = coopMatMulAdd(a[i][0], b[j][0], zero);
+                [[unroll]] for (uint j = 0u; j < TN; ++j) t[j] = coopMatMulAdd(a[i][1], b[j][1], t[j]);
+                [[unroll]] for (uint j = 0u; j < TN; ++j) acc[i][j] += t[j] * sc;
+            }
+        }
+        barrier();
+    }
+
+    // A whole tile stores directly; a partial one, an accumulating call or a part goes through the subgroup's scratch, element by element.
+    const bool whole = row_base + TILE_ROWS <= nout && col_base + COLS <= p.nbatch && p.accum == 0u && parts == 1u;
+    [[unroll]] for (uint i = 0u; i < TM; ++i) [[unroll]] for (uint j = 0u; j < TN; ++j) {
+        const uint r0 = row_base + sm + i * 16u, c0 = col_base + sn + j * 16u;
+        if (whole) {
+            coopMatStore(acc[i][j], ys[pi].y, c0 * nout + r0, nout, gl_CooperativeMatrixLayoutColumnMajor);
+            continue;
+        }
+        coopMatStore(acc[i][j], outs, sg * 256u, 16u, gl_CooperativeMatrixLayoutColumnMajor);
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+        for (uint e = lane; e < 256u; e += gl_SubgroupSize) {
+            const uint r = r0 + (e & 15u), c = c0 + (e >> 4u);
+            if (r >= nout || c >= p.nbatch) continue;
+            const uint at = yo + c * nout + r;
+            const float v = outs[sg * 256u + e];
+            if (p.accum != 0u) ys[pi].y[at] += v;
+            else ys[pi].y[at] = v;
+        }
+        subgroupMemoryBarrierShared();
+        subgroupBarrier();
+    }
+}

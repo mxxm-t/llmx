@@ -1260,8 +1260,8 @@ public:
     Ticket last_ticket() const noexcept override { return tickets_.last(); }
     size_t scratch_bytes(const PassWidths& w) const override;
     void reserve_scratch(const PassWidths& w) override;
-    // The driver uploads a kernel's code to device memory when its pipeline is first made in a pass, which no fit can price (docs/src/backends-vulkan.md, Memory).
-    size_t memory_kept(size_t) const override { return kPipelineCodeBytes; }
+    // The driver takes device memory beside the backend's buffers, such as a kernel's code when its pipeline is first made in a pass, which no fit can price (docs/src/backends-vulkan.md, Memory).
+    size_t memory_kept(size_t) const override { return dev_->profile.driver_memory_kept; }
     size_t resident_bytes(uint32_t type, size_t nin, size_t rows, size_t bytes, bool product) const override;
     size_t allocation_bytes(size_t bytes) const override { return alloc_bytes(bytes); }
     std::optional<size_t> allocation_limit() const override { return dev_->allocation_limit; }
@@ -3054,9 +3054,6 @@ public:
     void keep_until_retired(BufferPtr b);
 
 private:
-    // The code of every pipeline the backend can make, 378 kernels and 1100 other builds, took 64 MiB on the Radeon VII's Windows driver, whose code pool grows in steps (docs/src/backends-vulkan.md, memory_kept).
-    // The kept figure is that bound plus half, 96 MiB, so a driver that packs code larger keeps headroom, and one constant serves every device because vulkan-scratch fails any that passes it.
-    static constexpr size_t kPipelineCodeBytes = size_t(96) << 20;
     static constexpr uint32_t kRing = 16;
     uint32_t chunk_ = 0;
     // The dispatches the open command buffer takes before it is submitted, and the last submission that held any (docs/VULKAN.md, Structure).

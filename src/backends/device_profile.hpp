@@ -133,6 +133,9 @@ struct DeviceProfile {
     size_t topk_chunk = 0;
     // Dispatches recorded before a submission, so the device starts on a pass while the host is still recording it.
     uint32_t dispatch_chunk = 64;
+    // Device memory the driver takes beside the backend's own allocations as passes run, such as its kernels' code, which a fit keeps free (Backend::memory_kept, docs/src/backends-vulkan.md).
+    // The default is the Radeon VII's measured pipeline code plus half; a row sets the figure measured on its driver.
+    size_t driver_memory_kept = size_t(96) << 20;
     // Whether the matmuls take their dots through the integer dot product instructions: measured per device and driver, since the same silicon gains under Mesa and loses under the AMD proprietary driver.
     bool prefer_integer_dot = false;
     // Signed lookup decoding and dot instructions are tuned independently of other row families.

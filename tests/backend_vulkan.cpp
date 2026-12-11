@@ -4963,11 +4963,13 @@ size_t check_float_workspace(backend::Backend& vk) {
 
 // A tensor group's collective must add partials in member order on every device, with alternating inbox parities (docs/TENSOR-SPLIT.md, section 4.3).
 // docs/TESTS.md describes the widths, tails and refusals.
-size_t check_collective(const backend::BackendPtr& first) {
+// The members are devices `base` and up; with `required`, two devices that give no collective fail instead of skipping.
+size_t check_collective(const backend::BackendPtr& first, int base = 0, bool required = false) {
     backend::BackendPtr second;
     try {
-        second = backend::make_vulkan_backend(1, false);
+        second = backend::make_vulkan_backend(base + 1, false);
     } catch (const std::exception& e) {
+        require(!required, "the collective asked for has no second device");
         std::cout << "backend-vulkan: no second device for the collective (" << e.what() << ")\n";
         return 0;
     }
@@ -4975,6 +4977,7 @@ size_t check_collective(const backend::BackendPtr& first) {
     const size_t reserved = 64, width = 96, offset = 7;
     std::unique_ptr<backend::Collective> sum = first->join(members, reserved, width);
     if (!sum) {
+        require(!required, "two Vulkan devices of one kind gave no collective");
         std::cout << "backend-vulkan: the devices share no memory or semaphores, so no collective\n";
         return 0;
     }
@@ -5194,7 +5197,7 @@ size_t check_collective(const backend::BackendPtr& first) {
     // Three members, where a third device opens: sums on each side of the size from which the backend sends shares in two shots (327680 floats), at an odd width whose shares differ by a float.
     backend::BackendPtr third;
     try {
-        third = backend::make_vulkan_backend(2, false);
+        third = backend::make_vulkan_backend(base + 2, false);
     } catch (const std::exception&) {
     }
     if (third) {
@@ -5213,7 +5216,7 @@ size_t check_collective(const backend::BackendPtr& first) {
     // Every wider group the opened devices form, up to the widest: the oracle's sums and sums of 1 and 96 rows of 4097 floats, the latter past the two-shot size.
     if (third) {
         std::vector<backend::BackendPtr> more{first, second, third};
-        for (int d = 3; more.size() < backend::kMaxTensorWidth; ++d) {
+        for (int d = base + 3; more.size() < backend::kMaxTensorWidth; ++d) {
             try {
                 more.push_back(backend::make_vulkan_backend(d, false));
             } catch (const std::exception&) {
@@ -5251,10 +5254,10 @@ size_t check_collective(const backend::BackendPtr& first) {
             }
             return true;
         };
-        const bool timed = witness({backend::make_vulkan_backend(0, true), backend::make_vulkan_backend(1, true)}, width, {1, 7, 64}, false);
+        const bool timed = witness({backend::make_vulkan_backend(base, true), backend::make_vulkan_backend(base + 1, true)}, width, {1, 7, 64}, false);
         if (timed && third) {
-            witness({backend::make_vulkan_backend(0, true), backend::make_vulkan_backend(1, true), backend::make_vulkan_backend(2, true)}, 4097, {79}, false);
-            witness({backend::make_vulkan_backend(0, true), backend::make_vulkan_backend(1, true), backend::make_vulkan_backend(2, true)}, 4097, {80}, true);
+            witness({backend::make_vulkan_backend(base, true), backend::make_vulkan_backend(base + 1, true), backend::make_vulkan_backend(base + 2, true)}, 4097, {79}, false);
+            witness({backend::make_vulkan_backend(base, true), backend::make_vulkan_backend(base + 1, true), backend::make_vulkan_backend(base + 2, true)}, 4097, {80}, true);
         }
         std::cout << "backend-vulkan: " << (timed ? "each member's sum one sum_rows and no add, in one shot and in two" : "the devices time no dispatches, so the sum's kernels are not witnessed") << "\n";
     }
@@ -5275,7 +5278,7 @@ size_t check_collective(const backend::BackendPtr& first) {
     std::string wide_why;
     try { first->join(wide, 1, 1); } catch (const std::exception& e) { wide_why = e.what(); }
     require(wide_why.find("more than " + std::to_string(backend::kMaxTensorWidth) + " devices") != std::string::npos, "a Vulkan collective wider than the widest group was not refused for its size");
-    std::cout << "backend-vulkan: the collective of devices 0 and 1, " << checks << " sums in member order and its refusals\n";
+    std::cout << "backend-vulkan: the collective of devices " << base << " and " << base + 1 << ", " << checks << " sums in member order and its refusals\n";
     return checks + 3;
 }
 
@@ -6150,19 +6153,19 @@ size_t check_input_offsets(backend::Backend& b) {
 
 int main(int argc, char** argv) {
     // --isa DIR runs every check and writes the kernels' representations; --decode-columns [TYPES] and --decode-rates [TYPES] run only those cells.
-    // --routed runs only the routed tile's report and narrow checks, --routing only the routing checks, --deepseek4 only DeepSeek-V4.1's ops.
+    // --routed runs only the routed tile's report and narrow checks, --routing only the routing checks, --collective FIRST only the collective checks, on devices FIRST and up, which must give one, --deepseek4 only DeepSeek-V4.1's ops.
     const std::string mode = argc >= 2 ? argv[1] : "", arg = argc >= 3 ? argv[2] : "";
     const std::string isa_dir = argc == 3 && mode == "--isa" ? arg : "";
     const bool columns_only = mode == "--decode-columns", rates_only = mode == "--decode-rates", routed_only = mode == "--routed" && argc == 2;
     const bool deepseek_only = mode == "--deepseek4" && argc == 2, inkling_only = mode == "--inkling2" && argc == 2, dspine_only = mode == "--dspine" && argc == 2;
-    const bool routing_only = mode == "--routing" && argc == 2;
-    if (argc > 3 || (argc >= 2 && isa_dir.empty() && !columns_only && !rates_only && !routed_only && !deepseek_only && !inkling_only && !dspine_only && !routing_only)) {
-        std::cerr << "usage: llmx-backend-vulkan-test [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine]\n";
+    const bool routing_only = mode == "--routing" && argc == 2, collective_only = mode == "--collective" && argc == 3;
+    if (argc > 3 || (argc >= 2 && isa_dir.empty() && !columns_only && !rates_only && !routed_only && !deepseek_only && !inkling_only && !dspine_only && !routing_only && !collective_only)) {
+        std::cerr << "usage: llmx-backend-vulkan-test [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine | --collective FIRST]\n";
         return 2;
     }
     backend::BackendPtr b;
     try {
-        b = backend::make_vulkan_backend(0, !isa_dir.empty());
+        b = backend::make_vulkan_backend(collective_only ? std::stoi(arg) : 0, !isa_dir.empty());
     } catch (const backend::VulkanUnavailable& e) {
         std::cout << "backend-vulkan: skipped: " << e.what() << "\n";
         return 77;
@@ -6176,6 +6179,11 @@ int main(int argc, char** argv) {
             ink2::device_ops(*b);
             ink2::device_state_ops(*b);
             std::cout << "backend-vulkan: " << ink2::checked << " inkling2 device checks passed\n";
+            return 0;
+        }
+        if (collective_only) {
+            std::cout << "backend-vulkan: " << backend::vulkan_device_name(*b) << "\n";
+            check_collective(b, std::stoi(arg), true);
             return 0;
         }
         if (dspine_only) {

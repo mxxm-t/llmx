@@ -28,6 +28,7 @@
 #include "model/arch/registry.hpp"
 #include "model/layer_split.hpp"
 #include "core/host_memory.hpp"
+#include "backends/device_profile.hpp"
 #include "tiny_qwen.hpp"
 #if defined(_WIN32)
 #include <windows.h>
@@ -1484,9 +1485,10 @@ void histories_fit_the_pool() {
 }
 
 // A device reporting `room` bytes free, which is not the CPU; with `copying` it keeps copies of the weights it adopts, so the fit counts them.
-// With `rise_after`, it reports one byte free for that many reads before `room`, as a device does while it reclaims the memory of a process that has just ended.
+// With `rise_after`, it reports one byte free for that many reads before `room`, as a device does while it reclaims the memory of a process that has just ended; with `kept` it keeps that free beside a fit (Backend::memory_kept).
 struct SizedDevice : HostMemoryDevice {
     size_t room = 0, early = 1;
+    std::optional<size_t> kept;
     bool copying = false, unknown = false;
     mutable int rise_after = 0, reads = 0;
     bool memory_is_host() const override { return false; }
@@ -1496,6 +1498,7 @@ struct SizedDevice : HostMemoryDevice {
         return rise_after-- > 0 ? early : room;
     }
     bool reads_in_place() const override { return !copying; }
+    size_t memory_kept(size_t free) const override { return kept ? *kept : HostMemoryDevice::memory_kept(free); }
 };
 
 // A normal tiny architecture with an additional declared table, used to exercise storage planning without recording a graph.
@@ -2000,6 +2003,56 @@ void lookup_storage_auto_host() {
                 served_file.lookup_why[0].find("host memory does not hold it") != std::string::npos && served_file.lookup_why[0].find("KV") != std::string::npos,
             "a server's automatic lookup storage held a table neither host memory nor the device holds, or did not name both and the KV budget");
     checked += 14;
+}
+
+// A device holding the table with 113 MiB to spare, as each R9700 of a tensor group did for Qwen4-35B-A3B at 20480 KV tokens, is short of what the R9700 row of the device profile keeps for its driver.
+// Where host memory is short of the table too, automatic storage then reads it from the file.
+void lookup_storage_auto_driver_kept() {
+    const auto file = fixture();
+    infer::ModelWeights weights = infer::gguf_weights(file);
+    weights.arch = std::make_shared<LookupArchitecture>(weights.arch);
+    const size_t columns = 160, rows = size_t(1) << 18;   // 160 MiB, more than the driver's memory past the spare, so the device still holds the rest
+    std::vector<float> table(columns * rows);
+    const size_t tensor = weights.tensors.size();
+    weights.tensors.push_back({"placement.lookup", {columns, rows}, quant::GGML_TYPE_F32,
+                              reinterpret_cast<const uint8_t*>(table.data()), table.size() * sizeof(float)});
+    const auto source = table_source(quant::GGML_TYPE_F32, columns, rows, weights.tensors[tensor].data, weights.tensors[tensor].bytes);
+    const std::vector<infer::LookupCandidate> candidates{{tensor, source}};
+    auto device = std::make_shared<SizedDevice>();
+    device->copying = true;
+    device->kept = 0;
+    device->set_threads(1);
+    infer::PlacementRequest request;
+    request.names = {"device"};
+    request.ubatch = 2;
+    infer::ModelOptions options;
+    const size_t short_host = size_t(64) << 20;
+    using S = infer::LookupStorage;
+    const auto on_device = [&](size_t room) {
+        device->room = room;
+        const auto p = infer::plan_placement(weights, {device}, request, options, candidates, false, short_host);
+        return p.lookups == std::vector<S>{S::device} && p.options.kv_tokens == p.architecture.context_length;
+    };
+    // The least room that holds the table and the whole context with nothing kept.
+    size_t lo = size_t(8) << 20, hi = size_t(2) << 30;
+    require(!on_device(lo) && on_device(hi), "automatic lookup storage did not move a table onto a device that holds it");
+    while (hi - lo > 4096) {
+        const size_t mid = lo + (hi - lo) / 2;
+        (on_device(mid) ? hi : lo) = mid;
+    }
+    const size_t spare = size_t(113) << 20;
+    backend::DeviceCaps r9700;
+    r9700.device = "AMD Radeon AI PRO R9700";
+    r9700.driver = "AMD proprietary driver";
+    device->kept = backend::DeviceProfile{}.driver_memory_kept;
+    require(on_device(hi + spare), "a device with room beside what it keeps did not hold the table");
+    device->kept = backend::profile_for(r9700).driver_memory_kept;
+    require(!on_device(hi + spare), "automatic lookup storage left a table on a device short of what its GPU driver takes beside the fit");
+    device->room = hi + spare;
+    const auto moved = infer::plan_placement(weights, {device}, request, options, candidates, false, short_host);
+    require(moved.lookups == std::vector<S>{S::file} && moved.options.kv_tokens == moved.architecture.context_length,
+            "automatic lookup storage short of the driver's memory and of host memory did not read the table from the file with KV kept");
+    checked += 4;
 }
 
 // Copies that do not fit are given up for the fit without them, with its KV and its file-read table's hot rows; copies that fit are kept; a run asked for none is never told it may make them.
@@ -4303,7 +4356,7 @@ int main() {
     try {
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
         std::vector<std::future<void>> waiting;
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_keeps_pace, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         routed_cut_floor();

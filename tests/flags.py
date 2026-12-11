@@ -216,6 +216,11 @@ ROWS = [
 VOLATILE = re.compile(r"uptime|started|elapsed|_ms\b|_s\b|seconds|bytes_per_s|bytes_done|\.free|available|since_start|\.prices\.|live\.|digest|adopt\.state|\.pass\b|in_flight|recent\[|disk\.now\.(ready|writing|entries|bytes|segments|states)|\.ms\b")
 
 
+# The counts a run prints that follow the CPUs the process may use: the CPU backend's workers, and the server's sampling threads (docs/src/core-cpus.md).
+CPU_COUNT = re.compile(r"(^threads: (?:prefill|decode) (?=\d+$)|, (?=\d+ CPU threads,)|^server\.threads=(?=\d+$))(\d+)")
+SAMPLING_COUNT = re.compile(r"(, (?=\d+ sampling thread beside)|^passes\.sampling_threads=(?=\d+$))(\d+)")
+
+
 def flags_of(text):
     """The long spellings of the flags a help page lists as options."""
     return set(re.findall(r"^\s+(?:-[a-z]+(?: \S+)?, )?(--[a-z][a-z0-9-]*)", text, re.M)) | set(re.findall(r"^\s+(-[a-z]+)\b", text, re.M))
@@ -289,7 +294,7 @@ def norm(text):
             line = re.sub(r"\b\d+(\.\d+)? ?(s|ms|us)\b", "T", line)
         line = re.sub(r"\b\d+ MiB free, keeping", "N free, keeping", line)
         line = re.sub(r"127\.0\.0\.1:\d+|server-\d+-\d+", "ADDR", line)
-        out.append(line)
+        out.append(line.replace("sampling threads beside", "sampling thread beside"))
     return out
 
 
@@ -376,8 +381,22 @@ def run_serve(model, args, files, name):
 
 
 def run_case(command, model, args, files, name):
-    """A row's run: its exit status, its output and its command line."""
-    return run_serve(model, args, files, name) if command == "serve" else run_cli(command, model, args, files)
+    """A row's run: its exit status, its output, its command line and the automatic thread counts read before and after it."""
+    before = threads.expected_automatic()
+    ran = run_serve(model, args, files, name) if command == "serve" else run_cli(command, model, args, files)
+    return ran + ({before, threads.expected_automatic()},)
+
+
+def compared(run, other):
+    """norm's lines of two runs; where the CPUs the process may use changed during or between them, the counts a run takes from those CPUs read AUTO, and any other count stays."""
+    sides = [norm(run[1]), norm(other[1])]
+    if len(run[3] | other[3]) > 1:
+        for side, (_, _, line, counts) in zip(sides, (run, other)):
+            # A run given --threads prints the count it was given; the sampling threads are automatic in every run.
+            workers = set() if "--threads" in line.split() else counts
+            for pattern, automatic in ((CPU_COUNT, workers), (SAMPLING_COUNT, {min(4, n - 1) for n in counts})):
+                side[:] = [pattern.sub(lambda m: m[1] + ("AUTO" if int(m[2]) in automatic else m[2]), l) for l in side]
+    return sides
 
 
 def judge(outcome, run, runs, base):
@@ -396,8 +415,9 @@ def judge(outcome, run, runs, base):
     if kind == "note":
         return None if outcome[1] in out else "IGNORED (no line saying %r)" % outcome[1]
     if kind == "equal":
-        return None if norm(out) == norm(runs[outcome[1]][1]) else "WRONG (differs from %s)" % outcome[1]
-    a, b = norm(out), norm(runs[base][1])
+        a, b = compared(run, runs[outcome[1]])
+        return None if a == b else "WRONG (differs from %s: %s)" % (outcome[1], ([l for l in a if l not in b] + [l for l in b if l not in a])[:8])
+    a, b = compared(run, runs[base])
     changed = [l for l in a if l not in b] + [l for l in b if l not in a]
     if not changed:
         return "IGNORED (output identical to %s)" % base
@@ -434,11 +454,45 @@ def narrowed(model, files):
     return problems
 
 
+def planted():
+    """`compared` leaves out the automatic counts alone: judge on planted differences, and on counts that moved with the CPUs."""
+    def run(cpus, workers=None, samplers=None, reply="abc", seen=None, line=""):
+        t = cpus if workers is None else workers
+        s = min(4, cpus - 1) if samplers is None else samplers
+        lines = ["threads: prefill %d" % t, "server: KV cache f16/f16, %d CPU threads, load mode auto" % t,
+                 "server: up to 1 pass in flight over 1 stage, %d sampling thread%s beside the scheduler's" % (s, "" if s == 1 else "s"),
+                 "reply " + reply, "server.threads=%d" % t, "passes.sampling_threads=%d" % s]
+        return 0, "\n".join(lines), line, seen or {cpus}
+    same, asked = equal("base"), works(r"server\.threads=1$")
+    cases = [
+        ("counts that follow 5 and 4 CPUs", same, run(5), run(4), None),
+        ("counts that follow 5 and 2 CPUs", same, run(5), run(2), None),
+        ("CPUs lost during the base run, before its start", same, run(4, seen={5, 4}), run(4), None),
+        ("CPUs lost during the second run, before its start", same, run(5), run(4, seen={5, 4}), None),
+        ("another count on unchanged CPUs", same, run(5), run(5, workers=4), "WRONG"),
+        ("another sampling count on unchanged CPUs", same, run(5), run(5, samplers=3), "WRONG"),
+        ("a sampling count that does not follow the CPUs", same, run(5), run(4, samplers=2), "WRONG"),
+        ("a thread count that does not follow the CPUs", same, run(5), run(4, workers=3), "WRONG"),
+        ("another reply on fewer CPUs", same, run(5), run(4, reply="abd"), "WRONG"),
+        ("another number at a line's end on fewer CPUs", same, run(5, reply="abc, 5"), run(4, reply="abc, 4"), "WRONG"),
+        ("a count asked for on fewer CPUs", asked, run(5, workers=2), run(4, workers=1), None),
+        ("a count asked for that is a moved automatic one", asked, run(2, workers=2, line="--threads 2"), run(1, line="--threads 1"), None),
+        ("a count asked for that is the unchanged automatic one", asked, run(1, workers=2), run(1), None),
+        ("a count dropped on fewer CPUs", asked, run(5), run(4), "IGNORED"),
+    ]
+    problems = []
+    for what, outcome, base, other, expected in cases:
+        failure = judge(outcome, other, {"base": base}, "base")
+        if (failure or "None").split(" ")[0] != (expected or "None"):
+            problems.append("planted %s: %s, expected %s" % (what, failure, expected))
+    return problems
+
+
 def run():
     if common.tensor_width() > 1 or any(os.environ.get(v) for v in ("LLMX_LAYER_SHARES", "LLMX_CACHE_TYPE", "LLMX_DTYPE", "LLMX_LOAD_MODE")):
         print("flags: skipped, each flag is compared against a base run without the suite's configured flags")
         return common.SKIPPED
-    problems = completeness()
+    problems = completeness() + planted()
     cpu = device() == "cpu"
     with tempfile.TemporaryDirectory(prefix="llmx_flags_") as directory:
         fixtures = common.arch_fixtures(directory)

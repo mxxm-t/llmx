@@ -1,5 +1,15 @@
 # llmx - Development Status
 
+## Flags component: CPU counts that move between two runs (2026-11-30, branch tests/flags-cpu-counts on main b02cc77b7)
+
+- **Goal:** the `flags` component compares two runs whatever happens to its container's cpuset between them; `s-state-checkpoints-0` differed from `s-base` once on vulkan:0.
+- **Cause:** the CPU backend's workers and the scheduler's sampling threads (`min(4, automatic - 1)`) are read from the affinity and quota as a process starts and printed. Two runs of the same arguments on 5 and then 4 CPUs differ in those counts alone: on the CPU the `CPU threads` and `sampling threads` start lines, `server.threads` and `passes.sampling_threads`, and for `generate` the `threads:` lines. The failing run's own difference was not recorded, so that this was its cause stays inferred; a moving cpuset reproduces the same row on the CPU (Tests, below).
+- **Results do not depend on the counts, measured:** eight concurrent requests on the qwen3 fixture on the CPU (main 2c9c29872), greedy and at temperature 0.8 with a seed each, with top-5 log-probabilities, 96 tokens, give the same bytes at 4, 3, 1 and 0 sampling threads with `--threads 2`, and at 4 sampling threads with `--threads` 3 and 4. `draw` touches only its own request's state, and `step` publishes in order on the scheduler thread.
+- **Done:** `tests/flags.py` records the automatic count (`threads.expected_automatic`) before and after each run and leaves a count that follows it out of a comparison only where those differ; a WRONG row prints the lines that differ. No change to the runtime.
+- **Tests:** the narrowed runs of `serve` and `generate` fail on the test commit and pass on the fix; planted runs hold the rule, and six mutations of it each fail them. With the container's cpuset switched between 12 and 4 CPUs every 4 s on the CPU, the old comparison fails 6 rows, qwen3 `s-state-checkpoints-0` among them, and both narrowed runs, each in count lines alone, and the fix passes twice (378 cases over 8 fixtures, 0 problems).
+  On vulkan:0 (one MI50) `flags` passes 369 cases over 8 fixtures with 0 problems.
+- **Left:** `docs` and `dead-code` on the landing tree.
+
 ## Kernel plan step 3: the layout column and rule ids (2026-12-11, branch refactor/kernel-plan-step3 on refactor/kernel-plan-step1 f653008cf)
 
 - **Goal:** the kernel plan's rows say which buffer layout they read, a load's repack choice and a call's layout check read the table, and each row that takes a call is counted under a rule id, with every launch and bit unchanged.

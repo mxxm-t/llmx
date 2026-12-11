@@ -652,7 +652,8 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="qwen4exp_lookup_health_") as directory:
             model = Path(directory) / "reference.gguf"
             qwen4exp.write_qwen4exp(model, document["config"], state)
-            for storage in ("device", "file"):
+            for storage in ("device", "host", "file"):
+                expected_line = "lookup storage: " + ", ".join(f"layer {layer}={storage}" for layer in layers)
                 with self.subTest(storage=storage):
                     srv = server_test.Server(str(model), "--max-seqs", "1", "--kv-tokens", "512",
                                              "--lookup-storage", storage, "--host-cache-bytes", "0")
@@ -665,6 +666,16 @@ class Qwen4ExpFixtureTests(unittest.TestCase):
                             for layer in layers])
                     finally:
                         srv.close()
+                    prompt_file = Path(directory) / "prompt.txt"
+                    prompt_file.write_text("".join(chr(t) for t in document["cases"][0]["input_ids"][:4]), encoding="utf-8")
+                    gen = common.run_process(["generate", str(model), "--file", str(prompt_file), "-n", "1", "--temp", "0", "--verbose",
+                                              "--lookup-storage", storage], text=True, timeout=120)
+                    self.assertEqual(gen.returncode, 0, gen.stdout + gen.stderr)
+                    self.assertIn(expected_line, gen.stdout.splitlines(), gen.stdout + gen.stderr)
+                    bench = common.run_process(["bench", "--model", str(model), "--p", "4", "--n", "2", "--r", "1",
+                                                "--lookup-storage", storage], text=True, timeout=120)
+                    self.assertEqual(bench.returncode, 0, bench.stdout + bench.stderr)
+                    self.assertIn("bench: " + expected_line, bench.stdout.splitlines(), bench.stdout + bench.stderr)
 
     def test_native_server_two_histories_and_followup_match_hf(self):
         if not Path(common.EXE).is_file():

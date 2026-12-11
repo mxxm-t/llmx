@@ -322,6 +322,10 @@ renderLookupStorage({topology: {devices: [{index: 0, name: 'CPU'}], lookups: [
   {layer: 2, rows: 10, row_bytes: 128, bytes: 1280, type: 'Q4_K', storage: 'file', members: [0]}
 ]}});
 check('file lookup reports unknown physical page residency and upload target', $('lookup-storage-view').querySelector('.lookup-item-head strong').textContent === 'File-backed' && document.querySelector('.lookup-note').textContent.includes('File page residency is unknown.') && $('lookup-storage-view').textContent.includes('Row upload backends: CPU'));
+renderLookupStorage({topology: {devices: [{index: 0, name: 'CPU'}], lookups: [
+  {layer: 2, rows: 10, row_bytes: 128, bytes: 1280, type: 'Q4_K', storage: 'host', members: [0]}
+]}});
+check('host lookup labels host memory and upload target', $('lookup-storage-view').querySelector('.lookup-item-head strong').textContent === 'Host memory' && $('lookup-storage-view').textContent.includes('Held in host memory; row upload backends: CPU'));
 renderLookupStorage({topology: {devices: [{index: 0, name: 'CPU'}], lookups: []}});
 check('model without bounded lookups has an explicit empty state', $('lookup-storage-view').textContent.includes('No bounded lookup tables'));
 renderLookupStorage({topology: {devices: [{index: 0, name: 'CPU'}]}});
@@ -489,7 +493,7 @@ document.querySelector('#rate-test-results').textContent = JSON.stringify(outcom
         document = source.replace("</body>", results + "</body>")
         for width in (1440, 390):
             with self.subTest(width=width):
-                self.assertEqual(len(self.run_browser(document, width)), 30)
+                self.assertEqual(len(self.run_browser(document, width)), 31)
 
     def test_rope_configuration_display(self):
         source = without_stream_start(HTML_FILE.read_text(encoding="utf-8"))

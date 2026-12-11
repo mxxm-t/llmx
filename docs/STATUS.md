@@ -1,5 +1,29 @@
 # llmx - Development Status
 
+## No spill in the CUDA 16-column chunk builds (2026-12-11, branch fix/cuda-half8-16y-spill on main b02cc77b7)
+
+- **Goal:** `cuda-sass` passes on an sm_86 build; on main `llmx_q8_0_half8_16y_r4` spills on sm_86 (255 registers, 4 bytes of spill stores, 16 of loads) and also on sm_70, sm_75, sm_80, sm_89 and sm_90.
+- **Cause:** `LLMX_HALF_CHUNKS` moved `c.y`, `q` and `dx` to the chunk before calling the 16-column body; a CUDA target reads the kernel's arguments from constant memory, while the moved pointers hold registers through the block loop.
+- **Done:** the chunk's first column is a 32-bit start in a column map, `ChunkCols` (`kernels/int16.gpu`), and the call's pointers stay the kernel's arguments; both chunk builds take the one form. A 64-bit start in the map left `llmx_q8_0_half8_16y` spilling 16 bytes on sm_120, and a map reading `blockIdx.y` itself did the same; the 32-bit start is spill-free on all eight targets in both builds.
+- **Numerics:** unchanged; the change moves address arithmetic only, so every column's loads and sums keep their order, and nvcc honours that order under `--fmad=false` without fast math. The sm_86 SASS of both chunk builds holds the same multiset of float and dot instructions as main's chunk builds and the 16-column builds (983 in the four-row, 490 in the two-row build) and the same global loads (32 `LDG.E`, 32 `LDG.E.128` in the four-row build), main's local loads and stores gone.
+- **Checked:** ptxas per target (stripped PTX of the four 16-column entries, CUDA 12.9.1), spill stores/loads in bytes, main -> this change:
+
+  | target | `16y_r4` main | `16y_r4` | `16y` main | `16y` |
+  |---|---|---|---|---|
+  | sm_70 | 28/68 | 0/0 | 0/0 | 0/0 |
+  | sm_75 | 16/28 | 0/0 | 0/0 | 0/0 |
+  | sm_80 | 20/44 | 0/0 | 0/0 | 0/0 |
+  | sm_86 | 4/16 | 0/0 | 0/0 | 0/0 |
+  | sm_89 | 4/16 | 0/0 | 0/0 | 0/0 |
+  | sm_90 | 44/112 | 0/0 | 0/0 | 0/0 |
+  | sm_100 | 0/0 | 0/0 | 0/0 | 0/0 |
+  | sm_120 | 0/0 | 0/0 | 0/0 | 0/0 |
+
+  The full sm_86 build (`0.3.0+g8ad04b8f664f`, this change's code on main) passes CTest 97/99 with `backend-cuda` and `server-resume-device` skipped for want of a card, `cuda-sass` among the passes, and gives `llmx_q8_0_half8_16y_r4` 254 registers with no local memory.
+  On gfx906 and gfx942 the ROCm build of the two chunk kernels loses only scalar address instructions (the float and memory instruction multisets are equal, no scratch in either arm, plain `16` and `16_r4` identical), so the HIP code moves without a change of any load or its order. On one MI50 (renderD136, gfx906) `llmx-backend-rocm-test types`, which holds `q8_decode_bits` and `q8_columns_bits` against the CPU twin, passes on main and on this change. The full `backend-rocm` test ends at its 1200 s limit in both arms after the same last line of output, with the card reported as shared with another process, and `rocm-isa` ends at its 120 s limit in both, so neither says anything about this change; the three other ROCm tests pass in both arms.
+- **Left:** review, then landing with the next stack; PR 976 can then be rebuilt on it.
+- **Gotchas:** a pointer the kernel moves before a long loop is a register on CUDA, where the argument itself is a constant-memory read; carry the offset in the column map instead.
+
 ## Kernel plan step 5: the fast-path list the tests read (2026-12-11, branch refactor/kernel-plan-step5 on refactor/kernel-plan-step4 4c095b811)
 
 - **Goal:** the tests read one list of the plan's fast paths, a line per table row with calls inside and past its edges and the kernels whose code is held, in place of hand-written edge conditions and rocm-isa's hand lists.

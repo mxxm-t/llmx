@@ -4243,11 +4243,17 @@ LLMX_HALF(llmx_q8_0_half8_16, 16, 2, 4)
 // Four rows a wave halve the twin loads a weight row takes, measured faster once the call gives row_four_waves_per_cu waves a compute unit (docs/STATUS.md, dense Q8_0 at 16 columns).
 LLMX_HALF(llmx_q8_0_half8_16_r4, 16, 4, 4)
 // A call past 16 columns in one launch, blockIdx.y its 16-column chunk, each chunk the 16-column build's body and so its bits; the last chunk may hold 9 to 15 columns (docs/STATUS.md, Dense Q8_0 past 16 columns in one launch).
+// The chunk is the column map's first column, so the call's pointers stay the kernel's arguments: a CUDA target reads those from constant memory, where a pointer moved to the chunk holds registers through the block loop.
+struct ChunkCols {
+    unsigned at;
+    __device__ unsigned long long x(int c) const { return (unsigned long long)(at + (unsigned)c); }
+    __device__ unsigned long long y(int c) const { return (unsigned long long)(at + (unsigned)c); }
+    __device__ void store(float* y, float s, int add, unsigned long long) const { *y = add ? *y + s : s; }
+};
 #define LLMX_HALF_CHUNKS(name, R)                                                                                                                               \
     extern "C" __global__ void __launch_bounds__(kThreads) name(RowCall c, const signed char* q, const float* dx, unsigned long long nin, int ncols, int add) { \
-        const unsigned long long base = 16ull * blockIdx.y;                                                                                                     \
-        _Pragma("unroll") for (unsigned p = 0; p < 3; ++p) if (p < c.nproj) c.y[p] += base * c.nout[p];                                                                                      \
-        q8_0_rows_half<16, R, 4>(c, q + base * nin, dx + base * (nin / 32), nin, ncols - (int)base, add);                                                       \
+        const unsigned base = 16u * blockIdx.y;                                                                                                                 \
+        q8_0_rows_half<16, R, 4, ChunkCols>(c, q, dx, nin, ncols - (int)base, add, ChunkCols{base});                                                            \
     }
 LLMX_HALF_CHUNKS(llmx_q8_0_half8_16y, 2)
 LLMX_HALF_CHUNKS(llmx_q8_0_half8_16y_r4, 4)

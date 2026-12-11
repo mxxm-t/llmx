@@ -266,6 +266,25 @@ Its HIP backend runs quantized products as int8 WMMA MMQ on RDNA4 (PR 17156) wit
 
 Gaps: no cache latency chase, no sustained clock beyond 1.5 s or power reading, no bit-field or conversion rates, no RADV measurement, no sparse path in Vulkan (none exists), and the datasheet footnotes were not read on amd.com.
 
+### Prompt pass size on the R9700, measured 2026-12-11
+
+`generate` on Qwen4-35B-A3B with `--ubatch` 512, 1024, 2048 and 4096, a 2005-token and a 16323-token prompt, 64 greedy tokens, `--kv-tokens 20480`, 3 rounds with the sizes rotated, on the box's R9700 cards under the AMD Vulkan driver 26.11.2.
+One card ran Q4_K_M and the layer split Q8_0 on main ec49c9239; the tensor group of two ran Q8_0 on the tensor-split branch build c45b53b92, which main does not hold yet.
+Medians in tok/s of the prompt, lowest and highest in brackets; greedy ids equal those at 512 in every cell, and decode stayed within 3 percent.
+Two of the 72 runs failed on the connection to the box (one card, 2005 tokens at 2048 and 16323 tokens at 512, round 2), so those cells hold 2 runs.
+
+| Cell | 512 | 1024 | 2048 | 4096 |
+|---|---|---|---|---|
+| one card Q4_K_M, 2005 | 1023 [1007-1058] | 1211 [1144-1317] | 1251 [1054-1448] | 1258 [1084-1451] |
+| one card Q4_K_M, 16323 | 985 [976-993] | 1207 [1205-1216] | 1351 [1342-1356] | 1391 [1378-1406] |
+| tensor width 2 Q8_0, 2005 | 1422 [1405-1434] | 1430 [1424-1436] | 1548 [1359-1627] | 1617 [1547-1642] |
+| tensor width 2 Q8_0, 16323 | 1546 [1522-1557] | 1602 [1601-1608] | 1909 [1837-1911] | 2088 [1930-2093] |
+| layer split Q8_0, 2005 | 1276 [1201-1393] | 1374 [1089-1398] | 1303 [1267-1348] | 1271 [1233-1404] |
+| layer split Q8_0, 16323 | 1949 [1945-1956] | 2162 [2149-2202] | 2007 [1888-2070] | 1879 [1820-1896] |
+
+The R9700 row takes 2048: 37 percent over 512 at 16323 tokens on one card and 23 percent on the group, and level on the layer split, whose slices are the slicer's own (`src/model/slicing.hpp`) and take the pass size only as their cap: 10 slices at 2005 tokens at every size, and 38, 24, 19 and 17 at 16323.
+4096 reads 3 percent more on one card and 9 percent more on the group, and 3.6 percent less than 512 on the layer split at twice the scratch (6.83 against 3.47 GiB a card), so it is not the default; a width-2 value of its own and the layer split's cut on this card are open.
+
 ### Tile crossover on the R9700, measured 2026-11-29
 
 Two sweeps forced each kernel (`tile_from_*` patched to SIZE_MAX and to 1, not committed) and swept llmx-shape-bench at the prompt extent on the R9700 under the AMD Vulkan driver, two interleaved repeats, on Qwen3-0.6B (every product under 4096 inputs, narrow), Qwen3-8B and Qwen3.6-27B (wide).

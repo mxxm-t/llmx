@@ -164,6 +164,7 @@ inline const TunedDevice* tuned_devices(size_t& count) {
              p.prefer_matrix = true;
              p.attention_matrix = true;
              p.exact_forms = true;
+             p.prompt_rows = 2048;
          }},
         {"Radeon VII", "AMD proprietary", [](DeviceProfile& p) {
              p.tile_from_8bit = 32;

@@ -1058,6 +1058,9 @@ public:
     }
     const std::string& name() const { return dev_->caps.device; }
     std::string identity() const override { return dev_->identity; }
+    size_t prompt_rows(size_t width) const override {
+        return width >= 4 && dev_->profile.prompt_rows_wide ? dev_->profile.prompt_rows_wide : dev_->profile.prompt_rows;
+    }
     std::string queue_report() const override { return dev_->queue_report; }
     const DeviceProfile& profile() const { return dev_->profile; }
     const DeviceCaps& caps() const { return dev_->caps; }

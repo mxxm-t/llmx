@@ -955,7 +955,7 @@ inline std::unique_ptr<LoadedModel> load_model(const std::string& path, std::vec
     loaded->tok.emplace(loaded->file);
     loaded->chat = chat::chat_format(loaded->file, *loaded->tok);
     if (history) {
-        placing.histories = 1;
+        placing.histories = std::max<size_t>(1, placing.decode_rows);
         placing.history_tokens = history(*loaded);
     }
     ModelWeights weights = gguf_weights(loaded->file, request.rope);

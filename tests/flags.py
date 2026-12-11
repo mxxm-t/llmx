@@ -158,7 +158,7 @@ ROWS = [
     ("bench-file", "bench", ["--n", "2", "--r", "1", "--file", "{text}"], works(r"^bench: pp\d+  "), "bench-base", True),
     ("bench-n", "bench", ["--p", "8", "--n", "2", "--r", "1"], works(r"^bench: tg2"), "bench-base", True),
     ("bench-r", "bench", ["--p", "8", "--n", "4", "--r", "2"], works(r"\(2 runs\)"), "bench-base", True),
-    ("bench-seqs", "bench", B + ["--seqs", "2"], works(r"^bench: x2 tg-forced-batched4"), "bench-base", True),
+    ("bench-seqs", "bench", B + ["--seqs", "2"], works(r"^bench: x2 tg4 @ d"), "bench-base", True),
     ("bench-depth", "bench", B + ["--depth", "8"], works(r"depth|d8|@"), "bench-base", True),
     ("bench-verbose", "bench", B + ["--verbose"], works(r"^bench: tg-forced4 runs launched/built"), "bench-base", True),
     ("bench-profile", "bench", B + ["--profile"], by(cpu=refuses("--profile"), other=SKIP), "bench-base", True),

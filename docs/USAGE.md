@@ -1319,9 +1319,10 @@ Without `--file` the prompt is fixed ids drawn from a fixed seed over the whole 
 With `--verbose`, the last `tg` repeat prints the `generate --verbose` lines for its reply (`prefill: N slices`, `kv:`, `lookup reads:`, `ahead:`, `ids:` and the drafts kept), and `matrix-paths:` names the paths the `pp` and `tg` repeats ran; where the depth, the prompt and the reply reach past the model's context, `bench: tg skipped` gives the reach instead.
 After them, kernel views over fixed ids, which bench marks as not a model speed: `tg-forced N`, `--n` fixed tokens stepped one at a time after the depth, and with `--seqs` the batched decode below.
 
-`--seqs N` measures decode the way a server runs it: `N` sequences each
-prefilled with the `--p` prompt, then `--n` passes of one token from every
-sequence, reported as `xN tg-forced-batched` in tokens per second over all of them.
+`--seqs N` measures batched decode through the server's scheduler without HTTP:
+`N` concurrent greedy replies of `--n` tokens from the `--p` prompt (or `--file` text),
+drafting with `--drafter` where given and reported as `xN tg N @ dP` in aggregate tokens
+per second, followed by the fixed-id kernel view `xN tg-forced-batched`.
 The KV pool is what the run's sequences take at once, each in whole KV blocks up to the model context: the `N` sequences' prompts and tokens, or the one sequence's depth, prompt or decode and the drafter's verify rows; it is fitted to what the devices hold and backed whole at load.
 
 `--depth N` measures a long context: before every repeat, and outside the
@@ -1330,7 +1331,7 @@ top of it, reported as `pp P @ dN` and `tg G @ d(N+P)`, the protocol reference
 bench tools use for the same `-d N`. It takes one sequence.
 With `--moe-stream-from N` the depth counts toward a prompt's length, so `pp` at a depth streams once the depth plus `--p` reaches `N`.
 
-`--drafter` and `--draft-max` take the values `generate` takes and draft the `tg` reply as `generate` drafts it; with `--seqs` above 1 lookup is refused, and a draft model too. The rollback and `draft-phase` views below time an embedded drafter or MTP blocks in the model's own passes, so lookup and a draft model print `bench: rollback and draft-phase skipped`.
+`--drafter` and `--draft-max` take the values `generate` takes and draft the `tg` reply as `generate` drafts it; with `--seqs` above 1 a draft model is refused as `serve` refuses it, while `lookup`, `embedded` and sidecar drafters run through the scheduler. The rollback and `draft-phase` views below time an embedded drafter or MTP blocks in the model's own passes, so lookup and a draft model print `bench: rollback and draft-phase skipped`.
 
 `--drafter embedded`, or a file of MTP blocks beside the model, loads the MTP block as `generate` does and runs its cache rows in every pass, and the `tg` reply drafts with it as `generate` does, so `pp` and `tg-forced` show what carrying the block costs prompt and decode; `off`, the default, loads no drafter, and `lookup`, alone or listed, is refused since the run drafts from no history.
 It then times a round's rollback, after a mark and a verify of 3 drafts, the history kept at each of the verify's 4 rows: the retract and the decode step after it as completed work up to the step's logits, each repeat taking every position in turn, and gives the median over the repeats of each position less keeping all 4 in the same repeat, whose retract runs nothing, with the middle half of those differences and the median time of the retract call itself on the host, as `bench: rollback keeping K of 4 rows`, beside the step after keeping all and the mark itself, over `--r` runs after one more that is not counted; it needs `--n` of 5 or more and one sequence, and where the depth, the prompt, the verify's 4 rows and the step after them reach past the model's context it prints `bench: rollback skipped` with that reach instead.

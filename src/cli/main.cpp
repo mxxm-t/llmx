@@ -675,7 +675,7 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
     request.logit_rows = logit_rows;
     // A server's passes carry a verify's draft rows where it drafts; a drafting server's mark holds a verify, its last pick and `--draft-max` drafts.
     if (slots) request.draft_rows = server::Scheduler::draft_rows(decode_rows, mark_rows ? mark_rows - 1 : 0);
-    request.kv_auto = slots > 0 && exec.kv_tokens <= 0;
+    request.kv_auto = slots > 0 && exec.kv_tokens <= 0 && !history_tokens && !history;
     // The vision encoder opened once the model is placed, charged beside its embedding before the KV takes the room.
     if (!mmproj.empty()) request.encoder = infer::vision_memory(mmproj, backends, image_max_tokens);
     if (history_tokens) {
@@ -1327,22 +1327,24 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
     };
     std::vector<backend::Backend*> devices;   // the devices --profile times
     std::unique_ptr<infer::LoadedModel> loaded;
+    const auto history_budget = [&](const infer::LoadedModel& l) {
+        if (from_text) take_text(l);
+        return reach();
+    };
     if (seqs > 1) {
-        loaded = open_model(path, exec, false, exec.threads, std::max<size_t>((size_t)seqs, drafts.logit_rows()), (size_t)seqs, true, profile ? &devices : nullptr, reach(), 0, false, 0,
-                            drafts.mark_rows(), drafts.embedded, drafts.file);
-        if (loaded->drafter == infer::spec::DrafterKind::model)
-            throw std::runtime_error("bench: " + drafts.file + " is a draft model, which drafts one sequence's reply, and --seqs decodes fixed ids");
+        const size_t n_devices = backend::device_specs(exec.device).size();
+        const size_t slots = n_devices > 1 ? n_devices + 1 : 1;
+        const size_t kept = slots == 1 ? 2 : slots;
+        const size_t logit_rows = server::logit_rows(kept, server::Scheduler::logits_a_pass((size_t)seqs, drafts.mark_rows() ? drafts.mark_rows() - 1 : 0)).size;
+        loaded = open_model(path, exec, false, exec.threads, logit_rows, (size_t)seqs, true, profile ? &devices : nullptr, 0, slots, false, 0,
+                            drafts.mark_rows(), drafts.embedded, drafts.file, {}, std::nullopt, {}, true, history_budget);
     } else {
         // Opened as generate opens it, its history the depth, the prompt and the reply.
-        const auto history = [&](const infer::LoadedModel& l) {
-            if (from_text) take_text(l);
-            return reach();
-        };
         loaded = open_model(path, exec, false, exec.threads, drafts.logit_rows(), 0, true, profile ? &devices : nullptr, 0, 0, false, 0, drafts.mark_rows(), drafts.embedded, drafts.file, {},
-                            std::nullopt, {}, true, history);
+                            std::nullopt, {}, true, history_budget);
     }
     if (from_text && ids.empty()) take_text(*loaded);
-    drafts.attach(*loaded, exec, false);
+    drafts.attach(*loaded, exec, false, seqs > 1);
     infer::Model& model = *loaded->model;
     bpe::Tokenizer& tok = *loaded->tok;
     const size_t vocab = model.n_vocab();
@@ -1371,7 +1373,7 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
     };
     auto pp = [&] { return pp_from({}); };
     // generate's reply after the depth and the prompt, greedy to `G` tokens; `shown` prints generate's --verbose lines for it, the counters taken from before it.
-    const bool replies = seqs <= 1 && (size_t)D + (size_t)P + (size_t)G <= (size_t)model.context_length();
+    const bool replies = (size_t)D + (size_t)P + (size_t)G <= (size_t)model.context_length();
     std::vector<uint32_t> before_reply = history;
     before_reply.insert(before_reply.end(), prompt.begin(), prompt.end());
     infer::Sampling gp;
@@ -1381,6 +1383,67 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
     auto reply = [&](bool shown) {
         const infer::Model::LookupReads reads = model.lookup_reads();
         const infer::Model::Ahead ahead = model.ahead_passes();
+        if (seqs > 1) {
+            model.reset();
+            server::Scheduler sched(model, tok, (size_t)seqs, (size_t)seqs, 0, false, 0, drafts.proposer.get(), drafts.draft_max);
+            struct Stop {
+                server::Scheduler& s;
+                std::thread t;
+                explicit Stop(server::Scheduler& s_) : s(s_), t([&] { s.run(); }) {}
+                ~Stop() { s.stop(); if (t.joinable()) t.join(); }
+            } run_sched(sched);
+            server::SampleParams sp;
+            sp.temp = 0.0f;
+            sp.ignore_eos = true;
+            sp.max_tokens = G;
+            const auto t0 = server::Request::Clock::now();
+            std::vector<std::shared_ptr<server::Request>> reqs;
+            reqs.reserve((size_t)seqs);
+            for (int i = 0; i < seqs; ++i) reqs.push_back(sched.submit(before_reply, sp, std::numeric_limits<size_t>::max(), 0, t0));
+            std::vector<std::vector<uint32_t>> outs((size_t)seqs);
+            for (int i = 0; i < seqs; ++i) {
+                server::Request::Token t;
+                for (;;) {
+                    const auto r = reqs[(size_t)i]->next(t, server::Request::Clock::now() + std::chrono::seconds(60));
+                    if (r == server::Request::Next::id) outs[(size_t)i].push_back(t.id);
+                    else if (r == server::Request::Next::end) break;
+                }
+                if (!reqs[(size_t)i]->error().empty()) throw std::runtime_error("bench: " + reqs[(size_t)i]->error());
+            }
+            double first_min = std::numeric_limits<double>::max(), end_max = 0.0;
+            size_t total_toks = 0;
+            for (int i = 0; i < seqs; ++i) {
+                const auto tm = reqs[(size_t)i]->timings();
+                const double f = tm.first_token_ms();
+                first_min = std::min(first_min, f);
+                end_max = std::max(end_max, f + tm.predicted_ms);
+                total_toks += outs[(size_t)i].size();
+            }
+            const double span_ms = G > 1 ? std::max(1e-3, end_max - first_min) : std::max(1e-3, end_max);
+            const size_t timed_toks = G > 1 ? (total_toks > (size_t)seqs ? total_toks - (size_t)seqs : total_toks) : total_toks;
+            if (shown) {
+                const auto st = sched.stats();
+                const infer::Model::LookupReads after_reads = model.lookup_reads();
+                const size_t kept_r = after_reads.kept - reads.kept, rest_r = after_reads.restarted - reads.restarted, late_r = after_reads.late - reads.late;
+                if (kept_r + rest_r + late_r) printf("lookup reads: kept %zu, restarted %zu, late %zu\n", kept_r, rest_r, late_r);
+                const infer::Model::Ahead after_ahead = model.ahead_passes();
+                printf("ahead: %zu passes recorded ahead, %zu abandoned\n", after_ahead.recorded - ahead.recorded, after_ahead.abandoned - ahead.abandoned);
+                printf("ids:");
+                for (size_t i = 0; i < outs[0].size(); ++i) printf("%s%u", i ? "," : " ", outs[0][i]);
+                printf("\n");
+                if (drafts.proposer) {
+                    printf("drafts kept:");
+                    for (size_t i = 0; i < st.drafted.size(); ++i) printf(" %zu/%zu", i < st.kept.size() ? st.kept[i] : 0, st.drafted[i]);
+                    printf("\n");
+                    if (!st.own_drafted.empty()) {
+                        printf("own drafts kept:");
+                        for (size_t i = 0; i < st.own_drafted.size(); ++i) printf(" %zu/%zu", i < st.own_kept.size() ? st.own_kept[i] : 0, st.own_drafted[i]);
+                        printf("\n");
+                    }
+                }
+            }
+            return (double)timed_toks / (span_ms / 1e3);
+        }
         fresh();
         const std::vector<float> logits = prefill_turn(model, shown ? exec : quiet, prompt, decode_threads, false);
         infer::RNG rng;
@@ -1450,11 +1513,12 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
     report(pp_what, P, ppv, D);
     printf("bench: %s%d slices %s\n", pp_what.c_str(), P, slices.c_str());
     if (exec.verbose) printf("bench: %s%d runs launched/built %s\n", pp_what.c_str(), P, pp_runs.c_str());
+    const std::string tg_what = seqs > 1 ? "x" + std::to_string(seqs) + " tg" : "tg";
     if (replies) {
-        report("tg", G, tgv, D + P);
-        if (exec.verbose) printf("bench: tg%d runs launched/built %s\n", G, tg_runs.c_str());
-    } else if (seqs <= 1)
-        printf("bench: tg skipped: the depth, the prompt and %d generated tokens reach %d tokens, past the context of %d\n", G, D + P + G, model.context_length());
+        report(tg_what, G, tgv, D + P);
+        if (exec.verbose) printf("bench: %s%d runs launched/built %s\n", tg_what.c_str(), G, tg_runs.c_str());
+    } else
+        printf("bench: %s skipped: the depth, the prompt and %d generated tokens reach %d tokens, past the context of %d\n", tg_what.c_str(), G, D + P + G, model.context_length());
     matrix_record(*loaded);
     printf("bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed\n");
     tg_forced({});
@@ -2478,9 +2542,6 @@ int main(int argc, char** argv) {
                 if (std::find(specs.begin(), specs.end(), "cpu") != specs.end()) throw UsageError("--profile times the kernels of Vulkan, ROCm and CUDA devices, not the CPU");
             }
             drafts.check(given);
-            // Batched decode feeds fixed ids, so it takes neither a text nor a drafter that drafts a reply.
-            if (n.seqs > 1 && !text.empty()) throw UsageError("--file times generate's path on one sequence; --seqs decodes fixed ids");
-            if (n.seqs > 1 && (drafts.proposer || drafts.lookup_first)) throw UsageError("--drafter lookup drafts one sequence's reply; --seqs decodes fixed ids");
             if (!model_path.empty())
                 return cmd_bench_model(model_path, text, exec, text.empty() || p_given ? n.prompt : 0, n.decode, n.repeats, profile, n.seqs, n.depth, drafts);
             return cmd_bench(n.size, n.iters, exec.threads, n.prompt, n.decode, exec.device);

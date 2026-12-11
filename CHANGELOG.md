@@ -44,6 +44,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Out-of-memory warnings for GPU weight repacks and BF16 copies print once, not once a matrix ([kernel selection](docs/src/backends-gpu.md#kernel-selection)).
 - Unified fed decode into `Model::fed_pass`; `serve` now runs fed passes while a drafter rests on feeding models ([server](docs/SERVER.md)).
 - Unified device-fed draft rounds into `Model::draft_round`, removing the host wait between chain and verify in `serve` ([speculative](docs/SPECULATIVE.md)).
+- Run `bench --model --seqs N` through `server::Scheduler` (`xN tg`, supporting `--file` and `--drafter lookup`) ([USAGE](docs/USAGE.md)).
 
 ### Fixed
 

@@ -661,7 +661,7 @@ def run(require=False):
         # The bench holds a state slot for each sequence it decodes at once.
         rc, out = cli(["bench", "--model", models["hv3"], "--p", "4", "--n", "2", "--r", "1", "--seqs", "3"])
         reports = re.findall(r"^bench: (.+?)\s+\S+ \+- \S+ tok/s  \((\d+) runs\)$", out, re.M)
-        assert rc == 0 and reports == [("pp-synthetic4", "1"), ("x3 tg-forced-batched2", "1")], "qwen35 bench --seqs 3 failed: " + out
+        assert rc == 0 and reports == [("pp-synthetic4", "1"), ("x3 tg2 @ d4", "1"), ("x3 tg-forced-batched2", "1")], "qwen35 bench --seqs 3 failed: " + out
         for spec in FIXTURES:
             name = "qwen35 " + spec["name"]
             fixture = fixtures[spec["name"]]

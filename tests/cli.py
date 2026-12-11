@@ -271,7 +271,6 @@ def check_usage_errors():
     for value, reason in rules:
         for command in (["generate", model, "a"], ["chat", model], ["serve", model], ["bench", "--model", model]):
             usage_error(command + ["--drafter", value], command[0], reason)
-    usage_error(["bench", "--model", model, "--seqs", "2", "--drafter", "lookup"], "bench", "--drafter lookup drafts one sequence's reply; --seqs decodes fixed ids")
     usage_error(["bench", "--model", model, "--drafter", "off,off"], "bench", "--drafter: off is listed twice")
     # The rope flags, each refusal by its reason on every model command: a factor of 1 scales nothing, and the trained length belongs to a factor.
     for command in (["generate", model, "a"], ["chat", model], ["logits", model, "a"], ["perplexity", model, "a"], ["bench", "--model", model], ["serve", model]):

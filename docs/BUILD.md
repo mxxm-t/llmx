@@ -210,6 +210,8 @@ cmake -S . -B build -DLLMX_HAS_BACKEND_ROCM=ON
 cmake --build build --config Release
 ```
 
+Where Windows does not create the wheel's symlinks, `rocm-sdk path --root` points to `_rocm_sdk_devel`, which lacks `lib\llvm\bin`; configure also searches the sibling `_rocm_sdk_core` directory, or you can point `HIP_PATH` to `C:\TheRock\Lib\site-packages\_rocm_sdk_core` directly.
+
 MSVC compiles the host code as on any Windows build; the ROCm `clang++` compiles the kernels and assembles the object that embeds them, since MSVC has no inline assembly (`cmake/embed_modules.cmake`).
 The Windows default target list is gfx906, gfx1030 to gfx1032, gfx1100 to gfx1103, gfx1150 to gfx1153, gfx1200 and gfx1201: AMD ships no Windows HIP runtime for its Instinct targets, so those are left out.
 Nothing links against the HIP runtime: llmx opens `amdhip64_7.dll`, `amdhip64_6.dll` or the display driver's `amdhip64.dll`, from its own directory or System32 only, when a ROCm device is first asked for.

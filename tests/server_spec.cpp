@@ -1221,6 +1221,51 @@ void fed_with_resting_drafter(const gguf::GGUFModel& file, const bpe::Tokenizer&
               << ", argmax_ids=" << st_draft.argmax_ids << std::endl;
 }
 
+// A split that is not pipelined, as one with experts on the host beside its devices, holds a lone prompt's slices to kArrivalGapMs, since each pays the host stage's fixed cost again.
+// A slice beside another prompt's rows keeps kMaxStepGapMs, since that prompt waits for the pass; `slow` scales the stages' times.
+void unpipelined_slices(const gguf::GGUFModel& file, const bpe::Tokenizer& tok, uint32_t vocab, double slow) {
+    const size_t ubatch = 512, rows = 3 * ubatch, joined = rows - 1, few = 100;
+    infer::ModelOptions options;
+    options.kv_tokens = 8192;
+    infer::Placement placement;
+    placement.mixer_device = {0, 1};
+    placement.ffn_device = {1, 1};
+    placement.output_device = 1;
+    infer::Model model(infer::gguf_weights(file), cpus(2), placement, options);
+    model.set_ubatch((int)ubatch);
+    require(model.stage_count() == 2 && !model.pipelined(), "unpipelined slices: the fixture is not an unpipelined split of two stages");
+    // The first two prompts price both stages at several sizes; a whole ubatch then takes 565 ms through them, past kMaxStepGapMs, and one slice more costs 300 ms.
+    const auto stage_ms = [slow](size_t s, const server::PassWork& work) {
+        size_t n = work.decode_rows;
+        for (const auto& c : work.chunks) n += c.rows;
+        return slow * (s == 0 ? 300 + 0.3 * (double)n : 60 + 0.1 * (double)n);
+    };
+    std::vector<size_t> slices, beside;
+    serve(model, tok, 4, {{{prompt_of(5, 300, vocab), 4}}, {{prompt_of(6, 700, vocab), 4}}, {{prompt_of(7, rows, vocab), 4}}, {{prompt_of(8, joined, vocab), 4}, {prompt_of(9, few, vocab), 4}}}, nullptr, 0, 0, nullptr, 0, true,
+          [&](const server::Scheduler::Retired& t) {
+              size_t of_few = 0, of_joined = 0;
+              for (size_t e = 0; e < t.requests.size(); ++e) {
+                  const size_t prompt = t.requests[e]->prompt_tokens();
+                  if (t.from[e] >= prompt) continue;
+                  if (prompt == rows) slices.push_back(t.rows[e]);
+                  if (prompt == few) of_few = t.rows[e];
+                  if (prompt == joined) of_joined = t.rows[e];
+              }
+              if (of_few && of_joined) beside.push_back(of_joined);
+          },
+          stage_ms, true);
+    std::string got;
+    for (size_t n : slices) got += " " + std::to_string(n);
+    if (slow > 1) {
+        const double most = slow * (360 + 0.4 * (double)*std::max_element(slices.begin(), slices.end()));
+        // The stages' price lines are fitted, so a slice may pass the bound by their error.
+        require(most <= 1.01 * 2 * server::kMaxStepGapMs, "unpipelined slices: a pass takes " + std::to_string(most) + " ms, slices of" + got);
+        return;
+    }
+    require(slices == std::vector<size_t>(rows / ubatch, ubatch), "unpipelined slices: " + std::to_string(rows) + " prompt tokens at ubatch " + std::to_string(ubatch) + " were read in slices of" + got);
+    require(beside.size() == 1 && beside[0] < ubatch - few, "unpipelined slices: " + std::to_string(beside.size()) + " passes held both prompts, the first with " + std::to_string(beside.empty() ? 0 : beside[0]) + " rows beside the short one's " + std::to_string(few));
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1271,6 +1316,7 @@ int main(int argc, char** argv) {
         const gguf::GGUFModel q8 = served(kCpu);
         const bpe::Tokenizer q8_tok(q8);
         const uint32_t q8_vocab = (uint32_t)kCpu.vocab;
+        for (double slow : {1.0, 2.0}) unpipelined_slices(q8, q8_tok, q8_vocab, slow);
         const MakeProposer lookup = [](infer::Model&) { return std::make_unique<infer::spec::Lookup>(); };
         const MakeProposer embedded = [](infer::Model& m) { return std::make_unique<infer::spec::Embedded>(m); };
         for (size_t stages : {size_t(1), size_t(2)}) {

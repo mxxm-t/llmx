@@ -117,13 +117,14 @@ That leaves the shared machine's packages untouched.
   A fast path is a different way a backend runs the same recorded work: a faster kernel for one op where the device and the shape match, or a fused kernel for a launch the backend issues itself and the launch that reads it.
   An op is one Backend call, a composite one included.
   A fusion a caller can ask for is a parameter of an existing op in the generic owner, with the base's composition as its default, and is not a fast path.
-  It lives in the backend; the model layer, the CLI and the server do not change for it, and no flag selects it.
+  It lives in the backend, as a row of the kernel plan (`docs/src/backends-gpu.md`, Kernel selection); the model layer, the CLI and the server do not change for it.
+  No flag selects one fast path: `--kernels generic` turns off every one with its twin's bits, and `--numerics relaxed` admits those that sum in another order.
   It takes its decode, its rounding and its reductions from the same owners as the kernels it replaces.
   Whether it serves a piece of work is decided from what is constant for the loaded model on the device, never from a model's name, a row count, a batch or what ran before, so a row's result does not depend on what else was recorded; nothing is kept per model.
   The named use cases say which paths are measured and gated, not what the code matches.
   The project owner names the use cases.
   A fast path lands and stays only while all of these hold:
-  - The generic path stays as its twin; the tests compare the two and prove which one ran, and tests and tools reach the twin through the backend's test hook, since no flag selects a path.
+  - The generic path stays as its twin; the tests compare the two and prove which one ran, and tests reach the twin through the backend's test hook (`generic_kernels`).
   - A fast path that keeps the twin's order of operations gives the twin's bits on the same device.
   - A fused kernel that changes the order of sums is a change of numerics and takes those gates: exact weights and F32 sums, the frozen budget of the dtype that ran with no bound widened, its HF error and headroom recorded, and the long-context checks.
     Its twin test requires equal bits on inputs whose sums are exact in any order, and elsewhere a bound derived from the inputs.

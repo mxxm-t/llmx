@@ -2,6 +2,7 @@
 
 GGUF storage metadata in namespace `quant`, independent of which types a
 backend can execute. This is the lowest header of the quant layer.
+Which ROCm or CUDA kernel reads a type is the kernel plan's and the type tables' concern ([the GPU backend's page](backends-gpu.md), Kernel selection).
 
 - Type ids, the numbers GGUF files and the backends' kernels name the types
   by: `GGML_TYPE_F32=0`, `F16=1`, `GGML_TYPE_Q4_0=2`, `Q4_1=3`, `Q5_0=6`, `Q5_1=7`, `Q8_0=8`, `Q8_1=9` (auxiliary metadata), `Q2_K=10`, `Q3_K=11`, `Q4_K=12`,

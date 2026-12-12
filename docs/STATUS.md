@@ -438,6 +438,36 @@ An F32 router of 512 experts is 0.7% slower a launch (0.18 us), which no named u
 - **Left:** nothing for this change; it landed with the landing stack land-20261212, whose gates are recorded there (Landing stack land-20261212, below), beside PR 976.
 - **Gotchas:** a pointer the kernel moves before a long loop is a register on CUDA, where the argument itself is a constant-memory read; carry the offset in the column map instead.
 
+## Kernel plan step 7: every kernel has an owner, and a guide to their names (2026-12-12, branch refactor/kernel-plan-step7 on main ba0aaef70)
+
+- **Goal:** a check finds a kernel nothing owns and a kernel built for gfx906 alone that is picked outside the kernel plan, people can look up any kernel by name, and one table-driven test compares each exact row with the generic path.
+- **Done:** layer tests and tools, owner the kernel tables read from the source (`tests/kernel_tables.py`).
+  The `dead-code` component's `kernel` check holds every ROCm and CUDA kernel to a plan row, a type family or a line of `tests/data/kernel_ops.txt`.
+  `docs/KERNELS.md` explains how to read a kernel's name and lists every kernel with when it is chosen, its tables written by `tools/kernel_guide.py` and held by the `docs` component's `kernel-guide` check.
+  The check found three gfx906 kernels picked outside the plan, which now have rows, so `--kernels generic` turns them off: `rows_staged:3` and `rows_staged:4` pick `llmx_matmul_rows_staged_bf16`, and `rows_place:1` and `rows_place:2` pick `llmx_q8_0_rows16_1_walk1` and `llmx_q8_0_rows16_1_single`.
+  The default launches the kernels it launched before, at the same shapes; this is the one product change of the branch, in the backends layer, owner the kernel plan.
+  backend-rocm's `plan_twin_rows`, alone as `plan`, drives the bit twin from the plan's own rows and the fast-path list (`tests/plan_twins.hpp`).
+- **Checked:** ROCm builds for gfx906, whose `src/` is the one that lands: `llmx 0.3.0+gc9b2dd230c34` for the runtime checks and 64bb65e68 for backend-rocm, which differs in tests and docs only.
+  On one MI50 backend-rocm passes whole there. After the last rebase (`llmx 0.3.0+g766384041`) `plan` runs 34 of the 34 rows of the family's bits, 36 kernels over 49 calls, every bit equal to the generic path's, and the compiled instructions of every kernel on every built target equal those of the stack it was rebased on.
+  With the staged rows' weight moved by one value in a scratch build, `plan` fails on the bits of all 9 calls of `rows_staged:0` to `rows_staged:4` and of no other row.
+  The test commit fails `types` and `moe` on the base, only with the generic switch's messages.
+  `dead-code` fails with `llmx_matmul_rows_staged_bf16` named once BF16's staged rows are taken out of the plan.
+  The witness against main ba0aaef70 (`llmx 0.3.0+gbfa9584b127e`, the same `src/`) on two MI50s, by default and with `--kernels generic`, gives the same greedy ids and `matrix-paths` in all ten cells: Qwen3-0.6B Q8_0 on one and two cards, and at tensor width 2 Qwen4-35B-A3B Q8_0 at int8 and Qwen3.8-27B Q8_0 at int8 and f16.
+  The kernel sets are the same too, but for Qwen4 with `--kernels generic`, which now runs `llmx_matmul_rows_bf16` in place of `llmx_matmul_rows_staged_bf16`, as meant.
+  CUDA sm_86 build: gpu-core, gpu-core-host-ring and cuda-sass pass. No file under `src/backends/gpu/kernels` or `cmake` changes.
+- **Measured:** Qwen4-35B-A3B Q8_0, int8, tensor width 2 on two MI50s, a 2048-token prompt and 256 decoded tokens, 3 rotated rounds with other jobs on the host, ids equal in all nine runs; the control is main with an unused function at the end of `backend_core.hpp`.
+
+  | tok/s, mean (the three rounds) | main | this change | layout control | this change against main |
+  |---|---|---|---|---|
+  | prompt | 3155.0 (3210.2, 3121.9, 3132.8) | 3154.0 (3192.5, 3136.0, 3133.5) | 3143.4 (3185.9, 3127.5, 3116.9) | -0.03% |
+  | decode | 135.34 (136.33, 136.35, 133.33) | 134.71 (136.86, 132.51, 134.77) | 135.50 (136.14, 135.02, 135.35) | -0.5% |
+
+  Decode is faster than main in two rounds of three and slower in one, inside the spread of main's own rounds, so the cell shows no slowdown it could resolve, about 2%.
+- **Not covered:** a faster kernel with a `form` line of `tests/data/kernel_ops.txt` passes the `kernel` check without a plan row or a twin, unless its build condition is one of the four gfx906 spellings in `tests/kernel_tables.py`. The twin requires every row to run in a Linux build on gfx906 only.
+- **Left:** the later findings of the rework's review (more `form` picks as plan rows, boxes held in one place, code size per target, the row counter's probes, edges the twin does not reach); `cuda_take_rules` and a `take_paths` hook for CUDA when a CUDA check reads them; CTest, the suites, rocm-isa on every AMD target and the hosted run at the head that lands.
+  `grouped_bf16_1row_bits` and `q4k_repack_in_place` stay beside the twin, since they hold launch counts and device memory, which it does not.
+- **Gotchas:** a new pick, flag or further rule of the plan needs its words in `tests/data/kernel_ops.txt`, and any change of a row needs `python tools/kernel_guide.py` run after it.
+
 ## Kernel plan step 6: the record of the paths that ran (2026-12-11, branch refactor/kernel-plan-step6 on land/stack185 bcbe2ad59; landed with land-20261212b by fast-forward)
 
 - **Goal:** every launch of a plan row's kernel is recorded under the row that picked it, and every fallback of a set or fused op under its kind, so a test reads which paths ran from one record (`take_paths`) instead of inferring them from kernel names.

@@ -26,10 +26,11 @@ import common
 import cli
 
 sys.path.insert(0, os.path.join(common.ROOT, "tools"))
+import kernel_guide
 import release_notes
 import speed_matrix
 
-CHECKS = ("link", "path", "line-pin", "name", "command", "usage", "test-name", "src-page", "section", "comment", "readme", "changelog", "matrix", "private")
+CHECKS = ("link", "path", "line-pin", "name", "command", "usage", "test-name", "src-page", "section", "comment", "readme", "changelog", "matrix", "private", "kernel-guide")
 CHANGELOG = "CHANGELOG.md"
 
 
@@ -1033,6 +1034,13 @@ PRIVATE_ESCAPE = re.compile(r"\\[nrt]")
 PRIVATE_IP = re.compile(r"(?<![0-9.])([0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3})\.[0-9]{1,3}(?![0-9]|\.[0-9])")
 
 
+def kernel_guide_findings(tree):
+    """`kernel-guide`: docs/KERNELS.md's tables are what tools/kernel_guide.py writes from the kernel tables."""
+    if tree.texts[kernel_guide.GUIDE] == kernel_guide.page(tree.texts):
+        return {}
+    return {("kernel-guide", kernel_guide.GUIDE, "tables"): ["not what the kernel tables give: run python tools/kernel_guide.py"]}
+
+
 @functools.lru_cache(maxsize=None)
 def private_digest(word):
     return hashlib.sha256(word.encode()).hexdigest()
@@ -1076,7 +1084,7 @@ def private_findings(tree, names=PRIVATE_NAMES):
 
 def all_findings(tree, digests):
     found = {}
-    for check in (reference_findings, usage_findings, test_name_findings, src_page_findings, readme_findings, changelog_findings, matrix_findings, private_findings):
+    for check in (reference_findings, usage_findings, test_name_findings, src_page_findings, readme_findings, changelog_findings, matrix_findings, private_findings, kernel_guide_findings):
         found.update(check(tree))
     found.update(comment_findings(tree, digests))
     return found
@@ -1336,6 +1344,8 @@ def self_test(tree, found, listed):
             ("private data in a doc: " + label, ("private", "docs/BUILD.md", label)) for label, _ in PRIVATE_PLANTS]),
         (private_findings, planted_records(tree, "docs/benchmarks/planted.json", '{"cwd": "C:\\\\' + 'Users\\\\x\\\\run"}\n'), [
             ("private data in a record", ("private", "docs/benchmarks/planted.json", "user home"))]),
+        (kernel_guide_findings, planted_text(tree, kernel_guide.GUIDE, tree.texts[kernel_guide.GUIDE].replace("`llmx_hc_mix_q8c`", "`llmx_hc_mix_q8`", 1)), [
+            ("a kernel guide behind its tables", ("kernel-guide", kernel_guide.GUIDE, "tables"))]),
     ]
     ok, count = True, 2
     for check, planted_tree, faults in cases:

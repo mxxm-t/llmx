@@ -20,6 +20,7 @@
 #include "scratch_growth.hpp"
 #include "twin_checks.hpp"
 #include "attention_tiles.hpp"
+#include "plan_twins.hpp"
 #include "dspine_checks.hpp"
 #include "vision_checks.hpp"
 
@@ -1763,7 +1764,7 @@ void staged_rows_bits(Backend& g) {
     const DeviceProfile& profile = rocm_profile(g);
     const size_t nin = 2048, most = 2048;
     struct Shape { uint32_t type; size_t nout; };
-    const Shape shapes[] = {{quant::GGML_TYPE_F32, 16}, {quant::GGML_TYPE_F32, 129}, {quant::GGML_TYPE_F32, 256}, {quant::GGML_TYPE_F32, 512}, {quant::GGML_TYPE_BF16, 512}, {quant::GGML_TYPE_BF16, 128}, {quant::GGML_TYPE_BF16, 250}};
+    const Shape shapes[] = {{quant::GGML_TYPE_F32, 16}, {quant::GGML_TYPE_F32, 129}, {quant::GGML_TYPE_F32, 256}, {quant::GGML_TYPE_F32, 512}, {quant::GGML_TYPE_BF16, 512}, {quant::GGML_TYPE_BF16, 128}, {quant::GGML_TYPE_BF16, 250}, {quant::GGML_TYPE_BF16, 1}, {quant::GGML_TYPE_BF16, 11}};
     const std::vector<float> x = row_classes::values(nin * most, 91);
     auto xb = g.adopt(x.data(), x.size() * 4);
     size_t cases = 0, launches = 0;
@@ -1798,7 +1799,7 @@ void staged_rows_bits(Backend& g) {
         };
         const std::string staged = "llmx_matmul_rows_staged_" + tname, rows = "llmx_matmul_rows_" + tname;
         const auto want_staged = [&](size_t n) { return built && (!f32 || staged_box(n, nin, sh.nout)); };
-        require(twin_checks::plan_edges(rocm_row_of, require) > 0, "the plan's fast paths hold their boxes to the edge (twin_checks.hpp, fast_paths)");
+        require(twin_checks::plan_edges(rocm_row_of, rocm_row_at, require) > 0, "the plan's fast paths hold their boxes to the edge (twin_checks.hpp, fast_paths)");
         std::vector<size_t> ns = {1, 12, 13, 63, 64, 159, 160, 192, 193, 255, 256, 512, 1021, 2048};
         if (sh.nout == 129) { ns.push_back(23); ns.push_back(24); ns.push_back(508); ns.push_back(509); }
         size_t took_exact = 0;
@@ -1851,7 +1852,7 @@ void staged_rows_bits(Backend& g) {
             }
         require(!built || took > 0, "a " + at + " product takes " + staged);
         launches += took;
-        // X one float off 16-byte alignment: F32 takes exact_rows; BF16's 12x8 scalar loader keeps staged_bf16, both with the same bits.
+        // X one float off 16-byte alignment: F32 takes exact_rows; BF16's 12x8 scalar loader keeps staged_bf16 from 12 outputs on, both with the same bits.
         {
             const size_t n = f32 ? (sh.nout <= 16 ? 64 : 512) : 64;
             std::vector<float> xs(nin * n + 1, 0.0f);
@@ -1860,7 +1861,7 @@ void staged_rows_bits(Backend& g) {
             rocm_take_launches(g);
             g.matmul(weight, {xm.get(), 1}, {yb.get(), 0}, nin, sh.nout, n, {}, Dtype::f32);
             const auto l = rocm_take_launches(g);
-            const bool bf16_staged = !f32 && built;
+            const bool bf16_staged = !f32 && built && sh.nout >= 12;
             require(l.count(staged) == size_t(bf16_staged) && l.count(rows) == size_t(!bf16_staged),
                     "a " + at + " exact product on a misaligned X takes " + (bf16_staged ? staged : rows));
             check(n, 0, "a " + at + " exact product on a misaligned X");
@@ -4244,6 +4245,12 @@ constexpr bool tile_built = false;
 std::string tile256_halves(Backend& g) {
     const bool hand = tile_built && g.identity().find(" gfx906") != std::string::npos;
     return hand ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile256_h";
+}
+
+// Every row of the plan that keeps the generic path's bits, from the plan's own tables: on gfx906 each of them and each kernel it launches must run.
+void plan_twin_rows(Backend& g) {
+    const bool every = tile_built && g.identity().find(" gfx906") != std::string::npos && rocm_caps(g).subgroup_size == 64;
+    plan_twins::check(g, {rocm_row_at, rocm_take_rules, rocm_take_paths, rocm_take_launches, rocm_caps(g), rocm_profile(g)}, every, require);
 }
 
 // A stream on one compute unit, so a grid wider than the blocks one unit holds is never resident at once.
@@ -9193,6 +9200,12 @@ int main(int argc, char** argv) {
             std::cout << (failures ? "backend-rocm set: FAIL\n" : "backend-rocm set: PASS\n");
             return failures ? 1 : 0;
         }
+        // `plan` runs only the kernel plan's twins, each exact row against the generic path.
+        if (argc > 1 && std::string(argv[1]) == "plan") {
+            plan_twin_rows(*g);
+            std::cout << (failures ? "backend-rocm plan: FAIL\n" : "backend-rocm plan: PASS\n");
+            return failures ? 1 : 0;
+        }
         if (argc > 1 && std::string(argv[1]) == "types") {
             types(*g, *c);
             q4k_tile8(*g);
@@ -9223,6 +9236,7 @@ int main(int argc, char** argv) {
         types(*g, *c);
         exact_rows(*g);
         staged_rows_bits(*g);
+        plan_twin_rows(*g);
         f32_group_bits(*g);
         grouped_bf16_1row_bits(*g);
         normed_product_launches(*g);

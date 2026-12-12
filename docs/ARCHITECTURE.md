@@ -86,7 +86,10 @@ the change that leaves it unreached.
 A specialized fast path for a named use case is the one second implementation the rule allows (`AGENTS.md`, Principles): a faster, fused or handwritten kernel, kept in its family and held against its generic twin.
 The generic ops stay the default and the reference, and a speedup that can live in the shared owner goes there first.
 A fast path is a different way a backend runs the same recorded work, chosen from that work and the device, and it takes its arithmetic from the same owners as the generic path.
-It lives in the backend alone: nothing above the backends knows of it, and no flag selects it.
+It lives in the backend alone: nothing above the backends knows of it, and no flag selects a single one.
+The ROCm and CUDA backends choose every such kernel in one place, the kernel plan: a table of rows for each op, each row one measured box of types and shapes (`docs/src/backends-gpu.md`, Kernel selection; `docs/KERNELS.md` lists them all).
+A row either gives its twin's bits and runs by default, `--kernels generic` turning all of those off, or sums in another order and runs only with `--numerics relaxed` under a budget of its own (`docs/PRECISION.md`, 9b).
+A weight layout a row reads is made at load: a role marks the matrix, the plan's repack table says whether the device rewrites it, and the fit prices it.
 The generic path stays as its twin, the tests compare the two, and work the fast path cannot serve runs on the generic path and says so.
 
 The quant layer names storage layouts and sizes their rows in one owner,

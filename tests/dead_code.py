@@ -28,12 +28,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import common
 import docs_check
+import kernel_tables
 
 # Several checks, and each planted copy of the tree, strip and read the same files, so both are remembered by the text.
 code_of = functools.lru_cache(maxsize=None)(common.cpp_code)
 
 # The checks the source reads, run by the suite in every job.
-SOURCE_CHECKS = ("unused", "test-only", "override", "shader", "flag", "python", "file", "macro")
+SOURCE_CHECKS = ("unused", "test-only", "override", "shader", "kernel", "flag", "python", "file", "macro")
 # The checks of the linked binaries, run on their own build (`--linked`).
 LINKED_CHECKS = ("linked-unreached", "linked-test-only")
 
@@ -715,6 +716,17 @@ def shader_findings(texts):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+# GPU kernels: each kernel a ROCm or CUDA source defines has an owner, and each owner its kernels.
+
+def kernel_findings(texts):
+    """`kernel`: a kernel no plan row, type family or base op owns, one the sources or kKernelNames lack, a faster kernel picked outside the kernel plan, and a row or family without its words (tests/kernel_tables.py)."""
+    found = collections.defaultdict(list)
+    for path, name, why in kernel_tables.Kernels(texts).problems():
+        found[("kernel", path, name)].append(why)
+    return dict(found)
+
+
+# ----------------------------------------------------------------------------------------------------------------------
 # CLI flags: each flag src/cli/main.cpp parses stores into something src/ reads.
 
 MAIN = "src/cli/main.cpp"
@@ -1164,7 +1176,7 @@ def file_findings(texts):
 
 def source_findings(texts):
     found = {}
-    for check in (name_findings, override_findings, shader_findings, flag_findings, python_findings, file_findings):
+    for check in (name_findings, override_findings, shader_findings, kernel_findings, flag_findings, python_findings, file_findings):
         found.update(check(texts))
     return found
 
@@ -1514,6 +1526,9 @@ def self_test(texts, found, listed):
                   MAIN, '<< "  --depth N', "<< defaults.planted_knob\n            ")
     python = plant(plant(texts, "tests/version.py", None, "\n\ndef planted_helper():\n    return 3\n"),
                    "tools/fetch_test_models.py", "    args = parser.parse_args(argv)", '    parser.add_argument("--model", help="planted")\n')
+    core = texts[kernel_tables.CORE].replace("kKernels };", "kPlanted, kKernels };", 1)
+    names_end = core.index("}", core.index("kKernelNames[kKernels] = {"))
+    core = core[:names_end] + ', "llmx_planted"' + core[names_end:]
     cases = [
         (name_findings, names, [
             ("a dead function", ("unused", "src/core/utf8.hpp", "planted_dead_function")),
@@ -1539,6 +1554,20 @@ def self_test(texts, found, listed):
             ("an embedded module omitted from the catalog", ("shader", VK, "kSpvAdd"))]),
         (shader_findings, dict(texts, **{VK: texts[VK].replace('X(K_ADD, "add",', 'X(K_ADD, "",', 1)}), [
             ("a missing kernel diagnostic name", ("shader", VK, "K_ADD.name"))]),
+        (kernel_findings, plant(dict(texts, **{kernel_tables.CORE: core}), kernel_tables.DEVICE_DIR + "f32.gpu", None,
+                                '\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n'
+                                'extern "C" __global__ void llmx_planted_unnamed(float* x) { x[0] = 0; }\n'), [
+            ("a faster kernel without a row", ("kernel", kernel_tables.CORE, "llmx_planted")),
+            ("a kernel the backend does not name", ("kernel", kernel_tables.DEVICE_DIR + "f32.gpu", "llmx_planted_unnamed"))]),
+        (kernel_findings, dict(texts, **{kernel_tables.CORE: texts[kernel_tables.CORE].replace("{kMoeStepUpQ8N + 1}", "{kPlantedGone + 1}", 1),
+                                         kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "form | Planted | one card's | llmx_moe_step_down1_q6_k llmx_moe_step_planted\n"}), [
+            ("a row naming a kernel the backend has not", ("kernel", kernel_tables.CORE, "moe_up:0 kPlantedGone")),
+            ("a kernel whose row is gone", ("kernel", kernel_tables.CORE, "llmx_moe_step_up_q8_0_n")),
+            ("a line naming a row's kernel", ("kernel", kernel_tables.OPS, "llmx_moe_step_down1_q6_k")),
+            ("a line naming no kernel", ("kernel", kernel_tables.OPS, "llmx_moe_step_planted"))]),
+        (kernel_findings, plant(dict(texts, **{kernel_tables.CORE: core, kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "form | Planted | one card's | llmx_planted\n"}),
+                                kernel_tables.DEVICE_DIR + "f32.gpu", None, '\n#if defined(__gfx906__)\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n#endif\n'), [
+            ("a kernel only gfx906 has in a form line", ("kernel", kernel_tables.OPS, "llmx_planted"))]),
         (flag_findings, flags, [
             ("a flag whose value only the help prints", ("flag", MAIN, "--planted-flag")),
             ("a flag parsed and dropped", ("flag", MAIN, "--planted-noop"))]),

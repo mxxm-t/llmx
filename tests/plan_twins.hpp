@@ -1,0 +1,283 @@
+#pragma once
+// The bit twin of the kernel plan (src/backends/gpu/kernel_plan.hpp): every row of the family's bits runs its listed calls (twin_checks.hpp, fast_paths) by default and under the generic switch, and both give the same bits.
+// A row counts only where the record names it and every kernel it launches (take_paths) and the generic arm launches none of them (take_launches), so a call that missed its kernel and a kernel picked beside the plan both fail here.
+#include "attention_tiles.hpp"
+#include "backends/backend.hpp"
+#include "backends/gpu/kernel_plan.hpp"
+#include "core/bf16.hpp"
+#include "model/kv_cache.hpp"
+#include "quant/types.hpp"
+#include "row_classes.hpp"
+#include "twin_checks.hpp"
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <functional>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+namespace plan_twins {
+using backend::Backend;
+using backend::BufferPtr;
+using backend::Dtype;
+using backend::KVType;
+using backend::KVView;
+using backend::ModelFormat;
+using backend::MoeShared;
+using backend::MoeStep;
+using backend::Projection;
+using backend::RowRun;
+using backend::WeightView;
+using gpu_plan::Call;
+using gpu_plan::Op;
+using twin_checks::read;
+using Floats = std::vector<float>;
+using Bytes = std::vector<uint8_t>;
+
+// What a GPU backend's test gives beside its backend: the plan's rows, the rows, the paths and the kernels that ran since they were last asked, and the device's numbers.
+struct Hooks {
+    const gpu_plan::Row* (*row)(Op, uint8_t);
+    std::map<std::string, size_t> (*rules)(Backend&);
+    std::map<std::string, size_t> (*paths)(Backend&);
+    std::map<std::string, size_t> (*launches)(Backend&);
+    backend::DeviceCaps caps;
+    backend::DeviceProfile profile;
+};
+
+inline void append(Floats& to, const Floats& v) { to.insert(to.end(), v.begin(), v.end()); }
+// A seeded matrix of any type, its 32-bit floats those of row_classes::values.
+inline Bytes matrix(uint32_t type, size_t nin, size_t rows, uint32_t seed) {
+    if (type == quant::GGML_TYPE_Q8_0) return twin_checks::q8_matrix(nin, rows, seed);
+    if (type != quant::GGML_TYPE_F32) return twin_checks::typed_matrix(type, nin, rows, seed);
+    const Floats v = row_classes::values(nin * rows, seed);
+    Bytes b(v.size() * 4);
+    std::memcpy(b.data(), v.data(), b.size());
+    return b;
+}
+inline BufferPtr held(Backend& g, const Bytes& b) {
+    BufferPtr p = g.alloc(b.size());
+    g.write(*p, 0, b.data(), b.size());
+    return p;
+}
+inline BufferPtr held(Backend& g, const Floats& v) {
+    BufferPtr p = g.alloc(v.size() * 4);
+    g.write(*p, 0, v.data(), v.size() * 4);
+    return p;
+}
+
+// One product of a weight of `type`, its rows one run of `extent`, after the repack a load asks for where `mark`.
+inline Floats product(Backend& g, uint32_t type, size_t nin, size_t nout, size_t rows, size_t extent, Dtype dt, bool mark) {
+    const BufferPtr w = held(g, matrix(type, nin, nout, 501)), x = held(g, row_classes::values(nin * rows, 502)), y = g.alloc(nout * rows * 4);
+    const WeightView weight{type, {w.get(), 0}};
+    if (mark) (void)g.repack_matrix(weight, nin, nout), g.sync();
+    const RowRun run[1] = {{rows, extent}};
+    g.matmul(weight, {x.get(), 0}, {y.get(), 0}, nin, nout, rows, {run, 1}, dt);
+    return read(g, *y, nout * rows);
+}
+// A decode MoE step of `rows` rows, `k` picks of `ne` experts under an F32 router and row gate, marked as a load marks them where `mark`: every output the step keeps.
+// The router favours 24 experts of the first row by steps of 0.17, and every value of the router and the row gate is a bf16 one.
+inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size_t rows, size_t nin, size_t ff, size_t k, size_t ne, bool mark) {
+    const size_t few = 24, entries = rows * k;
+    const uint32_t f32 = quant::GGML_TYPE_F32, shared_down = shared == quant::GGML_TYPE_Q8_0 ? shared : down;
+    const auto exact = [](double d) { return bf16_to_f32(f32_to_bf16(float(d))); };
+    const Floats h = row_classes::values(rows * nin, 511);
+    double hh = 0;
+    for (size_t i = 0; i < nin; ++i) hh += double(h[i]) * h[i];
+    Floats router(ne * nin), gate_row = row_classes::values(nin, 512, 0.01f);
+    for (float& v : gate_row) v = exact(v);
+    for (size_t e = 0; e < ne; ++e)
+        for (size_t i = 0; i < nin; ++i) router[e * nin + i] = exact(h[i] * (e < few ? 1.0 + 0.17 * double((e * 7) % few) : -10.0) / hh);
+    const BufferPtr hb = held(g, h), zero = held(g, Floats(rows * nin, 0.0f)), rb = held(g, router), gb = held(g, gate_row);
+    const BufferPtr wg = held(g, matrix(up, nin, ff * ne, 513)), wu = held(g, matrix(up, nin, ff * ne, 514)), wd = held(g, matrix(down, ff, nin * ne, 515));
+    const BufferPtr sg = held(g, matrix(shared, nin, ff, 516)), su = held(g, matrix(shared, nin, ff, 517)), sd = held(g, matrix(shared_down, ff, nin, 518));
+    if (mark) (void)g.repack_matrix({f32, {rb.get(), 0}}, nin, ne), (void)g.repack_matrix({f32, {gb.get(), 0}}, nin, 1);
+    g.sync();
+    const BufferPtr scores = g.alloc(rows * ne * 4), ids = g.alloc(entries * 4), weights = g.alloc(entries * 4), gate = g.alloc(entries * ff * 4), upo = g.alloc(entries * ff * 4), act = g.alloc(entries * ff * 4);
+    const BufferPtr sgate = g.alloc(rows * ff * 4), sup = g.alloc(rows * ff * 4), sact = g.alloc(rows * ff * 4), rg = g.alloc(rows * 4), y = g.alloc(rows * nin * 4);
+    std::vector<RowRun> scratch, runs;
+    for (size_t r = 0; r < rows; ++r) runs.push_back({r + 1, 1});
+    MoeShared sh{Projection{{shared, {sg.get(), 0}}, {sgate.get(), 0}, ff}, Projection{{shared, {su.get(), 0}}, {sup.get(), 0}, ff}, {shared_down, {sd.get(), 0}}, {sact.get(), 0}, Projection{{f32, {gb.get(), 0}}, {rg.get(), 0}, 1}};
+    const MoeStep st{Projection{{f32, {rb.get(), 0}}, {scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
+                     Projection{{up, {wg.get(), 0}}, {gate.get(), 0}, ff}, Projection{{up, {wu.get(), 0}}, {upo.get(), 0}, ff}, {down, {wd.get(), 0}}, {act.get(), 0}, &sh, zero.get(), &scratch};
+    g.moe_step(st, {hb.get(), 0}, {y.get(), 0}, nin, rows, {runs.data(), runs.size()}, Dtype::int8);
+    Floats all = read(g, *y, rows * nin);
+    append(all, read(g, *scores, rows * ne)), append(all, read(g, *ids, entries)), append(all, read(g, *weights, entries)), append(all, read(g, *rg, rows));
+    return all;
+}
+// A hyper-connection mix with inject gates of `cols` generated rows, after an inject the backend may still hold where `inject`: the streams and every output but the gates.
+inline Floats hyper(Backend& g, size_t streams, size_t dim, size_t low, size_t cols, bool inject) {
+    const size_t width = streams * dim;
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    const BufferPtr down = held(g, matrix(q8, width, low, 521)), up = held(g, matrix(q8, low, width, 522)), norm = held(g, row_classes::values(width, 523)), inj = held(g, row_classes::values(streams * width, 524));
+    const BufferPtr x = held(g, row_classes::values(cols * width, 525)), block = held(g, row_classes::values(cols * dim, 526)), by = held(g, row_classes::values(cols * streams, 527));
+    const BufferPtr out = g.alloc(cols * dim * 4), normed = g.alloc(cols * width * 4), lowb = g.alloc(cols * low * 4), gates = g.alloc(cols * width * 4), injg = g.alloc(cols * streams * 4);
+    const Backend::HyperMix m{{norm.get(), 0}, {q8, {down.get(), 0}}, {q8, {up.get(), 0}}, WeightView{quant::GGML_TYPE_F32, {inj.get(), 0}}, {normed.get(), 0}, {lowb.get(), 0}, {gates.get(), 0}, {injg.get(), 0}};
+    const RowRun run[1] = {{cols, 1}};
+    g.sync();
+    if (inject) g.inject_streams({x.get(), 0}, {block.get(), 0}, {by.get(), 0}, cols, streams, dim);
+    g.hyper_mix({out.get(), 0}, {x.get(), 0}, m, cols, streams, dim, low, 1e-6f, {run, 1}, Dtype::int8);
+    Floats all = read(g, *out, cols * dim);
+    append(all, read(g, *x, cols * width)), append(all, read(g, *normed, cols * width)), append(all, read(g, *lowb, cols * low)), append(all, read(g, *injg, cols * streams));
+    return all;
+}
+// The ids select_kv picks for 16 rows after 1024 groups of 4 keys, a budget of 512 positions.
+inline Floats select(Backend& g) {
+    const size_t heads = 4, dim = 128, tokens = 4096, rows = 16, bt = g.kv_layout().block_tokens, blocks = (tokens + rows + bt - 1) / bt;
+    const auto st = g.kv_alloc(1, 1, 4, blocks * bt, KVType::f32, KVType::f32, {dim}, {{4, dim}});
+    std::vector<int32_t> map(blocks);
+    for (size_t i = 0; i < blocks; ++i) map[i] = int32_t(i);
+    const BufferPtr kv = held(g, Floats((tokens + rows) * 4, 0.0f)), keys = held(g, row_classes::values((tokens + rows) * dim, 531)), q = held(g, row_classes::values(rows * heads * dim, 532));
+    const BufferPtr unit = held(g, Floats(dim, 1.0f)), cos = held(g, Floats((tokens + rows) * 2, 1.0f)), sin = held(g, Floats((tokens + rows) * 2, 0.0f));
+    const size_t width = 512 + 3;
+    const BufferPtr ids = held(g, Floats(rows * width, 0.0f));
+    const KVView all{st.get(), map.data(), map.size(), 0, tokens + rows}, before{st.get(), map.data(), map.size(), 0, tokens}, last{st.get(), map.data(), map.size(), tokens, rows};
+    g.kv_write(0, &all, 1, {kv.get(), 0}, {kv.get(), 0}, {keys.get(), 0});
+    const Backend::IndexArgs args{heads, dim, 4, 4, 512, 1e-6f};
+    g.pool_kv(0, &before, 1, args, {unit.get(), 0}, {cos.get(), 0}, {sin.get(), 0});
+    g.select_kv({q.get(), 0}, 0, &last, 1, {ids.get(), 0}, args, {unit.get(), 0}, {cos.get(), 0}, {sin.get(), 0});
+    return read(g, *ids, rows * width);
+}
+// Scores of 640 rows over 2048 pooled keys of `dim` values, F32 or packed in FP4, 4 heads.
+inline Floats scores(Backend& g, size_t dim, bool fp4) {
+    const size_t ratio = 4, entry = 24, tokens = 8192, n = tokens / ratio, rows = 640, heads = 4, bt = g.kv_layout().block_tokens, blocks = (tokens + bt - 1) / bt;
+    const ModelFormat format = fp4 ? ModelFormat::fp4_power : ModelFormat::f32;
+    const size_t words = backend::format_words(format, dim), width = entry + words;
+    const auto st = g.kv_alloc(1, 0, 0, tokens, KVType::f32, KVType::f32, {0}, {{ratio, width}});
+    std::vector<int32_t> map(blocks);
+    for (size_t i = 0; i < blocks; ++i) map[i] = int32_t(i);
+    const Floats values = row_classes::values(n * dim, 541);
+    Floats pooled(n * width, 0.0f);
+    for (size_t i = 0; i < n && !fp4; ++i) std::copy(values.begin() + i * dim, values.begin() + (i + 1) * dim, pooled.begin() + i * width + entry);
+    const BufferPtr keys = held(g, values), pool = held(g, pooled), q = held(g, row_classes::values(rows * heads * dim, 542)), w = held(g, row_classes::values(rows * heads, 543)), o = g.alloc(rows * n * 4);
+    if (fp4) {
+        g.model_format_pack({pool.get(), entry}, width, {keys.get(), 0}, n, dim, format);
+        g.model_format_qdq({q.get(), 0}, rows * heads * dim, format);
+    }
+    const KVView all{st.get(), map.data(), map.size(), 0, tokens}, last{st.get(), map.data(), map.size(), tokens - rows, rows};
+    g.pool_write(0, &all, 1, {pool.get(), 0});
+    g.indexer_scores({o.get(), 0}, {q.get(), 0}, 0, &last, 1, {w.get(), 0}, 0.375f, heads, dim, format, n);
+    return read(g, *o, rows * n);
+}
+// Two bf16 projections of one decode row, the call's outputs and 128.
+inline Floats group(Backend& g, uint32_t type, size_t nin, size_t nout) {
+    const BufferPtr a = held(g, matrix(type, nin, nout, 551)), b = held(g, matrix(type, nin, 128, 552)), x = held(g, row_classes::values(nin, 553)), ya = g.alloc(nout * 4), yb = g.alloc(128 * 4);
+    g.matmul_group({{{type, {a.get(), 0}}, {ya.get(), 0}, nout}, {{type, {b.get(), 0}}, {yb.get(), 0}, 128}}, {x.get(), 0}, nin, 1, {}, Dtype::int8);
+    Floats all = read(g, *ya, nout);
+    append(all, read(g, *yb, 128));
+    return all;
+}
+// The weighted sum of one row's product through each of `k` experts, added to a row of values.
+inline Floats experts_sum(Backend& g, uint32_t type, size_t nin, size_t nout, size_t k) {
+    std::vector<uint32_t> picks(k);
+    for (size_t i = 0; i < k; ++i) picks[i] = uint32_t(k - 1 - i);
+    const BufferPtr w = held(g, matrix(type, nin, nout * k, 571)), x = held(g, row_classes::values(nin * k, 572)), by = held(g, row_classes::values(k, 573)), z = held(g, row_classes::values(nout, 574));
+    const BufferPtr ids = g.alloc(k * 4), y = g.alloc(nout * 4);
+    g.write(*ids, 0, picks.data(), k * 4);
+    const RowRun run[1] = {{1, 1}};
+    g.matmul_experts_add({type, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, 1, {{ids.get(), 0}, {by.get(), 0}, k, k}, {run, 1}, Dtype::f16, z.get());
+    return read(g, *y, nout);
+}
+// Eight query heads over two kv heads of `dim` values, 300 prompt rows after 200 tokens of an f16 cache.
+inline Floats attention(Backend& g, size_t dim) {
+    const size_t hist = 200, rows = 300;
+    return attention_tiles::run(g, row_classes::values(rows * 8 * dim, 561, 4.0f), row_classes::values((hist + rows) * 2 * dim, 562), row_classes::values((hist + rows) * 2 * dim, 563), hist, rows, 8, 2, int(dim), false);
+}
+
+// A listed call run through the backend's own op; empty where no real call has its numbers: a quantized width that is not whole blocks, or a prompt the 8-bit tiles leave to the rows or split.
+inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
+    const uint32_t t = uint32_t(c.types[0]);
+    const bool marked = c.layout != 0;
+    const size_t rows = c.rows, nin = c.nin, nout = c.nout, compute_units = h.caps.compute_units;
+    const auto splits = [&] { return backend::split_blocks(h.profile, h.caps, (nout + 63) / 64 * ((std::min<size_t>(rows, 512) + 63) / 64), nin / 32) < nin / 32; };
+    switch (op) {
+        case Op::rows_place: return product(g, t, nin, c.flags ? nout * compute_units / 60 : nout, 1, 1, t == quant::GGML_TYPE_Q8_0 ? Dtype::f16 : Dtype::int8, false);
+        case Op::rows_staged: return product(g, t, nin, nout, rows, 1, Dtype::f32, false);
+        case Op::prompt_tile: return nin % 256 || rows < 16 || splits() ? Floats{} : product(g, t, nin, nout, rows, rows, Dtype::int8, marked);
+        case Op::repack: return t == quant::GGML_TYPE_F32 ? step(g, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, 1, nin, 64, 8, 256, true) : product(g, t, nin, rows, 1, 1, Dtype::int8, true);
+        case Op::moe_route: return step(g, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, rows, nin, 64, 8, nout, marked);
+        case Op::moe_up: return step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, 64, false);
+        case Op::moe_down: return step(g, t, t, t, rows, nout, nin, c.cols, 64, false);
+        case Op::moe_grouped: {
+            // The route's build over the BF16 copies of a marked router of 256 experts and its row gate runs too.
+            Floats all = step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, 64, false);
+            append(all, step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, gpu_plan::kRouteBF16Experts, true));
+            return all;
+        }
+        case Op::attention_tile: return attention(g, nin);
+        case Op::hyper_mix: return nout % 32 ? Floats{} : hyper(g, rows, nin, nout, c.cols, false);
+        case Op::hyper_join: return hyper(g, rows, nin, nout, c.cols, true);
+        case Op::select_kv: return select(g);
+        case Op::index_scores: return scores(g, nin, (c.flags & gpu_plan::kFp4Keys) != 0);
+        case Op::dense_columns: {
+            // Few outputs take the 16-column build and many its four-row form, so both chunked kernels run.
+            Floats all = product(g, quant::GGML_TYPE_Q8_0, 512, 256, c.cols, 1, Dtype::int8, false);
+            append(all, product(g, quant::GGML_TYPE_Q8_0, 512, 256 * compute_units, c.cols, 1, Dtype::int8, false));
+            return all;
+        }
+        case Op::dense_group: return group(g, t, nin, nout);
+        case Op::routed_rows: return experts_sum(g, t, nin, nout, rows);
+        default: return {};
+    }
+}
+
+// Holds each row of the family's bits to its twin; `every` requires each of them and each kernel it launches to have run, and elsewhere the rows that did not are printed.
+inline void check(Backend& g, const Hooks& h, bool every, const twin_checks::Require& require) {
+    size_t rows = 0, ran = 0, calls = 0, others = 0;
+    std::set<std::string> kernels;
+    std::string idle;
+    g.set_run_dtype(Dtype::int8, true);
+    for (const twin_checks::FastPath& f : twin_checks::fast_paths()) {
+        const std::string id = twin_checks::rule_id(f.op, f.rule);
+        const gpu_plan::Row* row = h.row(f.op, f.rule);
+        require(row != nullptr, id + ": a listed row is the plan's");
+        if (!row) continue;
+        if (row->tier != gpu_plan::Tier::bits) {
+            ++others;
+            continue;
+        }
+        ++rows;
+        std::set<std::string> own, generic_ran;
+        for (const Call& c : f.inside) {
+            const std::string at = id + " at " + std::to_string(c.rows) + " x " + std::to_string(c.nin) + " -> " + std::to_string(c.nout) + ", " + std::to_string(c.cols) + " columns";
+            const auto arm = [&](bool generic, std::map<std::string, size_t>& rules, std::map<std::string, size_t>& paths) {
+                g.generic_kernels(generic);
+                (void)h.rules(g), (void)h.paths(g), (void)h.launches(g);
+                const Floats v = run(g, f.op, c, h);
+                rules = h.rules(g), paths = h.paths(g);
+                return v;
+            };
+            std::map<std::string, size_t> rules[2], paths[2];
+            const Floats fast = arm(false, rules[0], paths[0]);
+            if (fast.empty()) continue;
+            const Floats twin = arm(true, rules[1], paths[1]);
+            for (const auto& [k, n] : h.launches(g)) generic_ran.insert(k);
+            ++calls;
+            for (const auto& [p, n] : paths[0])
+                if (n && p.rfind(id + " ", 0) == 0) own.insert(p.substr(id.size() + 1));
+            require(!every || rules[0].count(id), at + ": the row takes the call by default");
+            require(rules[1].empty(), at + ": no row takes a call under the generic switch");
+            for (const auto& [p, n] : paths[1]) require(p.rfind("fallback ", 0) == 0, at + ": no launch records a row under the generic switch, not " + p);
+            size_t first = 0;
+            while (first < fast.size() && first < twin.size() && std::memcmp(&fast[first], &twin[first], 4) == 0) ++first;
+            require(first == fast.size() && first == twin.size(), at + ": the row gives its twin's bits; value " + std::to_string(first) + " of " + std::to_string(fast.size()) + " differs first");
+        }
+        for (const std::string& k : own) require(!generic_ran.count(k), id + ": the generic switch launches " + k + ", so the row's twin is itself");
+        size_t wanted = row->built != 0;
+        for (int i = 0; i < row->own && i < 8; ++i) wanted += row->need_kernels[i] != 0;
+        std::string names;
+        for (const std::string& k : own) names += " " + k;
+        require(!every || own.size() == wanted, id + " launches each of its " + std::to_string(wanted) + " kernels, ran" + names);
+        if (own.empty()) idle += " " + id;
+        else ++ran;
+        std::printf("plan twin %s:%s\n", id.c_str(), names.empty() ? " not run here" : names.c_str());
+        kernels.insert(own.begin(), own.end());
+    }
+    g.generic_kernels(false);
+    g.set_run_dtype(Dtype::f16, true);
+    std::printf("plan twins: %zu of the %zu rows of the family's bits ran, %zu kernels, over %zu calls, each held to the generic path's bits; %zu rows of another order have their own budgets%s%s\n", ran, rows, kernels.size(), calls, others,
+                idle.empty() ? "" : "; not run here:", idle.c_str());
+}
+}  // namespace plan_twins

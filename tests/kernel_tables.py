@@ -1,0 +1,287 @@
+"""The GPU backends' kernels as the source has them: what the device sources define, what the backend names, and which plan row, type family or base op owns each (docs/src/backends-gpu.md, Kernel selection).
+
+The `kernel` check of tests/dead_code.py and the page tools/kernel_guide.py writes read it; standard library only.
+"""
+import collections
+import os
+import re
+
+import common
+
+CORE = "src/backends/gpu/backend_core.hpp"
+PLAN = "src/backends/gpu/kernel_plan.hpp"
+DEVICE_DIR = "src/backends/gpu/kernels/"
+OPS = "tests/data/kernel_ops.txt"
+KERNEL = re.compile(r"__global__\s+void\b(?:[^;{}()]|\((?:[^()]|\([^()]*\))*\))*?\b(llmx_\w+)\s*\(")
+ASSEMBLED = re.compile(r"^\s*\.amdhsa_kernel\s+(\w+)", re.M)
+
+
+def call_args(text, at):
+    """The arguments of the call whose `(` is at `at`, split at its own commas, and the place past its `)`."""
+    depth, parts, start, i = 0, [], at + 1, at
+    while i < len(text):
+        c = text[i]
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+            if not depth:
+                parts.append(text[start:i].strip())
+                return parts, i + 1
+        elif c == "," and depth == 1:
+            parts.append(text[start:i].strip())
+            start = i + 1
+        i += 1
+    raise ValueError("an unclosed call: " + text[at:at + 60])
+
+
+def expand(text, macros, depth=0):
+    """`text` with the calls of `macros` written out, arguments pasted by ## as the preprocessor does."""
+    out, at = [], 0
+    for m in re.finditer(r"\bLLMX_\w+(?=\s*\()", text):
+        if m.start() < at or m.group() not in macros:
+            continue
+        args, end = call_args(text, text.index("(", m.end()))
+        params, body = macros[m.group()]
+        if params and params[-1] == "...":
+            n = len(params) - 1
+            args = args[:n] + [", ".join(args[n:])]
+        given = dict(zip([p if p != "..." else "__VA_ARGS__" for p in params], args))
+        if given:
+            body = re.sub(r"\b(%s)\b" % "|".join(map(re.escape, given)), lambda a: given[a.group()], body)
+        out += [text[at:m.start()], expand(re.sub(r"\s*##\s*", "", body), macros, depth + 1) if depth < 8 else ""]
+        at = end
+    return "".join(out) + text[at:]
+
+
+def defined_kernels(code):
+    """The kernels one device source defines, each with the conditions its definition stands under; both arms of a condition count."""
+    macros, kernels, stack, chunk = {}, {}, [], []
+
+    def flush():
+        for name in KERNEL.findall(expand("\n".join(chunk), macros)):
+            kernels.setdefault(name, tuple(stack))
+        del chunk[:]
+
+    for line in re.sub(r"\\\r?\n", " ", code).split("\n"):
+        m = re.match(r"\s*#\s*(\w+)\s*(.*)", line)
+        if not m:
+            chunk.append(line)
+            continue
+        word, rest = m.group(1), m.group(2).strip()
+        if word == "define":
+            d = re.match(r"(LLMX_\w+)\(([^)]*)\)\s*(.*)", rest)
+            if d:
+                flush()
+                macros[d.group(1)] = ([p.strip() for p in d.group(2).split(",")], d.group(3))
+        elif word in ("if", "ifdef", "ifndef", "elif", "else", "endif"):
+            flush()
+            if word.startswith("if"):
+                stack.append({"if": "", "ifdef": "defined ", "ifndef": "not defined "}[word] + rest)
+            elif word == "endif":
+                stack.pop()
+            else:
+                stack[-1] = rest if word == "elif" else "not (%s)" % stack[-1]
+    flush()
+    return kernels
+
+
+def block(code, head, open_="{", close="}"):
+    """The text between the braces after `head`, and the place past them."""
+    start = code.index(head)
+    i = code.index(open_, start + len(head))
+    depth, j = 0, i
+    while True:
+        depth += (code[j] == open_) - (code[j] == close)
+        if not depth:
+            return code[i + 1:j], j + 1
+        j += 1
+
+
+class Tables:
+    """The backend's tables, read from the source."""
+
+    def __init__(self, texts):
+        raw = common.cpp_code(texts[CORE], keep_strings=True)
+        plan = common.cpp_code(texts[PLAN], keep_strings=True)
+        self.raw = raw
+        self.ids = [w for w in re.findall(r"\bk\w+", block(raw, "enum Kernel ")[0])]
+        assert self.ids.pop() == "kKernels", "the kernel enum ends in kKernels"
+        self.names = re.findall(r'"(\w+)"', block(raw, "kKernelNames[kKernels] = ")[0])
+        self.name = dict(zip(self.ids, self.names))
+        self.pos = {k: i for i, k in enumerate(self.ids)}
+        self.ops = re.findall(r'"(\w+)"', block(plan, "kOpNames[] = ")[0])
+        self.rows = self.read_rows()
+        self.families = self.read_families()
+
+    def kernel_ids(self, text):
+        return [k for k in re.findall(r"\bk[A-Z]\w*", text) if k in self.pos]
+
+    def read_rows(self):
+        """Each table's rows as {op, at, pick, fields}, in the order of `tables`."""
+        out = []
+        for op, table in re.findall(r"f\(gpu_plan::Op::(\w+), (k\w+)\)", block(self.raw, "static void tables(F&& f) ")[0]):
+            body = block(self.raw, "gpu_plan::Row %s[] = " % table)[0]
+            at = n = 0
+            while "{" in body[at:]:
+                at = body.index("{", at)
+                fields, at = call_args(body, at)
+                out.append({"op": op, "at": n, "table": table, "pick": fields[0].split("::")[-1], "fields": fields})
+                n += 1
+        for r in out:
+            f = r["fields"]
+            braces = lambda i: [a for a in call_args(f[i], 0)[0] if a] if i < len(f) and f[i].startswith("{") else []
+            r["types"], r["needs"], r["properties"] = braces(1), [re.match(r"k\w+", k).group() for k in braces(2) if k.startswith("k")], f[3]
+            r["flags"] = f[5]
+            r["spans"] = dict(zip(("rows", "nin", "nout", "cols", "weights", "outputs"), (braces(i) for i in range(6, 12))))
+            r["tier"] = f[12].split("::")[-1] if len(f) > 12 else "bits"
+            r["also"] = f[13].split("::")[-1] if len(f) > 13 and f[13] != "nullptr" else ""
+            r["layout"] = f[14].split("::")[-1] if len(f) > 14 else "0"
+            r["budget"] = f[15].split("::")[-1] if len(f) > 15 else "twin"
+            own = int(f[16]) if len(f) > 16 else 8
+            r["own"] = r["needs"][:own]
+            built = re.match(r"(k\w+) \+ 1", f[17]) if len(f) > 17 else None
+            r["built"] = [built.group(1)] if built else []
+        return out
+
+    def read_families(self):
+        """The kernels of the type families: {id: (type or twin, part)}, from kTypes, the TwinKernels tables and the offsets their builders take."""
+        raw, found = self.raw, collections.OrderedDict()
+
+        def add(k, owner):
+            found.setdefault(k, owner)
+
+        after = lambda k, n: self.ids[self.pos[k] + n]
+        types = block(raw, "TypeKernels kTypes[] = ")[0]
+        at = 0
+        while "{" in types[at:]:
+            fields, at = call_args(types, types.index("{", at))
+            for part, f in zip(("type", "name", "exact", "rows", "embed", "routed", "twin", "cols", "half", "scaled", "outputs", "wide", "brain", "step_route", "staged"), fields):
+                if part == "staged":   # chosen by the plan's rows_staged rows
+                    continue
+                for k in self.kernel_ids(f):
+                    add(k, (fields[1].strip('"'), part))
+                    if part == "cols":
+                        add(after(k, 1), (fields[1].strip('"'), "cols, many rows"))
+        offsets = {name: 1 + max(map(int, re.findall(r"\bk\((\d+)(?: \+ b)?\)", block(raw, "constexpr auto %s = " % name)[0]))) for name in ("k_twins", "quarter_twins")}
+        offsets["quarter_twins"] += 2   # k(6 + b) for b to 2
+        statements = re.findall(r"static constexpr TwinKernels (k\w+ = .*?);\s*(?=static|//|$)", raw, re.S)
+        for s in statements:
+            twin = s.split(" ")[0]
+            for builder, first in re.findall(r"\b(k_twins|quarter_twins)\((?:k\w+, )?(k\w+)", s):
+                for i in range(offsets[builder]):
+                    add(after(first, i), (self.name[first], builder))
+            for k in self.kernel_ids(s):
+                add(k, (twin, "twins"))
+        # The builds a family's call takes from an id by arithmetic: a gate and up's wide build, the _c2 and _c4 builds of both, and the route's build for each pair of exact decoders.
+        for k in list(found):
+            if k.startswith("kMoeStep"):
+                for x in (k + "W", k + "C2", k + "C4", k + "WC2", k + "WC4"):
+                    if x in self.pos:
+                        add(x, (found[k][0], "step build"))
+        route = self.pos["kMoeStepRoute"]
+        for k in self.ids[route:route + 9]:
+            add(k, ("route decoders", "step_route"))
+        return found
+
+
+OPS_KINDS = ("base", "form", "family", "op", "pick", "rule", "flag")
+
+
+def names_of(pattern):
+    """A pattern's names: each {a,b} as each of its alternatives."""
+    m = re.search(r"\{([^{}]*)\}", pattern)
+    if not m:
+        return [pattern]
+    return [n for part in m.group(1).split(",") for n in names_of(pattern[:m.start()] + part + pattern[m.end():])]
+
+
+def source(texts, path):
+    """A file of the tree that read_tree gives no text of, as the test data and the assembled kernels, or a planted copy of it."""
+    if path in texts:
+        return texts[path]
+    with open(os.path.join(common.ROOT, path), encoding="utf-8") as f:
+        return f.read()
+
+
+def read_ops(texts):
+    """The lines of tests/data/kernel_ops.txt as {kind: [(name, words, [names or patterns])]}."""
+    out = {k: [] for k in OPS_KINDS}
+    for line in source(texts, OPS).split("\n"):
+        if line.strip() and not line.startswith("#"):
+            kind, name, words, kernels = ([p.strip() for p in line.split("|")] + [""])[:4]
+            assert kind in out, "%s: unknown kind %s" % (OPS, kind)
+            out[kind].append((name, words, kernels if kind == "op" else kernels.split()))
+    return out
+
+
+def built_sources(texts):
+    """The device sources CMake compiles: the portable kernels by their stems and the assembled ones by name."""
+    cmake = texts["CMakeLists.txt"]
+    stems = re.search(r"set\(LLMX_ROCM_KERNELS ([^)]*)\)", cmake).group(1).split()
+    return [DEVICE_DIR + s + ".gpu" for s in stems] + [
+        (DEVICE_DIR if top == "LLMX_GPU_KERNEL_DIR" else "") + rest for top, rest in re.findall(r"set\(source \$\{(\w+)\}/([\w/]+\.s)\)", cmake)]
+
+
+def all_defined(texts):
+    """{kernel: (file, the conditions it is compiled under)} over every device source, an assembled kernel's being its one target."""
+    out = {}
+    for p in built_sources(texts):
+        if p.endswith(".s"):
+            out.update((k, (p, ("assembled",))) for k in ASSEMBLED.findall(source(texts, p)))
+        else:
+            out.update((k, (p, cond)) for k, cond in defined_kernels(common.cpp_code(texts[p])).items())
+    return out
+
+
+# The conditions that leave a kernel to gfx906 alone: its target macro, the 16-bit dot's module and the assembler's target.
+ONE_CARD = {"defined(__gfx906__)", "defined LLMX_DOT16", "defined(__gfx906__) && defined(LLMX_DOT16)", "assembled"}
+
+
+class Kernels:
+    """The tables, the kernels the sources define and the words of tests/data/kernel_ops.txt, with what does not agree between them."""
+
+    def __init__(self, texts):
+        self.tables = t = Tables(texts)
+        self.defined = all_defined(texts)
+        self.ops = read_ops(texts)
+        self.types = [n[len("llmx_matmul_rows_"):] for n in t.names if n.startswith("llmx_matmul_rows_") and "staged" not in n]
+        self.row_owned = {t.name[k] for r in t.rows for k in r["needs"] + r["built"] if k in t.name}
+        self.family_owned = {t.name[k] for k in t.families}
+
+    def family_names(self, pattern):
+        """The family kernels a pattern names, <t> being any weight type, as [(kernel, type)]."""
+        return [(n.replace("<t>", w), w) for n in names_of(pattern) for w in (self.types if "<t>" in n else [""]) if n.replace("<t>", w) in self.family_owned]
+
+    def problems(self):
+        """[(file, name, why)]: kernels without an owner, owners without their kernel, and rows or families without their words."""
+        t, out = self.tables, []
+        for n, (path, _) in self.defined.items():
+            if n not in t.names:
+                out.append((path, n, "a kernel the source defines and kKernelNames does not name, so nothing launches it"))
+        for n in t.names:
+            if n not in self.defined:
+                out.append((CORE, n, "kKernelNames names it and no device source defines it"))
+        listed = {}
+        for kind in ("base", "form"):
+            for op, _, patterns in self.ops[kind]:
+                for n in (n for p in patterns for n in names_of(p)):
+                    listed[n] = kind
+                    if n not in t.names:
+                        out.append((OPS, n, "a %s line names it and kKernelNames does not" % kind))
+                    elif n in self.row_owned or n in self.family_owned:
+                        out.append((OPS, n, "a %s line names it and a plan row or a type family owns it" % kind))
+                    elif ONE_CARD & set(self.defined.get(n, ("", ()))[1]):
+                        out.append((OPS, n, "a %s line names a kernel only gfx906 has, which takes a row of the kernel plan" % kind))
+        for n in t.names:
+            if n not in listed and n not in self.row_owned and n not in self.family_owned:
+                out.append((CORE, n, "no plan row, type family or base op owns it: a faster kernel takes a row of the kernel plan, an op's own kernel a line of " + OPS))
+        told = {n for _, _, patterns in self.ops["family"] for p in patterns for n, _ in self.family_names(p)}
+        out += [(OPS, n, "a type family's kernel no family line describes") for n in sorted(self.family_owned - told)]
+        words = {kind: {name for name, _, _ in self.ops[kind]} for kind in ("op", "pick", "rule", "flag")}
+        for r in t.rows:
+            at = "%s:%d" % (r["op"], r["at"])
+            out += [(CORE, "%s %s" % (at, k), "the row names a kernel the backend has not") for k in r["needs"] + r["built"] if k not in t.name]
+            needed = {"op": [r["op"]], "pick": [r["pick"]], "rule": [r["also"]] if r["also"] else [], "flag": re.findall(r"k[A-Z]\w*", r["flags"])}
+            out += [(OPS, "%s %s" % (kind, w), "row %s has no words for it" % at) for kind in needed for w in needed[kind] if w not in words[kind]]
+        return out

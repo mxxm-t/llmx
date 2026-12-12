@@ -244,6 +244,7 @@ A part allocates nothing. Every buffer a pass uses (arena slots, expert windows,
 4. The CPU ops the math needs, each with a unit test against a reference written from the math.
 5. The math on the CPU, gated on the tiny fixture, then on the smallest released model that fits the host.
 6. The Vulkan ops, then device identity and speed on the platforms where the model fits.
+   A faster ROCm or CUDA kernel for one of its shapes is a row of the kernel plan with its call in the fast-path list (`docs/src/backends-gpu.md`, Kernel selection), never a branch on the architecture.
 7. Serving, when the architecture needs more of the scheduler than dense models do.
 
 ## Gates

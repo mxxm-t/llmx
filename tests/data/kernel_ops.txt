@@ -1,0 +1,161 @@
+# The GPU backends' kernels in plain words, read by the dead-code component's `kernel` check and by tools/kernel_guide.py, which writes docs/KERNELS.md.
+# kind | name | words | kernels; {a,b} in a kernel's name stands for each alternative, an empty one included, and <t> for a weight type.
+#
+# base    an op's own kernel, without which the op has none, with what it does.
+# form    another kernel of the op with the same results, picked in the backend's code by shape or device numbers, with when.
+# family  a kernel each weight type's table names (kTypes, TwinKernels), with when; <t> is the type.
+# op, pick, rule, flag   the words of the kernel plan's ops (with what a row's spans measure), picks, further rules and call flags.
+#
+# A new kernel that replaces a generic one for speed is a row of the kernel plan (docs/src/backends-gpu.md, Kernel selection), not a `form` line here.
+
+op | rows_place | Matrix product of one decode row | nin=input width, nout=output width, weights=matrix values
+op | rows_staged | Matrix product of exact (unquantized) weights, several rows | rows=input rows, nin=input width, nout=output width, outputs=outputs times rows
+op | prompt_tile | Matrix product of prompt rows | rows=input rows, nin=input width, nout=output width, cols=matrices in the call, weights=matrix values, outputs=outputs times rows
+op | repack | Rewriting a matrix when the model loads | rows=matrix rows, nin=matrix width
+op | moe_route | MoE step: router scores and the shared expert's gate | rows=input rows, nin=input width, nout=experts
+op | moe_up | MoE step: the experts' gate and up products | rows=input rows, nin=input width, nout=feed-forward width
+op | moe_down | MoE step: the experts' down product and the weighted sum | rows=input rows, nin=feed-forward width, nout=output width, cols=experts picked a row
+op | moe_grouped | MoE step of several rows, grouped by expert | rows=input rows, nin=input width, nout=feed-forward width
+op | attention_tile | Prompt attention | nin=head width
+op | hyper_mix | Hyper-connection mix around a block | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
+op | hyper_join | Hyper-connection mix that also adds the block before it | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
+op | select_kv | Picking the best-scored key blocks for indexed attention |
+op | index_scores | Scoring cached positions for indexed attention | rows=input rows, nin=key width
+op | dense_columns | Q8_0 matrix product of many input rows | cols=input rows
+op | dense_group | Up to three matrices that read the same input | rows=input rows
+op | attention_lanes | Decode attention with relative positions |
+op | prompt_stand_in | Prompt rows of BF16 weights |
+op | routed_rows | Expert product of generated rows | rows=picked experts, nin=input width, nout=output width
+
+pick | q4_k_place | decodes the file's rows where they lie
+pick | q8_walk1 | four output rows a wave, each read in one pass
+pick | q8_row_wave | a whole wave for each output row
+pick | staged_f32 | loads the weights through shared memory in stages
+pick | staged_bf16 | 12 outputs by 8 input rows a block, without waiting between its threads
+pick | set_tile | handwritten gfx906 assembly for Q4_K prompts
+pick | lt8_repack | rewrites Q4_K into the lt8 layout, 8 rows a record, with the kernels that read it
+pick | bf16_copy | keeps an exact BF16 copy beside F32 router weights
+pick | route_bf16 | reads the router's exact BF16 copies
+pick | moe_route_j4 | one row over 256 experts without a row loop
+pick | moe_up_q8n | reads a row's 64 blocks in one load, two rows a wave
+pick | moe_down_rows1 | one lane group a row
+pick | moe_down_q8p16 | 16 lanes a picked expert
+pick | moe_grouped_q8 | reads each expert's weights once for all rows that picked it
+pick | attention_tile256_gfx906 | handwritten gfx906 assembly for 256-wide heads
+pick | hc_mix_q8 | one launch for the whole mix of one row
+pick | hc_mix_q8c | one launch for the mix of 2 to 8 rows
+pick | hc_wide_q8 | four launches, each over every row
+pick | hc_join_q8 | the mix with the pending add in its first blocks
+pick | select_coop | several blocks share one row's selection
+pick | index_tile | scores a tile of rows and positions together
+pick | index_int_tile | scores 4-bit keys with the integer dot
+pick | columns_wide | every group of 16 input rows in one launch
+pick | group_bf16 | all the matrices in one launch
+pick | rel_lanes_wide | attention lanes over 512 threads, sums in another order
+pick | wide_stand_in | the F32 prompt tile in place of a 16-bit tile
+pick | q8_routed_short | each half of a wave gives one output row
+
+rule | hc_grid | the mix's blocks fit on the card at once |
+rule | hc_join_grid | the mix's blocks fit on the card at once and the width is a multiple of 256 |
+rule | lt8_whole | whole groups of 8 rows and a width that is a multiple of 1024 |
+rule | route_copy_rows | a router of 256 experts or a one-row gate |
+flag | kInt8 | at --dtype int8 |
+flag | kTypedShared | a shared expert of the experts' own type |
+flag | kInject | the mix has an inject matrix |
+flag | kFp4Keys | keys stored in 4-bit floats |
+flag | kManyOutputs | enough outputs to fill the card (7680 on a 60-unit MI50) |
+flag | kFewOutputs | at most 8 outputs for each of the card's compute units |
+
+family | Matrix product, exact | one input row, the weights decoded exactly and summed in F32 | llmx_matmul_<t>
+family | Matrix product, exact | several input rows, the same sums | llmx_matmul_rows_<t>
+family | Matrix product, exact | a few or many input rows of unquantized weights, a column a row | llmx_matmul_cols_{few,many}_<t>
+family | Matrix product, exact | prompt rows of unquantized weights | llmx_<t>_tile
+family | Matrix product, exact | BF16 prompt rows on an F32 tile, where the plan's stand-in row allows it | llmx_<t>_tile_wide
+family | Matrix product, exact | BF16 prompt rows at --dtype bf16 | llmx_<t>_tile_bf16
+family | Token embedding | a token's row of an F32 table | llmx_gather
+family | Token embedding | a token's row of a table in the type | llmx_gather_<t>
+family | Expert product, exact | each input row through its own expert, summed in F32 | llmx_routed_<t>
+family | Matrix product of generated rows | 1, 2, 4, 8 or 16 input rows, activations in 16-bit integer blocks | llmx_<t>_rows16_{1,2,4,8,16}
+family | Matrix product of generated rows | 1, 2, 4, 8 or 16 input rows, activations in 8-bit integer blocks | llmx_<t>_rows8_{1,2,4,8,16}
+family | Matrix product of generated rows | 8-bit Q8_0 rows with an even number of blocks, two lanes a block | llmx_<t>_half8_{1,2,4,8,16}
+family | Matrix product of generated rows | calls with enough output rows to give a wave four of them (_r4) | llmx_<t>_rows{16,8}_{2,4,8}_r4 llmx_<t>_half8_{2,4,8,16}_r4
+family | Matrix product of generated rows | 16-bit rows of 32-value types, four lanes a block where that fills the wave better | llmx_<t>_quarter_rows16_{1,2,4,8,16}
+family | Matrix product of prompt rows | prompts from about 32 rows on, activations in 16-bit or 8-bit integer blocks | llmx_<t>_tile{16,8}
+family | Matrix product of prompt rows | the same with 128 outputs a block, on large matrices | llmx_<t>_tile{16,8}_tall
+family | Matrix product of prompt rows | 128 outputs by 128 rows, calls of more than 64 rows | llmx_<t>_tile8_square
+family | Expert product, generated rows | each input row through its own expert, one entry at a time | llmx_<t>_routed{16,8} llmx_<t>_routed_half8 llmx_<t>_quarter_routed16
+family | Expert product, generated rows | 2, 4 or 8 input rows that picked the same expert read its weights once | llmx_<t>_routed{16,8}_g{2,4,8} llmx_<t>_routed_half8_g{2,4,8} llmx_<t>_quarter_routed16_g{2,4,8}
+family | Expert product, prompt rows | experts picked by more than 32 rows | llmx_<t>_routed_tile{16,8}
+family | Expert product, prompt rows | experts picked by 17 to 32 rows | llmx_<t>_routed_mid{16,8} llmx_<t>_routed_stream32_8
+family | Expert product, prompt rows | experts picked by 9 to 16 rows | llmx_<t>_routed_narrow16 llmx_<t>_routed_stream16_8
+family | Expert product, prompt rows | experts picked by only a few rows | llmx_<t>_routed_thin16 llmx_<t>_routed_stream8 llmx_<t>_routed_stream16
+family | MoE step in three launches | router scores and the shared expert's gate, a build for each pair of F32, F16 and BF16 | llmx_moe_step_route llmx_moe_step_route_{f32,f16,bf16}_{f16,bf16} llmx_moe_step_route_{f16,bf16}_f32
+family | MoE step in three launches | the experts' gate and up products; _c2 and _c4 split a wider row in 2 or 4 sums, _w runs wider blocks on a large launch | llmx_moe_step_up_<t>{,_c2,_c4}{,_w}
+family | MoE step in three launches | the experts' down product and the weighted sum | llmx_moe_step_down_<t>{,_c2,_c4}
+family | MoE step in three launches | the same two at 16-bit activations | llmx_moe_step_up_<t>16{,_c2,_c4}{,_w} llmx_moe_step_down_<t>16{,_c2,_c4}
+
+base | Adding, copying and scaling values | adds one buffer to another, copies bytes, copies or adds rows, adds a bias | llmx_add llmx_copy llmx_copy_rows llmx_add_bias
+base | Activation functions and gates | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap and tanh gates | llmx_silu_mul llmx_gelu llmx_sigmoid_mul llmx_silu_scaled llmx_softcap llmx_tanh_gate_mix llmx_tanh_gate_add llmx_sigmoid_gate_rows
+base | Norms | RMS norm, layer norm, unit length and norm clipping, for any width | llmx_rms_norm_rows llmx_layer_norm_rows llmx_unit_rows llmx_l2_clip llmx_group_rms_norm llmx_gated_rms_norm
+form | Norms | widths of 16 or 32 values a thread | llmx_rms_norm_{16,32} llmx_tanh_norm_16
+form | Norms | many short heads share a block | llmx_l2_clip_lanes
+form | Norms | the norm also mixes or gates its input, in one launch | llmx_normed_gate_mix{,_twin16,_twin8} llmx_query_mix_norm
+base | Rounding activations to integer blocks | a row's values to 16-bit or 8-bit blocks (its twin), which the quantized products read; _major writes them in the prompt tile's order | llmx_twin{16,8}{,_major}
+base | Rounding activations to integer blocks | a row's values to BF16 for the CUDA tensor cores | llmx_twin_bf16
+form | Rounding activations to integer blocks | the norm or SiLU that makes the values writes the blocks too, saving a launch | llmx_silu_mul_twin{16,8}{,_major} llmx_rms_norm_{16,32}_twin{16,8}{,_major} llmx_rms_norm_row64_twin{16,8}{,_major} llmx_tanh_norm_16_twin{16,8}
+base | Matrix products | adds the parts of a prompt product that was split along its width | llmx_tile_reduce
+base | Matrix products | scores given token ids against the output matrix | llmx_matmul_at_ids
+form | Matrix products | up to three F32 matrices that read one row | llmx_matmul_group_f32
+form | Matrix products | an F32 matrix of a normed row, norm and product in one launch | llmx_matmul_normed_f32
+form | Matrix products | F32 prompt rows whose input is a gated mix, formed as it is loaded | llmx_f32_tile_mix
+form | Matrix products | BF16 rows at --dtype bf16 on the tensor cores, by input rows | llmx_bf16_cols1{,_half} llmx_bf16_cols{2,4}{,_wide}
+form | Matrix products | one input row of Q8_0 at --dtype int8, by the matrix's width: narrow rows two a wave (1p), rows under two spans in single steps (s1), many output rows two a wave (r2) | llmx_q8_0_half8_1{p,r2,s1,r2s1,r2s4}
+form | Matrix products | one input row of Q8_0 at --dtype int8, 2 to 9 spans of blocks wide, every load issued at once | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}
+form | Matrix products | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}
+form | Matrix products | the same for two calls, or a list of up to four, in one launch | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,list}
+form | Matrix products | 9 to 15 input rows of Q8_0 at --dtype int8; 9 and 10 take the 11-row build | llmx_q8_0_half8_{11,12,13,14,15}
+form | Matrix products | one input row of Q8_0 at 16 bits whose width takes 2, 3 or 5 passes, on calls with many output rows | llmx_q8_0_rows16_1_walk{2,3,5}
+form | Matrix products | two calls of one input row of 16-bit Q8_0 in one launch | llmx_q8_0_rows16_1_pair llmx_q8_0_rows16_1_walk{2,3,5}_pair
+form | Matrix products | one input row of Q8_0 whose result also goes through a ring convolution | llmx_q8_0_rows{16,8}_1_conv
+form | Matrix products | one input row of MXFP4, narrow rows four a wave, dense or through experts | llmx_mxfp4_quad_rows8_1 llmx_mxfp4_quad_routed8
+base | Rotary positions | norm and rotary position of heads, with the variants a model's rope needs | llmx_norm_rope llmx_norm_rope_streams llmx_norm_rope_form
+form | Rotary positions | the same with the write into the cache, in one launch | llmx_norm_rope_kv llmx_norm_rope_kv_aux
+base | KV cache | writes keys and values into the cache in its type; pools and packs the index rows beside them | llmx_kv_write llmx_pool_write llmx_compress_pool llmx_model_format_qdq
+base | Attention | prompt attention for any head width, and the sum of a long history's parts | llmx_attention_chunk llmx_attention_merge
+form | Attention | prompt rows in tiles, 128-wide or 256-wide heads; _h reads an f16 cache, 64 is a vision encoder's | llmx_attention_tile{,256}{,_h} llmx_attention_tile64
+form | Attention | one decode row a head, 128-wide or 256-wide heads; _major also writes the next product's integer blocks | llmx_attention_vec{,256}{,_major} llmx_attention_vec_merge{,256}{,_major}
+form | Attention | caches whose model keeps only a window of positions | llmx_attention_chunk_window llmx_attention_vec{,256}_window
+form | Attention | a gated layer's decode row in one launch; shared reads the keys once for several heads on a long history | llmx_attention_gated256 llmx_attention_gated_merge256 llmx_attention_gated_shared256
+base | Attention with relative positions | a row over a part of the keys, and the write of its results | llmx_attention_rel_sink llmx_rel_sink_store
+form | Attention with relative positions | decode rows, several parts of the keys a block; _g3 and _g4 by the query heads that share keys | llmx_attention_rel_lanes_g{3,4}
+form | Attention with relative positions | prompt rows in tiles; _g3 where three query heads share keys | llmx_attention_rel_tile{,_g3}
+form | Attention with relative positions | decode rows with extra score terms, by query heads that share keys, head width and block size | llmx_attention_terms_g1 llmx_attention_terms_g3{,_512} llmx_attention_terms256_g1
+base | Sparse attention | attention over the key blocks a row selected, and the sum of its parts | llmx_sparse_attention_chunk llmx_sparse_attention_merge
+form | Sparse attention | one decode row a head; _g4 where four heads share keys, _gated applies the output gate | llmx_sparse_attention_vec{,256} llmx_sparse_attention_vec_merge{,256}{,_gated} llmx_sparse_attention_vec_g4 llmx_sparse_attention_vec256_g4{,_phased}
+form | Sparse attention | a few rows, scores then values in two launches; the number is the heads a block and the card's units choose it, _terms where the model adds score terms | llmx_sparse_scores_few{2,4,8,16,32}{,_terms} llmx_sparse_values_few{2,4,8,16,16x2}{,_terms}
+form | Sparse attention | 8 rows or more in tiles, 32 from larger calls | llmx_sparse_{scores,values}_tile{,32}{,_terms}
+base | Indexed attention: choosing positions | pools the index, scores its groups for a row and picks the best ones | llmx_kv_index_pool llmx_kv_index_scores llmx_kv_index_select llmx_kv_index_all llmx_indexer_scores llmx_raw_index_scores llmx_topk_rows
+form | Indexed attention: choosing positions | prompt rows score in tiles, and long histories select with a wider block | llmx_kv_index_scores_tile llmx_kv_index_select_wide
+base | Linear attention (gated delta) | the recurrent state's update and read | llmx_gated_delta_rule
+form | Linear attention (gated delta) | calls of a few rows | llmx_gated_delta_rule_short
+form | Linear attention (gated delta) | the whole step, norms and gates included, in one launch; split for several rows of one sequence, row for one row each of many | llmx_delta_step{,_split,_row}
+base | Convolutions over past rows | causal convolutions with SiLU, dilated ones and the ring that holds past rows | llmx_causal_conv_silu llmx_dilated_conv_silu_add llmx_conv_ring
+form | Convolutions over past rows | the ring split by rows, or joined with the sum or the mix beside it | llmx_conv_ring_parts llmx_conv_ring_sum llmx_conv_ring_mix4
+base | MoE: routing and combining | picks each row's experts, groups rows by expert and adds the picked experts' results | llmx_moe_route llmx_moe_group llmx_moe_combine llmx_route_biased
+form | MoE: routing and combining | the combine four values a thread, and the router with its norm in one launch | llmx_moe_combine4 llmx_route_step_{f32,bf16}
+form | Expert product, generated rows | 16-bit Q8_0 experts whose width takes 2, 3 or 5 passes | llmx_q8_0_routed16_walk{2,3,5}
+form | Expert product, generated rows | the product also adds into its result, and with _conv runs the ring convolution after it | llmx_q8_0_routed16_walk{2,3,5}_add{,_conv} llmx_q8_0_routed_half8_walk_add{,_conv}
+form | Expert product, generated rows | the gate and up products with their activation in one launch | llmx_q8_0_routed16_walk{3,5}_glu llmx_q8_0_routed_half8_walk3_glu
+form | Expert product, generated rows | 8-bit Q8_0 experts with short rows | llmx_q8_0_routed_half8s1
+base | Experts streamed from the host | marks the experts a step needs, gives them slots, copies them in and opens each round | llmx_expert_mark llmx_expert_wave llmx_expert_pull llmx_expert_round
+form | Experts streamed from the host | one generated row whose experts are all in slots takes their slots in one launch, without the marks and rounds | llmx_expert_look
+base | Hyper-connections | the streams' sum, inject, expand and coefficient steps on their own | llmx_mix_streams llmx_inject_streams llmx_hc_coeffs_collapse llmx_hc_expand
+form | Hyper-connections | the whole mix of one row, or of up to 8 rows, in one launch, by the mix matrices' type | llmx_hc_mix{,8}{,_q4_k,_q4_k16}
+form | Hyper-connections | the mix with the pending add in its first blocks, Q4_K matrices | llmx_hc_join_q4_k{,16}
+form | Hyper-connections | the mix that also takes a tensor group's sum: any rows, several rows, one row | llmx_hc_entry{,_rows,_row}
+base | Mixing rows by weights | weighted sums of table rows or of a layer's earlier outputs, and a gate by signed root | llmx_mix_rows llmx_query_mix llmx_tap_weighted_rows llmx_signed_sqrt_gate
+form | Mixing rows by weights | at most four items a row, or one launch a row count of 1 to 5 items | llmx_query_mix4 llmx_query_mix_rows{1,2,3,4,5}
+base | Choosing the next token on the card | the largest value of each row, in slices or across a tensor group, and a drafter's walk | llmx_argmax_slices llmx_argmax_merge llmx_argmax_part llmx_argmax_pick llmx_chain_pick
+base | Sums across a tensor group's cards | each card sends its part to the others and adds theirs; the form with the best timing for the size is chosen at start | llmx_group_sum llmx_group_push llmx_group_take llmx_group_chain llmx_group_shares llmx_group_copies
+form | Sums across a tensor group's cards | the sum and the next norm, with its integer blocks, in one launch | llmx_group_sum_norm{16,8}
+base | Sums across a tensor group's cards | prepares the buffers and checks how the card adds | llmx_group_arm llmx_group_add_check

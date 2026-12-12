@@ -25,7 +25,10 @@ constexpr size_t kRuleRows = 8;
 enum class Pick : uint8_t {
     family,
     q4_k_place,
+    q8_walk1,
+    q8_row_wave,
     staged_f32,
+    staged_bf16,
     set_tile,
     lt8_repack,
     bf16_copy,
@@ -56,7 +59,8 @@ enum class Budget : uint8_t { twin, wide_tile, by_hand };
 // What a row needs of the backend, constant once it is built.
 enum : uint8_t { kWave64 = 1, kDotModule = 2, kTileModule = 4, kSetModule = 8 };
 // What a call says of itself beyond its spans.
-enum : uint8_t { kInt8 = 1, kTypedShared = 2, kInject = 4, kFp4Keys = 8 };
+// A decode row's outputs are many where at four a wave they give each compute unit the profile's row_walk_waves_per_cu waves, and few at 8 a compute unit or less.
+enum : uint8_t { kInt8 = 1, kTypedShared = 2, kInject = 4, kFp4Keys = 8, kManyOutputs = 16, kFewOutputs = 32 };
 // A type a row does not read, and the type of a call's weights that differ among themselves.
 constexpr int kAnyType = -1, kMixedTypes = -2;
 

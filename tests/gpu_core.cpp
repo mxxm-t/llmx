@@ -44,6 +44,7 @@ struct GroupLaunch {
 // What the fake has handed out and not yet taken back, each kind counted, and calls a test makes fail.
 struct FakeState {
     std::atomic<long> memory{0}, mallocs{0}, host{0}, streams{0}, events{0}, modules{0}, launches{0}, runs{0};
+    std::atomic<long> event_queries{0}, event_syncs{0}, not_ready_left{0};
     std::atomic<bool> refuse_malloc{false}, refuse_elapsed{false}, refuse_launch{false}, no_binary{false}, no_tile{false};
     // Pinned blocks of the argument ring's size placed end to end in one arena, as a driver may place them, and a copy refused if it spans two, as CUDA refuses it.
     bool pinned_end_to_end = false;
@@ -408,12 +409,17 @@ struct FakeApi {
         return kSuccess;
     }
     static Error event_query(Event e) {
+        ++fake.event_queries;
         if (e->stream && e->stream == fake.dead) return kRefused;
         if (e->stream && e->stream == fake.stalled) return kNotReady;
+        for (long n = fake.not_ready_left.load(); n > 0; ) {
+            if (fake.not_ready_left.compare_exchange_weak(n, n - 1)) return kNotReady;
+        }
         if (fake.deferred) pump();
         return e->done() ? kSuccess : kNotReady;
     }
     static Error event_sync(Event e) {
+        ++fake.event_syncs;
         if (e->stream && e->stream == fake.dead) return kRefused;
         if (fake.deferred && !pump_until([&] { return e->done(); })) return kRefused;
         return kSuccess;
@@ -1717,5 +1723,70 @@ int main(int argc, char** argv) {
     fake.no_binary = false;
     require(refusal.find("fake: ") == 0 && refusal.find("fake9") != std::string::npos && refusal.find("FAKE_ARCHS") != std::string::npos,
             "a device the modules hold no code object for is refused naming its architecture and the build option");
+    // Wait uses event_sync without an expert ring and polls event_query once an expert ring is active.
+    {
+        auto core_p = make_core();
+        Backend& b = *core_p;
+        fake.event_syncs = 0;
+        fake.event_queries = 0;
+        fake.not_ready_left = 0;
+        b.wait(b.submit());
+        require(fake.event_syncs.load() == 1 && fake.event_queries.load() == 0,
+                "wait without an expert ring calls event_sync directly");
+
+        const size_t nin = 32, ff = 32, ne = 2, slots = 2, k = 1, rows = 1;
+        const size_t stride = quant::row_bytes(quant::GGML_TYPE_F32, nin, ff);
+        std::vector<uint8_t> host_e(ne * stride, 0);
+        ExpertSlots es{};
+        es.n_expert = ne;
+        es.slots = slots;
+        BufferPtr state_b = b.alloc(es.words() * sizeof(uint32_t), Memory::device);
+        BufferPtr dst_g = b.alloc(slots * stride, Memory::device);
+        BufferPtr dst_u = b.alloc(slots * stride, Memory::device);
+        BufferPtr dst_d = b.alloc(slots * stride, Memory::device);
+        BufferPtr w_r = b.alloc(quant::row_bytes(quant::GGML_TYPE_F32, nin, ne), Memory::device);
+        BufferPtr h_b = b.alloc(rows * nin * sizeof(float), Memory::device);
+        BufferPtr y_b = b.alloc(rows * nin * sizeof(float), Memory::device);
+        BufferPtr r_out = b.alloc(rows * ne * sizeof(float), Memory::device);
+        BufferPtr g_out = b.alloc(rows * k * ff * sizeof(float), Memory::device);
+        BufferPtr u_out = b.alloc(rows * k * ff * sizeof(float), Memory::device);
+        BufferPtr act_b = b.alloc(rows * k * ff * sizeof(float), Memory::device);
+        BufferPtr ids_b = b.alloc(rows * k * sizeof(uint32_t), Memory::device);
+        BufferPtr wts_b = b.alloc(rows * k * sizeof(float), Memory::device);
+        es.state_owner = state_b;
+        es.state = {state_b.get(), 0};
+        es.stack[0].dst = dst_g.get(); es.stack[0].host = host_e.data(); es.stack[0].stride = stride;
+        es.stack[1].dst = dst_u.get(); es.stack[1].host = host_e.data(); es.stack[1].stride = stride;
+        es.stack[2].dst = dst_d.get(); es.stack[2].host = host_e.data(); es.stack[2].stride = stride;
+        std::vector<RowRun> scratch;
+        MoeStep step{};
+        step.router.weight = WeightView{quant::GGML_TYPE_F32, {w_r.get(), 0}};
+        step.router.out = {r_out.get(), 0};
+        step.router.rows = ne;
+        step.gate.weight = WeightView{quant::GGML_TYPE_F32, {dst_g.get(), 0}};
+        step.gate.out = {g_out.get(), 0};
+        step.gate.rows = ff;
+        step.up.weight = WeightView{quant::GGML_TYPE_F32, {dst_u.get(), 0}};
+        step.up.out = {u_out.get(), 0};
+        step.up.rows = ff;
+        step.down = WeightView{quant::GGML_TYPE_F32, {dst_d.get(), 0}};
+        step.act = {act_b.get(), 0};
+        step.ids = {ids_b.get(), 0};
+        step.weights = {wts_b.get(), 0};
+        step.k = k;
+        step.rule = RouteRule::softmax(false);
+        step.slots = &es;
+        step.scratch = &scratch;
+        b.moe_step(step, {h_b.get(), 0}, {y_b.get(), 0}, nin, rows, {}, Dtype::f32);
+        b.sync();
+
+        fake.event_syncs = 0;
+        fake.event_queries = 0;
+        fake.not_ready_left = 3;
+        b.wait(b.submit());
+        require(fake.event_syncs.load() == 0 && fake.event_queries.load() == 4,
+                "wait with an active expert ring polls event_query until ready");
+        fake.not_ready_left = 0;
+    }
     return failures ? 1 : 0;
 }

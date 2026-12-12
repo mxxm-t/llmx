@@ -1,6 +1,6 @@
 # llmx - Development Status
 
-## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; open)
+## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; landed with land-20261212b by fast-forward)
 
 - **Goal:** remove the CPU's expert work under `--n-cpu-moe` instead of polishing its hand-off: count each expert's picks once (`llmx route-profile`), and at load give each card's room to its own layers' most picked experts, so a pick finds its expert on the card from the first token ([MOE-OFFLOAD](MOE-OFFLOAD.md), The routing profile and Expert homes).
 - **Done:** `inference/route_profile.hpp` (counting, the `.routes` file, its reader and checks), `llmx route-profile`, `--expert-profile PATH` and the model's own `.routes`; `take_route_profile` in the loader; `expert_homes` in `model/place.hpp` ranks each device's cached layers' experts and sets the slots and `Placement::homes`; `Model` writes the homes into the slots and the cache's state at load. No kernel changed.
@@ -24,10 +24,10 @@
   | 256 after 269 | 2a7d0b60 | 2a7d0b60 | c5d099ef | c5d099ef |
   | 64 after 17858 | 1e917379 | 1e917379 | 17f82cf2 | 17f82cf2 |
 - **Checked:** the suite's `moe` component on the CPU with the ROCm build (`check_route_profile`), and on one MI50 and on two (renderD134+135) with `check_expert_homes`, whose generate comparison now runs both sides with `--verbose` so the ids line is compared and the KV and passes-ahead lines are not; `dead-code` and `docs` at the head. On one MI50 the component failed on the first build, where `route-profile` read the file after the load had let its pages go, which `LoadedModel::routes` now avoids.
-- **Left:** CTest, the suite on a device, the Radeon VII check and the hosted run at the head that lands; then the fixed homes on a slot map without the cache's handshake (MOE-OFFLOAD, Planned: fixed homes and the host tier) and homes from room alone without `--n-cpu-moe`.
+- **Left:** it landed with the landing stack land-20261212b, whose gates are recorded there (Landing stack land-20261212b, below); then the fixed homes on a slot map without the cache's handshake (MOE-OFFLOAD, Planned: fixed homes and the host tier) and homes from room alone without `--n-cpu-moe`.
 - **Gotchas:** a profile turns `--n-cpu-moe` into a cached placement, so a prompt pass takes 2048 rows as under `--expert-cache`, and the CPU's experts are read from the file; `--moe-stream-from` and a tensor width take no profile. Over a layer split each device ranks its own layers only.
 
-## Drafter shares the target's embedding and head (2026-12-12, branch fix/drafter-shared-head on main eaef5ee04)
+## Drafter shares the target's embedding and head (2026-12-12, branch fix/drafter-shared-head on main eaef5ee04; landed with land-20261212b by fast-forward)
 
 - **Goal:** a drafter file whose private embedding and head repeat the target's bytes, as the Qwen3.8-Flash-Next MTP head file does, is not read and kept a second time; main read both again and placed the head on the output card beside the target's.
 - **Done:** at load with a drafter, `detail::share_repeats` (`src/inference/load.hpp`) compares each drafter tensor that a drafter role reads as the target's embedding or head is read with that target tensor, of equal type and shape and neither a composite nor scaled, in 4 MiB windows until the first that differs, and marks a repeat with `TensorView::same`; `plan_model` points the role at the target's tensor, so the repeat is neither read nor placed.
@@ -43,10 +43,10 @@
   | drafts kept, generated ids and text | 91/95 | identical |
 
   The compare reads at most the two repeated tensors and their targets, 2.5 GiB, and the load's read phase is not slower: its cost is inside the 6 s spread between runs of one arm. `--n-cpu-moe 2` with the drafter still does not fit on either arm.
-- **Left:** land.
+- **Left:** nothing for this change; it landed with the landing stack land-20261212b, whose gates are recorded there (Landing stack land-20261212b, below).
 - **Gotchas:** rocm:3's estimate drops by one tensor, the head's 0.63 GiB; the embedding's 0.63 GiB shows only in the bytes read, as the drafter's gathered table is on no card.
 
-## On-card expert layers in the busiest-device split criterion (2026-12-12, branch fix/moe-split-on-card-layers on fix/moe-host-one-round cefe74436)
+## On-card expert layers in the busiest-device split criterion (2026-12-12, branch fix/moe-split-on-card-layers on fix/moe-host-one-round cefe74436; landed with land-20261212b by fast-forward)
 
 - **Goal:** under `--n-cpu-moe`, `split_layers` counted host-offloaded layers toward the busiest device's layer pace, leaving free VRAM unused on the first device while downstream devices stayed pinned at an extra full expert layer (reducing automatic KV room beside a drafter).
 - **Depends on:** `fix/moe-host-one-round` (`cefe74436`, which introduces `Footprint::host_ffn`).
@@ -56,9 +56,9 @@
   ROCm gfx906 real-model checks (code `7f9726370` sha `86927424` vs base `cefe74436` sha `41db786f`):
   - Qwen4-35B-A3B Q8_0 on two MI50s (`--dtype int8 --n-cpu-moe 2`, 64 greedy tokens): split moves `20/20` (`16.07 / 17.68 GiB`) -> `21/19` (`16.93 / 16.82 GiB`); all 64 greedy ids identical.
   - Qwen3.8-Flash-Next Q8_0 + MTP head on four MI50s (`--dtype int8 --lookup-storage file --n-cpu-moe 4`, 32 greedy tokens): split moves `14/12/12/10` (`26.69 / 30.91 / 30.91 / 30.25 GiB`) -> `15/11/12/10` (`29.27 / 28.34 / 30.91 / 30.25 GiB`, freeing `2.57 GiB` on `rocm:1`); all 32 drafted ids identical.
-- **Left:** optional `--n-cpu-moe` long-prompt rotated timing check beside `fix/drafter-shared-head` and landing after `fix/moe-host-one-round`.
+- **Left:** nothing for this change; it landed after `fix/moe-host-one-round` with the landing stack land-20261212b, whose gates and `--n-cpu-moe 2` timing after a 16k prompt are recorded there (Landing stack land-20261212b, below).
 
-## One stage round beside host experts (2026-12-12, branch fix/moe-host-one-round on main eaef5ee04)
+## One stage round beside host experts (2026-12-12, branch fix/moe-host-one-round on main eaef5ee04; landed with land-20261212b by fast-forward)
 
 - **Goal:** one sequence of a routed model whose experts run on the host beside several devices (`--n-cpu-moe`, `--cpu-moe`) takes one stage round a device; main gave it the rule's rounds, and every round adds a host round trip inside each of its host layers that the devices do not serve, so a long prompt read slower.
 - **Done:** `Footprint::host_ffn` (`src/model/layer_split.hpp`) marks each layer whose feed-forward block runs on the host, `fit_footprint` (`src/model/place.hpp`) fills it from `ffn_on_host` when the request puts experts on the CPU, and `split_layers` takes rounds by its rule only where no layer is marked; an asked `--rounds` is still taken.
@@ -72,9 +72,9 @@
   | prompt (tok/s) | 552.95 / 547.75 / 539.07 | 642.01 / 640.90 / 640.91 | 538.27 / 537.17 / 539.87 | +17.0% |
   | decode (tok/s) | 56.70 / 57.84 / 55.01 | 58.38 / 58.40 / 58.73 | 57.81 / 56.85 / 53.51 | +3.0% |
 
-- **Left:** land. Follow-up: the busiest-device criterion of the fit still counts host expert layers as a device's; counting only on-card expert layers changes the placement of every `--n-cpu-moe` split and needs its own timing.
+- **Left:** nothing for this change; it landed with the landing stack land-20261212b, whose gates are recorded there (Landing stack land-20261212b, below), beside `fix/moe-split-on-card-layers`, which counts only on-card expert layers in the busiest-device criterion (On-card expert layers in the busiest-device split criterion, above).
 
-## serve --draft-max up to 1023 (2026-12-11, branch fix/serve-draft-max on main 2383d111d)
+## serve --draft-max up to 1023 (2026-12-11, branch fix/serve-draft-max on main 2383d111d; landed with land-20261212b by fast-forward)
 
 - **Goal:** one path for every entry point: `serve` takes `--draft-max` 1 to 1023 like `generate` and `chat`, carrying a draft longer than a pass verifies over successive passes through one owner shared with `generate`.
 - **Done:** `spec::LongDraft` holds a long draft's rest, and `generate` uses it in place of its own copy; the scheduler keeps `draft_max_` as given and verifies at most `pass_drafts_` (63, or the mark's rows less one) a pass, a request whose pass kept every draft taking its rest in the next pass; the passes of one draft count as one verify in the record and the tally; the CLI's serve cap of 63 is gone.
@@ -96,17 +96,17 @@
 
   At 63 the change is level with main: the standard prompts are within -0.8% to +0.8%, inside the code layout band, and the copy prompt's rounds (main 614.4, 665.4, 607.2; change 713.8, 689.6, 603.9) spread wider than the arms differ.
   Draft-max 127 and 1023 show no gain over 63 on the copy prompt here (636.8 and 586.9 against 689.6, rounds spread 526 to 713), so the longer cap is supported and not faster on this workload; c4 p2048 at 1023 reads 73.0 against 68.3 with rounds 67.3, 73.0 and 73.2.
-- **Left:** nothing for this branch; whether a longer draft pays on a prompt that copies longer than this one is a separate measurement.
+- **Left:** nothing for this branch; it landed with the landing stack land-20261212b, whose gates are recorded there (Landing stack land-20261212b, below). Whether a longer draft pays on a prompt that copies longer than this one is a separate measurement.
 - **Gotchas:** a long draft is asked for only from a proposer on the host (lookup, a history draft) and only where the pass has a whole pass's columns for it, so with several decoders it seldom happens; a proposer on the device drafts at most a pass.
   The request's live counters `verifies`, `drafted` and `kept` count per draft now, not per pass, which leaves them unchanged at `--draft-max` 63 and below.
 
-## R9700 layer split reads its prompt in passes of 1024 rows (2026-12-11, branch perf/r9700-ls-pipeline-rows on perf/r9700-ls-rows 067264d13; open)
+## R9700 layer split reads its prompt in passes of 1024 rows (2026-12-11, branch perf/r9700-ls-pipeline-rows on perf/r9700-ls-rows 067264d13; landed with land-20261212b by fast-forward)
 
 - **Goal:** a layer split of R9700s, which runs its prompt through its stages as a pipeline, reads it in the smaller passes that measured faster there, without changing the MI50's splits, where they measured slower.
 - **Done:** `Backend::prompt_rows` takes the split's stage count beside the width, and the GPU core and the Vulkan backend answer `DeviceProfile::prompt_rows_staged` where a split has several stages and the profile sets it (backends layer, one owner: the device profile); `plan_placement` passes the stages, the backends over the width. The R9700 row sets 1024; no other row sets it, so every other device's chunk is unchanged. `placement`'s `group_chunk_fitted` expects a layer split of two devices preferring 1024 as a stage to take 1024 and a group of one stage to keep 2560. The placement test passes with 1314 checks.
 - **Measured:** docs/DEVICE-TUNING.md, Layer split prompt rows shared among its stages. R9700 box, AMD Vulkan driver 26.11.2, Qwen4-35B-A3B Q8_0 layer split over two cards, 3 rotated rounds against the base af8a1d0de, with the first build (every device's rows divided by the stages, fcc0db1dc), which takes the same 1024 rows there: a 16323-token prompt reads 2216 tok/s against 2161 at `--kv-tokens 131072` (+2.5%) and 2217 against 2127 at 20480 (+4.2%), equal to `--ubatch 1024` on the base (2215); 2005 tokens level, decode level at 20480 and 1.7% lower at 131072 beside another account's load; ids equal. MI50 rig, four MI50s, int8, 3 rotated rounds against base f50c7e7f1 and a layout control: the first build read 17449 tokens 4.6% slower on two tensor groups of two (4023 against 4216 tok/s, control +0.05%, base spread 1.4%) and 0.8% slower on a layer split of four (5256 against 5298, inside the base's 2.0% spread), 2049 tokens and decode level, ids equal; hence the device-profile row in place of the division.
 - **MI50 witness (2026-12-12, 0e1b57c80, the same code as this head, against base f50c7e7f1, 2 rotated rounds, same setup):** every cell takes the base's slices (layer split of four 14 and 30, two groups of two 12 and 25) with ids equal; 2049 tokens read 4111 and 4109 against 4115 and 4118 on the layer split and 3139 and 3104 against 3058 and 3045 on the groups, 17449 tokens 5214 and 5214 against 5211 and 5218 on the layer split and 4168 and 4108 against 4193 and 4236 on the groups (-0.6% and -3.0%, the same work as the base, so code layout or noise).
-- **Left:** a timing of this head on the R9700 (it takes the first build's 1024 rows there, which the placement check holds, but its code layout differs) and more rounds of the groups' 17449-token cell against a layout control; CTest, the suite on a device, Qwen3-0.6B byte identity against main at the head that lands, and the hosted run.
+- **Left:** a timing of this head on the R9700 (it takes the first build's 1024 rows there, which the placement check holds, but its code layout differs), a hand check on the R9700 box, which no hosted runner has. It landed with the landing stack land-20261212b, whose gates and the groups' 17449-token cell against a layout control are recorded there (Landing stack land-20261212b, below).
 - **Gotchas:** the share is a measured device number, not a division: on the MI50 the base's 2048-row cap already gives a four-stage split 30 slices at 17449 tokens, and halving or quartering it read slower.
 
 ## R9700 prompt passes of 2048 rows on Vulkan (2026-12-11, branch perf/r9700-prompt-rows on main 2383d111d; landed with land-20261212 by fast-forward)
@@ -155,7 +155,7 @@
 - **Left:** nothing for this change; it landed with the landing stack land-20261212, whose gates are recorded there (Landing stack land-20261212, below), beside PR 976.
 - **Gotchas:** a pointer the kernel moves before a long loop is a register on CUDA, where the argument itself is a constant-memory read; carry the offset in the column map instead.
 
-## Kernel plan step 6: the record of the paths that ran (2026-12-11, branch refactor/kernel-plan-step6 on land/stack185 bcbe2ad59)
+## Kernel plan step 6: the record of the paths that ran (2026-12-11, branch refactor/kernel-plan-step6 on land/stack185 bcbe2ad59; landed with land-20261212b by fast-forward)
 
 - **Goal:** every launch of a plan row's kernel is recorded under the row that picked it, and every fallback of a set or fused op under its kind, so a test reads which paths ran from one record (`take_paths`) instead of inferring them from kernel names.
 - **Depends on:** the landing stack stack185 (head bcbe2ad59, `land/stack185`, not on main yet), which lands first.
@@ -168,7 +168,7 @@
   The witness on two MI50s against base bcbe2ad59 (`land185/bin-t`), Qwen3-0.6B Q8_0 on one card and Qwen4-35B-A3B Q8_0 at int8 and tensor width 2, default and `--kernels generic`, gives the same kernel sets and the same greedy text in all four cells.
   CUDA sm_86 build of fea0135d3: gpu-core and cuda-sass pass; the `llmx_attention_rel_lanes_g4` spill seen on the old base 40e5523a4 does not occur here or on base bcbe2ad59.
   dead-code and docs pass at the head that lands.
-- **Left:** the device bit twin per row (each row run inside its box against `--kernels generic`, bits compared, the record as witness) still lives in the per-op hand checks; a dead-code check for a kernel no row names; `cuda_take_rules` and a `take_paths` hook for CUDA when a CUDA check reads them.
+- **Left:** the device bit twin per row (each row run inside its box against `--kernels generic`, bits compared, the record as witness) still lives in the per-op hand checks; a dead-code check for a kernel no row names; `cuda_take_rules` and a `take_paths` hook for CUDA when a CUDA check reads them. This step landed with the landing stack land-20261212b, whose gates are recorded there (Landing stack land-20261212b, below).
 - **Gotchas:** a row owns only the kernels it launches under its own choice: `route_bf16` needs `llmx_moe_step_route_j4` but owns only `llmx_moe_step_route_j4_bf16`, and each hyper row owns its one mix build, since the generic hyper path and the other columns' chunks launch the others; `kMoeStepRouteGBF16` is optional at load, hence the grouped row's `built` rather than a need.
 
 ## Kernel plan step 5: the fast-path list the tests read (2026-12-11, branch refactor/kernel-plan-step5 on refactor/kernel-plan-step4 4c095b811; landed with land-20261212 by fast-forward)
@@ -232,7 +232,6 @@
   On vulkan:0 (one MI50) `flags` passes 369 cases over 8 fixtures with 0 problems.
 - **Left:** nothing for this change; it landed with the landing stack land-20261212, whose gates are recorded there (Landing stack land-20261212, below).
 
-## Kernel plan step 3: the layout column and rule ids (2026-12-11, branch refactor/kernel-plan-step3 on refactor/kernel-plan-step1 f653008cf)
 ## Kernel plan step 3: the layout column and rule ids (2026-12-11, branch refactor/kernel-plan-step3 on refactor/kernel-plan-step1 f653008cf; landed with land-20261212 by fast-forward)
 
 - **Goal:** the kernel plan's rows say which buffer layout they read, a load's repack choice and a call's layout check read the table, and each row that takes a call is counted under a rule id, with every launch and bit unchanged.
@@ -1632,6 +1631,68 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261212b (2026-12-12, 14 commits on main 55ef9fc28, lands by fast-forward)
+
+**What lands.** In order: the Windows ROCm configure fix, where `CMakeLists.txt` searches TheRock's sibling `_rocm_sdk_core` beside each `HIP_PATH` root (docs/BUILD.md); perf/r9700-ls-pipeline-rows (R9700 layer split reads its prompt in passes of 1024 rows, above); fix/serve-draft-max (serve --draft-max up to 1023, above); refactor/kernel-plan-step6 (Kernel plan step 6, above); fix/moe-host-one-round (One stage round beside host experts, above); fix/moe-split-on-card-layers (On-card expert layers in the busiest-device split criterion, above); fix/drafter-shared-head (Drafter shares the target's embedding and head, above); and perf/moe-expert-homes (Routing profile and expert homes at load, above).
+Each after the first two lands as its failing test and then its change.
+The Windows ROCm configure fix has no block of its own, and this record is a 15th commit of Markdown only.
+PR 1000, the lookup pace give-back, was in the stack's plan and is left out: main's automatic lookup storage takes host memory first and runs the pace probe only for a named device, so its give-back is unreachable and its test `lookup_pace_keeps_chunk` cannot pass; perf/r9700-ls-pipeline-rows lands without it, its docs/DEVICE-TUNING.md section worded to stand alone and its `placement` and STATUS lines without PR 1000's.
+Conflicts were resolved in `src/inference/generate.hpp`, where fix/serve-draft-max's `spec::LongDraft` sits on main's `infer::Reply`, in docs/TESTS.md, in this file and in CHANGELOG.md, which keeps every branch's lines.
+Folded into their branches' commits: the `flags` component's rows for perf/moe-expert-homes' `--expert-profile` and `route-profile`'s `--out`, a run label removed from fix/serve-draft-max's block, its `check_long_lookup` as below, and two commit messages reworded to the project's style.
+`check_long_lookup` first needed drafts kept past the 63rd on Qwen3-0.6B, and the first hosted run failed there with the reply's text right: the depth follows the passes' measured times, and the hosted runner's drafts reached position 56 where the MI50 host's reached 112.
+It now needs the text and drafts fed and kept, and `server-spec`'s long-draft case, whose scheduler is not priced, holds the drafts past the 63rd on every host.
+This record also removes a duplicate heading of Kernel plan step 3 left by the previous record.
+
+**Builds.** gfx906 ROCm, Vulkan and CPU builds of bfa9584b1 (`llmx 0.3.0+gbfa9584b127e`, numerics 1b3db88c9b2aa7dc), made the same way by one script, and a CUDA build for `sm_86`; the main arm is the previous stack's builds of bcbe2ad59 (`llmx 0.3.0+gbcbe2ad59d72`), whose code equals main 55ef9fc28 (Landing stack land-20261212, below).
+The head differs from bfa9584b1 in this file, the run label above, the `flags` rows and `check_long_lookup` with its docs/TESTS.md line, so the gates below that ran on the binaries of bfa9584b1 hold for it, and `flags` was rerun with the rows.
+
+**Gates.** CTest ROCm on MI50s fails only `rocm-isa`, which reached its 120 s CMake limit under host load and passes run directly in 222 s, and skips `server-resume-device` as its gate lists.
+CTest Vulkan passes 127 of 127 on an MI50; CTest of the CPU build fails only `placement`, which reached its 120 s limit and passes alone in 54 s, and skips `server-resume-device`; the CUDA `sm_86` build passes `gpu-core`, `gpu-core-host-ring` and `cuda-sass`.
+The suite's CPU gate and the suite on `rocm:0` pass 56 of their 57 components, `flags` failing for want of the rows above; with them `flags` finds 0 problems in 484 cases on `rocm:0` and in 495 on the CPU.
+At tensor width 2 on two MI50s the suite passes, 41 components passing and 16 skipping as its gate lists.
+Greedy ids identical to bcbe2ad59: Qwen3-0.6B Q8_0 on the CPU at f16 and f32 after a 2048-token prompt and on `rocm:0` at f16 and int8 after a 2k and a 17k prompt, Qwen3-8B Q8_0 at int8 and f16 and Qwen3.5-9B Q4_K_M at int8 on `rocm:0`, Qwen4-35B-A3B Q8_0 and Q4_K_M and Inkling-2-Mini Q8_0 over two MI50s at tensor width 2 at int8 after a 2k and a 17k prompt, Qwen4-35B-A3B Q8_0 over two MI50s with `--n-cpu-moe 2` and no profile after a 2k and a 17k prompt, and Qwen3.8-Flash-Next Q8_0 over eight MI50s at int8 after a 2k prompt.
+The expert homes' intended change holds on the head: Qwen4-35B-A3B Q8_0 over two MI50s with `--n-cpu-moe 2 --expert-profile` gives main's ids with `--n-cpu-moe 0` after the short and the 17k prompt, its homes holding the two layers' 512 experts, 100.0% of the profile's picks.
+Radeon VII (Windows, Vulkan, builds of bfa9584b1 and of bcbe2ad59 made the same way): CTest passes but for `vulkan-lifetime`, which fails, and `format-output-link`, which skips, as on main's build; greedy ids of Qwen3-0.6B Q8_0 and Qwen3-8B Q8_0 are identical; the `server` component passes on `vulkan:0`; the suite passes but for `reference-generator`, whose PyTorch hook fails on that machine's environment on main's build too, and `flags`, which passes with the rows above.
+
+**Timing** (two or four MI50s, ROCm, `--dtype int8`; the previous stack's binary of bcbe2ad59 as main, the head's of bfa9584b1 and, in the cell of two groups, a layout control, main's source with an unused inline function at the end of `src/model/place.hpp`, rotated on one timing lane, each arm starting only with the lane idle as the cell script checks; no other monitor ran, so other cards' work on the host is not recorded; tok/s, medians).
+Qwen4-35B-A3B Q8_0, `generate`, 256 greedy tokens; ids are equal across the arms of every cell.
+
+| cell | prompt tokens | rounds an arm | pp main / head | tg main / head |
+|---|---|---|---|---|
+| 2 MI50s, tensor width 2, plain | 269 | 2 | 2133.2 / 2131.7 (-0.1%) | 146.1 / 145.7 (-0.3%) |
+| 2 MI50s, tensor width 2, plain | 17449 | 2 | 2748.0 / 2748.7 (+0.0%) | 135.1 / 135.1 (-0.0%) |
+| 2 MI50s, tensor width 2, MTP, depth 3 | 17449 | 2 | 2700.4 / 2698.7 (-0.1%) | 131.6 / 134.7 (+2.4%) |
+| 4 MI50s, 2 groups of 2, plain | 17449 | 3 | 4190.5 / 4224.4 (+0.8%) | 119.5 / 118.7 (-0.7%) |
+| 2 MI50s, layer split, `--n-cpu-moe 2`, no profile | 17449 | 2 | 857.7 / 1024.8 (+19.5%) | 78.8 / 83.4 (+5.8%) |
+
+The MTP rounds are 128.29 and 134.86 on main against 134.26 and 135.08 on the head with the same drafts kept, so the +2.4% is main's slower first round and not a gain.
+The layout control of the two groups reads at 4182.0 (-0.2%) and decodes at 120.2 (+0.6%), its rounds 115.7 to 121.3, so the head's -0.7% of decode is inside the code layout band.
+The gain under `--n-cpu-moe 2` is fix/moe-host-one-round's one stage round a device together with fix/moe-split-on-card-layers' split; the cell does not separate them.
+
+`serve` of the same model over two MI50s at tensor width 2, `--lookup-storage device`, 8 sequences and no host cache, 1, 4 and 8 requests at once of about 556 prompt and 32 reply tokens, each prompt with its own random number in front, so no two prompts are the same, 3 rounds rotated over main, the head and the layout control.
+Without a drafter every cell is level: the decode of one request is 147.3 on main, 146.7 on the head and 147.1 on the control, and the replies in all, prompt time included, are 66.6 tok/s in every arm with 4 requests and 65.2 with 8.
+With `--drafter lookup --draft-max 63`, every round in order:
+
+| requests | measure | main | head | control |
+|---|---|---|---|---|
+| 1 | decode a request | 134.3, 127.9, 127.7 | 147.0, 127.7, 146.8 | 123.8, 127.4, 127.8 |
+| 4 | decode a request, mean | 134.6, 129.6, 139.0 | 128.7, 140.9, 133.8 | 116.3, 135.9, 134.5 |
+| 8 | decode a request, mean | 126.7, 127.2, 130.1 | 132.9, 127.8, 129.0 | 142.5, 122.7, 131.2 |
+| 1 | replies in all | 63.3, 61.7, 61.7 | 64.8, 61.6, 65.7 | 60.7, 61.6, 61.7 |
+| 4 | replies in all | 68.3, 67.7, 69.7 | 67.4, 68.9, 67.8 | 63.8, 68.3, 68.1 |
+| 8 | replies in all | 65.8, 66.3, 67.2 | 68.2, 66.8, 66.7 | 69.9, 65.5, 67.6 |
+
+No slowdown and no gain is read from these cells.
+One request's rate follows how many of its drafts were kept over its 32 tokens: the head's 147.0 and 146.8 kept 6 of 21 and 6 of 27, main's 134.3 kept 4 of 29, and the rounds of every arm at 123.8 to 127.9 kept 1 or 2 of 23.
+With 4 and 8 requests the arms' rounds overlap, and prompts read level at every count.
+
+R9700 (two cards, AMD Vulkan driver, layer split `vulkan:1,vulkan:2`, Qwen4-35B-A3B Q8_0, 64 greedy tokens, 3 rotated rounds, main 55ef9fc28 against the head e2889c52e built the same way; another account's process took about 35% of the box's CPU in 7 of 24 cells, which are kept and flagged): a 16k prompt reads at 2736 against 2854 tok/s at `--kv-tokens 131072` (+4.3%) and 2696 against 2853 at 20480 (+5.8%), in 24 slices against 19, as perf/r9700-ls-pipeline-rows intends; a 2k prompt takes the same 10 slices in both arms and reads 1946 against 1923 and 1931 against 1916, inside the flagged spread; decode is level and ids are equal in every cell.
+
+**Docs review.** The Markdown the stack changes was read against the head's code, tests and flags: docs/MOE-OFFLOAD.md, docs/USAGE.md, docs/SERVER.md, docs/MULTI-DEVICE.md, docs/TESTS.md, docs/BUILD.md, docs/DEVICE-TUNING.md and the `docs/src` pages of the files the stack touches; the branch blocks above now name this record, and CHANGELOG.md takes the measured `--n-cpu-moe` prompt figure.
+The suite's `docs` and `dead-code` components pass on the tree that lands.
+
+**Follow-ups.** The fixed homes on a slot map without the cache's handshake, from the expert homes' block; the `rocm-isa` and `placement` CTest limits under host load; PR 1000 goes back to its author.
 
 ## Landing stack land-20261212 (2026-12-12, 22 commits on main eaef5ee04, lands by fast-forward)
 

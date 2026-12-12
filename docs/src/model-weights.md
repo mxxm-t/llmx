@@ -12,6 +12,10 @@ The part of the architecture contract that the loader and a file's reader use as
   The ordinary GGUF loader sets it for architecture-declared lookup tensors:
   disk mode retains a file reader, while host-backed modes retain the mapping
   or host allocation that owns the table bytes.
+  An optional `same` names a tensor whose type, shape and bytes this one
+  repeats, which a role naming this one reads instead (`plan_model`); the
+  loader sets it for a joined drafter's copy of the target's embedding or
+  head ([load](inference-load.md), `detail::share_repeats`).
 - `ModelWeights`: what a model is built from, whatever file it came from:
   the architecture that reads it (`arch`, [architecture](model-architecture.md)),
   and one view per tensor in the file's order, so tensor i is the file's

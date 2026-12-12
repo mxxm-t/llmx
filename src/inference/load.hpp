@@ -3,6 +3,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <functional>
 #include <future>
@@ -220,6 +221,42 @@ inline std::vector<char> f32_role_tensors(const ModelPlan& plan, size_t tensors)
     for (const LayerPlan& layer : plan.layers) mark(layer.roles);
     if (plan.drafter) mark(plan.drafter->roles);
     return read;
+}
+
+// Whether tensors `a` and `b` of `file` hold the same bytes, read a window at a time through readers of their files and compared until the first window that differs.
+inline bool same_bytes(const gguf::GGUFModel& file, size_t a, size_t b) {
+    const format::FileSpan x = file.span(a), y = file.span(b);
+    if (x.bytes != y.bytes) return false;
+    const format::FileReader rx(x.file), ry(y.file);
+    constexpr size_t kWindow = size_t(4) << 20;
+    std::vector<uint8_t> wx(std::min(kWindow, x.bytes)), wy(wx.size());
+    for (size_t at = 0; at < x.bytes; at += kWindow) {
+        const size_t n = std::min(kWindow, x.bytes - at);
+        if (rx.read(x.offset + at, wx.data(), n) != n || ry.read(y.offset + at, wy.data(), n) != n) throw std::runtime_error("loading: short file read");
+        if (std::memcmp(wx.data(), wy.data(), n)) return false;
+    }
+    return true;
+}
+
+// A joined drafter's tensor read as the target's embedding table or head matrix, whose type, shape and bytes repeat that tensor's, is that tensor (TensorView::same), so no device keeps it twice.
+inline void share_repeats(const gguf::GGUFModel& file, ModelWeights& weights) {
+    const ModelPlan plan = plan_model(weights, true);
+    if (!plan.drafter) return;
+    std::vector<std::pair<size_t, RoleKind>> ends;
+    for (const Role& role : plan.pass)
+        if (role.tensor && (role.part == Part::embed || role.part == Part::head) && (role.kind == RoleKind::gather || role.kind == RoleKind::matrix))
+            ends.push_back({*role.tensor, role.kind});
+    for (const Role& role : plan.drafter->roles) {
+        if (!role.tensor || file.composites.count(*role.tensor)) continue;
+        TensorView& own = weights.tensors[*role.tensor];
+        for (const auto& [end, kind] : ends) {
+            const TensorView& target = weights.tensors[end];
+            if (own.same || end == *role.tensor || kind != role.kind || file.composites.count(end) || own.type != target.type || own.shape != target.shape ||
+                own.scale || target.scale)
+                continue;
+            if (same_bytes(file, *role.tensor, end)) own.same = end;
+        }
+    }
 }
 
 // Whether tensor `t` is widened exactly to F32 on load: a 16-bit float that a norm or a table reads (`f32_role`), or any 16-bit vector of a directory, as the converter stores them.
@@ -499,6 +536,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
             throw std::runtime_error("loading: short file read");
         }
     };
+    if (request.drafter) share_repeats(file, weights);
     // 16-bit norms and tables, and a directory's 16-bit vectors, are widened to F32, exactly, into the loader's buffer before the architecture is planned on their types; they are adopted at once and never streamed or warmed.
     std::vector<char> resident(file.tensors.size(), 0);
     {

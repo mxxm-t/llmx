@@ -1,5 +1,24 @@
 # llmx - Development Status
 
+## Drafter shares the target's embedding and head (2026-12-12, branch fix/drafter-shared-head on main eaef5ee04)
+
+- **Goal:** a drafter file whose private embedding and head repeat the target's bytes, as the Qwen3.8-Flash-Next MTP head file does, is not read and kept a second time; main read both again and placed the head on the output card beside the target's.
+- **Done:** at load with a drafter, `detail::share_repeats` (`src/inference/load.hpp`) compares each drafter tensor that a drafter role reads as the target's embedding or head is read with that target tensor, of equal type and shape and neither a composite nor scaled, in 4 MiB windows until the first that differs, and marks a repeat with `TensorView::same`; `plan_model` points the role at the target's tensor, so the repeat is neither read nor placed.
+  Failing test first: `qwen4exp-mtp` (`tests/qwen4exp_mtp.cpp`, paired loader, layout 2) loads a sidecar whose private globals repeat the target's bytes through an adopting CPU and requires the two tensors' bytes fewer adopted than beside private globals of other values, and drafts equal to the sidecar without them; it fails on main as "adopted again: 6104 bytes against 6104".
+- **Gates** (code at 59caf7cf1, which differs from the head in one comment line; base main eaef5ee04, `0.3.0+geaef5ee0428d`; change `0.3.0+g59caf7cf1be6`; ROCm gfx906 builds): CPU CTest passes 98 of 98 with `server-resume-device` skipped for want of a device, and `qwen4exp-mtp` fails on the test commit 30ca4fba6. The suite's `dead-code`, `docs` and `drafters` components pass on the head. Qwen3-0.6B Q8_0 on the CPU, 64 greedy tokens, prints the same text and ids as main.
+  Qwen3.8-Flash-Next Q8_0 with `qwen4exp-mtp-head-Q8_0-v2.gguf` on four MI50s (renderD128 to 131 or 132 to 135), `--n-cpu-moe 3`, 128 greedy tokens, two runs an arm:
+
+  | cell | main | change |
+  |---|---|---|
+  | head card rocm:3 weight memory (GiB, fit estimate) | 30.25 | 29.62 |
+  | bytes read at load (GiB) | 120.95 | 119.70 |
+  | read phase of the load, run 1 / run 2 (s) | 117.11 / 123.75 | 114.41 / 120.51 |
+  | drafts kept, generated ids and text | 91/95 | identical |
+
+  The compare reads at most the two repeated tensors and their targets, 2.5 GiB, and the load's read phase is not slower: its cost is inside the 6 s spread between runs of one arm. `--n-cpu-moe 2` with the drafter still does not fit on either arm.
+- **Left:** land.
+- **Gotchas:** rocm:3's estimate drops by one tensor, the head's 0.63 GiB; the embedding's 0.63 GiB shows only in the bytes read, as the drafter's gathered table is on no card.
+
 ## On-card expert layers in the busiest-device split criterion (2026-12-12, branch fix/moe-split-on-card-layers on fix/moe-host-one-round cefe74436)
 
 - **Goal:** under `--n-cpu-moe`, `split_layers` counted host-offloaded layers toward the busiest device's layer pace, leaving free VRAM unused on the first device while downstream devices stayed pinned at an extra full expert layer (reducing automatic KV room beside a drafter).

@@ -53,6 +53,7 @@ inline ModelPlan plan_model(const ModelWeights& weights, bool drafter = false) {
             role.tensor = tensors.find(role.alias);
             role.aliased = role.tensor.has_value();
         }
+        if (role.tensor && weights.tensors[*role.tensor].same) role.tensor = weights.tensors[*role.tensor].same;
     };
     for (Role& role : plan.pass) resolve(role);
     for (LayerPlan& layer : plan.layers)

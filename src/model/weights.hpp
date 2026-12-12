@@ -30,6 +30,7 @@ struct TensorView {
     size_t bytes = 0;
     std::shared_ptr<const WeightRows> row_source = {};
     std::optional<size_t> scale = std::nullopt;
+    std::optional<size_t> same = std::nullopt;   // a tensor whose type, shape and bytes this one repeats, which a role naming this one reads instead (plan_model)
 };
 
 // What a model is built from, whatever file it came from: the architecture that reads it and one view per tensor in the file's order, each under a unique name; two models built from one set share the architecture and nothing else.

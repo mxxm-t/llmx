@@ -22,7 +22,8 @@ delegated to a `backend::Backend`.
   indexes the views by name once (`TensorIndex`, which refuses a repeated
   name), asks the architecture for its plan over that index, and with
   `drafter` for its embedded drafter's (`Architecture::plan_drafter`), and sets each
-  role's `tensor`, its name's or else its alias's (`aliased`), so neither the
+  role's `tensor`, its name's or else its alias's (`aliased`), or the tensor that
+  one repeats where its view names one (`TensorView::same`), so neither the
   fit nor the resolution looks a name up again. A plan whose slot 0 is not
   as wide as the residual, or with a role id past `role_ids`, is the
   architecture's error (`std::logic_error`), since the runtime strides the

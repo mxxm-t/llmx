@@ -6194,7 +6194,7 @@ size_t check_input_offsets(backend::Backend& b) {
 }
 
 // A cached step whose experts the reader copies while the device already waits for them, 3 MiB each and eight a wave, gives the bits of the step with every expert on the device (docs/TESTS.md).
-// Eight slots of 32 experts run the 64 rows in four rounds, so a wait that misses the host's ticket on this driver fails the step.
+// Eight slots of 32 experts run the 64 rows in four rounds, so a wait that misses the host's ticket on this driver fails the step; a driver whose running shaders see no host write must say it caches no experts.
 size_t check_cached_step(backend::Backend& vk) {
     if (!vk.caches_experts()) return 0;
     const size_t nin = 1024, ff = 256, n_expert = 32, k = 4, rows = 64, n_slots = 8, stride = nin * ff * sizeof(float);
@@ -6233,14 +6233,7 @@ size_t check_cached_step(backend::Backend& vk) {
             const backend::MoeStep m{backend::Projection{{quant::GGML_TYPE_F32, {router.get(), 0}}, {scores.get(), 0}, n_expert}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
                                      backend::Projection{{quant::GGML_TYPE_F32, {at[0].get(), 0}}, {gate.get(), 0}, ff}, backend::Projection{{quant::GGML_TYPE_F32, {at[1].get(), 0}}, {up.get(), 0}, ff},
                                      {quant::GGML_TYPE_F32, {at[2].get(), 0}}, {act.get(), 0}, nullptr, nullptr, &scratch, {}, nullptr, cached ? &slots : nullptr};
-            // A driver whose running shaders see no host write refuses the first cached step by name, and the check ends there.
-            try {
-                vk.moe_step(m, {h.get(), 0}, {out.get(), 0}, nin, rows, {}, backend::Dtype::f32);
-            } catch (const std::runtime_error& e) {
-                if (!cached || again || std::string(e.what()).find("keeps no expert cache, a hold not seeing the reader's ticket") == std::string::npos) throw;
-                std::cout << "backend-vulkan: cached routed steps refused: " << e.what() << "\n";
-                return steps;
-            }
+            vk.moe_step(m, {h.get(), 0}, {out.get(), 0}, nin, rows, {}, backend::Dtype::f32);
             std::vector<float> got(rows * nin);
             vk.read(*out, 0, got.data(), got.size() * sizeof(float));
             if (!cached && !again) y[0] = got;

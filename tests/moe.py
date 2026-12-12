@@ -204,11 +204,14 @@ WHOLE_LAYERS = "expert cache: 2 layers whole in slots ran as layers on their dev
 
 
 def check_expert_cache(directory, devices):
-    """On `devices` GPU devices, one or a layer split, --cpu-moe --expert-cache gives every logit and generated token of the experts all on the devices, bit for bit.
+    """On `devices` GPU devices, one or a layer split, --cpu-moe --expert-cache gives every logit and generated token of the experts all on the devices, bit for bit; False where the device keeps no cache.
     Three slots a layer of eight experts run a prompt in rounds and a generated token misses, hits and evicts, and a chat's second turn takes experts from the slots its first turn left.
     Eight slots, with a routing profile or without, hold each layer whole from the load: it runs as a layer on the device and nothing goes through the cache."""
     model = write_model(os.path.join(directory, "cache-moe.gguf"), tensors(config=CACHE_CONFIG), config=CACHE_CONFIG, arch="qwen3moe",
                         chat_template="{% for m in messages %}{{ m['content'] }}{% endfor %}")
+    if common.device_lacks_expert_cache(model):
+        print("moe: SKIPPED the expert cache and expert homes, which the device does not keep")
+        return False
     expert = 3 * 64 * 16 * 4
     for slots in (3, 8):
         cached = ["--cpu-moe", "--expert-cache", str(2 * slots * expert)]  # the slots in each of the two routed layers
@@ -234,6 +237,7 @@ def check_expert_cache(directory, devices):
             if args[0] == "chat":
                 assert hits, "expert cache: the second turn took no expert from a slot (%s)" % counts[0]
             print("moe: --expert-cache %s with %d slots identical to the experts on the device; %s  [ok]" % (args[0], slots, counts[0]))
+    return True
 
 
 def read_profile(path):
@@ -373,9 +377,9 @@ def run():
         common.check_drafts("MoE", model)
         check_route_profile(directory)
         if all(d.startswith(("vulkan", "rocm", "cuda")) for d in device.split(",")):
-            check_expert_cache(directory, len(device.split(",")))
-            check_expert_homes(directory, len(device.split(",")))
-            check_expert_cache_wrap(directory, device.split(",")[0])
+            if check_expert_cache(directory, len(device.split(","))):
+                check_expert_homes(directory, len(device.split(",")))
+                check_expert_cache_wrap(directory, device.split(",")[0])
     print("moe: all 257 logits vs HF over routed and dense layers, batch widths, threads, expert placement and PPL; max error %.8f  [ok]" % worst)
     with open(os.path.join(os.path.dirname(__file__), "data", "baseline_moe_q8.json"), encoding="utf-8") as f:
         golden = json.load(f)

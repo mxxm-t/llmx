@@ -2198,6 +2198,14 @@ def check_experts(directory):
     if "," not in device:
         # A prompt of two tokens or more runs its host layers on the device, every expert of a layer copied there.
         served("host", ["--cpu-moe", "--moe-stream-from", "2"], 2, pulled=layers * n, on_cpu=(0, 2))
+    if common.device_lacks_expert_cache(model):
+        # Beside a model with a profile of its own the server passes the profile over at load and serves its experts from the CPU, where the profile named by its flag is refused.
+        os.replace(profile, model + ".routes")
+        served("host", ["--cpu-moe"], 2, pulled=0, on_cpu=(2, 2))
+        named = common.run_process(["logits", model, "ab", "--cpu-moe", "--expert-profile", model + ".routes"], cache="f32")
+        assert named.returncode != 0 and b"--expert-profile: the device has no expert cache" in named.stderr, named.stderr.decode("utf-8", "replace")
+        print("server: SKIPPED the experts object of an expert cache, which the device does not keep")
+        return modes
     cached = lambda slots: ["--expert-cache", str(layers * slots * expert)]
     # A layer with a slot for every expert holds them all from the load and pulls nothing; with a slot fewer, the first prompt pulls each expert it picks once.
     served("cache", ["--cpu-moe"] + cached(n), 2, layers * n, pulled=0)

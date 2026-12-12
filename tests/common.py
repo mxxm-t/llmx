@@ -412,6 +412,15 @@ def device_lacks_kernel(rc, out):
     return True
 
 
+def device_lacks_expert_cache(model):
+    """True where the one listed Vulkan device refuses --expert-cache at load, its running shaders seeing no host write; ROCm and CUDA devices always keep the cache, and no request may fail after a load that took it."""
+    devices = os.environ.get("LLMX_DEVICE", "cpu").split(",")
+    if not all(d.startswith("vulkan") for d in devices):
+        return False
+    p = run_process(["logits", model, "ab", "--cpu-moe", "--expert-cache", "1gb"], cache="f32")
+    return p.returncode != 0 and b"--expert-cache: the device has no expert cache" in p.stderr
+
+
 def encoder_refusal(rc, out):
     """The vision encoder's refusal on a device that lacks one of its ops (model/encoder.hpp), which an image component reports as SKIP, or None."""
     match = re.search(r"inference: the vision encoder needs [a-z0-9_]+, which its device does not implement", out)

@@ -56,7 +56,7 @@ using Require = std::function<void(bool, const std::string&)>;
 using Launches = std::function<std::map<std::string, size_t>(Backend&)>;
 
 // A fast path, a row of an op's plan table: calls inside its box and at its edges, which its rule id (rule_id) witnesses, and calls just past each edge, which leave it for another row or the twin.
-// `kernels` are the row's own kernels whose compiled code rocm-isa reads, held to each property in `isa`: prefetch-stop, prefetch, no-spill, no-vector-spill, block-512 or assembled.
+// `kernels` are the row's own kernels whose compiled code rocm-isa reads, held to each property in `isa`: prefetch-stop, prefetch, no-spill, no-spill-gfx906-dot, no-vector-spill, block-512 or assembled.
 struct FastPath {
     gpu_plan::Op op;
     uint8_t rule;
@@ -105,6 +105,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::dense_group, 0, {c(BF16, A, A, 1, 2048, 2048)}, {c(BF16, A, A, 2, 2048, 2048), c(F32, A, A, 1, 2048, 2048)}, "", ""},
         {Op::attention_lanes, 0, {c(A, A, A, 1, 1, 1)}, {}, "llmx_attention_rel_lanes_g3_wide llmx_attention_rel_lanes_g4_wide", "prefetch block-512"},
         {Op::prompt_stand_in, 0, {c(A, A, A, 1, 1, 1)}, {}, "", ""},
+        {Op::routed_rows, 0, {c(Q8, A, A, 8, 256, 2048)}, {c(Q8, A, A, 8, 224, 2048), c(Q8, A, A, 8, 288, 2048), c(Q8, A, A, 8, 256, 2047), c(Q8, A, A, 8, 256, 2049), c(Q4K, A, A, 8, 256, 2048)}, "llmx_q8_0_routed16_short", "no-spill-gfx906-dot"},
     };
     return rows;
 }

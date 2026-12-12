@@ -123,7 +123,11 @@ The Flash-Next stream and conv ops and the auxiliary planes are held by the devi
 ## Kernel selection
 
 `kernel_plan.hpp` holds the kernel plan: the rows a specialized kernel is chosen by, and the calls that read them.
-Each op that has such kernels has a table of rows in `backend_core.hpp` (`kPlaceRows` to `kStandInRows`, listed once in `tables`), and a row names its pick, the weight types and call flags it takes, the kernels and backend properties it needs, inclusive spans of the call's rows, width, outputs, columns, weights (width times outputs) and outputs times rows, its tier, an optional further rule, the layout it reads and its budget.
+Each op that has such kernels has a table of rows in `backend_core.hpp` (listed once in `tables`), and a row names its pick, the weight types and call flags it takes, the kernels and backend properties it needs, inclusive spans of the call's rows, width, outputs, columns, weights (width times outputs) and outputs times rows, its tier, an optional further rule, the layout it reads and its budget.
+On gfx906, `kRoutedRows` selects `llmx_q8_0_routed16_short` for one ungrouped Q8_0 projection of 256 inputs to 2048 outputs with one input row per expert entry.
+The plan tests the projection type and requires a 64-lane wave, the dot and set modules and the short kernel. A missing short kernel leaves the ordinary routed launch in use.
+Each half of a wave reduces one output, starting at distance 16 because the first addition in the generic reader only adds zeros.
+The original file layout and block-int16 products stay the same. The launch records `routed_rows:0`.
 A row is one measured box, so a rule with several boxes is several rows: `kPlaceRows` has Q4_K's in-place one-column rows up to `gpu_plan::kPlaceValues` weights, `kStagedRows` the three boxes of F32's 2048-wide staged rows, and `kSetTileRows` the gfx906 set's Q4_K prompt tile for one projection, four boxes of file rows and two of lt8 records (docs/DEVICE-TUNING.md, Regime table).
 A row of the family's bits (`Tier::bits`) names no budget, and a row of another order of sums (`Tier::order`) names the budget it is held to (`Budget`, docs/PRECISION.md, 9b), which `gpu_plan::sound` asserts of every table with its row count.
 `kLaneRows` and `kStandInRows` are the two rows of another order: attention's lanes in the `_wide` builds, which need both `_wide` kernels, and the wide prompt tile standing in for a 16-bit tile the module lacks.

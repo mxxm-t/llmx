@@ -30,6 +30,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A layer split over two R9700s reads prompts in passes of 1024 rows, 16k prompts 2.5 to 4% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - `serve` takes `--draft-max` up to 1023 as `generate` does, verifying a longer draft over several passes ([server drafts](docs/SERVER.md#drafts)).
 - Grouped Q8_0 MoE steps split gate+up to 8 channels a block with inline down quantization on ROCm ([backends-gpu](docs/src/backends-gpu.md)).
+- Qwen4 Q8_0 at f16 decodes about 3% faster on two MI50s ([TP2](docs/DEVICE-TUNING.md#expert-down-rows-at-tensor-width-two)).
 - Inkling-2-Mini decodes 6.3% faster after a 16k-token prompt on two MI50s, with the same output ([GPU kernels](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 multi-column `serve` and MTP-3 decode run 3 to 5% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
 - MI50 keeps 2-row Q8_0 half8 builds up to 32 waves/CU at 2-4 columns for faster concurrent decode ([device profile](docs/src/backends-device_profile.md)).

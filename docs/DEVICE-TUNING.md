@@ -1192,6 +1192,72 @@ On RADV the products scale worse than 1/w (0.59 and 0.67 at width 2 from the two
 - 35B-A3B gave empty files on RADV and the Next-shaped and 122B files "matrix outside its allocation" on the R9700: the shared expert's weights were freed when their cell was built, while `MoeShared` kept their raw buffer pointers (a backtrace under rocgdb on the CPU backend stopped in `CpuBackend::mat` from `moe_step`). They are now kept beside the cells.
 - The 122B 512-row cells then ran out of the R9700's memory: the activation slots were sized by the experts used twice over (26 GB for 16 slots); they now hold one pick's rows per expert used, the shared expert's past them and the picks' down outputs.
 
+### Expert down rows at tensor width two
+
+The Qwen4-35B-A3B Q8_0 down projection reads 256 inputs on each rank.
+Each input block takes four lanes. Eight blocks occupy half of a 64-lane
+wave. The file reader can use the second half for another output row and
+start the original reduction at distance 16, omitting only the addition of
+the idle half's zeros. This requires no change to the stored weights.
+
+On one MI50 the following replay used the first rank's layer 0 weights and
+16 sets of eight expert IDs captured at P128 after 512 tokens. Activations
+were synthetic signed 16-bit codes with a scale per block. Each of 60
+rotated blocks timed 16 one-token calls per arm in a graph.
+
+| Q8_0 down, 2048 outputs per expert | Median us per call | Wins against main |
+| --- | ---: | ---: |
+| Main, file rows | 22.715 | - |
+| Main repeated | 22.710 | 34/60 |
+| File reader rebuilt in the experiment | 22.475 | 54/60 |
+| File rows, two outputs per wave using both halves | 10.205 | 60/60 |
+| Same, signed low byte with correction | 10.110 | 59/60 |
+| Packed rows, four outputs per wave with correction | 9.060 | 60/60 |
+| Packed rows, eight outputs per wave with correction | 47.005 | 2/60 |
+
+All 15 arms matched the 262,144 output floats bit for bit and passed the
+guard checks. A CPU check reproduced 128 dots including the FMA and shuffle
+order. CPU and I/O pressure reached 36% and 27% respectively. All samples
+remain in the result. The first file variant retains the existing byte
+planes. The small gap to the other file variant does not justify changing
+that arithmetic. These are isolated kernel timings.
+
+The llmx build emitted the same 588 instruction bytes as the measured
+two-row kernel. Its generic reader retained all 2312 instruction bytes.
+On another MI50 the integrated kernel replay took 12.305 us against
+26.270, 26.350 and 26.375 us for the original, its repeat and a rebuilt
+control. It won 42, 43 and 43 of the 50 paired blocks. All 262,144 outputs
+matched, including checks with nonzero offsets and empty expert slots.
+The machine had CPU and I/O pressure during this replay as well.
+
+The two-MI50 model check used Qwen4-35B-A3B Q8_0, ROCm, tensor width
+two, f16, host lookup, a 2048-token prompt and 128 generated tokens.
+Each load ran three times. The arms ran in the order shown. Builds
+55ef9fc28 and 9e6402490 used the same compiler and gfx906 target.
+
+| Model speed (tok/s) | Main | Two halves | Two halves | Main | Mean change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prefill | 2427.91 | 2424.77 | 2426.55 | 2427.90 | -0.09% |
+| Generation | 87.54 | 90.07 | 90.12 | 87.52 | +2.93% |
+| Forced generation | 94.96 | 98.65 | 98.54 | 94.98 | +3.82% |
+
+All 128 greedy IDs and graph counts matched. Both ranks ran the short
+kernel during a separate 16-token profile and neither ran it with
+`--kernels generic`. The two routed readers together took 5.91 and
+5.97 ms against 7.32 and 7.33 ms on the generic path in the sampled
+part of decode. The profile times exclude the operations beyond its cap.
+CPU affinity held throughout the measured runs. All four loads saw high
+host I/O pressure, with median 10-second pressure between 53 and 58%.
+These development measurements compare against main only.
+The later rebase on ba0aaef70 also records the plan row that launched
+the reader. Its model comparison is a separate check.
+
+For prompt groups of up to 16 entries on that same projection, the
+file reader took 204.43 us, the packed reader 136.30 us and the packed
+reader with two planes 134.50 us. Both packed versions won all 36 blocks
+against all three file controls. All 1,013,760 active outputs matched,
+including 186 independent CPU checks. I/O pressure reached 20.66%.
+
 ## Q8_0 routed prompt groups on MI50 (2026-12-03)
 
 The 16-bit activation kernel visits each live expert entry separately. With the released Flash Q8 weights and two router captures, this reduced kernel time in all 68 comparisons across 17 instruction addresses. One captured table gave the following results on the compiled product kernel.

@@ -4355,6 +4355,23 @@ template <> constexpr int tile8_blocks<rq::IQ2_S>() { return 1; }
         __VA_ARGS__(c, q + col * (nin / 32) * 32, dx + col * (nin / 32), nin, 1, 0);                                                     \
     }
 LLMX_ROUTED(llmx_q8_0_routed16, short, q8_0_rows<1, short, 2, 1>)
+#if defined(__gfx906__) && defined(LLMX_DOT16)
+// Eight blocks fill 32 lanes. Skip the first addition of zeros and use the idle half for the second output row.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q8_0_routed16_short(RoutedCall rc, const short* q, const float* dx, unsigned long long) {
+    const unsigned long long e = rc.first + blockIdx.y;
+    const unsigned expert = rc.ids[e];
+    if (expert >= rc.n_expert) return;
+    const unsigned row = blockIdx.x * (kThreads / 32) + threadIdx.x / 32;
+    const unsigned part = threadIdx.x % 32, k = part / 4;
+    const unsigned char* w = rc.c.w[0] + expert * rc.stride[0] + (row * 8 + k) * kQ8;
+    typedef unsigned words2 __attribute__((ext_vector_type(2), aligned(2)));
+    const words2 v = *(const words2*)(w + 2 + part % 4 * 8);
+    const int4 x = *(const int4*)(q + e * 256 + part * 8);
+    const float d = __half2float(__ushort_as_half(*(const unsigned short*)w)) * dx[e * 8 + k];
+    const float sum = wave_sum(fmaf(d, (float)plane_dot((int)v.x, (int)v.y, x_planes(x)), 0.0f), 16);
+    if (!part) rc.c.y[0][e * 2048 + row] = sum;
+}
+#endif
 LLMX_ROUTED(llmx_q8_0_routed16_walk2, short, q8_0_walk<2>)
 LLMX_ROUTED(llmx_q8_0_routed16_walk3, short, q8_0_walk<3>)
 LLMX_ROUTED(llmx_q8_0_routed16_walk5, short, q8_0_walk<5>)

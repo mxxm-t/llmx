@@ -37,6 +37,8 @@ MIXES, MIX_BUNDLES = fast_path_kernels("prefetch-stop"), ["int16.hipfb", "int16d
 LANE_SPILLS = fast_path_kernels("no-vector-spill")
 # The wide multi-row Q8_0 hyper-connection kernels, no scratch and no spill.
 HC_WIDE = [k for k in fast_path_kernels("no-spill") if k not in MIXES]
+# The short routed reader is built only for gfx906 in the dot module.
+GFX906_DOT = fast_path_kernels("no-spill-gfx906-dot")
 # The entry builds for rows already injected, of 2 to 8 rows and of one: on gfx906 they keep 16 and 14 scalar registers in vector lanes, so they are held to no scratch and no vector spill.
 HC_ENTRY_ROWS = ["llmx_hc_entry_rows", "llmx_hc_entry_row"]
 # The 64-lane targets, the only ones its body is built for.
@@ -899,7 +901,7 @@ def main():
     if bad:
         print("FAIL planted cases not reported right: %s" % ", ".join(bad))
         return 1
-    if not MIXES or not LANE_SPILLS or not HC_WIDE:
+    if not MIXES or not LANE_SPILLS or not HC_WIDE or not GFX906_DOT:
         print("FAIL no fast path kernels read from %s" % TWIN_CHECKS)
         return 1
     wave = wave_findings()
@@ -1020,7 +1022,8 @@ def main():
                 why = spill_finding(notes, ek, True)
                 print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, ek, why or "no scratch and no vector spill"))
                 fails += why is not None
-            for wk in HC_WIDE:
+            dot = GFX906_DOT if t == "gfx906" and name == "int16dot.hipfb" else []
+            for wk in HC_WIDE + dot:
                 why = spill_finding(notes, wk)
                 print("%s %s %s %s %s" % ("FAIL" if why else "PASS", name, t, wk, why or "no scratch and no spill"))
                 fails += why is not None

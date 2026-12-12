@@ -294,6 +294,14 @@ A rule that keeps a one-key F32 router on the old tail would let the F32 build s
 **Gotchas:** an earlier comparison's differing bits were the bench's own (outputs filled on the default stream while the launches ran on another); with a device sync every cell is equal.
 The F32 picks of 5 to 8 keys are now called by one kernel alone, so `route_pick` hides the address it passes from the compiler; without that the kernel's own code changes.
 An F32 router of 512 experts is 0.7% slower a launch (0.18 us), which no named use case has (`docs/DEVICE-TUNING.md`, The BF16 router of DeepSeek-V4.1-Flash).
+## Q8_0 short expert rows on gfx906 (2026-12-12, rocm/q8-short-down from ba0aaef70)
+
+- **Goal:** use both halves of a wave on a 256-input expert down projection without storing a second copy of its weights.
+- **Done:** screened the two-row file layout and packed alternatives with Qwen4-35B-A3B Q8_0 router IDs and expert weights. The device results matched the generic reader and the CPU tree checks. The two MI50s ran the measured 588-byte reader. Qwen4-35B-A3B Q8_0 P2048 G128 at tensor width two went from 87.53 to 90.10 tok/s (+2.93%), prefill -0.09%. All 128 IDs matched and the selected shape and four neighbors passed against the generic path.
+  On ba0aaef70 the 9e100f962 build recorded the short launch on both ranks and matched all 128 IDs. Greedy decode rose from 87.135 to 90.460 tok/s. Prefill was inconclusive under host pressure.
+  The plan checks the actual weight type, wave size, both modules and the optional short symbol. A missing symbol now leaves the generic reader available.
+- **Left:** check the combined 256-expert set on gfx906 and finish the coordinated stack checks.
+- **Gotchas:** the screen had CPU and I/O pressure. The operator timing does not measure model speed. Larger prompt passes use separate tiles.
 
 ## R9700 prompt passes of 2048 rows on Vulkan (2026-12-11, branch perf/r9700-prompt-rows on main 2383d111d; landed with land-20261212 by fast-forward)
 

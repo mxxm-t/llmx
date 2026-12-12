@@ -1924,6 +1924,113 @@ void nvfp4_scales(Backend& g, Backend& c) {
     profile.prompt_rows_below = keep;
 }
 
+// Each expert reads its own input row. Only the 256 by 2048 projection takes the gfx906 kernel.
+void short_q8_down(Backend& g) {
+    const bool gfx906 = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0;
+    const uint32_t ids[] = {2, 0, 3, 1};
+    const float weights[] = {0.5f, -0.25f, 0.125f, 0.375f};
+    auto id = g.adopt(ids, sizeof(ids)), wt = g.adopt(weights, sizeof(weights));
+    const Backend::Routing routing{{id.get(), 0}, {wt.get(), 0}, 4, 4};
+    const RowRun one[] = {{1, 1}};
+    struct Shape { size_t nin, nout; };
+    for (const auto [nin, nout] : {Shape{224, 2048}, {256, 2047}, {256, 2048}, {256, 2049}, {288, 2048}}) {
+        const auto matrix = q8_matrix(nin, nout * 4, 731);
+        const auto input = row_classes::values(nin * 4, 732);
+        const std::vector<float> zero(nout);
+        auto w = g.adopt(matrix.data(), matrix.size()), x = g.adopt(input.data(), input.size() * sizeof(float));
+        auto z = g.adopt(zero.data(), nout * sizeof(float));
+        const auto run = [&](bool generic) {
+            g.generic_kernels(generic);
+            auto y = g.alloc(nout * sizeof(float));
+            rocm_take_launches(g);
+            (void)rocm_take_paths(g);
+            g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, 1, routing, {one, 1}, Dtype::f16, z.get());
+            const auto ran = rocm_take_launches(g);
+            const bool halves = !generic && gfx906 && nin == 256 && nout == 2048;
+            const auto paths = rocm_take_paths(g);
+            require(halves ? paths == std::map<std::string, size_t>{{"routed_rows:0 llmx_q8_0_routed16_short", 1}} : paths.empty(),
+                    "only the short Q8_0 down launch records its plan row");
+            require(ran.count("llmx_q8_0_routed16_short") == size_t(halves) && ran.count("llmx_q8_0_routed16") == size_t(!halves),
+                    "Q8_0 down dispatch at " + std::to_string(nin) + " by " + std::to_string(nout));
+            return read(g, *y, nout);
+        };
+        const auto reference = run(true);
+        require(same(reference, run(false)), "Q8_0 down keeps the generic sum and output bits");
+    }
+}
+
+// Qwen4-35B-A3B has 256 experts. Exercise both sides of the grouping and width changes
+// with empty experts, full groups, uneven tails and the sentinel for a discarded pick.
+void skew_q8_down(Backend& g) {
+    constexpr size_t nin = 256, nout = 2048, experts = 256;
+    const bool gfx906 = rocm_device(used[0]).arch.rfind("gfx906", 0) == 0;
+    auto matrix = q8_matrix(nin, nout, 1045);
+    std::vector<uint8_t> all(experts * matrix.size());
+    for (size_t e = 0; e < experts; ++e) {
+        uint8_t* dst = all.data() + e * matrix.size();
+        std::memcpy(dst, matrix.data(), matrix.size());
+        for (size_t b = 0; b < matrix.size(); b += 34) dst[b + 2] = uint8_t(e);
+    }
+    // Unit scales and -128 weights in expert zero's first output give an exact integer check.
+    for (size_t b = 0; b < nin / 32; ++b) {
+        all[34 * b] = 0;
+        all[34 * b + 1] = 0x3c;
+        std::memset(all.data() + 34 * b + 2, 128, 32);
+    }
+    auto w = g.adopt(all.data(), all.size());
+    const std::vector<float> zero(nout);
+    auto z = g.adopt(zero.data(), zero.size() * sizeof(float));
+    for (size_t entries : {319u, 320u, 321u, 512u, 513u, 1024u, 1025u, 2048u}) {
+        const size_t picks = entries % 8 ? 1 : 8;
+        const size_t rows = entries / picks;
+        auto input = row_classes::values(entries * nin, 1151);
+        std::vector<uint32_t> ids(entries);
+        std::vector<float> weights(entries, 1.0f);
+        uint32_t state = 23;
+        for (size_t r = 0; r < rows; ++r) {
+            state = state * 1664525u + 1013904223u;
+            const size_t first = r % 3 == 0 ? 0 : (state >> 16) % (experts - 1);
+            for (size_t j = 0; j < picks; ++j) {
+                ids[r * picks + j] = uint32_t((first + j * 17) % (experts - 1));
+                if (r < 3 && j > 0) ids[r * picks + j] = Backend::kNoExpert;
+            }
+        }
+        ids[0] = ids[picks] = 0;
+        ids[2 * picks] = Backend::kNoExpert;
+        std::fill_n(input.begin(), nin, -32767.0f);
+        std::fill_n(input.begin() + picks * nin, nin, 32767.0f);
+        auto x = g.adopt(input.data(), input.size() * sizeof(float));
+        auto id = g.adopt(ids.data(), ids.size() * sizeof(uint32_t)), wt = g.adopt(weights.data(), weights.size() * sizeof(float));
+        const auto run = [&](size_t first, size_t count, bool generic) {
+            g.generic_kernels(generic);
+            std::vector<RowRun> runs;
+            for (size_t r = 0; r < count; ++r) runs.push_back({r + 1, 1});
+            const size_t begin = first * picks, total = count * picks;
+            const Backend::Routing routing{{id.get(), begin}, {wt.get(), begin}, picks, experts};
+            auto y = g.alloc(count * nout * sizeof(float));
+            rocm_take_launches(g);
+            g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), begin * nin}, {y.get(), 0}, nin, nout, count,
+                                 routing, {runs.data(), count}, Dtype::f16, z.get());
+            const auto ran = rocm_take_launches(g);
+            const std::string group = total < 320 ? "" : total <= 512 ? "_g2" : total <= 1024 ? "_g4" : "_g8";
+            const std::string which = !generic && gfx906 && group.empty() ? "_short" : "";
+            require(ran.count("llmx_q8_0_routed16" + which + group) == 1, "skew reader at " + std::to_string(total));
+            return read(g, *y, count * nout);
+        };
+        const auto reference = run(0, rows, true);
+        const auto joined = run(0, rows, false);
+        require(same(reference, joined), "skewed Q8 down matches stock at " + std::to_string(entries));
+        constexpr float product = 256.0f * 128.0f * 32767.0f;
+        require(joined[0] == product && joined[nout] == -product && joined[2 * nout] == 0, "Q8 down extremes and missing expert");
+        if (entries == 512) {
+            auto left = run(0, 17, false);
+            const auto right = run(17, rows - 17, false);
+            left.insert(left.end(), right.begin(), right.end());
+            require(same(left, joined), "two requests keep the bits of their separate Q8 down products");
+        }
+    }
+}
+
 // By default the gfx906 set's Q4_K tile gives the generic 8-bit tile's bits over a model's shapes, both adds and the tall build's calls, on both sides of hand_tile's edges.
 // Fewer than 16 rows, a split call, a group or a shape hand_tile does not name runs the generic tile by default; every other 64-output or tall call takes the gfx906 tile.
 void set_tile(Backend& g) {
@@ -9073,6 +9180,8 @@ int main(int argc, char** argv) {
         }
         if (argc > 1 && std::string(argv[1]) == "set") {
             set_tile(*g);
+            short_q8_down(*g);
+            skew_q8_down(*g);
             std::cout << (failures ? "backend-rocm set: FAIL\n" : "backend-rocm set: PASS\n");
             return failures ? 1 : 0;
         }
@@ -9126,6 +9235,8 @@ int main(int argc, char** argv) {
         twin_types(*g, *c);
         biased_edges(*g);
         set_tile(*g);
+        short_q8_down(*g);
+        skew_q8_down(*g);
         bits(*g).q8_decode_bits(*g);
         bits(*g).q8_columns_bits(*g);
         prompt_crossover(*g);

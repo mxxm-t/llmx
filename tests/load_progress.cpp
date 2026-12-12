@@ -1024,6 +1024,38 @@ void experts_checks(const std::string& path) {
         require(std::memcmp(stepped, expected_next.data(), expected_next.size() * sizeof(float)) == 0,
                 "a generated token with its experts on the CPU gives other logits than the model built in memory");
     }
+    // With a routing profile's picks a device that caches experts holds each expert's bytes once the load returns, also where the host's copy of them is read after the model is built.
+    struct CachingBackend : CopyingBackend {
+        bool caches_experts() const override { return true; }
+    };
+    for (const infer::LoadMode mode : load_modes(path)) {
+        infer::PlacementRequest request;
+        request.names = {"cpu"};
+        request.cpu_moe = -1;
+        request.expert_cache = SIZE_MAX;
+        request.expert_picks.assign(2, std::vector<uint32_t>(2, 1));
+        auto device = std::make_shared<CachingBackend>();
+        const auto loaded = infer::load_model(path, {device}, request, {}, {}, mode);
+        size_t stacks = 0;
+        for (size_t i = 0; i < source.tensors.size(); ++i) {
+            if (source.tensors[i].name.find("_exps.") == std::string::npos) continue;
+            ++stacks;
+            const size_t experts = request.expert_picks[0].size(), bytes = source.tensor_bytes(i) / experts;
+            for (size_t e = 0; e < experts; ++e) {
+                const uint8_t* expert = source.tensor_data(i) + e * bytes;
+                std::vector<uint8_t> held(bytes);
+                const bool found = std::any_of(device->written.begin(), device->written.end(), [&](const auto& w) {
+                    for (size_t at = 0; at + bytes <= w.first->size(); at += bytes) {
+                        device->read(*w.first, at, held.data(), bytes);
+                        if (std::memcmp(held.data(), expert, bytes) == 0) return true;
+                    }
+                    return false;
+                });
+                require(found, "an expert's slot does not hold its bytes after the load");
+            }
+        }
+        require(stacks == 6, "the fixture has not three expert stacks a layer");
+    }
 }
 
 // A split over two copying devices with a tied head: the embedding reaches the first device and, as the head, the second, each write goes to storage its own device gave, and the logits are those of the model built in memory.

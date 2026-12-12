@@ -812,6 +812,9 @@ int main(int argc, char** argv) {
         GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;
         require(b.identity() == "fake fake; fake 1", "identity names the backend, the device and its driver: " + b.identity());
+        b.relaxed_numerics(true);
+        require(b.identity() == "fake fake; fake 1; relaxed numerics", "identity names --numerics relaxed, whose sums differ: " + b.identity());
+        b.relaxed_numerics(false);
         require(fake.modules == 3, "the f32, int16 and tile modules load and a missing dot module is refused, not fatal");
 
         // A buffer written and read back, then a ticket for the work before it.

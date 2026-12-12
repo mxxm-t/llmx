@@ -1074,6 +1074,11 @@ void host_identity() {
     split.output_device = 1;
     const std::string two = infer::Model(w, {cpu(), cpu()}, split).host_identity();
     require(two != base && two.find("device 1 cpu") != std::string::npos, "a split over two backends gave the identity of one");
+    split.expert_slots = {0, 4};
+    const std::string slotted = infer::Model(w, {cpu(), cpu()}, split).host_identity();
+    require(slotted != two, "a layer whose experts run through device slots gave the identity of one whose experts run on the host");
+    split.expert_slots = {0, 2};
+    require(infer::Model(w, {cpu(), cpu()}, split).host_identity() == slotted, "another number of expert slots gave another identity");
     infer::Model model(w, cpu());
     infer::Sequence a = model.make_sequence();
     std::vector<uint32_t> ids(300);

@@ -558,7 +558,7 @@ inline bool adds_host_for_experts(const std::vector<backend::BackendPtr>& backen
 
 // The rows of a pass the fit counts: a ubatch of prompt rows, the generated tokens' and a verify's drafts.
 inline size_t fitted_rows(const PlacementRequest& request) {
-    return (size_t)pass_ubatch(request.ubatch, request.expert_cache) + request.decode_rows + request.draft_rows;
+    return (size_t)pass_ubatch(request.ubatch) + request.decode_rows + request.draft_rows;
 }
 
 // The rows of the replies' arena a server keeps beside its passes' above one pass in flight: its generated tokens' and a verify's drafts (Scheduler, Model::reserve_passes).
@@ -927,18 +927,24 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
     const bool unknown = std::any_of(budgets.begin(), budgets.end(), [](const DeviceBudget& b) { return !b.bytes; });
     const bool fills = request.kv_auto && !host_memory && !unknown;
     if (request.kv_auto && !fills && kept_context) *kept_context = host_memory ? "a device's free memory is the host's, which the host tier shares" : "a device reports no free memory";
+    // An automatic budget's least tokens beside experts in host memory, a third more where checkpoints then take up to a quarter.
+    const auto least_pool = [&] {
+        size_t least = std::max(kPoolTokens, backend::size_mul(std::max<size_t>(1, request.decode_rows), std::min(plan.context_length, kPoolRequestTokens)));
+        if (choose) least += (least + 2) / 3;
+        return std::min(want, (least + block - 1) / block * block);
+    };
     // Whether the devices hold the whole request: the options' budget beside every checkpoint and mark asked for and the embedded drafter.
     // Only then is there nothing a later reading could add, so a reading short of it waits for the free memory to settle, as a card giving back an ended process's memory may hold the budget alone and not what goes beside it.
-    const auto whole_at = [&](size_t at) {
-        // An automatic budget over devices asks for more than they hold, so its reading always waits for their free memory to stay level.
-        if (fills) return false;
+    const auto whole_at = [&](size_t at, bool floor = false) {
+        // An automatic budget over devices asks for more than they hold, so its reading always waits for their free memory to stay level; `floor` asks for its least pool.
+        if (fills && !floor) return false;
         const ModelPlan* was = fitting;
         const size_t was_kept = kept, was_marks = options.mark_slots, was_rows = rows;
         fitting = &held;
-        kept = most_kept;
-        options.mark_slots = most_marks;
+        if (!fills) kept = most_kept;
+        options.mark_slots = fills && marks ? 1 : most_marks;
         rows = at;
-        const bool ok = fits(want);
+        const bool ok = fits(fills ? least_pool() : want);
         fitting = was;
         kept = was_kept;
         options.mark_slots = was_marks;
@@ -952,8 +958,10 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
     const bool level = level_first(backends, request), defer = deferred && level && !fills && whole_at(chunk_rows);
     if (deferred) *deferred = defer;
     if (!defer) settle(budgets, backends, names, whole, level);
-    if (default_rows < chunk_rows && !whole_at(chunk_rows)) {
-        const bool narrow = default_rows < narrow_rows && whole_at(narrow_rows);
+    // Under an expert cache an automatic budget keeps the widest chunk its least pool fits beside, since each pass copies the picked experts once.
+    const bool floor = request.expert_cache != 0;
+    if (default_rows < chunk_rows && !whole_at(chunk_rows, floor)) {
+        const bool narrow = default_rows < narrow_rows && whole_at(narrow_rows, floor);
         rows = narrow ? narrow_rows : default_rows;
         *chunk = narrow ? narrower : 0;
     }
@@ -977,11 +985,9 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
         const size_t per_token = (kv_bytes(2 * block) - kv_bytes(block) + block - 1) / block;
         want = kv_search_bound(plan.context_length, free, per_token, block);
         if (kept_context && !per_token) *kept_context = "the model keeps no KV that grows with the pool";
-        // Beside experts in host memory the pool leaves the hot ones the most slots up to hot_slots at which its least tokens still fit, a third more where checkpoints then take up to a quarter.
+        // Beside experts in host memory the pool leaves the hot ones the most slots up to hot_slots at which its least tokens still fit.
         if (request.expert_cache && request.cpu_moe && per_token) {
-            size_t least = std::max(kPoolTokens, backend::size_mul(std::max<size_t>(1, request.decode_rows), std::min(plan.context_length, kPoolRequestTokens)));
-            if (choose) least += (least + 2) / 3;
-            least = std::min(want, (least + block - 1) / block * block);
+            const size_t least = least_pool();
             size_t hi = hot_slots(weights, plan, request);
             while (expert_slots_kept < hi) {
                 const size_t lo = expert_slots_kept;
@@ -1070,8 +1076,7 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
     const size_t need = history_need(request, plan.context_length, block);
     if (tokens < need)
         throw std::runtime_error("placement: the devices hold " + std::to_string(tokens) + " KV tokens beside the model, fewer than the " + std::to_string(need) +
-                                 " the request needs (" + why + ")" +
-                                 (request.expert_cache && request.ubatch <= 0 ? "; under --expert-cache a prompt pass takes " + std::to_string(kCachedUbatch) + " rows, so give --ubatch 512 or a larger --n-cpu-moe" : ""));
+                                 " the request needs (" + why + ")");
     options.kv_tokens = tokens;
     options.kv_backed = true;
     options.checkpoint_slots = kept;
@@ -1193,6 +1198,11 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         }
         if (rows > kDefaultUbatch && rows <= size_t(std::numeric_limits<int32_t>::max())) preferred = int(rows);
         if (preferred && alone > kDefaultUbatch && alone < rows) narrower = int(alone);
+    }
+    // An expert cache prefers a wide chunk whatever its devices prefer, a server's included, and tries half of it before the default, so a chunk nobody named never refuses a model.
+    if (request.ubatch <= 0 && request.expert_cache) {
+        if (!preferred) preferred = kCachedUbatch;
+        if (!narrower && preferred / 2 > kDefaultUbatch) narrower = preferred / 2;
     }
     const bool prefers = preferred != 0;
     if (prefers) request.ubatch = preferred;
@@ -1533,7 +1543,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             const int floor_chunk = preferred;
             try {
                 options = fitted_kv(chosen, plan, backends, request, unfitted, &placed.checkpoint_kv_tokens, &budgets, &placed.kv_kept_context, host_experts,
-                                    nullptr, host_room, preferred ? &preferred : nullptr);
+                                    nullptr, host_room, preferred ? &preferred : nullptr, nullptr, narrower);
                 // The fit reads the options as given before the fallback, so the resolved dtypes and the copies choice carry over.
                 options.dtype = floored.dtype;
                 options.device_dtypes = floored.device_dtypes;
@@ -1760,7 +1770,7 @@ inline PlacedModel build_fitted(const ModelWeights& weights, PlannedModel planne
         std::vector<size_t> short_by(backends.size(), 0);
         std::exception_ptr failed;
         try {
-            PlacedModel placed = construct_model(weights, planned, pass_ubatch(request.ubatch, request.expert_cache), adopt);
+            PlacedModel placed = construct_model(weights, planned, pass_ubatch(request.ubatch), adopt);
             const std::vector<size_t> arenas = reserve_scratch(weights, planned, request);
             const size_t embed = size_t(planned.placement.embed_device), width = std::max<size_t>(1, planned.placement.width);
             for (size_t d = 0; again && d < backends.size(); ++d) {

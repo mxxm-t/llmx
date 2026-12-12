@@ -249,6 +249,19 @@
 - **Left:** the landing gates at the stack head: CTest, the CPU and device suites, byte identity against main on Qwen4 and on Qwen3.8-Flash-Next, and the hosted run.
 - **Gotchas:** the sizes in the rule are measured on 60 compute units at 9 splits; a device with other units scales them by `compute_units`, unmeasured.
 
+## The prompt chunk under an expert cache falls back (2026-12-12, branch fix/cached-chunk-fallback on land/stack189 766384041)
+
+- **Goal:** a routing profile or `--expert-cache` at default flags never refuses a model that a named `--ubatch 512` places.
+- **Cause:** the default chunk of 2048 tokens under an expert cache was applied where the chunk is read (`pass_ubatch`), behind the fit, so the fit's own fallback to a smaller chunk was turned back into 2048.
+- **Done:** 2048 is now a chunk the placement prefers, with 1024 as its narrower one, so `fitted_kv` takes the widest of 2048, 1024 and 512 whose fit holds, a server's included.
+  A server's automatic KV budget takes what there is, so it keeps the widest chunk its pool's least tokens fit beside (`least_pool`, the rule fix/auto-kv-expert-slots gives).
+- **Measured:** Qwen3.8-Flash-Next Q8_0 at int8 on four MI50s at 135 W, layer split, default flags with a routing profile, a 17141-token prompt and 128 decoded tokens, two rounds, the text equal wherever both run.
+  `--n-cpu-moe 2`, which land/stack188 8bd19fee7 refuses: 1398 and 1386 tok/s of prompt, 43.8 and 43.8 of decode; `--cpu-moe`, where 2048 rows fit: 1020 and 1018 against its 1021 and 1018, decode 32.3 and 32.7 against 32.6 and 32.4.
+  `serve --n-cpu-moe 2`, refused too before, reads a 574-token prompt at 517 to 532 tok/s and the 17k one at 849 and 878, one round.
+- **Checked:** `placement` (`cached_chunk_fitted`) places a small routed model in room for 512, 1024 and 2048 rows and names none: the test alone is refused, "the model does not fit", and the change takes the widest chunk that fits at the KV budget a named one holds (Windows CPU build).
+  The suite's `moe`, `docs` and `dead-code` pass at d044b1dd8, this change on land/stack188 (Windows CPU build).
+- **Left:** the stack's gates.
+
 ## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; landed with land-20261212b by fast-forward)
 
 - **Goal:** remove the CPU's expert work under `--n-cpu-moe` instead of polishing its hand-off: count each expert's picks once (`llmx route-profile`), and at load give each card's room to its own layers' most picked experts, so a pick finds its expert on the card from the first token ([MOE-OFFLOAD](MOE-OFFLOAD.md), The routing profile and Expert homes).

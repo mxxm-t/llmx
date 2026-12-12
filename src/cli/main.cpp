@@ -1968,7 +1968,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
         if (batch_threads) page
             << "  --threads-batch N, -tb  CPU prefill workers. Default follows --threads\n";
         page
-            << "  --ubatch N              Prompt tokens read in one pass. A longer prompt is read in slices (default: the device's, where memory allows, else " << infer::kDefaultUbatch << ", " << infer::kCachedUbatch << " with --expert-cache)\n"
+            << "  --ubatch N              Prompt tokens read in one pass. A longer prompt is read in slices (default: the device's, where memory allows, else " << infer::kDefaultUbatch << ", " << infer::kCachedUbatch << " or the widest that fits with --expert-cache)\n"
             << "  --kv-tokens N           Tokens of conversation memory (KV cache), in whole blocks, backed at load.\n"
             << "                          A server's requests share them (default: the model context; for serve,\n"
             << "                          what the devices' free memory holds)\n"

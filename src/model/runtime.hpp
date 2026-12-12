@@ -453,10 +453,10 @@ struct ExecContext {
 
 // Prompt tokens a pass takes by default (Model::set_ubatch), and so the prompt rows a placement is fitted for.
 inline constexpr int kDefaultUbatch = 512;
-// Under a device expert cache a prompt pass copies each layer's picked experts to the device once, so a wider pass copies fewer a token (docs/src/model-runtime.md).
+// The chunk a placement with a device expert cache prefers: a pass copies each layer's picked experts to the device once, so a wider pass copies fewer a token (docs/src/model-runtime.md).
 inline constexpr int kCachedUbatch = 2048;
-// The prompt tokens a pass takes: `ubatch` where given, else the default for a placement with or without an expert cache.
-inline int pass_ubatch(int ubatch, size_t expert_cache) { return ubatch > 0 ? ubatch : expert_cache ? kCachedUbatch : kDefaultUbatch; }
+// The prompt tokens a pass takes: `ubatch` where given, else the default.
+inline int pass_ubatch(int ubatch) { return ubatch > 0 ? ubatch : kDefaultUbatch; }
 
 // The positions a model's caches are budgeted for: the options' tokens, else the whole context.
 inline size_t kv_tokens(const ModelPlan& plan, const ModelOptions& options) {

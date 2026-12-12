@@ -375,7 +375,7 @@ Flags:
 | `--yarn-original-ctx N` | the trained length `--yarn` scales from (Rope scaling, above) |
 | `--threads N`   | worker thread count (0 = auto)                 |
 | `-tb`, `--threads-batch N` | threads for batched passes (omitted or 0: `--threads`); refused with `--per-token`, which scores on `--threads` |
-| `--ubatch N`    | tokens per batched pass (default: the device's where memory allows, else 512, 2048 with `--expert-cache`; Physical batch, below) |
+| `--ubatch N`    | tokens per batched pass (default: the device's where memory allows, else 512, with `--expert-cache` 2048, 1024 or 512, the widest that fits; Physical batch, below) |
 | `--kv-tokens N` | KV cache tokens, in whole blocks, backed at load (default the model context; fitted as `llmx serve`, below, gives) |
 | `-ctk`, `--cache-type-k T` / `-ctv`, `--cache-type-v T` | KV cache storage per side, `f16` (default) or `f32`, or `native` where the model declares a format (its default there) |
 | `--device D`    | backend: `cpu`, or `vulkan:N`, `rocm:N` or `cuda:N` in a build with it |
@@ -383,7 +383,7 @@ Flags:
 | `--tensor-width N` | devices each layer is split across, the listed devices forming groups of `N` (default 1, below) |
 | `--n-cpu-moe N`, `--cpu-moe` | experts of the first `N` routed layers, or of all, on the CPU beside a device |
 | `--moe-stream-from N` | run those experts on the device for a prompt of at least `N` tokens, two at the least (default 0, never) |
-| `--expert-cache SIZE` | the most device bytes for slots of those experts on Vulkan, ROCm or CUDA devices, spread evenly over the cached layers: each layer keeps slots on its device, as many as the room its device has left after the split gives, at most this cap; a step pulls its missing experts into the slots from the stacks' files or host memory and runs its experts on the device, in rounds where it picks more than the slots hold (default 0, none; not over tensor groups); without `--ubatch` a prompt pass takes 2048 tokens rather than 512; refused with `--moe-stream-from`, since the cache already runs a prompt's experts on the device, with the CPU as a device, for expert stacks with a scale companion, and for a layer of more than 65535 experts |
+| `--expert-cache SIZE` | the most device bytes for slots of those experts on Vulkan, ROCm or CUDA devices, spread evenly over the cached layers: each layer keeps slots on its device, as many as the room its device has left after the split gives, at most this cap; a step pulls its missing experts into the slots from the stacks' files or host memory and runs its experts on the device, in rounds where it picks more than the slots hold (default 0, none; not over tensor groups); without `--ubatch` a prompt pass takes 2048 tokens where they fit, else 1024 or 512; refused with `--moe-stream-from`, since the cache already runs a prompt's experts on the device, with the CPU as a device, for expert stacks with a scale companion, and for a layer of more than 65535 experts |
 | `--expert-profile PATH` | the routing profile (`llmx route-profile`) whose most picked experts of those layers fill their devices' slots from the load (Expert homes, below); default the model's own `.routes` file beside it, if any |
 | `--load-mode M` | how the weights are read: `auto` (default), `mapped` or `direct` (below) |
 | `--lookup-storage S` | bounded lookup tables: `auto`, `device`, `file` or `host`; independent of `--load-mode` |
@@ -738,7 +738,7 @@ Prints `pp:` (prompt-processing) and `tg:` (text-generation) timing lines:
 | `--n-cpu-moe N`         | experts of the first `N` routed layers on the CPU    | 0       |
 | `--cpu-moe`             | experts of every routed layer on the CPU             | off     |
 | `--moe-stream-from N`   | prompt length, two at the least, from which those experts run on the device | 0 (never) |
-| `--expert-cache SIZE`   | the most device bytes for slots of those experts, spread over the cached layers, each layer taking what its device has room for up to that; a step pulls missing experts into the slots and runs on the device; `--ubatch` then defaults to 2048; refused for expert stacks with a scale companion | 0 (none) |
+| `--expert-cache SIZE`   | the most device bytes for slots of those experts, spread over the cached layers, each layer taking what its device has room for up to that; a step pulls missing experts into the slots and runs on the device; `--ubatch` then defaults to the widest of 2048, 1024 and 512 that fits; refused for expert stacks with a scale companion | 0 (none) |
 | `--expert-profile PATH` | the routing profile whose most picked experts those layers' device slots hold from the load (Expert homes, above); default the model's own `.routes` file, if any |
 | `--load-mode M`         | how the weights are read: `auto`, `mapped` or `direct` | auto    |
 | `--lookup-storage S`    | bounded lookup table storage: `auto`, `device`, `file` or `host` | auto |

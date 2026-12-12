@@ -61,6 +61,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `serve` with a routing profile and no `--kv-tokens` leaves the hot experts their card memory ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - `--expert-cache` and `--expert-profile` work on an R9700 under Windows with Vulkan ([Vulkan backend](docs/src/backends-vulkan.md)).
 - `serve` with experts on the CPU beside several cards reads a long prompt in wider slices while no other request waits ([server](docs/SERVER.md)).
+- `--expert-profile` with `--load-mode direct` loads instead of crashing ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - Two R9700s under Windows keep 230 MiB free for their driver and no longer run out of memory ([Vulkan backend](docs/src/backends-vulkan.md)).
 - Windows ROCm configure searches TheRock's sibling `_rocm_sdk_core` beside `HIP_PATH` when `_rocm_sdk_devel` lacks `lib\llvm\bin` ([build](docs/BUILD.md)).
 - A drafter file that repeats the model's embedding and head reuses them, saving 0.63 GiB on the head card ([load](docs/src/inference-load.md)).

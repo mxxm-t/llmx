@@ -905,6 +905,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     }
     for (size_t i = 0; i < plan.files.size(); ++i)
         if (plan.files[i].first && plan.host_reads[i]) loaded->times.read_at += file.span(i).bytes;
+    loaded->model->fill_homes();
     // With no host reading a weight the host's copy goes, and otherwise the tensors no host reads leave its working set.
     if (std::find(plan.host_reads.begin(), plan.host_reads.end(), 1) == plan.host_reads.end()) {
         file.release_payload();

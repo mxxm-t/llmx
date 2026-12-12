@@ -1075,6 +1075,28 @@ public:
         retire();
     }
 
+    // Puts each cached layer's homes (Placement::homes) in its first slots, their bytes copied from the host stacks and its state naming them.
+    // The loader calls it before any pass and after its reads, since a direct load fills the host stacks once the model is built; without it the slots start empty.
+    void fill_homes() {
+        for (size_t l = 0; l < caches_.size() && l < place_.homes.size(); ++l) {
+            ExpertCache& c = caches_[l];
+            if (c.row.empty() || place_.homes[l].empty()) continue;
+            backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
+            std::vector<uint32_t> words(c.slots.words(), 0);
+            for (size_t s = 0; s < std::min<size_t>(place_.homes[l].size(), c.slots.slots); ++s) {
+                const uint32_t e = place_.homes[l][s];
+                if (e >= c.slots.n_expert || words[1 + e]) throw std::runtime_error("expert homes: layer " + std::to_string(l) + " names an expert twice or one it has not");
+                words[1 + e] = (uint32_t)s + 1;
+                words[c.slots.owner_at() + s] = e + 1;
+                for (size_t i = 0; i < 3; ++i) {
+                    const backend::ExpertSlots::Stack& st = c.slots.stack[i];
+                    b.write(*c.keep[i], s * st.stride, st.host + (size_t)e * st.stride, st.stride);
+                }
+            }
+            b.write(*c.keep.back(), 0, words.data(), words.size() * sizeof(uint32_t));
+        }
+    }
+
     // The experts' placement and counts, read from the host's own counters, so no call waits for a pass or a device.
     std::optional<Experts> experts() const {
         if (!experts_.routed_layers) return std::nullopt;
@@ -2282,20 +2304,10 @@ private:
             c.slots.n_expert = n_expert;
             c.counts = std::make_shared<std::array<backend::ExpertSlots::RingCounts, 2>>();
             c.slots.counts = c.counts->data();
-            // The state starts with the layer's homes in its first slots, their bytes copied from the host stacks, and empty past them.
-            std::vector<uint32_t> words(c.slots.words(), 0);
             const size_t homes = l < place_.homes.size() ? std::min(place_.homes[l].size(), slots) : 0;
             c.slots.cover = l < place_.home_cover.size() && homes ? place_.home_cover[l] : double(slots) / double(n_expert);
-            for (size_t s = 0; s < homes; ++s) {
-                const uint32_t e = place_.homes[l][s];
-                if (e >= n_expert || words[1 + e]) throw std::runtime_error("expert homes: layer " + std::to_string(l) + " names an expert twice or one it has not");
-                words[1 + e] = (uint32_t)s + 1;
-                words[c.slots.owner_at() + s] = e + 1;
-                for (size_t i = 0; i < 3; ++i) {
-                    const backend::ExpertSlots::Stack& st = c.slots.stack[i];
-                    b.write(*c.keep[i], s * st.stride, st.host + (size_t)e * st.stride, st.stride);
-                }
-            }
+            // Every slot starts empty; fill_homes gives the layer its homes once the host holds their bytes.
+            const std::vector<uint32_t> words(c.slots.words(), 0);
             backend::BufferPtr state = b.alloc(words.size() * sizeof(uint32_t));
             b.write(*state, 0, words.data(), words.size() * sizeof(uint32_t));
             c.slots.state = {state.get(), 0};

@@ -194,6 +194,12 @@
   | `Qwen3-4B-Q4_K_M` `serve c1` `--drafter lookup` (resting) | 133.33 / 136.91 / 136.80 | +2.60% | -0.08% | 0 / 0 / 166 |
   | `Qwen3-8B-Q8_0` `serve c1` plain | 74.61 / 74.59 / 74.58 | -0.04% | -0.01% | 254 / 254 / 254 |
   | `Qwen3-8B-Q8_0` `serve c1` `--drafter lookup` (paying) | 132.97 / 128.79 / 128.79 | -3.14% | 0.00% | 0 / 0 / 30..45 |
+## Expert homes under a direct load (2026-12-12, branch fix/homes-direct-load on main ba0aaef70)
+
+- **Goal:** `--expert-profile` works with `--load-mode direct`, where the load crashed: the slots were filled as the model was built, before a direct load had read the host's copy of the experts.
+- **Layer and owner:** `Model::fill_homes` (`model/runtime.hpp`) owns the fill, and the loader calls it after its reads in every mode; no kernel, placement or flag changes.
+- **Test:** `load-progress`'s `experts_checks` fails on main by a crash in its direct load and passes with the change, on Windows.
+- **Gotchas:** a cached layer with a slot for every expert that keeps no state must be filled there too, so a branch that adds one moves its fill into `fill_homes`.
 
 ## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; landed with land-20261212b by fast-forward)
 

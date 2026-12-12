@@ -82,7 +82,7 @@ The least is 8192 tokens for each request served at once (`kPoolRequestTokens`) 
 - Why 99% and not all: the experts past it cost a third as much memory again for one pick in a hundred.
 - `--expert-cache SIZE` caps the slots left; without a profile the pool leaves the SIZE itself, since nothing says which experts are hot.
 
-**The fill.** Where `Model` builds a cached layer's slots it writes each home's bytes from the host stack into its slot and starts the layer's state with the map and the owners filled (`model/runtime.hpp`), so the first step finds its experts in slots and pulls nothing for them.
+**The fill.** Once the load has read the host's weights, `Model::fill_homes` (`model/runtime.hpp`) writes each home's bytes from the host stack into its slot and the layer's state with the map and the owners filled, so the first step finds its experts in slots and pulls nothing for them.
 No kernel changes: a step reads the state as it reads one the cache filled itself.
 
 **What stays on the host.** An expert without a home stays in host memory or the file, as under the expert cache, and a step that picks it pulls it into a slot through the device's ring, the least recently used slot of the layer giving way.

@@ -2981,7 +2981,7 @@ void stage_rounds() {
         }
 }
 
-// Only one sequence with no passes in flight takes the rule's stage rounds (docs/MULTI-DEVICE.md, Placement and balance): any server and a batched bench take one round a device.
+// Only one sequence with no passes in flight and no experts on the host takes the rule's stage rounds (docs/MULTI-DEVICE.md, Placement and balance): any server, a batched bench and a split beside host experts take one round a device.
 void server_rounds() {
     struct Served : backend::Handoff {
         bool serves(size_t) const override { return true; }
@@ -2993,9 +2993,9 @@ void server_rounds() {
     struct ServedDevice : SizedDevice {
         std::unique_ptr<backend::Handoff> handoff(const std::vector<backend::Backend*>&) override { return std::make_unique<Served>(); }
     };
-    const auto weights = tiny_qwen(4 * infer::kRunLayers, 2 * 128, true);
-    const infer::ModelWeights views = infer::gguf_weights(weights);
-    const auto rounds = [&](size_t slots, size_t sequences, size_t asked) {
+    const auto weights = tiny_qwen(4 * infer::kRunLayers, 2 * 128, true), moe = tiny_qwen_moe(4 * infer::kRunLayers, 2 * 128, true);
+    const infer::ModelWeights views = infer::gguf_weights(weights), moe_views = infer::gguf_weights(moe);
+    const auto rounds = [&](size_t slots, size_t sequences, size_t asked, int cpu_moe = 0) {
         std::vector<backend::BackendPtr> two;
         for (int i = 0; i < 2; ++i) {
             auto d = std::make_shared<ServedDevice>();
@@ -3009,7 +3009,8 @@ void server_rounds() {
         request.slots = slots;
         request.decode_rows = sequences;
         request.rounds = asked;
-        const infer::PlannedModel planned = infer::plan_placement(views, std::move(two), request, infer::ModelOptions{}, {}, false, std::nullopt);
+        request.cpu_moe = cpu_moe;
+        const infer::PlannedModel planned = infer::plan_placement(cpu_moe ? moe_views : views, std::move(two), request, infer::ModelOptions{}, {}, false, std::nullopt);
         const std::vector<int>& at = planned.placement.mixer_device;
         size_t runs = at.empty() ? 0 : 1;
         for (size_t l = 1; l < at.size(); ++l) runs += at[l] != at[l - 1];
@@ -3020,6 +3021,9 @@ void server_rounds() {
     require(rounds(3, 1, 0) == 1 && rounds(1, 1, 0) == 1, "a server of --max-seqs 1 with passes in flight placed in more than one round a device");
     require(rounds(3, 16, 0) == 1, "a server of 16 requests placed in more than one round a device");
     require(rounds(3, 1, 2) == 2, "an asked count of rounds not taken beside a server's passes in flight");
+    // A layer whose experts run on the host crosses through it inside the layer, so one sequence takes one round there as a server does, and an asked count is still taken.
+    require(rounds(0, 0, 0, 1) == 1 && rounds(0, 1, 0, -1) == 1, "one sequence whose layers' experts run on the host placed in more than one round a device");
+    require(rounds(0, 0, 2, 1) == 2, "an asked count of rounds not taken beside experts on the host");
     ++checked;
 }
 

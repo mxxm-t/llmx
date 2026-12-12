@@ -66,9 +66,11 @@ END_SLACK = 64
 SHARES = "llmx_group_shares"
 FLUSHES = 2
 # The kernel that holds its whole state in registers, on the read targets that build it.
-HELD = ["llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_expert_look"]
+HELD = ["llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_expert_look", "llmx_route_step_bf16"]
 HELD_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]
 WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_expert_look"]
+# On the 64-lane targets route_step's prefetch reads at most 448 lines of 64 bytes, and 512 in the BF16 build, which scores on every thread of its last block.
+ROUTE_STEPS, ROUTE_CAP, ROUTE_SCORED, ROUTE_SCORED_CAP = ["llmx_route_step_f32", "llmx_route_step_bf16"], 448 * 64, "llmx_route_step_bf16", 512 * 64
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"
 # The 256-wide tile in gfx906 assembly, in a bundle of its own for xnack- alone: its metadata and its instructions as written.
@@ -937,7 +939,10 @@ def main():
         shared = [(SHARED, lambda d, s, n: shared_finding(d), "waits about the q slots and the counter")] if t == "gfx906" else []
         early = [(EARLY, lambda d, s, n: early_finding(d), "code prefetch before the first vector load")]
         split_spill = [("llmx_delta_step_split", lambda d, s, n: spill_finding(notes, "llmx_delta_step_split"), "no scratch and no spill")]
-        for kernel, check, good in prefetching + early + split_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
+        # A target of 32-lane waves builds picks of up to 16 keys a lane, far past the lines its prefetch reads.
+        route_caps = [(k, ROUTE_SCORED_CAP if k == ROUTE_SCORED else ROUTE_CAP) for k in ROUTE_STEPS if t in HELD_TARGETS]
+        route_size = [(k, (lambda d, s, n, cap=cap: None if n <= cap else "%d bytes, past the prefetch's %d" % (n, cap)), "code inside the prefetch's cap") for k, cap in route_caps]
+        for kernel, check, good in prefetching + route_size + early + split_spill + row + [(SHARES, lambda d, s, n: flush_finding(d), "%d flushes read back" % FLUSHES)] + shared:
             fails += read_kernel(tool, co, sym, t, kernel, check, good)
         # The int16 modules: the dot module is built for gfx906 alone, and a build that lists gfx906 must hold it.
         for file in TILE_BUNDLES:

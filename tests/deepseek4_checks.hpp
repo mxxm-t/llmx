@@ -1067,7 +1067,7 @@ size_t check_ops(Pair& p, const Exact& exact = {}) {
 }
 
 // The one-launch sqrt_softplus router (backend_core.hpp moe_router) against the base's matmul and route_experts on the same device, scores, picks and weights bit for bit.
-// Expert pairs share a weight row and a bias, so their scores tie and the lower id must win; widths that are not a multiple of a wave and the 512-expert edge are covered, and a 513-expert or two-row call takes the base.
+// Expert pairs share a weight row and a bias, so ties go to the lower id; BF16 rows are unaligned at width 4098 and aligned at 5120 for 384 experts, and a 513-expert or two-row call takes the base.
 void router(backend::Backend& g, const std::function<backend::DeviceCaps&(backend::Backend&)>& caps_of,
             const std::function<std::map<std::string, size_t>(backend::Backend&)>& launches, const std::function<void(bool, const std::string&)>& require) {
     const size_t wave = caps_of(g).subgroup_size;
@@ -1078,7 +1078,7 @@ void router(backend::Backend& g, const std::function<backend::DeviceCaps&(backen
             for (size_t k : {1, 6, 64, 256})
                 for (size_t rows : {1, 2}) {
                     if (k > ne) continue;
-                    const size_t nin = type == quant::GGML_TYPE_F32 ? 4096 : 4098;
+                    const size_t nin = type == quant::GGML_TYPE_F32 ? 4096 : ne == 384 ? 5120 : 4098;
                     std::vector<float> wf = uniform(ne * nin, ++seed, -0.05f, 0.05f), x = uniform(rows * nin, ++seed, -2.0f, 2.0f);
                     std::vector<float> bias = uniform(ne, ++seed, -0.02f, 0.02f);
                     for (size_t e = 1; e < ne; e += 3) {

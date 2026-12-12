@@ -685,7 +685,7 @@ void wide_crossover(Backend& device, const std::string& name) {
 }
 
 // Rows on each side of the most tokens a row takes every group of, (budget / compression + 1) * compression - 1, alone and in prompt views that straddle it (docs/TESTS.md, kv-selection).
-// Every row must give the oracle's ids and sentinels; on a GPU-core device a view with a fitting row is one llmx_kv_index_all launch, the rest one scoring launch, the tile kernel's at 32 rows or more.
+// Every row must give the oracle's ids and sentinels; on a GPU-core device all fitting rows across views run in one llmx_kv_index_all launch, the rest one scoring launch per view, the tile kernel's at 32 rows or more.
 void identity_rows(Backend& device, const std::string& name) {
     History h(device, distinct_angles(600));
     const size_t whole = (h.c.budget / h.c.compression + 1) * h.c.compression - 1;
@@ -698,7 +698,7 @@ void identity_rows(Backend& device, const std::string& name) {
         size_t all = 0, chunks = 0, tiles = 0;
         for (const auto& [length, rows] : spans) {
             const size_t taken = whole > length ? std::min(rows, whole - length) : 0;
-            all += taken != 0;
+            if (taken) all = 1;
             chunks += rows > taken && rows - taken < 32;
             tiles += rows - taken >= 32;
             at += " of " + std::to_string(rows) + " rows seeing " + std::to_string(length + 1) + " to " + std::to_string(length + rows) + " tokens,";

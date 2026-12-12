@@ -2131,3 +2131,84 @@ In the model, over two MI50s at int8, tensor width 2, `--lookup-storage host` an
 
 The decode gain after 17690 tokens lies inside the spread of the control's runs (132.4 to 136.0 tok/s), so it is unresolved at 3 rounds.
 A profiled 2048-row pass at depth 14000 spends 75.9 to 77.7 ms a card in the 8-head build against 89.0 to 91.1 ms in main's 4-head one, and 64 decode tokens 3.97 ms in the one-head phased build against 5.08.
+
+## The ninth span of a held Q8_0 row on one MI50 (2026-12-12, null result on 55ef9fc28)
+
+The held one-row Q8_0 build of nine spans, `llmx_q8_0_half8_1h9`, takes 68.2 us for 5120 rows of 8704 columns, the feed-forward down product of Qwen3.8-27B at tensor width 2, where the builds of seven and eight spans predict about 58.5 us (7168 columns 50.3 us, 8192 columns 55.5 us).
+That is 694 GB/s against 775 and 803, and about 0.62 ms of a 20.35 ms token (49.15 tok/s on two MI50s).
+The cause was not found and no change lands; what was ruled out is below.
+All figures are `llmx-shape-bench` kernel times on one MI50 at int8 and one row, 3 rotated rounds, the research arms built beside the product's kernels in one module and chosen at run time.
+
+The compiled h8 and h9 of the int16dot gfx906 object have the same structure, 84 VGPRs, no spill and no scratch.
+h9 issues 18 weight loads a wave (9 of 16 bytes and 9 of 4) after 5 staging loads, h8 16 after 3 and h7 14 after 3.
+
+| arm | shape | us (3 rounds) | what it shows |
+|---|---|---|---|
+| h9, the product's | 5120x8704 | 68.0 / 68.2 / 68.2 | base |
+| h9 copied through the arm template | 5120x8704 | 68.2 / 68.4 / 68.1 | layout control |
+| twin staging cut to 2 + 1 loads a thread (wrong values) | 5120x8704 | 67.1 / 67.5 / 67.0 | the third staging load is not the cost |
+| 16 weight loads, the last two fifth-word loads dropped (wrong values) | 5120x8704 | 67.5 / 67.8 / 67.7 | the count of loads is not the cost |
+| 17 weight loads | 5120x8704 | 68.2 / 69.0 / 68.9 | same |
+| byte form: 9 loads of 16 bytes at the values' own address and 5 scale loads, 14 in all, same order of sums | 5120x8704 | 74.2 / 74.3 / 74.4 | slower: unaligned loads cost more than the 4 loads and the byte alignment they remove |
+| h8, the product's | 5120x8192 | 55.7 / 57.7 / 55.5 | base |
+| h8 with one and with two more loads a wave | 5120x8192 | 58.0 to 59.9 and 57.6 to 59.5 | 17 or 18 loads outstanding cost about 2 us, not 10 |
+| h9 on the 8192 shape, its ninth step loading the last block again | 5120x8192 | 59.8 / 57.5 / 59.7 | the h9 kernel is not the cost: its registers, local memory of 10368 bytes and code read 256 blocks at h8's rate plus 2 us |
+| byte form of h8 | 5120x8192 | 58.7 / 58.8 / 59.0 | 3 us slower than h8 |
+| h9, the product's, and its byte form | 5120x9216 | 70.5 and 78.2 | a full ninth span costs the same excess |
+
+A hypothesis that a wave holds at most 16 vector loads outstanding was frozen before the run and missed: the 16-load arm did not gain and h8 with 18 loads did not lose.
+What remains is the ninth step when it reads blocks of its own: the same kernel is fast when that step repeats the last block, and slow by 8 to 10 us when a row has more than 256 blocks.
+At 694 GB/s h9 reads at the rate of the builds that do not hold a row (17408 columns 705 GB/s, 34816 columns 722 GB/s), so the held builds' gain ends at eight real steps.
+The ninth step's weight loads, its local-memory reads past 8192 bytes and a build that issues its loads after the barrier were separated in a second round, below.
+The same shape runs in Qwen3-14B and Qwen3.6-27B Q8_0 at tensor width 2 and in Inkling-2-Mini's down product (2304x9216) on one card; at tensor width 4 the 27B down product has 4352 columns and runs h5.
+
+### The ninth step's own reads
+
+A second round on one MI50 (same method, 3 rotated rounds, predictions frozen before the run) took the ninth step apart.
+
+| arm | shape | us (3 rounds) | frozen prediction | what it shows |
+|---|---|---|---|---|
+| h9, the product's | 5120x8704 | 68.73 / 68.71 / 68.68 | 68.2 | base |
+| h9 copied through the arm template | 5120x8704 | 67.96 / 68.32 / 67.96 | - | layout control, a band of about 0.7 us |
+| ninth step reads local memory from the first step's slots (wrong values) | 5120x8704 | 68.42 / 68.38 / 68.43 | no change | held: local memory past 8192 bytes is not the cost |
+| ninth step loads the first step's weight blocks (wrong values) | 5120x8704 | 69.08 / 69.07 / 69.08 | 58 to 61 | missed: the ninth step's own weight bytes are not the cost |
+| ninth step's loads issued after the barrier | 5120x8704 | 69.91 / 99.07 / 69.99 | 66 to 69 | no gain; round 2 is one slow sample, kept |
+| ten steps | 5120x8704 | 73.02 / 73.00 / 73.01 | 69 to 72 | slower |
+| the build that holds no row, `llmx_q8_0_half8_1` | 5120x8704 | 71.75 / 71.84 / 72.18 | 70 or more | slower |
+| two rows of four steps, `llmx_q8_0_half8_1r2s4` | 5120x8704 | 73.16 / 73.15 / 73.19 | 66 to 70 | slower, so ending the held builds at eight spans would lose 3 to 4.5 us |
+| h8, the product's | 5120x8192 | 56.29 / 56.36 / 56.34 | 55.6 | base |
+
+No arm reaches 60 us, so h9 stays.
+With the ninth step reading no weight bytes of its own the kernel still takes 69 us on the 8704-column matrix, and the same h9 kernel takes 57.5 to 59.8 us on the 8192-column matrix, so the 11 us follow the matrix, a row of 9248 bytes and 272 blocks against 8704 bytes and 256, and not the ninth step's loads, its local reads or the staging.
+Less the fixed 6.5 us of a launch the rates are 917 GB/s for h5, 876 for h7, 895 for h8 and 761 to 785 for h9.
+A third round ran the h8 kernel over the wider matrices, where it reads eight of a row's nine spans, the same 8704 bytes a row as from the 8192-column matrix (wrong values, timing only).
+
+| arm | shape | us (3 rounds) | frozen prediction | what it shows |
+|---|---|---|---|---|
+| h9, the product's | 5120x8704 | 68.56 / 69.00 / 68.51 | 68.7 | base |
+| h8, the product's | 5120x8192 | 56.11 / 56.43 / 56.30 | 56.3 | base |
+| h8 kernel, row stride 9248 bytes | 5120x8704 | 64.13 / 64.38 / 63.96 | 66 to 68 if the stride costs, 56 to 58 if the ninth step does | between the two |
+| h8 kernel, row stride 9792 bytes | 5120x9216 | 64.08 / 64.05 / 63.94 | 56 to 58 if only a stride off 64 bytes costs | missed: a stride that is a multiple of 64 bytes costs the same |
+| h9, the product's | 5120x9216 | 88.18 / 71.39 / 71.32 | 71 to 73 | round 1 is one slow sample, kept |
+
+About 8 us of h9's 12.4 over h8 follow rows that the kernel does not read end to end, and about 4.5 us the ninth step itself.
+A load-time row stride is therefore not a candidate: rows padded to 9792 bytes cost what rows of 9248 do.
+Not separated yet: whether the 8 us are the bytes skipped between rows or the staging of a twin of more than 256 blocks, which the h7 kernel over the 8192-column matrix would decide.
+
+### The fixed part of a held launch
+
+A gate and up pair of `llmx_q8_0_half8_1h5` launches fits 12 to 13 us plus 11.9 to 12.1 ns a row pair of 5120 columns (about 917 GB/s) from 1024 to 34816 rows, so a launch carries 6 to 6.7 us that do not scale with its bytes.
+
+| arm, two launches | 64 rows | 8704 rows |
+|---|---|---|
+| h5, the product's | 5.6 to 10.1 us | 116.2 to 116.6 us |
+| empty launch, a store a row | 8.6 to 8.9 | 20.0 to 20.2 |
+| staging, local memory and barrier, no weights | 10.5 to 10.8 | 31.6 to 32.0 |
+| weights only, no staging and no barrier | 9.2 to 12.3 | 116.7 to 117.2 |
+
+About 4.3 us of a launch is the launch itself, which an empty kernel pays at 64 rows, and the rest is the first round trip to memory.
+The twin staging and the barrier cost nothing in a full launch: without them the launch takes the same time, so they hide under the weight reads.
+An empty launch of 8704 rows takes 10 us, about 1.15 ns a wave, which the weight reads hide as well.
+The fixed part therefore goes only with the launch.
+In the model a layer's gate and up are one launch: at tensor width 4 on four MI50s a third of a token's 192 `llmx_q8_0_half8_1h5` launches take 60 to 65 us, the 8704 rows of both, and the rest 30 to 40 us (per-launch times of `llmx bench --profile`).
+With the down product, one more product of 5120 columns and the output projection (`llmx_q8_0_half8_1h2`, 64 a token) a layer has four held launches, 256 a token, about 1.7 ms of launch floor on Qwen3.8-27B by the 6.5 us above.

@@ -201,6 +201,19 @@ inline void file_runs(const Held& h, size_t lo, size_t hi, F f) {
     if (open.bytes) f(open);
 }
 
+// The whole rows of a column shard of one span within the tensor's bytes [lo, hi): `rows` runs of `bytes`, `stride` apart from offset `from` in the tensor and one after another from `to` in the copy.
+// No rows for any other shard, whose runs file_runs gives.
+struct RowBlock {
+    size_t from = 0, to = 0, bytes = 0, stride = 0, rows = 0;
+};
+inline RowBlock whole_rows(const Held& h, size_t lo, size_t hi) {
+    if (h.axis != Axis::columns || h.columns.size() != 1 || !h.columns[0].bytes) return {};
+    const size_t first = (lo + h.row - 1) / h.row, last = std::min(hi / h.row, h.rows);
+    if (first >= last) return {};
+    const Run& c = h.columns[0];
+    return {first * h.row + c.from, first * h.packed_row + c.to, c.bytes, h.row, last - first};
+}
+
 // The zero runs of `h`, the rows it covers on the row axis and another member owns, at their places in the copy: f(Run) for each.
 template <class F>
 inline void zero_runs(const Held& h, F f) {

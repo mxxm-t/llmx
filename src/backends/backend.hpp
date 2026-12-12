@@ -1103,7 +1103,7 @@ public:
     // Storage for a weight the caller fills with write before any op reads it; it need not be zeroed, and the backend keeps it as it keeps an adopted weight.
     virtual BufferPtr alloc_weight(size_t bytes) { return alloc(bytes); }
 
-    // A buffer over the caller's page-aligned memory that copy reads from in place, or null where this backend cannot read it so.
+    // A buffer over the caller's page-aligned memory that copy and copy_rows read from in place, or null where this backend cannot read it so.
     // The caller keeps the memory for the buffer's life and leaves it unchanged until the copies out of it retire.
     virtual BufferPtr wrap_host(void* memory, size_t bytes) {
         (void)memory;

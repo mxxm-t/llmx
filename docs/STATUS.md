@@ -309,6 +309,41 @@
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213).
 - **Gotchas:** a branch that computes experts without a home on the CPU beside the slots (perf/moe-fixed-homes) has to add their picks to `expert_work_.on_cpu` and take them from `on_device`.
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward)
+## A tensor group's load gathers column shards on the device (2026-12-12, branch perf/load-upload on land/stack187 c6da7104f)
+
+- **Goal:** load a split model as fast as its file is read.
+  One host thread uploads to every device, and a profile of Qwen4-35B-A3B Q8_0 at `--tensor-width 2` on two MI50s at main ba0aaef70 gave it 14 to 15 s of CPU time a load, about 55% of it packing the rows of column shards, while the readers waited for free slots.
+- **Done:** `shard::whole_rows` gives a column shard's whole rows in a read as one strided block, and the stream (`src/inference/load.hpp`) hands the block to `Backend::copy_rows` out of the wrapped slot, so the device gathers the rows and no host thread packs them.
+  `copy_rows` of the GPU core reads wrapped host memory at its device address and counts the rows as writes, so a weight marked for a repack is still packed behind its last bytes, and Vulkan's imported host buffers may be read by kernels.
+  Cut rows at a read's ends, shards of several spans, rows off whole floats and backends that do not wrap the slots take the packed runs as before.
+  No flag, no new memory.
+- **Measured** on MI50s at int8, whole `generate` runs of 16 tokens, main against this change in 3 rotated rounds (8 for Qwen3-8B), medians with ranges, at a host load of 35 to 60 from other work on 16 threads.
+  Both arms stood on main ba0aaef70, or on land/stack187 a1d1684b0 in the last three rows; the loader is the same on both.
+  The ids equal main's in every run and the peak host memory is level.
+
+  | Model and layout | Wall, main (s) | Wall, change (s) | Upload thread CPU, main (s) | Upload thread CPU, change (s) |
+  |---|---|---|---|---|
+  | Qwen4-35B-A3B Q8_0, two files, ROCm, two cards, width 2 | 126.1 (110.0-126.6) | 71.5 (55.5-106.6) | 14.0 | 6.2 |
+  | the same model as a weights file and a table file | 122.1 (112.0-139.7) | 98.9 (95.4-110.1) | 14.1 | 8.2 |
+  | Qwen4-35B-A3B Q8_0, two files, Vulkan, two cards, width 2 | 47.5 (26.8-53.9) | 31.4 (25.7-41.2) | 7.3 | 1.3 |
+  | Qwen3-8B Q8_0 held in memory, ROCm, two cards, width 2 | 14.0 (10.4-17.0), again 13.7 | 11.2 (9.1-13.2) | 4.6 | 3.7 |
+  | Qwen4-35B-A3B Q4_K_M, ROCm, two cards, width 2 | 266.9 (266.6-381.1) | 269.8 (241.1-295.0) | 9.2 | 7.2 |
+  | Qwen4-35B-A3B Q4_K_M, ROCm, layer split over two cards | 199.1 (171.9-233.4) | 179.1 (153.0-218.9) | 7.1 (3.8-7.2) | 6.4 (3.8-10.0) |
+  | Qwen4-35B-A3B Q4_K_M, ROCm, one card | 111.3 (107.1-189.3) | 137.1 (102.3-142.2) | 2.9 (2.4-3.0) | 2.6 (2.5-6.2) |
+  | Qwen4-35B-A3B Q4_K_M, Vulkan, one card | 107.4 (99.0-108.6) | 101.3 (97.0-105.3) | 1.9 | 1.7 |
+
+  The Q4_K_M rows wait on the disk for 77 to 93% of the load, and the layer split and one card have no column shards and so never take the new path, so their differences are the disk's and the host's noise.
+  The Qwen4 files are larger than the file cache, so those loads read the disk.
+  A CPU-only load of Qwen3.5-9B Q4_K_M gives main's ids.
+- **What is left of a load, not done here:**
+  1. The Q4_K_M file lies on 4 KiB file system records, and its 20 GiB of weights take medians of 94 to 244 s to read where the Q8_0's 35 GiB on 1 MiB records take 8 to 41 s; a file whose weights lie on large records and whose lookup table alone lies on small ones needs no code.
+  2. On ROCm the upload still takes 23 to 53 s of wall time where Vulkan takes 7.5 s on the same model, and the hot loop left in the thread is the timed spin of the HSA runtime's signal wait.
+  3. The host lookup table is read beside the weights and ends after them: 14 to 42 s of a ROCm load lie outside construct, upload and the waits for reads, startup included.
+- **Checked:** `backend-rocm` on two MI50s and `backend-vulkan` pass with their new cases, `load-progress` fails on the test commit alone, and the CUDA build passes with `gpu-core` and `cuda-sass`.
+  With perf/load-fast-reads and perf/lookup-rows-along on top (bf0e3892f): CTest 99 of 99, the CPU suite, the suite at tensor width 2 over two MI50s and the suite on one MI50 pass.
+  The `server` component timed out in `check_paused_prefill` where three other parts of the suite ran on the same card, and passes there alone; main hangs in that check under such a load too.
+  A Radeon VII on Windows passes `backend-vulkan`, `load-progress`, `shard`, `weight-rows` and `file-reader`, with the ids of Qwen3-0.6B and Qwen3-8B Q8_0 equal to the base's.
+- **Left:** the landing checks at the head that lands.
 
 - **Goal:** cache-scenario's two conversations under one system prompt fail only where a job is dropped. On a loaded Windows PC the case failed 42 of 240 runs, with 1 job waiting against 2.
 - **Cause:** the test, not the cache. The case gave both jobs at the second request's first pass, which the measured reply share can hold back until the first request has replied, so a seat was free and a job ran, as it should.

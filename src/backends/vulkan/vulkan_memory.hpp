@@ -205,7 +205,7 @@ inline BufferPtr VulkanBackend::wrap_host(void* memory, size_t bytes) {
     if (d.host_pointer_props(d.device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, memory, &hp) != VK_SUCCESS || !hp.memoryTypeBits)
         return nullptr;
     try {
-        return std::make_shared<VulkanBuffer>(dev_, memory, bytes, hp.memoryTypeBits);
+        return std::make_shared<VulkanBuffer>(dev_, memory, bytes, hp.memoryTypeBits, true);
     } catch (const std::exception&) {
         return nullptr;
     }

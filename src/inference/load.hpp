@@ -463,7 +463,24 @@ inline void stream(const std::vector<Piece>& pieces, const std::vector<std::shar
                         continue;
                     }
                     const auto write = [&](size_t to, const uint8_t* from, size_t n) { u->backend->write(*u->buffer, to, from, n); };
-                    put_runs(*u->shard, part.tensor_offset, part.bytes, data + part.piece_offset, packed, write, send);
+                    const auto runs = [&](size_t lo, size_t hi) {
+                        if (lo < hi) put_runs(*u->shard, lo, hi - lo, data + part.piece_offset + (lo - part.tensor_offset), packed, write, send);
+                    };
+                    const size_t lo = part.tensor_offset, hi = lo + part.bytes;
+                    // The device gathers a column shard's whole rows out of the slot itself where they lie on whole floats, and the cut rows at the part's ends go as runs.
+                    const shard::RowBlock r = shard::whole_rows(*u->shard, lo, hi);
+                    const size_t at = part.piece_offset + (r.from - lo);
+                    if (!r.rows || p.into || own[k] || views[t].empty() || (at | r.to | r.bytes | r.stride) % sizeof(float)) {
+                        runs(lo, hi);
+                        continue;
+                    }
+                    const size_t first = r.from / r.stride * r.stride;
+                    runs(lo, first);
+                    u->backend->copy_rows({u->buffer.get(), r.to / sizeof(float)}, r.bytes / sizeof(float), {views[t][slot].get(), at / sizeof(float)}, r.stride / sizeof(float), r.rows,
+                                          r.bytes / sizeof(float), false);
+                    copying[slot][t] = 1;
+                    times.copied += r.rows * r.bytes;
+                    runs(first + r.rows * r.stride, hi);
                 }
                 bytes += part.bytes;
             }

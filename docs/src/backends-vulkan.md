@@ -247,7 +247,7 @@ The real-device `vulkan-lifetime` check uses its existing private test friend to
 - Two shots, whose shares are the equal ones rounded up to the members' storage-buffer offset alignment (`share_begin`, `share_size`), since each share is bound at its own offset: among three members or more a sum of `two_shot_crossover` floats or more (327680, 1.25 MB, where the exchange timed on MI50s first beats broadcast) sends member k only share k of each partial, which k sums in member order and copies into its gather rows on every member, each gather buffer with one importer as an inbox has; every float is the same sum in the same order as broadcast gives, and a smaller sum, a decode step's among them, is broadcast.
 - `wrap_host` imports the caller's host memory as device memory
   (`VK_EXT_external_memory_host`, enabled where the device offers it with an
-  import alignment) into a buffer that is only a copy source. Memory whose
+  import alignment) into a buffer that copies and `copy_rows` read. Memory whose
   address or size is off that alignment, and an import the driver refuses,
   give null, so the caller writes through staging instead. The Radeon VII
   and the MI50s take it at 4096 bytes, one page, so a streamed load's ring

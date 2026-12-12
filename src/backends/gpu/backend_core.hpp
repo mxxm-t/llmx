@@ -1758,12 +1758,20 @@ public:
         const size_t dn = size_add(size_mul(rows - 1, dst_stride), width), sn = size_add(size_mul(rows - 1, src_stride), width);
         floats(dst, dn);
         floats(src, sn);
+        const GpuBuffer<Api>&db = as_gpu<Api>(*dst.buffer), &sb = as_gpu<Api>(*src.buffer);
+        db.check_write();
         float* d = f32(dst);
+        // Wrapped host memory (wrap_host) is at another address for a kernel.
+        const float* s = sb.host_ptr() ? (const float*)sb.device_ptr() + src.offset : f32(src);
         unsigned long long ds = dst_stride, ss = src_stride, nr = rows;
         unsigned wd = (unsigned)width;
         int a = add;
-        const Args args(d, f32(src), ds, ss, nr, wd, a);
+        const Args args(d, s, ds, ss, nr, wd, a);
         launch_writing({{d, dn}}, kCopyRows, u32((width + kThreads - 1) / kThreads), (unsigned)std::min<size_t>(rows, 65535), args);
+        // A streamed weight's rows count as its writes do (alloc_weight), rows apart each on their own.
+        if (dst_stride == width) wrote(db, dst.offset * sizeof(float), dn * sizeof(float));
+        else if (db.tracks)
+            for (size_t r = 0; r < rows; ++r) wrote(db, (dst.offset + r * dst_stride) * sizeof(float), width * sizeof(float));
     }
     void softcap(Slice x, size_t n, float cap) override {
         if (!(cap > 0.0f) || !std::isfinite(cap)) throw std::runtime_error(Api::prefix + "a softcap that is not positive and finite");

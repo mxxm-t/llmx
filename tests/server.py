@@ -2199,8 +2199,10 @@ def check_experts(directory):
         # A prompt of two tokens or more runs its host layers on the device, every expert of a layer copied there.
         served("host", ["--cpu-moe", "--moe-stream-from", "2"], 2, pulled=layers * n, on_cpu=(0, 2))
     cached = lambda slots: ["--expert-cache", str(layers * slots * expert)]
-    # With a slot an expert, the first prompt pulls each expert it picks once.
-    served("cache", ["--cpu-moe"] + cached(n), 2, layers * n, pulled=touched)
+    # A layer with a slot for every expert holds them all from the load and pulls nothing; with a slot fewer, the first prompt pulls each expert it picks once.
+    served("cache", ["--cpu-moe"] + cached(n), 2, layers * n, pulled=0)
+    assert k * 2 < n, "the two-token prompt may pick more experts than the slots hold"
+    served("cache", ["--cpu-moe"] + cached(n - 1), 2, layers * (n - 1), pulled=touched)
     assert served("cache", ["--cpu-moe"] + cached(3), 2, layers * 3)["decode"]["pulled"], "three slots of eight experts pulled nothing"
     served("homes", ["--cpu-moe", "--expert-profile", profile], 2, layers * n, pulled=0, covered=1.0)
     # One slot a layer holds the layer's most picked expert, too few of the profile's picks for the load to pass without its warning.

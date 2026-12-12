@@ -3205,10 +3205,11 @@ void server_rounds() {
     };
     struct ServedDevice : SizedDevice {
         std::unique_ptr<backend::Handoff> handoff(const std::vector<backend::Backend*>&) override { return std::make_unique<Served>(); }
+        bool caches_experts() const override { return true; }
     };
     const auto weights = tiny_qwen(4 * infer::kRunLayers, 2 * 128, true), moe = tiny_qwen_moe(4 * infer::kRunLayers, 2 * 128, true);
     const infer::ModelWeights views = infer::gguf_weights(weights), moe_views = infer::gguf_weights(moe);
-    const auto rounds = [&](size_t slots, size_t sequences, size_t asked, int cpu_moe = 0) {
+    const auto rounds = [&](size_t slots, size_t sequences, size_t asked, int cpu_moe = 0, size_t expert_cache = 0) {
         std::vector<backend::BackendPtr> two;
         for (int i = 0; i < 2; ++i) {
             auto d = std::make_shared<ServedDevice>();
@@ -3223,6 +3224,7 @@ void server_rounds() {
         request.decode_rows = sequences;
         request.rounds = asked;
         request.cpu_moe = cpu_moe;
+        request.expert_cache = expert_cache;
         const infer::PlannedModel planned = infer::plan_placement(cpu_moe ? moe_views : views, std::move(two), request, infer::ModelOptions{}, {}, false, std::nullopt);
         const std::vector<int>& at = planned.placement.mixer_device;
         size_t runs = at.empty() ? 0 : 1;
@@ -3237,6 +3239,14 @@ void server_rounds() {
     // A layer whose experts run on the host crosses through it inside the layer, so one sequence takes one round there as a server does, and an asked count is still taken.
     require(rounds(0, 0, 0, 1) == 1 && rounds(0, 1, 0, -1) == 1, "one sequence whose layers' experts run on the host placed in more than one round a device");
     require(rounds(0, 0, 2, 1) == 2, "an asked count of rounds not taken beside experts on the host");
+    // Slots for every expert keep every crossing on the devices, so those layers take the rounds a split without experts on the host takes; one expert fewer a layer does not.
+    size_t experts = 0;
+    for (const auto& t : moe_views.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) experts += t.bytes;
+    const size_t all = 4 * infer::kRunLayers * experts;
+    require(rounds(0, 0, 0, -1, all) == 2 && rounds(0, 1, 0, 1, all) == 2, "one sequence whose offloaded layers have a slot for every expert not in the rule's two rounds");
+    require(rounds(0, 0, 0, -1, all - 1) == 1, "one sequence whose offloaded layers have fewer slots than experts placed in more than one round a device");
+    require(rounds(3, 1, 0, -1, all) == 1, "a server whose offloaded layers have a slot for every expert placed in more than one round a device");
     ++checked;
 }
 
@@ -4445,6 +4455,112 @@ void cached_slots_beside_lookup() {
     }
 }
 
+// A split pipelines through offloaded routed layers whose expert cache holds every expert or a routing profile filled, and not through the other offloaded ones, with the bits of one CPU either way.
+void cached_experts_pipeline() {
+    struct CachedDevice final : SizedDevice {
+        CachedDevice() {
+            copying = true;
+            room = size_t(1) << 28;
+        }
+        bool caches_experts() const override { return true; }
+        void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
+            if (!m.slots) return SizedDevice::moe_step(m, h, y, nin, rows, runs, dtype);
+            const backend::ExpertSlots& c = *m.slots;
+            backend::BufferPtr host[3];
+            for (int i = 0; i < 3; ++i) host[i] = adopt(c.stack[i].host, c.n_expert * c.stack[i].stride);
+            auto swap = [&](backend::CSlice& s) {
+                for (int i = 0; i < 3; ++i)
+                    if (s.buffer == c.stack[i].dst) {
+                        s.buffer = host[i].get();
+                        return;
+                    }
+                throw std::runtime_error("cached_experts_pipeline: stack buffer not found in ExpertSlots");
+            };
+            backend::MoeStep u = m;
+            u.slots = nullptr;
+            swap(u.gate.weight.data);
+            swap(u.up.weight.data);
+            swap(u.down.data);
+            backend::Backend::moe_step(u, h, y, nin, rows, runs, dtype);
+        }
+    };
+    const auto moe = tiny_qwen_moe(4, 2 * 128, true);
+    const infer::ModelOptions options;
+    const std::vector<uint32_t> prompt{2, 7, 1, 8, 2, 8, 1, 8, 2, 8, 4, 5, 9};
+    auto plain = std::make_shared<backend::CpuBackend>();
+    plain->set_threads(1);
+    infer::Model single(infer::gguf_weights(moe), plain);
+    const std::vector<float> want = single.prefill(prompt);
+    const int tokens[] = {3, 14, 1};
+    std::vector<std::vector<float>> steps;
+    for (int t : tokens) steps.push_back(step_row(single, t));
+    auto make_devices = [] {
+        std::vector<backend::BackendPtr> v{std::make_shared<CachedDevice>(), std::make_shared<CachedDevice>()};
+        for (auto& d : v) d->set_threads(1);
+        return v;
+    };
+    size_t expert_bytes = 0;
+    for (const auto& t : infer::gguf_weights(moe).tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert_bytes += t.bytes / 4;
+    require(expert_bytes > 0, "tiny_qwen_moe has no routed experts");
+    // Controls: uncached offloaded layers and --moe-stream-from still cross to the host, so they stay unpipelined.
+    {
+        infer::PlacementRequest req;
+        req.names = {"a", "b"};
+        req.shares = {1, 1};
+        req.ubatch = 3;
+        req.cpu_moe = 2;
+        infer::PlacedModel uncached = infer::place_model(infer::gguf_weights(moe), make_devices(), req, options);
+        require(!uncached.model->pipelined(), "uncached offloaded layers should not pipeline");
+        req.stream_from = 4;
+        infer::PlacedModel streamed = infer::place_model(infer::gguf_weights(moe), make_devices(), req, options);
+        require(!streamed.model->pipelined(), "streamed offloaded layers should not pipeline");
+    }
+    // Slots for every expert, over two layers and over all.
+    for (const int cpu_moe : {2, -1}) {
+        infer::PlacementRequest req;
+        req.names = {"a", "b"};
+        req.shares = {1, 1};
+        req.ubatch = 3;
+        req.cpu_moe = cpu_moe;
+        req.expert_cache = size_t(1) << 24;
+        infer::PlacedModel placed = infer::place_model(infer::gguf_weights(moe), make_devices(), req, options);
+        require(placed.model->stage_count() == 2, "cached split did not form two stages");
+        require(placed.model->pipelined(), "a layer split whose offloaded layers are cached is not pipelined");
+        // The loader fills the slots once the host holds the experts, and until then no pass reads them.
+        bool refused = false;
+        try { infer::place_model(infer::gguf_weights(moe), make_devices(), req, options).model->prefill(prompt); } catch (const std::logic_error&) { refused = true; }
+        require(refused, "a pass read a layer's slots before the load filled them");
+        placed.model->fill_homes();
+        exact(want, placed.model->prefill(prompt), "pipelined prefill with cached experts differs from one CPU");
+        require(placed.model->prefill_slices() >= 2, "pipelined prefill with cached experts did not run multiple slices");
+        for (size_t i = 0; i < steps.size(); ++i)
+            exact(steps[i], step_row(*placed.model, tokens[i]), "step after pipelined prefill with cached experts differs from one CPU");
+        infer::ExecContext ctx;
+        placed.model->reserve_passes(ctx, 2, 3, 2);
+        ++checked;
+    }
+    // Partial cache (2 of 4 experts a layer): on the host's path without a routing profile; with one it pipelines in full ubatch-sized slices, so extra cuts do not thrash slots.
+    for (const bool profiled : {false, true}) {
+        infer::PlacementRequest req;
+        req.names = {"a", "b"};
+        req.shares = {1, 1};
+        req.ubatch = 5;
+        req.cpu_moe = -1;
+        req.expert_cache = 4 * 2 * expert_bytes;
+        if (profiled) req.expert_picks.assign(4, {5, 4, 3, 2});
+        infer::PlacedModel placed = infer::place_model(infer::gguf_weights(moe), make_devices(), req, options);
+        require(placed.model->pipelined() == profiled, profiled ? "a partial cache a routing profile fills is not pipelined" : "a partial cache without a routing profile is pipelined");
+        placed.model->fill_homes();
+        exact(want, placed.model->prefill(prompt), "prefill with a partial expert cache differs from one CPU");
+        const size_t min_slices = (prompt.size() + (size_t)req.ubatch - 1) / (size_t)req.ubatch;
+        if (profiled)
+            require(placed.model->prefill_slices() == min_slices,
+                    ("partial-slot cached split cut extra slices (" + std::to_string(placed.model->prefill_slices()) + " vs " + std::to_string(min_slices) + ")").c_str());
+        ++checked;
+    }
+}
+
 // Experts on the CPU beside a layer split: the first N routed layers' feed-forward blocks run on a CPU added before the devices, with the logits of the model on one CPU, and the fit leaves their bytes off the devices.
 void experts_beside_split() {
     const auto moe = tiny_qwen_moe(4, 2 * 128, true);
@@ -4709,6 +4825,7 @@ int main() {
         passes_continue();
         passes_match_alone();
         cached_slots_beside_lookup();
+        cached_experts_pipeline();
         for (auto& settling : waiting) settling.get();
         std::cout << "placement: " << checked << " checks across two, three and four CPU backends\n";
         for (const auto& path : table_files) std::filesystem::remove(path);

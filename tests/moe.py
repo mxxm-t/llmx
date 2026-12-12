@@ -199,9 +199,14 @@ def check_q8(directory, golden):
 CACHE_CONFIG = dict(CONFIG, embedding_length=64, expert_feed_forward_length=16, context_length=64)
 
 
+# The expert cache's line where both routed layers have a slot for every expert.
+WHOLE_LAYERS = "expert cache: 2 layers whole in slots ran as layers on their device"
+
+
 def check_expert_cache(directory, devices):
     """On `devices` GPU devices, one or a layer split, --cpu-moe --expert-cache gives every logit and generated token of the experts all on the devices, bit for bit.
-    Three slots a layer of eight experts run a prompt in rounds and a generated token misses, hits and evicts; eight slots run it in one round, and a chat's second turn takes experts from the slots its first turn left."""
+    Three slots a layer of eight experts run a prompt in rounds and a generated token misses, hits and evicts, and a chat's second turn takes experts from the slots its first turn left.
+    Eight slots, with a routing profile or without, hold each layer whole from the load: it runs as a layer on the device and nothing goes through the cache."""
     model = write_model(os.path.join(directory, "cache-moe.gguf"), tensors(config=CACHE_CONFIG), config=CACHE_CONFIG, arch="qwen3moe",
                         chat_template="{% for m in messages %}{{ m['content'] }}{% endfor %}")
     expert = 3 * 64 * 16 * 4
@@ -218,9 +223,13 @@ def check_expert_cache(directory, devices):
             assert untimed[0] == untimed[1], "expert cache: %s with %d slots differs from the experts all on the device" % (args[0], slots)
             counts = [line for line in cache.stderr.decode("utf-8", "replace").splitlines() if line.startswith("expert cache: ")]
             assert len(counts) == 1, "expert cache: no count of experts in slots and pulled"
+            if slots == 8:
+                assert counts[0] == WHOLE_LAYERS, "expert cache: layers with a slot for every expert ran through the cache (%s)" % counts[0]
+                print("moe: --expert-cache %s with a slot for every expert identical to the experts on the device; %s  [ok]" % (args[0], counts[0]))
+                continue
             hits, pulled = (int(counts[0].split(", ")[i].split()[0]) for i in (1, 2))
             assert pulled, "expert cache: nothing pulled (%s)" % counts[0]
-            if args[0] == "generate" and slots == 3:
+            if args[0] == "generate":
                 assert hits and pulled > 2 * 3, "expert cache: generated tokens neither hit nor evicted (%s)" % counts[0]
             if args[0] == "chat":
                 assert hits, "expert cache: the second turn took no expert from a slot (%s)" % counts[0]
@@ -267,7 +276,7 @@ def check_route_profile(directory):
 
 
 def check_expert_homes(directory, devices):
-    """With a routing profile the cached layers' slots hold their most picked experts from the load: every expert in a slot pulls nothing, and three slots a layer start with the profile's first.
+    """With a routing profile the cached layers' slots hold their most picked experts from the load: a layer with every expert in a slot runs as a layer on the device and not through the cache, and three slots a layer start with the profile's first.
     Each gives the logits and tokens of the experts all on the devices bit for bit; the model's own .routes is taken without a flag, another model's is passed over with a line beside it and refused by name."""
     model = write_model(os.path.join(directory, "homes-moe.gguf"), tensors(config=CACHE_CONFIG), config=CACHE_CONFIG, arch="qwen3moe")
     other = write_model(os.path.join(directory, "homes-other.gguf"), tensors(seed=13579, config=CACHE_CONFIG), config=CACHE_CONFIG, arch="qwen3moe")
@@ -295,17 +304,17 @@ def check_expert_homes(directory, devices):
             placed = lines(homed, "expert homes: ")
             assert len(placed) == 1 and placed[0].startswith("expert homes: %d experts of 2 of those layers" % (2 * slots)), "expert homes: no line of %d homes (%s)" % (2 * slots, placed)
             total = lines(homed, "expert cache: ")
-            hits, pulled = (int(total[0].split(", ")[i].split()[0]) for i in (1, 2))
-            assert hits, "expert homes: no pick found its expert in a slot (%s)" % total[0]
             if slots == n:
-                assert placed[0].endswith("100.0% of the routing profile's picks") and not pulled, "expert homes: every expert has a home, yet %d were pulled (%s)" % (pulled, placed[0])
-            elif devices == 1:
-                # One device ranks both layers' experts together: each layer's first, then the most picked of the rest, a tie to the earlier layer and expert.
-                ranked = sorted(((c, l, e) for l, layer in enumerate(counts) for e, c in enumerate(layer)), key=lambda x: -x[0])
-                first = [next(x for x in ranked if x[1] == l) for l in range(2)]
-                held = first + [x for x in ranked if x not in first][:2 * 3 - 2]
-                share = sum(x[0] for x in held) / sum(sum(layer) for layer in counts)
-                assert placed[0].endswith("%.1f%% of the routing profile's picks" % (100 * share)), "expert homes: three slots a layer hold other than the most picked (%s)" % placed[0]
+                assert placed[0].endswith("100.0% of the routing profile's picks") and total == [WHOLE_LAYERS], "expert homes: every expert has a home, yet the layers ran through the cache (%s)" % total
+            else:
+                assert int(total[0].split(", ")[1].split()[0]), "expert homes: no pick found its expert in a slot (%s)" % total[0]
+                if devices == 1:
+                    # One device ranks both layers' experts together: each layer's first, then the most picked of the rest, a tie to the earlier layer and expert.
+                    ranked = sorted(((c, l, e) for l, layer in enumerate(counts) for e, c in enumerate(layer)), key=lambda x: -x[0])
+                    first = [next(x for x in ranked if x[1] == l) for l in range(2)]
+                    held = first + [x for x in ranked if x not in first][:2 * 3 - 2]
+                    share = sum(x[0] for x in held) / sum(sum(layer) for layer in counts)
+                    assert placed[0].endswith("%.1f%% of the routing profile's picks" % (100 * share)), "expert homes: three slots a layer hold other than the most picked (%s)" % placed[0]
             print("moe: expert homes %s with %d slots a layer identical to the experts on the device; %s  [ok]" % (args[0], slots, placed[0]))
     args = ["logits", model, TEXTS[-1], "--top", "257", "--cpu-moe"]
     with open(profile, "rb") as src, open(model + ".routes", "wb") as dst:

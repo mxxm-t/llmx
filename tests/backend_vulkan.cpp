@@ -6193,6 +6193,57 @@ size_t check_input_offsets(backend::Backend& b) {
     return values;
 }
 
+// A cached step whose experts the reader copies while the device already waits for them, 3 MiB each and eight a wave, gives the bits of the step with every expert on the device (docs/TESTS.md).
+// Eight slots of 32 experts run the 64 rows in four rounds, so a wait that misses the host's ticket on this driver fails the step.
+size_t check_cached_step(backend::Backend& vk) {
+    if (!vk.caches_experts()) return 0;
+    const size_t nin = 1024, ff = 256, n_expert = 32, k = 4, rows = 64, n_slots = 8, stride = nin * ff * sizeof(float);
+    std::mt19937 rng(20261212);
+    std::uniform_real_distribution<float> dist(-0.05f, 0.05f);
+    const auto random = [&](size_t n) {
+        std::vector<float> v(n);
+        for (float& x : v) x = dist(rng);
+        return v;
+    };
+    const auto on_device = [&](const std::vector<float>& v) {
+        backend::BufferPtr b = vk.alloc(v.size() * sizeof(float));
+        vk.write(*b, 0, v.data(), v.size() * sizeof(float));
+        return b;
+    };
+    const auto room = [&](size_t floats) { return vk.alloc(floats * sizeof(float)); };
+    const std::vector<float> stacks[3] = {random(n_expert * ff * nin), random(n_expert * ff * nin), random(n_expert * nin * ff)};
+    const backend::BufferPtr router = on_device(random(n_expert * nin)), scores = room(rows * n_expert), ids = room(rows * k), weights = room(rows * k), gate = room(rows * k * ff),
+                             up = room(rows * k * ff), act = room(rows * k * ff);
+    const std::vector<float> in = random(rows * nin);
+    std::vector<float> y[2];
+    size_t steps = 0;
+    for (const bool cached : {false, true}) {
+        backend::BufferPtr at[3];
+        for (int i = 0; i < 3; ++i) at[i] = cached ? vk.alloc(n_slots * stride) : on_device(stacks[i]);
+        backend::ExpertSlots slots;
+        slots.slots = n_slots, slots.n_expert = n_expert;
+        const std::vector<uint32_t> empty(slots.words(), 0);
+        const backend::BufferPtr state = vk.alloc(empty.size() * sizeof(uint32_t));
+        vk.write(*state, 0, empty.data(), empty.size() * sizeof(uint32_t));
+        slots.state = {state.get(), 0}, slots.state_owner = state;
+        for (int i = 0; i < 3; ++i) slots.stack[i] = {at[i].get(), (const uint8_t*)stacks[i].data(), stride};
+        for (int again = 0; again < 3; ++again, ++steps) {
+            const backend::BufferPtr h = on_device(in), out = room(rows * nin);
+            std::vector<backend::RowRun> scratch;
+            const backend::MoeStep m{backend::Projection{{quant::GGML_TYPE_F32, {router.get(), 0}}, {scores.get(), 0}, n_expert}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
+                                     backend::Projection{{quant::GGML_TYPE_F32, {at[0].get(), 0}}, {gate.get(), 0}, ff}, backend::Projection{{quant::GGML_TYPE_F32, {at[1].get(), 0}}, {up.get(), 0}, ff},
+                                     {quant::GGML_TYPE_F32, {at[2].get(), 0}}, {act.get(), 0}, nullptr, nullptr, &scratch, {}, nullptr, cached ? &slots : nullptr};
+            vk.moe_step(m, {h.get(), 0}, {out.get(), 0}, nin, rows, {}, backend::Dtype::f32);
+            std::vector<float> got(rows * nin);
+            vk.read(*out, 0, got.data(), got.size() * sizeof(float));
+            if (!cached && !again) y[0] = got;
+            require(std::memcmp(got.data(), y[0].data(), got.size() * sizeof(float)) == 0, "a cached routed step differs from the step with every expert on the device");
+        }
+        vk.sync();
+    }
+    return steps;
+}
+
 int main(int argc, char** argv) {
     // --isa DIR runs every check and writes the kernels' representations; --decode-columns [TYPES] and --decode-rates [TYPES] run only those cells.
     // --routed runs only the routed tile's report and narrow checks, --routing only the routing checks, --collective FIRST only the collective checks, on devices FIRST and up, which must give one, --deepseek4 only DeepSeek-V4.1's ops.
@@ -6236,6 +6287,7 @@ int main(int argc, char** argv) {
         if (routing_only) {
             std::cout << "backend-vulkan: " << check_route_edges(*b) << " routing edge cases against their defined picks\n";
             std::cout << "backend-vulkan: " << check_route_shapes() << " routing picks and weights at every routing build against the CPU\n";
+            std::cout << "backend-vulkan: " << check_cached_step(*b) << " routed steps with their experts cached and on the device, bit for bit\n";
             return 0;
         }
         if (deepseek_only) {
@@ -6271,6 +6323,7 @@ int main(int argc, char** argv) {
         size_t checks = check_collective(b);
         checks += check_route_edges(*b);
         std::cout << "backend-vulkan: " << check_route_shapes() << " routing picks and weights at every routing build against the CPU\n";
+        std::cout << "backend-vulkan: " << check_cached_step(*b) << " routed steps with their experts cached and on the device, bit for bit\n";
         // The backend's identity names the device and its driver, and a second backend of the same device has the same one.
         require(b->identity().rfind("vulkan ", 0) == 0 && b->identity().find(backend::vulkan_device_name(*b)) != std::string::npos &&
                     backend::make_vulkan_backend(0, false)->identity() == b->identity(),

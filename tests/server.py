@@ -2110,6 +2110,106 @@ def check_logprobs(srv, prompts, n, chat):
         assert status == 200 and reply == alone[p], (p, reply, alone[p])
 
 
+def check_experts(directory):
+    """/v1/health's experts object: null for a dense model, and for a routed one each mode's placement, and counts that are the picks of the rows the server ran.
+    Returns the modes checked."""
+    c = moe.CACHE_CONFIG
+    layers, n, k, expert = 2, c["expert_count"], c["expert_used_count"], 3 * 64 * 16 * 4
+    dense, model, profile = (os.path.join(directory, name) for name in ("experts-dense.gguf", "experts-moe.gguf", "experts \u00e9.routes"))
+    f32.write_model(dense, f32.tensors(True))
+    f32.write_model(model, moe.tensors(config=c), config=c, arch="qwen3moe")
+    made = common.run_process(["route-profile", model, "ab", "--out", profile], cache="f32")
+    assert made.returncode == 0, made.stderr.decode("utf-8", "replace")
+    _, counts = moe.read_profile(profile)
+    touched = sum(x > 0 for layer in counts for x in layer)
+
+    def read(srv):
+        e = srv.get("/v1/health")["experts"]
+        assert list(e) == ["mode", "routed_layers", "experts_per_layer", "picks_per_token", "host_layers", "host_bytes", "profile", "devices", "since_start"], e
+        assert (e["routed_layers"], e["experts_per_layer"], e["picks_per_token"]) == (layers, n, k), e
+        assert all(list(d) == ["device", "experts", "resident", "slots", "slots_bytes"] for d in e["devices"]), e
+        assert sum(d["experts"] for d in e["devices"]) == layers * n and all(d["resident"] + d["slots"] <= d["experts"] for d in e["devices"]), e
+        assert sum(d["resident"] for d in e["devices"]) == (layers - e["host_layers"]) * n, e
+        assert all(d["slots_bytes"] >= d["slots"] * expert and bool(d["slots_bytes"]) == bool(d["slots"]) for d in e["devices"]), e
+        assert e["host_bytes"] in (0, e["host_layers"] * n * expert), e
+        s = e["since_start"]
+        assert list(s) == ["prompt", "decode", "read_bytes"] + (["read_ms"] if e["mode"] in ("cache", "homes") else []) + ["cpu_ms"], e
+        for kind in ("prompt", "decode"):
+            assert list(s[kind]) == ["picks", "on_device", "on_cpu", "pulled"] and s[kind]["picks"] == s[kind]["on_device"] + s[kind]["on_cpu"], e
+        assert s["read_bytes"] == (s["prompt"]["pulled"] + s["decode"]["pulled"]) * expert, e
+        return e
+
+    def served(mode, flags, host, slots=0, pulled=None, on_cpu=(0, 0), covered=None, warned=False):
+        """One server under `flags`: a prompt of two tokens alone, whose picks the profile lists, then six greedy tokens after seven, then four requests at once; `on_cpu` is the layers whose picks of prompt and decode rows the CPU computes."""
+        srv = Server(model, *flags)
+        try:
+            srv.log.seek(0)
+            said = [line for line in srv.log.read().splitlines() if line.startswith("warning: the device slots hold")]
+            assert len(said) == warned and all("--kv-tokens" in line for line in said), (flags, said)
+            e = read(srv)
+            assert (e["mode"], e["host_layers"], sum(d["slots"] for d in e["devices"])) == (mode, host, slots), (flags, e)
+            assert (e["profile"] is None) == (covered is None), e
+            if covered is not None:
+                assert e["profile"]["file"] == os.path.basename(profile) and abs(e["profile"]["picks_covered"] - covered) < 1e-5, (covered, e)
+            assert all(s[key] == 0 for s in (e["since_start"]["prompt"], e["since_start"]["decode"]) for key in s), e
+
+            def ask(prompt, tokens):
+                status, reply = srv.post("/v1/generate", {"prompt": prompt, "max_tokens": tokens, "temperature": 0, "ignore_eos": True})
+                assert status == 200 and len(reply["ids"]) == tokens, reply
+
+            def counted(prompt, decode):
+                s = read(srv)["since_start"]
+                for kind, rows, cpu in (("prompt", prompt, on_cpu[0]), ("decode", decode, on_cpu[1])):
+                    assert (s[kind]["picks"], s[kind]["on_cpu"]) == (rows * k * layers, rows * k * cpu), (flags, kind, rows, s)
+                assert s["cpu_ms"] == 0 or any(on_cpu), (flags, s)
+                return s
+
+            ask("ab", 1)
+            first = counted(2, 0)
+            assert pulled is None or first["prompt"]["pulled"] == pulled, (flags, pulled, first)
+            assert first["decode"]["pulled"] == 0, first
+            ask("bcdefga", 6)
+            counted(9, 5)
+            threads = [threading.Thread(target=ask, args=(p * 4, 6)) for p in "cdef"]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join()
+            last = counted(25, 25)
+            assert pulled != 0 or last["prompt"]["pulled"] + last["decode"]["pulled"] == 0 or mode == "host", (flags, last)
+            return last
+        finally:
+            srv.close()
+
+    srv = Server(dense)
+    try:
+        assert srv.get("/v1/health")["experts"] is None
+    finally:
+        srv.close()
+    served("device", [], 0, pulled=0)
+    device = os.environ.get("LLMX_DEVICE", "cpu")
+    if device == "cpu":
+        return ["device"]
+    served("host", ["--cpu-moe"], 2, pulled=0, on_cpu=(2, 2))
+    served("host", ["--n-cpu-moe", "1"], 1, pulled=0, on_cpu=(1, 1))
+    modes = ["device", "host"]
+    if not all(d.startswith(("vulkan", "rocm", "cuda")) for d in device.split(",")):
+        return modes
+    if "," not in device:
+        # A prompt of two tokens or more runs its host layers on the device, every expert of a layer copied there.
+        served("host", ["--cpu-moe", "--moe-stream-from", "2"], 2, pulled=layers * n, on_cpu=(0, 2))
+    cached = lambda slots: ["--expert-cache", str(layers * slots * expert)]
+    # With a slot an expert, the first prompt pulls each expert it picks once.
+    served("cache", ["--cpu-moe"] + cached(n), 2, layers * n, pulled=touched)
+    assert served("cache", ["--cpu-moe"] + cached(3), 2, layers * 3)["decode"]["pulled"], "three slots of eight experts pulled nothing"
+    served("homes", ["--cpu-moe", "--expert-profile", profile], 2, layers * n, pulled=0, covered=1.0)
+    # One slot a layer holds the layer's most picked expert, too few of the profile's picks for the load to pass without its warning.
+    share = sum(max(layer) for layer in counts) / sum(sum(layer) for layer in counts)
+    assert share < 0.5, counts
+    served("homes", ["--cpu-moe", "--expert-profile", profile] + cached(1), 2, layers, covered=share, warned=True)
+    return modes + ["cache", "homes"]
+
+
 # The ids each prompt gets alone, then four at a time, where a pass holds one request's prompt rows beside another's decode rows.
 # Ids rather than text: a synthetic model's greedy bytes need not be UTF-8.
 def check_mixed(model, prompts, n, flags):
@@ -3253,6 +3353,8 @@ def run(require=False):
             if host:
                 check_stream_reuse(directory)
                 print("server: synthetic MoE model, experts on the host and long prompts streamed, a prompt forking a finished prompt's block giving its values alone  [ok]")
+        modes = check_experts(directory)
+        print("server: synthetic MoE model, /v1/health's experts object in modes %s, its picks, pulls and bytes those of the rows served, null for a dense model  [ok]" % ", ".join(modes))
         check_no_turns_line(model)
         print("server: a server without host memory for evicted prefixes says at its start that uncapped requests filling the pool do not take turns, with the flag and both sizes, and one given a tier that holds a history, or on the CPU at its default, says nothing  [ok]")
         check_ctx_past_context(os.path.join(directory, "overflow.gguf"))

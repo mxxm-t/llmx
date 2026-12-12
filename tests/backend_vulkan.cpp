@@ -550,6 +550,32 @@ size_t check_matrix_tile(backend::Backend& vk) {
     return checked;
 }
 
+// A Q4_K superblock whose products with small integer inputs sum exactly in F32, and the 256 values it decodes to.
+// `kind` 1 takes the largest codes, scales and mins, 2 one nonzero code, 3 a zero d, 4 a zero dmin and 5 zero scales; `large` keeps the values small enough for inputs of 65504.
+void exact_q4k_block(std::mt19937& rng, size_t kind, bool large, uint8_t* blk, double* values) {
+    uint32_t sc[8], mn[8], q[256];
+    for (uint32_t j = 0; j < 8; ++j) {
+        sc[j] = kind == 5 ? 0 : large ? rng() % 8 : kind == 1 ? 63 : rng() % 64;
+        mn[j] = kind == 1 ? 63 : rng() % 64;
+    }
+    const size_t one = rng() % 256;
+    for (size_t i = 0; i < 256; ++i) q[i] = large ? rng() % 2 : kind == 1 ? 15 : kind == 2 ? (i == one ? 15 : 0) : rng() % 16;
+    const float d = kind == 3 ? 0.0f : std::ldexp(rng() & 1 ? 1.0f : -1.0f, int(rng() % 3) - 1);
+    const float dmin = kind == 4 ? 0.0f : std::ldexp(rng() & 1 ? 1.0f : -1.0f, int(rng() % 2) - 1);
+    const uint16_t hd = f32_to_f16(d), hm = f32_to_f16(dmin);
+    std::memcpy(blk, &hd, 2);
+    std::memcpy(blk + 2, &hm, 2);
+    uint8_t* s = blk + 4;
+    for (uint32_t j = 0; j < 4; ++j) {
+        s[j] = uint8_t(sc[j] | (sc[j + 4] >> 4) << 6);
+        s[j + 4] = uint8_t(mn[j] | (mn[j + 4] >> 4) << 6);
+        s[j + 8] = uint8_t((sc[j + 4] & 15) | (mn[j + 4] & 15) << 4);
+    }
+    for (size_t h = 0; h < 4; ++h)
+        for (size_t i = 0; i < 32; ++i) blk[16 + h * 32 + i] = uint8_t(q[h * 64 + i] | q[h * 64 + 32 + i] << 4);
+    for (size_t i = 0; i < 256; ++i) values[i] = double(d) * sc[i / 32] * q[i] - double(dmin) * mn[i / 32];
+}
+
 // The Q4_K cooperative-matrix tile against sums whose every step is exact in F32: power-of-two d and dmin, f16-rounded integer activations, blocks packed here from the format's layout rather than by llmx.
 // Its superblock kinds, shapes and passes are in docs/TESTS.md; the first call's large batch fills the f16 copy of X with NaN, which later partial column tiles must not read into an output.
 size_t check_matrix_tile_q4k(backend::Backend& vk) {
@@ -589,32 +615,11 @@ size_t check_matrix_tile_q4k(backend::Backend& vk) {
             std::vector<double> y(rows * sh.nbatch, 0.0);
             for (size_t r = 0; r < rows; ++r)
                 for (size_t b = 0; b < nsb; ++b) {
-                    uint8_t* blk = w.data() + (r * nsb + b) * 144;
-                    const size_t kind = (r + b) % 6;
-                    uint32_t sc[8], mn[8], q[256];
-                    for (uint32_t j = 0; j < 8; ++j) {
-                        sc[j] = kind == 5 ? 0 : sh.large ? rng() % 8 : kind == 1 ? 63 : rng() % 64;
-                        mn[j] = kind == 1 ? 63 : rng() % 64;
-                    }
-                    const size_t one = rng() % 256;
-                    for (size_t i = 0; i < 256; ++i) q[i] = sh.large ? rng() % 2 : kind == 1 ? 15 : kind == 2 ? (i == one ? 15 : 0) : rng() % 16;
-                    const float d = kind == 3 ? 0.0f : std::ldexp(rng() & 1 ? 1.0f : -1.0f, int(rng() % 3) - 1);
-                    const float dmin = kind == 4 ? 0.0f : std::ldexp(rng() & 1 ? 1.0f : -1.0f, int(rng() % 2) - 1);
-                    const uint16_t hd = f32_to_f16(d), hm = f32_to_f16(dmin);
-                    std::memcpy(blk, &hd, 2);
-                    std::memcpy(blk + 2, &hm, 2);
-                    uint8_t* s = blk + 4;
-                    for (uint32_t j = 0; j < 4; ++j) {
-                        s[j] = uint8_t(sc[j] | (sc[j + 4] >> 4) << 6);
-                        s[j + 4] = uint8_t(mn[j] | (mn[j + 4] >> 4) << 6);
-                        s[j + 8] = uint8_t((sc[j + 4] & 15) | (mn[j + 4] & 15) << 4);
-                    }
-                    for (size_t h = 0; h < 4; ++h)
-                        for (size_t i = 0; i < 32; ++i) blk[16 + h * 32 + i] = uint8_t(q[h * 64 + i] | q[h * 64 + 32 + i] << 4);
+                    double v[256];
+                    exact_q4k_block(rng, (r + b) % 6, sh.large, w.data() + (r * nsb + b) * 144, v);
                     for (size_t c = 0; c < sh.nbatch; ++c) {
                         double t = 0;
-                        for (size_t i = 0; i < 256; ++i)
-                            t += (double(d) * sc[i / 32] * q[i] - double(dmin) * mn[i / 32]) * xr[c * sh.nin + b * 256 + i];
+                        for (size_t i = 0; i < 256; ++i) t += v[i] * xr[c * sh.nin + b * 256 + i];
                         y[c * rows + r] += t;
                     }
                 }
@@ -658,6 +663,115 @@ size_t check_matrix_tile_q4k(backend::Backend& vk) {
                 checked += got.size();
             }
         }
+    }
+    return checked;
+}
+
+// The routed build of the Q4_K tile, where the profile takes it: the fixtures above over experts of entry counts on each side of a 16-column block, a column half and a chunk, one expert of none and slots of no expert.
+// X holds a column a token row for gate and up and a column an entry for the adding call; a slot of no expert keeps what its output held, and an entry of random floats keeps the bits it has routed alone.
+size_t check_matrix_tile_q4k_routed(backend::Backend& vk) {
+    if (!backend::vulkan_device_profile(vk).prefer_matrix) return 0;
+    struct Relaxed {
+        backend::Backend& b;
+        explicit Relaxed(backend::Backend& vk) : b(vk) { b.relaxed_numerics(true); }
+        ~Relaxed() { b.relaxed_numerics(false); }
+    } relaxed(vk);
+    const uint32_t type = quant::GGML_TYPE_Q4_K, none = backend::Backend::kNoExpert;
+    std::mt19937 rng(137);
+    size_t checked = 0;
+    const size_t counts[] = {1, 15, 16, 17, 0, 32, 33, 64, 65, 127, 128, 129, 300}, experts = sizeof(counts) / sizeof(counts[0]), k = 2;
+    std::vector<uint32_t> sorted(6, none);
+    for (size_t e = 0; e < experts; ++e) sorted.insert(sorted.end(), counts[e], uint32_t(e));
+    if (sorted.size() % k) sorted.push_back(none);
+    const size_t entries = sorted.size(), tokens = entries / k;
+    std::vector<uint32_t> ids(entries);
+    for (size_t e = 0; e < entries; ++e) ids[e] = sorted[(e * 397) % entries];
+    require(std::is_permutation(ids.begin(), ids.end(), sorted.begin()), "the routed check's stride does not reach every entry");
+    const std::vector<float> ones(entries, 1.0f);
+    const auto ib = vk.adopt(ids.data(), ids.size() * sizeof(uint32_t)), gains = vk.adopt(ones.data(), ones.size() * sizeof(float));
+    const backend::Backend::Routing routing{{ib.get(), 0}, {gains.get(), 0}, k, experts};
+    const backend::RowRun run{tokens, 16384};
+    struct Shape { size_t nin; std::vector<size_t> rows; bool large; };
+    for (const Shape& sh : {Shape{256, {200}, false}, Shape{512, {70, 64, 130}, false}, Shape{2048, {40, 65}, false}, Shape{256, {130}, true}}) {
+        const size_t nsb = sh.nin / 256;
+        for (const bool each : {false, true}) {
+            if (each && sh.large) continue;   // the adding call's sum of such entries is not exact in F32
+            const size_t columns = each ? entries : tokens;
+            std::vector<float> x(sh.nin * columns), xr(x.size());
+            for (size_t i = 0; i < x.size(); ++i) {
+                const int v = int(rng() % 17) - 8;
+                x[i] = sh.large ? ((i / 32) % 8 == (i / sh.nin) % 8 ? ((i / sh.nin) & 1 ? -65504.0f : 65504.0f) : 0.0f)
+                                : float(v) + (v ? ((rng() & 1) ? 1.0f : -1.0f) / 4096.0f : 0.0f);
+                xr[i] = f16_to_f32(f32_to_f16(x[i]));
+            }
+            const auto in = vk.adopt(x.data(), x.size() * sizeof(float));
+            const size_t group = each ? 1 : sh.rows.size();
+            std::vector<backend::BufferPtr> wb, yb;
+            std::vector<std::vector<float>> want;
+            for (size_t p = 0; p < group; ++p) {
+                const size_t rows = sh.rows[p];
+                std::vector<uint8_t> w(experts * rows * nsb * 144);
+                std::vector<double> v(experts * rows * sh.nin);
+                for (size_t b = 0; b < experts * rows * nsb; ++b) exact_q4k_block(rng, (b + b / 6) % 6, sh.large, w.data() + b * 144, v.data() + b * 256);
+                std::vector<double> y(each ? tokens * rows : entries * rows, each ? 3.0 : 19.0);
+                for (size_t e = 0; e < entries; ++e) {
+                    if (ids[e] == none) continue;
+                    const float* xc = xr.data() + (each ? e : e / k) * sh.nin;
+                    for (size_t r = 0; r < rows; ++r) {
+                        const double* row = v.data() + (ids[e] * rows + r) * sh.nin;
+                        double t = 0;
+                        for (size_t i = 0; i < sh.nin; ++i) t += row[i] * xc[i];
+                        if (each) y[e / k * rows + r] += t;
+                        else y[e * rows + r] = t;
+                    }
+                }
+                wb.push_back(vk.adopt(w.data(), w.size()));
+                want.emplace_back(y.begin(), y.end());
+                const std::vector<float> start(want.back().size(), each ? 3.0f : 19.0f);
+                yb.push_back(vk.adopt(start.data(), start.size() * sizeof(float)));
+            }
+            const auto projection = [&](size_t p) { return backend::Projection{{type, {wb[p].get(), 0}}, {yb[p].get(), 0}, sh.rows[p]}; };
+            testq::take_matrix_paths(vk);
+            if (each) vk.matmul_experts_add({type, {wb[0].get(), 0}}, {in.get(), 0}, {yb[0].get(), 0}, sh.nin, sh.rows[0], tokens, routing, {&run, 1}, backend::Dtype::f16);
+            else if (group == 1) vk.matmul_experts({projection(0)}, {in.get(), 0}, sh.nin, tokens, routing, {&run, 1}, backend::Dtype::f16);
+            else if (group == 2) vk.matmul_experts({projection(0), projection(1)}, {in.get(), 0}, sh.nin, tokens, routing, {&run, 1}, backend::Dtype::f16);
+            else vk.matmul_experts({projection(0), projection(1), projection(2)}, {in.get(), 0}, sh.nin, tokens, routing, {&run, 1}, backend::Dtype::f16);
+            require(testq::take_matrix_paths(vk) == std::vector<std::string>{"f16-mma"}, "routed Q4_K prompt product did not take the cooperative-matrix tile");
+            for (size_t p = 0; p < group; ++p) {
+                std::vector<float> got(want[p].size());
+                vk.read(*yb[p], 0, got.data(), got.size() * sizeof(float));
+                for (size_t i = 0; i < got.size(); ++i)
+                    if (got[i] != want[p][i]) {
+                        std::fprintf(stderr, "  routed Q4_K tile nin %zu rows %zu %s: output %zu row %zu got %.9g want %.9g\n", sh.nin, sh.rows[p], each ? "adding" : "plain", i / sh.rows[p], i % sh.rows[p],
+                                     double(got[i]), double(want[p][i]));
+                        require(false, "routed cooperative-matrix Q4_K tile differs from the exact sum");
+                    }
+                checked += got.size();
+            }
+        }
+    }
+    const size_t nin = 2048, nout = 100;
+    const auto w = matrix(type, nin, experts * nout, 139);
+    const auto x = uniform(tokens * nin, 141);
+    const auto wb = vk.adopt(w.data(), w.size()), xb = vk.adopt(x.data(), x.size() * sizeof(float));
+    const auto y = vk.alloc(entries * nout * sizeof(float)), y1 = vk.alloc(nout * sizeof(float));
+    vk.matmul_experts({{{type, {wb.get(), 0}}, {y.get(), 0}, nout}}, {xb.get(), 0}, nin, tokens, routing, {&run, 1}, backend::Dtype::f16);
+    std::vector<float> out(entries * nout), alone(nout);
+    vk.read(*y, 0, out.data(), out.size() * sizeof(float));
+    testq::take_matrix_paths(vk);
+    vk.relaxed_numerics(false);
+    vk.matmul_experts({{{type, {wb.get(), 0}}, {y.get(), 0}, nout}}, {xb.get(), 0}, nin, tokens, routing, {&run, 1}, backend::Dtype::f16);
+    require(testq::take_matrix_paths(vk) == std::vector<std::string>{"f32"}, "routed Q4_K prompt product left the float tile without --numerics relaxed");
+    const std::string exact_identity = vk.identity();
+    vk.relaxed_numerics(true);
+    require(vk.identity() != exact_identity, "histories of --numerics relaxed share the identity of exact ones");
+    const backend::RowRun one{1, 16384};
+    for (size_t e = 0; e < entries; e += 3) {
+        if (ids[e] == none) continue;
+        vk.matmul_experts({{{type, {wb.get(), 0}}, {y1.get(), 0}, nout}}, {xb.get(), e / k * nin}, nin, 1, {{ib.get(), e}, {}, 1, experts}, {&one, 1}, backend::Dtype::f16);
+        vk.read(*y1, 0, alone.data(), alone.size() * sizeof(float));
+        require(std::memcmp(alone.data(), out.data() + e * nout, nout * sizeof(float)) == 0, "an entry of the routed Q4_K matrix tile differs from the same entry alone");
+        checked += nout;
     }
     return checked;
 }
@@ -2701,7 +2815,7 @@ size_t check_kernels(backend::Backend& vk) {
                     for (size_t i = 0; i < v.size() / per_row; ++i) {
                         const std::vector<float> row(v.begin() + i * per_row, v.begin() + (i + 1) * per_row);
                         const bool t = tiled(i / per_entry_rows);
-                        // The routed float tile reads floats: only the dense tile takes the matrix form, which rounds X to halves.
+                        // The routed float tile reads floats.
                         const std::vector<float> got = t && !integer_dot ? row : fed(vk, row, type, integer_dot, t);
                         std::copy(got.begin(), got.end(), out.begin() + i * per_row);
                     }
@@ -4089,12 +4203,16 @@ size_t check_weight_dispatch() {
                                               : (nin < p.tile_narrow_nin ? p.tile_from_other_narrow : p.tile_from_other);
                 const size_t from_any = !routed ? dense_from : e.type == 2 || e.type == 3 || e.type == 6 || e.type == 7 || tq ? p.moe_tile_from_q4
                                   : e.type == 12 ? p.moe_tile_from_q4k : e.type == 13 ? p.moe_tile_from_q5k : p.moe_tile_from;
-                for (backend::Dtype dtype : {backend::Dtype::f16, backend::Dtype::f32, backend::Dtype::bf16, backend::Dtype::int8}) {
+                for (backend::Dtype dtype : {backend::Dtype::f16, backend::Dtype::f32, backend::Dtype::bf16, backend::Dtype::int8})
+                for (bool relaxed : {false, true}) {
+                    // Only the routed Q4_K tile follows --numerics relaxed.
+                    if (relaxed && !(routed && e.type == 12 && dtype == backend::Dtype::f16 && p.prefer_matrix)) continue;
+                    vk.relaxed_numerics(relaxed);
                     // int8 reaches a device only where it is native; floating weights keep F32 products and MXFP4 keeps its 16-bit dot.
                     if (dtype == backend::Dtype::int8 && !p.prefer_integer_dot) continue;
                     const bool i8 = dtype == backend::Dtype::int8 && !floating && e.type != 39 && !tq;
-                    const bool matrix = !routed && matrix_type(e.type) && dtype == backend::Dtype::f16 && p.prefer_matrix;
-                    const size_t from = matrix ? backend::tile_from_for(p, true, nin, true) : from_any;
+                    const bool matrix = (!routed || relaxed) && matrix_type(e.type) && dtype == backend::Dtype::f16 && p.prefer_matrix;
+                    const size_t from = matrix && !routed ? backend::tile_from_for(p, true, nin, true) : from_any;
                     std::vector<size_t> extents = {size_t(1), from - 1, from};
                     if (tq) extents.push_back(from + 1);
                     for (size_t extent : extents) {
@@ -4111,8 +4229,8 @@ size_t check_weight_dispatch() {
                                            e.type == 0 && dtype != backend::Dtype::bf16 ? "matmul_tile_wf32" : "matmul_tile";
                             // The routed call's one entry on one expert is a run of 16 or fewer, so MXFP4's float tile takes its narrow build (kNarrowCols in VulkanBackend::routed_call).
                             if (routed && !integer && e.type == 39 && dtype != backend::Dtype::bf16) expected = "matmul_tile_mxfp4_narrow";
-                            // Where the profile prefers the matrix product, a dense Q8_0 or Q4_K f16 tile takes the cooperative-matrix build (VulkanBackend::matrix_tile).
-                            if (matrix) expected = e.type == 8 ? "matmul_tile_m" : "matmul_tile_m4";
+                            // Where the profile prefers the matrix product, a dense Q8_0 or Q4_K f16 tile and, under --numerics relaxed, a routed Q4_K one take the cooperative-matrix build (VulkanBackend::matrix_tile).
+                            if (matrix) expected = e.type == 8 ? "matmul_tile_m" : routed ? "matmul_tile_m4_routed" : "matmul_tile_m4";
                             if (dtype == backend::Dtype::bf16) expected += "_bf16";
                             if (i8) expected += "i8";
                         } else if (dtype == backend::Dtype::f32 && !floating) {
@@ -4153,6 +4271,7 @@ size_t check_weight_dispatch() {
                         require(products == 1, "weight dispatch did not witness exactly one product kernel");
                         ++checks;
                     }
+                    vk.relaxed_numerics(false);
                 }
             }
         }
@@ -6411,12 +6530,15 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (routed_only) {
+            const size_t matrix = check_matrix_tile_q4k_routed(*b);
+            std::cout << "backend-vulkan: " << matrix << " routed cooperative-matrix Q4_K tile outputs equal to exact sums or the same entry alone\n";
             report_routed_occupancy();
             const size_t tiles = check_routed_narrow();
             std::cout << "backend-vulkan: " << tiles << " routed narrow tiles equal to the 64-column build\n";
             const size_t entries = check_routed_quads();
             std::cout << "backend-vulkan: " << entries << " routed narrow entries equal to the same entry alone\n";
             std::cout << "backend-vulkan: " << check_routed_mxfp4_narrow() << " routed MXFP4 outputs in the 16- and 64-column builds equal to an ascending fma or the wide sum\n";
+            require(matrix + tiles + entries > 0, "--routed found no routed prompt tile to check on this device");
             return 0;
         }
         if (columns_only) {
@@ -6604,6 +6726,7 @@ int main(int argc, char** argv) {
         std::cout << "backend-vulkan: " << check_matrix_witness(*b) << " matrix-path witnesses match arithmetic\n";
         std::cout << "backend-vulkan: " << check_matrix_tile(*b) << " cooperative-matrix Q8_0 tile outputs equal to exact sums\n";
         std::cout << "backend-vulkan: " << check_matrix_tile_q4k(*b) << " cooperative-matrix Q4_K tile outputs equal to exact sums\n";
+        std::cout << "backend-vulkan: " << check_matrix_tile_q4k_routed(*b) << " routed cooperative-matrix Q4_K tile outputs equal to exact sums or the same entry alone\n";
         const size_t int8_values = check_int8(*b);
         std::cout << "backend-vulkan: " << int8_values << " int8 outputs against the CPU on 8-bit activations, sliced prompts, and types without an 8-bit build as f16\n";
         std::cout << "backend-vulkan: " << check_int8_twin_width() << " int8 outputs unchanged when the input row width changes\n";

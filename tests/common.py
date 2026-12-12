@@ -728,8 +728,8 @@ def run_hf(args, family=None, fixture=None):
     return p.stdout, hf_execution(p.stderr, family, fixture)
 
 
-def check_hf_fixture(name, model, cases, perplexity, text, ubatches, placements=((),), *, family=None, fixture=None):
-    """A tiny model against its HF fixture at 1 and 4 threads, with f32 caches.
+def check_hf_fixture(name, model, cases, perplexity, text, ubatches, placements=((),), *, family=None, fixture=None, flags=()):
+    """A tiny model against its HF fixture at 1 and 4 threads, with f32 caches, `flags` added to every command.
     Every case's full vocabulary and windowed NLL must stay within the bounds of the actual execution paths (a placement other than the empty one runs at 4 threads only).
     Returns the largest logit error and the number of logit comparisons."""
     worst, worst_nll, count = 0.0, 0.0, 0
@@ -738,12 +738,12 @@ def check_hf_fixture(name, model, cases, perplexity, text, ubatches, placements=
         for ubatch in ubatches:
             for case, placement in ((c, p) for c in cases for p in placements if threads == 4 or not p):
                 out, bounds = run_hf(["logits", model, case["text"], "--top", str(len(case["logits"])),
-                                      "--threads", str(threads), "--ubatch", str(ubatch)] + list(placement), family=family, fixture=fixture)
+                                      "--threads", str(threads), "--ubatch", str(ubatch)] + list(placement) + list(flags), family=family, fixture=fixture)
                 worst = max(worst, hf_logit_error(name, dict(zip(*parse_logits(out))), case["logits"], bound=bounds["logit"]))
                 logit_bounds.add(bounds["logit"])
                 count += 1
         for case in perplexity:
-            out, bounds = run_hf(["perplexity", model, text, "--threads", str(threads), "-c", str(case["context"])], family=family, fixture=fixture)
+            out, bounds = run_hf(["perplexity", model, text, "--threads", str(threads), "-c", str(case["context"])] + list(flags), family=family, fixture=fixture)
             error = abs(float(perplexity_fields(out)["mean NLL"]) - case["mean_nll"])
             assert math.isfinite(error) and error < bounds["nll"], "%s/HF NLL error: %.8f (bound %.8f)" % (name, error, bounds["nll"])
             worst_nll = max(worst_nll, error)

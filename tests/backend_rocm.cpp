@@ -2822,21 +2822,24 @@ void moe_step_bits(Backend& g) {
     }
 }
 
-// A decode step of an expert cache whose picks are all in slots: one llmx_expert_look after the route, the fused up and down on slot ids and no wave, with the bits of the experts all on the device.
-// A step with a pick outside a slot is given back to the cache's step, which pulls it, with the same bits; a cache expected to miss (ExpertSlots::cover) runs no lookup.
-void expert_look_bits(Backend& g) {
+// A step of one or several generated rows of an expert cache whose picks are all in slots: one llmx_expert_look after the route, the fused up and down on slot ids and no wave, with the bits of the experts all on the device.
+// The clock, ages and hits are the cache's step's, an expert two rows pick counted once; a pick outside a slot gives the step back with the same bits, and a cache expected to miss (ExpertSlots::cover) runs no lookup.
+void expert_look_bits(Backend& g, size_t rows) {
     if (!(rocm_device(used[0]).arch.rfind("gfx906", 0) == 0 && rocm_device(used[0]).caps.subgroup_size == 64)) return;
     const size_t nin = 2560, ne = 512, k = 10, ff = 320, few = 24;
     const uint32_t q8 = quant::GGML_TYPE_Q8_0;
-    const std::vector<float> h = row_classes::values(nin, 171), rgw = row_classes::values(nin, 172, 0.01f), zero(nin, 0.0f);
-    double hh = 0;
-    for (float v : h) hh += double(v) * v;
+    const std::vector<float> h = row_classes::values(rows * nin, 171), rgw = row_classes::values(nin, 172, 0.01f), zero(nin, 0.0f);
+    // Each row scores the first experts by an order of its own, so two rows share some picks and not all.
     std::vector<float> router(ne * nin);
-    for (size_t e = 0; e < ne; ++e) {
-        const double score = e < few ? 1.0 + 0.17 * double((e * 7) % few) : -10.0;
-        for (size_t i = 0; i < nin; ++i) router[e * nin + i] = float(h[i] * score / hh);
+    for (size_t r = 0; r < rows; ++r) {
+        double hh = 0;
+        for (size_t i = 0; i < nin; ++i) hh += double(h[r * nin + i]) * h[r * nin + i];
+        for (size_t e = 0; e < ne; ++e) {
+            const double score = e < few ? 1.0 + 0.17 * double((e * 7 + r * 5) % few) : -10.0;
+            for (size_t i = 0; i < nin; ++i) router[e * nin + i] += float(h[r * nin + i] * score / hh);
+        }
     }
-    auto hb = g.adopt(h.data(), nin * 4), rb = g.adopt(router.data(), router.size() * 4), gb = g.adopt(rgw.data(), nin * 4), zb = g.adopt(zero.data(), nin * 4);
+    auto hb = g.adopt(h.data(), h.size() * 4), rb = g.adopt(router.data(), router.size() * 4), gb = g.adopt(rgw.data(), nin * 4), zb = g.adopt(zero.data(), nin * 4);
     // Each stack whole on the host, the experts the router picks filled, and whole on the device for the reference.
     const size_t stride[3] = {quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, nin, ff), quant::row_bytes(q8, ff, nin)};
     std::vector<uint8_t> host[3];
@@ -2855,7 +2858,7 @@ void expert_look_bits(Backend& g) {
         std::vector<RowRun> scratch;
     };
     const auto outs = [&] {
-        return Out{g.alloc(ne * 4), g.alloc(k * 4), g.alloc(k * 4), g.alloc(k * ff * 4), g.alloc(k * ff * 4), g.alloc(k * ff * 4), g.alloc(ff * 4), g.alloc(ff * 4), g.alloc(ff * 4), g.alloc(4), g.alloc(nin * 4), {}};
+        return Out{g.alloc(rows * ne * 4), g.alloc(rows * k * 4), g.alloc(rows * k * 4), g.alloc(rows * k * ff * 4), g.alloc(rows * k * ff * 4), g.alloc(rows * k * ff * 4), g.alloc(rows * ff * 4), g.alloc(rows * ff * 4), g.alloc(rows * ff * 4), g.alloc(rows * 4), g.alloc(rows * nin * 4), {}};
     };
     const auto step = [&](Out& o, MoeShared& sh, const BufferPtr w[3]) {
         sh = MoeShared{Projection{{q8, {sgb.get(), 0}}, {o.sgate.get(), 0}, ff}, Projection{{q8, {sub.get(), 0}}, {o.sup.get(), 0}, ff}, {q8, {sdb.get(), 0}}, {o.sact.get(), 0},
@@ -2863,18 +2866,19 @@ void expert_look_bits(Backend& g) {
         return MoeStep{Projection{{quant::GGML_TYPE_F32, {rb.get(), 0}}, {o.scores.get(), 0}, ne}, k, backend::RouteRule::softmax(true), {o.ids.get(), 0}, {o.weights.get(), 0},
                        Projection{{q8, {w[0].get(), 0}}, {o.gate.get(), 0}, ff}, Projection{{q8, {w[1].get(), 0}}, {o.up.get(), 0}, ff}, {q8, {w[2].get(), 0}}, {o.act.get(), 0}, &sh, zb.get(), &o.scratch};
     };
-    const RowRun decode[1] = {{1, 1}};
+    const RowRun decode[1] = {{rows, 1}};
     Out ref = outs();
     MoeShared ref_sh;
     const MoeStep ref_step = step(ref, ref_sh, whole);
-    g.moe_step(ref_step, {hb.get(), 0}, {ref.y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
-    const std::vector<float> want = read(g, *ref.y, nin);
+    g.moe_step(ref_step, {hb.get(), 0}, {ref.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
+    const std::vector<float> want = read(g, *ref.y, rows * nin);
     struct Case {
         const char* what;
         size_t loaded;   // the experts in slots before the step, expert e in slot few - 1 - e
         double cover;
         bool look, wave;
     };
+    std::vector<uint32_t> looked;   // the cache's clock, hits and ages after the lookup's step
     for (const Case& c : {Case{"every pick in a slot", few, 1.0, true, false}, Case{"picks outside the slots", few / 2, 1.0, true, true}, Case{"a cache expected to miss", few, 0.9, false, true}}) {
         backend::ExpertSlots slots;
         backend::ExpertSlots::RingCounts counts;
@@ -2905,14 +2909,20 @@ void expert_look_bits(Backend& g) {
         MoeStep m = step(o, sh, dst);
         m.slots = &slots;
         rocm_take_launches(g);
-        g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, 1, {decode, 1}, Dtype::int8);
-        const std::vector<float> got = read(g, *o.y, nin);
+        g.moe_step(m, {hb.get(), 0}, {o.y.get(), 0}, nin, rows, {decode, 1}, Dtype::int8);
+        const std::vector<float> got = read(g, *o.y, rows * nin);
         const auto ran = rocm_take_launches(g);
-        const std::string at = std::string("an expert cache's decode step, ") + c.what;
+        const std::string at = "an expert cache's step of " + std::to_string(rows) + " generated rows, " + c.what;
         require(ran.count("llmx_expert_look") == (c.look ? 1u : 0u) && ran.count("llmx_moe_step_up_q8_0") + ran.count("llmx_moe_step_up_q8_0_w") == (c.look ? 1u : 0u), at + ": the lookup and the fused kernels " + (c.look ? "run" : "do not run"));
         require(ran.count("llmx_expert_wave") == (c.wave ? 1u : 0u), at + ": the cache's waves " + (c.wave ? "run" : "do not run"));
-        require(std::memcmp(got.data(), want.data(), nin * 4) == 0, at + ": the bits of the experts all on the device");
+        require(std::memcmp(got.data(), want.data(), rows * nin * 4) == 0, at + ": the bits of the experts all on the device");
         require(counts.look_steps.load() == (c.look && !c.wave ? 1u : 0u) && counts.look_back.load() == (c.look && c.wave ? 1u : 0u), at + ": counted as served from slots or given back");
+        if (c.loaded != few) continue;
+        g.read(*state, 0, words.data(), words.size() * 4);
+        std::vector<uint32_t> left{words[0], words[slots.counts_at()]};
+        left.insert(left.end(), words.begin() + (std::ptrdiff_t)slots.age_at(), words.begin() + (std::ptrdiff_t)(slots.age_at() + few));
+        if (looked.empty()) looked = left;
+        require(looked == left, at + ": the clock, the hits and the ages the lookup leaves");
     }
 }
 
@@ -9108,7 +9118,7 @@ int main(int argc, char** argv) {
         // `step` runs only the fused moe_step's bit checks against the base's ops.
         if (argc > 1 && std::string(argv[1]) == "step") {
             moe_step_bits(*g);
-            expert_look_bits(*g);
+            for (size_t rows : {size_t(1), size_t(3)}) expert_look_bits(*g, rows);
             moe_route_bf16(*g);
             moe_rows_bits(*g);
             moe_grouped_q8_bits(*g);
@@ -9178,7 +9188,7 @@ int main(int argc, char** argv) {
             barrier_deadline();
             hc_fallback();
             moe_step_bits(*g);
-            expert_look_bits(*g);
+            for (size_t rows : {size_t(1), size_t(3)}) expert_look_bits(*g, rows);
             moe_rows_bits(*g);
             moe_grouped_q8_bits(*g);
             std::cout << (failures ? "backend-rocm twins: FAIL\n" : "backend-rocm twins: PASS\n");
@@ -9287,7 +9297,7 @@ int main(int argc, char** argv) {
         barrier_deadline();
         hc_fallback();
         moe_step_bits(*g);
-        expert_look_bits(*g);
+        for (size_t rows : {size_t(1), size_t(3)}) expert_look_bits(*g, rows);
         moe_route_bf16(*g);
         twin_checks::delta_step_bits(*g, rocm_device(used[0]).caps, rocm_take_launches, require);
         moe_rows_bits(*g);

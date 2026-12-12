@@ -4453,6 +4453,40 @@ void cached_slots_beside_lookup() {
         }
         require(slots[0] == slots[1], "one device gave other expert slots than a layer split over it");
     }
+    // `auto` without room for the table in host memory takes the storage that leaves less to read for a generated token, the experts without a slot or the table's rows.
+    request.lookup_storage = infer::LookupStorage::automatic;
+    const size_t table_bytes = weights.tensors[tensor].bytes, every = layers * n_expert * expert;
+    const auto chosen = [&](size_t room, size_t host) { return infer::plan_placement(weights, device(room), request, options, candidates, false, host); };
+    const auto count = [](const infer::PlannedModel& m) { return std::accumulate(m.placement.expert_slots.begin(), m.placement.expert_slots.end(), size_t(0)); };
+    // The room holds the table and one slot a layer, so most experts would be read again.
+    const size_t tight = least + table_bytes + layers * expert / 2;
+    const auto read_from_file = [&] {
+        const infer::PlannedModel beside = chosen(tight, table_bytes / 2);
+        require(beside.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::file}, "a lookup table took the device's room from the expert slots, which leaves more to read a token than its rows");
+        require(count(beside) == layers * n_expert, "a lookup table read from its file left an expert without a slot");
+        ++checked;
+    };
+    read_from_file();
+    require(source->store_bytes() > 0, "a lookup table read from its file holds no hot rows where the host has room for them");
+    // A host budget past the host's free memory gives the hot rows more than it holds, so they give way and every row is read from the file.
+    request.host_budget = 4 * table_bytes;
+    read_from_file();
+    require(source->store_bytes() == 0, "a lookup table read from its file keeps hot rows the host has no room for");
+    request.host_budget.reset();
+    const infer::PlannedModel roomy = chosen(least + table_bytes + every + (size_t(1) << 20), table_bytes / 2);
+    require(roomy.lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::device} && count(roomy) == layers * n_expert, "a device with room for a lookup table and every expert did not hold both");
+    // A table `auto` keeps in host memory leaves a tenth of the host's free memory free: the least host memory that holds it is the split's need and that share, where a named `host` takes the need alone.
+    const auto left = [](size_t host) { return host - 2 * (host / 20); };
+    const auto in_host = [&](size_t host) { return chosen(least + every, host).lookups[0] == infer::LookupStorage::host; };
+    size_t under = table_bytes, over = host_room;
+    while (over - under > 1) {
+        const size_t mid = under + (over - under) / 2;
+        (in_host(mid) ? over : under) = mid;
+    }
+    request.lookup_storage = infer::LookupStorage::host;
+    require(chosen(least + every, left(over)).lookups[0] == infer::LookupStorage::host, "a named host storage did not take the host memory that `auto` leaves beside its share");
+    require(left(over) < table_bytes + table_bytes / 4, "a lookup table `auto` could keep in host memory went elsewhere with a quarter more than its bytes free");
+    checked += 2;
 }
 
 // A split pipelines through offloaded routed layers whose expert cache holds every expert or a routing profile filled, and not through the other offloaded ones, with the bits of one CPU either way.

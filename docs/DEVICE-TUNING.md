@@ -2022,3 +2022,43 @@ What failed or was not chosen:
 - The builds of 32-lane waves (gfx1151, CUDA) are unchanged: no card of either was measured.
 
 A first comparison reported differing bits in one cell: the bench filled its outputs on the default stream while the launches ran on another, and the base's output read back as the fill. With a device sync between them every cell is equal.
+
+## MXFP4 quad routed rows on one MI50: no kernel change (2026-12-12, main 55ef9fc28)
+
+A null result: `llmx_mxfp4_quad_routed8` at DeepSeek-V4.1-Flash's routed decode shapes is at the card's read rate on its large launch, and what is left on the small one is under 1% of a token.
+The shapes are those of a tensor group member at width 2, 6 experts a token of 384: A is gate and up in one launch (5120 values a row, 1152 + 1152 rows, grid 36 x 6, 37.6 MB), B is down (1152 values a row, 5120 rows, grid 80 x 6, 18.8 MB).
+The base is the product kernel from the int16dot gfx906 module, 97 VGPRs and so 2 waves a SIMD, 4 `global_load_dwordx4` and 1 `global_load_dword` a group, no scratch.
+Median us a launch of 200, 7 rotated rounds, a new set of experts every launch; the same set every launch and a 24 MB copy between launches each move a cell by under 1.5 us:
+
+| Arm | A us | A GB/s | B us | B GB/s |
+|---|---|---|---|---|
+| product kernel | 67.0 | 561 | 45.4 | 414 |
+| the same kernel a second time, and from a second module | 67.0, 67.0 | 561 | 45.4, 45.3 | 415 |
+| loads only, every word used (71 VGPRs) | 64.4 | 584 | 34.1 | 551 |
+| no reloads, the arithmetic on a row's first group | 34.8 | - | 31.5 | - |
+| twin from registers, no shared memory | 66.7 | 564 | 44.9 | 419 |
+| entry alone | 3.9 | - | 3.3 | - |
+
+The limiting unit of A is the memory read: the loads alone take 96% of the kernel, and neither the arithmetic nor the shared-memory twin shows.
+B's rows are short, 2 or 3 groups a lane, so a wave's exposed first load and its staging do not overlap its arithmetic: the loads alone take 75%.
+A + B is 112.4 us a layer against about 118 once the profiler's cost a launch is taken off the trace, so the base is the model's.
+Exact arms, bits equal to the product kernel in every cell, us a launch:
+
+| Arm | A | B | read |
+|---|---|---|---|
+| rewrite with a load cursor, depth 1 (control) | 69.7 | 47.1 | 94 VGPRs |
+| two groups loaded ahead | 80.2 | 70.5 | 132 VGPRs, 1 wave a SIMD |
+| loads continued into the block's next rows, depth 1, grid / 1, / 2, / 4 | 76.7, 74.5, 89.2 | 52.9, 50.3, 49.2 | 98 VGPRs |
+| the same at depth 2, grid / 1, / 2, / 4 | 72.3, 68.3, 67.3 | 52.1, 47.0, 45.5 | 112 VGPRs |
+| 3 waves a SIMD by a launch bound | 84.3 | 49.5 | 84 VGPRs, 5 spilled |
+| 4 waves a SIMD by a launch bound | 163.4 | 114.7 | 64 VGPRs, 26 spilled |
+| code prefetch at entry | 67.4 | 47.9 | 114 VGPRs |
+| product kernel, grid / 2 | 64.6 | 44.1 | host only |
+| product kernel, grid / 3 | 85.9 | 50.7 | host only |
+| product kernel, grid / 4 | 64.3 | 42.0 | host only |
+| product kernel, grid / 8 | 127.1 | 46.1 | host only |
+
+Every prediction of a gain from loading further ahead or across row sets missed: the cursor alone costs 2 to 4%, a second group ahead costs a wave a SIMD, and a bound that forces more waves spills.
+The one gain is the host's grid, a block walking 2 row sets on A and 4 on B: 6.8 us a layer against the base of the same run (67.8 and 45.6 us), 6.0% of the two launches, which over 40 layers is 0.27 ms of a 29.9 ms token, 0.9%, a sum and not a model measurement.
+The floor the loads-only arm gives, a kernel with no arithmetic at all, is 13.9 us a layer, 1.9% of the token, so no kernel of this shape reaches the 2% a product path was held to, and none was built.
+Left open: the grid rule (grid / 3 and / 8 lose by 12 to 90%, so it needs the divisors that keep every SIMD filled), and B's short rows, where a form that overlaps a wave's first load with another wave's arithmetic was not written.

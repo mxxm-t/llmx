@@ -179,6 +179,14 @@ struct Oracle {
 };
 
 backend::BackendPtr cpu() { auto b = backend::make_cpu_backend(); b->set_threads(1); return b; }
+// A CPU that counts the bytes of the weights it adopts.
+struct AdoptingCpu : backend::CpuBackend {
+    size_t adopted = 0;
+    backend::BufferPtr adopt(const void* src, size_t bytes) override {
+        adopted += bytes;
+        return backend::CpuBackend::adopt(src, bytes);
+    }
+};
 infer::ModelOptions options() {
     infer::ModelOptions o; o.dtype = backend::Dtype::f32; o.kv_k = o.kv_v = backend::KVType::f32;
     o.state_slots = 3; o.mark_slots = 1; o.mark_rows = 8; o.kv_tokens = 256; return o;
@@ -244,6 +252,17 @@ double within(const std::vector<float>& actual, const std::vector<float>& expect
     return error;
 }
 
+// The weight bytes a CPU adopts loading the model beside `side`, and its drafts after the prompt.
+std::pair<size_t, std::vector<float>> adopted_load(const flash_mtp::Files& files, const std::vector<uint32_t>& prompt) {
+    auto device = std::make_shared<AdoptingCpu>();
+    device->set_threads(1);
+    infer::PlacementRequest request;
+    request.dtype = backend::Dtype::f32;
+    auto loaded = infer::load_model(files.target_path, {device}, request, options(), {}, infer::LoadMode::mapped, files.side_path);
+    auto sequence = loaded->model->make_sequence();
+    (void)feed(*loaded->model, sequence, prompt, prompt.size());
+    return {device->adopted, drafts(*loaded->model, sequence, 2)};
+}
 // Exercise the packer's block-only contract and released private/shared formats through the public loader.
 void paired_loader(Fixture& f, const std::vector<uint32_t>& prompt, const std::vector<float>& expected, const std::vector<float>& expected_drafts, int layout) {
     auto [target, side] = flash_mtp::headers(f, layout);
@@ -346,6 +365,15 @@ void paired_loader(Fixture& f, const std::vector<uint32_t>& prompt, const std::v
     auto sequence = loaded->model->make_sequence();
     same(feed(*loaded->model, sequence, prompt, prompt.size()), expected, "paired load target logits");
     same(drafts(*loaded->model, sequence, 2), draft_expected, "paired load drafts");
+    if (layout != 2) return;
+    // An export whose embedding and head repeat the target's bytes reads the target's: its load adopts neither again and drafts as the file without them does.
+    auto [repeat_target, repeat_side] = flash_mtp::headers(f, layout);
+    const auto repeated_data = flash_mtp::private_globals(f, repeat_side, true);
+    flash_mtp::Files repeated(f, std::move(repeat_target), std::move(repeat_side), repeated_data);
+    const auto own = adopted_load(files, prompt), shared = adopted_load(repeated, prompt);
+    require(own.second == draft_expected && shared.second == expected_drafts, "a private embedding and head of the target's bytes draft otherwise than the target's own");
+    require(own.first == shared.first + 2 * E * V * sizeof(float),
+            "a private embedding and head of the target's bytes adopted again: " + std::to_string(shared.first) + " bytes against " + std::to_string(own.first) + " with other values");
 }
 
 void qwen35_pairing() {

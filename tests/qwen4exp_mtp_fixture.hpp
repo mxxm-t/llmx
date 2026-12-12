@@ -182,11 +182,12 @@ inline std::pair<gguf::GGUFModel, gguf::GGUFModel> headers(const Fixture& f, int
     return {std::move(target), std::move(side)};
 }
 
-inline std::map<std::string, std::vector<float>> private_globals(const Fixture& f, gguf::GGUFModel& side) {
+// The export's own embedding and head beside its MTP block, other values than the target's or, with `repeated`, the target's own bytes.
+inline std::map<std::string, std::vector<float>> private_globals(const Fixture& f, gguf::GGUFModel& side, bool repeated = false) {
     std::map<std::string, std::vector<float>> data;
     for (const std::string name : {"token_embd.weight", "output.weight"}) {
         auto& values = data[name]; values = f.data.at(name);
-        for (float& value : values) value = -1.25f * value + 0.0625f;
+        for (float& value : values) value = repeated ? value : -1.25f * value + 0.0625f;
         side.tensors.push_back({name, {E, V}, quant::GGML_TYPE_F32, 0});
     }
     return data;

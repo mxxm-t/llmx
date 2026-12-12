@@ -244,7 +244,7 @@ def read_help_pages():
     pages = {}
     with tempfile.TemporaryDirectory(prefix="llmx_docs_") as directory:
         overview = cli.help_page(None, directory)
-        for c in re.findall(r"^  ([a-z]+) ", overview, re.M):
+        for c in re.findall(r"^  ([a-z][a-z-]*) ", overview, re.M):
             groups = []
             for line in cli.help_page(c, directory).splitlines():
                 m = re.match(r"  (-\S.*?)(?:  +(.*)|$)", line)
@@ -586,7 +586,7 @@ def usage_sections(text):
     out = []
     for n, line in enumerate(text.split("\n"), 1):
         if line.startswith("## "):
-            m = re.match(r"## `llmx (\w+)", line)
+            m = re.match(r"## `llmx (\w[\w-]*)", line)
             out.append((m.group(1) if m and not line.startswith("## `llmx --") else None, line, []))
         elif out:
             out[-1][2].append((n, line))

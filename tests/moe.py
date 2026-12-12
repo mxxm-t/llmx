@@ -227,6 +227,104 @@ def check_expert_cache(directory, devices):
             print("moe: --expert-cache %s with %d slots identical to the experts on the device; %s  [ok]" % (args[0], slots, counts[0]))
 
 
+def read_profile(path):
+    """A routing profile's header and its counts a routed layer, read from the format's description: one line of JSON, then little-endian u32."""
+    with open(path, "rb") as f:
+        head, _, raw = f.read().partition(b"\n")
+    head = json.loads(head)
+    assert len(raw) == 4 * head["layers"] * head["experts"], "route profile: the counts are not layers times experts"
+    flat = struct.unpack("<%dI" % (len(raw) // 4), raw)
+    return head, [flat[i * head["experts"]:(i + 1) * head["experts"]] for i in range(head["layers"])]
+
+
+def check_route_profile(directory):
+    """route-profile counts each expert's picks over a text into the model's .routes file: every routed layer's counts sum to the tokens times the picks a token, whatever the window, and the same run gives the same file.
+    The routers' hash follows the router tensors, so another model's differs, and --expert-profile without experts on the CPU is refused by name."""
+    model = write_model(os.path.join(directory, "profile-moe.gguf"), tensors(config=CACHE_CONFIG), config=CACHE_CONFIG, arch="qwen3moe")
+    other = write_model(os.path.join(directory, "profile-other.gguf"), tensors(seed=13579, config=CACHE_CONFIG), config=CACHE_CONFIG, arch="qwen3moe")
+    text = os.path.join(directory, "profile.txt")
+    with open(text, "w", encoding="utf-8") as f:
+        f.write(" ".join(TEXTS) * 3)
+    profiles = []
+    for name, args in ((model + ".routes", []), (os.path.join(directory, "again.routes"), ["--out", os.path.join(directory, "again.routes")]),
+                       (os.path.join(directory, "windows.routes"), ["--out", os.path.join(directory, "windows.routes"), "--ctx-size", "7"]),
+                       (other + ".routes", [])):
+        made = common.run_process(["route-profile", other if name.startswith(other) else model, "--file", text] + args, cache="f32")
+        assert made.returncode == 0, "route profile: " + (made.stdout + made.stderr).decode("utf-8", "replace")
+        head, counts = read_profile(name)
+        assert head["version"] == 1 and head["layers"] == 2 and head["experts"] == CACHE_CONFIG["expert_count"] and head["picks"] == CACHE_CONFIG["expert_used_count"], head
+        assert head["tokens"] > 64 and len(head["routers"]) == 64 and head["text"] == hashlib.sha256(open(text, "rb").read()).hexdigest(), head
+        assert all(sum(layer) == head["tokens"] * head["picks"] for layer in counts), "route profile: a layer's counts are not its tokens times its picks"
+        profiles.append((head, counts, open(name, "rb").read()))
+    assert profiles[0][2] == profiles[1][2], "route profile: the same run wrote another file"
+    assert profiles[2][0]["tokens"] == profiles[0][0]["tokens"] and profiles[2][0]["routers"] == profiles[0][0]["routers"], "route profile: the window changed the tokens or the routers"
+    assert profiles[3][0]["routers"] != profiles[0][0]["routers"], "route profile: another model's routers hash alike"
+    refused = common.run_process(["logits", model, TEXTS[0], "--expert-profile", model + ".routes"], cache="f32")
+    assert refused.returncode != 0 and b"--expert-profile" in refused.stderr, "route profile: --expert-profile without experts on the CPU was taken"
+    os.remove(model + ".routes")
+    os.remove(other + ".routes")
+    print("moe: route-profile counts %d tokens of %d picks over 2 routed layers, alike over windows and runs  [ok]" % (profiles[0][0]["tokens"], profiles[0][0]["picks"]))
+
+
+def check_expert_homes(directory, devices):
+    """With a routing profile the cached layers' slots hold their most picked experts from the load: every expert in a slot pulls nothing, and three slots a layer start with the profile's first.
+    Each gives the logits and tokens of the experts all on the devices bit for bit; the model's own .routes is taken without a flag, another model's is passed over with a line beside it and refused by name."""
+    model = write_model(os.path.join(directory, "homes-moe.gguf"), tensors(config=CACHE_CONFIG), config=CACHE_CONFIG, arch="qwen3moe")
+    other = write_model(os.path.join(directory, "homes-other.gguf"), tensors(seed=13579, config=CACHE_CONFIG), config=CACHE_CONFIG, arch="qwen3moe")
+    profile, wrong = os.path.join(directory, "homes.routes"), os.path.join(directory, "wrong.routes")
+    for m, out in ((model, profile), (other, wrong)):
+        made = common.run_process(["route-profile", m, TEXTS[-1], "--out", out], cache="f32")
+        assert made.returncode == 0, "expert homes: " + made.stderr.decode("utf-8", "replace")
+    _, counts = read_profile(profile)
+    expert, n = 3 * 64 * 16 * 4, CACHE_CONFIG["expert_count"]
+
+    def lines(p, start):
+        return [line for line in p.stderr.decode("utf-8", "replace").splitlines() if line.startswith(start)]
+
+    for args in (["logits", model, TEXTS[-1], "--top", "257"], ["generate", model, TEXTS[0], "-n", "12", "--temp", "0"]):
+        # Both runs are verbose, so generate's ids line is compared too; the timing, KV size and passes-ahead lines are not.
+        plain = common.run_process(args + ["--verbose"], cache="f32")
+        assert plain.returncode == 0, "expert homes: " + plain.stderr.decode("utf-8", "replace")
+        untimed = [line for line in plain.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:", b"kv:", b"ahead:"))]
+        for slots, extra in ((n, []), (3, ["--expert-cache", str(2 * 3 * expert)])):
+            homed = common.run_process(args + ["--cpu-moe", "--expert-profile", profile, "--verbose"] + extra, cache="f32")
+            assert homed.returncode == 0, "expert homes: " + homed.stderr.decode("utf-8", "replace")
+            assert [line for line in homed.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:", b"kv:", b"ahead:"))] == untimed, \
+                "expert homes: %s with %d slots a layer differs from the experts all on the device" % (args[0], slots)
+            # Over a layer split a device ranks its own layers' experts, so its slots may sit unevenly over them; every slot holds a home either way.
+            placed = lines(homed, "expert homes: ")
+            assert len(placed) == 1 and placed[0].startswith("expert homes: %d experts of 2 of those layers" % (2 * slots)), "expert homes: no line of %d homes (%s)" % (2 * slots, placed)
+            total = lines(homed, "expert cache: ")
+            hits, pulled = (int(total[0].split(", ")[i].split()[0]) for i in (1, 2))
+            assert hits, "expert homes: no pick found its expert in a slot (%s)" % total[0]
+            if slots == n:
+                assert placed[0].endswith("100.0% of the routing profile's picks") and not pulled, "expert homes: every expert has a home, yet %d were pulled (%s)" % (pulled, placed[0])
+            elif devices == 1:
+                # One device ranks both layers' experts together: each layer's first, then the most picked of the rest, a tie to the earlier layer and expert.
+                ranked = sorted(((c, l, e) for l, layer in enumerate(counts) for e, c in enumerate(layer)), key=lambda x: -x[0])
+                first = [next(x for x in ranked if x[1] == l) for l in range(2)]
+                held = first + [x for x in ranked if x not in first][:2 * 3 - 2]
+                share = sum(x[0] for x in held) / sum(sum(layer) for layer in counts)
+                assert placed[0].endswith("%.1f%% of the routing profile's picks" % (100 * share)), "expert homes: three slots a layer hold other than the most picked (%s)" % placed[0]
+            print("moe: expert homes %s with %d slots a layer identical to the experts on the device; %s  [ok]" % (args[0], slots, placed[0]))
+    args = ["logits", model, TEXTS[-1], "--top", "257", "--cpu-moe"]
+    with open(profile, "rb") as src, open(model + ".routes", "wb") as dst:
+        dst.write(src.read())
+    own = common.run_process(args + ["--verbose"], cache="f32")
+    assert own.returncode == 0 and lines(own, "expert homes: "), "expert homes: the model's own .routes was not taken"
+    with open(wrong, "rb") as src, open(model + ".routes", "wb") as dst:
+        dst.write(src.read())
+    passed, whole = common.run_process(args + ["--verbose"], cache="f32"), None
+    os.remove(model + ".routes")
+    whole = common.run_process(args, cache="f32")
+    assert passed.returncode == 0 and whole.returncode == 0 and passed.stdout == whole.stdout, "expert homes: another model's .routes changed the result"
+    assert not lines(passed, "expert homes: ") and any("other routers" in line and "whole layers on the CPU" in line for line in lines(passed, "route profile ")), \
+        "expert homes: another model's .routes was not passed over with its line"
+    refused = common.run_process(args + ["--expert-profile", wrong], cache="f32")
+    assert refused.returncode != 0 and b"other routers" in refused.stderr, "expert homes: --expert-profile took another model's profile"
+    print("moe: the model's own .routes taken, another model's passed over beside it and refused by name  [ok]")
+
+
 # Routing every token to all 64 experts makes each of 17 routed layers fill its one cache slot 64 times in the same prompt pass.
 WRAP_CONFIG = dict(CACHE_CONFIG, block_count=18, expert_count=64, expert_used_count=64)
 
@@ -264,8 +362,10 @@ def run():
         worst, _ = common.check_hf_fixture("MoE", model, golden["cases"], golden["perplexity"], TEXTS[-1],
                                            (1, 2, 3, 5, 16), placements)
         common.check_drafts("MoE", model)
+        check_route_profile(directory)
         if all(d.startswith(("vulkan", "rocm", "cuda")) for d in device.split(",")):
             check_expert_cache(directory, len(device.split(",")))
+            check_expert_homes(directory, len(device.split(",")))
             check_expert_cache_wrap(directory, device.split(",")[0])
     print("moe: all 257 logits vs HF over routed and dense layers, batch widths, threads, expert placement and PPL; max error %.8f  [ok]" % worst)
     with open(os.path.join(os.path.dirname(__file__), "data", "baseline_moe_q8.json"), encoding="utf-8") as f:

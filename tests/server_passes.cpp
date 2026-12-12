@@ -1625,8 +1625,26 @@ void service_by_hand() {
     require(server::reply_share_binds(1, 12.6, 1) && !server::reply_share_binds(1, 100, 1) && server::reply_share_binds(1, 126, 1) && server::reply_share_binds(1, 499, 1) &&
                 !server::reply_share_binds(1, 500, 1) && server::reply_share_binds(1, 249, 2) && !server::reply_share_binds(1, 250, 2),
             "the reply share bound out of reach where the step gap's cap leaves a chunk no budget, or not where it leaves one");
-    require(server::replies_alone(265, 12.6) == 20 && server::replies_alone(10, 12.6) == 0 && server::replies_alone(0, 12.6) == 0 && server::replies_alone(265, 0) == 0,
+    // The passes of `pass_ms` the replies run alone after a chunk of `chunk_ms` that rode one of them, `plain_ms` being their pass without drafts.
+    const auto alone_after = [](double chunk_ms, double pass_ms, double plain_ms) {
+        server::ReplyDebt d;
+        d.chunk(chunk_ms, pass_ms);
+        size_t n = 0;
+        for (; n < 100 && d.due(plain_ms); ++n) d.paid(pass_ms);
+        return n;
+    };
+    require(alone_after(265, 12.6, 12.6) == 20 && alone_after(10, 12.6, 12.6) == 0 && alone_after(0, 12.6, 12.6) == 0 && alone_after(265, 0, 0) == 0,
             "the replies' passes alone under the reply share were counted wrongly");
+    // A verify pays its own time, so verifies of 125 ms after a 265 ms chunk are one and not the seven their 33 ms plain pass would be.
+    require(alone_after(265, 33, 33) == 7 && alone_after(265, 125, 33) == 1 && alone_after(130, 125, 33) == 0, "the replies' verifies did not pay for their own time under the reply share");
+    // Chunks of 18 ms each owe less than half a pass of 12.6 ms past the one they ride, and over many the replies still have half of the time.
+    server::ReplyDebt small;
+    double chunks_ms = 0, replies_ms = 0;
+    for (size_t i = 0; i < 100; ++i) {
+        small.chunk(18, 12.6), chunks_ms += 18, replies_ms += 12.6;
+        for (; small.due(12.6); replies_ms += 12.6) small.paid(12.6);
+    }
+    require(replies_ms > chunks_ms - 12.6 && replies_ms < chunks_ms * 1.1, "short chunks one after another took the replies' half of the time");
     // The lap (pipeline_layout): on one slot a chunk rides the replies' pass and takes chunk_budget; one reply over two stages at 20 ms a stage beside two chunk passes leaves chunk_budget too.
     // `slices(fixed, ms)` prices a slice of n steps of kPieceStep rows at fixed + n * ms; the layout takes the smallest at its price where none fits the budget.
     const auto flat = [](size_t S, double ms) { return [=](size_t) { return std::vector<double>(S, ms); }; };

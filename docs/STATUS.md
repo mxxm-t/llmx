@@ -361,6 +361,31 @@
   The ROCm build's code objects equal main's, `backend-rocm` passes on two MI50s, and greedy ids equal main's there at width 2 and on a layer split over four alternated rounds, with timing level (2048-token prompt, 256 tokens, median tok/s, main / change): Qwen3.5-9B Q4_K_M at width 2 1719 / 1720 prompt and 137.3 / 137.5 decode, on a layer split 1439 / 1440 and 79.3 / 82.0, Qwen3-0.6B Q8_0 at width 2 15601 / 15546 and 397.9 / 403.7.
 - **Left:** CTest and the suite on the CPU build, with the landing checks.
 - **Gotchas:** the refusal depends on the order of allocations and first uses inside the driver's 2 MiB chunk, so main may run one layout on such a driver and stop on another: here it took the handoffs of a layer split and refused a write in a run of two groups.
+## The reply share is a debt of time (2026-12-12, branch fix/reply-share-debt on 98482dedf)
+
+- **Goal:** on one pass in flight a short prompt waits no longer beside replies than its own rows cost.
+  After each chunk the replies went alone for as many passes as the widest chunk the gap allows would have earned them, whatever the chunk read, so prompts of 2 to 31 rows were read 0.6 s apart, and the count was of plain passes, so beside replies that verify drafts they were read 3 s apart.
+- **Done:** `ReplyDebt` (`src/server/policy.hpp`) replaces the count: a chunk owes the replies its own price, each replies' pass pays its own, and what is too little for a pass carries over, so the replies keep `kReplyShare`, a half, of the time while a prompt reads and no more than it.
+- **Tests:** `server-passes-cpu` reads three prompts of 20 rows beside two replies within 13 passes, which fails on main with 23, and `server-passes` checks the debt's edges.
+  Both reply-share checks of `server-passes-cpu` now wait at each pass for its price, which the record's thread measures: 48 copies at once on 16 Windows threads failed 40 of 48 runs of the new check and 6 of 96 of the old one before that, and none of 144 and 288 with it.
+- **Measured (2026-12-12):** Qwen3.8-27B Q8_0 at int8, `serve --tensor-width 2 --dtype int8 --max-seqs 8 --ubatch 2048` without a drafter on two MI50s, 2, 4 or 8 replies of 512 tokens with 8 short questions arriving beside them, 4 at once and 4 one by one, main `ba0aaef70` against this change on it, two copies of each binary over 4 rotated rounds, so medians of 8 runs an arm:
+
+  | Replies | Arm | First token, 4 at once | First token, one by one | Longest wait | Each reply, tok/s | All tokens, tok/s |
+  |---|---|---|---|---|---|---|
+  | 2 | main | 3988 ms | 2724 ms | 7477 ms | 36.17 | 79.8 |
+  | 2 | change | 1179 ms | 700 ms | 1781 ms | 36.11 (-0.2%) | 79.7 (-0.1%) |
+  | 4 | main | 4325 ms | 2836 ms | 7920 ms | 30.69 | 121.6 |
+  | 4 | change | 1007 ms | 642 ms | 1655 ms | 30.09 (-2.0%) | 119.2 (-1.9%) |
+  | 8 | main | 4352 ms | 2869 ms | 7979 ms | 22.44 | 157.9 |
+  | 8 | change | 1093 ms | 752 ms | 1766 ms | 23.06 (+2.8%) | 161.8 (+2.5%) |
+
+  Every reply's ids are the same in all 16 runs of a count of users.
+  The rule set before the run was no loss of a reply's rate beyond what two copies of one arm differ by.
+  It is met at 2 and 8 users and missed at 4 by a small margin, 2.0% against the 1.3% the copies of main differ by.
+  That loss is accepted as a trade for first tokens about 3.3 s sooner there, not read as noise.
+- **Checked:** Qwen3-0.6B gives main's text on the CPU at f16 and f32 caches over 3 prompts.
+  The CPU suite passes on Linux without its real-model baselines, whose files were absent, and CTest passes but for `placement`, which this change does not touch: it hit its 120 s limit, and run alone it passes its 1334 checks in 131 s.
+- **Left:** the stack's gates, and where the 2.0% at 4 users goes, measured again once copies of parked caches run beside the passes.
 
 ## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; landed with land-20261212b by fast-forward)
 

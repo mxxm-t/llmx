@@ -22,6 +22,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - Qwen4-35B-A3B Q8_0 serves 4 and 8 requests about 2% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes 8 sequences of 4k to 8k tokens about 11% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
+- `serve` on one device starts short prompts about 3 s sooner, and 4 running replies slow by 2% ([service rule](docs/SERVER.md#the-service-rule)).
 - DeepSeek-V4.1-Flash decodes 5.0% faster on ten MI50s, 4.1% over a layout control, after a 1793-token prompt ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen4-35B-A3B Q8_0 decodes 3.6% faster on two MI50s after a 1k prompt, with the same output ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen3.8-Flash-Next serving 4 requests decodes 3% faster on four MI50s, with the same bits ([GPU backends](docs/src/backends-gpu.md)).

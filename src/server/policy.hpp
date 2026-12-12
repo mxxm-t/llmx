@@ -686,11 +686,20 @@ inline bool objective_out_of_reach(double tokens_per_step, double replies_ms) { 
 inline bool reply_share_binds(double tokens_per_step, double replies_ms, size_t stages) {
     return share_holds(tokens_per_step, replies_ms) || (objective_out_of_reach(tokens_per_step, replies_ms) && chunk_budget(kMaxStepGapMs, replies_ms, stages) > 0);
 }
-// The replies-only passes after a chunk of `chunk_ms` that rode a replies' pass of `replies_ms`, so the replies have kReplyShare of the cycle: (m + 1) replies_ms = share / (1 - share) chunk_ms.
-inline size_t replies_alone(double chunk_ms, double replies_ms) {
-    if (!(replies_ms > 0) || !(chunk_ms > 0)) return 0;
-    return (size_t)std::max(0L, std::lround(kReplyShare / (1 - kReplyShare) * chunk_ms / replies_ms) - 1);
-}
+// The time the replies are owed alone after a chunk that rode their pass, so that they have kReplyShare of the cycle (docs/SERVER.md, The service rule).
+// A chunk owes by its own price and each replies' pass, the one it rode and those after it, pays its own, so a short chunk is not followed by a long one's passes and a verify pays for the plain passes it is as long as.
+class ReplyDebt {
+public:
+    // What was too little for a pass carries over, so one short chunk after another leaves the replies their half too.
+    void chunk(double chunk_ms, double replies_ms) { owed_ms_ = std::max(0.0, owed_ms_ + kReplyShare / (1 - kReplyShare) * chunk_ms - replies_ms); }
+    void paid(double replies_ms) { owed_ms_ = std::max(0.0, owed_ms_ - replies_ms); }
+    void clear() { owed_ms_ = 0; }
+    // Whether the replies go alone once more: half a pass of `replies_ms` or more is still owed.
+    bool due(double replies_ms) const { return replies_ms > 0 && owed_ms_ >= replies_ms / 2; }
+
+private:
+    double owed_ms_ = 0;
+};
 // The pieces of an image's encode a replies' pass meets: as many as the chunk budget holds at the measured time of a piece, and one at least, or one before both are known.
 inline size_t encode_pieces(double budget_ms, double piece_ms) {
     if (!(budget_ms < std::numeric_limits<double>::infinity()) || !(piece_ms > 0)) return 1;

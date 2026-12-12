@@ -709,7 +709,7 @@ void wide_crossover(Backend& device, const std::string& name) {
 }
 
 // Rows on each side of the most tokens a row takes every group of, (budget / compression + 1) * compression - 1, alone and in prompt views that straddle it (docs/TESTS.md, kv-selection).
-// Every row must give the oracle's ids and sentinels; on a GPU-core device all fitting rows across views run in one llmx_kv_index_all launch, the rest one scoring launch per view, the tile kernel's at 32 rows or more.
+// Every row must give the oracle's ids and sentinels; on a GPU-core device all fitting rows across views run in one llmx_kv_index_all launch, a view's other rows in a tile launch from 32 rows and else in one scoring launch for all views.
 void identity_rows(Backend& device, const std::string& name) {
     History h(device, distinct_angles(600));
     const size_t whole = (h.c.budget / h.c.compression + 1) * h.c.compression - 1;
@@ -721,10 +721,12 @@ void identity_rows(Backend& device, const std::string& name) {
                            {{whole - 2, 3}, {whole + 40, 1}, {whole + 80, 2}}};
     for (const Spans& spans : cases) {
         std::string at = "views";
-        size_t all = 0, narrow_views = 0, narrow_rem = 0, tiles = 0, tile_selects = 0;
+        size_t all = 0, narrow_views = 0, narrow_rem = 0, tiles = 0, tile_selects = 0, history = 0, completed = 0;
         for (const auto& [length, rows] : spans) {
             const size_t taken = whole > length ? std::min(rows, whole - length) : 0;
             if (taken) all = 1;
+            if (length >= h.c.compression) history = 1;
+            if ((length + rows) / h.c.compression > length / h.c.compression) completed = 1;
             const size_t rem = rows - taken;
             if (rem && rem < 32) ++narrow_views, narrow_rem += rem;
             if (rem >= 32) ++tiles, tile_selects += (rem + 15) / 16;
@@ -737,6 +739,9 @@ void identity_rows(Backend& device, const std::string& name) {
         h.run(device, spans, at);
         auto ran = launches(device, name);
         if (!gpu_core_hooks::on(name)) continue;
+        // The histories' groups pool in one launch before the call, and the groups the call's own rows complete in one more, whatever the views.
+        require(ran["llmx_kv_index_pool"] == history + completed,
+                at + ": llmx_kv_index_pool ran " + std::to_string(ran["llmx_kv_index_pool"]) + " times, not " + std::to_string(history + completed) + ", on " + name);
         require(ran["llmx_kv_index_all"] == all && ran["llmx_kv_index_scores"] == chunks && ran["llmx_kv_index_scores_tile"] == tiles && (ran["llmx_kv_index_select"] + ran["llmx_kv_index_select_coop"]) == selects,
                 at + ": llmx_kv_index_all ran " + std::to_string(ran["llmx_kv_index_all"]) + " times, not " + std::to_string(all) + ", llmx_kv_index_scores " + std::to_string(ran["llmx_kv_index_scores"]) +
                     ", not " + std::to_string(chunks) + ", llmx_kv_index_scores_tile " + std::to_string(ran["llmx_kv_index_scores_tile"]) + ", not " + std::to_string(tiles) +

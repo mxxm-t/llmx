@@ -491,6 +491,16 @@ inline void stream(const std::vector<Piece>& pieces, const std::vector<std::shar
     times.read = ring.reading();
 }
 
+// Says at the load that the slots hold experts with less than half of the routing profile's picks, since every other pick waits for a copy.
+inline void warn_few_homes(const Model& model) {
+    const auto e = model.experts();
+    if (!e || e->mode != Model::Experts::Mode::homes || e->home_picks >= 0.5) return;
+    size_t slots = 0, experts = 0;
+    for (const auto& d : e->devices) slots += d.slots, experts += d.experts - d.resident;
+    std::fprintf(stderr, "warning: the device slots hold %zu of %zu experts with %.1f%% of the routing profile's picks, so most picks wait for an expert to be copied; a smaller --kv-tokens leaves the slots more memory\n",
+                 slots, experts, 100.0 * e->home_picks);
+}
+
 // Finish a header-only load after its architecture has read the metadata.
 inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> loaded, ModelWeights weights,
                                                 std::vector<backend::BackendPtr> backends, const PlacementRequest& request,
@@ -765,6 +775,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     loaded->checkpoint_kv_tokens = placed.checkpoint_kv_tokens;
     loaded->kv_kept_context = placed.kv_kept_context;
     loaded->model = std::move(placed.model);
+    warn_few_homes(*loaded->model);
     if (const auto join = loaded->model->parts_join()) loaded->chat.flat = chat::FlatParts{join->first, loaded->tok->vocab.at(join->second)};
     // The model filled its tables from the sources as it was built and keeps no view of them.
     for (size_t i : source_tensors) weights.tensors[i].data = nullptr;
@@ -925,6 +936,7 @@ inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel&
         const std::string why = route_profile_refusal(profile, shape);
         if (!why.empty()) throw std::runtime_error("route profile " + path + ": " + why);
         placing.expert_picks = route_picks(profile, shape, plan.layers.size());
+        placing.expert_profile = path;
         if (!placing.expert_cache) placing.expert_cache = SIZE_MAX;
     } catch (const std::exception& e) {
         if (named) throw;

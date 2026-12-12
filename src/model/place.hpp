@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdio>
 #include <exception>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -1664,7 +1665,10 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         }
         placed.placement = std::move(place);
     }
-    if (experts_host) placed.plan += host_experts_line(placed.placement);
+    if (experts_host) {
+        if (!placed.placement.homes.empty()) placed.placement.homes_file = std::filesystem::u8path(request.expert_profile).filename().u8string();
+        placed.plan += host_experts_line(placed.placement);
+    }
     placed.backends = std::move(all);
     placed.options = options;
     placed.dtype = std::move(dtype);

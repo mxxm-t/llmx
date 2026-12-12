@@ -10,6 +10,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- `/v1/health` shows how a MoE model's experts fit and how often they are copied ([server](docs/SERVER.md#protocol)).
+- A load warns when the device expert slots hold under half of a routing profile's picks ([MoE offload](docs/MOE-OFFLOAD.md)).
 - With a routing profile (`llmx route-profile`), `--n-cpu-moe` layers run on the cards from the first token ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - Inkling-2-Mini drafts with its DSpark drafter (`--drafter FILE`) on the CPU, ROCm and Vulkan ([speculative decoding](docs/SPECULATIVE.md)).
 - llmx reads Qwen's FP8 Qwen4 MoE Hugging Face directory directly, with no conversion ([Qwen4 files](docs/QWEN38-FLASH.md)).

@@ -903,7 +903,8 @@ void expert_placement_checks(const infer::ModelWeights& weights, const Json& ref
         infer::Model model(weights, {device, host}, placement, model_options());
         model.set_ubatch(int(prompt.size()));
         if (!device->copied_adoptions) throw std::runtime_error(label + ": copying device adopted no weights");
-        auto clear = [&] { device->reset_trace(); host->reset_trace(); };
+        infer::Model::Experts before;
+        auto clear = [&] { device->reset_trace(); host->reset_trace(); before = model.experts().value(); };
         auto witness = [&](size_t rows, size_t passes, bool generated) {
             const bool on_device = !host_experts || (streaming && !generated);
             if (device->routed_rows != (on_device ? layers * rows : 0) ||
@@ -916,6 +917,21 @@ void expert_placement_checks(const infer::ModelWeights& weights, const Json& ref
                     throw std::runtime_error(label + ": wrong whole-stack window copy count");
                 bytes += window.writes * window.bytes;
             }
+            // Model::experts holds what the backends saw: the picks by kind of row and where they ran, and the experts and bytes the windows took.
+            const infer::Model::Experts after = model.experts().value();
+            using Work = infer::Model::Experts::Work;
+            const auto grew = [](const Work& a, const Work& b, uint64_t picks, uint64_t on_cpu, uint64_t pulled) {
+                return b.picks - a.picks == picks && b.on_cpu - a.on_cpu == on_cpu && b.pulled - a.pulled == pulled;
+            };
+            const uint64_t picks = layers * rows * after.picks_per_token, copies = streaming && !generated ? passes * layers * after.experts_per_layer : 0;
+            if (after.mode != (host_experts ? infer::Model::Experts::Mode::host : infer::Model::Experts::Mode::device) || after.routed_layers != layers ||
+                after.host_layers != (host_experts ? layers : 0) || after.devices.size() != 1 || after.devices[0].experts != layers * after.experts_per_layer ||
+                after.devices[0].resident != (host_experts ? 0 : after.devices[0].experts) || after.devices[0].slots || (after.host_bytes != 0) != host_experts)
+                throw std::runtime_error(label + ": Model::experts gives another placement");
+            if (!grew(generated ? before.decode : before.prompt, generated ? after.decode : after.prompt, picks, on_device ? 0 : picks, copies) ||
+                !grew(generated ? before.prompt : before.decode, generated ? after.prompt : after.decode, 0, 0, 0) || after.read_bytes - before.read_bytes != bytes ||
+                (after.cpu_ns != before.cpu_ns) == on_device)
+                throw std::runtime_error(label + ": Model::experts counts other picks, copies or bytes than the backends saw");
             std::cout << label << (generated ? " generated" : " prompt")
                       << " routed_rows device=" << device->routed_rows << " CPU=" << host->routed_rows
                       << " whole_stack_bytes=" << bytes << '\n';

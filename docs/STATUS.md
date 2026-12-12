@@ -60,6 +60,26 @@
 - **Checked:** `server-spec` without the change reads the lone 1536-token prompt in slices of 351, 353, 345, 345 and 142 rows and fails, and passes with it; `server-passes`, `server-passes-cpu` and the suite's `server`, `docs` and `dead-code` components pass (Windows CPU build).
 - **Left:** `generate` takes whole ubatches on such a split for short prompts too: 569 tokens take 959 ms, 835 at `--ubatch 128`.
   A split that is pipelined does not reach this rule, so it gives nothing with a routing profile once branch perf/cached-layer-pipeline pipelines that split.
+## The experts in /v1/health (2026-12-12, branch feat/health-experts on land/stack187)
+
+- **Goal:** the health document shows how a MoE model's experts fit and how often a pick waits for a copy, which a server's slow decode showed nowhere.
+- **Done:** `Model::experts` gives the placement and the counts, `/v1/health` writes them as `experts` ([SERVER](SERVER.md), Protocol), the expert cache's line on stderr reads its pulls, bytes and times from the same counters, and a load warns where the slots hold under half of a profile's picks.
+  The counters are the host's: one addition a stage for the picks, one a wave for the pulls, and two clock reads a host layer.
+- **Checks:** the server component passes on an MI50 under ROCm and under Vulkan and on the CPU, and the moe component on the MI50 and the CPU.
+  The new check passes in the modes device, host, cache and homes, 20 times of 20 with the same exact counts, and fails without the change.
+  On Qwen4-35B-A3B Q8_0 at int8 one MI50 with `--cpu-moe` and a routing profile held 1320 of 10240 experts, and a reply of 256 tokens after 7966 found 72.0% of its decode picks in slots; the picks and bytes are those of the rows served, and a health read took 1.9 ms at the median of 2401.
+  Timing in tok/s on MI50s at int8, `generate` after 2049 prompt tokens, greedy, the same ids in every run of a cell, rounds rotated, the control being the base with an unused function added; the two cards run Qwen4-35B-A3B Q8_0, the median of three rounds of 256 tokens, and the last two cells, whose CPU layers take the two added clock reads, of four and eight rounds of 512:
+
+  | Cell | base pp / tg | change pp / tg | control pp / tg |
+  |---|---|---|---|
+  | Two cards, `--tensor-width 2` | 3160 / 135.5 | 3192 / 135.3 | 3174 / 133.8 |
+  | Two cards, `--n-cpu-moe 2` with a profile | 2446 / 96.9 | 2462 / 96.8 | 2458 / 100.0 |
+  | Two cards, `--n-cpu-moe 2` | 565 / 68.8 | 578 / 71.3 | 560 / 70.1 |
+  | Qwen3.6-35B-A3B Q4_K_M, one card, `--n-cpu-moe 2` | 513 / 99.2 | 524 / 100.2 | 510 / 99.6 |
+
+  Cells with CPU layers swing with the host's other work on their cores: in three earlier rounds of 256 tokens on a busier host two cards at `--n-cpu-moe 2` decoded at 73.8, 69.3 and 70.7 for the base, 32.9, 69.7 and 51.6 for the change and 69.7, 69.1 and 73.6 for the control, and in the four rounds above the slowest of each arm, 62.3, 47.8 and 68.2, is a run whose cores others used for 25 to 56 s.
+- **Left:** lands with its stack.
+- **Gotchas:** a branch that computes experts without a home on the CPU beside the slots (perf/moe-fixed-homes) has to add their picks to `expert_work_.on_cpu` and take them from `on_device`.
 
 ## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, its remainder on land/stack187)
 

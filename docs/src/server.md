@@ -9,7 +9,7 @@ No external libraries: sockets, HTTP/1.1, JSON and the
 scheduler are the runtime's own.
 
 The API serializes Model::topology once at construction and reuses the immutable
-JSON for the /v1/health topology group.
+JSON for the /v1/health topology group. `Api::experts_json` writes the `experts` group from `Model::experts` at each read.
 It also owns a random instance prefix for public request IDs. The scheduler's
 immutable admitted request number is exposed through `Request::id()` and combined
 with that prefix by the API for both health rows and compatible completion `id`

@@ -490,6 +490,26 @@ A streaming response is `text/event-stream`: one `data:` line per token with the
 The server holds a character split across tokens until its bytes complete, and replaces each byte that starts no valid UTF-8 character with U+FFFD, since JSON carries only characters.
 The CLI writes each token's bytes as they come.
 The topology object in /v1/health reports the runtime's realized placement. Its mode is single, layer, tensor or staged_tensor; mixed_roles independently marks roles placed on different backend groups, as with CPU expert offload. Devices gives backend-vector indices, canonical device labels, whether the model uses them and their tensor-group member number. Stages are the ordered mixer-layer runs with half-open layer ranges and the backend indices of each stage's tensor-group members. embedding_members and head_members identify the endpoint groups. Each layers entry reports its mixer and feed-forward groups, whether it is routed, and an expert_stream target when the runtime admitted streaming for that layer. The target is eligible for prompts from min_prompt_tokens; it does not describe the path currently running. Backend names are labels from the resolved device list, not guesses about physical GPU numbering.
+
+The `experts` object in `/v1/health` says where a mixture-of-experts model's experts are and what was done with them, and is null for a model without routed layers.
+`Model::experts` gives it from counters the host keeps as it records passes and reads experts, so a health read waits for no pass and no device for it, and the cache's line on stderr takes its pulls, bytes and times from the same counters.
+
+```json
+"experts": {"mode": "homes", "routed_layers": 48, "experts_per_layer": 128, "picks_per_token": 8,
+            "host_layers": 48, "host_bytes": 0, "profile": {"file": "model.gguf.routes", "picks_covered": 0.972},
+            "devices": [{"device": "rocm:0", "experts": 6144, "resident": 0, "slots": 5244, "slots_bytes": 9126805504}],
+            "since_start": {"prompt": {"picks": 384000, "on_device": 384000, "on_cpu": 0, "pulled": 310},
+                            "decode": {"picks": 98304, "on_device": 98304, "on_cpu": 0, "pulled": 1204},
+                            "read_bytes": 2635071488, "read_ms": 412, "cpu_ms": 0}}
+```
+
+- `mode`: `device`, every expert on its layer's device; `host`, whole layers computed on the CPU (`--n-cpu-moe`, `--cpu-moe`); `cache`, those layers' experts read through device slots filled as they are picked (`--expert-cache`); `homes`, slots filled from a routing profile at the load.
+- `host_layers` counts the layers whose experts the host keeps, those read through slots included, and `host_bytes` those experts' bytes in host memory, 0 where they are read from the model's file.
+- `profile` gives the routing profile's file name and the share of its picks whose experts have a slot, and is null in the other modes.
+- A device's `experts` are those of its own routed layers, `resident` those of layers whole on it, `slots` its expert slots and `slots_bytes` the memory they take, so (`resident` + `slots`) / `experts` is the share that fits. A tensor group's members each hold a shard of every expert, so each lists the group's.
+- `picks` are the rows run times `picks_per_token` times the routed layers, `on_device` + `on_cpu` of them. Rows of generated tokens and drafts are `decode` and all others `prompt`; a drafter's own routed layers are not counted.
+- `pulled` counts the experts copied to a device, one copy serving a pass's every pick of it, and a pass holding any prompt row counts its copies under `prompt`. With one request decoding, 1 - `pulled` / `picks` is the share of picks found in slots.
+- `read_bytes` are the bytes of those copies. `read_ms` is the host's time reading them for slots, which a decode step waits for and a prompt partly overlaps, and is left out in the modes without slots, which do not measure it. `cpu_ms` is the CPU's time on the feed-forward parts of host layers.
 The `rope` object in `/v1/health` is the rope the model runs, from the file and `--yarn` (`docs/USAGE.md`, Rope scaling), which `Api::rope_json` writes from `Model::rope_policy`.
 The `precision` object in `/v1/health` is the placement record passed at startup: `requested`, `declared`, `effective` and `devices`, each with `device`, `effective`, `how` and `paths`. A device may report F32 fallback while another implements the requested dtype. An entirely F32 run reports F32 as the overall effective dtype. The API serializes it without resolving precision or treating the listed paths as execution witnesses.
 

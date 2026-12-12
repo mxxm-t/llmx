@@ -1111,6 +1111,7 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
     }
     size_t cur = p.cur;
     const int end = layers ? std::min(st.end, p.layer + (int)std::min<size_t>(layers, INT_MAX)) : st.end;
+    const size_t kind = pass_kind(p);
     for (int l = p.layer; l < end; l++) {
         if (st.device != cur) { cross(ctx, p, cur, st.device, 0, p.rows, l); cur = st.device; }
         finish_lookup(ctx, p, cur, 1, l);
@@ -1128,6 +1129,7 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
             ExpertCache& c = caches_[(size_t)l];
             Step step = part(ctx, p, cur, c.row.data(), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
             step.experts = &c.slots;
+            c.slots.counts = c.counts->data() + kind;
             arch_->ffn(step);
             continue;
         }
@@ -1135,12 +1137,13 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
         if (f != cur) { cross(ctx, p, cur, f, 0, p.rows, l + 1); cur = f; }
         Step step = part(ctx, p, cur, home_[(size_t)l].data(), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
         if (plan_.layers[(size_t)l].ffn_reads_state) state_views(step, p, cur, l);
-        arch_->ffn(step);
+        host_ffn((size_t)l, [&] { arch_->ffn(step); });
     }
     p.layer = end;
     p.cur = cur;
     if (end < st.end) return stage_submit(ctx, p, s, cur);
     p.open = false;
+    count_picks(p, s);
     if (s + 1 < stages_.size()) {
         // A residual already where the next stage runs stays there.
         if (cur != stages_[s + 1].device) send(ctx, p, cur, handoff_buffer(p, s, cur), 0, p.rows, stages_[s + 1].first);
@@ -1351,6 +1354,7 @@ inline void Model::group_record(ExecContext& ctx, Pass& p, size_t s, size_t laye
     p.layer = end;
     if (end < st.end) return stage_submit(ctx, p, s, g);
     p.open = false;
+    count_picks(p, s);
     if (s + 1 < stages_.size()) {
         send(ctx, p, g, handoff_buffer(p, s, g), 0, p.rows, stages_[s + 1].first);
         p.at = g;
@@ -2071,14 +2075,17 @@ inline void Model::ffn_split(ExecContext& ctx, const Pass& p, size_t dev, int l)
             if (!copied) {
                 backend::Backend& b = *devices_[dev]->b;
                 for (const Role& role : plan_.layers[(size_t)l].roles)
-                    if (role.stream == Stream::window)
+                    if (role.stream == Stream::window) {
                         b.write(*streamed[role.id].data, 0, home[role.id].data->host_ptr(), home[role.id].data->size());
+                        expert_work_.streamed_bytes.fetch_add(home[role.id].data->size(), std::memory_order_relaxed);
+                    }
+                expert_work_.streamed.fetch_add(experts_.experts_per_layer, std::memory_order_relaxed);
                 copied = true;
             }
             arch_->ffn(part(ctx, p, dev, streamed.data(), kind, base, end - base, runs, l));
         } else {
             cross(ctx, p, dev, host, base, end - base, l + 1);
-            arch_->ffn(part(ctx, p, host, home.data(), kind, base, end - base, runs, l));
+            host_ffn((size_t)l, [&] { arch_->ffn(part(ctx, p, host, home.data(), kind, base, end - base, runs, l)); });
             cross(ctx, p, host, dev, base, end - base, l + 1);
         }
         base = end;

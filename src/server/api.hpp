@@ -450,7 +450,7 @@ private:
                   ",\"context_tokens\":" + n(model_.context_length()) + ",\"request_tokens\":" + n(sched_.token_limit()) + ",\"kv_tokens\":" + n(model_.kv_tokens_total()) + ",\"cache_type_k\":" + jmini::quote(backend::kv_type_name(model_.cache_types().first)) +
                   ",\"cache_type_v\":" + jmini::quote(backend::kv_type_name(model_.cache_types().second)) + ",\"threads\":" + n((uint64_t)model_.threads_available()) +
                   ",\"load_mode\":" + jmini::quote(cfg_.load_mode) + ",\"devices\":[" + devices + "]}" + (startup_ ? ",\"startup\":" + startup_->json() : std::string()) +
-                  ",\"topology\":" + cached_topology_json_ + ",\"precision\":" + dtype_json(cfg_.dtype) + ",\"rope\":" + rope_json(model_.rope_policy()) +
+                  ",\"topology\":" + cached_topology_json_ + ",\"experts\":" + experts_json(model_.experts(), cfg_.dtype) + ",\"precision\":" + dtype_json(cfg_.dtype) + ",\"rope\":" + rope_json(model_.rope_policy()) +
                   ",\"requests\":{\"now\":{\"active\":" + n(s.active) + ",\"queued\":" + n(s.queued) + ",\"paused\":" + n(s.paused) + ",\"kv_tokens\":" + n(s.kv_tokens) +
                   "},\"limits\":{\"active\":" + n(cfg_.max_seqs) + ",\"queued\":" + n(cfg_.max_queue) +
                   "},\"since_start\":{\"finished\":" + n(s.finished) + ",\"prompt_tokens\":" + n(s.prompt_tokens) + ",\"generated_tokens\":" + n(s.generated_tokens) +
@@ -562,6 +562,31 @@ private:
                ",\"max_step_gap_ms\":" + jmini::number(kMaxStepGapMs) + ",\"gap_ms\":" + ms(v.objective.gap_ms) + ",\"since_start\":{\"met\":" + n(v.objective.met) + ",\"unmet\":" + n(v.objective.unmet) +
                ",\"capped\":" + n(v.objective.capped) + "}}}";
     }
+    // Where a routed model's experts are and what was done with them (docs/SERVER.md, Protocol), null without routed layers.
+    static std::string experts_json(const std::optional<infer::Model::Experts>& experts, const infer::DtypePlan& dtype) {
+        if (!experts) return "null";
+        using Mode = infer::Model::Experts::Mode;
+        const infer::Model::Experts& e = *experts;
+        const auto n = [](uint64_t v) { return std::to_string(v); };
+        const auto work = [&](const infer::Model::Experts::Work& w) {
+            return "{\"picks\":" + n(w.picks) + ",\"on_device\":" + n(w.picks - w.on_cpu) + ",\"on_cpu\":" + n(w.on_cpu) + ",\"pulled\":" + n(w.pulled) + "}";
+        };
+        const bool slots = e.mode == Mode::cache || e.mode == Mode::homes;
+        std::string devices;
+        for (const auto& d : e.devices)
+            devices += (devices.empty() ? "" : ",") + std::string("{\"device\":") + jmini::quote(device_name(dtype, d.index)) + ",\"experts\":" + n(d.experts) + ",\"resident\":" + n(d.resident) +
+                       ",\"slots\":" + n(d.slots) + ",\"slots_bytes\":" + n(d.slots_bytes) + "}";
+        return std::string("{\"mode\":\"") + (e.mode == Mode::device ? "device" : e.mode == Mode::host ? "host" : e.mode == Mode::cache ? "cache" : "homes") +
+               "\",\"routed_layers\":" + n(e.routed_layers) + ",\"experts_per_layer\":" + n(e.experts_per_layer) + ",\"picks_per_token\":" + n(e.picks_per_token) +
+               ",\"host_layers\":" + n(e.host_layers) + ",\"host_bytes\":" + n(e.host_bytes) +
+               ",\"profile\":" + (e.mode == Mode::homes ? "{\"file\":" + jmini::quote(utf8_sanitize(e.homes_file)) + ",\"picks_covered\":" + jmini::number((float)e.home_picks) + "}" : std::string("null")) +
+               ",\"devices\":[" + devices + "],\"since_start\":{\"prompt\":" + work(e.prompt) + ",\"decode\":" + work(e.decode) + ",\"read_bytes\":" + n(e.read_bytes) +
+               (slots ? ",\"read_ms\":" + n(e.read_ns / 1000000) : std::string()) + ",\"cpu_ms\":" + n(e.cpu_ns / 1000000) + "}}";
+    }
+    // A device's canonical name by its place among the model's backends.
+    static std::string device_name(const infer::DtypePlan& dtype, size_t index) {
+        return index < dtype.devices.size() ? dtype.devices[index].name : "device " + std::to_string(index);
+    }
     static std::string topology_json(const infer::Model::Topology& t, const infer::DtypePlan& dtype) {
         const auto n = [](size_t v) { return std::to_string(v); };
         const auto members = [&](const std::vector<size_t>& ids) {
@@ -574,8 +599,7 @@ private:
                            t.mode == infer::Model::Topology::Mode::tensor ? "tensor" : "staged_tensor";
         std::string devices, stages, layers, lookups;
         for (const auto& d : t.devices) {
-            const std::string name = d.index < dtype.devices.size() ? dtype.devices[d.index].name : "device " + n(d.index);
-            devices += (devices.empty() ? "" : ",") + std::string("{\"index\":") + n(d.index) + ",\"name\":" + jmini::quote(name) +
+            devices += (devices.empty() ? "" : ",") + std::string("{\"index\":") + n(d.index) + ",\"name\":" + jmini::quote(device_name(dtype, d.index)) +
                        ",\"used\":" + (d.used ? "true" : "false") + ",\"member\":" + n(d.member) + "}";
         }
         for (const auto& s : t.stages)

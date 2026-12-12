@@ -237,7 +237,10 @@ private:
         if (ExpertSlots::RingCounts* c = r.s.counts) {
             const uint64_t t = ns(std::chrono::steady_clock::now() - t1);
             c->read_ns.fetch_add(t, std::memory_order_relaxed);
-            if (!failed) c->bytes.fetch_add(n * (r.s.stride[0] + r.s.stride[1] + r.s.stride[2]), std::memory_order_relaxed);
+            if (!failed) {
+                c->pulled.fetch_add(n, std::memory_order_relaxed);
+                c->bytes.fetch_add(n * (r.s.stride[0] + r.s.stride[1] + r.s.stride[2]), std::memory_order_relaxed);
+            }
             if (r.s.one_row) {
                 c->one_pulled.fetch_add(n, std::memory_order_relaxed);
                 c->one_read_ns.fetch_add(t, std::memory_order_relaxed);

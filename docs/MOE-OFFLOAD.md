@@ -72,6 +72,7 @@ Without `--expert-cache` the slots take what room each device has after the spli
 **Owner.** `expert_homes` (`model/place.hpp`), beside `cached_slots`, which still finds how many slots a device's room holds.
 For each device it ranks its own cached layers' experts by the profile's picks, a tie to the earlier layer and expert, gives every layer its first, and the rest of the device's slots to the most picked, so a layer whose picks are spread takes more slots than one whose picks are few experts'; an expert's bytes are one size in a model, so the most picked a byte is the most picked.
 `Placement::homes` lists each layer's experts in that order and `home_picks` the share of the profile's picks they hold, which the plan shows as its `expert homes:` line.
+`warn_few_homes` (inference/load.hpp) prints a warning at the load where that share is under half, and `/v1/health` gives the share and the pulls since the start under `experts` ([SERVER](SERVER.md), Protocol).
 
 **The KV pool beside the homes.** A pool given by number (`--kv-tokens`), and the one `generate` sizes for its request, is fitted first and the slots take what it leaves.
 A server's automatic pool would take every free byte, so `fitted_kv` (`model/place.hpp`) leaves the slots room before it sizes the pool (`hot_slots`).

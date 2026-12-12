@@ -1,6 +1,6 @@
 # llmx - Development Status
 
-## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, its remainder on land/stack187)
+## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, what the other branches of its stack do not have; landed with land-20261212c by fast-forward)
 
 - **Goal:** fewer and fuller launches a parallel decode pass of Qwen4 on ROCm and CUDA.
 - **Done:** `GpuBackend::pool_views` pools the groups every view's rows complete in one `llmx_kv_index_pool` launch, a block a group, where `pool_view` made one a view.
@@ -8,9 +8,9 @@
   `sparse_attend` counts its splits where it checks that the four-head blocks fill the compute units.
   The branch's batching of `llmx_kv_index_all` is not here, since branch perf/kv-index-all-batch does it.
 - **Measured by the branch** with its own `llmx_kv_index_all` batching included (Qwen4-35B-A3B Q8_0 at int8, two MI50s, `--tensor-width 2`, 3 rotated rounds against main ec49c9239 and a layout control): `bench` x4 317.38 to 325.73 tok/s (+2.63%, +2.53% over the control), `serve` 2, 4 and 8 requests +1.05, +1.01 and +1.51%, one request -0.13%, the 3072-token prompt level.
-- **Left:** the stack's own timing round.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261212c).
 
-## Multi-view sparse KV scoring and selection batching on ROCm and CUDA (2026-12-12, branch perf/select-kv-multiview on main 55ef9fc28)
+## Multi-view sparse KV scoring and selection batching on ROCm and CUDA (2026-12-12, branch perf/select-kv-multiview on main 55ef9fc28; landed with land-20261212c by fast-forward)
 
 - **Goal:** cut per-view kernel launch overhead and single-block CU underutilization during multi-sequence long-context sparse decode (`select_kv`) without changing any row's arithmetic or selection order.
 - **Done:** `GpuBackend::select_kv` (`src/backends/gpu/backend_core.hpp`) and `llmx_kv_index_scores`, `llmx_kv_index_select`, `llmx_kv_index_select_coop`, and `llmx_kv_index_select_wide` (`src/backends/gpu/kernels/f32.gpu`) accept an optional 6-word per-row `pass_arg` descriptor table `{qrow, out_row, blocks_off, visible, skip, score_off}`. Multi-view non-tiled rows batch across views into one `llmx_kv_index_scores` launch and one `llmx_kv_index_select` / `llmx_kv_index_select_coop` launch (or five-stage `llmx_kv_index_select_wide` sequence) per chunk within the existing `scratch_bytes` score budget, while single-view calls keep the `desc == nullptr` path unchanged. `tests/kv_selection.cpp` holds the multi-view launch counts and bit-exact CPU oracle checks across all selection regimes (`wide_crossover`, `identity_rows`), and `docs/TESTS.md`, `docs/src/backends-gpu.md`, and `CHANGELOG.md` record the behavior.
@@ -21,10 +21,10 @@
   - `bench --p 64 --depth 16384 --n 64 --seqs 1` (`s1_d16k`, single-view check): M 133.77, C 137.20, B 135.39 tok/s (+1.21% vs M, inside M..C layout band).
   - `serve --max-seqs 8` with eight ~4k prompts, 64 greedy tokens each: 27.14 / 27.15 / 27.14 tok/s (prefill-dominated span), bit-exact text across all 8 completed arms.
 - **Checked:** Commit 1 (`146fb8391`) fails `llmx-kv-selection-test --device rocm:0` on main (`three wide views launched llmx_kv_index_scores 3 times, not 1`); Commit 2 passes `llmx-kv-selection-test --device rocm:0` (2,230,947 checks), CPU `kv-selection` (1,614,894 checks), `gpu-core`, `gpu-core-host-ring`, `rocm-isa` (`gfx906;gfx942`, 0 spills), `dead-code`, and `docs`.
-- **Left:** CUDA and Vulkan parity; the change touches ROCm and CUDA shared GPU code (`backend_core.hpp`, `f32.gpu`), with CUDA build and device gates for the landing stack.
+- **Left:** Vulkan parity and a CUDA device run; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261212c).
 - **Gotchas:** batching stays within the existing `scratch_bytes` score budget (`select_score_bytes(c.rows, ...)` per chunk), splitting into chunks automatically when total batch rows exceed it.
 
-## Batched multi-view llmx_kv_index_all with 16-byte stores (2026-12-12, branch perf/kv-index-all-batch on main 55ef9fc28)
+## Batched multi-view llmx_kv_index_all with 16-byte stores (2026-12-12, branch perf/kv-index-all-batch on main 55ef9fc28; landed with land-20261212c by fast-forward)
 
 - **Goal:** cut per-view `llmx_kv_index_all` launch overhead in multi-sequence sparse-KV decode (80 launches a pass at 8 views on Qwen4-35B-A3B).
 - **Done:** `llmx_kv_index_all` (`src/backends/gpu/kernels/f32.gpu`) takes a `{out_row, visible, skip}` descriptor table in `pass_arg` and writes aligned rows with `uint4` (16-byte) stores, and `kv_index` (`src/backends/gpu/backend_core.hpp`) batches all fitting rows across views into one `llmx_kv_index_all` launch per layer (deduplicating the descriptor table across layers in a pass and keeping cached decode HIP graphs intact).
@@ -44,9 +44,9 @@
   | `serve c4` (tok/s) | `287.98` (`288.26/287.85/287.98`) | `288.56` (`288.56/295.35/287.22`) | `287.83` (`287.42/287.83/288.14`) | `-0.05%` | `-0.25%` |
   | `serve c8` (tok/s) | `350.75` (`349.58/350.75/365.37`) | `355.12` (`355.12/363.41/354.97`) | `354.45` (`354.74/354.45/354.08`) | `+1.05%` | `-0.19%` |
 
-- **Left:** land. Follow-up: batch `llmx_kv_index_pool` and long-context `llmx_kv_index_select` across views for multi-sequence decode past `whole`.
+- **Left:** nothing; `llmx_kv_index_pool` and the long-context selection are batched by the two blocks above, and the gates and timing of the stack it landed with are recorded below (Landing stack land-20261212c).
 
-## Optimize file-backed WeightRows reads and overlap drafter seed lookup prefetch (2026-12-11, branch perf/lookup-host-file-io on main ec49c9239)
+## Optimize file-backed WeightRows reads and overlap drafter seed lookup prefetch (2026-12-11, branch perf/lookup-host-file-io on main ec49c9239; landed with land-20261212c by fast-forward)
 
 - **Goal:** improve `--lookup-storage file` decode and speculative throughput (and verify `--lookup-storage host` parity against `device`) on Qwen4-35B-A3B Q8_0 (`2x MI50`, `--tensor-width 2 --dtype int8`).
 - **Root causes found:**
@@ -72,19 +72,19 @@
   | `generate gen_file pp` (1964 pp) | 1015.60 / 995.46 / 1016.24 tok/s | +0.06% / +2.09% | `wait_m` split removes `prefetch()` `io_m` stall |
   | `generate gen_file tg` (256 tg) | 105.96 / 106.98 / 106.64 tok/s | +0.64% / -0.32% | flat vs C, +0.64% vs M |
 
-- **Left:** ready for landing review; hosted gates at the landing head.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261212c).
 
-## Report device, host and file lookup storage in topology, health, generate and bench (2026-12-11, branch feat/lookup-storage-visibility)
+## Report device, host and file lookup storage in topology, health, generate and bench (2026-12-11, branch feat/lookup-storage-visibility; landed with land-20261212c by fast-forward)
 
 - **Done:** Moved `LookupStorage` into `src/model/weight_rows.hpp` with `WeightRows::holds_all()`, replaced `Topology::Lookup::file_backed` with `LookupStorage storage` so `/v1/health` `topology.lookups[].storage` distinguishes `device`, `host`, and `file`, printed `lookup storage:` in `generate --verbose` and `bench --model` from the same topology owner, updated the health dashboard for `host` storage, and documented `chat`'s single-conversation prefix and checkpoint reuse rule in `docs/USAGE.md`.
 - **Verification:** Failing-first witness on base (`ec49c9239`): `serve --lookup-storage host` reported `topology.lookups[0]["storage"] == "file"`. On candidate: `cli-output`, `weight-rows`, `qwen4exp-model`, `test_native_server_lookup_storage` (`device`, `host`, `file` across `/v1/health`, `generate --verbose`, and `bench --model`), `flags` (494 cases), `server`, `cli`, `dead-code`, and `docs` (0 findings) all pass.
 
-## Batched `bench --model --seqs` through `server::Scheduler` (2026-12-11, one-path step 8)
+## Batched `bench --model --seqs` through `server::Scheduler` (2026-12-11, one-path step 8; landed with land-20261212c by fast-forward)
 
 - **Done:** Wired `bench --model --seqs N` (`N > 1`) through `server::Scheduler` without HTTP (`xN tg G @ dP`), lifting the `--file` and `--drafter lookup` refusals for batched bench runs while retaining `xN tg-forced-batched` as the fixed-id kernel view, scaling `load_model`'s `history` budget by `decode_rows`, and keeping `kv_auto` off when an explicit history budget is given.
 - **Verification:** Failing-first witness on PR #953 (`586135fa9`): `bench-parity` failed with `error: --file times generate's path on one sequence; --seqs decodes fixed ids`. On candidate: `bench-parity` (single-sequence and `--seqs 2` plain and `--drafter lookup`), `f32`, `qwen35`, `cli`, `flags`, `dead-code`, and `docs` all pass.
 
-## Unify device-fed draft rounds into Model::draft_round (2026-12-11, branch feat/draft-round-owner on feat/fed-pass-owner 58ebe9564)
+## Unify device-fed draft rounds into Model::draft_round (2026-12-11, branch feat/draft-round-owner on feat/fed-pass-owner 58ebe9564; landed with land-20261212c by fast-forward)
 
 - **Goal:** unify single-device device-fed draft-and-verify rounds (`Model::draft_verify` and `server::Scheduler`) into one model-layer owner (`Model::draft_round`) so `serve c1` queues chain and verify back-to-back via `BatchEntry::drafted` with no host wait between them and observes coupled round timing in `DraftPolicy`.
 - **Done:** added `Model::draft_round` (`src/model/runtime.hpp`, `src/model/history.hpp`), delegated `Model::draft_verify` to it, updated `server::Scheduler::propose`/`form`/`retire` (`src/server/scheduler.hpp`) to run lone single-stage device-fed draft rounds through `Model::draft_round` with coupled `DraftPolicy::observe` timing, added step-chained linear below-`lo` interpolation in `DraftPolicy::build_cells_cost` (`src/inference/spec.hpp`, wired from `Proposer::block()` in `generate.hpp` and `scheduler.hpp` so autoregressive MTP discovers cheaper narrow depths while block drafters stay flat), added failing-first `draft-round-parity` (`tests/draft_round_parity.cpp`, `cmake/tests.cmake`) plus `coupled_step_chain` (`tests/sampler.cpp`), and updated `docs/SPECULATIVE.md`, `docs/TESTS.md`, `docs/src/model-history.md`, `docs/src/model-runtime.md`, `docs/src/server.md`, and `CHANGELOG.md`.
@@ -98,7 +98,7 @@
   | `Qwen3.8-27B-UD-Q4_K_XL` `serve c1` (`DFlash2`) | 29.79 / 31.92 / 31.93 | +7.18% | +0.03% | 3/3 vs M, flat vs C |
   | `Qwen3.8-27B-UD-Q4_K_XL` `generate` (`DFlash2`) | 33.78 / 33.76 / 33.79 | +0.03% | +0.09% | flat (`85` device-fed verifies) |
 
-## Unify fed decode into Model::fed_pass (2026-12-10, branch feat/fed-pass-owner on feat/draft-policy-owner 6faece8d8)
+## Unify fed decode into Model::fed_pass (2026-12-10, branch feat/fed-pass-owner on feat/draft-policy-owner 6faece8d8; landed with land-20261212c by fast-forward)
 
 - **Goal:** unify fed decode (`Model::step_ahead` and `server::Scheduler::form_fed`) into one model-layer owner (`Model::fed_pass`) governed by `spec::DraftPolicy::plain_next`, keeping `serve`'s second pass slot and fed decode active while a drafter rests on feeding models.
 - **Done:** added `Model::fed_pass` (`src/model/runtime.hpp`, `src/model/passes.hpp`), kept the second slot and logits rows for feeding models with a drafter loaded (`src/server/scheduler.hpp`, `src/cli/main.cpp`), extended `DraftPolicy::plain_next`, `Acceptance::resting` and `Record::lookup_resting` for pending plain and rest passes, guarded `DraftPolicy::record_cell` against non-positive synchronous durations, added `fed_parity` (`tests/draft_policy_parity.cpp`, failing-first witness `0` vs `215` before the change) and `fed_with_resting_drafter` (`tests/server_spec.cpp`), and updated `docs/SERVER.md`, `docs/SPECULATIVE.md`, `docs/TESTS.md`, `docs/src/model-passes.md`, `docs/src/model-runtime.md`, `docs/src/server.md`, `docs/src/inference-spec.md`, and `CHANGELOG.md`.
@@ -1745,6 +1745,93 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261212c (2026-12-12, 20 commits on main ba0aaef70, lands by fast-forward)
+
+**What lands.** In order: feat/fed-pass-owner (Unify fed decode into Model::fed_pass, above); feat/draft-round-owner (Unify device-fed draft rounds into Model::draft_round, above); one-path step 8 (Batched `bench --model --seqs` through `server::Scheduler`, above); feat/lookup-storage-visibility (Report device, host and file lookup storage, above); perf/lookup-host-file-io (Optimize file-backed WeightRows reads, above); perf/kv-index-all-batch (Batched multi-view llmx_kv_index_all, above); perf/select-kv-multiview (Multi-view sparse KV scoring and selection batching, above); the fused mHC pre step's null result (docs/DEVICE-TUNING.md); the R9700 plan (docs/R9700.md); the draft-policy-parity test at `--draft-max 127`; what perf/batched-c4-scaling adds to the others (Indexer pooling over all views in one launch, above); the sampler test's depth rule; and the `rocm-isa` test over nine AMD targets with a 600 s limit.
+This record is a 21st commit of Markdown only.
+Left out: the gated-delta row kernel at 117 VGPRs, with which one request decodes 0.9% slower in all 3 rounds, in `bench` and in `serve`, than main and the layout control.
+Left out: perf/cached-layer-pipeline, which lets a layer split pipeline through offloaded layers with a device expert cache.
+With every cached layer pipelined, `--cpu-moe --expert-cache 12G` on 16 CPUs read a 7966-token prompt 5.9 to 11.6% slower than main.
+Narrowed to caches that hold every expert or that a profile fills, `--cpu-moe --expert-profile` read the same prompt at 2673.9 and 2671.6 tok/s against main's 3010.9 and 3013.0 and the control's 3012.6 and 3013.0 (Qwen4-35B-A3B Q8_0, two MI50s), so it goes back to its author.
+
+**Builds.** gfx906 ROCm, Vulkan and CPU builds of a1d1684b0 (`llmx 0.3.0+ga1d1684b0697`, numerics 55d872ab27e00089), made the same way by one script, and a CUDA build for `sm_86` of the first build; the main arm is the previous stack's builds of bfa9584b1 (`llmx 0.3.0+gbfa9584b127e`), whose code equals main ba0aaef70 (Landing stack land-20261212b, below).
+"First build" below is a9f477361, which still held perf/cached-layer-pipeline; it differs from a1d1684b0 in that change, its test and its docs and in one count of a dashboard test, so its gates hold for every placement without a device expert cache.
+Everything that reaches offloaded or cached experts ran on a1d1684b0: `moe`, the offload ids and the expert homes.
+The code head is c6da7104f, which differs from a1d1684b0 only by the 19 lines of `WeightRows::Scratch`'s move operations, which no executable kept and the linked dead-code check refused.
+The CPU and ROCm builds of both commits, made the same way, have the same `.text`, data and exception tables, and the strings of their ROCm builds differ only in the revision and the numerics hash, so the gates of a1d1684b0 hold for the head; the linked check passes on it.
+
+**Gates.** On a1d1684b0, CTest of the CPU build passes but for `placement`, which reached its 120 s limit on the loaded build host and passes run directly with 1320 checks in 182 and 190 s, where main's test took 197 and 228 s, and skips `server-resume-device` as its gate lists.
+On a1d1684b0, CTest ROCm passes 113 of 113 on four MI50s, with the skips its gate lists.
+CTest Vulkan of a build that differs from a1d1684b0 in a narrower form of perf/cached-layer-pipeline passes 128 of 128 on an MI50.
+On a1d1684b0, the suite's `moe`, `reference-consumer` and `server` components pass on `rocm:0`, and `moe` and `reference-consumer` on the CPU.
+Greedy ids of a1d1684b0 over two MI50s, Qwen4-35B-A3B Q8_0 at int8 in a layer split: identical to main with `--n-cpu-moe 2` after a short, a 2k and a 17k prompt, and with `--n-cpu-moe 2 --expert-profile` identical to main's with `--n-cpu-moe 0` after the short and the 17k prompt, the homes holding the two layers' 512 experts, 100.0% of the profile's picks.
+Greedy ids of the first build identical to main: Qwen3-0.6B Q8_0 at f16 and int8, Qwen3-8B Q8_0 at int8 and f16 and Qwen3.5-9B Q4_K_M at int8 on `rocm:0`, and Qwen4-35B-A3B Q8_0 and Q4_K_M over two MI50s at tensor width 2, after a 2k and a 17k prompt.
+An earlier build of the stack gives main's ids for Qwen3-0.6B on the CPU at f16 and f32 and for Inkling-2-Mini Q8_0 over two MI50s, whose code the later changes do not touch.
+Greedy ids and logits of a1d1684b0 for Qwen3.8-Flash-Next Q8_0 over six MI50s at int8, after a short and a 2k prompt, are identical to main.
+The suite of the first build on `rocm:0` passes 56 of 57 components, `server` failing in `check_paused_prefill`, which found no pause; at tensor width 2 on two MI50s the suite passes, 41 components passing and 16 skipping as its gate lists; the `server` component passes on the CPU.
+That failure is the check's own race and is on main at the same rate: on one MI50 under the same load the check alone fails 3 times in 35 on main and 5 times in 36 on the stack, and the whole component fails 2 times in 3 on main and once in 3 on the stack, in this check and in the queue limit's.
+Where it fails, the short request has already grown past the room the long prompt needs when the long one arrives, so the long one waits in the queue and is never paused.
+Failing first: every test commit fails without its change.
+`rocm-isa` passes on its nine targets, and the CUDA `sm_86` build passes `gpu-core`, `gpu-core-host-ring` and `cuda-sass`; no CUDA device ran the stack.
+The stack changes no file of the Vulkan backend and no Windows device code, so the Radeon VII was not run.
+The first hosted run failed the dashboard's rendering test, whose count of checks did not include the new lookup-storage check; the count is folded into its test's commit.
+The hosted run of a1d1684b0, 49002981084, passes but for the linked dead-code check above, and the move operations are taken out of the commit that added them.
+The hosted run of the code head c6da7104f, 49014149603, passes, and this record changes Markdown only.
+
+**Timing** (two MI50s but where a cell says four, ROCm, `--dtype int8`; the previous stack's binary as main, the first build as the stack, whose cells use no expert cache, and a layout control, main's source with an unused function at the end of `src/backends/gpu/backend_core.hpp`, rotated on one timing lane; other cards' work on the host is not recorded; tok/s, medians; replies and ids are equal across the arms of every cell).
+Qwen4-35B-A3B Q8_0, `generate`, 256 greedy tokens, at tensor width 2 but in the last cell:
+
+| cell | prompt tokens | rounds an arm | pp main / stack / control | tg main / stack / control |
+|---|---|---|---|---|
+| plain | 269 | 3 | 2128.1 / 2134.2 / 2132.2 (+0.3% over main) | 146.6 / 147.5 / 146.3 (+0.6%) |
+| plain | 17449 | 2 | 2750.0 / 2749.9 / 2751.1 (-0.0%) | 135.0 / 135.3 / 135.1 (+0.2%) |
+| MTP, depth 3 | 17449 | 2 | 2719.9 / 2718.8 / 2719.4 (-0.0%) | 131.3 / 140.2 / 127.5 |
+| 4 MI50s, 2 groups of 2, plain | 17449 | 2 | 3980.0 / 4201.7 / 4174.6 | 118.5 / 119.6 / 120.5 (+1.0%) |
+| layer split, `--n-cpu-moe 2`, no cache | 17449 | 2 | 673.1 / 677.8 / 633.4 (+0.7%) | 74.3 / 72.2 / 71.3 (-2.8%) |
+
+The MTP rounds decode at 135.4 and 127.2 on main, 143.8 and 136.6 on the stack and 127.0 and 128.1 on the control, so two rounds show no loss and no gain is claimed from them.
+The four-card rounds read at 3787.2 and 4172.9 on main, 4180.5 and 4222.8 on the stack and 4164.2 and 4185.0 on the control, so the prompt rates are level but for main's slow first round.
+With `--n-cpu-moe 2` the decode rounds are 75.3 and 73.4 on main, 72.7 and 71.8 on the stack and 69.8 and 72.8 on the control, so the stack's -2.8% is inside the code layout band, whose control reads -4.1%.
+
+`serve` of the same model at tensor width 2, `--lookup-storage device`, 8 sequences and no host cache, prompts of about 560 tokens and 128 reply tokens, decode tok/s a request, every round in order:
+
+| requests | main | stack | control |
+|---|---|---|---|
+| 1 | 122.9, 143.8, 142.9 | 144.7, 144.8, 144.8 | 143.7, 143.7, 143.5 |
+| 4 | 84.6, 84.7, 84.1 | 86.2, 86.2, 86.1 | 84.8, 84.6, 84.5 |
+| 8 | 71.6, 71.2, 71.2 | 73.0, 73.2, 72.8 | 71.6, 71.2, 71.1 |
+
+With 4 and 8 requests the stack decodes 1.8% and 2.5% faster than main at the median and ahead of both other arms in every round; one request is level.
+
+The same with `--drafter lookup --draft-max 63`:
+
+| requests | main | stack | control |
+|---|---|---|---|
+| 1 | 126.8, 143.8, 126.3 | 144.6, 143.1, 127.5 | 121.8, 144.1, 127.4 |
+| 4 | 87.4, 83.3, 86.6 | 90.7, 85.4, 89.8 | 86.9, 89.0, 87.0 |
+| 8 | 70.0, 68.2, 70.3 | 72.4, 82.1, 72.0 | 69.6, 69.1, 70.0 |
+
+In the stack's second round with 8 requests the prompts read slower, at 221.8 tok/s a request against 339.6 and 336.9 in its other rounds, and the replies in all, prompt time included, are 121.4 tok/s against 155.8 and 154.8; main's are 151.4, 150.9 and 153.1.
+
+The same model with `--lookup-storage file`, prompts of about 2048 tokens and 128 reply tokens, 9 rounds an arm in two runs, median and range of the rounds, tok/s a request:
+
+| requests | measure | main | stack | control |
+|---|---|---|---|---|
+| 1 | prompt | 746.6 (186.2 to 877.6) | 748.9 (318.6 to 1007.3) | 797.2 (267.9 to 948.5) |
+| 1 | decode | 86.7 (53.1 to 93.2) | 91.5 (84.2 to 95.2) | 91.6 (79.5 to 94.3) |
+| 4 | prompt | 288.2 (64.4 to 333.6) | 273.5 (224.3 to 364.2) | 304.4 (196.0 to 363.9) |
+| 4 | decode | 56.5 (41.4 to 58.4) | 55.1 (43.4 to 58.5) | 54.0 (51.9 to 59.1) |
+
+The rounds vary with what the host's page cache still holds of the table, so this cell resolves neither a gain nor a loss of a few percent, and perf/lookup-host-file-io lands with no speed claim for `serve`.
+
+Qwen3-8B Q8_0 on one MI50, `serve --drafter lookup`, decode tok/s a request, means of 3 rounds on main, the stack and the control: prompts that ask for a copy 85.6, 86.3 and 85.8 with one request and 56.5, 56.5 and 56.6 with 4; plain prompts 88.8, 87.5 and 88.8 with one and 56.8 in every arm with 4.
+The 87.5 is one of two prompts whose drafts took another course: over 16 plain prompts, one request at a time, the rounds overlap at 86.7, 75.3 and 74.8 on main, 79.1, 75.2 and 73.4 on the stack and 75.7, 75.9 and 75.4 on the control, and over 16 copy prompts at 85.0, 74.6 and 82.4, 80.5, 76.9 and 86.5, and 76.4, 76.1 and 76.5.
+
+**Docs review.** The Markdown the stack changes was read against the head's code, tests and flags: docs/SERVER.md, docs/SPECULATIVE.md, docs/USAGE.md, docs/TESTS.md, docs/ROCM.md, docs/ROADMAP.md, docs/DEVICE-TUNING.md and the `docs/src` pages of the files the stack touches; the branch blocks above now name this record, and CHANGELOG.md is reworded for someone running llmx.
+The suite's `docs` and `dead-code` components pass on the tree that lands.
+
+**Follow-ups.** `check_paused_prefill` of the `server` component needs a pause it can force; perf/cached-layer-pipeline and its loss with a routing profile; a CUDA device run of the batched indexer launches.
 
 ## Landing stack land-20261212b (2026-12-12, 14 commits on main 55ef9fc28, lands by fast-forward)
 

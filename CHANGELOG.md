@@ -17,8 +17,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
-- ROCm: Qwen4 decodes parallel requests with fewer launches a pass ([GPU backend](docs/src/backends-gpu.md)).
-- Multi-view sparse-KV decode batches all fitting views into one `llmx_kv_index_all` launch with 16-byte stores ([GPU backend](docs/src/backends-gpu.md)).
+- Qwen4-35B-A3B Q8_0 serves 4 and 8 requests about 2% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
+- Qwen4-35B-A3B Q8_0 decodes 8 sequences of 4k to 8k tokens about 11% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - Qwen3.8-Flash-Next serving 4 requests decodes 3% faster on four MI50s, with the same bits ([GPU backends](docs/src/backends-gpu.md)).
 - Multi-device `--n-cpu-moe` splits balance on-card expert layers, freeing room on binding devices ([split](docs/src/model-layer_split.md)).
 - A routing profile makes `--n-cpu-moe` give the tokens of no CPU layer, as its experts run on the cards ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
@@ -44,13 +44,11 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `generate` and the server end a reply in one place and never feed its last token ([reply](docs/src/inference-reply.md)).
 - `generate`'s `tg` rate at its limit counts N tokens over N-1 steps, with no change in speed ([reply](docs/src/inference-reply.md)).
 - Out-of-memory warnings for GPU weight repacks and BF16 copies print once, not once a matrix ([kernel selection](docs/src/backends-gpu.md#kernel-selection)).
-- Unified fed decode into `Model::fed_pass`; `serve` now runs fed passes while a drafter rests on feeding models ([server](docs/SERVER.md)).
-- Unified device-fed draft rounds into `Model::draft_round`, removing the host wait between chain and verify in `serve` ([speculative](docs/SPECULATIVE.md)).
-- Run `bench --model --seqs N` through `server::Scheduler` (`xN tg`, supporting `--file` and `--drafter lookup`) ([USAGE](docs/USAGE.md)).
-- Report `device`, `host`, or `file` lookup storage in `/v1/health`, `generate --verbose`, and `bench --model` ([USAGE](docs/USAGE.md)).
-- File-backed lookup tables overlap drafter seed reads, serve hot-row hits inline, and avoid prefetch I/O stalls ([weight rows](docs/src/model-weight_rows.md)).
-- Multi-sequence sparse KV scoring and selection batch across views on ROCm and CUDA ([GPU backends](docs/src/backends-gpu.md)).
-- Docs: add phased R9700 (`gfx1201`, RDNA 4) performance plan in `docs/R9700.md`, linked from `docs/ROCM.md` and `docs/ROADMAP.md`.
+- `serve` keeps the next step queued on the card while a drafter rests, as `generate` does ([server](docs/SERVER.md)).
+- `serve` queues a lone request's draft and its check together, with no host wait between them ([speculative](docs/SPECULATIVE.md)).
+- `bench --model --seqs N` times the server's own batched path, with `--file` and `--drafter lookup` ([usage](docs/USAGE.md)).
+- `/v1/health`, `generate --verbose` and `bench --model` say whether lookup tables sit on the device, in host memory or in the file ([usage](docs/USAGE.md)).
+- `--lookup-storage file` reads a draft's first lookup rows while the drafter runs ([weight rows](docs/src/model-weight_rows.md)).
 
 ### Fixed
 

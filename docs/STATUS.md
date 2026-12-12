@@ -1,5 +1,31 @@
 # llmx - Development Status
 
+## Routed Q4_K prompts on the R9700's matrix unit (2026-12-13, branch perf/r9700-routed-q4k-relaxed on fix/vulkan-isa-amd-driver, main 55eb078ff)
+
+- **Goal:** the routed expert products of a Q4_K prompt pass take the cooperative-matrix tile on an R9700 under the AMD Vulkan driver, as the dense Q4_K products do, in place of the float tile.
+- **Done:** `matmul_tile_m4_routed`, the `LLMX_ROUTED` build of `shaders/matmul_tile_m4.comp`, with its f16 input copy `shaders/x_half_at.comp` (backends layer, one owner: `VulkanBackend::routed_call`); the f16 copy priced in `scratch_sizes`; `check_matrix_tile_q4k_routed` in `backend-vulkan`; and Q4_K MoE prompts of 63 to 200 rows against HF in `k-tile`, with the routed tile witnessed by `bench --profile`.
+  The dense build's SPIR-V is byte-identical to main's, so the change adds two modules and alters none.
+  The tile runs under `--numerics relaxed` alone, since it rounds its input to binary16 where the float tile does not: `VulkanBackend::relaxed_numerics` holds the mode, `routed_call` and `scratch_sizes` read it, and `identity` names it, so the disk cache keeps the two modes' entries apart.
+- **Measured:** docs/DEVICE-TUNING.md (Routed Q4_K tile on the R9700): real Q4_K_M prompts of 2005 and 16323 tokens read 31.3% and 27.1% faster on one card, medians of 5 rounds against main ba0aaef70, decode -0.4% and +0.2%.
+- **Correctness against file-exact HF:** Q4_K MoE prompts of 63 to 200 rows stay within 0.000230 logit of 0.003305 and 0.0000122 NLL of 0.000297, the plain F16 budget; main's errors are 0.000230 and 0.0000170.
+  The last 512 of 16384 tokens of Qwen4-35B-A3B Q4_K_M, one R9700 under Vulkan, f16, main ba0aaef70 beside the tile always on (70a4cff8a):
+
+  | Input | Arm | Top-1 misses / limit | NLL error RMS / limit | Mean NLL error / limit |
+  |---|---|---|---|---|
+  | raw | main | 11 / 22 | 0.1229 / 0.2584 | +0.0080 / 0.0122 |
+  | raw | tile | 9 / 22 | 0.1280 / 0.2584 | +0.0086 / 0.0122 |
+  | fresh | main | 9 / 14 | 0.1563 / 0.2504 | +0.0096 / 0.0101 |
+  | fresh | tile | 7 / 14 | 0.1409 / 0.2504 | -0.0002 / 0.0101 |
+  | chat | main | 6 / 20 | 0.0609 / 0.1499 | +0.0037 / 0.0137 |
+  | chat | tile | 5 / 20 | 0.0692 / 0.1499 | +0.0058 / 0.0137 |
+
+  The limits were frozen before these runs were scored.
+- **Checked (2026-12-13):** on one R9700 under Windows and AMD driver 26.11.2, with the build of 53d1414ea, this change before its rebase onto main 55eb078ff, the whole `backend-vulkan` passes, 828536 routed tile outputs equal to the exact sums among its checks, and `k-tile`'s Q4_K MoE prompts of 63 to 200 rows pass against HF by default and under `--numerics relaxed`, 56 full-logit cases with a largest error of 0.000230 and the routed tile witnessed from 64 rows under `--numerics relaxed` alone.
+  By default the 64 greedy tokens after the 2005- and the 16323-token text are main's, and under `--numerics relaxed` they are those of 70a4cff8a, the build with the tile always on that the 16k table measured.
+- **Left:** the gates of the stack it lands with: the Radeon VII check and the suites.
+- **Gotchas:** the routed tile starts at 64 rows (`moe_tile_from_q4k`), so a prompt below that says nothing about it, and `matrix-paths` cannot tell the routed build from the dense one; only a kernel name does.
+  No other device in the test pool reaches it: the profile row is the R9700's, and the tile needs 16x16x16 f16 subgroup matrices and 64-lane subgroups.
+
 ## Windows reads refused near the commit limit (2026-12-13, branch fix/windows-file-read-error on main 55eb078ff)
 
 - **Goal:** a load on Windows close to the system commit limit does not fail on a weight read the system refuses for lack of resources.

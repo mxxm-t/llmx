@@ -283,6 +283,12 @@ const uint32_t kSpvMatmulTileM[] = {
 const uint32_t kSpvMatmulTileM4[] = {
 #include "vulkan/matmul_tile_m4.inc"
 };
+const uint32_t kSpvMatmulTileM4Routed[] = {
+#include "vulkan/matmul_tile_m4_routed.inc"
+};
+const uint32_t kSpvXHalfAt[] = {
+#include "vulkan/x_half_at.inc"
+};
 const uint32_t kSpvAttentionTileMma[] = {
 #include "vulkan/attention_tile_mma.inc"
 };
@@ -1433,6 +1439,7 @@ const uint32_t kSpvFlagRecv[] = {
     X(K_NORM_ROPE_KV_KV16, "norm_rope_kv_kv16", kSpvNormRopeKvKV16, sizeof(kSpvNormRopeKvKV16), 11, nullptr) \
     X(K_QUANTIZE_X, "quantize_x", kSpvQuantizeX, sizeof(kSpvQuantizeX), 2, nullptr) \
     X(K_X_HALF, "x_half", kSpvXHalf, sizeof(kSpvXHalf), 2, nullptr, nullptr, 0, kF16InputControls, 0) \
+    X(K_X_HALF_AT, "x_half_at", kSpvXHalfAt, sizeof(kSpvXHalfAt), 3, nullptr, nullptr, 0, kF16InputControls, 0) \
     X(K_MATMUL_ROW_Q8W, "matmul_row_q8w", kSpvMatmulRowQ8W, sizeof(kSpvMatmulRowQ8W), 12, kMatmulRowCounts, kSpvMatmulRowQ8wPreserve, sizeof(kSpvMatmulRowQ8wPreserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_TALL, "matmul_tile_tall", kSpvMatmulTile, sizeof(kSpvMatmulTile), 6, nullptr, kSpvMatmulTilePreserve, sizeof(kSpvMatmulTilePreserve), 0, kPreserve32) \
     X(K_MATMUL_ROW_Q4_DOT, "matmul_row_q4_dot", kSpvMatmulRowQ4Dot, sizeof(kSpvMatmulRowQ4Dot), 12, kMatmulRowCounts, kSpvMatmulRowQ4DotPreserve, sizeof(kSpvMatmulRowQ4DotPreserve), 0, kPreserve32) \
@@ -1457,7 +1464,9 @@ const uint32_t kSpvFlagRecv[] = {
     X(K_MATMUL_TILE_Q6, "matmul_tile_q6", kSpvMatmulTileQ6, sizeof(kSpvMatmulTileQ6), 5, kMatmulTileQCounts, kSpvMatmulTileQ6Preserve, sizeof(kSpvMatmulTileQ6Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_Q8, "matmul_tile_q8", kSpvMatmulTileQ8, sizeof(kSpvMatmulTileQ8), 5, kMatmulTileQCounts) \
     X(K_MATMUL_TILE_Q8_TALL, "matmul_tile_q8_tall", kSpvMatmulTileQ8, sizeof(kSpvMatmulTileQ8), 5, kMatmulTileQCounts) \
-    X(K_MATMUL_TILE_M, "matmul_tile_m", kSpvMatmulTileM, sizeof(kSpvMatmulTileM), 5, kMatmulTileQCounts, nullptr, 0, kF16InputControls, 0)     X(K_MATMUL_TILE_M_TALL, "matmul_tile_m_tall", kSpvMatmulTileM, sizeof(kSpvMatmulTileM), 5, kMatmulTileQCounts, nullptr, 0, kF16InputControls, 0)     X(K_MATMUL_TILE_M4, "matmul_tile_m4", kSpvMatmulTileM4, sizeof(kSpvMatmulTileM4), 5, kMatmulTileQCounts, nullptr, 0, kF16InputControls, 0)     X(K_MATMUL_TILE_QI8, "matmul_tile_qi8", kSpvMatmulTileQi8, sizeof(kSpvMatmulTileQi8), 5, kMatmulTileQCounts, kSpvMatmulTileQi8Preserve, sizeof(kSpvMatmulTileQi8Preserve), 0, kPreserve32) \
+    X(K_MATMUL_TILE_M, "matmul_tile_m", kSpvMatmulTileM, sizeof(kSpvMatmulTileM), 5, kMatmulTileQCounts, nullptr, 0, kF16InputControls, 0)     X(K_MATMUL_TILE_M_TALL, "matmul_tile_m_tall", kSpvMatmulTileM, sizeof(kSpvMatmulTileM), 5, kMatmulTileQCounts, nullptr, 0, kF16InputControls, 0)     X(K_MATMUL_TILE_M4, "matmul_tile_m4", kSpvMatmulTileM4, sizeof(kSpvMatmulTileM4), 5, kMatmulTileQCounts, nullptr, 0, kF16InputControls, 0) \
+    X(K_MATMUL_TILE_M4_ROUTED, "matmul_tile_m4_routed", kSpvMatmulTileM4Routed, sizeof(kSpvMatmulTileM4Routed), 5, kMatmulTileQCounts, nullptr, 0, kF16InputControls, 0) \
+    X(K_MATMUL_TILE_QI8, "matmul_tile_qi8", kSpvMatmulTileQi8, sizeof(kSpvMatmulTileQi8), 5, kMatmulTileQCounts, kSpvMatmulTileQi8Preserve, sizeof(kSpvMatmulTileQi8Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_QI8_TALL, "matmul_tile_qi8_tall", kSpvMatmulTileQi8, sizeof(kSpvMatmulTileQi8), 5, kMatmulTileQCounts, kSpvMatmulTileQi8Preserve, sizeof(kSpvMatmulTileQi8Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_Q6I8, "matmul_tile_q6i8", kSpvMatmulTileQ6i8, sizeof(kSpvMatmulTileQ6i8), 5, kMatmulTileQCounts, kSpvMatmulTileQ6i8Preserve, sizeof(kSpvMatmulTileQ6i8Preserve), 0, kPreserve32) \
     X(K_MATMUL_TILE_Q8I8, "matmul_tile_q8i8", kSpvMatmulTileQ8i8, sizeof(kSpvMatmulTileQ8i8), 5, kMatmulTileQCounts) \
@@ -1771,7 +1780,7 @@ struct WeightKernels {
     size_t DeviceProfile::*moe_from;
     const void* dictionary = nullptr;
     size_t dictionary_bytes = 0;
-    KernelId matrix_tile = K_COUNT, matrix_tall_tile = K_COUNT;   // the cooperative-matrix builds, f16 activations (DeviceProfile::prefer_matrix)
+    KernelId matrix_tile = K_COUNT, matrix_tall_tile = K_COUNT, matrix_routed_tile = K_COUNT;   // the cooperative-matrix builds, f16 activations (DeviceProfile::prefer_matrix)
 };
 
 const WeightKernels weight_formats[] = {
@@ -1813,7 +1822,7 @@ const WeightKernels weight_formats[] = {
      K_MATMUL_TILE_Q3, K_MATMUL_TILE_Q3, K_COUNT, K_COUNT, K_COUNT, false, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from_q4k},
     {quant::GGML_TYPE_Q4_K, RowLayout::k_blocks, K_EMBED, K_EMBED_IDS, K_MATMUL_ROW_K4, K_MATMUL_ROW_K4_DOT, K_MATMUL_ROW_FLOAT_X,
      K_MATMUL_TILE, K_MATMUL_TILE_TALL, K_MATMUL_TILE_BF16, K_MATMUL_TILE_BF16_TALL,
-     K_MATMUL_TILE_Q, K_MATMUL_TILE_Q_TALL, K_MATMUL_ROW_K4_I8, K_MATMUL_TILE_QI8, K_MATMUL_TILE_QI8_TALL, false, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from_q4k, nullptr, 0, K_MATMUL_TILE_M4, K_MATMUL_TILE_M4},
+     K_MATMUL_TILE_Q, K_MATMUL_TILE_Q_TALL, K_MATMUL_ROW_K4_I8, K_MATMUL_TILE_QI8, K_MATMUL_TILE_QI8_TALL, false, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from_q4k, nullptr, 0, K_MATMUL_TILE_M4, K_MATMUL_TILE_M4, K_MATMUL_TILE_M4_ROUTED},
     {quant::GGML_TYPE_Q5_K, RowLayout::k_blocks, K_EMBED, K_EMBED_IDS, K_MATMUL_ROW_K5, K_MATMUL_ROW_K5_DOT, K_MATMUL_ROW_FLOAT_X,
      K_MATMUL_TILE, K_MATMUL_TILE_TALL, K_MATMUL_TILE_BF16, K_MATMUL_TILE_BF16_TALL,
      K_MATMUL_TILE_Q, K_MATMUL_TILE_Q_TALL, K_MATMUL_ROW_K5_I8, K_MATMUL_TILE_QI8, K_MATMUL_TILE_QI8_TALL, false, false, &DeviceProfile::prefer_integer_dot, &DeviceProfile::moe_tile_from_q5k},
@@ -1960,7 +1969,7 @@ inline uint32_t low_bits_tile_type(KernelId id) {
 }
 
 // Whether a kernel takes the cooperative-matrix product over whole subgroups of 64: the matrix tile and the matrix attention tile.
-inline bool matrix_kernel(KernelId id) { return id == K_MATMUL_TILE_M || id == K_MATMUL_TILE_M_TALL || id == K_MATMUL_TILE_M4 || id == K_ATTENTION_TILE_MMA; }
+inline bool matrix_kernel(KernelId id) { return id == K_MATMUL_TILE_M || id == K_MATMUL_TILE_M_TALL || id == K_MATMUL_TILE_M4 || id == K_MATMUL_TILE_M4_ROUTED || id == K_ATTENTION_TILE_MMA; }
 
 // Whether a device can build a kernel: the cooperative-matrix kernels need the matrix product, every other kernel builds on any device the backend opens.
 inline bool kernel_builds(KernelId id, const DeviceCaps& caps) { return !matrix_kernel(id) || caps.matrix_f16; }
@@ -1980,7 +1989,7 @@ inline bool is_tile_kernel(KernelId id) {
     case K_MATMUL_TILE_Q5: case K_MATMUL_TILE_Q50: case K_MATMUL_TILE_Q5_TALL: case K_MATMUL_TILE_Q50_TALL: case K_MATMUL_TILE_Q5I8: case K_MATMUL_TILE_Q50I8: case K_MATMUL_TILE_Q5I8_TALL: case K_MATMUL_TILE_Q50I8_TALL:
     case K_MATMUL_TILE_IQ4: case K_MATMUL_TILE_IQ4_TALL: case K_MATMUL_TILE_IQ4_XS: case K_MATMUL_TILE_IQ4_XS_TALL:
     case K_MATMUL_TILE_Q2: case K_MATMUL_TILE_Q3: case K_MATMUL_TILE_Q6: case K_MATMUL_TILE_Q8: case K_MATMUL_TILE_Q8_TALL:
-    case K_MATMUL_TILE_M: case K_MATMUL_TILE_M_TALL: case K_MATMUL_TILE_M4:
+    case K_MATMUL_TILE_M: case K_MATMUL_TILE_M_TALL: case K_MATMUL_TILE_M4: case K_MATMUL_TILE_M4_ROUTED:
     case K_MATMUL_TILE_QI8: case K_MATMUL_TILE_QI8_TALL: case K_MATMUL_TILE_Q6I8: case K_MATMUL_TILE_Q8I8: case K_MATMUL_TILE_Q8I8_TALL:
     case K_MATMUL_TILE_IQ1_S_DOT: case K_MATMUL_TILE_IQ1_M_DOT:
     case K_MATMUL_TILE_IQ1_S_DOT_TALL: case K_MATMUL_TILE_IQ1_M_DOT_TALL:

@@ -309,6 +309,7 @@ The real-device `vulkan-lifetime` check uses its existing private test friend to
   (`shaders/matmul_tile.comp`), except when the unsplit wide-tile rule below applies.
   An unsplit call of F32, F16 or BF16 weights with at least 128 rows and 128 columns, whose 128 by 128 tiles give every compute unit one at least (`wide_tile_fits`), takes the wide float tile instead (`wide_tile_kernel`, `shaders/matmul_tile_wide.comp`), whose outputs are the float tile's bits.
   Where the profile sets `prefer_matrix` and the device has the f16 matrix product (`DeviceCaps::matrix_f16`), an f16 prompt product of a type whose descriptor names a `matrix_tile`, Q8_0 and Q4_K, takes the cooperative-matrix tile instead (`VulkanBackend::matrix_tile`; `shaders/matmul_tile_m.comp` and `shaders/matmul_tile_m4.comp`), witnessed as `f16-mma`, from `tile_from_matrix` rows (docs/VULKAN.md).
+  Under `--numerics relaxed` (`relaxed_numerics`) a routed f16 prompt product takes the tile where the descriptor names a `matrix_routed_tile`, Q4_K alone, from the same routed crossover as the float tile (`moe_from`), its X copied by `shaders/x_half_at.comp`; the fit prices the f16 copy of the forms the mode runs (`scratch_sizes`), and `identity` names the mode, since its bits differ.
   Q4_K's tile, and Q8_0's from `kMatrixHalfFrom` (4096) inputs at 128 columns or more, load their B matrices from an f16 copy of X made once for the group (`shaders/x_half.comp`); `kernel_builds` builds none of these where the device lacks the matrix product.
   Where the profile sets `attention_matrix`, prompt attention of 128-wide heads over f16 K and V that no integer-dot tile reads takes `shaders/attention_tile_mma.comp` in place of `attention_tile.comp`.
   Under `--dtype int8` every row of a quantized type but MXFP4 takes the 8-bit build of the kernel f16 gives it (`LLMX_I8`, `WeightKernels::int8_row`, `int8_tile` and `int8_tall_tile`): the row kernels `matmul_row_q4_i8`, `matmul_row_k4_i8`, `matmul_row_k5_i8` and `matmul_row_k_i8`, the Q8_0 decode kernel `matmul_vec_q8_i8` (`is_vec_kernel`, which shares `kVecBuilds`), and the tiles `matmul_tile_qi8`, `matmul_tile_q6i8` and `matmul_tile_q8i8`, each with a preserving variant but the Q8_0 tile, in the same lanes, blocks and order as the 16-bit build, its quants as signed bytes through the four-wide 8-bit dot.
@@ -825,12 +826,21 @@ From the comment at line 2:
 - It takes `matmul_tile_m.comp`'s bindings and push constants, always runs 64 rows by 128 columns and loads B straight from the f16 copy of X.
 - A thread stages a quarter of its row's superblock (16 products and a quarter of its mins) a barrier and holds the next superblock's words a superblock ahead.
 - Each column's eight sub-block sums over 32 are summed in order in F32 from the f16 copy, divided by 32 and held as three f16 parts, so the mins' product on the matrix unit keeps their F32 value.
+- The `LLMX_ROUTED` build (`matmul_tile_m4_routed`) takes a chunk of up to 128 entries of one expert (`shaders/moe_group.comp`) in place of 128 columns, its rows the expert's and its outputs the entries', with the same sums a column, so an entry's bits do not depend on its chunk.
+  A chunk's 16-column blocks go to the two column halves in turn, so a short chunk keeps both busy, and a block past the chunk's entries is not computed.
+  The macros that name the two builds' columns, rows and loop order keep the dense build's module what it is without the routed one.
 
 ### `src/backends/vulkan/shaders/x_half.comp`
 
 From the comment at line 2:
 
 - The f16 copy of a matmul input that the cooperative-matrix tiles load their B matrices from, each value rounded as the tile rounds what it stages.
+
+### `src/backends/vulkan/shaders/x_half_at.comp`
+
+From the comment at line 2:
+
+- The f16 copy of a routed call's input, a column an entry in expert order, so that the columns an expert's chunk loads as B matrices lie side by side.
 
 ### `src/backends/vulkan/shaders/attention_tile_mma.comp`
 

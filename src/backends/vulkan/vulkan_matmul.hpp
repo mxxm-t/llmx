@@ -746,18 +746,19 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
     }
     // Grouped by expert: the tiles in runs of 64, the row kernels in runs of their column count, so an expert's rows are read once per run rather than once per entry; at most one partial run per expert that has any.
     // Where the entries average the profile's count an expert or fewer the integer tile takes its narrow build, in runs of 16, whose columns give the 64-column build's bits.
-    const bool integer = tile && (dtype == Dtype::f16 || dtype == Dtype::int8) && integer_dot_tile(type) && type != quant::GGML_TYPE_MXFP4;
+    const bool matrix = relaxed_ && tile && matrix_tile(type, dtype) && weight_kernels(type)->matrix_routed_tile != K_COUNT;   // in chunks of 128 entries
+    const bool integer = tile && !matrix && (dtype == Dtype::f16 || dtype == Dtype::int8) && integer_dot_tile(type) && type != quant::GGML_TYPE_MXFP4;
     const bool i8 = integer && dtype == Dtype::int8 && weight_kernels(type)->int8_tile != K_COUNT;
     const size_t per_expert = i8 ? dev_->profile.qtile_narrow_per_expert_8bit : dev_->profile.qtile_narrow_per_expert;
     const size_t touched = std::min(n_expert, entries);
     const bool narrow = integer && (per_expert == SIZE_MAX || entries <= per_expert * touched);
     // MXFP4's float tile has a 16-column build whose outputs are the 64-column build's bits, for calls whose entries average one of its runs an expert or less.
     // It takes the height the 64-column grouping would give, since the tile's rows decide which sums are wide.
-    const bool float_narrow = tile && !integer && entries <= kNarrowCols * touched &&
+    const bool float_narrow = tile && !integer && !matrix && entries <= kNarrowCols * touched &&
                               float_tile_kernel(false, dtype, type, dev_->f16_inputs, true) == K_MATMUL_TILE_MXFP4_NARROW;
     const RowPlan plan = row_plan(type, nin, dtype);
     const int grouped = tile ? 0 : grouped_variant(plan, (entries + touched - 1) / touched);
-    const size_t chunk = narrow || float_narrow ? kNarrowCols : tile ? 64 : build_cols(plan.kernel, grouped);
+    const size_t chunk = matrix ? 128 : narrow || float_narrow ? kNarrowCols : tile ? 64 : build_cols(plan.kernel, grouped);
     const size_t max_tiles = (entries + chunk - 1) / chunk + touched;
     const size_t tab_bytes = (4 * max_tiles + entries) * sizeof(uint32_t);
     if (!moe_tab_ || moe_tab_->size() < tab_bytes) {
@@ -783,7 +784,24 @@ inline void VulkanBackend::routed_call(const std::vector<const Projection*>& liv
         row_dispatch(plan, live, X, xqi, nin, xcols, 0, chunk, false, grouped, u32(per), max_tiles, bind(ids), order0, tab, entries);
         return;
     }
-    if (integer) {
+    if (matrix) {
+        // Whole blocks of 16 columns are loaded, so the last entry's block ends inside the copy.
+        const size_t n4 = size_mul(entries, nin / 4), halves = size_mul((entries + 15) / 16 * 16, nin * 2);
+        if (!xhalf_ || xhalf_->size() < halves) grow(xhalf_, halves);
+        const VkDescriptorBufferInfo xh{xhalf_->handle(), 0, VK_WHOLE_SIZE};
+        const size_t most = size_t(dev_->props.limits.maxComputeWorkGroupCount[0]) * 256;
+        for (size_t at = 0; at < n4; at += most) {
+            const uint32_t hp[5] = {u32(nin / 4), u32(entries), u32(per), order0, u32(at)};
+            dispatch(K_X_HALF_AT, {bind(X), tab, xh}, hp, sizeof(hp), groups(std::min(most, n4 - at), 256));
+        }
+        QTile t = qtile(live, max_tiles, nin, false, false, true);
+        t.kernel = weight_kernels(type)->matrix_routed_tile;
+        const Projection &a = *t.p[0], &b = *t.p[1], &c = *t.p[2];
+        const uint32_t pc[16] = {u32(nin), u32(entries), type, 0, u32(nin / 32), u32(live.size()),
+                                 t.nout[0], t.start[0], t.nout[1], t.start[1], t.nout[2], t.start[2], u32(per), order0, u32(xcols), 0};
+        dispatch_qtile(t, {bind(a.out), bind(b.out), bind(c.out)}, tab, xh, pc, u32(max_tiles), {entries * a.rows, entries * b.rows, entries * c.rows});
+        record_matrix_path(MatrixPath::f16_mma);
+    } else if (integer) {
         uint32_t xpad = 0;
         const VkDescriptorBufferInfo xt = tile_twin(X, xcols * nin, nin, i8, xpad);
         const QTile t = qtile(live, max_tiles, nin, i8, narrow);

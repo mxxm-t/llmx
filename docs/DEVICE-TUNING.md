@@ -317,6 +317,28 @@ On two groups of two the share reads 17449 tokens 4.6 percent slower (29 slices 
 2049 tokens is level on both, decode level (98.8 to 99.0 on the layer split, 118.4 to 123.1 on the groups).
 The MI50 row keeps `prompt_rows_staged` 0, so its splits take what the base took; why the R9700 gains from the smaller pass and the MI50 loses is not measured.
 
+### Routed Q4_K tile on the R9700, measured 2026-12-13
+
+The routed expert products of Qwen4-35B-A3B Q4_K_M on the cooperative-matrix tile (`matmul_tile_m4_routed`) against main ba0aaef70's float tile, one R9700, Vulkan, AMD driver 26.11.2, f16, tok/s, medians of 5 rotated rounds with no build and no other run on the card; `bench --r 5` for the synthetic prompts, `generate` with 64 greedy tokens for the text.
+The variant is one program on the same main, by default and with `--numerics relaxed`, which alone runs the tile.
+
+| Cell, tokens | main [range] | layout control [range] | change | variant, default [range] | change | variant, `--numerics relaxed` [range] | change |
+|---|---|---|---|---|---|---|---|
+| synthetic 64 | 533 [529-538] | 532 [528-536] | -0.2% | 533 [527-535] | +0.0% | 922 [919-924] | +73.0% |
+| synthetic 128 | 903 [900-912] | 905 [898-917] | +0.2% | 901 [897-905] | -0.2% | 1594 [1587-1599] | +76.5% |
+| synthetic 256 | 1318 [1308-1329] | 1324 [1309-1334] | +0.4% | 1314 [1307-1319] | -0.3% | 2235 [2214-2244] | +69.5% |
+| synthetic 512 | 1820 [1808-1840] | 1830 [1809-1845] | +0.5% | 1817 [1809-1823] | -0.2% | 2877 [2856-2890] | +58.1% |
+| synthetic 2048 | 2226 [2209-2249] | 2236 [2209-2247] | +0.4% | 2222 [2211-2236] | -0.2% | 2940 [2915-2945] | +32.1% |
+| text, 2005 | 1937 [1925-2100] | 1946 [1942-2133] | +0.4% | 1944 [1934-2112] | +0.4% | 2543 [2524-2817] | +31.3% |
+| text, 16323 | 1793 [1786-1800] | 1801 [1795-1821] | +0.4% | 1795 [1791-1807] | +0.1% | 2280 [2254-2298] | +27.1% |
+| decode after text, 2005 | 124.9 [124.6-125.6] | 124.8 [123.3-125.2] | -0.1% | 125.3 [124.1-125.3] | +0.3% | 124.4 [123.9-125.3] | -0.4% |
+| decode after text, 16323 | 116.0 [115.9-116.8] | 116.1 [116.0-116.5] | +0.1% | 116.2 [101.8-116.4] | +0.2% | 116.3 [115.6-116.5] | +0.2% |
+
+The layout control is main with a branch that is never taken, so its column is the noise of the method.
+Other runs went on the second card during the rounds and builds between cells, never during one; the monitor saw a median of 0.2% of the CPU in other processes during a cell.
+In an earlier profile a 2048-row pass took 855 ms of device time against 1095; the routed Q4_K products are 124 ms of it, and 104 ms of float tile is left, the Q6_K downs.
+The driver reports 155 VGPRs, 26112 bytes of shared memory and no scratch for the routed build, against 162, 26112 and none for the dense one.
+
 ### Tile crossover on the R9700, measured 2026-11-29
 
 Two sweeps forced each kernel (`tile_from_*` patched to SIZE_MAX and to 1, not committed) and swept llmx-shape-bench at the prompt extent on the R9700 under the AMD Vulkan driver, two interleaved repeats, on Qwen3-0.6B (every product under 4096 inputs, narrow), Qwen3-8B and Qwen3.6-27B (wide).
@@ -1774,7 +1796,6 @@ A boundary is a constant of the code; nothing is timed at load, and no row names
 | `staged_f32` (`llmx_matmul_rows_staged_f32`) | width 2048, F32: at most 512 rows and at most 3072 outputs times rows; or at most 256 outputs and at least 65536 outputs times rows; or at least 257 outputs and at least 81920 outputs times rows | `llmx_matmul_rows_f32` | gfx906: 256x12 21.37 to 20.69 us and 256x13 21.87 to 21.96 us, 16x192 21.76 to 21.65 us and 16x224 23.79 to 24.39 us, 256x224 132.16 to 132.47 us and 256x256 147.47 to 145.19 us, 512x128 155.60 to 156.67 us and 512x160 188.57 to 183.85 us; Qwen4-35B-A3B Q8_0, two MI50s, tw2, int8, F32 rows+staged profile drops on both cards at P=128 (9.10 to 8.87 ms), P=269 (18.72 to 18.28 ms), P=512 (25.11 to 24.83 ms) and P=2048 (66.38 to 65.71 ms), generate pp269 1680.44 to 1691.45 tok/s median (+0.66%, 1679.12 to 1689.03 mean, control 1686.83) and pp1499 2945.24 to 2947.68 median (control 2942.74), bench pp512 2256.50 to 2256.31 median (2254.83 to 2256.57 mean, control 2252.93), greedy ids identical (`docs/STATUS.md`, staged F32 regime bounds) |
 | `staged_bf16` (`llmx_matmul_rows_staged_bf16`) | BF16 rows past the column builds: width at least 256 and at least 12 outputs; or width 2048 and fewer outputs | `llmx_matmul_rows_bf16` | gfx906: SenseNova-Loop-9B BF16, one MI50, f16, a 524-token prompt 116.02 to 138.55 tok/s (control 115.86), greedy ids identical (`docs/STATUS.md`, the 12x8 BF16 block); the box below 12 outputs was not timed alone |
 | `mat_tile` (`llmx_q4_k_tile16_mat`) | gfx1200 and gfx1201 (a wave of 32 lanes), Q4_K at 16-bit activations: every call the 16-bit tile takes, a group and a split call included | `llmx_q4_k_tile16` | gfx1201: `attn_output` 2048 x 4096 5225 to 824 us a call, the `qkv` group 12047 to 1952; Qwen4-35B-A3B Q4_K_M, one R9700, f16, a 2048-token prompt 1006.6 to 1830.9 tok/s and a 16323-token text 927.4 to 1589.1 (gfx12 matrix tile, below) |
-
 
 ## BF16 wide tile, BF16 prompt products on one MI50 (2026-11-27, INKVIS25, inkvis25/bf16-wide-tile on 3291c4ef)
 

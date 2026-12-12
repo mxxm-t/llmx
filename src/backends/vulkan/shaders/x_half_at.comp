@@ -1,0 +1,17 @@
+#version 450
+// The f16 copy of a routed call's input for the cooperative-matrix tile, a column an entry in expert order, so an expert's columns lie side by side (shaders/x_half.comp, shaders/moe_group.comp).
+#extension GL_EXT_shader_explicit_arithmetic_types_float16 : require
+#extension GL_EXT_shader_16bit_storage : require
+layout(local_size_x = 256) in;
+layout(push_constant) uniform P { uint nin4; uint entries; uint per; uint order0; uint start; } p;
+layout(set = 0, binding = 0) readonly buffer X4 { vec4 x4[]; };
+layout(set = 0, binding = 1) readonly buffer T { uint tab[]; };
+layout(set = 0, binding = 2) writeonly buffer H4 { f16vec4 h4[]; };
+void main() {
+    const uint i = p.start + gl_GlobalInvocationID.x, c = i / p.nin4;
+    if (c >= p.entries) return;
+    // Slots past the entries that have an expert hold no entry, and no chunk reads their column.
+    const uint e = min(tab[p.order0 + c], p.entries - 1u);
+    const vec4 v = x4[e / p.per * p.nin4 + (i - c * p.nin4)];
+    h4[i] = f16vec4(float16_t(v.x), float16_t(v.y), float16_t(v.z), float16_t(v.w));
+}

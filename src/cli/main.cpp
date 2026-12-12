@@ -2003,7 +2003,8 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "  --kernels K             default or generic: generic runs the generic kernels on every device in place\n"
             << "                          of its kernel set, the reference; both give the same bits (default: default)\n"
             << "  --numerics WHICH        exact or relaxed: exact (default) keeps the reference sum order bit for bit;\n"
-            << "                          relaxed enables reordered prompt tiles with their own frozen HF budget\n"
+            << "                          relaxed enables reordered prompt tiles with their own frozen HF budget and,\n"
+            << "                          on an R9700 under Vulkan, routed Q4_K prompts on the matrix unit\n"
             << "\nA count of tokens may end in k (1024) or m (1048576), as in 32k.\n";
     };
     if (command == "chat" || command == "generate") {

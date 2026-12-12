@@ -40,6 +40,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Drafting with `--cpu-moe` and a routing profile decodes 17 to 21% faster on Qwen3.8-Flash-Next ([lookup](docs/MOE-OFFLOAD.md#the-lookup)).
 - `generate` and `serve` choose draft depth, rests and round prices by one rule ([speculative](docs/SPECULATIVE.md)).
 - `--lookup-storage auto` puts lookup tables in host memory first, saving GPU memory ([usage](docs/USAGE.md#bounded-lookup-tables---lookup-storage)).
+- `--numerics relaxed` reads Qwen4-35B-A3B Q4_K_M prompts 27 to 31% faster on an R9700 under Vulkan ([tuning](docs/DEVICE-TUNING.md)).
 - Prompts on an R9700 under Vulkan read in passes of 2048 tokens, about 41% faster at 16k on one card ([device tuning](docs/DEVICE-TUNING.md)).
 - A layer split over two R9700s reads prompts in passes of 1024 rows, 16k prompts 2.5 to 4% faster ([device tuning](docs/DEVICE-TUNING.md)).
 - `serve` takes `--draft-max` up to 1023 as `generate` does, verifying a longer draft over several passes ([server drafts](docs/SERVER.md#drafts)).

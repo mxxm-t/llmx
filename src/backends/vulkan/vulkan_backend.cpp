@@ -1077,7 +1077,7 @@ public:
         return "f32";
     }
     const std::string& name() const { return dev_->caps.device; }
-    std::string identity() const override { return dev_->identity; }
+    std::string identity() const override { return dev_->identity + (relaxed_ ? "; relaxed numerics" : ""); }
     size_t prompt_rows(size_t width, size_t stages) const override {
         if (stages > 1 && dev_->profile.prompt_rows_staged) return dev_->profile.prompt_rows_staged;
         return width >= 4 && dev_->profile.prompt_rows_wide ? dev_->profile.prompt_rows_wide : dev_->profile.prompt_rows;
@@ -1925,6 +1925,8 @@ public:
     void external_ownership(const VkBufferMemoryBarrier* barriers, size_t count, bool acquire);
     void external_ownership(Buffer& buffer, size_t offset, size_t bytes, bool acquire);
     size_t decode_columns() const override;
+
+    void relaxed_numerics(bool on) override { relaxed_ = on; }
 
     // Barriers are left out while unordered, and one orders all of it against what follows once it ends.
     void unordered(bool on) override {
@@ -3347,10 +3349,11 @@ private:
     std::shared_ptr<VulkanBuffer> moe_count_; // the fused routed step's finished workgroups, zero between calls (shaders/moe_step_route.comp)
     std::shared_ptr<VulkanBuffer> expert_ids_;  // a cached step's round: each entry's slot, or none
     // The device's expert ring (cached_step, ExpertRing::of) and a pull's hold in device clock ticks.
+    bool relaxed_ = false;   // --numerics relaxed: routed Q4_K prompts may take the cooperative-matrix tile
     std::unique_ptr<ExpertRing> expert_ring_;
     static constexpr int kRingWaitMs = 2000;   // the longest a pull's hold waits for the reader, below the kernel driver's job timeout
     // The scratch buffers in one order, what passes of widths `w` grow each to, and the bytes the device takes for a buffer at the units probe_memory read.
-    static constexpr size_t kScratchBuffers = 13;
+    static constexpr size_t kScratchBuffers = 14;
     using ScratchSizes = std::array<size_t, kScratchBuffers>;
     ScratchSizes scratch_sizes(const PassWidths& w) const;
     std::shared_ptr<VulkanBuffer>* scratch_buffer(size_t i);

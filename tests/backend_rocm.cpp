@@ -3939,7 +3939,7 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
     // The fused mix runs on a 64-lane wave at int8 alone (hyper_mix's fit); other waves and the f16 class run the chain, which those calls must then launch.
     const bool wave64 = rocm_device(used[other ? 1 : 0]).caps.subgroup_size == 64;
     for (const Shape& sh : shapes)
-        for (size_t rows : {1, 2, 3, 4, 5, 8, 9, 13, 16, 64, 128, 129}) {
+        for (size_t rows : {1, 2, 3, 4, 5, 7, 8, 9, 13, 14, 15, 16, 64, 128, 129}) {
             const size_t width = sh.streams * sh.dim, nout = 64;
             const bool q8 = sh.type == quant::GGML_TYPE_Q8_0, fuses = wave64 && sh.dt == Dtype::int8 && (!q8 || (width / 32 % 2 == 0 && sh.low / 32 % 2 == 0));
             const std::vector<uint8_t> down = q8 ? q8_matrix(width, sh.low, 151) : typed_matrix(sh.type, width, sh.low, 151),
@@ -4372,6 +4372,85 @@ void hc_fallback() {
     require(!launched.count("llmx_hc_mix_q8c") && !launched.count("llmx_hc_mix8"), "hyper mix fallback: a grid past the resident blocks runs the chain");
     require(paths == std::map<std::string, size_t>{{"fallback hc_grid", 2}}, "hyper mix fallback: the record counts each fallback under its kind and no row, got" + (got.empty() ? std::string(" none") : got));
     std::cout << "backend-rocm: a hyper mix past the resident blocks runs the chain and the record counts the hc_grid fallback\n";
+}
+
+// llmx_hc_mix_q8c runs on 64 down blocks and 4 blocks an inject output within two blocks a compute unit, else 2 where they are resident, else on its looped grid, with the chain's bits on each (hyper_mix's bgrid).
+// The caps' compute units stand for the resident blocks, the device's own and then half of them, so one count of them must explain every grid a backend took.
+void hc_grids() {
+    if (rocm_device(used[0]).caps.subgroup_size != 64) {
+        std::cout << "backend-rocm: hyper mix grids skipped, no 64-lane wave\n";
+        return;
+    }
+    const size_t streams = 4, dim = 2048, low = 256, width = streams * dim, nout = 64;
+    const std::vector<uint8_t> down = q8_matrix(width, low, 171), up = q8_matrix(low, width, 172), head = q8_matrix(dim, nout, 173);
+    const std::vector<float> w = row_classes::values(width, 174), inj = row_classes::values(streams * width, 175);
+    size_t by_blocks[3] = {};
+    for (unsigned div : {1u, 2u}) {
+        BackendPtr t = make_rocm_backend(used[0]);
+        Backend& g = *t;
+        const size_t units = rocm_caps(g).compute_units = std::max<uint32_t>(1, rocm_caps(g).compute_units / div);
+        auto db = g.adopt(down.data(), down.size()), ub = g.adopt(up.data(), up.size()), hb = g.adopt(head.data(), head.size());
+        auto wb = g.adopt(w.data(), w.size() * 4), ib = g.adopt(inj.data(), inj.size() * 4);
+        // The resident blocks are at least every grid taken and less than every wider grid passed over.
+        size_t least = 0, most = SIZE_MAX;
+        for (size_t rows = 2; rows <= 15; ++rows)
+            for (bool fold : {false, true}) {
+                const std::vector<float> x = row_classes::values(rows * width, 176 + (unsigned)rows), blk = row_classes::values(rows * dim, 177), gin = row_classes::values(rows * streams, 178);
+                auto bb = g.adopt(blk.data(), blk.size() * 4), gb = g.adopt(gin.data(), gin.size() * 4);
+                struct Slots {
+                    BufferPtr x, out, normed, low, gates, injg;
+                };
+                const auto slots = [&] {
+                    return Slots{g.adopt(x.data(), x.size() * 4), g.alloc(rows * dim * 4), g.alloc(rows * width * 4), g.alloc(rows * low * 4), g.alloc(rows * width * 4), g.alloc(rows * streams * 4)};
+                };
+                Slots s[2] = {slots(), slots()};
+                BufferPtr y = g.alloc(nout * 4);
+                const RowRun generated[1] = {{rows, 1}};
+                const auto mix = [&](Slots& o) {
+                    return Backend::HyperMix{{wb.get(), 0}, {quant::GGML_TYPE_Q8_0, {db.get(), 0}}, {quant::GGML_TYPE_Q8_0, {ub.get(), 0}}, WeightView{quant::GGML_TYPE_F32, {ib.get(), 0}},
+                                             {o.normed.get(), 0}, {o.low.get(), 0}, {o.gates.get(), 0}, {o.injg.get(), 0}};
+                };
+                // A product in the 8-bit class first, so the producers write their twins as hyper_mix_bits has them.
+                g.matmul(WeightView{quant::GGML_TYPE_Q8_0, {hb.get(), 0}}, {s[0].x.get(), 0}, {y.get(), 0}, dim, nout, 1, {}, Dtype::int8);
+                if (fold) g.inject_streams({s[0].x.get(), 0}, {bb.get(), 0}, {gb.get(), 0}, rows, streams, dim);
+                g.Backend::hyper_mix({s[0].out.get(), 0}, {s[0].x.get(), 0}, mix(s[0]), rows, streams, dim, low, 1e-6f, {generated, 1}, Dtype::int8);
+                (void)rocm_take_launches(g);
+                (void)rocm_take_grids(g);
+                if (fold) g.inject_streams({s[1].x.get(), 0}, {bb.get(), 0}, {gb.get(), 0}, rows, streams, dim);
+                g.hyper_mix({s[1].out.get(), 0}, {s[1].x.get(), 0}, mix(s[1]), rows, streams, dim, low, 1e-6f, {generated, 1}, Dtype::int8);
+                const auto ran = rocm_take_launches(g);
+                const auto grids = rocm_take_grids(g);
+                const std::string at = std::to_string(rows) + " columns" + (fold ? " after an inject" : "") + ", compute units over " + std::to_string(div);
+                require(same(read(g, *s[0].x, rows * width), read(g, *s[1].x, rows * width)) && same(read(g, *s[0].out, rows * dim), read(g, *s[1].out, rows * dim)) &&
+                            same(read(g, *s[0].normed, rows * width), read(g, *s[1].normed, rows * width)) && same(read(g, *s[0].low, rows * low), read(g, *s[1].low, rows * low)) &&
+                            same(read(g, *s[0].gates, rows * width), read(g, *s[1].gates, rows * width)) && same(read(g, *s[0].injg, rows * streams), read(g, *s[1].injg, rows * streams)),
+                        "hyper mix grids: the mix has the chain's streams, outputs, normed streams, low rows, gates and inject gates, " + at);
+                if (!ran.count("llmx_hc_mix_q8c")) {
+                    most = std::min<size_t>(most, 71);
+                    continue;
+                }
+                const size_t got = grids.count("llmx_hc_mix_q8c") ? grids.at("llmx_hc_mix_q8c") : 0, part = streams * rows, base = (low + 3) / 4;
+                // With half the units the one-column join's grid is not resident, so the inject before the mix may launch on its own.
+                require(ran.at("llmx_hc_mix_q8c") == 1 && (!fold || div > 1 || !ran.count("llmx_inject_streams")), "hyper mix grids: the mix is one llmx_hc_mix_q8c launch that takes its inject, " + at);
+                least = std::max(least, got);
+                const bool four = base + 4 * part <= 2 * units;
+                if (got == base + 4 * part) {
+                    ++by_blocks[0];
+                    require(four, "hyper mix grids: 4 blocks an output stay within two blocks a compute unit, " + at + ", got " + std::to_string(got));
+                } else if (got == base + 2 * part) {
+                    ++by_blocks[1];
+                    if (four) most = std::min(most, base + 4 * part - 1);
+                } else {
+                    ++by_blocks[2];
+                    require(got >= base + 2 * streams && got <= base + part, "hyper mix grids: a looped grid is between the two-column grid and a block an output, " + at + ", got " + std::to_string(got));
+                    most = std::min(most, got < base + part ? got : base + 2 * part - 1);
+                }
+            }
+        require(least <= most, "hyper mix grids: each launch takes 4 blocks an output within two blocks a compute unit, else 2 where resident, else the looped grid; compute units over " + std::to_string(div) + " ran a grid of " +
+                                   std::to_string(least) + " and passed over one of " + std::to_string(most == SIZE_MAX ? 0 : most + 1));
+    }
+    std::cout << "backend-rocm: llmx_hc_mix_q8c grids follow the resident blocks with the chain's bits: " << by_blocks[0] << " launches on 4 blocks an output, " << by_blocks[1] << " on 2, " << by_blocks[2]
+              << " looped\n";
 }
 
 decltype(HipFn::hipModuleLoadData) real_load = nullptr;
@@ -9013,6 +9092,11 @@ int main(int argc, char** argv) {
         }
         // `collective` runs only the tensor group's collective checks over every visible device.
         // `hc_entry` runs only llmx_hc_entry's and llmx_hc_join_q8's checks, on one device and on a pair where two are visible.
+        if (argc > 1 && std::string(argv[1]) == "hc_grids") {
+            hc_grids();
+            std::cout << (failures ? "backend-rocm hc_grids: FAIL\n" : "backend-rocm hc_grids: PASS\n");
+            return failures ? 1 : 0;
+        }
         if (argc > 1 && std::string(argv[1]) == "hc_entry") {
             hc_entry();
             hc_join_q8();
@@ -9187,6 +9271,7 @@ int main(int argc, char** argv) {
             barrier_arming();
             barrier_deadline();
             hc_fallback();
+            hc_grids();
             moe_step_bits(*g);
             for (size_t rows : {size_t(1), size_t(3)}) expert_look_bits(*g, rows);
             moe_rows_bits(*g);
@@ -9296,6 +9381,7 @@ int main(int argc, char** argv) {
         barrier_arming();
         barrier_deadline();
         hc_fallback();
+        hc_grids();
         moe_step_bits(*g);
         for (size_t rows : {size_t(1), size_t(3)}) expert_look_bits(*g, rows);
         moe_route_bf16(*g);

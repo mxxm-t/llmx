@@ -5250,6 +5250,14 @@ public:
         std::fill(std::begin(launched_), std::end(launched_), size_t(0));
         return m;
     }
+    // The widest grid of each kernel launched since the last reading, by name.
+    std::map<std::string, unsigned> take_grids() {
+        std::map<std::string, unsigned> m;
+        for (size_t k = 0; k < kKernels; ++k)
+            if (grids_[k]) m[kKernelNames[k]] = grids_[k];
+        std::fill(std::begin(grids_), std::end(grids_), 0u);
+        return m;
+    }
     // The plan's rows that took a call since the last reading, by rule id, and their counts.
     std::map<std::string, size_t> take_rules() {
         std::map<std::string, size_t> m;
@@ -7712,6 +7720,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         if (k < kRows16x1 && k != kQ4KTile8Gfx906 && k != kQ4KTTile8Gfx906) forget_twins();
         issue(kernels_[k], gx, gy, gz, threads, args, kKernelNames[k], shared, alone || positional(k), rule_of(k, rule));
         ++launched_[k];
+        grids_[k] = std::max(grids_[k], gx);
     }
     // Kernels whose arguments or grid follow the decode position: a ring slot, the count of pooled groups or the first row an index pool writes, so no two tokens' runs share an exec (docs/src/backends-gpu.md, Runs).
     static constexpr bool positional(Kernel k) {
@@ -8425,6 +8434,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     uint64_t gated_ = 0;
     std::vector<typename Api::Event> timed_events_;   // their start and end events, two an op
     size_t launched_[kKernels] = {};   // launches of each kernel since rocm_take_launches last read them
+    unsigned grids_[kKernels] = {};    // the widest grid of each kernel that launch() issued since rocm_take_grids last read them
     std::string route_only_;   // rocm_route_only's filter of the routed tile builds, empty for all of them
     std::chrono::microseconds delay_{0};   // delay_launches' sleep before each timed launch
     std::mutex failed_mu_;

@@ -21,6 +21,8 @@ BackendPtr make_rocm_backend(int device, bool diagnostics = false);
 
 // The kernels a ROCm backend launched since the last reading, by name, and how often: the witness of which build, tile or exact kernel ran.
 std::map<std::string, size_t> rocm_take_launches(Backend& backend);
+// The widest grid, in workgroups along x, of each kernel a ROCm backend launched since the last reading, by name: the witness of how many blocks a persistent kernel ran on.
+std::map<std::string, unsigned> rocm_take_grids(Backend& backend);
 // The kernel plan's rows that took a call on a ROCm backend since the last reading, by rule id (an op's name and the row's place in its table, as repack:0), and how often.
 std::map<std::string, size_t> rocm_take_rules(Backend& backend);
 // The paths a ROCm backend ran since the last reading (GpuBackend::take_paths): each plan row's launches by rule id and kernel, as "hyper_mix:1 llmx_hc_mix_q8c", and each kind of fallback, as "fallback hc_grid".

@@ -165,6 +165,7 @@ using RocmBackend = GpuBackend<HipApi>;
 BackendPtr make_rocm_backend(int device, bool diagnostics) { return std::make_shared<RocmBackend>(device, diagnostics); }
 
 std::map<std::string, size_t> rocm_take_launches(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_launches(); }
+std::map<std::string, unsigned> rocm_take_grids(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_grids(); }
 std::map<std::string, size_t> rocm_take_rules(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_rules(); }
 std::map<std::string, size_t> rocm_take_paths(Backend& backend) { return dynamic_cast<RocmBackend&>(backend).take_paths(); }
 gpu_plan::Choice rocm_row_of(gpu_plan::Op op, const gpu_plan::Call& call) { return RocmBackend::row_of(op, call); }

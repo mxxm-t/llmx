@@ -1849,3 +1849,41 @@ The plan's target of 45 us for 4 rows is not met: 51.41 us measured.
 A first build with a runtime stream count in the mix loop lost at one row (31.50 us), and a build holding 3 up rows a thread spilled 13 to 17 vector registers with 56 to 72 bytes of scratch; 2 held up rows removed both.
 On gfx906 the builds keep 16 and 14 scalar registers in vector lanes (110 and 114 VGPRs, no scratch) and on gfx942 9 and 8 (111 and 115 VGPRs), not yet removed.
 In the model, Qwen3.8-Flash-Next UD-Q4_K_XL on four MI50s at int8 and tensor width 2, serving 4 requests decodes at 243.75 tok/s against main's 237.15 (+2.8%) and a layout control's 239.15 (+1.9%), median of 3 rotated rounds; one request is level (`docs/STATUS.md`, Multi-row hyper-connection entry).
+
+## Fused mHC pre step on MI50s: no model gain (2026-12-12, perf/hc-pre-fused on 55ef9fc28, not landed)
+
+On the branch, which did not land, `llmx_hc_pre_row` runs one generated row's mHC pre step of DeepSeek-V4.1-Flash, the F32 mixes product and `hc_coeffs_collapse`, in one launch of 26 blocks of 256 lanes, with the pair's bits.
+What worked: the mixes as 256 chains a block that the last block to take a ticket folds, the coefficients on one wave with lane permutes for the Sinkhorn sums, and the collapse on 256 lanes at 10 channels a lane a round.
+One MI50, us a step, medians of 9 rotated rounds of a graph of 100 dependent steps, with main's pair and the fused kernel loaded from the builds' own `f32.hipfb` and the other collapse widths from a copy of the same body.
+A cold cell reads 64 MiB between steps and includes that read, which alone takes 84.0 to 88.0 us over its two arms; every output and the twin planes have the pair's bits in every cell.
+
+| Cell | main's pair | 20 a lane | 10 a lane (the build) | 5 a lane |
+|---|---|---|---|---|
+| warm, no twin | 28.22 | 13.00 | 12.80 | not run |
+| warm, int8 twin | 28.11 | 25.03 | 22.12 | 23.67 |
+| warm, int8 twin and half sums | 28.12 | 28.86 | 25.82 | not run |
+| cold, int8 twin | 116.11 | 118.64 | 107.25 | 109.23 |
+| cold, int8 twin, code prefetch | not run | 111.64 | 107.20 | 109.37 |
+
+With the int8 twin the build is 21% faster than the pair warm and 8.9 us a step faster cold, about 29% of the pair's 28 to 32 us above the read.
+Controls: the pair twice gives 28.11 and 28.12, the changed module's own pair 28.17 warm and 116.52 cold, and a copy of the 10-a-lane body at another address 22.37 warm and 107.30 cold.
+Rejected: 20 channels a lane, the first build (45420 bytes of code), which as the product's kernel ran 25.33 warm but 122.88 cold against the pair's 116.56 in the same run, the loss a 256-lane collapse of that width had in the model before.
+A code prefetch brings 20 a lane to 111.64 cold, still behind 10 a lane without one, and changes nothing at 10 (107.20 against 107.25), so the build has none; 5 a lane is slower than 10 warm and cold.
+Not removed: the twin costs the fused kernel 9.3 us (12.80 to 22.12) against 5.3 us in main's 1024-lane collapse alone (11.46 to 16.71), so with the twin on the 256-lane collapse block is the launch's longest part.
+The microbenchmark's pair was not calibrated against its time in the model, so the model figures below decide.
+Compiled code of `llmx_hc_pre_row`: 25588 bytes, 165 VGPRs and 54 SGPRs on gfx906, 27180 bytes, 164 and 70 on gfx942, no scratch and no spill on either, against main's `llmx_hc_coeffs_collapse` at 24424 bytes and `llmx_matmul_f32` at 1968 on gfx906; a copy at 5 a lane is 16652 bytes.
+In the model the fused launch gives no gain outside the layout band, so the branch does not land.
+DeepSeek-V4.1-Flash MXFP4 on ten MI50s at int8, tensor width 2, a 24k cache and lookup storage in a file, `generate` greedy, median tok/s of 3 rounds rotated over main, the change (6ccf0fcc1, the branch's source) and a layout control, the change with its plan row taking no call (c07365124), all three built the same way from their commits:
+
+| Cell | main 55ef9fc28 | layout control | change | vs main | vs control |
+|---|---|---|---|---|---|
+| decode after the 1793-token prompt, 256 tokens | 34.70 | 35.10 | 35.04 | +1.0% | -0.2% |
+| decode after the 15448-token prompt, 128 tokens | 32.12 | 32.46 | 32.35 | +0.7% | -0.3% |
+
+The three decode samples are 34.49, 34.70 and 35.09 for main, 35.10, 35.09 and 35.19 for the control and 34.65, 35.04 and 35.13 for the change after the short prompt, and 32.05, 32.12 and 32.56, 32.46, 32.34 and 32.67, and 32.35, 32.16 and 32.62 after the long one.
+The control, whose module holds the kernel and whose host never launches it, is 1.1 to 1.2% faster than main, more than the change is, so the change's gain over main is code layout.
+The greedy output is identical in all 9 runs of each prompt, and `bench --profile` shows `llmx_hc_pre_row` in the decode phase of every card for the change and in none for the control.
+That profile gives the kernel time of the step: 6.0 ms a card over 8 tokens for `llmx_hc_pre_row` against 6.7 ms for the control's `llmx_hc_coeffs_collapse` and `llmx_matmul_f32`, 1.3% of the cards' device time (576.7 against 584.2 ms), and 128 fewer dispatches a card.
+What the implementation lacked, not yet tested: the saving is 1.3% of the cards' kernel time and did not reach the token rate, so either the step is not on the pass's critical path at this layout or the held product costs the host what the launch saves (`pend_mix` runs `materialize` once more a sublayer); the twin's 9.3 us in the 256-lane collapse block is the other half of the launch.
+Prefill is not compared: prompts run the pair in every arm, and the first cells of the round read the weights cold (675 tok/s for main's first short prompt against 1107 and 1109 after).
+Other llmx jobs did not run on the ten cards during the round; the load average was 7.3 to 14.6, median 8.9.

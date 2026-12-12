@@ -17,6 +17,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- Multi-view sparse-KV decode batches all fitting views into one `llmx_kv_index_all` launch with 16-byte stores ([GPU backend](docs/src/backends-gpu.md)).
 - Qwen3.8-Flash-Next serving 4 requests decodes 3% faster on four MI50s, with the same bits ([GPU backends](docs/src/backends-gpu.md)).
 - Multi-device `--n-cpu-moe` splits balance on-card expert layers, freeing room on binding devices ([split](docs/src/model-layer_split.md)).
 - A routing profile makes `--n-cpu-moe` give the tokens of no CPU layer, as its experts run on the cards ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).

@@ -1,5 +1,27 @@
 # llmx - Development Status
 
+## Batched multi-view llmx_kv_index_all with 16-byte stores (2026-12-12, branch perf/kv-index-all-batch on main 55ef9fc28)
+
+- **Goal:** cut per-view `llmx_kv_index_all` launch overhead in multi-sequence sparse-KV decode (80 launches a pass at 8 views on Qwen4-35B-A3B).
+- **Done:** `llmx_kv_index_all` (`src/backends/gpu/kernels/f32.gpu`) takes a `{out_row, visible, skip}` descriptor table in `pass_arg` and writes aligned rows with `uint4` (16-byte) stores, and `kv_index` (`src/backends/gpu/backend_core.hpp`) batches all fitting rows across views into one `llmx_kv_index_all` launch per layer (deduplicating the descriptor table across layers in a pass and keeping cached decode HIP graphs intact).
+  Failing test first (`tests/kv_selection.cpp`, `docs/TESTS.md`): `identity_rows` expects `llmx_kv_index_all` to run once across multi-view calls with multiple fitting views; it fails on base `2383d111d` (`llmx_kv_index_all ran 2 times, not 1` on `rocm:0`).
+- **Gates:** built and timed on base `2383d111d` (code-identical in `kv_index` and `llmx_kv_index_all` after rebase onto `55ef9fc28`; clean non-dirty ROCm binaries: base `0.3.0+g2383d111df39` sha `43b1a1e5`, same-file `f32.gpu`+`backend_core.hpp` layout control `0.3.0+g51ba24884033` sha `178df4c1`, candidate `0.3.0+g4910f4a5189c` sha `5891ab69`):
+  - `llmx-kv-selection-test`: PASS on `rocm:0` (`2,175,492` checks) and `cpu` (`1,584,090` checks).
+  - `rocm-isa` (`gfx906;gfx942`): PASS (`1/1`); `dead-code`: PASS; `docs`: PASS (`0` findings, `53` planted faults).
+  - `--profile` (`Qwen4-35B-A3B-Q8_0`, 2 MI50s, `tw2 int8`): `llmx_kv_index_all` drops `4.37 ms` (54.52 tok) -> `0.61 ms` (61.71 tok) at `x8` (**8.1x faster/tok**, `-70` launches/pass) and `2.39 ms` -> `0.63 ms` at `x4` (**4.0x faster/tok**, `-30` launches/pass).
+  - Timing: `Qwen4-35B-A3B-Q8_0` on two MI50s (`tw2 int8 --lookup-storage device`), timing lane 0 (`4` CPUs), 3 rotated rounds (`M/C/B`, `C/B/M`, `B/M/C`, load `7.5-15.2`), **117/117** greedy serve responses bit-exact across all arms and rounds:
+
+  | metric | M med (`r1/r2/r3`) | C med (`r1/r2/r3`) | B med (`r1/r2/r3`) | B vs M | B vs C |
+  |---|---|---|---|---|---|
+  | `bench s1 tg64` (tok/s) | `157.61` (`157.82/157.51/157.61`) | `157.69` (`157.84/157.69/157.62`) | `157.68` (`157.75/157.59/157.68`) | `+0.04%` | `-0.01%` |
+  | `bench x4 tg64` (tok/s) | `414.72` (`414.72/414.71/414.75`) | `416.64` (`416.75/416.40/416.64`) | `418.00` (`418.03/418.00/417.98`) | `+0.79%` | `+0.33%` |
+  | `bench x8 tg64` (tok/s) | `553.82` (`553.55/553.89/553.82`) | `552.59` (`552.59/552.52/557.44`) | `561.22` (`561.22/561.01/561.52`) | `+1.34%` | `+1.56%` |
+  | `serve c1` (tok/s) | `143.31` (`142.76/143.35/143.31`) | `143.38` (`143.06/143.38/143.58`) | `143.26` (`143.23/143.26/143.34`) | `-0.04%` | `-0.08%` |
+  | `serve c4` (tok/s) | `287.98` (`288.26/287.85/287.98`) | `288.56` (`288.56/295.35/287.22`) | `287.83` (`287.42/287.83/288.14`) | `-0.05%` | `-0.25%` |
+  | `serve c8` (tok/s) | `350.75` (`349.58/350.75/365.37`) | `355.12` (`355.12/363.41/354.97`) | `354.45` (`354.74/354.45/354.08`) | `+1.05%` | `-0.19%` |
+
+- **Left:** land. Follow-up: batch `llmx_kv_index_pool` and long-context `llmx_kv_index_select` across views for multi-sequence decode past `whole`.
+
 ## Optimize file-backed WeightRows reads and overlap drafter seed lookup prefetch (2026-12-11, branch perf/lookup-host-file-io on main ec49c9239)
 
 - **Goal:** improve `--lookup-storage file` decode and speculative throughput (and verify `--lookup-storage host` parity against `device`) on Qwen4-35B-A3B Q8_0 (`2x MI50`, `--tensor-width 2 --dtype int8`).

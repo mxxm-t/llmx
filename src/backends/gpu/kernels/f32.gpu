@@ -6757,9 +6757,23 @@ extern "C" __global__ void llmx_kv_index_select(const float* scores, unsigned* i
 }
 
 // A block a row that takes every group it sees: llmx_kv_index_select's ids for such a row, its visible positions from `skip` in order and UINT32_MAX to `stride`.
-extern "C" __global__ void llmx_kv_index_all(unsigned* ids, const unsigned* hist, unsigned stride, unsigned skip) {
-    const unsigned r = blockIdx.x, visible = *hist + r + 1u;
-    unsigned* out = ids + (unsigned long long)r * stride;
+// Fills every fitting row across all views of a kv_index call in one launch: rows holds {out_row, visible, skip} per block.
+extern "C" __global__ void llmx_kv_index_all(unsigned* ids, const unsigned* rows, unsigned stride) {
+    const unsigned b = blockIdx.x;
+    const unsigned row = rows[3u * b + 0u], visible = rows[3u * b + 1u], skip = rows[3u * b + 2u];
+    unsigned* out = ids + (unsigned long long)row * stride;
+    if ((stride & 3u) == 0u && (((unsigned long long)out & 15ull) == 0ull)) {
+        uint4* out4 = (uint4*)out;
+        const unsigned s4 = stride >> 2;
+        for (unsigned i = threadIdx.x; i < s4; i += kThreads) {
+            const unsigned p = skip + (i << 2);
+            out4[i] = make_uint4(p + 0u < visible ? p + 0u : 0xffffffffu,
+                                 p + 1u < visible ? p + 1u : 0xffffffffu,
+                                 p + 2u < visible ? p + 2u : 0xffffffffu,
+                                 p + 3u < visible ? p + 3u : 0xffffffffu);
+        }
+        return;
+    }
     for (unsigned i = threadIdx.x; i < stride; i += kThreads) out[i] = skip + i < visible ? skip + i : 0xffffffffu;
 }
 

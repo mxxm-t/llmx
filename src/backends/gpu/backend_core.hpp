@@ -4706,6 +4706,24 @@ public:
         const size_t state_bytes = select_state_bytes(most_slices);
         if (most_slices && (!select_state_ || select_state_->size() < state_bytes)) select_state_ = alloc(state_bytes, Memory::device);
         unsigned* state = most_slices ? (unsigned*)f32(Slice{select_state_.get(), 0}) : nullptr;
+        const size_t whole = index.whole();
+        std::vector<unsigned> all_rows;
+        for (size_t vi = 0; vi < n_views; ++vi) {
+            const KVView& v = views[vi];
+            if (!v.nq) continue;
+            const size_t taken = whole + v.first > v.length ? std::min(v.nq, whole + v.first - v.length) : 0;
+            for (size_t r = 0; r < taken; ++r) {
+                all_rows.push_back(u32(c.row0[vi] + r));
+                all_rows.push_back(u32(v.length + r + 1));
+                all_rows.push_back(u32(v.first));
+            }
+        }
+        // Every fitting row across all views takes its visible positions in order in one launch; pass_arg deduplicates the descriptor table across layers in a pass.
+        if (!all_rows.empty()) {
+            const unsigned* rp = (const unsigned*)pass_arg(all_rows.data(), all_rows.size() * sizeof(unsigned));
+            const Args args(out, rp, ostride);
+            launch(kKvIndexAll, u32(all_rows.size() / 3), 1, args);
+        }
         for (size_t vi = 0; vi < n_views; ++vi) {
             const KVView& v = views[vi];
             if (!v.nq) continue;
@@ -4714,15 +4732,7 @@ public:
             const bool wide = count >= dev_.profile.select_wide_from;
             unsigned groups = u32(count), skip = u32(v.first), slices = u32((count + kSelectSlice - 1) / kSelectSlice);
             const int* blocks = c.blocks + c.first[vi];
-            // A row that sees at most `whole` tokens takes every group, so its ids are its visible positions in order, all such rows from one launch.
-            const size_t whole = index.whole();
             const size_t taken = whole + v.first > v.length ? std::min(v.nq, whole + v.first - v.length) : 0;
-            if (taken) {
-                const unsigned hist = u32(v.length);
-                const unsigned* hp = (const unsigned*)pass_arg(&hist, sizeof hist);
-                const Args args(out + c.row0[vi] * stride, hp, ostride, skip);
-                launch(kKvIndexAll, u32(taken), 1, args);
-            }
             // The scores of as many rows as the score buffer holds in one launch (score_rows), then their selections 16 rows a launch.
             const size_t chunk = score_rows(v.nq - taken, count);
             for (size_t part = taken; part < v.nq; part += chunk) {

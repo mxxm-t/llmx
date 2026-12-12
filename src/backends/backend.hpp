@@ -307,6 +307,8 @@ struct ExpertSlots {
     Slice state;
     std::weak_ptr<Buffer> state_owner;  // the state's buffer, at offset 0, which the ring zeroes on a fault while it lives
     size_t slots = 0, n_expert = 0;
+    // The share of the layer's picks its slots are expected to hold: a routing profile's picks of the experts in slots from the load, else the slots of the experts.
+    double cover = 0;
     // The state's words, its one layout: the step clock, map[n_expert] (slot + 1, 0 none), owner[slots] (expert + 1, 0 none), age[slots], the counts, then flags[n_expert].
     // The counts are the picked experts found in slots, the experts the waves pulled and each ring half's last wave's pulls, which its pull reads from device memory; faults and unplaced experts are the ring's (ExpertRing::faulted).
     size_t owner_at() const { return 1 + n_expert; }
@@ -326,6 +328,8 @@ struct ExpertSlots {
     struct RingCounts {
         std::atomic<uint64_t> waves{0}, wait_ns{0}, read_ns{0}, bytes{0};
         std::atomic<uint64_t> one_steps{0}, one_pulled{0}, one_read_ns{0};
+        // The steps the lookup served from slots with the fused kernels, and those it gave back to the cache's step.
+        std::atomic<uint64_t> look_steps{0}, look_back{0};
     };
     RingCounts* counts = nullptr;
     // Experts read from a file are read in pieces of this many bytes over a pool, by the ring's reader and the CPU's read_experts.

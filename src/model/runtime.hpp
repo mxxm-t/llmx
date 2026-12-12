@@ -82,6 +82,8 @@ struct Placement {
     // By layer, the experts its slots hold from the load, most picked first by a routing profile (expert_homes, model/place.hpp), and the share of the profile's picks they hold; empty starts the slots empty.
     std::vector<std::vector<uint32_t>> homes;
     double home_picks = 0;
+    // By layer, the share of the layer's own profile picks its homes hold; empty without a profile.
+    std::vector<double> home_cover;
     // A tensor split (docs/TENSOR-SPLIT.md): each device named above is the first member of a group of `width` consecutive backends that run its roles together, each member its shard of every split role; 1 is one device a name.
     size_t width = 1;
 };
@@ -1054,19 +1056,19 @@ public:
     }
 
     // The device expert caches' counts over the model's life on stderr (Placement::expert_slots), a line a layer and one for all: picked experts a step found in slots and experts its waves pulled.
-    // Beside them the ring's counts (ExpertSlots::RingCounts): waves, the reader's wait for a wave to retire, its reads and their bytes, then one-row steps' pulls a step and reads a step, the device's hold on them.
+    // Beside them the ring's counts (ExpertSlots::RingCounts): waves, the reader's wait for a wave to retire, its reads and their bytes, then one-row steps' pulls and reads a step and the steps the lookup found in slots or gave back.
     void expert_cache_report() noexcept {
         try {
             struct Sum {
-                uint64_t hits = 0, misses = 0, waves = 0, wait = 0, read = 0, bytes = 0, steps = 0, pulled = 0, held = 0;
+                uint64_t hits = 0, misses = 0, waves = 0, wait = 0, read = 0, bytes = 0, steps = 0, pulled = 0, held = 0, look = 0, back = 0;
             } all;
             size_t slots = 0;
             const auto line = [](const std::string& what, size_t slots, const Sum& s, uint64_t steps) {
                 std::fprintf(stderr, "expert cache%s: %zu slots, %llu picked experts in slots, %llu pulled, hit rate %.1f%%, %llu waves, %.1f ms waiting for waves, %.1f ms reading %.1f MiB, "
-                             "%llu one-row steps, %.2f pulled a step, %.1f ms reading for them, %.3f ms a step\n",
+                             "%llu one-row steps, %.2f pulled a step, %.1f ms reading for them, %.3f ms a step, %llu steps the lookup found in slots, %llu it gave back\n",
                              what.c_str(), slots, (unsigned long long)s.hits, (unsigned long long)s.misses, s.hits + s.misses ? 100.0 * double(s.hits) / double(s.hits + s.misses) : 0.0,
                              (unsigned long long)s.waves, double(s.wait) * 1e-6, double(s.read) * 1e-6, double(s.bytes) / double(1 << 20), (unsigned long long)steps,
-                             steps ? double(s.pulled) / double(steps) : 0.0, double(s.held) * 1e-6, steps ? double(s.held) * 1e-6 / double(steps) : 0.0);
+                             steps ? double(s.pulled) / double(steps) : 0.0, double(s.held) * 1e-6, steps ? double(s.held) * 1e-6 / double(steps) : 0.0, (unsigned long long)s.look, (unsigned long long)s.back);
             };
             for (size_t l = 0; l < caches_.size(); ++l) {
                 if (caches_[l].row.empty()) continue;
@@ -1074,11 +1076,11 @@ public:
                 uint32_t counts[2] = {};
                 devices_[(size_t)stream_device_[l]]->b->read(*c.state.buffer, c.counts_at() * sizeof(uint32_t), counts, sizeof(counts));
                 const backend::ExpertSlots::RingCounts& r = *caches_[l].counts;
-                const Sum s{counts[0], counts[1], r.waves.load(), r.wait_ns.load(), r.read_ns.load(), r.bytes.load(), r.one_steps.load(), r.one_pulled.load(), r.one_read_ns.load()};
+                const Sum s{counts[0], counts[1], r.waves.load(), r.wait_ns.load(), r.read_ns.load(), r.bytes.load(), r.one_steps.load(), r.one_pulled.load(), r.one_read_ns.load(), r.look_steps.load(), r.look_back.load()};
                 if (s.hits + s.misses) line(" layer " + std::to_string(l), c.slots, s, s.steps);
                 slots += c.slots;
                 all.hits += s.hits, all.misses += s.misses, all.waves += s.waves, all.wait += s.wait, all.read += s.read, all.bytes += s.bytes;
-                all.steps = std::max(all.steps, s.steps), all.pulled += s.pulled, all.held += s.held;
+                all.steps = std::max(all.steps, s.steps), all.pulled += s.pulled, all.held += s.held, all.look += s.look, all.back += s.back;
             }
             // For all layers a one-row step is a token: the most steps any layer took.
             if (all.hits + all.misses) line("", slots, all, all.steps);
@@ -2150,6 +2152,7 @@ private:
             // The state starts with the layer's homes in its first slots, their bytes copied from the host stacks, and empty past them.
             std::vector<uint32_t> words(c.slots.words(), 0);
             const size_t homes = l < place_.homes.size() ? std::min(place_.homes[l].size(), slots) : 0;
+            c.slots.cover = l < place_.home_cover.size() && homes ? place_.home_cover[l] : double(slots) / double(n_expert);
             for (size_t s = 0; s < homes; ++s) {
                 const uint32_t e = place_.homes[l][s];
                 if (e >= n_expert || words[1 + e]) throw std::runtime_error("expert homes: layer " + std::to_string(l) + " names an expert twice or one it has not");

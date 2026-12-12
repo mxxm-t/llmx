@@ -750,10 +750,13 @@ inline std::vector<size_t> cached_slots(const ModelWeights& weights, const Model
 
 // The experts each cached layer's slots hold from the load (Placement::homes), most picked first, where the request carries a routing profile's picks; nothing without one.
 // A device's slots, which cached_slots spread evenly, go to its layers' most picked experts instead, a slot a layer at the least, so `slots` changes with them; `share` takes the picks the homes hold of all the profile's.
-inline std::vector<std::vector<uint32_t>> expert_homes(const PlacementRequest& request, const LayerSplit& split, std::vector<size_t>& slots, double& share) {
+inline std::vector<std::vector<uint32_t>> expert_homes(const PlacementRequest& request, const LayerSplit& split, std::vector<size_t>& slots, double& share, std::vector<double>& cover) {
     std::vector<std::vector<uint32_t>> homes;
+    cover.clear();
     if (request.expert_picks.empty()) return homes;
     homes.resize(slots.size());
+    cover.resize(slots.size(), 0.0);
+    std::vector<uint64_t> layer_all(slots.size(), 0);
     struct Pick {
         uint32_t count;
         size_t layer;
@@ -779,12 +782,15 @@ inline std::vector<std::vector<uint32_t>> expert_homes(const PlacementRequest& r
             if (!taken[i]) taken[i] = 1, ++slots[ranked[i].layer], --left;
         for (size_t i = 0; i < ranked.size(); ++i) {
             all += ranked[i].count;
+            layer_all[ranked[i].layer] += ranked[i].count;
             if (!taken[i]) continue;
             held += ranked[i].count;
+            cover[ranked[i].layer] += (double)ranked[i].count;
             homes[ranked[i].layer].push_back(ranked[i].expert);
         }
     }
     share = all ? (double)held / (double)all : 0.0;
+    for (size_t l = 0; l < cover.size(); ++l) cover[l] = layer_all[l] ? cover[l] / (double)layer_all[l] : 0.0;
     return homes;
 }
 
@@ -1626,7 +1632,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 for (size_t d = 0; d < backends.size(); ++d)
                     if (!backends[d]->caches_experts()) throw std::runtime_error("--expert-cache: the device has no expert cache; it runs on a Vulkan, ROCm or CUDA device");
                 place.expert_slots = cached_slots(weights, plan, request, *split, group_budgets(budgets, request.width, sum_width(plan)));
-                place.homes = expert_homes(request, *split, place.expert_slots, place.home_picks);
+                place.homes = expert_homes(request, *split, place.expert_slots, place.home_picks, place.home_cover);
             }
         }
     } else if (!experts_host) {
@@ -1654,7 +1660,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                                                   request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt, reply_rows(request),
                                                   request.rounds, one_sequence(request));
             place.expert_slots = cached_slots(weights, plan, request, split, one);
-            place.homes = expert_homes(request, split, place.expert_slots, place.home_picks);
+            place.homes = expert_homes(request, split, place.expert_slots, place.home_picks, place.home_cover);
         }
         placed.placement = std::move(place);
     }

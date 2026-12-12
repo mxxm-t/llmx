@@ -10095,6 +10095,32 @@ extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* faul
     for (unsigned long long i = first + threadIdx.x; i < last; i += kThreads) st.dst[y][to + i] = st.ring[y][from + i];
 }
 
+// A one-row step's lookup in place of its waves, one block: each entry's slot, or none, for the products, and the step's output copied aside for a step that is given back.
+// One store gives the host the step's number above the count of entries without a slot; a step with none is the cache's step, so the clock advances and its slots take it as their age (llmx_expert_mark).
+extern "C" __global__ void llmx_expert_look(const unsigned* ids, unsigned* out, unsigned* state, unsigned long long* hand, const float* y, float* save, unsigned entries, unsigned n_expert, unsigned width,
+                                            unsigned seq, unsigned age, unsigned counts) {
+    __shared__ unsigned miss_s, clock_s;
+    const unsigned t = threadIdx.x;
+    if (t == 0) miss_s = 0;
+    __syncthreads();
+    unsigned miss = 0;
+    for (unsigned j = t; j < entries; j += kThreads) {
+        const unsigned e = ids[j], s = e < n_expert ? state[1 + e] : 0u;
+        out[j] = s ? s - 1 : kNoExpert;
+        miss += e < n_expert && !s ? 1u : 0u;
+    }
+    for (unsigned i = t; i < width; i += kThreads) save[i] = y[i];
+    if (miss) atomicAdd(&miss_s, miss);
+    __syncthreads();
+    if (t == 0) *hand = (unsigned long long)seq << 32 | miss_s;
+    if (miss_s) return;
+    if (t == 0) clock_s = state[0] = state[0] + 1;
+    __syncthreads();
+    unsigned hits = 0;
+    for (unsigned j = t; j < entries; j += kThreads)
+        if (out[j] != kNoExpert) state[age + out[j]] = clock_s, ++hits;
+    if (hits) atomicAdd(state + counts, hits);
+}
 // A round's entries, one block: an entry whose expert the step still needs and is in a slot reads that slot, every other entry none; then those experts are done.
 // The last round stores the count of picked experts still outside a slot at `unplaced`, which the host reads as a fault: a short budget never drops a contribution silently.
 extern "C" __global__ void llmx_expert_round(const unsigned* ids, unsigned* out, unsigned* state, unsigned* unplaced, unsigned n_expert, unsigned entries, unsigned flags, unsigned last) {

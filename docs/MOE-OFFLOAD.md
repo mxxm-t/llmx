@@ -41,6 +41,7 @@ So the plan is the three parts above, in the order their gains were measured or 
 - **The split.** `split_layers` (`model/layer_split.hpp`) gives each device its layers by a footprint a layer; a layer whose experts are on the CPU counts without them (`device_held_plan`).
 - **Routing traces.** `ModelOptions::routes` hands a caller each pass's picks, and `llmx route-profile` adds them up into a routing profile (The routing profile, below).
 - **Expert homes.** With a profile, the layers kept on the CPU run through the device expert cache with their most picked experts in slots from the load (Expert homes, below).
+- **The lookup.** A cached layer's one-row step whose picks are all in slots runs the fused step on slot ids after one lookup launch, with no wave (The lookup, below).
 
 ## The routing profile
 
@@ -149,14 +150,66 @@ At about one host pick a token over 48 layers, a step with a miss costs the host
 - Whole decode on Flash-Next Q8_0, four cards, 0.95 resident: at most 19.0 ms a token (52.6 tok/s) plain, from 18.8 ms of card time plus about one host pick; a result above 19.6 ms rejects the implementation, not the design, until its per-layer time is split.
 - Four requests: host picks grow with rows (about four a step), not to 40 distinct CPU experts a layer.
 
-## Planned: the cache decides hits on the card
+## The lookup
 
-`--expert-cache` keeps its meaning, residency that changes while serving, for the case where homes cannot be fixed (no profile, or a workload unlike it), and takes two things from the parts above.
-- **Warm start.** Its slots are filled at load in profile order, or in layer order without a profile, from the host tier, in place of starting empty.
-- **No handshake on a hit.** Today every cached layer plans its waves on the host each step. With the map on the card, a step whose picks are all in slots records no wave and waits on no word; the host's reader is woken through the doorbell only by a step that pulls.
-Its results stay those of the ring today: an expert's bytes are the same wherever they are, the card computes every product, so the cache is bit-identical to all-resident and needs no twin.
+A cached layer's step of one row, a generated token, looks its picks up on the device (`llmx_expert_look`, `kernels/f32.gpu`; `Backend::moe_step` of the GPU core).
+After the fused route, one launch reads the layer's map for each pick, writes its slot or none, copies the step's output aside, and stores the step's number above the count of picks without a slot in a word of host-coherent memory.
+The fused gate, up and down are recorded behind it on the slot ids, and the host flushes and reads the word from host memory, with no call of the device, while they run.
+With every pick in a slot the lookup also advances the layer's clock, takes it as the slots' age and counts the hits, so the cache's state is what the cache's own step leaves.
+With a pick outside the slots the output goes back to the copy and the step runs again as the cache's step, which pulls the expert in.
+An expert's bytes are the same wherever they are and the device computes every product, so both ways give the bits of the step with every expert on the device, and the lookup needs no twin of its own beyond that comparison (`expert_look_bits`, docs/TESTS.md).
 
-**Falsifiable microbenchmark.** A cached layer whose picks are all in slots costs the fused step within 5 us, against about 150 us today; Flash-Next at 96.5% hits decodes within 1 ms a token of the same placement's resident time.
+A step that is given back runs twice, so the lookup is taken only where a step is expected to find all its picks three times in four: `ExpertSlots::cover`, the share of the layer's own profile picks its homes hold (`Placement::home_cover`), or its slots over its experts without homes, to the power of the picks is 0.75 or above.
+That is decided at load from the model, the profile and the placement, never from what a step finds, and a layer below the bound keeps the cache's step, as does every step of several rows.
+The `expert cache` lines at exit end with the steps the lookup found in slots and those it gave back.
+The GPU core has the lookup, so a ROCm or a CUDA device takes it; a Vulkan device runs every cached step as before.
+
+## Planned: the rest of the cache on the card
+
+- **Warm start without a profile.** Slots filled at load in layer order from the host tier, in place of starting empty.
+- **No word on a hit.** The lookup folded into the route launch, and a step whose picks are all in slots waiting on no word; the lookup's launch, flush and word cost about 26 us a layer today.
+- **Steps of several rows.** A grouped lookup for the steps of several requests; the group table's shared-expert groups must pass it untouched.
+
+**Falsifiable microbenchmark.** A cached layer whose picks are all in slots costs the fused step within 5 us; Flash-Next at 96.5% hits decodes within 1 ms a token of the same placement's resident time.
+
+## Cache lookup measured on four MI50s (2026-12-12, record)
+
+Branch perf/moe-cache-lookup-s187 against its base 9c5af55ae, Qwen3.8-Flash-Next Q8_0, four MI50s at 135 W in a layer split, int8, a 17,141-token prompt read in passes of 512 rows and 128 greedy tokens decoded, two rounds; prompt and decode in tok/s.
+`cache` is the base, `lookup` this change on all 48 cached layers, `lookup + whole` an experiment that also ran the 24 layers whose experts all have homes as plain device layers, and `fixed homes` an experiment in which a pick without a home was computed on the CPU in place of being pulled.
+
+| Cell | cache | fixed homes | lookup | lookup + whole |
+|---|---|---|---|---|
+| `--cpu-moe` with a profile, prompt | 1842, 1844 | 1307, 1307 | 1844, 1839 | 1856, 1855 |
+| `--cpu-moe` with a profile, decode | 36.9, 36.7 | 33.4, 32.5 | 42.6, 44.4 | 46.8, 47.8 |
+| `--n-cpu-moe 2` with a profile, prompt | 1370, 1398 | 1302, 1291 | 1371 | 1438, 1408 |
+| `--n-cpu-moe 2` with a profile, decode | 43.3, 43.2 | 35.4, 35.7 | 43.6 | 43.6, 43.4 |
+| `--n-cpu-moe 2`, decode | 44.9, 44.8 | - | 45.2 | 44.9, 44.8 |
+
+The greedy ids of `lookup` and `lookup + whole` equal the cache's in every cell.
+In the first cell 6091 steps were found in slots and 5 given back; a trace of 40 tokens after a 512-token prompt has 6.3 stream waits a token against the cache's 102, and one read of the lookup's word a cached layer, 48 a token.
+A step found in slots saves about 78 us and one given back wastes about 220 us, from which the bound of three in four follows.
+In the second cell the two layers have 192 of 512 experts in slots, 59.5% of their picks, and 206 of 254 steps would be given back, so the bound keeps them on the cache's step and the cell is level; the cache pulls 5.6 experts a step there, 2.1 ms.
+Fixed homes lost because a CPU expert costs 528 us in decode, 5 MiB of weights read cold, in 700 of 3864 steps.
+
+The branch as it lands, one-row steps only, on a1d1684b0, whose prompt passes of cached layers are not pipelined, against that base, same machine and cells, two rounds; `drafted` adds a drafter file of the model's MTP blocks.
+
+| Cell | base prompt | change prompt | base decode | change decode |
+|---|---|---|---|---|
+| `--cpu-moe` with a profile | 686.6, 685.4 | 685.7, 685.8 | 36.95, 36.77 | 43.18, 43.17 |
+| `--cpu-moe` with a profile, drafted | 706.4, 705.4 | 705.6, 705.8 | 58.30, 58.24 | 60.40, 59.86 |
+| `--n-cpu-moe 2` with a profile | 1402.8, 1401.5 | 1347.3, 1368.7 | 44.03, 43.79 | 43.94, 43.68 |
+| `--n-cpu-moe 2` | 1219.2 | 1201.9 | 44.95 | 44.86 |
+
+Greedy ids, kept drafts, picked experts found in slots and experts pulled are equal in every pair.
+The first cell found 6091 steps in slots and gave 5 back, the drafted one 950 and 10, as its steps of several rows keep the cache's step, and the third took no lookup.
+The third cell's prompt is 2.4 to 3.9% lower with no change to a prompt pass's work, and the fourth, which runs no cache code, 1.4% lower, so both are read as code layout and not separated further.
+
+## Not chosen: generated tokens of low-cover layers on the CPU
+
+For a layer the bound refuses, a generated token's step could take the layer's CPU path, which decodes at 44.9 tok/s in the second cell against the cache's 43.3, and keep the cache for prompt passes.
+The CPU's expert kernel does not give the device's bits, so a token's result would depend on whether it was read as a prompt row or generated: a reply continued from kept rows and the same text read again as a prompt would differ, and an expert's products would no longer always come from one kernel (Planned: fixed homes and the host tier, above).
+It can be exact only with the CPU twin of that section, the kernel that rounds and sums as the device does, which does not exist, so it is not built; with the twin it becomes a choice of the faster kernel for each phase with one result.
+The exact choice today is the user's: no profile gives the CPU's decode with the CPU's prompt rate, a profile the cache's.
 
 ## The host gate as built on perf/moe-host-gate, not landed (2026-12-12, record)
 
@@ -252,7 +305,7 @@ Each step lands on its own with its test, its figures and the checks of its scop
 2. **The profile**: built, `route-profile`, the file, its reader and its load checks (The routing profile, above).
 3. **Homes at load**: built on the cache's slots, `expert_homes` and the fill at load (Expert homes, above); left are the slot map in the fused step without the cache's handshake, the split's footprint term and homes from room alone without `--n-cpu-moe`.
 4. **Misses beside hits**: the exchange, the card's hit decision and the doorbell; host entries computed by the pool while the card computes its own.
-5. **The cache on the card**: the warm start is built with the homes; left is no handshake on a hit.
+5. **The cache on the card**: the warm start is built with the homes and the lookup for one-row steps (The lookup, above); left are no word on a hit and steps of several rows.
 6. **The CPU twin** for Q8_0 under int8 activations, then adaptation as an opt-in.
 
 ## Open questions

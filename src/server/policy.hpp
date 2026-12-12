@@ -612,6 +612,8 @@ struct PriceTable {
 inline constexpr double kReplyTokensPerSecond = 8;
 // The longest a reply's steps may lie apart while prompt work waits, however many tokens a step brings, so a drafting reply is delivered without long pauses; a reader's property, not the hardware's.
 inline constexpr double kMaxStepGapMs = 500;
+// The same bound for an arrival that has not come, on a split that is not pipelined: every slice there pays the host stage's fixed cost again.
+inline constexpr double kArrivalGapMs = 2 * kMaxStepGapMs;
 // The replies' share of the priced time while a prompt reads beside them on one pass in flight, where that share still holds the objective (share_holds); the rest is the prompt's (docs/SERVER.md, The service rule).
 inline constexpr double kReplyShare = 0.5;
 // A pass in flight as a prompt's next slice queues behind it (next_slice): the first stage it has not recorded, and the request's own slice by its start and rows, or another pass by its formation price a stage (0 where unpriced).
@@ -624,13 +626,13 @@ struct InFlight {
 // Whether a prompt's next slice is held to kMaxStepGapMs: while an arrival would be admitted at once, or an admitted prompt yet to read a slice has fewer rows left (`newcomer_rows`, SIZE_MAX without one) than min(left, ubatch).
 // A reply's bound is the service rule's chunk (chunk_plan), not this cap (docs/SERVER.md, The service rule).
 inline bool slice_capped(bool admission_open, size_t newcomer_rows, size_t left, size_t ubatch) { return admission_open || newcomer_rows < std::min(left, ubatch); }
-// A prompt's next slice on a split (infer::prompt_slice): the fastest equal cut after the passes in flight, at most kMaxStepGapMs more at the last stage when `capped` (slice_capped) and every pass in flight is priced.
+// A prompt's next slice on a split (infer::prompt_slice): the fastest equal cut after the passes in flight, at most `gap_ms` more at the last stage when `capped` (slice_capped) and every pass in flight is priced.
 // Uncapped beside other ready prompts (`others_ready`), or not alone without a line for every stage, it is a ubatch (docs/src/model-slicing.md).
 template <class Lines>
-size_t next_slice(size_t at, size_t left, size_t stages, const Lines& lines, size_t ubatch, const std::vector<InFlight>& flying, bool alone, bool capped, bool others_ready) {
+size_t next_slice(size_t at, size_t left, size_t stages, const Lines& lines, size_t ubatch, const std::vector<InFlight>& flying, bool alone, bool capped, bool others_ready, double gap_ms = kMaxStepGapMs) {
     if (stages < 2 || (!capped && others_ready) || (!alone && lines(depth_band(at + left / 2)).size() != stages)) return std::min(left, ubatch);
     std::vector<double> backlog(stages, 0.0);
-    double cap = capped ? kMaxStepGapMs : std::numeric_limits<double>::infinity();
+    double cap = capped ? gap_ms : std::numeric_limits<double>::infinity();
     for (const InFlight& f : flying) {
         if (f.own) {
             const auto l = lines(depth_band(f.from));

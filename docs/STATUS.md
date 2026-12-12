@@ -35,6 +35,31 @@
 - **Done:** the ring's hold read its ticket with an atomic, which misses the host's write on this driver; `hold_reads` probes once for the read that sees it, and the ring and the holds between submissions both take it. Where the probe chooses the atomic the shader gets the same constants as before.
 - **Checked:** `backend-vulkan --routing`, built by MSVC on the R9700 under Windows, fails the new cached step without the fix ("an expert cache pull found its experts unread") and passes with it, 6 steps bit for bit; with the fix both slot arms of Qwen4-35B-A3B Q8_0 at f16 complete there, 17858-token prompts at 1264 tok/s with `--expert-cache 64G` and 1344-1368 with a routing profile, and decode at 73 and 74 tok/s.
 - **Left:** the landing gates of device code, with the Radeon VII check on Windows.
+## A served prompt's slices on a split that is not pipelined (2026-12-12, branch fix/serve-single-pass-slices on land/stack187 a1d1684b0)
+
+- **Goal:** `serve` reads a long prompt near `generate`'s rate where experts run on the CPU beside several cards (`--n-cpu-moe`, `--cpu-moe`).
+- **Cause:** a lone prompt's slices were held to `kMaxStepGapMs` (500 ms) for an arrival that has not come.
+  On a pipelined split that costs little, since the slices overlap; off one every slice pays the host stage's fixed cost again, so a server with `--n-cpu-moe 2` on four cards read 17223 tokens in about 88 slices of 196 rows where `generate` takes 34 of 512.
+- **Done:** off a pipelined split the slice of a prompt alone in its pass, with no other prompt waiting, has `kArrivalGapMs` (1000 ms).
+  A slice beside another prompt's rows, one while a shorter prompt waits, and background work keep 500 ms.
+- **Measured (2026-12-12):** Qwen3.8-Flash-Next Q8_0 at int8, `serve --max-seqs 4 --n-cpu-moe 2` over four MI50s at 135 W in a layer split, the lookup tables in host memory, 3 rotated rounds, the change against its base, both with branch fix/reply-share-debt, which a lone prompt does not reach; medians, the replies' text equal in every cell.
+
+  | Cell | base | change |
+  |---|---|---|
+  | 17223-token prompt, first and second, tok/s | 921.5, 893.8 | 1149.6, 1128.6 |
+  | 574-token prompt alone, first token, s | 1.24 | 1.14 |
+  | four 574-token prompts at once, tok/s | 237.0 | 236.8 |
+  | a 17k prompt beside three replies, tok/s | 453.3 | 458.3 |
+  | decode after the 17k prompt, tok/s | 44.9 | 44.4 |
+
+- **The price:** a short prompt that arrives while a long one is read may find a longer pass in front of it.
+  First token of an 82-token prompt sent during a 17k prompt, medians of 7 to 12 arrivals a run: on a fresh server 1.04 to 1.07 s before and 1.16 to 1.30 s with the change, 1.48 s at most.
+  After a mixed load the first long prompt makes it 1.57 to 1.60 s before and 1.83 to 1.88 s with the change, the second 0.98 to 1.03 and 1.17 to 1.33; why that first one waits about half a second longer on both is not known.
+- **Tried first:** cutting such a prompt for one stage took whole ubatches for every prompt and made a 574-token prompt wait 1.7 to 1.9 s for its first token instead of 1.1 to 1.4.
+  No bound at all for an arrival that has not come let the long prompt fill the arrival's own pass too, and an 82-token prompt waited 1.8 s at the median instead of 1.05.
+- **Checked:** `server-spec` without the change reads the lone 1536-token prompt in slices of 351, 353, 345, 345 and 142 rows and fails, and passes with it; `server-passes`, `server-passes-cpu` and the suite's `server`, `docs` and `dead-code` components pass (Windows CPU build).
+- **Left:** `generate` takes whole ubatches on such a split for short prompts too: 569 tokens take 959 ms, 835 at `--ubatch 128`.
+  A split that is pipelined does not reach this rule, so it gives nothing with a routing profile once branch perf/cached-layer-pipeline pipelines that split.
 
 ## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, its remainder on land/stack187)
 

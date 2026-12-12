@@ -1147,7 +1147,7 @@ private:
         return ms;
     }
     // A prompt's next slice on a split when it has `left` rows to read (next_slice): each stage's price line is its class's at a slice's band, its own slices in flight run through those lines and every other pass at its formation price.
-    size_t slice_rows(Request& r, size_t left, bool alone, bool capped, bool others_ready) {
+    size_t slice_rows(Request& r, size_t left, bool alone, bool capped, bool others_ready, double gap_ms) {
         const size_t at = r.seq_.length(), cls = class_id(class_at(r.classes_, at).extent), S = model_.stage_count();
         // Each band's lines are fitted once for this slice, whoever reads them.
         std::map<size_t, std::vector<infer::StageLine>> fitted;
@@ -1177,7 +1177,7 @@ private:
             else
                 flying.push_back({f.ran, false, 0, 0, f.predicted});
         }
-        const size_t n = next_slice(at, left, S, lines, ubatch_, flying, alone, capped, others_ready);
+        const size_t n = next_slice(at, left, S, lines, ubatch_, flying, alone, capped, others_ready, gap_ms);
         const bool priced = S > 1 && !lines(depth_band(at + left / 2)).empty();
         if (S > 1 && int(priced) != slices_priced_) {
             slices_priced_ = priced;
@@ -1444,8 +1444,11 @@ private:
             // Until the replies' pass is priced a chunk is one small step.
             // Beside replies the service rule's chunk; otherwise on a split the slice next_slice cuts after the passes in flight, which a lone prompt without prices takes as the cut that keeps every stage reading.
             const size_t left = history_tokens(*r) - r->seq_.length();
-            const bool capped = slice_capped(admission_open, other_prompts(*r, true), left, ubatch_), others_ready = other_prompts(*r, false) != SIZE_MAX;
-            const size_t most = plan.overlap ? ubatch_ : slice_rows(*r, left, alone, capped, others_ready);
+            const size_t newcomer = other_prompts(*r, true);
+            const bool capped = slice_capped(admission_open, newcomer, left, ubatch_), others_ready = other_prompts(*r, false) != SIZE_MAX;
+            // Off a pipelined split a prompt alone in its pass, with no newcomer waiting, takes the wider bound (kArrivalGapMs).
+            const bool lone = !model_.pipelined() && !r->job_ && entries_.empty() && !slice_capped(false, newcomer, left, ubatch_);
+            const size_t most = plan.overlap ? ubatch_ : slice_rows(*r, left, alone, capped, others_ready, lone ? kArrivalGapMs : kMaxStepGapMs);
             // The quick prompt rides whole, or as the learning step while its price is not yet known; a chunk is the layout's slice where one reads, else the search's within the budget.
             const size_t chunk = rows == Rows::quick ? plan.quick_rows : !plan.priced ? kPieceStep : plan.reading && plan.rows ? plan.rows : chunk_rows(*r, plan.budget_ms);
             slice(r, std::min(budget, plan.overlap ? chunk : most));

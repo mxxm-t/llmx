@@ -6599,12 +6599,17 @@ extern "C" __global__ void llmx_kv_index_pool(float* aux, const float* w, const 
 // A block scores eight groups of one tile for one query row, 32 lanes a group, each head's dot in slot order then a butterfly, a NaN dot kept as the CPU keeps it.
 // Row r sees the groups of its hist + r + 1 positions counted from `skip`, its scores a row of `stride` apart.
 extern "C" __global__ void llmx_kv_index_scores(const float* q, const float* aux, float* scores, const int* blocks, unsigned hist, unsigned stride, unsigned heads, unsigned dim,
-                                                unsigned compression, unsigned bt, unsigned long long block_floats, unsigned rows_floats, float scale, unsigned skip) {
-    const unsigned r = blockIdx.y, lane = threadIdx.x & 31u, g = blockIdx.x * 8u + (threadIdx.x >> 5), visible = hist + r + 1u;
-    if (visible <= skip || g >= (visible - skip) / compression) return;
-    const unsigned t0 = (skip + g * compression + compression - 1u) / compression * compression;
-    const float* key = aux + (unsigned long long)blocks[t0 / bt] * block_floats + rows_floats + (unsigned long long)((t0 % bt) / compression) * dim;
-    const float* qr = q + (unsigned long long)r * heads * dim;
+                                                unsigned compression, unsigned bt, unsigned long long block_floats, unsigned rows_floats, float scale, unsigned skip,
+                                                const unsigned* desc) {
+    const unsigned r = blockIdx.y, lane = threadIdx.x & 31u, g = blockIdx.x * 8u + (threadIdx.x >> 5);
+    const unsigned qrow = desc ? desc[6u * r] : r;
+    const int* blk = desc ? blocks + desc[6u * r + 2u] : blocks;
+    const unsigned visible = desc ? desc[6u * r + 3u] : hist + r + 1u;
+    const unsigned sk = desc ? desc[6u * r + 4u] : skip;
+    if (visible <= sk || g >= (visible - sk) / compression) return;
+    const unsigned t0 = (sk + g * compression + compression - 1u) / compression * compression;
+    const float* key = aux + (unsigned long long)blk[t0 / bt] * block_floats + rows_floats + (unsigned long long)((t0 % bt) / compression) * dim;
+    const float* qr = q + (unsigned long long)qrow * heads * dim;
     float k[8];
 #pragma unroll
     for (unsigned c = 0; c < 8u; ++c) k[c] = lane + 32u * c < dim ? key[lane + 32u * c] : 0.0f;
@@ -6617,7 +6622,8 @@ extern "C" __global__ void llmx_kv_index_scores(const float* q, const float* aux
         for (int o = 16; o > 0; o >>= 1) s += shuffle_xor(s, o, 32);
         score += s < 0.0f ? 0.0f : s;
     }
-    if (lane == 0u) scores[(unsigned long long)r * stride + g] = score * scale;
+    const unsigned long long sc_off = desc ? (unsigned long long)desc[6u * r + 5u] : (unsigned long long)r * stride;
+    if (lane == 0u) scores[sc_off + g] = score * scale;
 }
 
 // The scores of a tile of 32 rows by 32 groups a block for dim up to 128, in the row kernel's bits: each head's dot as 32 chains (slot l over l + 32c) then lane 0's butterfly, done as a pairwise sum in bit-reversed slot order.
@@ -6715,13 +6721,17 @@ __device__ void emit_groups(const float* sc, unsigned* out, unsigned first, unsi
 
 // A block a row: eight 4-bit radix passes find the take-th largest score's bits, then the groups go out in order, the causal tail after them and UINT32_MAX to `stride`.
 extern "C" __global__ void llmx_kv_index_select(const float* scores, unsigned* ids, unsigned hist, unsigned groups, unsigned compression, unsigned budget, unsigned stride,
-                                                unsigned skip) {
+                                                unsigned skip, const unsigned* desc) {
     __shared__ unsigned bins[16], sa[kThreads], sb[kThreads];
     __shared__ unsigned prefix, mask, rank;
-    const unsigned r = blockIdx.x, lid = threadIdx.x, visible = hist + r + 1u, count = visible > skip ? (visible - skip) / compression : 0u, take = min(count, budget / compression);
-    const unsigned from = skip + count * compression;
-    const float* sc = scores + (unsigned long long)r * groups;
-    unsigned* out = ids + (unsigned long long)r * stride;
+    const unsigned r = blockIdx.x, lid = threadIdx.x;
+    const unsigned out_row = desc ? desc[6u * r + 1u] : r;
+    const unsigned visible = desc ? desc[6u * r + 3u] : hist + r + 1u;
+    const unsigned sk = desc ? desc[6u * r + 4u] : skip;
+    const unsigned count = visible > sk ? (visible - sk) / compression : 0u, take = min(count, budget / compression);
+    const unsigned from = sk + count * compression;
+    const float* sc = scores + (desc ? (unsigned long long)desc[6u * r + 5u] : (unsigned long long)r * groups);
+    unsigned* out = ids + (unsigned long long)out_row * stride;
     for (unsigned i = lid; i < stride; i += kThreads) out[i] = 0xffffffffu;
     if (lid == 0) {
         prefix = 0u;
@@ -6752,7 +6762,7 @@ extern "C" __global__ void llmx_kv_index_select(const float* scores, unsigned* i
         }
     }
     unsigned emitted = 0, equals = 0;
-    emit_groups(sc, out, 0, count, prefix, rank, count == take, compression, skip, emitted, equals, sa, sb);
+    emit_groups(sc, out, 0, count, prefix, rank, count == take, compression, sk, emitted, equals, sa, sb);
     for (unsigned t = lid; from + t < visible; t += kThreads) out[take * compression + t] = from + t;
 }
 
@@ -6822,13 +6832,17 @@ __device__ void select_pick(const unsigned* state, unsigned k, unsigned* bins, u
 }
 
 extern "C" __global__ void llmx_kv_index_select_wide(const float* scores, unsigned* ids, unsigned* state, unsigned hist, unsigned groups, unsigned compression, unsigned budget,
-                                                     unsigned stride, unsigned stage, unsigned slices, unsigned skip) {
+                                                     unsigned stride, unsigned stage, unsigned slices, unsigned skip, const unsigned* desc) {
     __shared__ unsigned bins[2048], sa[2 * kThreads];
     __shared__ unsigned greater_n, equal_n;
-    const unsigned slice = blockIdx.x, r = blockIdx.y, lid = threadIdx.x, visible = hist + r + 1u, count = visible > skip ? (visible - skip) / compression : 0u;
+    const unsigned slice = blockIdx.x, r = blockIdx.y, lid = threadIdx.x;
+    const unsigned out_row = desc ? desc[6u * r + 1u] : r;
+    const unsigned visible = desc ? desc[6u * r + 3u] : hist + r + 1u;
+    const unsigned sk = desc ? desc[6u * r + 4u] : skip;
+    const unsigned count = visible > sk ? (visible - sk) / compression : 0u;
     const unsigned take = min(count, budget / compression);
-    const float* sc = scores + (unsigned long long)r * groups;
-    unsigned* out = ids + (unsigned long long)r * stride;
+    const float* sc = scores + (desc ? (unsigned long long)desc[6u * r + 5u] : (unsigned long long)r * groups);
+    unsigned* out = ids + (unsigned long long)out_row * stride;
     unsigned* st = state + r * kSelectRowWords;
     const bool all = count == take;
     const unsigned first = slice * kSelectSlice, end = min(count, first + kSelectSlice);
@@ -6859,7 +6873,7 @@ extern "C" __global__ void llmx_kv_index_select_wide(const float* scores, unsign
                 st[kSelectPrefix] = prefix;
                 st[kSelectRank] = rank;
             }
-            const unsigned from = skip + count * compression, tail = visible > from ? visible - from : 0u;
+            const unsigned from = sk + count * compression, tail = visible > from ? visible - from : 0u;
             for (unsigned i = take * compression + lid; i < stride; i += kThreads)
                 out[i] = i < take * compression + tail ? from + (i - take * compression) : 0xffffffffu;
         }
@@ -6900,7 +6914,7 @@ extern "C" __global__ void llmx_kv_index_select_wide(const float* scores, unsign
     unsigned emitted = sa[0] + min(sa[kThreads], left + 1u), equals = sa[kThreads];
     __syncthreads();
     for (unsigned i = slice * kThreads + lid; i < kSelectPrefix; i += slices * kThreads) st[i] = 0u;
-    emit_groups(sc, out, first, end, pre, left, all, compression, skip, emitted, equals, sa, sa + kThreads);
+    emit_groups(sc, out, first, end, pre, left, all, compression, sk, emitted, equals, sa, sa + kThreads);
 }
 
 
@@ -6952,15 +6966,17 @@ __device__ __forceinline__ void select_pick_coop(const unsigned* state, unsigned
 // Histograms (5120 words/row in kSelectRowWords-aligned rows) and per-row barriers (kSelectBarWords/row) start and end zero.
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_kv_index_select_coop(
     const float* scores, unsigned* ids, unsigned* state, unsigned hist, unsigned groups,
-    unsigned compression, unsigned budget, unsigned stride, unsigned slice_sz, unsigned slices, unsigned skip) {
+    unsigned compression, unsigned budget, unsigned stride, unsigned slice_sz, unsigned slices, unsigned skip, const unsigned* desc) {
     __shared__ unsigned bins[2048], sa[2 * kThreads];
     __shared__ unsigned w_gt[8], w_eq[8];
     const unsigned slice = blockIdx.x, r = blockIdx.y, lid = threadIdx.x;
-    const unsigned visible = hist + r + 1u;
-    const unsigned count = visible > skip ? (visible - skip) / compression : 0u;
+    const unsigned out_row = desc ? desc[6u * r + 1u] : r;
+    const unsigned visible = desc ? desc[6u * r + 3u] : hist + r + 1u;
+    const unsigned sk = desc ? desc[6u * r + 4u] : skip;
+    const unsigned count = visible > sk ? (visible - sk) / compression : 0u;
     const unsigned take = min(count, budget / compression);
-    const float* sc = scores + (unsigned long long)r * groups;
-    unsigned* out = ids + (unsigned long long)r * stride;
+    const float* sc = scores + (desc ? (unsigned long long)desc[6u * r + 5u] : (unsigned long long)r * groups);
+    unsigned* out = ids + (unsigned long long)out_row * stride;
     unsigned* st = state + (unsigned long long)r * kSelectRowWords;
     unsigned* bar = state + kSelectRows * kSelectRowWords + (unsigned long long)r * kSelectBarWords;
     unsigned* counts = state + kSelectRows * (kSelectRowWords + kSelectBarWords) + (unsigned long long)r * slices * 2u;
@@ -7010,7 +7026,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_kv_index_select_coop
 
     if (!all) select_pick_coop(st, 2u, sa, prefix, mask, rank);
     if (slice == 0u) {
-        const unsigned from = skip + count * compression, tail = visible > from ? visible - from : 0u;
+        const unsigned from = sk + count * compression, tail = visible > from ? visible - from : 0u;
         for (unsigned i = take * compression + lid; i < stride; i += kThreads)
             out[i] = i < take * compression + tail ? from + (i - take * compression) : 0xffffffffu;
     }
@@ -7062,14 +7078,14 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_kv_index_select_coop
             const unsigned room = rank + 1u - min(equals, rank + 1u), allowed = min(b, room);
             if (i < end && (all || bits > prefix || (bits == prefix && equals + b <= rank + 1u))) {
                 const unsigned slot = emitted + a + allowed - 1u;
-                for (unsigned t = 0u; t < compression; ++t) out[slot * compression + t] = skip + i * compression + t;
+                for (unsigned t = 0u; t < compression; ++t) out[slot * compression + t] = sk + i * compression + t;
             }
             emitted += sa[kThreads - 1] + min(sa[2 * kThreads - 1], room);
             equals += sa[2 * kThreads - 1];
             __syncthreads();
         }
     } else {
-        emit_groups(sc, out, first, end, prefix, rank, all, compression, skip, emitted, equals, sa, sa + kThreads);
+        emit_groups(sc, out, first, end, prefix, rank, all, compression, sk, emitted, equals, sa, sa + kThreads);
     }
     const unsigned clear_words = kSelectPrefix;
     const unsigned c0 = ((slice * clear_words) / slices) & ~3u;

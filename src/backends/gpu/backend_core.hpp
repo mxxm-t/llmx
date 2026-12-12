@@ -4683,7 +4683,7 @@ public:
         if (ids.buffer == c.s->auxiliary_buffer(layer).get() || ids.buffer == c.s->k_buffer(layer).get() || ids.buffer == c.s->v_buffer(layer).get())
             throw std::runtime_error(Api::prefix + "index selection output overlaps KV storage");
         // The scores of the rows one scoring launch takes (score_rows), bounded by the call's longest view.
-        const size_t score_bytes = select_score_bytes(c.max_rows, c.longest, index.compression);
+        const size_t score_bytes = select_score_bytes(c.rows, c.longest, index.compression);
         if (score_bytes && (!scores_ || scores_->size() < score_bytes)) scores_ = alloc(score_bytes, Memory::device);
         const float* q = f32(query);
         unsigned* out = (unsigned*)f32(ids);
@@ -4724,27 +4724,30 @@ public:
             const Args args(out, rp, ostride);
             launch(kKvIndexAll, u32(all_rows.size() / 3), 1, args);
         }
-        for (size_t vi = 0; vi < n_views; ++vi) {
+        struct BatchView {
+            size_t vi, taken, count;
+        };
+        std::vector<BatchView> narrow_batch, coop_batch, wide_batch;
+        // The row is counted where its launch is made (took), not where a view is sorted into a batch.
+        const gpu_plan::Choice coop_row = gpu_plan::plan(kSelectKvRows, live_[(size_t)gpu_plan::Op::select_kv], {});
+        const bool coop_ok = coop_row.pick == gpu_plan::Pick::select_coop;
+        const size_t coop_res = coop_ok ? resident(select_coop_per_cu_, kKvIndexSelectCoop) : 0;
+        const auto run_single = [&](size_t vi, size_t taken, size_t count, bool wide) {
             const KVView& v = views[vi];
-            if (!v.nq) continue;
-            pool_view(c, v, vi, index);
-            const size_t count = pooled_groups(v.length + v.nq, v, index.compression);
-            const bool wide = count >= dev_.profile.select_wide_from;
             unsigned groups = u32(count), skip = u32(v.first), slices = u32((count + kSelectSlice - 1) / kSelectSlice);
             const int* blocks = c.blocks + c.first[vi];
-            const size_t taken = whole + v.first > v.length ? std::min(v.nq, whole + v.first - v.length) : 0;
+            const unsigned* no_desc = nullptr;
             // The scores of as many rows as the score buffer holds in one launch (score_rows), then their selections 16 rows a launch.
             const size_t chunk = score_rows(v.nq - taken, count);
             for (size_t part = taken; part < v.nq; part += chunk) {
                 const size_t prows = std::min(chunk, v.nq - part);
                 const float* qp = q + (c.row0[vi] + part) * width;
                 const unsigned phist = u32(v.length + part);
-                // A launch of a whole tile of rows or more takes the tile kernel, which gives the row kernel's bits.
                 if (count && dim <= 128 && prows >= kScoreTileRows) {
                     const Args sargs(qp, aux, sc, blocks, phist, groups, heads, dim, compression, bt, block_floats, rows_floats, scale, skip, u32(prows));
                     launch(kKvIndexScoresTile, u32((count + 31) / 32), u32((prows + 31) / 32), sargs);
                 } else if (count) {
-                    const Args sargs(qp, aux, sc, blocks, phist, groups, heads, dim, compression, bt, block_floats, rows_floats, scale, skip);
+                    const Args sargs(qp, aux, sc, blocks, phist, groups, heads, dim, compression, bt, block_floats, rows_floats, scale, skip, no_desc);
                     launch(kKvIndexScores, u32((count + 7) / 8), u32(prows), sargs);
                 }
                 for (size_t row = part; row < part + prows; row += kSelectRows) {
@@ -4752,29 +4755,107 @@ public:
                     const float* srow = sc + (row - part) * count;
                     unsigned* o = out + (c.row0[vi] + row) * stride;
                     unsigned hist = u32(v.length + row);
-                    const Ruled coop = count >= dev_.profile.select_coop_from ? plan(gpu_plan::Op::select_kv, kSelectKvRows, {}) : Ruled{};
-                    if (coop.pick == gpu_plan::Pick::select_coop) {
-                        const size_t max_s = std::min<size_t>(kSelectCoopMaxSlices, resident(select_coop_per_cu_, kKvIndexSelectCoop) / rows);
+                    if (count >= dev_.profile.select_coop_from && coop_ok) {
+                        const size_t max_s = std::min<size_t>(kSelectCoopMaxSlices, coop_res / rows);
                         const size_t cs = std::min(max_s, (count + 255) / 256);
                         if (cs >= 2) {
                             const unsigned slice_sz = u32((count + cs - 1) / cs);
-                            const Args args(srow, o, state, hist, groups, compression, budget, ostride, slice_sz, u32(cs), skip);
-                            launch(coop, kKvIndexSelectCoop, u32(cs), (unsigned)rows, args);
+                            const Args args(srow, o, state, hist, groups, compression, budget, ostride, slice_sz, u32(cs), skip, no_desc);
+                            launch(took(gpu_plan::Op::select_kv, coop_row), kKvIndexSelectCoop, u32(cs), (unsigned)rows, args);
                             continue;
                         }
                     }
                     if (!wide) {
-                        const Args args(srow, o, hist, groups, compression, budget, ostride, skip);
+                        const Args args(srow, o, hist, groups, compression, budget, ostride, skip, no_desc);
                         launch(kKvIndexSelect, (unsigned)rows, 1, args);
                         continue;
                     }
                     for (unsigned stage = 0; stage < 5; ++stage) {
-                        const Args args(srow, o, state, hist, groups, compression, budget, ostride, stage, slices, skip);
+                        const Args args(srow, o, state, hist, groups, compression, budget, ostride, stage, slices, skip, no_desc);
                         launch(kKvIndexSelectWide, slices, (unsigned)rows, args);
                     }
                 }
             }
+        };
+        for (size_t vi = 0; vi < n_views; ++vi) {
+            const KVView& v = views[vi];
+            if (!v.nq) continue;
+            pool_view(c, v, vi, index);
+            const size_t count = pooled_groups(v.length + v.nq, v, index.compression);
+            const bool wide = count >= dev_.profile.select_wide_from;
+            const size_t taken = whole + v.first > v.length ? std::min(v.nq, whole + v.first - v.length) : 0;
+            if (taken >= v.nq) continue;
+            const size_t rem = v.nq - taken;
+            if (!count || (dim <= 128 && rem >= kScoreTileRows)) {
+                run_single(vi, taken, count, wide);
+            } else if (coop_ok && count >= dev_.profile.select_coop_from && coop_res >= 2 && (count + 255) / 256 >= 2) {
+                coop_batch.push_back({vi, taken, count});
+            } else if (wide) {
+                wide_batch.push_back({vi, taken, count});
+            } else {
+                narrow_batch.push_back({vi, taken, count});
+            }
         }
+        // Batch multi-view non-tiled rows into one scoring and one selection (or one coop launch / five wide stages per chunk), preserving single-view bits.
+        enum class Mode { narrow, coop, wide };
+        const auto run_batch = [&](const std::vector<BatchView>& batch, Mode mode) {
+            if (batch.empty()) return;
+            if (batch.size() == 1) {
+                run_single(batch[0].vi, batch[0].taken, batch[0].count, mode == Mode::wide);
+                return;
+            }
+            const size_t score_cap = scores_ ? scores_->size() / sizeof(float) : 0;
+            const size_t row_cap = mode == Mode::narrow ? SIZE_MAX : mode == Mode::coop ? std::min<size_t>(kSelectRows, coop_res / 2) : kSelectRows;
+            std::vector<unsigned> desc;
+            size_t score_used = 0, max_count = 0, batch_rows = 0;
+            const auto flush = [&] {
+                if (!batch_rows) return;
+                const unsigned* dp = (const unsigned*)pass_arg(desc.data(), desc.size() * sizeof(unsigned));
+                const unsigned z = 0u;
+                const Args sargs(q, aux, sc, c.blocks, z, z, heads, dim, compression, bt, block_floats, rows_floats, scale, z, dp);
+                launch(kKvIndexScores, u32((max_count + 7) / 8), u32(batch_rows), sargs);
+                if (mode == Mode::narrow) {
+                    const Args args(sc, out, z, z, compression, budget, ostride, z, dp);
+                    launch(kKvIndexSelect, u32(batch_rows), 1, args);
+                } else if (mode == Mode::coop) {
+                    const size_t max_s = std::min<size_t>(kSelectCoopMaxSlices, coop_res / batch_rows);
+                    const size_t cs = std::max<size_t>(2, std::min(max_s, (max_count + 255) / 256));
+                    const unsigned slice_sz = u32((max_count + cs - 1) / cs);
+                    const Args args(sc, out, state, z, z, compression, budget, ostride, slice_sz, u32(cs), z, dp);
+                    launch(took(gpu_plan::Op::select_kv, coop_row), kKvIndexSelectCoop, u32(cs), u32(batch_rows), args);
+                } else {
+                    const unsigned slices = u32((max_count + kSelectSlice - 1) / kSelectSlice);
+                    for (unsigned stage = 0; stage < 5; ++stage) {
+                        const Args args(sc, out, state, z, z, compression, budget, ostride, stage, slices, z, dp);
+                        launch(kKvIndexSelectWide, slices, u32(batch_rows), args);
+                    }
+                }
+                desc.clear();
+                score_used = max_count = batch_rows = 0;
+            };
+            for (const BatchView& bv : batch) {
+                const KVView& v = views[bv.vi];
+                for (size_t r = bv.taken; r < v.nq; ++r) {
+                    const size_t vis = v.length + r + 1;
+                    const size_t rcount = vis > v.first ? (vis - v.first) / index.compression : 0;
+                    if (batch_rows && (batch_rows >= row_cap || score_used + rcount > score_cap)) flush();
+                    const unsigned row_idx = u32(c.row0[bv.vi] + r);
+                    desc.push_back(row_idx);
+                    desc.push_back(row_idx);
+                    desc.push_back(u32(c.first[bv.vi]));
+                    desc.push_back(u32(vis));
+                    desc.push_back(u32(v.first));
+                    desc.push_back(u32(score_used));
+                    score_used += rcount;
+                    max_count = std::max(max_count, rcount);
+                    ++batch_rows;
+                }
+            }
+            flush();
+        };
+        run_batch(narrow_batch, Mode::narrow);
+        run_batch(coop_batch, Mode::coop);
+        run_batch(wide_batch, Mode::wide);
     }
 
     DeviceProfile& profile() { return dev_.profile; }

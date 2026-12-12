@@ -1,5 +1,19 @@
 # llmx - Development Status
 
+## Multi-view sparse KV scoring and selection batching on ROCm and CUDA (2026-12-12, branch perf/select-kv-multiview on main 55ef9fc28)
+
+- **Goal:** cut per-view kernel launch overhead and single-block CU underutilization during multi-sequence long-context sparse decode (`select_kv`) without changing any row's arithmetic or selection order.
+- **Done:** `GpuBackend::select_kv` (`src/backends/gpu/backend_core.hpp`) and `llmx_kv_index_scores`, `llmx_kv_index_select`, `llmx_kv_index_select_coop`, and `llmx_kv_index_select_wide` (`src/backends/gpu/kernels/f32.gpu`) accept an optional 6-word per-row `pass_arg` descriptor table `{qrow, out_row, blocks_off, visible, skip, score_off}`. Multi-view non-tiled rows batch across views into one `llmx_kv_index_scores` launch and one `llmx_kv_index_select` / `llmx_kv_index_select_coop` launch (or five-stage `llmx_kv_index_select_wide` sequence) per chunk within the existing `scratch_bytes` score budget, while single-view calls keep the `desc == nullptr` path unchanged. `tests/kv_selection.cpp` holds the multi-view launch counts and bit-exact CPU oracle checks across all selection regimes (`wide_crossover`, `identity_rows`), and `docs/TESTS.md`, `docs/src/backends-gpu.md`, and `CHANGELOG.md` record the behavior.
+- **Measured (2026-12-12, Qwen4-35B-A3B Q8_0, two MI50s, tensor width 2, `--dtype int8`, rotated rounds, same-way Release ROCm builds: main 55ef9fc28 `0.3.0+g55ef9fc28c93` sha `6799272a2841`, same-file `f32.gpu`+`backend_core.hpp` layout control `0.3.0+g16bee957dc6f` sha `558aef8e0fa9`, candidate `0.3.0+g23361517184d` sha `245fd7d75388`; 3 rounds of M and B, 2 rounds of C before the run hit its time limit after round 3 M):**
+  - `bench --p 4096 --n 128 --seqs 8` (`x8_d4k`, `select`): M 440.17 (439.39-440.69), C 440.66 (440.62-440.69), B 490.74 (490.69-490.79) tok/s (**+11.49%** vs M, **+11.36%** vs C).
+  - `bench --p 8192 --n 128 --seqs 8` (`x8_d8k`, `select_coop`): M 436.81 (436.79-436.84), C 436.72 (436.58-436.85), B 484.56 (483.54-485.16) tok/s (**+10.93%** vs M, **+10.96%** vs C).
+  - `bench --p 16384 --n 128 --seqs 4` (`x4_d16k`, `select_coop`): M 337.57 (337.04-337.90), C 338.30 (338.28-338.32), B 363.70 (363.58-363.82) tok/s (**+7.74%** vs M, **+7.51%** vs C).
+  - `bench --p 64 --depth 16384 --n 64 --seqs 1` (`s1_d16k`, single-view check): M 133.77, C 137.20, B 135.39 tok/s (+1.21% vs M, inside M..C layout band).
+  - `serve --max-seqs 8` with eight ~4k prompts, 64 greedy tokens each: 27.14 / 27.15 / 27.14 tok/s (prefill-dominated span), bit-exact text across all 8 completed arms.
+- **Checked:** Commit 1 (`146fb8391`) fails `llmx-kv-selection-test --device rocm:0` on main (`three wide views launched llmx_kv_index_scores 3 times, not 1`); Commit 2 passes `llmx-kv-selection-test --device rocm:0` (2,230,947 checks), CPU `kv-selection` (1,614,894 checks), `gpu-core`, `gpu-core-host-ring`, `rocm-isa` (`gfx906;gfx942`, 0 spills), `dead-code`, and `docs`.
+- **Left:** CUDA and Vulkan parity; the change touches ROCm and CUDA shared GPU code (`backend_core.hpp`, `f32.gpu`), with CUDA build and device gates for the landing stack.
+- **Gotchas:** batching stays within the existing `scratch_bytes` score budget (`select_score_bytes(c.rows, ...)` per chunk), splitting into chunks automatically when total batch rows exceed it.
+
 ## Batched multi-view llmx_kv_index_all with 16-byte stores (2026-12-12, branch perf/kv-index-all-batch on main 55ef9fc28)
 
 - **Goal:** cut per-view `llmx_kv_index_all` launch overhead in multi-sequence sparse-KV decode (80 launches a pass at 8 views on Qwen4-35B-A3B).

@@ -1876,7 +1876,7 @@ void staged_rows_bits(Backend& g) {
         const auto l = rocm_take_launches(g);
         require(!l.count("llmx_matmul_rows_staged_f32") && l.count("llmx_matmul_rows_f32") == 1, "an F32 exact product 2304 wide takes llmx_matmul_rows_f32");
     }
-    // BF16 exact products of general width >= 256 (including non-multiples of 256 and non-multiples of 12 outputs) take llmx_matmul_rows_staged_bf16 with one-row bits.
+    // BF16 exact products of general width >= 256 (including non-multiples of 256 and non-multiples of 12 outputs) take llmx_matmul_rows_staged_bf16, and llmx_matmul_rows_bf16 under --kernels generic, both with one-row bits.
     for (const auto [w2, nout, n] : std::initializer_list<std::tuple<size_t, size_t, size_t>>{{256, 13, 17}, {300, 37, 19}, {2304, 250, 64}}) {
         const std::vector<float> wv = row_classes::values(w2 * nout, uint32_t(96 + w2)), xv = row_classes::values(w2 * n, uint32_t(97 + nout));
         std::vector<uint8_t> wb_raw(w2 * nout * 2);
@@ -1889,16 +1889,22 @@ void staged_rows_bits(Backend& g) {
         auto wb = g.adopt(wb_raw.data(), wb_raw.size()), xw = g.adopt(xv.data(), xv.size() * 4), yb = g.alloc(nout * n * 4), rb = g.alloc(nout * n * 4);
         const WeightView wt{quant::GGML_TYPE_BF16, {wb.get(), 0}};
         for (size_t r = 0; r < n; ++r) g.matmul(wt, {xw.get(), r * w2}, {rb.get(), r * nout}, w2, nout, 1, {}, Dtype::f32);
-        rocm_take_launches(g);
-        g.matmul(wt, {xw.get(), 0}, {yb.get(), 0}, w2, nout, n, {}, Dtype::f32);
-        const auto l = rocm_take_launches(g);
-        require(l.count("llmx_matmul_rows_staged_bf16") == size_t(built) && l.count("llmx_matmul_rows_bf16") == size_t(!built),
-                "a BF16 exact product " + std::to_string(w2) + "x" + std::to_string(nout) + " takes " + (built ? "llmx_matmul_rows_staged_bf16" : "llmx_matmul_rows_bf16"));
-        const std::vector<float> got = read(g, *yb, nout * n), want = read(g, *rb, nout * n);
-        require(std::memcmp(got.data(), want.data(), want.size() * 4) == 0,
-                "a BF16 exact product " + std::to_string(w2) + "x" + std::to_string(nout) + " is its one-row products' bits");
-        ++cases;
-        launches += l.count("llmx_matmul_rows_staged_bf16");
+        const std::vector<float> want = read(g, *rb, nout * n);
+        for (const bool generic : {false, true}) {
+            g.generic_kernels(generic);
+            rocm_take_launches(g);
+            g.matmul(wt, {xw.get(), 0}, {yb.get(), 0}, w2, nout, n, {}, Dtype::f32);
+            const auto l = rocm_take_launches(g);
+            g.generic_kernels(false);
+            const bool staged = built && !generic;
+            const std::string what = "a BF16 exact product " + std::to_string(w2) + "x" + std::to_string(nout) + (generic ? " under the generic switch" : "");
+            require(l.count("llmx_matmul_rows_staged_bf16") == size_t(staged) && l.count("llmx_matmul_rows_bf16") == size_t(!staged),
+                    what + " takes " + (staged ? "llmx_matmul_rows_staged_bf16" : "llmx_matmul_rows_bf16"));
+            const std::vector<float> got = read(g, *yb, nout * n);
+            require(std::memcmp(got.data(), want.data(), want.size() * 4) == 0, what + " is its one-row products' bits");
+            ++cases;
+            launches += l.count("llmx_matmul_rows_staged_bf16");
+        }
     }
     std::cout << "backend-rocm: staged rows, " << cases << " cases, " << launches << " staged launches" << (built ? "" : " (no staged build)") << "\n";
 }
@@ -3652,19 +3658,21 @@ void walk_rows_bits(Backend& g) {
             auto xb = g.adopt(x.data(), x.size() * sizeof(float)), wb = g.adopt(w.data(), w.size());
             auto y = g.alloc((limit + 1) * sizeof(float));
             std::vector<float> prev;
-            for (const size_t rows : {limit - 1, limit, limit + 1}) {
+            for (const bool generic : {false, true}) for (const size_t rows : {limit - 1, limit, limit + 1}) {
+                g.generic_kernels(generic);
                 rocm_take_launches(g);
                 g.matmul({quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, {xb.get(), 0}, {y.get(), 0}, nin, rows, 1, {}, Dtype::f16);
                 const auto launches = rocm_take_launches(g);
-                const bool specialized = expand ? rows >= limit : rows <= limit;
+                g.generic_kernels(false);
+                const bool specialized = !generic && (expand ? rows >= limit : rows <= limit);
                 const char* kernel = specialized ? (expand ? "llmx_q8_0_rows16_1_walk1" : "llmx_q8_0_rows16_1_single") : "llmx_q8_0_rows16_1";
-                require(launches.count(kernel) && launches.at(kernel) == 1, std::string("Q8_0 stream row threshold takes ") + kernel);
+                require(launches.count(kernel) && launches.at(kernel) == 1, std::string("Q8_0 stream row threshold") + (generic ? " under the generic switch" : "") + " takes " + kernel);
                 const auto out = read(g, *y, rows);
-                if (!prev.empty()) require(std::memcmp(prev.data(), out.data(), prev.size() * sizeof(float)) == 0, "Q8_0 stream row thresholds keep the same output bits");
+                if (!prev.empty()) require(std::memcmp(prev.data(), out.data(), std::min(prev.size(), out.size()) * sizeof(float)) == 0, "Q8_0 stream row thresholds keep the same output bits");
                 prev = out;
             }
         }
-        std::cout << "backend-rocm: checked Q8_0 stream row dispatch and bits at six threshold edges\n";
+        std::cout << "backend-rocm: checked Q8_0 stream row dispatch and bits at six threshold edges, by default and under the generic switch\n";
     }
     const auto count = [&](const std::map<std::string, size_t>& m, const std::string& name) { return m.count(name) ? m.at(name) : size_t(0); };
     for (const size_t nin : {size_t(768), size_t(1536), size_t(2304)}) {

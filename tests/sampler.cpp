@@ -647,22 +647,40 @@ void widest_depth() {
 
 // A request alone on Qwen4-35B-A3B Q8_0 int8 over two MI50s: a plain step 8.3 ms, verifies of 8 to 64 rows 22.4 to 84 ms.
 void alone_price() {
+    // The milliseconds of a pass of `rows`, linear between the widths measured.
+    const auto ms = [](size_t rows) {
+        static constexpr double at[][2] = {{1, 8.3}, {2, 12.2}, {8, 22.4}, {16, 36.0}, {32, 57.0}, {64, 84.0}};
+        size_t i = 1;
+        while (at[i][0] < (double)rows) ++i;
+        return at[i - 1][1] + (at[i][1] - at[i - 1][1]) * ((double)rows - at[i - 1][0]) / (at[i][0] - at[i - 1][0]);
+    };
     infer::spec::DraftPolicy p;
-    for (int i = 0; i < 20; ++i) p.observe(1, 0, 0, 8.3, true);
-    for (int i = 0; i < 3; ++i) p.observe(8, 0, 0, 22.4), p.observe(16, 0, 0, 36.0), p.observe(32, 0, 0, 57.0), p.observe(64, 0, 0, 84.0);
+    for (int i = 0; i < 20; ++i) p.observe(1, 0, 0, ms(1), true);
+    for (int i = 0; i < 3; ++i)
+        for (size_t rows : {8, 16, 32, 64}) p.observe(rows, 0, 0, ms(rows));
+    // Verifies keeping 0 to 7 drafts: 61, 15, 9, 6, 2, 2, 1 and 1 of them.
     infer::spec::Record r;
     const size_t counts[] = {61, 15, 9, 6, 2, 2, 1, 1};
     for (size_t kept = 0; kept < 8; ++kept)
         for (size_t i = 0; i < counts[kept]; ++i) r.proposer.verified(kept, 63);
     infer::spec::Record good = r;
-    size_t depth = p.plan_one(r, 63, false);
-    for (int i = 0; i < 8 && depth && depth < 7; ++i) {
-        p.observe(1 + depth, 0, 0, 22.4 - 1.7 * (double)(7 - depth));
+    const auto rate = [&](const infer::spec::Record& rec, size_t k) {
+        double tokens = 1;
+        for (size_t j = 0; j < k; ++j) tokens += rec.proposer.keeps(j);
+        return tokens / ms(1 + k);
+    };
+    // A width not measured yet may be tried, and each is measured as it is taken until the depth settles.
+    size_t depth = p.plan_one(r, 63, false), last = 64;
+    for (int i = 0; i < 16 && depth && depth != last; ++i) {
+        for (int j = 0; j < 2; ++j) p.observe(1 + depth, 0, 0, ms(1 + depth));
+        last = depth;
         depth = p.plan_one(r, 63, false);
     }
-    require(depth < 63, "a poor request alone took " + std::to_string(depth) + " of 63 drafts");
+    require(depth < 63 && rate(r, depth) >= rate(r, 0), "a request alone took " + std::to_string(depth) + " of 63 drafts, slower than a plain step");
+    // Drafts kept nine times in ten pay for their rows, so the request still drafts, and no slower than a plain step.
     for (int i = 0; i < 200; ++i) good.proposer.verified(i % 10 ? 63 : 0, 63);
-    require(p.plan_one(good, 63, false) > 0, "a request alone that keeps most drafts drafted none");
+    const size_t k = p.plan_one(good, 63, false);
+    require(k > 0 && rate(good, k) >= rate(good, 0), "a request alone that keeps most drafts took " + std::to_string(k) + " of 63 drafts");
 }
 
 // Paying probes after rest must wake MTP and DFlash2, while wide lookup probes stay capped at kLearn.

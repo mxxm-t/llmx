@@ -634,6 +634,20 @@ void wide_crossover(Backend& device, const std::string& name) {
         }
         ids.push_back(tied.run(device, groups * 4, 1, "a decode row whose cut falls in equal scores across a slice boundary"));
         ids.push_back(tied.run(device, tied.tokens - 17, 17, "a prompt view whose cut falls in equal scores across a slice boundary"));
+        {
+            const std::vector<std::pair<size_t, size_t>> mv = {{groups * 4, 1}, {(groups - 30) * 4, 2}, {(groups - 10) * 4, 1}};
+            if (witness) launches(device, name);
+            ids.push_back(distinct.run(device, mv, "three wide decode views batched across sequences"));
+#if LLMX_HAS_BACKEND_ROCM || LLMX_HAS_BACKEND_CUDA
+            if (witness && gpu_core_hooks::on(name)) {
+                const auto ran = launches(device, name);
+                require(ran.count("llmx_kv_index_scores") && ran.at("llmx_kv_index_scores") == 1,
+                        "three wide views launched llmx_kv_index_scores " + std::to_string(ran.count("llmx_kv_index_scores") ? ran.at("llmx_kv_index_scores") : 0) + " times, not 1 on " + name);
+                require(ran.count("llmx_kv_index_select_wide") && ran.at("llmx_kv_index_select_wide") == 5,
+                        "three wide views launched llmx_kv_index_select_wide " + std::to_string(ran.count("llmx_kv_index_select_wide") ? ran.at("llmx_kv_index_select_wide") : 0) + " times, not 5 on " + name);
+            }
+#endif
+        }
         return ids;
     };
 #if LLMX_HAS_BACKEND_ROCM || LLMX_HAS_BACKEND_CUDA
@@ -677,6 +691,16 @@ void wide_crossover(Backend& device, const std::string& name) {
             require(got == ref, "coop selection ids differ from normal at " + std::to_string(g) + " groups on " + name);
         }
         prof.select_coop_from = 512;
+        {
+            const std::vector<std::pair<size_t, size_t>> mv = {{groups * 4, 1}, {(groups - 30) * 4, 2}, {(groups - 10) * 4, 1}};
+            launches(device, name);
+            (void)distinct.run(device, mv, "three coop decode views batched across sequences");
+            const auto rc = launches(device, name);
+            require(rc.count("llmx_kv_index_scores") && rc.at("llmx_kv_index_scores") == 1,
+                    "three coop views launched llmx_kv_index_scores " + std::to_string(rc.count("llmx_kv_index_scores") ? rc.at("llmx_kv_index_scores") : 0) + " times, not 1 on " + name);
+            require(rc.count("llmx_kv_index_select_coop") && rc.at("llmx_kv_index_select_coop") == 1,
+                    "three coop views launched llmx_kv_index_select_coop " + std::to_string(rc.count("llmx_kv_index_select_coop") ? rc.at("llmx_kv_index_select_coop") : 0) + " times, not 1 on " + name);
+        }
         const auto coop_all = cases(false);
         prof.select_coop_from = saved_coop;
         require(coop_all == normal, "coop selection multi-row/tied ids differ from normal on " + name);
@@ -692,25 +716,31 @@ void identity_rows(Backend& device, const std::string& name) {
     using Spans = std::vector<std::pair<size_t, size_t>>;
     const Spans cases[] = {{{whole - 2, 1}}, {{whole - 1, 1}}, {{whole, 1}},          {{whole - 3, 2}},          {{whole - 1, 2}},
                            {{whole - 18, 20}}, {{whole - 17, 17}}, {{whole - 2, 19}}, {{whole - 2, 3}, {100, 2}}, {{100, 2}, {whole - 2, 19}},
-                           {{whole - 2, 33}},  {{whole - 1, 33}},  {{whole, 32}},      {{whole - 5, 300}},        {{whole - 2, 3}, {whole + 10, 64}}};
+                           {{whole - 2, 33}},  {{whole - 1, 33}},  {{whole, 32}},      {{whole - 5, 300}},        {{whole - 2, 3}, {whole + 10, 64}},
+                           {{whole + 40, 1}, {whole + 80, 1}, {whole + 120, 1}, {whole + 20, 2}},
+                           {{whole - 2, 3}, {whole + 40, 1}, {whole + 80, 2}}};
     for (const Spans& spans : cases) {
         std::string at = "views";
-        size_t all = 0, chunks = 0, tiles = 0;
+        size_t all = 0, narrow_views = 0, narrow_rem = 0, tiles = 0, tile_selects = 0;
         for (const auto& [length, rows] : spans) {
             const size_t taken = whole > length ? std::min(rows, whole - length) : 0;
             if (taken) all = 1;
-            chunks += rows > taken && rows - taken < 32;
-            tiles += rows - taken >= 32;
+            const size_t rem = rows - taken;
+            if (rem && rem < 32) ++narrow_views, narrow_rem += rem;
+            if (rem >= 32) ++tiles, tile_selects += (rem + 15) / 16;
             at += " of " + std::to_string(rows) + " rows seeing " + std::to_string(length + 1) + " to " + std::to_string(length + rows) + " tokens,";
         }
+        const size_t chunks = narrow_views ? 1 : 0;
+        const size_t selects = (narrow_views == 1 ? (narrow_rem + 15) / 16 : narrow_views ? 1 : 0) + tile_selects;
         at += " " + std::to_string(whole) + " the most a row takes whole";
         launches(device, name);
         h.run(device, spans, at);
         auto ran = launches(device, name);
         if (!gpu_core_hooks::on(name)) continue;
-        require(ran["llmx_kv_index_all"] == all && ran["llmx_kv_index_scores"] == chunks && ran["llmx_kv_index_scores_tile"] == tiles,
+        require(ran["llmx_kv_index_all"] == all && ran["llmx_kv_index_scores"] == chunks && ran["llmx_kv_index_scores_tile"] == tiles && (ran["llmx_kv_index_select"] + ran["llmx_kv_index_select_coop"]) == selects,
                 at + ": llmx_kv_index_all ran " + std::to_string(ran["llmx_kv_index_all"]) + " times, not " + std::to_string(all) + ", llmx_kv_index_scores " + std::to_string(ran["llmx_kv_index_scores"]) +
-                    ", not " + std::to_string(chunks) + ", and llmx_kv_index_scores_tile " + std::to_string(ran["llmx_kv_index_scores_tile"]) + ", not " + std::to_string(tiles) + ", on " + name);
+                    ", not " + std::to_string(chunks) + ", llmx_kv_index_scores_tile " + std::to_string(ran["llmx_kv_index_scores_tile"]) + ", not " + std::to_string(tiles) +
+                    ", and llmx_kv_index_select " + std::to_string(ran["llmx_kv_index_select"] + ran["llmx_kv_index_select_coop"]) + ", not " + std::to_string(selects) + ", on " + name);
     }
 }
 

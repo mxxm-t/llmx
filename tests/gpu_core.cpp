@@ -1,5 +1,7 @@
 // gpu-core: the shared GPU host core (gpu/backend_core.hpp) over a fake Api backed by host memory, with no device (docs/TESTS.md).
 #include "backends/gpu/backend_core.hpp"
+#include "model/arch/qwen4exp.hpp"
+#include "model/layer_split.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -1619,6 +1621,38 @@ int main(int argc, char** argv) {
         }
         fake.no_tile = false;
     }
+    // A Qwen4Exp MTP block's projection runs a row for every residual stream at the extent of the pass's own rows (Qwen4Exp::draft_input); a device of 60 compute units splits it.
+    fake.units = 60;
+    for (const auto& [split, rows] : std::vector<std::pair<bool, size_t>>{{false, 256}, {false, 2048}, {true, 256}, {true, 2048}}) {
+        constexpr size_t E = 2560, H = 4;
+        infer::qwen4exp::Config c;
+        c.n_layer = 2, c.n_nextn = 1, c.n_embd = int(E), c.n_expert = 2, c.n_expert_used = 1, c.n_ff_exp = 640, c.n_ff_shexp = 640;
+        c.n_head = 16, c.n_head_kv = 2, c.head_dim = 128, c.rope_dim = 32, c.context_length = 1024;
+        c.k_heads = 16, c.v_heads = 32, c.k_dim = 64, c.v_dim = 64, c.layers = {infer::qwen4exp::linear_attention, infer::qwen4exp::linear_attention}, c.compress_ratios = {0, 0};
+        c.rope_sections = {16, 0, 0, 0}, c.rope_theta = 10000.0f, c.indexer_n_heads = 1, c.indexer_head_dim = 128, c.indexer_budget = 4, c.indexer_compress_ratio = 2;
+        c.hc_count = int(H), c.hc_low_rank = 320;
+        const std::vector<infer::TensorView> views{{"token_embd.weight", {E, 8}}, {"blk.2.nextn.eh_proj.weight", {split ? E : 2 * E, E}}};
+        const infer::TensorIndex tensors(views);
+        const infer::qwen4exp::Qwen4Exp arch(c, 8);
+        infer::ModelPlan plan = arch.plan(tensors);
+        arch.plan_drafter(tensors, plan);
+        infer::Footprint fp;
+        fp.widths = plan.widths;
+        fp.widths.context = 1024;
+        auto core = make_core();
+        Backend& b = *core;
+        b.reserve_scratch(infer::pass_widths(fp, rows, 1, true));
+        const size_t nin = split ? E : 2 * E;
+        BufferPtr w = b.alloc(quant::row_bytes(quant::GGML_TYPE_Q8_0, nin, E), Memory::device), x = b.alloc(rows * H * nin * sizeof(float), Memory::device), y = b.alloc(rows * H * E * sizeof(float), Memory::device);
+        b.sync();
+        const RowRun run{rows * H, rows};
+        const long made = fake.mallocs;
+        b.matmul(WeightView{quant::GGML_TYPE_Q8_0, {w.get(), 0}}, CSlice{x.get(), 0}, Slice{y.get(), 0}, nin, E, rows * H, {&run, 1}, Dtype::int8);
+        b.sync();
+        require(fake.mallocs == made, std::string("the MTP projection of ") + (split ? "one half" : "both halves") + " over every residual stream of " + std::to_string(rows) + " prompt rows makes no buffer past the reserved scratch: " +
+                                          std::to_string(fake.mallocs - made) + " made");
+    }
+    fake.units = 4;
     // A device whose architecture the build left out is refused with its architecture and the build option that adds it.
     fake.no_binary = true;
     std::string refusal;

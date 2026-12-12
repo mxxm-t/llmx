@@ -252,6 +252,48 @@
 - **MI50 witness (2026-12-12, 0e1b57c80, the same code as this head, against base f50c7e7f1, 2 rotated rounds, same setup):** every cell takes the base's slices (layer split of four 14 and 30, two groups of two 12 and 25) with ids equal; 2049 tokens read 4111 and 4109 against 4115 and 4118 on the layer split and 3139 and 3104 against 3058 and 3045 on the groups, 17449 tokens 5214 and 5214 against 5211 and 5218 on the layer split and 4168 and 4108 against 4193 and 4236 on the groups (-0.6% and -3.0%, the same work as the base, so code layout or noise).
 - **Left:** a timing of this head on the R9700 (it takes the first build's 1024 rows there, which the placement check holds, but its code layout differs), a hand check on the R9700 box, which no hosted runner has. It landed with the landing stack land-20261212b, whose gates and the groups' 17449-token cell against a layout control are recorded there (Landing stack land-20261212b, below).
 - **Gotchas:** the share is a measured device number, not a division: on the MI50 the base's 2048-row cap already gives a four-stage split 30 slices at 17449 tokens, and halving or quartering it read slower.
+## BF16 router scores on every thread of its last block (2026-12-12, branch dspp11/route-step-bf16 on main 55ef9fc28)
+
+**Goal:** `llmx_route_step_bf16`, DeepSeek-V4.1-Flash's one-launch router (5120 inputs, 384 experts, 6 picks, 40 launches a token on the critical path), takes less time a launch on MI50s, with the bits of the base's matmul and `route_experts`.
+
+**Done:**
+- Layer and owner: the GPU backend's kernels, `route_step` in `src/backends/gpu/kernels/f32.gpu`; no host, caller or flag change, and the twin stays `Backend::moe_router`'s base, compared by `ds4::router`.
+- The BF16 build on 64-lane waves (`kRouteScored`) loads 32 bytes a lane a batch in place of 144 and scores on all threads of the last block into shared memory (`route_scores`), the first wave picking from there; same sums in the same order, so the first tier (equal bits).
+- The F32 build and the builds of 32-lane waves (gfx1151, CUDA) keep their source paths; on gfx906 the F32 kernel's instructions are main's with two moves before each of its four calls issued earlier, its picks of 5 to 8 keys staying calls (`route_wave_far`) without scratch.
+- Compiled on gfx906: `llmx_route_step_bf16` 248 VGPRs and 92 bytes of scratch to 54 VGPRs and none, 4192 to 5480 instructions (29.5 KB, prefetch cap 512 lines). `rocm-isa` passes on gfx906, gfx942 and gfx1151 (157 PASS) and fails on main for the BF16 build's scratch on gfx906.
+- One MI50, us a launch warm, 7 rounds of 64 launches in rotated order, bits equal in every cell (scores, picks, weights and the held norm's output over 8 matrices); the F32 rows of 512 and 384 experts are medians of 6 such runs, 3 for the control:
+
+| Cell | main | control | candidate | vs main |
+|---|---|---|---|---|
+| BF16 5120x384, 6 picks, bias, softplus (DeepSeek-V4.1-Flash) | 27.93 | 28.50 | 13.55 | -51.5% |
+| BF16 4098x384, 6 picks, bias, softplus | 33.80 | 34.27 | 18.52 | -45.2% |
+| BF16 2048x256, 8 picks, softplus, held norm | 20.16 | 20.06 | 12.88 | -36.1% |
+| BF16 5120x384, 6 picks, bias, sigmoid | 25.94 | 26.61 | 12.86 | -50.4% |
+| F32 2560x512, 8 picks, bias, softplus | 25.19 | 24.98 | 25.37 | +0.7% |
+| F32 2304x64, 4 picks, sigmoid, held norm (Inkling-2-Mini) | 8.00 | 8.01 | 8.01 | +0.2% |
+| F32 4096x100, 64 picks, bias, softplus | 25.08 | 25.09 | 25.08 | +0.0% |
+| F32 5120x384, 6 picks, bias, softplus | 25.02 | 25.31 | 24.98 | -0.2% |
+
+- backend-rocm passes on one MI50 (0 FAIL lines): the fused router gives 1330320 values bit for bit against its calls apart over 928 fused calls, BF16 rows at widths 4098 and 5120 included.
+- The CUDA build at sm_86 compiles, and `gpu-core`, `gpu-core-host-ring`, `gpu-port`, `cuda-driver` and `cuda-sass` pass on it; no CUDA device ran it.
+- Model timing: DeepSeek-V4.1-Flash MXFP4 at int8 on ten MI50s as 5x2, decode of 192 tokens after a 1793-token prompt, 3 rotated rounds, the output identical in all 9 runs; only this prompt length was measured:
+
+| Arm | Build | Decode tok/s, each round | Median | ms a token | vs main | vs control |
+|---|---|---|---|---|---|---|
+| main | g55ef9fc28c93 | 34.27, 33.74, 34.28 | 34.27 | 29.18 | | -0.8% |
+| control (main with an unused kernel) | gaa48021d2820 | 34.71, 34.36, 34.56 | 34.56 | 28.94 | +0.8% | |
+| change | g8fce89f5ea6e | 36.16, 35.97, 35.63 | 35.97 | 27.80 | +5.0% | +4.1% |
+
+  The slowest round of the change is above the fastest of both other arms.
+  The change's binary predates the last edit of the F32 build's picks, which leaves `llmx_route_step_bf16` instruction for instruction the same on gfx906.
+  The rig's other work left 1-minute load averages of 7.8 to 13.2 over the runs; prompt speeds ranged from 541 to 1095 tok/s, main's first two runs the slowest, so no prompt figure is drawn from them.
+
+**Left:** the landing gates of the stack it lands with (the suite on a device, byte identity against main, the hosted run).
+A rule that keeps a one-key F32 router on the old tail would let the F32 build score too (-22% to -29% at 384 and 512 experts); the builds of 32-lane waves are not measured.
+
+**Gotchas:** an earlier comparison's differing bits were the bench's own (outputs filled on the default stream while the launches ran on another); with a device sync every cell is equal.
+The F32 picks of 5 to 8 keys are now called by one kernel alone, so `route_pick` hides the address it passes from the compiler; without that the kernel's own code changes.
+An F32 router of 512 experts is 0.7% slower a launch (0.18 us), which no named use case has (`docs/DEVICE-TUNING.md`, The BF16 router of DeepSeek-V4.1-Flash).
 
 ## R9700 prompt passes of 2048 rows on Vulkan (2026-12-11, branch perf/r9700-prompt-rows on main 2383d111d; landed with land-20261212 by fast-forward)
 

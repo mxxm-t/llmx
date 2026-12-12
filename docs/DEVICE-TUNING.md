@@ -1898,3 +1898,61 @@ Rejected, measured: fixed homes with the picks outside them computed on the CPU 
 Not gained: `--n-cpu-moe 2` with a profile, whose two layers hold 59.5% of their picks in 192 of 512 slots, would give back 206 of 254 steps, so the bound leaves it on the cache's step at 43.6 tok/s.
 Compiled code, read on gfx906, gfx942 and gfx1151: `llmx_expert_look` is 183 instructions on gfx906, 165 on gfx942 and 200 on gfx1151 at 32 lanes, with 11 vector registers on gfx906 and 8 on gfx1151, no scratch and no spill on each. Each target has the source's shape: 5 loads and 4 word stores in the three loops over 256 threads, the miss count reduced over the wave and added once in shared memory, 3 barriers, one 64-bit store of the word by thread 0, and after the early end of a step with a miss the clock's load and store and one atomic add of the hits. The slot store needs no select, since no slot is 0 - 1.
 Read, not measured apart: running the 24 layers whose experts all have homes as plain device layers adds about 3 tok/s on top (46.8 and 47.8), which is another change.
+
+## The BF16 router of DeepSeek-V4.1-Flash (2026-12-12, dspp11/route-step-bf16 on 55ef9fc28)
+
+`llmx_route_step_bf16` at DeepSeek-V4.1-Flash's shape (5120 inputs, 384 experts, 6 picks, a bias, sqrt_softplus) took 28.0 us a launch on one MI50, and 40 launches a token sit on the critical path.
+The router is not memory bound: its products alone take 8.6 us for 3.9 MB of weights.
+Measured on one MI50 by a graph replay of 64 launches rotating 8 matrices, us a launch warm, arms interleaved in rotated order:
+
+| Arm | us a launch | Reading |
+|---|---|---|
+| base, and the base again | 28.0, 27.9 | 29.9 and 30.3 after a 48 MB read between launches |
+| empty launch of 96 blocks of 256 threads | 1.54 | launch cost |
+| products only, batch 64 and 144 bytes a lane | 8.6, 9.1 | the weights' reads and sums |
+| arithmetic only, no weight reads | 4.55 | |
+| no rows (launch and pick tail) | 15.1 | the tail on one wave costs more than the products |
+| whole kernel at batch 16, 32, 64, 80, 96, 128, 144 bytes a lane | 18.7, 18.2 to 18.7, 19.0, 19.0, 20.1, 22.4, 27.8 | 87, 87, 97, 113, 145 and 248 VGPRs from 32 up; 144 bytes hold 18 BF16 steps at once and take 92 bytes of scratch |
+| no pick, at batch 144 and at batch 32 | 18.7, 9.8 | |
+| pick alone on one wave, 0, 1, 6 and 32 picks | 6.80, 7.86, 9.27, 16.65 | 4.16, 5.15, 6.42 and 13.01 without the softplus; an empty one-wave launch is 1.45 |
+
+What worked, with equal bits in scores, picks and weights:
+- 32 bytes a lane a batch in the BF16 build (`kRouteBatchBytes`): the 144 were tuned for a 2304-wide F32 row, and on BF16 they cost 248 VGPRs and scratch, about 9 us.
+- The last block scores on all four waves instead of one: each thread computes two experts' s and s + bias into shared memory, the two score loads and the two bias loads issued together so the block waits on memory once, and the first wave sorts and picks from shared memory (`route_scores`).
+  The one-wave tail waited on each of 12 global loads alone behind its `e < n_expert` branch (about 2.4 us) and ran 6 softplus a lane (2.6 us).
+
+Product form against main on one MI50 (`llmx_route_step_bf16` and `_f32` from the modules the two trees build, 7 rounds of 64 launches, the control main with an unused kernel before `route_step`), us a launch warm, and after a 48 MB read in brackets:
+
+| Cell | main | control | change |
+|---|---|---|---|
+| BF16 5120x384, 6 picks, bias, softplus (DeepSeek-V4.1-Flash) | 27.93 (29.96) | 28.50 (30.18) | 13.55 (13.84), -51.5% (-53.8%) |
+| BF16 4098x384, 6 picks, bias, softplus, rows unaligned | 33.80 (36.12) | 34.27 (36.92) | 18.52 (18.96), -45.2% (-47.5%) |
+| BF16 2048x256, 8 picks, softplus, held norm | 20.16 (19.50) | 20.06 (19.43) | 12.88 (11.46), -36.1% (-41.2%) |
+| BF16 5120x384, 6 picks, bias, sigmoid | 25.94 (27.20) | 26.61 (27.33) | 12.86 (12.88), -50.4% (-52.7%) |
+| F32 2560x512, 8 picks, bias, softplus, 6 runs | 25.19 (25.36) | 24.98 (25.99) | 25.37 (25.58), +0.7% (+0.9%) |
+| F32 2304x64, 4 picks, sigmoid, held norm (Inkling-2-Mini) | 8.00 (7.15) | 8.01 (7.30) | 8.01 (7.35), +0.2% (+2.7%) |
+| F32 4096x100, 64 picks, bias, softplus | 25.08 (24.41) | 25.09 (24.45) | 25.08 (24.39), +0.0% (-0.1%) |
+| F32 5120x384, 6 picks, bias, softplus, 6 runs | 25.02 (24.92) | 25.31 (25.00) | 24.98 (24.86), -0.2% (-0.2%) |
+
+The F32 build is unscored and its kernel keeps main's instructions, two moves before each of its four calls issued earlier.
+Those calls are its picks of 5 to 8 keys, which one kernel alone now calls; the two F32 rows that run them are medians of 6 runs on the same card, 3 for the control.
+The 8-key pick is 0.7% slower (0.18 us, +0.2% to +1.2% over the runs, the control -1.1% to +0.3%) at 2380 instructions against main's 2327, and the 6-key pick is level.
+The named use cases launch neither, DeepSeek-V4.1-Flash routing by BF16 and Inkling-2-Mini over 64 experts; the picks of 1 to 4 keys are inline and unchanged.
+Compiled on gfx906, `llmx_route_step_bf16` goes from 248 VGPRs and 92 bytes of scratch to 54 VGPRs and none, at 5480 instructions against 4192 (29.5 KB, so its code prefetch reads up to 512 lines), with no scratch and no spill on gfx906 and gfx942 (`rocm-isa`).
+
+In the model, DeepSeek-V4.1-Flash MXFP4 at int8 on ten MI50s as 5x2 decodes 192 tokens after a 1793-token prompt at 35.97 tok/s against main's 34.27 (+5.0%) and the layout control's 34.56 (+4.1%), medians of 3 rotated rounds with identical output; only this prompt length was measured.
+That is 27.80 ms a token against 29.18 and 28.94, 1.1 to 1.4 ms less, where 40 launches of 14.4 to 16.1 us less each account for 0.6 ms; the rest is not explained.
+
+What failed or was not chosen:
+- The F32 build scored the same way: 2560x512 at 8 picks -29%, 5120x384 at 6 picks -22%, 4096x100 at 64 picks -4%, but 2304x64 at 4 picks with a held norm, Inkling-2-Mini's router, +4.3% and +6.1% in two runs (8.18 to 8.53 us), since with one key a lane the one-wave tail already waits once. It stays unscored until a rule keeps the one-key shape on the old tail.
+- The picks of a 32-lane build inlined: `llmx_route_step_bf16` on gfx1201 goes from 5588 to 49816 instructions, and its branches then read their target from `s_getpc_b64`, which `rocm-isa` refuses.
+- The F32 picks of 5 to 8 keys inlined, which the compiler does once the BF16 build no longer shares them: 12341 instructions, past the code prefetch, and 4096x100 at 64 picks +1.8% to +2.2%. They stay calls (`route_wave_far`).
+- `route_wave_far` as a plain uninlined function: the compiler specializes it for its one caller's shared memory address, the kernel's own tail changed and 4096x100 at 64 picks lost 3.9%.
+  Kept by `used`, it saves the registers the calling convention names, 52 bytes of scratch at 8 keys, and the 6-key pick lost 0.7% to 1.6% over 5 runs.
+  `route_pick` passes the address through a register the compiler cannot see into, which avoids both.
+- Products and pick as two launches: 19.05 us against a predicted 14.5.
+- The softplus moved into the product waves through a buffer: 16.4 us against a predicted 15.5; on the last block's four waves through shared memory at batch 64: 16.1.
+- Without the held-norm arm 27.8 us against a predicted 25, and without the code prefetch 27.4: neither is the cost.
+- The builds of 32-lane waves (gfx1151, CUDA) are unchanged: no card of either was measured.
+
+A first comparison reported differing bits in one cell: the bench filled its outputs on the default stream while the launches ran on another, and the base's output read back as the fill. With a device sync between them every cell is equal.

@@ -247,6 +247,14 @@ __device__ __forceinline__ unsigned gpu_code_line(unsigned long long pc, int ahe
 }
 // Holds a prefetched word live in a register until here, so its load is not dropped.
 __device__ __forceinline__ void code_keep(unsigned v) { asm volatile("" ::"v"(v)); }
+// A direct branch reaches 2^15 instruction words, so a kernel keeps long branches of its code in calls.
+constexpr bool kShortBranches = true;
+// The same pointer, its value hidden from the compiler, so a function called with it is not specialized for its one caller's address.
+template <class T>
+__device__ __forceinline__ T* pointer_hidden(T* p) {
+    asm volatile("" : "+v"(p));
+    return p;
+}
 // a + b with a as the first source, whose NaN the add returns when both are NaN, so a sum keeps the sign the source order gives whatever operand order the compiler picks.
 __device__ __forceinline__ float add_ordered(float a, float b) {
     float r;
@@ -585,6 +593,9 @@ __device__ __forceinline__ void store_vector(gpu_vector4* p, gpu_vector4 v) { __
 #define GPU_CODE_PREFETCH_TO(stop, line, cap) 0u
 #define GPU_CODE_STOP(stop)
 __device__ __forceinline__ void code_keep(unsigned) {}
+constexpr bool kShortBranches = false;
+template <class T>
+__device__ __forceinline__ T* pointer_hidden(T* p) { return p; }
 
 // tanh as (1 - e) / (1 + e) of e = expf(-2|x|) with an IEEE divide, since CUDA's tanhf flushes subnormals in its reciprocal and the kernels keep them (tests/cuda_sass.py).
 __device__ __forceinline__ float gpu_tanhf(float x) {

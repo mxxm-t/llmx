@@ -296,6 +296,10 @@ private:
     size_t boundary_kept_ = 0;     // where its pass in flight keeps that state, the end of that pass's slice, which goes to host memory once that pass retires; 0 for none
     bool boundary_tail_ = false;   // that boundary is kTailTokens before its prompt's end rather than at its last user message's start, so it takes only room that loses nothing
     infer::Sequence boundary_seq_; // a fork holding that boundary's checkpoint slot until its first token, when it goes to host memory (Cache::boundary_out)
+    std::vector<std::pair<size_t, size_t>> slice_plan_;   // a lone uncapped prompt's planned SlicePeriods::cut slices on a split
+    std::vector<double> slice_finish_;                    // that cut's predicted stage finish for SlicePeriods wall-time calibration
+    size_t slice_plan_at_ = 0, slice_plan_idx_ = 0;
+    std::shared_ptr<SliceRun> slice_run_;                 // pure-prompt slice busy times collected for Model::observe_slices
     size_t keep_at_ = 0;           // on a model that keeps a state, where the slice that reaches it keeps the state as a checkpoint; 0 once kept or skipped
     Clock::time_point rows_at_{};  // when a pass last took or gave back its prompt rows, from which the share rule counts its wait for rows
     bool finished_ = false;        // it has left the active set for good
@@ -383,6 +387,12 @@ public:
           wait_bound_(std::chrono::duration_cast<Clock::duration>(disk.wait ? *disk.wait : std::chrono::milliseconds(kWaitBound))), read_wait_(disk.read_wait), recompute_row_ms_(disk.recompute_row_ms),
           proposer_(draft_max ? proposer : nullptr), draft_max_(proposer ? draft_max : 0), pass_drafts_(std::min(draft_max_, (model.mark_rows() ? model.mark_rows() : infer::spec::kVerifyRows) - 1)), draft_rows_(draft_rows(max_seqs, pass_drafts_)), priced_(priced), policy_(priced, std::move(draft_clock)), pools_(pools_of(model)),
           samplers_(std::min<size_t>(kSamplers, (size_t)core::automatic_threads() - 1)) {
+        record_.on_slice = [this](size_t start, size_t rows, const std::vector<double>& busy, size_t prefill) {
+            return model_.observe_slice(start, rows, busy, prefill);
+        };
+        record_.on_calibrate = [this](const std::vector<std::pair<size_t, size_t>>& slices, double wall_ms, const std::vector<double>& finish) {
+            model_.calibrate_slices(slices, wall_ms, finish);
+        };
         if (model_.keeps_state() && max_seqs_ > model_.state_slots())
             throw std::logic_error("server: " + std::to_string(max_seqs_) + " requests at once need as many recurrent state slots, and the model holds " +
                                    std::to_string(model_.state_slots()));
@@ -1045,6 +1055,8 @@ private:
         size_t pieces = 0;              // an image's pieces queued on the first stage's thread ahead of it, which a replies' pass waits behind
         double pieces_host_ms = 0;      // this thread's time queuing them, the pieces' own time where the first stage records here
         double wait_ms = std::numeric_limits<double>::infinity();   // a reply's wait at each stage by the plan it was formed in, which its chunk's paced stages keep queued within (Layout::wait_ms)
+        std::shared_ptr<SliceRun> slice_run;
+        size_t slice_index = 0;
     };
 
     bool flying() const {
@@ -1224,14 +1236,25 @@ private:
         }
         return ms;
     }
-    // A prompt's next slice on a split when it has `left` rows to read (next_slice): each stage's price line is its class's at a slice's band, its own slices in flight run through those lines and every other pass at its formation price.
-    size_t slice_rows(Request& r, size_t left, bool alone, bool capped, bool others_ready, double gap_ms) {
-        const size_t at = r.seq_.length(), cls = class_id(class_at(r.classes_, at).extent), S = model_.stage_count();
-        // Each band's lines are fitted once for this slice, whoever reads them.
+    // A prompt's next slice on a split through the model's one SlicePeriods record (docs/src/model-slicing.md):
+    // alone and uncapped with only its own slices in flight, it follows Model::slice_cut (the exact cut Model::prefill runs); otherwise next_slice applies the scheduler's caps over Model::slice_lines.
+    size_t slice_rows(Request& r, size_t left, bool alone, bool capped, bool others_ready, double gap_ms, bool& planned) {
+        planned = false;
+        const size_t at = r.seq_.length(), S = model_.stage_count();
+        const bool pipelined = model_.pipelined();
+        if (S < 2) {
+            r.slice_plan_.clear();
+            r.slice_finish_.clear();
+            r.slice_plan_idx_ = 0;
+            return std::min(left, ubatch_);
+        }
+        // Off a pipelined split the model keeps no slice periods (Model::slice_lines), so each stage's line is its class's as the record fits it (ServiceRecord::chunk_line), fitted once for this slice.
+        const size_t cls = pipelined ? 0 : class_id(class_at(r.classes_, at).extent);
         std::map<size_t, std::vector<infer::StageLine>> fitted;
         const auto lines = [&](size_t band) {
             const auto [it, fresh] = fitted.try_emplace(band);
-            if (fresh)
+            if (fresh && pipelined) it->second = model_.slice_lines(band);
+            else if (fresh)
                 for (size_t s = 0; s < S; ++s) {
                     const auto line = record_.chunk_line(s, cls, band);
                     if (!line) {
@@ -1247,17 +1270,36 @@ private:
             if (slots_[k].live) order.push_back({slots_[k].formed, k});
         std::sort(order.begin(), order.end());
         std::vector<InFlight> flying;
+        bool all_own = true;
         for (const auto& fk : order) {
             const Slot& f = slots_[fk.second];
-            const bool own = std::all_of(f.members.begin(), f.members.end(), [&](const std::shared_ptr<Request>& m) { return m.get() == &r; });
+            const bool own = (!pipelined || (!f.members.empty() && !f.decoders)) &&
+                             std::all_of(f.members.begin(), f.members.end(), [&](const std::shared_ptr<Request>& m) { return m.get() == &r; });
             if (own)
                 for (size_t e = 0; e < f.members.size(); ++e) flying.push_back({f.ran, true, f.from[e], f.rows[e], {}});
-            else
+            else {
+                all_own = false;
                 flying.push_back({f.ran, false, 0, 0, f.predicted});
+            }
         }
-        const size_t n = next_slice(at, left, S, lines, ubatch_, flying, alone, capped, others_ready, gap_ms);
-        const bool priced = S > 1 && !lines(depth_band(at + left / 2)).empty();
-        if (S > 1 && int(priced) != slices_priced_) {
+        size_t n = 0;
+        if (pipelined && alone && !capped && !others_ready && all_own) {
+            if (r.slice_plan_.empty() || r.slice_plan_idx_ >= r.slice_plan_.size() ||
+                r.slice_plan_at_ + r.slice_plan_[r.slice_plan_idx_].first != at) {
+                r.slice_plan_ = model_.slice_cut(at, left, ubatch_, 0, r.slice_finish_);
+                r.slice_plan_at_ = at;
+                r.slice_plan_idx_ = 0;
+            }
+            planned = !r.slice_plan_.empty();
+            n = planned ? r.slice_plan_[r.slice_plan_idx_].second : std::min(left, ubatch_);
+        } else {
+            r.slice_plan_.clear();
+            r.slice_finish_.clear();
+            r.slice_plan_idx_ = 0;
+            n = next_slice(at, left, S, lines, ubatch_, flying, alone, capped, others_ready, gap_ms);
+        }
+        const bool priced = !lines(depth_band(at + left / 2)).empty();
+        if (int(priced) != slices_priced_) {
             slices_priced_ = priced;
             std::fprintf(stderr, "server: prompt slices on a split are %s\n", priced ? "priced by every stage's line" : "the cut without prices");
         }
@@ -1563,6 +1605,7 @@ private:
             return fewest;
         };
         const std::vector<std::shared_ptr<Request>> only_quick = rows == Rows::quick ? std::vector<std::shared_ptr<Request>>{plan.quick} : std::vector<std::shared_ptr<Request>>{};
+        bool pass_planned = false;
         for (const auto& r : rows == Rows::quick ? only_quick : plan.order) {
             if (!budget) break;
             const bool continued = r->seq_.in_flight();
@@ -1598,11 +1641,20 @@ private:
             const bool capped = slice_capped(admission_open, newcomer, left, ubatch_), others_ready = other_prompts(*r, false) != SIZE_MAX;
             // Off a pipelined split a prompt alone in its pass, with no newcomer waiting, takes the wider bound (kArrivalGapMs).
             const bool lone = !model_.pipelined() && !r->job_ && entries_.empty() && !slice_capped(false, newcomer, left, ubatch_);
-            const size_t most = plan.overlap ? ubatch_ : slice_rows(*r, left, alone, capped, others_ready, lone ? kArrivalGapMs : kMaxStepGapMs);
+            bool planned = false;
+            const size_t most = plan.overlap ? ubatch_ : slice_rows(*r, left, alone, capped, others_ready, lone ? kArrivalGapMs : kMaxStepGapMs, planned);
             // The quick prompt rides whole, or as the learning step while its price is not yet known; a chunk is the layout's slice where one reads, else the search's within the budget.
             const size_t chunk = rows == Rows::quick ? plan.quick_rows : !plan.priced ? kPieceStep : plan.reading && plan.rows ? plan.rows : chunk_rows(*r, plan.budget_ms);
             slice(r, std::min(budget, plan.overlap ? chunk : most));
             if (entries_.size() == before) continue;
+            if (planned && !plan.overlap && entries_.back().n == most) {
+                ++r->slice_plan_idx_;
+                pass_planned = true;
+            } else {
+                r->slice_plan_.clear();
+                r->slice_finish_.clear();
+                r->slice_plan_idx_ = 0;
+            }
             r->rows_at_ = Clock::now();
             if (continued || plan.overlap) break;
         }
@@ -1722,6 +1774,52 @@ private:
         f.decode_ms = f.generated ? record_.decode_price(f.work.decode_key(), f.generated, plan.rotation) : 0;
         f.begun = round_ran ? round_start : Clock::now();
         f.begun_ms = round_ran ? round_start_ms : policy_.now_ms();
+        f.slice_run.reset();
+        f.slice_index = 0;
+        if (model_.pipelined() && model_.stage_count() > 1) {
+            if (f.members.size() == 1 && !f.decoders && !f.members[0]->job_ && f.work.chunks.size() == 1 && !f.work.decode_rows) {
+                Request& m = *f.members[0];
+                if (!m.slice_run_) {
+                    m.slice_run_ = std::make_shared<SliceRun>();
+                    m.slice_run_->stages = model_.stage_count();
+                    m.slice_run_->prefill = model_.begin_slice_run();
+                    m.slice_run_->began = f.begun;
+                    if (pass_planned && m.slice_plan_idx_ == 1 && !m.slice_finish_.empty()) {
+                        m.slice_run_->finish = m.slice_finish_;
+                        m.slice_run_->calibrate = true;
+                    }
+                }
+                const bool last_slice = f.from[0] + f.rows[0] >= history_tokens(m);
+                {
+                    std::lock_guard<std::mutex> slk(m.slice_run_->m);
+                    if (!pass_planned) m.slice_run_->calibrate = false;
+                    f.slice_index = m.slice_run_->slices.size();
+                    m.slice_run_->slices.push_back({f.from[0], f.rows[0]});
+                    m.slice_run_->busy.emplace_back(m.slice_run_->stages, -1.0);
+                    m.slice_run_->stage_done.push_back(0);
+                    if (last_slice) m.slice_run_->finalized = true;
+                }
+                f.slice_run = m.slice_run_;
+                if (last_slice) {
+                    m.slice_run_.reset();
+                    m.slice_plan_.clear();
+                    m.slice_finish_.clear();
+                    m.slice_plan_idx_ = 0;
+                }
+            } else {
+                for (size_t e = 0; e < f.members.size(); ++e) {
+                    Request& m = *f.members[e];
+                    if (!m.slice_run_) continue;
+                    if (f.from[e] + f.rows[e] >= history_tokens(m)) {
+                        record_.finish_slice_run(m.slice_run_, false, false);
+                        m.slice_run_.reset();
+                    } else {
+                        std::lock_guard<std::mutex> slk(m.slice_run_->m);
+                        m.slice_run_->calibrate = false;
+                    }
+                }
+            }
+        }
         if (round_ran) {
             acted_ = true;
             const auto sent = model_.stage_sent(ctx_, k);
@@ -1809,6 +1907,8 @@ private:
                 post.wait_ms = slots_[k].wait_ms;
                 // A chunk's stage is paced in layer groups while some request replies, so the replies' pass to come waits for a group and not the stage; a pass alone records whole.
                 post.paced = !urgent && !slots_[k].replies && replying(active);
+                post.slice_run = slots_[k].slice_run;
+                post.slice_index = slots_[k].slice_index;
                 post.posted = true;
             }
             r->cv.notify_all();
@@ -1827,7 +1927,7 @@ private:
         }
         const auto sent = model_.stage_sent(ctx_, k);
         const auto waits = model_.stage_host_waits(ctx_, k);
-        record_.post({slots_[k].formed, s, slots_[k].work, slots_[k].predicted[s], begun, Clock::now(), waits.first, waits.second, sent.backend, sent.first, sent.sent});
+        record_.post({slots_[k].formed, s, slots_[k].work, slots_[k].predicted[s], begun, Clock::now(), waits.first, waits.second, sent.backend, sent.first, sent.sent, {}, slots_[k].slice_run, slots_[k].slice_index});
         ++slots_[k].ran;
         if (!timed_) return;
         // The stage's time on the thread, apart from where it was held and its uploads; on the host that is the stage's own time.
@@ -2087,6 +2187,8 @@ private:
         f.wanting.clear();
         f.decoders = 0;
         f.want = 0;
+        f.slice_run.reset();
+        f.slice_index = 0;
     }
 
     // The rows a pass with `decoders` decode entries leaves for drafts: kVerifyRows past one a decoder, less the drafts in flight, at most draft_rows_; the price decides how many pay.
@@ -2365,6 +2467,8 @@ private:
             PassWork work;
             double predicted_ms = 0;
             double wait_ms = std::numeric_limits<double>::infinity();   // the device time a paced stage keeps queued within (Model::pace_pass_stage)
+            std::shared_ptr<SliceRun> slice_run;
+            size_t slice_index = 0;
         };
         struct End {
             size_t slot = 0;
@@ -2569,13 +2673,15 @@ private:
             }
             const auto sent = model_.stage_sent(ctx_, taken.slot);
             const auto waits = model_.stage_host_waits(ctx_, taken.slot);
-            record_.post({taken.pass, s, taken.work, taken.predicted_ms, begun, Clock::now(), waits.first, waits.second, sent.backend, sent.first, sent.sent, model_.stage_spans(ctx_, taken.slot)});
+            record_.post({taken.pass, s, taken.work, taken.predicted_ms, begun, Clock::now(), waits.first, waits.second, sent.backend, sent.first, sent.sent, model_.stage_spans(ctx_, taken.slot), taken.slice_run, taken.slice_index});
         } catch (const std::exception& e) {
             end.failed = true;
             end.error = e.what();
         }
         lk.lock();
-        (urgent ? r.urgent : r.pass).posted = false;
+        auto& post = urgent ? r.urgent : r.pass;
+        post.posted = false;
+        post.slice_run.reset();
         r.ends.push_back(std::move(end));
         r.cv.notify_all();
         lk.unlock();
@@ -2760,6 +2866,7 @@ private:
     // A continued prompt's later passes go with it: those the model abandoned with it (`taken`, abort_pass's), and those it could not, a stage having failed, abandoned here.
     void fail_pass(std::vector<std::shared_ptr<Request>>& active, size_t k, const std::string& what, const std::vector<size_t>& taken = {}) {
         const std::vector<std::shared_ptr<Request>> members = slots_[k].members;
+        record_.finish_slice_run(slots_[k].slice_run, true, false);
         vacate(k);
         std::vector<size_t> later;
         for (size_t j = 0; j < slots_.size(); ++j)
@@ -2774,6 +2881,7 @@ private:
                 if (j != later.front() && std::find(rest.begin(), rest.end(), j) == rest.end()) throw std::logic_error("server: a continued prompt's later pass not abandoned with the one before it");
         }
         for (size_t j : later) {
+            record_.finish_slice_run(slots_[j].slice_run, true, false);
             slots_[j].recording = false;
             vacate(j);
         }
@@ -2965,6 +3073,11 @@ private:
         auto r = active[i];
         r->paused_as_ = r->donor_ = cache_.park(active, lines(), i, history(*r), 1);
         active_count_.store(requests(active));
+        record_.finish_slice_run(r->slice_run_, false, false);
+        r->slice_run_.reset();
+        r->slice_plan_.clear();
+        r->slice_finish_.clear();
+        r->slice_plan_idx_ = 0;
         ++r->pauses_;
         r->stalled_ = false;
         yields_ += yielded;
@@ -3097,6 +3210,11 @@ private:
                 const std::string& err = "") {
         auto r = active[i];
         r->finished_ = true;
+        record_.finish_slice_run(r->slice_run_, why == "error", false);
+        r->slice_run_.reset();
+        r->slice_plan_.clear();
+        r->slice_finish_.clear();
+        r->slice_plan_idx_ = 0;
         cache_.drop_encode(*r);
         if (r->job_ || r->warm_) {
             // A failed job leaves the donor it forked and frees what it held; a warm-up frees its rows too, and ends for the start that waits on it.

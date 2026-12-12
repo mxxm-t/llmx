@@ -327,10 +327,56 @@ public:
         device_ = rounds_ ? std::move(device) : std::vector<size_t>{};
     }
 
-    // A prefill's slices, each stage's busy time on each (negative where unmeasured), and its wall time against `finish`, its cut's prediction, which calibrates the fixed costs the busy times leave out.
-    // Each band adds the mean of its last kCalibrationWindow samples, each the residual over the finish's change for one more ms of every fixed cost on top of the calibration applied (docs/src/model-slicing.md).
+    // Starts a prompt's observation id so slices fed incrementally share one prefill number (docs/src/model-slicing.md).
+    size_t begin_prefill() { return prefills_++; }
+    // One retired slice's per-stage busy times, fed live so open-admission prompts price subsequent slices mid-prompt; returns whether shed dropped older points.
+    bool observe_slice(size_t start, size_t rows, const std::vector<double>& busy, size_t prefill) {
+        if (busy.empty()) return false;
+        const size_t band = depth_band(start);
+        auto& stages = points_[band];
+        if (stages.size() != busy.size()) stages.assign(busy.size(), {});
+        for (size_t s = 0; s < stages.size(); ++s) {
+            if (!(busy[s] > 0)) continue;
+            if (stages[s].size() == kBandPoints) stages[s].erase(stages[s].begin());
+            const double r = (double)rows;
+            stages[s].push_back({{r, busy[s], 1.0, 1.0, r * ((double)start + r / 2)}, prefill});
+        }
+        const std::vector<size_t> seen{band};
+        const bool shedded = shed(busy.size(), seen, prefill);
+        refit_depth();
+        return shedded;
+    }
+    // Calibrates the fixed-cost residual for a completed planned prompt whose slices have already been observed.
+    void calibrate_prefill(const std::vector<std::pair<size_t, size_t>>& slices, double wall_ms, const std::vector<double>& finish) {
+        const size_t n = slices.size();
+        if (!n || finish.empty()) return;
+        std::vector<size_t> seen;
+        seen.reserve(n);
+        for (size_t c = 0; c < n; ++c) seen.push_back(depth_band(slices[c].first));
+        std::sort(seen.begin(), seen.end());
+        seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+        std::vector<double> at(finish.size(), 0.0), more = at;
+        std::vector<std::vector<StageLine>> l(n), plus(n);
+        for (size_t c = 0; c < n; ++c) {
+            l[c] = plus[c] = lines(depth_band(slices[c].first), finish.size());
+            if (l[c].empty()) return;
+            for (StageLine& x : plus[c]) x.fixed_ms += 1;
+        }
+        predict(at, l, slices);
+        predict(more, plus, slices);
+        const double cells = more.back() - at.back();
+        if (!(cells > 0)) return;
+        for (size_t b : seen) {
+            const double applied = calibration(b, fit(b, finish.size()));
+            auto& [mean, samples] = extra_[b];
+            samples.push_back(applied + (wall_ms - finish.back()) / cells);
+            if (samples.size() > kCalibrationWindow) samples.erase(samples.begin());
+            mean = 0;
+            for (const double x : samples) mean += x / double(samples.size());
+        }
+    }
     void observe(const std::vector<std::pair<size_t, size_t>>& slices, const std::vector<std::vector<double>>& busy, double wall_ms, const std::vector<double>& finish) {
-        const size_t n = std::min(slices.size(), busy.size()), prefill = prefills_++;
+        const size_t n = std::min(slices.size(), busy.size()), prefill = begin_prefill();
         std::vector<size_t> seen;
         for (size_t c = 0; c < n; ++c) {
             const size_t band = depth_band(slices[c].first);
@@ -350,26 +396,8 @@ public:
         const bool shedded = shed(busy.front().size(), seen, prefill);
         refit_depth();
         if (shedded || finish.empty()) return;
-        std::vector<double> at(finish.size(), 0.0), more = at;
-        std::vector<std::vector<StageLine>> l(n), plus(n);
-        for (size_t c = 0; c < n; ++c) {
-            l[c] = plus[c] = lines(depth_band(slices[c].first), finish.size());
-            if (l[c].empty()) return;
-            for (StageLine& x : plus[c]) x.fixed_ms += 1;
-        }
         const std::vector<std::pair<size_t, size_t>> first(slices.begin(), slices.begin() + (std::ptrdiff_t)n);
-        predict(at, l, first);
-        predict(more, plus, first);
-        const double cells = more.back() - at.back();
-        if (!(cells > 0)) return;
-        for (size_t b : seen) {
-            const double applied = calibration(b, fit(b, finish.size()));
-            auto& [mean, samples] = extra_[b];
-            samples.push_back(applied + (wall_ms - finish.back()) / cells);
-            if (samples.size() > kCalibrationWindow) samples.erase(samples.begin());
-            mean = 0;
-            for (const double x : samples) mean += x / double(samples.size());
-        }
+        calibrate_prefill(first, wall_ms, finish);
     }
 
     // Each stage's line in `band`, else in the nearest band below where every stage has one, with `band`'s calibration; none until then.

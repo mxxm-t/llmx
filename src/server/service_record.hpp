@@ -10,6 +10,7 @@
 #include <functional>
 #include <cmath>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -51,6 +52,20 @@ struct RowKinds {
     std::vector<uint64_t> by_band;
 };
 
+// One pipelined prompt prefill's pure-slice stage measurements across its slices, observed once into Model::observe_slices when every stage of every slice has been measured (docs/src/model-slicing.md).
+struct SliceRun {
+    using Clock = std::chrono::steady_clock;
+    std::mutex m;
+    size_t stages = 0, prefill = 0;
+    Clock::time_point began{}, last_end{};
+    std::vector<double> finish;
+    std::vector<std::pair<size_t, size_t>> slices;
+    std::vector<std::vector<double>> busy;
+    std::vector<size_t> stage_done;
+    size_t measured = 0;
+    bool finalized = false, calibrate = false, observed = false, shedded = false;
+};
+
 // One stage of one pass as the record is given it once recorded: the pass's formation order, its work and prediction, when its recording began and ended, its host waits for lookup rows and in sums, and the submission that ends it.
 struct StageRun {
     uint64_t pass = 0;
@@ -62,6 +77,8 @@ struct StageRun {
     backend::Backend* backend = nullptr;
     backend::Ticket first = 0, ticket = 0;   // the device's last ticket before the stage, and the stage's last submission there
     std::vector<std::pair<backend::Ticket, backend::Ticket>> spans;   // a stage recorded in layer groups: each group's ticket before it and its submission, whose busy times sum to the stage's with the passes recorded between its groups left out
+    std::shared_ptr<SliceRun> slice_run;
+    size_t slice_index = 0;
 };
 
 // What a stage's passes measured since start: passes, those predicted and the predictions' total and absolute error, those over their prediction, those fed in pieces, the longest stage time, the last kRecentPasses passes and the prices.
@@ -89,6 +106,9 @@ public:
     std::function<double(size_t stage, const PassWork& work)> priced;
     // A stage's time runs to its end, set before the first post: on a split that is not pipelined a stage's device works after its host did, and the pass waits for both.
     bool to_end = false;
+    // Feeds each retired pure-prompt slice live into the model's SlicePeriods record (Model::observe_slice), and calibrates wall time once a planned prompt completes (Model::calibrate_slices).
+    std::function<bool(size_t start, size_t rows, const std::vector<double>& busy, size_t prefill)> on_slice;
+    std::function<void(const std::vector<std::pair<size_t, size_t>>& slices, double wall_ms, const std::vector<double>& finish)> on_calibrate;
     ~ServiceRecord() {
         {
             std::lock_guard<std::mutex> lk(m_);
@@ -173,10 +193,35 @@ public:
         std::lock_guard<std::mutex> lk(m_);
         return stages_[s].prices.layout_ms({cls, band, rows});
     }
-    // Stage s's cost line of class `cls` at band `band` (PriceTable::chunk_line).
+    // Stage s's cost line of class `cls` at band `band` (PriceTable::chunk_line), which prices prompt slices on a split that is not pipelined.
     std::optional<infer::StageLine> chunk_line(size_t s, size_t cls, size_t band) const {
         std::lock_guard<std::mutex> lk(m_);
         return stages_[s].prices.chunk_line(cls, band);
+    }
+    // Marks a prompt's SliceRun complete (or aborted on failure) and observes it once every posted slice's stages are measured.
+    void finish_slice_run(const std::shared_ptr<SliceRun>& run, bool abort, bool keep_calibration = true) {
+        if (!run) return;
+        std::vector<std::pair<size_t, size_t>> obs_slices;
+        std::vector<double> obs_finish;
+        double obs_wall = 0;
+        bool fire_cal = false;
+        {
+            std::lock_guard<std::mutex> slk(run->m);
+            if (!keep_calibration) run->calibrate = false;
+            run->finalized = true;
+            if (abort) {
+                run->observed = true;
+            } else if (!run->observed && !run->slices.empty() && run->measured == run->slices.size() * run->stages) {
+                run->observed = true;
+                if (run->calibrate && !priced && !run->shedded && !run->finish.empty()) {
+                    obs_slices = run->slices;
+                    obs_finish = run->finish;
+                    obs_wall = std::max(0.0, std::chrono::duration<double, std::milli>(run->last_end - run->began).count());
+                    fire_cal = true;
+                }
+            }
+        }
+        if (fire_cal && on_calibrate) on_calibrate(obs_slices, obs_wall, obs_finish);
     }
     // The rows of a slice of class `cls` at band `band` within `target_ms` of stage s, at most `most` (PriceTable::chunk_rows).
     size_t chunk_rows(size_t s, size_t cls, size_t band, double target_ms, size_t most) const {
@@ -319,6 +364,48 @@ private:
         st.prices.observe(r.work, price_ms);
         st.recent.push_back({r.pass, ms, r.predicted_ms, r.work});
         if (st.recent.size() > StageRecord::kRecentPasses) st.recent.pop_front();
+        if (r.slice_run) {
+            const double slice_busy = priced ? ms : busy;
+            std::pair<size_t, size_t> done_slice{};
+            std::vector<double> done_busy;
+            size_t done_prefill = 0;
+            bool fire_slice = false;
+            std::vector<std::pair<size_t, size_t>> obs_slices;
+            std::vector<double> obs_finish;
+            double obs_wall = 0;
+            bool fire_cal = false;
+            {
+                std::lock_guard<std::mutex> slk(r.slice_run->m);
+                if (!r.slice_run->observed && r.slice_index < r.slice_run->busy.size() && r.stage < r.slice_run->stages) {
+                    r.slice_run->busy[r.slice_index][r.stage] = slice_busy;
+                    if (r.slice_run->last_end == Clock::time_point{} || end > r.slice_run->last_end) r.slice_run->last_end = end;
+                    ++r.slice_run->measured;
+                    if (++r.slice_run->stage_done[r.slice_index] == r.slice_run->stages) {
+                        done_slice = r.slice_run->slices[r.slice_index];
+                        done_busy = r.slice_run->busy[r.slice_index];
+                        done_prefill = r.slice_run->prefill;
+                        fire_slice = true;
+                    }
+                }
+            }
+            bool shedded = false;
+            if (fire_slice && on_slice) shedded = on_slice(done_slice.first, done_slice.second, done_busy, done_prefill);
+            {
+                std::lock_guard<std::mutex> slk(r.slice_run->m);
+                if (shedded) r.slice_run->shedded = true;
+                if (!r.slice_run->observed && r.slice_run->finalized && !r.slice_run->slices.empty() &&
+                    r.slice_run->measured == r.slice_run->slices.size() * r.slice_run->stages) {
+                    r.slice_run->observed = true;
+                    if (r.slice_run->calibrate && !priced && !r.slice_run->shedded && !r.slice_run->finish.empty()) {
+                        obs_slices = r.slice_run->slices;
+                        obs_finish = r.slice_run->finish;
+                        obs_wall = std::max(0.0, std::chrono::duration<double, std::milli>(r.slice_run->last_end - r.slice_run->began).count());
+                        fire_cal = true;
+                    }
+                }
+            }
+            if (fire_cal && on_calibrate) on_calibrate(obs_slices, obs_wall, obs_finish);
+        }
     }
 
     std::vector<StageRecord> stages_;                  // under m_

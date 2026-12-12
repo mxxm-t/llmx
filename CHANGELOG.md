@@ -173,9 +173,9 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A GPU wait another process blocks now fails after 30 s with an error instead of hanging ([GPU backends](docs/src/backends-gpu.md#grid-barrier-deadline)).
 - Qwen4 files no longer NFC-normalize prompt text, so accented text tokenizes as Qwen's tokenizer does ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - `serve` reads a waiting prompt beside replies slower than 8 tokens a second, not one chunk each 10 s ([SERVER](docs/SERVER.md#the-service-rule)).
-
 ### Changed
 
+- `serve` and `generate` share the model's one `SlicePeriods` record for pipelined prompt slicing ([slicing](docs/src/model-slicing.md)).
 ## [0.3.0] - 2026-12-10
 
 ### Added

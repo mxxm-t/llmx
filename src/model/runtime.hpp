@@ -1718,9 +1718,9 @@ public:
             ensure(ctx_, std::min((size_t)ubatch(), ids.size()), 1, handoffs(1));
             // Slices of at most the ubatch, on a pipelined split cut at each stage's own measured prices (SlicePeriods), one cut short to end at `keep_at`.
             // Where any cached layer holds fewer slots than experts, keep minimal full-ubatch slices so extra cuts do not re-pull evicted experts, still pipelining them across stages.
-            const size_t cut = keep_at > start ? keep_at - start : 0, S = pipelined_ && !partial_cache_ ? stages_.size() : 1;
+            const size_t cut = keep_at > start ? keep_at - start : 0;
             std::vector<double> finish;
-            const auto parts = periods_.cut(start, ids.size(), S, (size_t)ubatch(), cut, finish);
+            const auto parts = slice_cut(start, ids.size(), (size_t)ubatch(), cut, finish);
             const size_t chunks = parts.size();
             prefill_slices_ = chunks;
             auto chunk = [&](size_t c) {
@@ -1747,7 +1747,7 @@ public:
             const auto done = run_chunks(ctx_, chunks, chunk, busy);
             std::vector<std::pair<size_t, size_t>> slices(chunks);
             for (size_t c = 0; c < chunks; ++c) slices[c] = {start + parts[c].first, parts[c].second};
-            if (!partial_cache_) periods_.observe(slices, busy, std::chrono::duration<double, std::milli>(done.back() - began).count(), finish);
+            if (!partial_cache_) { std::lock_guard<std::mutex> lk(periods_m_); periods_.observe(slices, busy, std::chrono::duration<double, std::milli>(done.back() - began).count(), finish); }
         };
         try {
             scoped(0, work);
@@ -1762,6 +1762,31 @@ public:
 
     // The slices the last prefill cut its prompt into, which its own measured prices choose on a pipelined split (prompt_slice), so a timing says which slicing it ran.
     size_t prefill_slices() const { return prefill_slices_; }
+    // The one slice price record's stage lines, whole-prompt cut and observation hook (SlicePeriods), shared by Model::prefill and server::Scheduler (docs/src/model-slicing.md).
+    std::vector<StageLine> slice_lines(size_t band) const {
+        if (!pipelined_ || stages_.size() < 2) return {};
+        std::lock_guard<std::mutex> lk(periods_m_);
+        return periods_.lines(band, stages_.size());
+    }
+    std::vector<std::pair<size_t, size_t>> slice_cut(size_t start, size_t rows, size_t cap, size_t stop, std::vector<double>& finish) const {
+        const size_t S = pipelined_ && !partial_cache_ ? stages_.size() : 1;
+        std::lock_guard<std::mutex> lk(periods_m_);
+        return periods_.cut(start, rows, S, cap, stop, finish);
+    }
+    size_t begin_slice_run() {
+        std::lock_guard<std::mutex> lk(periods_m_);
+        return periods_.begin_prefill();
+    }
+    bool observe_slice(size_t start, size_t rows, const std::vector<double>& busy, size_t prefill) {
+        if (!pipelined_ || partial_cache_ || stages_.size() < 2) return false;
+        std::lock_guard<std::mutex> lk(periods_m_);
+        return periods_.observe_slice(start, rows, busy, prefill);
+    }
+    void calibrate_slices(const std::vector<std::pair<size_t, size_t>>& slices, double wall_ms, const std::vector<double>& finish) {
+        if (!pipelined_ || partial_cache_ || stages_.size() < 2) return;
+        std::lock_guard<std::mutex> lk(periods_m_);
+        periods_.calibrate_prefill(slices, wall_ms, finish);
+    }
 
     // Every position's logits for a text from an empty history, through the batched passes prefill takes, handed to `each` as (position, logits) a microbatch at a time.
     // Scoring through this rather than step exercises the prompt path, whose kernels differ from the decode path's on a device (inference/perplexity.hpp).
@@ -2055,7 +2080,8 @@ private:
     std::vector<Stage> stages_;
     bool pipelined_ = false;                     // a prompt's chunks flow through the stages together (prefill)
     bool partial_cache_ = false;                 // some cached layer holds fewer device slots than experts
-    SlicePeriods periods_;                       // the pipelined prefill's measured slice times, which its slicing reads
+    mutable std::mutex periods_m_;               // guards periods_ between the scheduler's slicing, prefill and ServiceRecord's thread
+    SlicePeriods periods_;                       // the pipelined prefill's measured slice times, which Model::prefill and server::Scheduler share
     size_t prefill_slices_ = 0;                  // the slices the last prefill ran
     // The stages' times kept while tracing (trace_stages), each stage's thread appending its own.
     struct StageTrace {

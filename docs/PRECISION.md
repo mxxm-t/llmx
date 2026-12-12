@@ -20,9 +20,26 @@ The rule was agreed in the collaboration log on 2026-09-30 and follows vLLM's ac
 3. **Weights are read exactly and ordinary sums are F32.** Existing wider recomputation for unsafe ranges remains until an equally safe implementation replaces it.
    The F32 intermediates llmx keeps today (norms, softmax, rope, recurrent state, residual) stay until a narrower change is measured and passes the gates.
 4. **Implementations.** A kernel may implement a dtype in another form, block-scaled 16-bit integers for F16 for instance, only when it passes that dtype's calibrated budget and exact range checks, with a witness that it ran.
+   Amended 2026-12-12 (the user): such a kernel may be the default although its sums do not have the generic path's bits; Calibrated defaults, below, gives the conditions.
 5. **One resolution per run.** One owner resolves the dtype once; the requested, effective and native, emulated or fallback dtype of each device is shown once, on the CLI and in `/v1/health`.
 6. **Gates.** One tolerance owner keyed by the dtype that ran; a per-dtype budget calibrated and frozen before any candidate is measured, except for an explicitly approved, fixture-identity-scoped policy amendment; F32 paths keep their bounds except where such an amendment names an exact F32 fixture; exact conversion and range checks; the real-model gates and within-backend byte identity unchanged; speed at default clocks on one card, with quant support meeting mx Vulkan first and later tuning against mx ROCm as defined in `docs/ROADMAP.md`. Gains and losses on existing paths are still assessed together under AGENTS.md. CPU emulation retains correctness coverage, but its speed does not block completion; GPU and native CPU arithmetic are the performance priorities (user clarification, 2026-10-10).
 7. **Owners.** a developer owns the full dtype implementation, steps 2 through 6: resolver and execution, CPU and GPU kernels, tolerance owner, flag/fallback and docs. A developer owns the step 1 documentation landing and reviews the development plan and each checkpoint; this replaces the earlier CPU/GPU ownership split by the user's instruction of 2026-09-30.
+
+### Calibrated defaults (approved 2026-12-12)
+
+A kernel whose sums are taken in another order or by hardware that does not round as IEEE F32 belongs under `--numerics relaxed` (section 9b).
+It may be the default only while all of these hold:
+
+- It reads its dtype's inputs exactly: the weights as stored and the activations rounded to the dtype that ran, never to a narrower one.
+- Its class has a frozen budget made before any device run, no bound is widened for it, and its calibrated error is no larger than that of the plain class of the dtype on the same weights.
+- The raw and the chat-template 16k sequences of a real model pass against file-exact HF, with the mean error over every position recorded beside the misses and the RMS, since a truncating sum errs to one side.
+- The fastest path with the generic bits is measured beside it and is slower by a recorded amount, so the default buys speed a user sees.
+- The generic path stays its twin, reached through the backend's test hook, and the path that ran is recorded under its own name.
+
+The one kernel this covers is CUDA's TF32 tile for BF16 weights' prompts (`bf16_tile`, path `f16-mma`; TF32 group sums of the CUDA BF16 tile, below).
+Its calibrated maximum is logit 0.00183499 and NLL 0.00016782 against 0.00190556 and 0.00016990 for the plain F16 class.
+The fastest tile with the F32 chain's bits reads Qwen3-8B BF16 prompts on one RTX 3090 at 827 tok/s against 1437 at 512 tokens and at 507 against 686 at 16384, with decode level at 50.1 (main b02cc77b7, 2026-12-11).
+Its 16k check against HF is not on record yet, and the tile stays the default on the condition that it passes.
 
 The ROADMAP entry that states the rule for the gates is `8. Correctness & perf gates`, Precision policy, on the branch `docs/gate-guidelines`.
 
@@ -433,7 +450,7 @@ The earlier range implementation at 4fc70316 remains in history with its evidenc
 
 ## 9b. Opt-in reordered prompt tiles and attention lanes (`--numerics relaxed`)
 
-The default mode (`--numerics exact`) preserves the exact F32 summation order on every model, so BF16 weights on ROCm and CUDA below sm_80 run the exact row kernels (`llmx_matmul_rows_bf16`) and remain bit-identical to `main` (including sparse-attention indexer projections at 16k+ context).
+The default mode (`--numerics exact`) preserves the exact F32 summation order on every model, except in the kernels Calibrated defaults (above) names, so BF16 weights on ROCm and CUDA below sm_80 run the exact row kernels (`llmx_matmul_rows_bf16`) and remain bit-identical to `main` (including sparse-attention indexer projections at 16k+ context).
 Passing `--numerics relaxed` enables reordered F32-accumulation paths that keep exact weights and F32 sums in a faster summation order: prompt tiles, each gated by its own frozen HF budget, and attention lanes, which have no frozen budget and were measured by hand against HF:
 - **BF16 wide stand-in tile (`llmx_bf16_tile_wide`, HIP and CUDA below sm_80, prompt extent >= `DeviceProfile::stand_in_rows_from`):** Inkling-2-Mini 1080p vision encode stays within `3.32e-6` max error against HF float64 (frozen bound `9.37e-6`), and `twin_checks::wide_tile` holds outputs within the F32 double-sum error bound across subnormal, signed-zero, and large-magnitude BF16 weights.
 - **Attention lanes in 512-thread blocks (`llmx_attention_rel_lanes_g3_wide`, `_g4_wide`, HIP and CUDA):** Inkling's `attention_rel_sink` where a kv head serves three or four 128-wide heads splits a row into at most 8 parts of 32-key steps in place of the default's 64-key parts doubled up to 16 in 256-thread blocks (docs/INKLING2.md, Row classes); the softmax and its sums stay F32, and only their order changes. No frozen Inkling budget exists for these lanes. Measured by hand on Inkling-2-Mini Q8_0 at tensor width 2, 2304 raw tokens read one per decode step, the last 64 logit rows against file-exact HF (tools/inkling2_file_reference.py, F32): with F32 activations and an F32 cache the default, `--numerics relaxed` and main b8a6a1664 all stay within 2.05e-5 of HF, top-1 64 of 64, and the default and the relaxed order differ by 1.24e-5 (the F32 reorder scale); with int8 activations the default is 2.24 from HF, `--numerics relaxed` and main 2.45 (top-1 62 of 64 each), the int8 noise and not the order being what that figure measures, and the default and relaxed rows 1.72 apart. Relaxed and main give identical rows.

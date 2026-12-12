@@ -23,6 +23,8 @@ BackendPtr make_rocm_backend(int device, bool diagnostics = false);
 std::map<std::string, size_t> rocm_take_launches(Backend& backend);
 // The kernel plan's rows that took a call on a ROCm backend since the last reading, by rule id (an op's name and the row's place in its table, as repack:0), and how often.
 std::map<std::string, size_t> rocm_take_rules(Backend& backend);
+// The paths a ROCm backend ran since the last reading (GpuBackend::take_paths): each plan row's launches by rule id and kernel, as "hyper_mix:1 llmx_hc_mix_q8c", and each kind of fallback, as "fallback hc_grid".
+std::map<std::string, size_t> rocm_take_paths(Backend& backend);
 // The row of an op's table that holds a call were every row live (GpuBackend::row_of), for the tests.
 gpu_plan::Choice rocm_row_of(gpu_plan::Op op, const gpu_plan::Call& call);
 

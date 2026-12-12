@@ -8,8 +8,8 @@ import sys
 import tempfile
 
 TARGETS = ["gfx906", "gfx942", "gfx1151"]
-# The kernels that prefetch their own code into L2.
-KERNELS = ["llmx_delta_step", "llmx_delta_step_split", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_attention_rel_lanes_g3_wide", "llmx_attention_rel_lanes_g4_wide", "llmx_route_step_f32", "llmx_route_step_bf16", "llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
+# The kernels that prefetch their own code into L2, beside the fast paths' (fast_path_kernels("prefetch"), below).
+KERNELS = ["llmx_delta_step", "llmx_delta_step_split", "llmx_attention_rel_lanes_g3", "llmx_attention_rel_lanes_g4", "llmx_route_step_f32", "llmx_route_step_bf16", "llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"]
 # The int16 modules' kernels that prefetch their code, in the plain module on every target and in the dot module on gfx906.
 TILE_KERNELS = ["llmx_q4_k_tile8", "llmx_q4_kt_tile8", "llmx_q4_k_routed_tile8"]
 TILE_BUNDLES = ["int16.hipfb", "int16dot.hipfb"]
@@ -25,8 +25,11 @@ FAST_PATH = re.compile(r'^\s*\{Op::(\w+), (\d+), .*"([^"]*)", "([^"]*)"\},$')
 
 
 def fast_path_kernels(prop):
-    """The fast paths' kernels held to `prop`: prefetch-stop, no-spill or no-vector-spill."""
-    return [k for m in (FAST_PATH.match(l) for l in open(TWIN_CHECKS, encoding="utf-8")) if m and prop in m.group(4).split() for k in m.group(3).split()]
+    """The fast paths' kernels held to `prop` (twin_checks.hpp, FastPath), each once in list order."""
+    return list(dict.fromkeys(k for m in (FAST_PATH.match(l) for l in open(TWIN_CHECKS, encoding="utf-8")) if m and prop in m.group(4).split() for k in m.group(3).split()))
+
+
+KERNELS += fast_path_kernels("prefetch")
 
 
 # The fused hyper-connection mixes, built in the int16 modules, read their code to a stop function and hold no scratch; those keeping spilled scalars in vector lanes are held to no vector spill alone.
@@ -55,8 +58,8 @@ STEP = re.compile(r"^llmx_moe_step_(up|down)_\w*(?<!_stop)$")
 STEP_GATE, STEP_TARGET = ["llmx_moe_step_up_q8_0_w", "llmx_moe_step_down_q8_0_p16", "llmx_moe_step_up_q8_0_g", "llmx_moe_step_up_q8_0_g2", "llmx_moe_step_down_q8_0_g"], "gfx906"
 # A step build's prefetch reads at most 448 lines of 64 bytes, so a longer build would leave its tail unread.
 STEP_CAP = 448 * 64
-# The lanes builds, each with the block width the host launches it at: kThreads by default, 512 for the _wide builds --numerics relaxed takes.
-WIDTHS = {"llmx_attention_rel_lanes_g3": 256, "llmx_attention_rel_lanes_g4": 256, "llmx_attention_rel_lanes_g3_wide": 512, "llmx_attention_rel_lanes_g4_wide": 512}
+# The lanes builds, each with the block width the host launches it at: kThreads by default, 512 for the fast paths' _wide builds --numerics relaxed takes.
+WIDTHS = dict({"llmx_attention_rel_lanes_g3": 256, "llmx_attention_rel_lanes_g4": 256}, **{k: 512 for k in fast_path_kernels("block-512")})
 # The end label sits at the kernel's last statement, so only its epilogue lies past it.
 END_SLACK = 64
 # The draws flush the member's host data path after each of their two phases (docs/src/backends-gpu.md, the collective).
@@ -79,7 +82,9 @@ SET_CODE = {"v_dot4_i32_i8": 1024, "v_add_f32": 16, "global_load_dword": 28, "gl
 SET_LT8 = "llmx_q4_kt_tile8_gfx906"
 SET_LT8_META = dict(SET_META, **{".vgpr_count": "75"})
 SET_LT8_CODE = dict(SET_CODE, **{"global_load_dword": 30, "v_cvt_f32_ubyte": 16})
-ASSEMBLED = [("tile256.hipfb", TILE, TILE_META, TILE_CODE), ("gfx906set.hipfb", SET_TILE, SET_META, SET_CODE), ("gfx906set.hipfb", SET_LT8, SET_LT8_META, SET_LT8_CODE)]
+# The fast paths' assembled kernels, each read from its bundle and held to its metadata and instructions; a row naming one without them fails here.
+HELD_AS = {TILE: ("tile256.hipfb", TILE_META, TILE_CODE), SET_TILE: ("gfx906set.hipfb", SET_META, SET_CODE), SET_LT8: ("gfx906set.hipfb", SET_LT8_META, SET_LT8_CODE)}
+ASSEMBLED = [(HELD_AS[k][0], k, HELD_AS[k][1], HELD_AS[k][2]) for k in fast_path_kernels("assembled")]
 REG = re.compile(r"\b([vs])(?:(\d+)|\[(\d+):(\d+)\])(?!\w)")
 WAIT = re.compile(r"(vmcnt|lgkmcnt)\((\d+)\)")
 # The kernel whose code read goes out before its first vector load, so the read runs under the state's loads.

@@ -56,7 +56,7 @@ using Require = std::function<void(bool, const std::string&)>;
 using Launches = std::function<std::map<std::string, size_t>(Backend&)>;
 
 // A fast path, a row of an op's plan table: calls inside its box and at its edges, which its rule id (rule_id) witnesses, and calls just past each edge, which leave it for another row or the twin.
-// `kernels` are the row's own kernels whose compiled code rocm-isa reads, held to `isa`: prefetch-stop (code prefetch to a stop function), no-spill, or no-vector-spill for a kernel keeping spilled scalars in vector lanes.
+// `kernels` are the row's own kernels whose compiled code rocm-isa reads, held to each property in `isa`: prefetch-stop, prefetch, no-spill, no-vector-spill, block-512 or assembled.
 struct FastPath {
     gpu_plan::Op op;
     uint8_t rule;
@@ -78,12 +78,12 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::rows_staged, 0, {c(F32, A, A, 512, 2048, 1), c(F32, A, A, 192, 2048, 16), c(F32, A, A, 12, 2048, 256)}, {c(F32, A, A, 513, 2048, 1), c(F32, A, A, 193, 2048, 16), c(F32, A, A, 13, 2048, 256), c(F32, A, A, 512, 2047, 1), c(F32, A, A, 512, 2049, 1)}, "", ""},
         {Op::rows_staged, 1, {c(F32, A, A, 256, 2048, 256)}, {c(F32, A, A, 255, 2048, 256), c(F32, A, A, 256, 2304, 256)}, "", ""},
         {Op::rows_staged, 2, {c(F32, A, A, 160, 2048, 512)}, {c(F32, A, A, 159, 2048, 512), c(F32, A, A, 160, 2049, 512)}, "", ""},
-        {Op::prompt_tile, 0, {c(Q4K, A, A, 64, 2048, 4096)}, {c(Q4K, A, A, 63, 2048, 4096), c(Q4K, A, A, 64, 2048, 4096, 2)}, "", ""},
-        {Op::prompt_tile, 1, {c(Q4K, A, A, 128, 2048, 1024), c(Q4K, A, A, 128, 2048, 4095)}, {c(Q4K, A, A, 127, 2048, 1024)}, "", ""},
-        {Op::prompt_tile, 2, {c(Q4K, A, A, 128, 2048, 1023), c(Q4K, A, A, 1023, 2048, 64)}, {c(Q4K, A, A, 127, 2048, 64), c(Q4K, A, A, 1024, 2048, 64)}, "", ""},
-        {Op::prompt_tile, 3, {c(Q4K, A, A, 1024, 5120, 4096), c(Q4K, A, A, 1, 2049, 4096), c(Q4K, A, A, 1024, 4096, 8192)}, {c(Q4K, A, A, 1025, 5120, 4096), c(Q4K, A, A, 1024, 5121, 4096), c(Q4K, A, A, 1024, 4096, 8193)}, "", ""},
-        {Op::prompt_tile, 4, {c(Q4K, A, A, 512, 2048, 64, 1, 0, LT8)}, {c(Q4K, A, A, 513, 2048, 64, 1, 0, LT8), c(Q4K, A, A, 512, 2049, 64, 1, 0, LT8), c(Q4K, A, A, 512, 2048, 64)}, "", ""},
-        {Op::prompt_tile, 5, {c(Q4K, A, A, 513, 2048, 1024, 1, 0, LT8), c(Q4K, A, A, 8191, 2048, 1024, 1, 0, LT8)}, {c(Q4K, A, A, 8192, 2048, 1024, 1, 0, LT8), c(Q4K, A, A, 513, 2048, 1023, 1, 0, LT8)}, "", ""},
+        {Op::prompt_tile, 0, {c(Q4K, A, A, 64, 2048, 4096)}, {c(Q4K, A, A, 63, 2048, 4096), c(Q4K, A, A, 64, 2048, 4096, 2)}, "llmx_q4_k_tile8_gfx906", "assembled"},
+        {Op::prompt_tile, 1, {c(Q4K, A, A, 128, 2048, 1024), c(Q4K, A, A, 128, 2048, 4095)}, {c(Q4K, A, A, 127, 2048, 1024)}, "llmx_q4_k_tile8_gfx906", "assembled"},
+        {Op::prompt_tile, 2, {c(Q4K, A, A, 128, 2048, 1023), c(Q4K, A, A, 1023, 2048, 64)}, {c(Q4K, A, A, 127, 2048, 64), c(Q4K, A, A, 1024, 2048, 64)}, "llmx_q4_k_tile8_gfx906", "assembled"},
+        {Op::prompt_tile, 3, {c(Q4K, A, A, 1024, 5120, 4096), c(Q4K, A, A, 1, 2049, 4096), c(Q4K, A, A, 1024, 4096, 8192)}, {c(Q4K, A, A, 1025, 5120, 4096), c(Q4K, A, A, 1024, 5121, 4096), c(Q4K, A, A, 1024, 4096, 8193)}, "llmx_q4_k_tile8_gfx906", "assembled"},
+        {Op::prompt_tile, 4, {c(Q4K, A, A, 512, 2048, 64, 1, 0, LT8)}, {c(Q4K, A, A, 513, 2048, 64, 1, 0, LT8), c(Q4K, A, A, 512, 2049, 64, 1, 0, LT8), c(Q4K, A, A, 512, 2048, 64)}, "llmx_q4_kt_tile8_gfx906", "assembled"},
+        {Op::prompt_tile, 5, {c(Q4K, A, A, 513, 2048, 1024, 1, 0, LT8), c(Q4K, A, A, 8191, 2048, 1024, 1, 0, LT8)}, {c(Q4K, A, A, 8192, 2048, 1024, 1, 0, LT8), c(Q4K, A, A, 513, 2048, 1023, 1, 0, LT8)}, "llmx_q4_kt_tile8_gfx906", "assembled"},
         {Op::repack, 0, {c(Q4K, A, A, 8, 1024, 1, 1, I8, LT8)}, {c(Q4K, A, A, 8, 1024, 1, 1, 0, LT8), c(Q4K, A, A, 12, 1024, 1, 1, I8, LT8), c(Q4K, A, A, 8, 1536, 1, 1, I8, LT8)}, "", ""},
         {Op::repack, 1, {c(F32, A, A, 1, 2048, 1, 1, I8, CB), c(F32, A, A, 256, 2048, 1, 1, I8, CB)}, {c(F32, A, A, 2, 2048, 1, 1, I8, CB), c(F32, A, A, 1, 2047, 1, 1, I8, CB), c(F32, A, A, 1, 2048, 1, 1, 0, CB)}, "", ""},
         {Op::moe_route, 0, {c(F32, F32, A, 1, 2048, 256, 1, 0, CB)}, {c(F32, F32, A, 1, 2048, 256)}, "", ""},
@@ -93,7 +93,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::moe_down, 1, {c(Q6K, A, A, 1, 256, 2048, 8, I8 | TS)}, {c(Q6K, A, A, 1, 256, 2048, 9, I8 | TS), c(Q6K, A, A, 1, 256, 2048, 8, I8)}, "", ""},
         {Op::moe_down, 2, {c(Q8, A, A, 1, 256, 2048, 8, I8), c(Q8, A, A, 1, 32, 2048, 1, I8)}, {c(Q8, A, A, 1, 256, 2048, 8, I8 | TS), c(Q8, A, A, 1, 256, 2048, 9, I8), c(Q8, A, A, 1, 257, 2048, 8, I8)}, "", ""},
         {Op::moe_grouped, 0, {c(Q8, Q8, F32, 2, 2048, 256, 1, I8)}, {c(Q8, Q8, F32, 1, 2048, 256, 1, I8), c(Q8, Q8, F32, 2, 2048, 257, 1, I8), c(Q8, Q8, F32, 2, 2048, 256)}, "", ""},
-        {Op::attention_tile, 0, {c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 512, 1)}, "", ""},
+        {Op::attention_tile, 0, {c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 512, 1)}, "llmx_attention_tile256_gfx906", "assembled"},
         {Op::hyper_mix, 0, {c(Q8, A, A, 4, 2048, 256, 16, IJ), c(Q8, A, A, 4, 2048, 237, 128, IJ)}, {c(Q8, A, A, 4, 2048, 256, 15, IJ), c(Q8, A, A, 4, 2048, 256, 129, IJ), c(Q8, A, A, 4, 2048, 236, 16, IJ), c(Q8, A, A, 5, 2048, 256, 16, IJ)}, "llmx_hc_wide_prep llmx_hc_wide_injg llmx_hc_wide_down llmx_hc_wide_up_mix", "no-spill"},
         {Op::hyper_mix, 1, {c(Q8, A, A, 4, 2048, 256, 2, IJ), c(Q8, A, A, 4, 2048, 256, 15, IJ)}, {c(Q8, A, A, 4, 2048, 256, 1, IJ), c(Q8, A, A, 4, 2048, 257, 2, IJ)}, "llmx_hc_mix_q8c", "prefetch-stop no-vector-spill"},
         {Op::hyper_mix, 2, {c(Q8, A, A, 4, 2048, 256, 1, IJ)}, {c(Q8, A, A, 4, 2048, 256), c(Q8, A, A, 4, 2048, 257, 1, IJ), c(Q8, A, A, 4, 2049, 256, 1, IJ)}, "llmx_hc_mix_q8", "prefetch-stop no-spill"},
@@ -103,7 +103,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::index_scores, 1, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 64, 1, 1, FP4)}, {c(A, A, A, 1, 128, 1, 1, FP4)}, "", ""},
         {Op::dense_columns, 0, {c(A, A, A, 1, 1, 1, 17)}, {c(A, A, A, 1, 1, 1, 16)}, "", ""},
         {Op::dense_group, 0, {c(BF16, A, A, 1, 2048, 2048)}, {c(BF16, A, A, 2, 2048, 2048), c(F32, A, A, 1, 2048, 2048)}, "", ""},
-        {Op::attention_lanes, 0, {c(A, A, A, 1, 1, 1)}, {}, "", ""},
+        {Op::attention_lanes, 0, {c(A, A, A, 1, 1, 1)}, {}, "llmx_attention_rel_lanes_g3_wide llmx_attention_rel_lanes_g4_wide", "prefetch block-512"},
         {Op::prompt_stand_in, 0, {c(A, A, A, 1, 1, 1)}, {}, "", ""},
     };
     return rows;

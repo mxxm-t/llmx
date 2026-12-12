@@ -81,6 +81,22 @@
 - **Left:** nothing for this change; it landed with the landing stack land-20261212, whose gates are recorded there (Landing stack land-20261212, below), beside PR 976.
 - **Gotchas:** a pointer the kernel moves before a long loop is a register on CUDA, where the argument itself is a constant-memory read; carry the offset in the column map instead.
 
+## Kernel plan step 6: the record of the paths that ran (2026-12-11, branch refactor/kernel-plan-step6 on land/stack185 bcbe2ad59)
+
+- **Goal:** every launch of a plan row's kernel is recorded under the row that picked it, and every fallback of a set or fused op under its kind, so a test reads which paths ran from one record (`take_paths`) instead of inferring them from kernel names.
+- **Depends on:** the landing stack stack185 (head bcbe2ad59, `land/stack185`, not on main yet), which lands first.
+- **Done:** layer backends, owner the kernel plan (`src/backends/gpu/kernel_plan.hpp` and its tables in `backend_core.hpp`).
+  A row's first `own` kernels are those it launches and `built` a kernel it launches where present without needing it; `plan` and `took` give a choice its rule id (`Ruled`), each call site hands it to the launches it makes, and a launch records that row where the row launches the kernel, else the family, which launches a row's kernels too; a repack keeps its choice on the buffer (`pending_rule`) for the pack.
+  `launch` and `launch_step` give `issue` the row (`rule_of`), `hold` counts it in `Held::rule` and `Held::slot`, and `take_paths` (test hook `rocm_take_paths`) reads and clears the record.
+  `fell_back` is the one owner of fallback lines: kinds `set_row_major`, `set_wide`, `hc_grid`, `repack_memory` and `copy_memory`, the first of each kind a backend meets writes one stderr line and every one is counted; the out-of-memory repack and BF16 copy lines now print once a kind, not once a matrix.
+  `rocm-isa` reads the `_wide` lanes kernels (`prefetch`), their 512-thread width (`block-512`) and the assembled kernels (`assembled`) from the fast-path list, which closes step 5's Left item.
+- **Checked:** ROCm build of fea0135d3 (`llmx 0.3.0+gfea0135d3665`; the head differs from it in one comment split in two lines and this record): gpu-core, gpu-core host-ring, backend-rocm and rocm-isa pass on one MI50, backend-rocm with no record failure, `q4k_repack_in_place` recording `repack:0 llmx_q4_k_tile8_pack` and `hyper_mix_bits` every hyper row launch under the row that took its call.
+  The witness on two MI50s against base bcbe2ad59 (`land185/bin-t`), Qwen3-0.6B Q8_0 on one card and Qwen4-35B-A3B Q8_0 at int8 and tensor width 2, default and `--kernels generic`, gives the same kernel sets and the same greedy text in all four cells.
+  CUDA sm_86 build of fea0135d3: gpu-core and cuda-sass pass; the `llmx_attention_rel_lanes_g4` spill seen on the old base 40e5523a4 does not occur here or on base bcbe2ad59.
+  dead-code and docs pass at the head that lands.
+- **Left:** the device bit twin per row (each row run inside its box against `--kernels generic`, bits compared, the record as witness) still lives in the per-op hand checks; a dead-code check for a kernel no row names; `cuda_take_rules` and a `take_paths` hook for CUDA when a CUDA check reads them.
+- **Gotchas:** a row owns only the kernels it launches under its own choice: `route_bf16` needs `llmx_moe_step_route_j4` but owns only `llmx_moe_step_route_j4_bf16`, and each hyper row owns its one mix build, since the generic hyper path and the other columns' chunks launch the others; `kMoeStepRouteGBF16` is optional at load, hence the grouped row's `built` rather than a need.
+
 ## Kernel plan step 5: the fast-path list the tests read (2026-12-11, branch refactor/kernel-plan-step5 on refactor/kernel-plan-step4 4c095b811; landed with land-20261212 by fast-forward)
 
 - **Goal:** the tests read one list of the plan's fast paths, a line per table row with calls inside and past its edges and the kernels whose code is held, in place of hand-written edge conditions and rocm-isa's hand lists.
@@ -92,7 +108,7 @@
   On one MI50 (renderD133) at host load 40 to 60: backend-rocm and rocm-isa pass run directly (1362 s and 156 s), after CTest's 1200 s and 120 s timeouts expired under that load; backend-rocm-sixteen, -queues and -scratch pass under CTest.
   Kernel names per `bench --profile` section and 48-token greedy text equal step 4's (4c095b811) on Qwen3-0.6B Q8_0, default and `--kernels generic`.
   dead-code and docs pass on the tree.
-- **Left:** the device bit twin per row (each row run inside its box against `--kernels generic`, bits compared, the rule counter as witness) still lives in the per-op hand checks; `rocm-isa`'s `ASSEMBLED`, `WIDTHS` and `KERNELS` lists are not yet read from the list; a dead-code check for a kernel no row names; then step 4 (the fused-op predicates return a reason) and step 6 (the per-launch record). This step it landed with the landing stack land-20261212, whose gates are recorded there (Landing stack land-20261212, below).
+- **Left:** the device bit twin per row (each row run inside its box against `--kernels generic`, bits compared, the rule counter as witness) still lives in the per-op hand checks; a dead-code check for a kernel no row names; the `rocm-isa` lists and the per-launch record are in `refactor/kernel-plan-step6` (Kernel plan step 6, above). This step it landed with the landing stack land-20261212, whose gates are recorded there (Landing stack land-20261212, below).
 - **Gotchas:** rocm-isa matches list lines by a regex (`FAST_PATH`), so a row's line keeps its kernels and properties as the last two strings on one line.
 
 ## Kernel plan step 4: the regime table and the relaxed rows in the plan (2026-12-11, branch refactor/kernel-plan-step4 on refactor/kernel-plan-step3 36d002939; landed with land-20261212 by fast-forward)
@@ -107,7 +123,7 @@
   On one MI50 (renderD136): CTest backend-rocm, backend-rocm-sixteen, -queues, -scratch and rocm-isa pass, 5 of 5.
   Kernel names per `bench --profile` section and 48-token greedy text against step 3 36d002939 and main b02cc77b7, default and `--kernels generic`, on Qwen4-35B-A3B Q8_0 and Q4_K_M at int8 and tensor width 2 over two MI50s and Qwen3-0.6B Q8_0 on one: kernel sets and text equal step 3's in every cell, text equal main's in every cell, and the generic cells differ from main exactly as step 3's do; the default Q4_K_M cell's one differing line is a profile line cut by the `matrix-paths` line, the same kernel.
   dead-code and docs pass on the head.
-- **Left:** step 5 is in `refactor/kernel-plan-step5` (Kernel plan step 5, above); then step 4 (the fused-op predicates return a reason, one log line a kind) and step 6 (the per-launch record, which reads `Held::rule`); `cuda_take_rules` when a CUDA check reads rule ids. This step it landed with the landing stack land-20261212, whose gates are recorded there (Landing stack land-20261212, below).
+- **Left:** step 5 is in `refactor/kernel-plan-step5` (Kernel plan step 5, above); the per-launch record, which reads `Held::rule`, and one log line a fallback kind are in `refactor/kernel-plan-step6` (Kernel plan step 6, above); `cuda_take_rules` when a CUDA check reads rule ids. This step it landed with the landing stack land-20261212, whose gates are recorded there (Landing stack land-20261212, below).
 - **Gotchas:** `prompt_tile:1` of step 3 is `prompt_tile:4` here. `prompt_tile` takes an optional row out-parameter because fits ask it; count a row only where the product launches.
 
 ## Inkling attention lanes load a step ahead (2026-12-11, branch perf/inkling-lanes-load-ahead on main b02cc77b7; landed with land-20261212 by fast-forward)
@@ -158,7 +174,7 @@
   Kernel names per `bench --profile` section and 48-token greedy text against the base f653008cf and main ec49c9239, default and `--kernels generic`, on Qwen4-35B-A3B Q8_0 and Q4_K_M at int8 and tensor width 2 over two MI50s and Qwen3-0.6B Q8_0 on one: kernel sets and text equal the base's in every cell, and the default Qwen4 loads repack 230 marked matrices on all three arms.
   One Q4_K_M `--kernels generic` cell first lacked a sampled `llmx_dilated_conv_silu_add` line on the base, and the rerun of all three arms gave equal sets; against main the generic cells differ exactly as the base does, whose `--kernels generic` turns every plan row off, with equal text.
   The CPU's greedy text equals the base's and main's for all three models; the witness ran on an earlier build whose sources differ from these checks' only in the test file, with the same numerics hash, and dead-code and docs pass on the head.
-- **Left:** the fold of `kernels/shapes.h`'s regime table into the plan is in `refactor/kernel-plan-step4` (Kernel plan step 4, above); step 5 is in `refactor/kernel-plan-step5` (Kernel plan step 5, above), then step 4 (the fused-op predicates return a reason, one log line a kind) and step 6 (the per-launch record); `cuda_take_rules` when a CUDA check reads rule ids.
+- **Left:** the fold of `kernels/shapes.h`'s regime table into the plan is in `refactor/kernel-plan-step4` (Kernel plan step 4, above); step 5 is in `refactor/kernel-plan-step5` (Kernel plan step 5, above), then the per-launch record and one log line a fallback kind in `refactor/kernel-plan-step6` (Kernel plan step 6, above); `cuda_take_rules` when a CUDA check reads rule ids.
 - **Gotchas:** lt8 is now written only where the set's lt8 tile row is live, which adds `llmx_q4_kt_tile8_gfx906` to the kernels the repack needs; the set module holds it wherever it loads. `exact_half` now runs before the route's plan call on every fused step, and returns at once for a weight without a copy.
 
 ## Suite shards on one card (2026-12-11, branch ci/suite-shards on main b02cc77b7; landed with land-20261212 by fast-forward)

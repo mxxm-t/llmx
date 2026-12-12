@@ -77,7 +77,15 @@ struct Row {
     bool (*also)(const Call&) = nullptr;
     uint8_t layout = 0;
     Budget budget = Budget::twin;
+    uint8_t own = 8;   // the first `own` kernels are those the row launches under its choice; the rest it needs beside them
+    uint16_t built = 0;   // a kernel id plus one the row launches where the backend has it, which it does not need; 0 none
 };
+// The place of kernel id k among the kernels a row launches, 8 for `built`, or -1.
+constexpr int launches(const Row& r, size_t k) {
+    for (int i = 0; i < r.own && i < 8; ++i)
+        if (r.need_kernels[i] && r.need_kernels[i] == k + 1) return i;
+    return r.built && r.built == k + 1 ? 8 : -1;
+}
 // The row that took a call, by its place in the op's table; no row leaves the family, by choice.
 struct Choice {
     Pick pick = Pick::family;

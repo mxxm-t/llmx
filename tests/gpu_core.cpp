@@ -54,6 +54,10 @@ struct FakeState {
     std::atomic<long> foreign{0};   // copies and copy kernels handed memory the Api neither allocated nor registered (plain host memory)
     std::mutex ranges_m;
     std::map<uintptr_t, size_t> ranges;   // the Api's allocations and registrations, by start
+    // While set, a stream of one device is refused a word of a pinned block another device made, as an NVIDIA driver from 615 may refuse it (docs/CUDA.md, Stream words); registered memory is taken.
+    std::atomic<bool> blocks_bound{false};
+    std::map<uintptr_t, std::pair<size_t, int>> pinned;   // host_malloc's blocks by start, their bytes and the device that was current
+    std::map<const int*, int> stream_device;
     // Deferred mode: each stream runs its operations in order from a queue, later, on the pump; a word wait not yet met parks its stream.
     std::atomic<bool> deferred{false};
     std::mutex queue_m;
@@ -63,6 +67,7 @@ struct FakeState {
     std::vector<std::pair<uint64_t*, uint64_t>> held_words;
 };
 FakeState fake;
+thread_local int current_device = 0;   // the calling thread's, as set_device left it
 
 void add_range(const void* p, size_t bytes) {
     std::lock_guard<std::mutex> lock(fake.ranges_m);
@@ -79,6 +84,16 @@ bool api_memory(const void* p, size_t bytes) {
     if (it == fake.ranges.begin()) return false;
     --it;
     return (uintptr_t)p + bytes <= it->first + it->second;
+}
+
+// Whether a stream takes a wait or a write of `word` (blocks_bound).
+bool takes_word(const int* stream, const void* word) {
+    if (!fake.blocks_bound) return true;
+    std::lock_guard<std::mutex> lock(fake.ranges_m);
+    auto it = fake.pinned.upper_bound((uintptr_t)word);
+    if (it == fake.pinned.begin()) return true;
+    --it;
+    return (uintptr_t)word >= it->first + it->second.first || it->second.second == fake.stream_device[stream];
 }
 
 // Runs each deferred stream's front operations while they can run; returns whether any ran.
@@ -168,7 +183,7 @@ struct FakeApi {
     static constexpr CopyKind kToHost = 0, kToDevice = 0, kAnyCopy = 0;
     static constexpr const char* name = "fake";
     static constexpr bool int8_tensor_tiles = false;
-    static constexpr bool copy_sums = false, registered_coherent = false;
+    static constexpr bool copy_sums = false, registered_coherent = true;
     static constexpr bool shared_block_cap = false;
     static constexpr bool dot4_everywhere = false;
     static inline const std::string prefix = "fake: ";
@@ -195,7 +210,10 @@ struct FakeApi {
         if (e != kSuccess) throw std::runtime_error(prefix + what + " failed with " + error_name(e));
     }
     static const char* error_name(Error e) { return e == kRefused ? "REFUSED" : e == kNotReady ? "NOT_READY" : "ERROR"; }
-    static Error set_device(int) { return kSuccess; }
+    static Error set_device(int index) {
+        current_device = index;
+        return kSuccess;
+    }
     static Error malloc(void** p, size_t bytes) {
         if (fake.refuse_malloc) return kRefused;
         *p = std::calloc(1, bytes ? bytes : 1);
@@ -227,6 +245,10 @@ struct FakeApi {
         *p = std::calloc(1, bytes ? bytes : 1);
         if (coherent && bytes == sizeof(uint64_t)) std::memset(*p, 1, bytes);
         add_range(*p, bytes);
+        {
+            std::lock_guard<std::mutex> lock(fake.ranges_m);
+            fake.pinned[(uintptr_t)*p] = {bytes, current_device};
+        }
         ++fake.host;
         ++fake.pinned_calls;
         return kSuccess;
@@ -235,6 +257,10 @@ struct FakeApi {
         ++fake.pinned_calls;
         if (!in_arena(p)) {
             drop_range(p);
+            {
+                std::lock_guard<std::mutex> lock(fake.ranges_m);
+                fake.pinned.erase((uintptr_t)p);
+            }
             std::free(p);
         }
         --fake.host;
@@ -289,10 +315,18 @@ struct FakeApi {
     }
     static Error stream_create(Stream* s) {
         *s = new int(0);
+        {
+            std::lock_guard<std::mutex> lock(fake.ranges_m);
+            fake.stream_device[*s] = current_device;
+        }
         ++fake.streams;
         return kSuccess;
     }
     static Error stream_destroy(Stream s) {
+        {
+            std::lock_guard<std::mutex> lock(fake.ranges_m);
+            fake.stream_device.erase(s);
+        }
         delete s;
         --fake.streams;
         return kSuccess;
@@ -310,6 +344,7 @@ struct FakeApi {
         return kSuccess;
     }
     static Error wait_word(Stream s, void* word, uint64_t value) {
+        if (!takes_word(s, word)) return kRefused;
         if (fake.deferred) {
             enqueue(s, [=] { return reinterpret_cast<std::atomic<uint64_t>*>(word)->load(std::memory_order_acquire) >= value; });
             return kSuccess;
@@ -320,6 +355,7 @@ struct FakeApi {
         return kSuccess;
     }
     static Error write_word(Stream s, void* word, uint64_t value) {
+        if (!takes_word(s, word)) return kRefused;
         if (fake.deferred) {
             // Runs under the queue lock, which release_words takes too.
             enqueue(s, [=] {
@@ -1502,6 +1538,34 @@ int main(int argc, char** argv) {
         // A card of the same device and driver at another index and PCI address computes the same bits, so a kept disk cache is adopted whichever card a member lands on.
         auto first = make_core(0), second = make_core(1);
         require(second->identity() == first->identity(), "another index of the same device gives the same identity: " + second->identity());
+    }
+    {
+        // A handoff's counts are written and waited for by both devices' streams, so they lie where either device's streams take them.
+        auto sender = make_core(0), reader = make_core(1);
+        constexpr size_t kBytes = 64;
+        BufferPtr from = sender->alloc(kBytes, Memory::host_visible), to = reader->alloc(kBytes, Memory::device);
+        fake.blocks_bound = true;
+        std::string error;
+        bool same = true;
+        std::unique_ptr<Handoff> h;
+        try {
+            h = sender->handoff({reader.get()});
+            for (int round = 1; round <= 3; ++round) {
+                h->begin();
+                const std::vector<uint8_t> sent(kBytes, (uint8_t)round);
+                sender->write(*from, 0, sent.data(), kBytes);
+                h->sent();
+                h->take(0, *to, 0, *from, 0, kBytes);
+                h->taken(0);
+                std::vector<uint8_t> got(kBytes);
+                reader->read(*to, 0, got.data(), kBytes);
+                same = same && got == sent;
+            }
+        } catch (const std::exception& e) {
+            error = e.what();
+        }
+        fake.blocks_bound = false;
+        require(error.empty() && same, "a handoff's sender and reader streams both take its counts where a driver binds a small pinned block to the device that made it: " + error);
     }
     // The duel that keeps a wrap, pulls or copies: host copies need 0.7 of the best kernel form's median, the wrap 0.9, since a pass also makes host copies wait on host events their timing does not see.
     require(!duel_keeps(GpuSumForm::pulls, 0.8, 1.0) && !duel_keeps(GpuSumForm::pulls, 1.0, 1.0) && !duel_keeps(GpuSumForm::copies, 0.75, 1.0), "pulls and copies that win a duel by less than the host margin are not kept");

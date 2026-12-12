@@ -1,6 +1,7 @@
 """rocm-isa: the ROCm kernels as built, without a device.
 What it holds and why is in docs/TESTS.md.
 """
+import functools
 import os
 import re
 import subprocess
@@ -240,15 +241,21 @@ def prefetch_finding(dis, start, size, slack=END_SLACK):
     return None
 
 
-def symbol_text(dis, name):
-    """The lines of one symbol's disassembly in a whole object's, from its label to the next."""
-    out, on = [], False
+@functools.lru_cache(maxsize=2)
+def symbol_texts(dis):
+    """Every symbol's lines of a whole object's disassembly, read once for all its kernels."""
+    out, at = {}, None
     for l in dis.splitlines():
         if l.endswith(">:"):
-            on = l.split("<", 1)[-1][:-2] == name
-        if on:
-            out.append(l)
-    return "\n".join(out)
+            at = out.setdefault(l.split("<", 1)[-1][:-2], [])
+        if at is not None:
+            at.append(l)
+    return {k: "\n".join(v) for k, v in out.items()}
+
+
+def symbol_text(dis, name):
+    """The lines of one symbol's disassembly in a whole object's, from its label to the next."""
+    return symbol_texts(dis).get(name, "")
 
 
 def step_finding(dis, name, start, size):

@@ -4288,6 +4288,97 @@ void rounded_buffers_fit() {
     ++checked;
 }
 
+// One device that caches experts beside a lookup table kept in host memory: the table takes none of the device's room, so the slots are the ones a layer split over that one device gives.
+// On either path the slots fit beside what the split counts for the device.
+void cached_slots_beside_lookup() {
+    const auto moe = tiny_qwen_moe(4, 2 * 128, true);
+    infer::ModelWeights weights = infer::gguf_weights(moe);
+    weights.arch = std::make_shared<LookupArchitecture>(weights.arch);
+    const size_t columns = 16, table_rows = size_t(1) << 16;
+    std::vector<float> table(columns * table_rows);
+    const size_t tensor = weights.tensors.size();
+    weights.tensors.push_back({"placement.lookup", {columns, table_rows}, quant::GGML_TYPE_F32, reinterpret_cast<const uint8_t*>(table.data()), table.size() * sizeof(float)});
+    const auto source = table_source(quant::GGML_TYPE_F32, columns, table_rows, weights.tensors[tensor].data, weights.tensors[tensor].bytes);
+    const std::vector<infer::LookupCandidate> candidates{{tensor, source}};
+    struct CachingDevice : SizedDevice {
+        bool caches_experts() const override { return true; }
+        size_t memory_kept(size_t) const override { return 0; }
+    };
+    const auto device = [](size_t room) {
+        auto d = std::make_shared<CachingDevice>();
+        d->room = room, d->copying = true;
+        d->set_threads(1);
+        return std::vector<backend::BackendPtr>{d};
+    };
+    const infer::ModelPlan p = infer::plan_model(weights);
+    std::vector<size_t> strides;
+    size_t layers = 0, n_expert = 0, expert = 0;
+    for (const infer::LayerPlan& layer : p.layers) {
+        bool routed = false;
+        for (const infer::Role& role : layer.roles)
+            if (role.stream == infer::Stream::window && role.tensor) {
+                if (!layers) strides.push_back(weights.tensors[*role.tensor].bytes / role.experts), expert += strides.back();
+                n_expert = role.experts;
+                routed = true;
+            }
+        layers += routed;
+    }
+    require(layers == 4 && strides.size() == 3 && n_expert > 1, "the fixture has not four routed layers of three stacks");
+    const auto layer_bytes = [&](size_t n) {
+        backend::ExpertSlots state;
+        state.slots = n, state.n_expert = n_expert;
+        return state.words() * sizeof(uint32_t) + n * expert;
+    };
+    const infer::ModelOptions options;
+    const size_t host_room = size_t(1) << 30;
+    infer::PlacementRequest request;
+    request.names = {"device"};
+    request.ubatch = 2;
+    request.cpu_moe = -1;
+    request.expert_cache = SIZE_MAX;
+    request.expert_picks.assign(p.layers.size(), std::vector<uint32_t>(n_expert, 1));
+    request.lookup_storage = infer::LookupStorage::host;
+    const auto plan_at = [&](size_t room, bool shared) {
+        infer::PlacementRequest r = request;
+        if (shared) r.shares = {1};
+        return infer::plan_placement(weights, device(room), r, options, candidates, false, host_room);
+    };
+    // What the device holds beside the slots: the plan without the routed stacks, the table in host memory, at the KV budget the placement settled.
+    const auto used_of = [&](const infer::PlannedModel& planned, size_t room) {
+        infer::ModelWeights stored = weights;
+        stored.tensors[tensor].row_source = source;
+        infer::store_lookup(stored.tensors[tensor], infer::LookupStorage::host, source);
+        const infer::LayerSplit split = infer::split_layers(infer::fit_footprint(stored, infer::device_held_plan(planned.architecture, request), planned.options, request),
+                                                            infer::budgets_for(device(room), {"device"}), infer::fitted_rows(request), {}, host_room, request.slots, std::nullopt, 0);
+        return split.stages[0].weights + split.stages[0].cache + split.stages[0].other;
+    };
+    // The room the device takes with its whole KV budget and the one slot a layer its footprint reserves; a search for it by refused plans would wait for the memory to settle at each.
+    const size_t wide = size_t(1) << 30, least = used_of(plan_at(wide, true), wide) + layers * layer_bytes(1);
+    require(least + n_expert * layers * expert < weights.tensors[tensor].bytes, "the fixture's table is not larger than the device's room");
+    for (size_t k = 0; k < n_expert; ++k) {
+        const size_t room = least + k * layers * expert + layers * expert / 2;
+        std::vector<size_t> slots[2];
+        for (const bool shared : {true, false}) {
+            std::optional<infer::PlannedModel> planned;
+            try {
+                planned = plan_at(room, shared);
+            } catch (const std::runtime_error& e) {
+                require(false, (std::string(shared ? "a split of one device" : "one device") + " with a lookup table in host memory refused its expert slots: " + e.what()).c_str());
+            }
+            require(planned->lookups == std::vector<infer::LookupStorage>{infer::LookupStorage::host}, "the lookup table did not stay in host memory");
+            slots[shared] = planned->placement.expert_slots;
+            const size_t used = used_of(*planned, room);
+            size_t taken = 0, n = 0;
+            for (size_t s : slots[shared]) taken += s ? layer_bytes(s) : 0, n += s;
+            require(n >= layers, "a cached layer has no slot");
+            require(used + taken <= room, ("the expert slots take more than the device has beside its split: " + std::to_string(n) + " slots in " + std::to_string(room - std::min(room, used)) + " bytes").c_str());
+            require(n == layers * n_expert || used + taken + layers * expert > room, ("the expert slots leave room for another a layer: " + std::to_string(n) + " slots").c_str());
+            ++checked;
+        }
+        require(slots[0] == slots[1], "one device gave other expert slots than a layer split over it");
+    }
+}
+
 // Experts on the CPU beside a layer split: the first N routed layers' feed-forward blocks run on a CPU added before the devices, with the logits of the model on one CPU, and the fit leaves their bytes off the devices.
 void experts_beside_split() {
     const auto moe = tiny_qwen_moe(4, 2 * 128, true);
@@ -4551,6 +4642,7 @@ int main() {
         passes_refused();
         passes_continue();
         passes_match_alone();
+        cached_slots_beside_lookup();
         for (auto& settling : waiting) settling.get();
         std::cout << "placement: " << checked << " checks across two, three and four CPU backends\n";
         for (const auto& path : table_files) std::filesystem::remove(path);

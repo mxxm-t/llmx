@@ -1014,6 +1014,11 @@ inline std::string Model::host_identity() const {
     }
     s += "placement mixer " + join(place_.mixer_device) + " ffn " + join(place_.ffn_device) + " embed " + std::to_string(place_.embed_device) + " output " +
          std::to_string(place_.output_device) + " stream " + std::to_string(place_.stream_from) + " width " + std::to_string(place_.width) + "\n";
+    // A layer whose experts run in device slots takes the device's kernels where its feed-forward device names the host; how many slots changes no bit.
+    std::string slotted;
+    for (size_t l = 0; l < place_.expert_slots.size(); ++l)
+        if (place_.expert_slots[l]) slotted += " " + std::to_string(l);
+    if (!slotted.empty()) s += "experts in device slots, layers" + slotted + "\n";
     const size_t limit = positions_;
     std::vector<size_t> last;
     s += "classes";

@@ -94,6 +94,17 @@
 - **Gotchas:** a branch that computes experts without a home on the CPU beside the slots (perf/moe-fixed-homes) has to add their picks to `expert_work_.on_cpu` and take them from `on_device`.
 
 ## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, what the other branches of its stack do not have; landed with land-20261212c by fast-forward)
+## Disk cache entries kept apart by numerics mode and expert cache (2026-12-13, branch fix/relaxed-cache-identity on main 6d61e15ac)
+
+- **Goal:** a server never adopts disk cache entries whose bits its own settings would not give.
+- **Found by reading:** an entry's identity holds the model, the build, each device's `identity()` and the placement, and two settings that change the bits were in none of them.
+  `--numerics relaxed` sums in another order on ROCm and CUDA, and `--expert-cache` or a routing profile runs on the device the experts that `--cpu-moe` alone runs on the host, so a server with `--disk-cache-keep` took over what one with the other setting had written.
+- **Done:** `GpuBackend::identity()` names the relaxed mode, and `Model::host_identity` names the layers whose experts run in device slots; entries written without either keep their identity.
+- **Read and left as they are:** the cache types, each device's effective dtype, kind and driver, the tensor width, the layers a device holds, `--moe-stream-from`, the rope and the row classes are in the identity; `--kernels`, `--threads`, `--load-mode`, `--lookup-storage` and product copies that do not fit change no bit; an image is told apart by its own digest, which covers the encoder's file.
+- **Checked:** `gpu-core` and `kv-cache` fail on the test commit and pass with the change; the rest is in the branch's PR.
+- **Left:** the landing gates.
+
+## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, its remainder on land/stack187)
 
 - **Goal:** fewer and fuller launches a parallel decode pass of Qwen4 on ROCm and CUDA.
 - **Done:** `GpuBackend::pool_views` pools the groups every view's rows complete in one `llmx_kv_index_pool` launch, a block a group, where `pool_view` made one a view.

@@ -2982,6 +2982,64 @@ void stage_rounds() {
 }
 
 // Only one sequence with no passes in flight and no experts on the host takes the rule's stage rounds (docs/MULTI-DEVICE.md, Placement and balance): any server, a batched bench and a split beside host experts take one round a device.
+// Host-offloaded layers (--n-cpu-moe) do not count toward the busiest device's layer pace: device 0 absorbs them so the binding devices drop on-card expert layers and gain KV room (docs/TESTS.md, placement).
+void host_ffn_balances_on_card() {
+    const auto moe = tiny_qwen_moe(16, 2 * 128, true);
+    const infer::ModelWeights views = infer::gguf_weights(moe);
+    const auto counts_of = [&](int cpu_moe) {
+        std::vector<backend::BackendPtr> four;
+        for (int i = 0; i < 4; ++i) {
+            auto d = std::make_shared<SizedDevice>();
+            d->copying = true;
+            d->room = size_t(1) << 30;
+            d->set_threads(1);
+            four.push_back(std::move(d));
+        }
+        infer::PlacementRequest req;
+        req.names = {"a", "b", "c", "d"};
+        req.cpu_moe = cpu_moe;
+        req.ubatch = 4;
+        const infer::PlannedModel planned = infer::plan_placement(views, std::move(four), req, infer::ModelOptions{}, {}, false, std::nullopt);
+        // Backend 0 is the host CPU added for experts; the four devices are indices 1..4.
+        std::array<int, 4> c{};
+        for (int d : planned.placement.mixer_device) {
+            require(d >= 1 && d <= 4, "host_ffn_balances_on_card: mixer placed outside the four devices");
+            ++c[(size_t)(d - 1)];
+        }
+        return c;
+    };
+    // 16 layers with --n-cpu-moe 4: 12 on-card expert layers balance 3 each as 7/3/3/3 rather than 4/4/4/4.
+    const auto partial = counts_of(4);
+    const std::string pmsg = "host_ffn_balances_on_card: expected 7/3/3/3, got " +
+                             std::to_string(partial[0]) + "/" + std::to_string(partial[1]) + "/" + std::to_string(partial[2]) + "/" + std::to_string(partial[3]);
+    require(partial == std::array<int, 4>{7, 3, 3, 3}, pmsg.c_str());
+    // Under --cpu-moe (all 16 layers on host), bytes still balance across all four devices evenly as 4/4/4/4.
+    const auto all_host = counts_of(-1);
+    const std::string amsg = "host_ffn_balances_on_card: --cpu-moe expected 4/4/4/4, got " +
+                             std::to_string(all_host[0]) + "/" + std::to_string(all_host[1]) + "/" + std::to_string(all_host[2]) + "/" + std::to_string(all_host[3]);
+    require(all_host == std::array<int, 4>{4, 4, 4, 4}, amsg.c_str());
+    // Direct LayerSplit check: busiest() reports 3 on-card layers for 7/3/3/3 with host_ffn on [0..3], and 4 when all 16 layers run on host.
+    const infer::ModelPlan plan = infer::plan_model(views, false);
+    infer::PlacementRequest req4;
+    req4.cpu_moe = 4;
+    const infer::Footprint fp4 = infer::fit_footprint(views, plan, infer::ModelOptions{}, req4);
+    std::vector<infer::DeviceBudget> budgets(4);
+    for (int i = 0; i < 4; ++i) {
+        budgets[(size_t)i].name = "d" + std::to_string(i);
+        budgets[(size_t)i].bytes = size_t(1) << 30;
+    }
+    const infer::LayerSplit sp4 = infer::split_layers(fp4, budgets, 4);
+    const std::string s4msg = "host_ffn_balances_on_card: split_layers expected 7/3/3/3 busiest 3, got " + sp4.counts() + " busiest " + std::to_string(sp4.busiest());
+    require(sp4.counts() == "7/3/3/3" && sp4.busiest() == 3, s4msg.c_str());
+    infer::PlacementRequest req_all;
+    req_all.cpu_moe = -1;
+    const infer::Footprint fp_all = infer::fit_footprint(views, plan, infer::ModelOptions{}, req_all);
+    const infer::LayerSplit sp_all = infer::split_layers(fp_all, budgets, 4);
+    const std::string sam = "host_ffn_balances_on_card: split_layers --cpu-moe expected 4/4/4/4 busiest 4, got " + sp_all.counts() + " busiest " + std::to_string(sp_all.busiest());
+    require(sp_all.counts() == "4/4/4/4" && sp_all.busiest() == 4, sam.c_str());
+    ++checked;
+}
+
 void server_rounds() {
     struct Served : backend::Handoff {
         bool serves(size_t) const override { return true; }
@@ -4392,6 +4450,7 @@ int main() {
         bad_placements_refused();
         stage_rounds();
         server_rounds();
+        host_ffn_balances_on_card();
         for (bool devices : {false, true}) {
             pipelined_matches_single(devices);
             pipelined_failure_rolls_back(devices);

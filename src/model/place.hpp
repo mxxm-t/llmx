@@ -406,6 +406,9 @@ inline HostShares host_shares(std::optional<size_t> given, std::optional<size_t>
     return s;
 }
 
+// The host memory an automatic lookup table leaves free of the `free` bytes the fit read, for the process and the system: twice the host's share, as for other memory a run can do without (Model::kHostOptional).
+inline size_t host_kept(size_t free) { return 2 * backend::CpuBackend::host_reserve(free); }
+
 // How a caller wants a model placed over the backends it made (docs/MULTI-DEVICE.md).
 struct PlacementRequest {
     std::optional<backend::Dtype> dtype; // empty selects auto
@@ -801,6 +804,24 @@ inline std::vector<std::vector<uint32_t>> expert_homes(const PlacementRequest& r
     share = all ? (double)held / (double)all : 0.0;
     for (size_t l = 0; l < cover.size(); ++l) cover[l] = layer_all[l] ? cover[l] / (double)layer_all[l] : 0.0;
     return homes;
+}
+
+// The expert bytes a generated token of `picks` experts a layer reads past the slots the split leaves, by the routing profile's picks, or without them by the experts that have no slot.
+inline double missed_bytes(const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request, const LayerSplit& split, const std::vector<DeviceBudget>& devices, size_t picks) {
+    std::vector<size_t> slots = cached_slots(weights, plan, request, split, devices);
+    size_t expert = 0;
+    expert_slots(weights, plan, request, &expert);
+    double share = 0, missed = 0;
+    std::vector<double> cover;
+    expert_homes(request, split, slots, share, cover);
+    for (size_t l = 0; l < slots.size(); ++l) {
+        if (!slots[l]) continue;
+        size_t experts = 0;
+        for (const Role& role : plan.layers[l].roles) experts = std::max(experts, size_t(role.experts));
+        const bool profiled = l < request.expert_picks.size() && !request.expert_picks[l].empty();
+        missed += 1.0 - (profiled ? cover[l] : double(slots[l]) / double(experts));
+    }
+    return missed * double(picks) * double(expert);
 }
 
 inline bool ffn_on_host(const PlacementRequest& request, const std::vector<LayerPlan>& layers, size_t l) {
@@ -1418,12 +1439,13 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 return false;
             }
         };
-        // A table in host memory takes the host's free memory beside the given host budget, which a server keeps for evicted prefixes; a host that states no free memory holds none.
+        // A table in host memory takes the host's free memory beside the given host budget, which a server keeps for evicted prefixes, and beside what the host keeps free (host_kept); a host that states no free memory holds none.
         const auto host_fits = [&](const std::function<bool()>& probe) {
             const size_t budget = request.host_budget.value_or(0);
             if (!host_room || budget >= *host_room) return false;
             const std::optional<size_t> room = host_room;
-            host_room = *host_room - budget;
+            const size_t left = *host_room - budget, kept = host_kept(*host_room);
+            host_room = left > kept ? left - kept : 0;
             const bool ok = probe();
             host_room = room;
             return ok;
@@ -1438,7 +1460,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             if (host_fits(fits)) return true;
             host_short = !host_room ? std::string("the host states no free memory")
                          : budget >= *host_room ? "a host budget of " + std::to_string(budget) + " bytes takes its " + std::to_string(*host_room) + " free bytes"
-                                                : why;
+                                                : why + ", where " + std::to_string(host_kept(*host_room)) + " bytes of the host's free memory stay free";
             placed.lookups[i] = LookupStorage::file;
             candidates[i].file->hold(store);
             return false;
@@ -1463,6 +1485,36 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             for (size_t i = 0; i < candidates.size(); ++i) candidates[i].file->hold(0);
             if (fits()) return true;
             for (size_t i = 0; i < candidates.size(); ++i) candidates[i].file->hold(held[i]);
+            return false;
+        };
+        // With experts in slots a table on the devices takes slots from them, so it goes to its file where its rows are fewer bytes a generated token than the experts that lose theirs; both are read from the model file.
+        const auto from_file = [&](size_t i) {
+            if (!request.expert_cache || !adds_host_for_experts(backends, request)) return false;
+            const auto missed = [&] {
+                return missed_bytes(weights, plan, request, *selected, group_budgets(budgets, request.width, sum_width(plan)), pass_widths(lookup_footprint(), 1, 1, false).routed);
+            };
+            const double beside = missed();
+            std::vector<size_t> held;
+            for (const LookupCandidate& c : candidates) held.push_back(c.file->store_bytes());
+            split_rows(i, false);
+            placed.lookups[i] = LookupStorage::file;
+            if (fits() || without_rows()) {
+                size_t rows = 0;
+                for (const LayerPlan& layer : plan.layers)
+                    if (layer.lookup)
+                        for (const Role& role : layer.roles)
+                            if (role.id == layer.lookup->role && role.tensor == candidates[i].tensor) rows += layer.lookup->rows;
+                const double read = double(rows) * double(candidates[i].file->row_bytes());
+                const double left = missed();
+                if (left + read < beside) {
+                    placed.lookup_why[i] = "on the devices it leaves " + std::to_string(size_t(beside)) + " bytes of experts a generated token without a slot, and from its file " +
+                                           std::to_string(size_t(left)) + " beside " + std::to_string(size_t(read)) + " of its rows";
+                    return true;
+                }
+            }
+            for (size_t c = 0; c < candidates.size(); ++c) candidates[c].file->hold(held[c]);
+            placed.lookups[i] = LookupStorage::device;
+            if (!on_devices(i)) throw std::logic_error("placement: an unchanged device lookup fit failed");
             return false;
         };
         // Host staging can be the limiting budget even where the resident table costs more device memory.
@@ -1495,7 +1547,8 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 const std::string not_host = host_first ? "host memory does not hold it: " + host_short + "; " : "";
                 placed.lookups[i] = LookupStorage::device;
                 if (on_devices(i)) {
-                    if (host_first) placed.lookup_why[i] = "host memory does not hold it: " + host_short;
+                    if (from_file(i)) placed.lookup_why[i] = not_host + placed.lookup_why[i];
+                    else if (host_first) placed.lookup_why[i] = "host memory does not hold it: " + host_short;
                     continue;
                 }
                 // A preferred chunk gives way to the default before a table goes to its file, since the device read outruns the larger chunk.

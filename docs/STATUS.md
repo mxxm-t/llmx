@@ -9,6 +9,24 @@
 - **Hand check:** no hosted runner has such a device, so `backend-vulkan --routing` and the suite's `moe` and `server` components on a Radeon VII cover it.
 - **Left:** it lands with the landing stack it is picked into.
 
+## Cached lookup for verify passes (2026-12-12, branch feat/cached-lookup-rows-s188 on land/stack188 62a06d9a0)
+
+- **Goal:** a verify pass of a cached MoE layer, a generated token with its drafts, runs on the device without the host planning its waves, as a token alone does since the expert cache lookup.
+- **Layer and owner:** backends; `lookup_step` and `look_hit` of the GPU core's `Backend::moe_step` (`src/backends/gpu/backend_core.hpp`) and `llmx_expert_look` (`kernels/f32.gpu`). No flag, no new kernel, no second path: a step the lookup does not serve is the cache's step.
+- **Done:** `lookup_step` takes a step of any number of generated rows where `ExpertSlots::cover` to the power of its rows times the picks is 0.75 or above, except a step of several rows that `step_grouped` gives the expert-grouped kernels, whose group table holds experts. `llmx_expert_look` sets a slot's age with an atomic exchange, so an expert several rows pick counts one hit, as `llmx_expert_mark` counts it. Design in docs/MOE-OFFLOAD.md (The lookup).
+- **Measured (2026-12-12, one run each, Qwen3.8-Flash-Next Q8_0 at int8, four MI50s at 135 W in a layer split, `--cpu-moe` with a routing profile, `--ubatch 512 --layer-shares 12,12,12,12`, a drafter file of the MTP blocks; the change on an earlier base, 2fb4c5ba8, against that base with the one-row lookup, 7bb679026):** a verify of 1 to 4 drafts after a 512-token prompt takes 29.6, 33.9, 38.2 and 46.6 ms against 33.8, 40.1, 45.6 and 56.8, and a token alone 22.9 against 21.7. Layer 0 counted 683 steps found in slots against 460 of one row and 2 given back.
+- **Checked:** on PR 1039's head 8759ea9a4, from which this base differs in no line of the lookup, the test commit alone fails `backend-rocm step` on one MI50 with 6 lines, all at three generated rows, and the change passes it (binary `0.3.0+g1f0e24c3f4db`); in the four-MI50 serve cells the replies' hashes equal those of the build without any lookup. Not yet run at this base: the same pair, the full `backend-rocm`, `rocm-isa` and the kernel's code read on every target, greedy ids against the base, and plain decode against the base and a layout control in rotated rounds.
+- **Left:** for the landing: CTest with `rocm-isa` on every target, the device suite, the hosted run at the stack head. Follow-ups, not this branch: the grouped steps of several rows (Qwen4-35B-A3B at 2048), and the dense two-row and eight-row kernels a verify of 2 and of 5 rows takes.
+- **Gotchas:** a verify whose rows share an expert must count it once and leave one age, or the cache's eviction order drifts from the base's; the three-row case of `expert_look_bits` holds that. The bound is per step, so a layer whose one-row steps take the lookup may keep the cache's step for a wide verify.
+## The lookup table beside expert slots where host memory is short (2026-12-13, branch fix/lookup-beside-slots on fix/placement-test-room 221900a65)
+
+- **Goal:** on a PC whose memory does not hold a model's lookup table, `--lookup-storage auto` stops giving the card's room to the table and leaving most experts without a slot, and a table it does keep in host memory leaves the system some ([USAGE](USAGE.md), Bounded lookup tables).
+- **Layer and owner:** `plan_placement` in `model/place.hpp`, for every backend with an expert cache; no backend, kernel or flag changes.
+- **Done:** `missed_bytes` gives the expert bytes a generated token reads past the slots a split leaves, and `auto` reads the table from its file where those and the table's rows are fewer than the misses beside a table on the device; `host_kept` leaves a tenth of the host's free memory free beside an automatic table, while a named `host` takes it.
+- **Measured before the change:** Qwen4-35B-A3B Q8_0 at int8 on one MI50 in a 16 GiB container, `--cpu-moe --expert-profile`, 269-token prompt, two runs each on a disk other work was using: the table on the card, as `auto` chose, leaves 2080 slots and decodes at 1.7 and 12.9 tok/s, and the table read from its file leaves 8560 and decodes at 67.2 and 75.4.
+- **Test:** `placement`'s `cached_slots_beside_lookup` fails without the change.
+- **Gotchas:** without `--expert-cache` or `--expert-profile` only the tenth kept free is new.
+
 ## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187)
 
 - **Goal:** `serve` with experts on the CPU, a routing profile and no `--kv-tokens` keeps the profile's hot experts in device slots, as `generate` does, instead of giving every free byte to the KV pool ([MOE-OFFLOAD](MOE-OFFLOAD.md), Expert homes).
@@ -268,6 +286,15 @@
   | layout control of the change, the same flags | 443 / 63.3 | 1434 / 73.6 |
 
   The short cell is noisy: the control, which runs the same code, reads its prompt 24% slower; the long cell is steady.
+- **Measured:** Qwen4-35B-A3B Q8_0 at int8 on one MI50, `--cpu-moe --expert-profile`, its lookup table in host memory: 8560 expert slots against main's 2080, with main's ids; with every expert in the page cache, median of 3 rotated rounds, prompt / decode tok/s:
+  | Arm | 269-token prompt, 128 generated | 17858-token prompt, 128 generated |
+  |---|---|---|
+  | main ba0aaef70, `--n-cpu-moe 6`, its best decode | 206 / 45.6 | 226 / 44.9 |
+  | main, `--n-cpu-moe 8 --moe-stream-from 256`, its best long prompt | not measured | 998 / 36.9 |
+  | change, `--cpu-moe --expert-profile` | 585 / 72.3 | 1482 / 74.7 |
+  | layout control of the change | 443 / 63.3 | 1434 / 73.6 |
+
+  The short prompt varies from run to run (459 to 609 in the change, 339 to 541 in the control) and the long one does not.
   `--ubatch 512` (8880 slots), `--n-cpu-moe 16` and the `moe` component pass on the card.
 - **Test:** `placement`'s `cached_slots_beside_lookup` fails on main, whose slots take more than the device has beside its split.
 - **Gotchas:** without a lookup table nothing changes, and neither does `--n-cpu-moe` without a profile or `--expert-cache`.

@@ -68,6 +68,8 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - One card keeps as many experts as it holds beside a lookup table in host memory ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - A routing profile or `--expert-cache` takes a smaller prompt chunk where 2048 tokens do not fit, instead of refusing the model ([usage](docs/USAGE.md)).
 - A kept disk cache no longer passes between servers of other `--numerics` or with and without an expert cache ([disk tier](docs/DISK-TIER.md)).
+- On a PC short of RAM, a lookup table no longer takes the card's room from the experts ([usage](docs/USAGE.md#bounded-lookup-tables---lookup-storage)).
+- A lookup table kept in host memory leaves a tenth of it free for the system ([usage](docs/USAGE.md#bounded-lookup-tables---lookup-storage)).
 - Two R9700s under Windows keep 230 MiB free for their driver and no longer run out of memory ([Vulkan backend](docs/src/backends-vulkan.md)).
 - Windows ROCm configure searches TheRock's sibling `_rocm_sdk_core` beside `HIP_PATH` when `_rocm_sdk_devel` lacks `lib\llvm\bin` ([build](docs/BUILD.md)).
 - A drafter file that repeats the model's embedding and head reuses them, saving 0.63 GiB on the head card ([load](docs/src/inference-load.md)).

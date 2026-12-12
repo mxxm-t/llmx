@@ -43,6 +43,7 @@ Legal widths depend on the plan's head, vocabulary and quant-block spans.
   PLE replay inputs are saved whole on each member, while GDN inputs follow its sharded head tiles.
 - The recurrent output gating is `NormGate::sigmoid` for the released qwen4exp GGUF, which carries no key for it, and follows `ssm.output_gate_activation` for Qwen4 files; Qwen35's gated normalization keeps SiLU.
 - `plan_drafter`, `draft_rows` and `draft`: the optional MTP block uses the target's raw HC-wide residual and the residual-sized carried rows, marks and KV layer.
+  Its input projection (`draft_input`) is one product over a row for every residual stream of a pass row, which `plan_drafter` gives the fit as `PassWidths::draft_products`, `draft_in` and `draft_out`.
   Its input normalizes each hidden stream with `hnorm` and the token embedding with `enorm`, then runs a fused `[embedding; hidden]` projection or the older pair of square projections.
   Context rows write only K and V and, for QSA, raw indexer keys.
   Draft rows run both HC blocks, the routed and shared FFN, then the block's own HC head and the target output matrix.

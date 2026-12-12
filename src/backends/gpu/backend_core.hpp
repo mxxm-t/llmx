@@ -5973,7 +5973,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         }
         z[6] = kDeltaCounters * sizeof(unsigned);
         z[7] = size_mul(size_mul(w.logit_rows, w.vocab), sizeof(float));
-        z[8] = tile_partials_bytes(1, 1, split_partials_most(dev_.profile, dev_.caps, R, w.product_in, w.product_out, kTileOut));
+        // The drafter's product runs draft_products rows for each pass row and splits at the pass's own rows.
+        const size_t draft_rows = size_mul(R, w.draft_products);
+        z[8] = tile_partials_bytes(1, 1, std::max(split_partials_most(dev_.profile, dev_.caps, R, w.product_in, w.product_out, kTileOut),
+                                                  size_mul(w.draft_products, split_partials_most(dev_.profile, dev_.caps, R, w.draft_in, w.draft_out, kTileOut))));
         if (w.index_compression) {
             const size_t scored = w.context / w.index_compression;
             z[9] = select_score_bytes(R, w.context, w.index_compression);
@@ -5985,7 +5988,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         z[16] = topk_work_bytes(R, topk_items, w.topk_picks);
         // A twin slot holds a product's rows, a prompt's padded to an odd multiple of 4 in each of the map's regions (twin_map), or a routed call's entries, at the 16-bit class's bytes.
         const size_t pad = TwinMap::kRegions * 7;
-        z[13] = z[14] = std::max(twin_bytes(size_mul(size_add(R, pad), w.product_in / 32), false), twin_bytes(size_mul(size_add(entries, pad), w.expert_in / 32), false));
+        z[13] = z[14] = twin_bytes(std::max({size_mul(size_add(R, pad), w.product_in / 32), size_mul(size_add(entries, pad), w.expert_in / 32), size_mul(size_add(draft_rows, pad), w.draft_in / 32)}), false);
         return z;
     }
     // The bytes hipMalloc takes for `bytes`, at the units probe_memory read: whole words, then its small pages up to kLargeFrom and its large pages past it.

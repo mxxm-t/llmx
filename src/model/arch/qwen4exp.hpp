@@ -879,6 +879,10 @@ public:
         p.draft_x = ple_gated;
         if (!split) p.slots.push_back(2 * size_t(R));
         p.index_width = std::max(p.index_width, size_t(c.hc_count));
+        // The projection takes a row for every residual stream of a pass row (draft_input).
+        p.widths.draft_products = size_t(c.hc_count);
+        p.widths.draft_in = size_t(split ? E : 2 * E);
+        p.widths.draft_out = size_t(E);
         p.drafter = std::move(d);
     }
 

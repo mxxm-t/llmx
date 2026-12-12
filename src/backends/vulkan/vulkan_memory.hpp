@@ -91,7 +91,10 @@ inline VulkanBackend::ScratchSizes VulkanBackend::scratch_sizes(const PassWidths
         if (groups >= prof.select_wide_from) z[1] = size_mul(size_add(kSelectRows * kSelectRowWords, size_mul(size_mul(kSelectRows, (groups + kSelectSlice - 1) / kSelectSlice), 2)), sizeof(uint32_t));
     }
     // A split tile call's parts, at the 8 bytes an MXFP4 part takes; the float tile's are bounded by kFloatPartBytes within that.
-    z[2] = size_mul(split_partials_most(prof, dev_->caps, R, w.product_in, w.product_out, kTileRowsSmall), sizeof(double));
+    // The drafter's product runs draft_products rows for each pass row and splits at the pass's own rows.
+    const size_t draft_rows = size_mul(R, w.draft_products);
+    z[2] = size_mul(std::max(split_partials_most(prof, dev_->caps, R, w.product_in, w.product_out, kTileRowsSmall),
+                             size_mul(w.draft_products, split_partials_most(prof, dev_->caps, R, w.draft_in, w.draft_out, kTileRowsSmall))), sizeof(double));
     // The folding wide tile's totals share those partials, for a float product of R columns or a float head's logits rows; the bf16 build keeps none, which a fit cannot know.
     if (w.float_out >= kWideTile && R >= kWideTile) z[2] = std::max(z[2], wide_fold_bytes(w.float_out, R));
     if (w.float_head && w.vocab >= kWideTile && w.logit_rows >= kWideTile) z[2] = std::max(z[2], wide_fold_bytes(w.vocab, w.logit_rows));
@@ -106,7 +109,7 @@ inline VulkanBackend::ScratchSizes VulkanBackend::scratch_sizes(const PassWidths
     if (w.logit_rows && w.vocab > kVulkanArgmaxSlice) z[7] = size_mul(size_mul(w.logit_rows, (w.vocab + kVulkanArgmaxSlice - 1) / kVulkanArgmaxSlice), 3 * sizeof(uint32_t));
     // A twin slot at the 8-bit form's bytes, which follows the 16-bit one, for a product's rows padded by at most seven columns or a routed call's entries.
     const auto twin = [](size_t n) { return x8_base_bytes(n) + (n + (n / 32) * 8) / 4 * 5; };
-    const size_t n = std::max(size_mul(size_add(R, 7), w.product_in), size_mul(size_add(entries, 7), w.expert_in));
+    const size_t n = std::max({size_mul(size_add(R, 7), w.product_in), size_mul(size_add(entries, 7), w.expert_in), size_mul(size_add(draft_rows, 7), w.draft_in)});
     for (size_t i = 0; i < kTwins; ++i) z[8 + i] = twin(n);
     return z;
 }

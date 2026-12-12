@@ -317,6 +317,27 @@
 - **Left:** nothing.
 
 ## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, what the other branches of its stack do not have; landed with land-20261212c by fast-forward)
+## Disk cache entries kept apart by numerics mode and expert cache (2026-12-13, branch fix/relaxed-cache-identity on main 6d61e15ac)
+
+- **Goal:** a server never adopts disk cache entries whose bits its own settings would not give.
+- **Found by reading:** an entry's identity holds the model, the build, each device's `identity()` and the placement, and two settings that change the bits were in none of them.
+  `--numerics relaxed` sums in another order on ROCm and CUDA, and `--expert-cache` or a routing profile runs on the device the experts that `--cpu-moe` alone runs on the host, so a server with `--disk-cache-keep` took over what one with the other setting had written.
+- **Done:** `GpuBackend::identity()` names the relaxed mode, and `Model::host_identity` names the layers whose experts run in device slots; entries written without either keep their identity.
+- **Read and left as they are:** the cache types, each device's effective dtype, kind and driver, the tensor width, the layers a device holds, `--moe-stream-from`, the rope and the row classes are in the identity; `--kernels`, `--threads`, `--load-mode`, `--lookup-storage` and product copies that do not fit change no bit; an image is told apart by its own digest, which covers the encoder's file.
+- **Checked:** `gpu-core` and `kv-cache` fail on the test commit and pass with the change; the rest is in the branch's PR.
+- **Left:** the landing gates.
+## The MTP block's input projection in the fit's scratch (2026-12-12, branch fix/mtp-projection-scratch on land/stack187)
+
+- **Goal:** a fit that fills the devices with expert slots leaves the room an MTP prompt pass takes.
+- **Cause:** the Qwen4Exp MTP block projects its input in one product over a row for every residual stream (`Qwen4Exp::draft_input`), 8192 rows for a prompt pass of 2048, and the fit priced products at the pass's rows alone.
+  The product splits at the pass's own rows (its runs' extents), so its partials are priced as that split's times the streams, and its twin at all its rows.
+  On Qwen3.8-Flash-Next Q8_0 over four MI50s, `--cpu-moe` with a routing profile and the MTP drafter made a twin of 52454400 bytes and then split partials of 167772160 bytes during the prompt, and the second allocation failed.
+- **Done:** `PassWidths::draft_products`, `draft_in` and `draft_out` carry that product, set by `Qwen4Exp::plan_drafter` and dropped off the head's device by `pass_widths`; the ROCm, CUDA and Vulkan `scratch_sizes` price its twin and its partials.
+- **Checked:** CTest `gpu-core` runs the projection at 256 and 2048 prompt rows with one half of the input and with both: the test commit fails at both sizes for both halves and at 256 rows for one half, and the change passes all four.
+- **Measured:** Qwen4-35B-A3B Q8_0 at int8 with its MTP drafter over two MI50s at `--tensor-width 2`, whose prompt passes keep 2048 rows under the larger scratch: a 17858-token prompt and 256 generated tokens, medians of nine rotated rounds against land/stack187, prompt 2710.9 to 2709.5 tok/s (-0.05%) and decode 137.9 to 140.2 (+1.7%, a second build of the base 139.5), the same ids.
+- **Left:** the stack's gates.
+
+## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, its remainder on land/stack187)
 
 - **Goal:** fewer and fuller launches a parallel decode pass of Qwen4 on ROCm and CUDA.
 - **Done:** `GpuBackend::pool_views` pools the groups every view's rows complete in one `llmx_kv_index_pool` launch, a block a group, where `pool_view` made one a view.

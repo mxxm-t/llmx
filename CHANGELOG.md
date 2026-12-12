@@ -76,6 +76,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - On a PC short of RAM, a lookup table no longer takes the card's room from the experts ([usage](docs/USAGE.md#bounded-lookup-tables---lookup-storage)).
 - A lookup table kept in host memory leaves a tenth of it free for the system ([usage](docs/USAGE.md#bounded-lookup-tables---lookup-storage)).
 - `generate` on two tensor groups of NVIDIA cards no longer stops with `CUDA_ERROR_INVALID_VALUE` on driver 615 ([CUDA](docs/CUDA.md#stream-words)).
+- Offloaded experts with a routing profile and an MTP drafter no longer run out of GPU memory in a prompt ([GPU backend](docs/src/backends-gpu.md)).
 - Two R9700s under Windows keep 230 MiB free for their driver and no longer run out of memory ([Vulkan backend](docs/src/backends-vulkan.md)).
 - Windows ROCm configure searches TheRock's sibling `_rocm_sdk_core` beside `HIP_PATH` when `_rocm_sdk_devel` lacks `lib\llvm\bin` ([build](docs/BUILD.md)).
 - A drafter file that repeats the model's embedding and head reuses them, saving 0.63 GiB on the head card ([load](docs/src/inference-load.md)).

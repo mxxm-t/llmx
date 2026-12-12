@@ -37,7 +37,7 @@ gguf::GGUFModel load_file(const std::string& path, const format::LoadProgress& p
 // A CPU backend playing a device: it copies what it adopts, so no weight reads the file in place.
 // A streamed load gives it alloc_weight storage, poisoned so a byte the load does not write shows, filled by a copy out of the ring it reads in place or by a write where it is made not to (`wraps`); the Nth fill can be made to fail.
 struct CopyingBackend : backend::CpuBackend {
-    int writes = 0, fail_write = 0, foreign = 0, copies = 0;
+    int writes = 0, fail_write = 0, foreign = 0, copies = 0, gathers = 0;
     int slow = 0;   // fills still to take two milliseconds each, so the stream's readers run ahead and fill the ring
     bool wraps = true;
     size_t wrapped = 0;   // the largest host memory the stream asked to wrap
@@ -70,6 +70,11 @@ struct CopyingBackend : backend::CpuBackend {
         ++copies;
         backend::CpuBackend::copy(dst, dst_off, src, src_off, bytes);
     }
+    void copy_rows(backend::Slice dst, size_t dst_stride, backend::CSlice src, size_t src_stride, size_t rows, size_t width, bool add) override {
+        fill(*dst.buffer, dst.offset * sizeof(float));
+        ++gathers;
+        backend::CpuBackend::copy_rows(dst, dst_stride, src, src_stride, rows, width, add);
+    }
     void fill(const backend::Buffer& dst, size_t off) {
         if (++writes == fail_write) throw std::runtime_error("injected write failure");
         if (slow > 0 && slow--) std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -93,6 +98,12 @@ struct DeferredBackend : CopyingBackend {
         fill(dst, dst_off);
         ++copies;
         open.push_back({&dst, dst_off, (const uint8_t*)src.host_ptr() + src_off, bytes});
+    }
+    void copy_rows(backend::Slice dst, size_t dst_stride, backend::CSlice src, size_t src_stride, size_t rows, size_t width, bool) override {
+        fill(*dst.buffer, dst.offset * sizeof(float));
+        ++gathers;
+        for (size_t r = 0; r < rows; ++r)
+            open.push_back({dst.buffer, (dst.offset + r * dst_stride) * sizeof(float), (const uint8_t*)src.buffer->host_ptr() + (src.offset + r * src_stride) * sizeof(float), width * sizeof(float)});
     }
     backend::Ticket submit() override {
         submitted.push_back({++last, std::move(open)});
@@ -1321,7 +1332,9 @@ void stream_checks(const std::string& path) {
             for (const infer::Role& r : plan.pass) roles.push_back(&r);
             for (const infer::LayerPlan& layer : plan.layers)
                 for (const infer::Role& r : layer.roles) roles.push_back(&r);
-            for (const int fill : {0, -1, -2}) {
+            // Reads of 4 KiB hold several rows of a split matrix, which a backend that reads the slots gathers by rows, so no host thread packs them.
+            const auto wide = infer::detail::plan_pieces(order, spans, file_of, {64}, 4096);
+            for (const auto& [fill, reads] : {std::pair<int, const std::vector<infer::detail::Piece>*>{0, &pieces}, {-1, &pieces}, {-2, &pieces}, {0, &wide}, {-1, &wide}, {-2, &wide}}) {
                 auto member = fill == -2 ? std::make_shared<DeferredBackend>() : std::make_shared<CopyingBackend>();
                 member->wraps = fill != -1;
                 std::vector<infer::Upload> shards;
@@ -1345,7 +1358,8 @@ void stream_checks(const std::string& path) {
                 std::vector<std::vector<const infer::Upload*>> destinations(file.tensors.size());
                 for (const auto& u : shards) destinations[u.tensor].push_back(&u);
                 infer::LoadTimes times;
-                infer::detail::stream(pieces, readers, destinations, {}, times);
+                infer::detail::stream(*reads, readers, destinations, {}, times);
+                if (reads == &wide) require((member->gathers > 0) == member->wraps, "a column shard's rows were not gathered out of the slots, or were without a view of them");
                 for (size_t k = 0; k < shards.size(); ++k)
                     require(shards[k].buffer->size() == wanted[k].size() && std::memcmp(shards[k].buffer->host_ptr(), wanted[k].data(), wanted[k].size()) == 0,
                             "a member's streamed shard differs from its packed bytes");

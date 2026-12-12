@@ -1422,6 +1422,21 @@ size_t check_kernels(backend::Backend& vk) {
             auto adopted = p.dev.adopt(w.data(), bytes);
             auto filled = p.dev.alloc_weight(bytes);
             for (size_t off = 0; off < bytes; off += piece) p.dev.copy(*filled, off, *view, off, std::min(piece, bytes - off));
+            // Rows gathered out of the pages, as a column shard's are, keep every bit pattern.
+            core::HostPages raw(bytes);
+            std::vector<uint32_t> bits(w.size());
+            for (size_t i = 0; i < bits.size(); ++i) bits[i] = uint32_t(i * 2654435761u) | (i % 5 ? 0u : 0x7f800001u);
+            std::memcpy(raw.data(), bits.data(), bytes);
+            auto slot = p.dev.wrap_host(raw.data(), raw.size());
+            require(slot != nullptr, "a second span of host pages was not imported");
+            const size_t half = nin / 2;
+            auto columns = p.dev.alloc_weight(nout * half * sizeof(float));
+            p.dev.copy_rows({columns.get(), 0}, half, {slot.get(), half}, nin, nout, half, false);
+            std::vector<uint32_t> got(nout * half);
+            p.dev.read(*columns, 0, got.data(), got.size() * sizeof(uint32_t));
+            bool same = true;
+            for (size_t r = 0; r < nout; ++r) same = same && !std::memcmp(&got[r * half], &bits[r * nin + half], half * sizeof(uint32_t));
+            require(same, "rows gathered out of imported host pages are not their bytes");
             auto xb = p.dev.adopt(xx.data(), xx.size() * sizeof(float));
             auto y1 = p.dev.alloc(nout * cols * sizeof(float), backend::Memory::device);
             auto y2 = p.dev.alloc(nout * cols * sizeof(float), backend::Memory::device);

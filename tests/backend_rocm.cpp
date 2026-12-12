@@ -302,7 +302,22 @@ void host_views(Backend& g) {
     require(view != nullptr, "host pages mapped after others were freed were not wrapped");
     g.copy(*d, 0, *view, 0, bytes);
     require(read(g, *d, n) == x, "a copy out of host pages mapped after others were freed is not their bytes");
-    std::cout << "backend-rocm: wrapped host pages copy in place and drop their registration with their last view"
+    // Rows gathered out of wrapped pages keep every bit pattern, and a weight's gathered rows count as written ones, so a matrix marked for a repack is packed behind its last.
+    {
+        std::vector<uint32_t> bits(n);
+        for (size_t i = 0; i < n; ++i) bits[i] = uint32_t(i * 2654435761u) | (i % 5 ? 0u : 0x7f800001u);
+        std::memcpy(pages.data(), bits.data(), bytes);
+        const size_t stride = 136, width = 68, rows = 400, from = 68 + 8;
+        BufferPtr packed = g.alloc_weight(rows * width * sizeof(float));
+        g.copy_rows({packed.get(), 0}, width, {view.get(), from}, stride, 150, width, false);
+        g.copy_rows({packed.get(), 150 * width}, width, {view.get(), from + 150 * stride}, stride, rows - 150, width, false);
+        std::vector<uint32_t> got(rows * width);
+        g.read(*packed, 0, got.data(), got.size() * sizeof(uint32_t));
+        bool same = true;
+        for (size_t r = 0; r < rows; ++r) same = same && !std::memcmp(&got[r * width], &bits[from + r * stride], width * sizeof(uint32_t));
+        require(same, "rows gathered out of wrapped host pages are not their bytes");
+    }
+    std::cout << "backend-rocm: wrapped host pages copy in place, give their rows to a gather and drop their registration with their last view"
               << (pages.data() == first ? ", the second at the first's address\n" : "\n");
     if (used.size() < 2) return;
     // Two members of a head group: member 0's view dropped, member 1 still copies into the memory, and once its view drops nothing is registered.
@@ -1157,9 +1172,10 @@ void q4k_repack_streamed(Backend& g) {
     g.set_run_dtype(Dtype::int8, true);
     struct Shape {
         size_t nin, nout, before;
+        bool gathered;   // the rows come by copy_rows, as a column shard's do, rather than by writes
     };
-    for (const Shape sh : {Shape{2048, 64, 0}, Shape{4096, 512, 4099}}) {
-        const std::string name = std::to_string(sh.nout) + " x " + std::to_string(sh.nin) + " Q4_K streamed";
+    for (const Shape sh : {Shape{2048, 64, 0, false}, Shape{4096, 512, 4099, false}, Shape{2048, 64, 0, true}}) {
+        const std::string name = std::to_string(sh.nout) + " x " + std::to_string(sh.nin) + (sh.gathered ? " Q4_K gathered" : " Q4_K streamed");
         const std::vector<uint8_t> w = typed_matrix(quant::GGML_TYPE_Q4_K, sh.nin, sh.nout, uint32_t(3501 + sh.nin + sh.nout));
         const size_t lt8 = sh.nout * (sh.nin / 256) * 148;
         auto a = g.alloc_weight(w.size()), b = g.alloc(w.size());
@@ -1177,9 +1193,15 @@ void q4k_repack_streamed(Backend& g) {
         rocm_take_launches(g);
         const bool marked = g.repack_matrix(wa, sh.nin, sh.nout);
         const size_t cut1 = w.size() / 3 + 7, cut2 = w.size() / 2 + 13;
-        put(sh.before, cut1);
-        put(cut2, w.size());
-        put(cut1, cut2);
+        if (sh.gathered) {
+            const size_t row = w.size() / sh.nout / sizeof(float), half = sh.nout / 2;
+            g.copy_rows({a.get(), half * row}, row, {b.get(), half * row}, row, sh.nout - half, row, false);
+            g.copy_rows({a.get(), 0}, row, {b.get(), 0}, row, half, row, false);
+        } else {
+            put(sh.before, cut1);
+            put(cut2, w.size());
+            put(cut1, cut2);
+        }
         g.sync();
         const std::map<std::string, size_t> lw = rocm_take_launches(g);
         require(marked, name + ": the matrix is marked for its repack before its rows arrive");

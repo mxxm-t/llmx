@@ -10,6 +10,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- With a routing profile (`llmx route-profile`), `--n-cpu-moe` layers run on the cards from the first token ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - Inkling-2-Mini drafts with its DSpark drafter (`--drafter FILE`) on the CPU, ROCm and Vulkan ([speculative decoding](docs/SPECULATIVE.md)).
 - llmx reads Qwen's FP8 Qwen4 MoE Hugging Face directory directly, with no conversion ([Qwen4 files](docs/QWEN38-FLASH.md)).
 - Vulkan tensor groups run on Windows: two cards sum through host memory both import, with no fence on decode ([tensor split](docs/TENSOR-SPLIT.md)).
@@ -18,6 +19,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - Qwen3.8-Flash-Next serving 4 requests decodes 3% faster on four MI50s, with the same bits ([GPU backends](docs/src/backends-gpu.md)).
 - Multi-device `--n-cpu-moe` splits balance on-card expert layers, freeing room on binding devices ([split](docs/src/model-layer_split.md)).
+- A routing profile makes `--n-cpu-moe` give the tokens of no CPU layer, as its experts run on the cards ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - `generate` and `serve` choose draft depth, rests and round prices by one rule ([speculative](docs/SPECULATIVE.md)).
 - `--lookup-storage auto` puts lookup tables in host memory first, saving GPU memory ([usage](docs/USAGE.md#bounded-lookup-tables---lookup-storage)).
 - Prompts on an R9700 under Vulkan read in passes of 2048 tokens, about 41% faster at 16k on one card ([device tuning](docs/DEVICE-TUNING.md)).

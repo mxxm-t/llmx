@@ -1,0 +1,255 @@
+# MoE offload: expert homes, a host tier and the host hand-off
+
+A mixture-of-experts model larger than its cards keeps part of its experts in host memory.
+This page is the design for doing that at expert granularity with the host's work beside the cards', and the record of the steps built from it.
+It continues `--n-cpu-moe`, which keeps whole layers' experts on the CPU ([MULTI-DEVICE](MULTI-DEVICE.md), Expert tiers; [USAGE](USAGE.md)), and the device expert cache ([backends-expert_ring](src/backends-expert_ring.md)).
+ROCm is first; the interfaces are the GPU core's, so Vulkan and CUDA follow from the same owners.
+
+Three parts make one architecture:
+- **Homes.** Every (layer, expert) pair has a home fixed at load, a card or the host, chosen from a routing profile so that the cards hold the experts the routers pick most.
+- **Misses beside hits.** A decode step's picks whose home is the host are computed by the CPU while the card computes the rest; the card decides which are which and the host is woken only for a step that has one.
+- **Hand-off at the floor.** Whatever crosses between a card and the host inside a pass is ordered on the device's own queue and costs about one host round trip, 37 us measured, not a host wait for a submission.
+
+Nothing on this page is built yet: every section below the record is a plan, and `docs/STATUS.md` records each step with its figures as it lands.
+
+## Why: measured 2026-12-11 and 2026-12-12 (record)
+
+Qwen3.8-Flash-Next Q8_0 (48 routed layers of 512 experts, 10 picked a token), four 16 GB gfx906 cards under a 135 W cap and a 32-thread host, layer split, int8, 256 greedy tokens after a 580-token prompt, llmx at 2383d111d.
+A reference engine that places single experts by a shipped profile was measured on the same machine, file and client.
+
+| What | llmx `--n-cpu-moe 2` | Reference engine |
+|---|---|---|
+| Plain decode, tok/s | 47.6 to 48.0 | 42.2 to 42.6 |
+| Drafted decode (MTP head), tok/s | 53.2 to 67.9 (`--n-cpu-moe 3`) | 70.7 to 73.2 |
+| Share of experts in card memory | 95.8% (46 of 48 layers) | 95% plain, 86% with the head |
+| Share of a token's 480 picks served from card memory | 95.8% | 99.5 to 99.9% |
+| KV pool with the MTP head | 14,336 tokens | a 17k prompt runs |
+
+What the difference is made of, each measured on that machine:
+- **Whole layers.** Two layers on the CPU are 20 of 480 picks a token. A replay of llmx's own routing trace at the same card share, experts ranked by use, misses 0.98 picks a token at 0.95 resident and 2.15 at 0.85.
+- **A CPU layer's fixed cost.** A CPU layer costs 1.6 ms a token. Its arithmetic, 10 Q8_0 experts' rows over 32 threads, is 0.48 ms; a host round trip inside a step (produce, read back, upload, consume) is 37 us at the median and 55 us at p99. About 1.1 ms is llmx's own hand-off.
+- **The cache's fixed cost.** `--expert-cache` at 96.5% hits decodes at 30.3 ms a token against 21.1 for two CPU layers: about 150 us a cached layer a step, hit or not, against the 37 us floor, and it starts empty (88.9 to 91.7% hits on the first requests).
+- **Room.** A layer's experts are 2.49 GiB, so room moves in steps of a layer; an expert is about 5 MiB.
+- **A miss on the CPU.** One expert's row costs 0.048 ms over 32 threads against 0.45 ms to pull it over the link.
+
+So the plan is the three parts above, in the order their gains were measured or projected: the hand-off first (about 1.1 ms a CPU layer a token), homes with CPU misses second, the cache's hit decision third.
+
+## What exists now
+
+- **Whole layers on the CPU.** `place_model` (`model/place.hpp`) adds a CPU backend before the devices and sets `Placement::ffn_device` to it for the first `--n-cpu-moe` routed layers (`ffn_on_host`). `Model` crosses the residual to the CPU and back inside the stage (`Model::cross`, `model/passes.hpp`), and `CpuBackend::moe_step` runs the step in three pool dispatches.
+- **The device expert cache.** `Placement::expert_slots` gives each cached layer `ExpertSlots` on its mixer's device (`cached_slots`, `model/place.hpp`); a step's missing experts are pulled through the device's `ExpertRing` in waves and the step runs in rounds of what the slots hold. Residency is least recently used, starts empty and changes while serving.
+- **The split.** `split_layers` (`model/layer_split.hpp`) gives each device its layers by a footprint a layer; a layer whose experts are on the CPU counts without them (`device_held_plan`).
+- **Routing traces.** `ModelOptions::routes` hands a caller each pass's picks, and `llmx route-profile` adds them up into a routing profile (The routing profile, below).
+- **Expert homes.** With a profile, the layers kept on the CPU run through the device expert cache with their most picked experts in slots from the load (Expert homes, below).
+
+## The routing profile
+
+**What it is.** For each routed layer, how often each expert was picked over a calibration run, with the tokens counted and the picks a token.
+Nothing else: no prompt text and no ids.
+
+**Who makes it.** `llmx route-profile <model> --file TEXT [--out PATH]` ([USAGE](USAGE.md)): it runs the text in windows through the batched passes a prompt takes with `ModelOptions::routes` set and adds the picks up.
+One owner, `inference/route_profile.hpp` ([route_profile](src/inference-route_profile.md)), holds the counting, the file's writer and its reader and the checks, so the command, the loader and the tests share them.
+A profile is made once per model file, on the CPU or on devices.
+
+**Where it is stored.** Outside the model file, beside it as `<model file>.routes`, or where `--out` and `--expert-profile PATH` say.
+The file is one line of JSON (`version`, `routers`, `layers`, `experts`, `picks`, `tokens`, `text`, the calibration text's SHA-256) followed by each routed layer's counts as little-endian u32, written whole through `format::OutputFile`.
+
+**How it is verified at load.** A profile is used only when all of these hold, and the refusal names the one that failed:
+- its version is the reader's;
+- its `routers` is the model's: the SHA-256 over the stored bytes of the tensors each routed layer keeps beside its expert stacks, its router among them, in layer order (`route_identity`), which ties the profile to the routing and not to a file name, so a file with other routers refuses and a renamed file is accepted;
+- its layers and experts a layer are the plan's;
+- each layer's counts sum to its tokens times the picks a token.
+
+A profile named by `--expert-profile` that fails a check stops the load; the model's own `.routes` that fails one is passed over with a line and the placement is whole layers on the CPU.
+A profile never changes a result, only which experts are in device slots from the start; a poor one costs pulls.
+
+## Expert homes
+
+**What a load does with a profile.** The layers `--n-cpu-moe` or `--cpu-moe` keeps on the CPU run on their mixers' devices through expert slots, the device expert cache's (`Placement::expert_slots`), and each layer's slots hold its homes from the load: the experts the profile saw picked most.
+Without `--expert-cache` the slots take what room each device has after the split, up to every expert; with it the SIZE caps them as before.
+
+**Owner.** `expert_homes` (`model/place.hpp`), beside `cached_slots`, which still finds how many slots a device's room holds.
+For each device it ranks its own cached layers' experts by the profile's picks, a tie to the earlier layer and expert, gives every layer its first, and the rest of the device's slots to the most picked, so a layer whose picks are spread takes more slots than one whose picks are few experts'; an expert's bytes are one size in a model, so the most picked a byte is the most picked.
+`Placement::homes` lists each layer's experts in that order and `home_picks` the share of the profile's picks they hold, which the plan shows as its `expert homes:` line.
+
+**The fill.** Where `Model` builds a cached layer's slots it writes each home's bytes from the host stack into its slot and starts the layer's state with the map and the owners filled (`model/runtime.hpp`), so the first step finds its experts in slots and pulls nothing for them.
+No kernel changes: a step reads the state as it reads one the cache filled itself.
+
+**What stays on the host.** An expert without a home stays in host memory or the file, as under the expert cache, and a step that picks it pulls it into a slot through the device's ring, the least recently used slot of the layer giving way.
+So every expert is computed by the device's kernels and summed in the device's order whatever the homes are: the result is the one of the experts all on the devices, bit for bit, and it depends on neither the profile nor what ran before.
+This is where the build differs from the plan below, which fixes the homes and computes a miss on the CPU: a pull keeps the device's bits without the CPU twin, at the cost of the cache's handshake a cached layer a step, and the plan's fixed homes remain the way to remove that handshake.
+
+## Planned: fixed homes and the host tier
+
+Expert homes, above, fill the cache's slots; what follows is the rest of the plan, homes that are fixed for the run on a slot map without the cache's clock and handshake.
+
+
+**Owner.** `model/place.hpp`, which already owns `ffn_on_host` and `cached_slots`: one function, `expert_homes`, turns the profile, the split and each device's room into `Placement::homes`, per routed layer a bitmap of the experts on the layer's device.
+`split_layers` stays the split's one owner and gains one footprint term: a routed layer counts its non-expert tensors and a floor of experts, so the split is chosen without assuming a layer's whole stack fits.
+
+**The fill.** After the split fixes each layer's device and the KV, activations and reserve are taken, each device fills what is left with its own layers' experts, most picked a byte first, until the next expert does not fit.
+The split point is chosen among the fits by the profiled picks held, so a device that holds colder layers gets fewer of them.
+Room moves in steps of one expert (about 5 MiB on Flash-Next Q8_0), which is what lets a drafter's head or a larger KV pool in without dropping a whole layer.
+
+**Host tier.** Every expert without a card home stays in host memory, page-locked where the host allows it so a card can also read it in place (the prompt path below), and plain otherwise.
+The loader reads a stack once: resident experts are uploaded in profile order as their device slots, the rest stay.
+`--n-cpu-moe N` keeps its meaning (the first N layers' experts all have the host as home); with a profile and no flag the homes come from room alone.
+
+**Device layout.** A layer's device stack holds its resident experts in slots with a map from expert to slot, the `ExpertSlots` layout without its clock, ages and waves: the map is constant for the loaded model.
+The fused step reads an expert's rows through the map, so a fully resident layer runs today's fused kernels unchanged and a partly resident one the same kernels with one indirection.
+
+**Homes are fixed for the run.** No eviction and no swap while serving, so which kernel computes an expert never depends on what ran before, on a row count or on a batch (AGENTS.md, Principles, Generic first).
+This is the default's exactness rule: an expert's products always come from its home's kernel, the final sum is in slot order on the card, and a row's result is a function of the model, the profile and the placement alone.
+It is the same class of result as `--n-cpu-moe` today: the CPU's and a card's dot kernels differ, each inside the HF bound of its precision ([PRECISION](PRECISION.md)), and determinism and batch invariance are the gates.
+Adaptation (moving an expert between host and card while serving) is allowed only once the CPU's expert kernel gives the card's bits, the twin below; until then it does not exist, not even as an opt-in.
+
+**The CPU twin (a later step, not required by the default).** For Q8_0 experts under int8 activations the products are integer dots a 32-value block, scaled and summed in f32 over the blocks.
+A CPU kernel that rounds the activations by the card's rule and sums the blocks in the card's order gives the card's bits; its test compares every expert of a layer bit for bit between the CPU and the card over random and extreme rows.
+With that twin an expert's home stops being part of the result, and the profile can adapt.
+
+**Falsifiable microbenchmarks.**
+- The fill: Flash-Next Q8_0 on four cards holds at least 95% of the experts plain and loads within 10% of today's load time, the resident uploads in profile order included.
+- The indirection: the fused step through the slot map, every expert resident, is within the layout band of today's fused step at Flash-Next's and Qwen4-35B-A3B's shapes on gfx906 (base calibrated to the in-model call time first); outside it, the map goes into the kernel's own argument table instead.
+
+**Falsifiable check of a profile's ranking.** Replaying a held-out trace against homes made from the profile at 0.95 and 0.85 resident gives at most 1.0 and 2.2 host picks a token on Flash-Next (the replay above gave 0.98 and 2.15); a profile from other text that misses this by more than 20% says the ranking is text-bound and the design needs the run-time adaptation it leaves out.
+
+## Planned: misses computed on the CPU beside the card's hits
+
+**The step on the card.** The route launch already writes a row's picks and weights.
+It also looks each pick up in the layer's map and writes the step's host entries into the layer's exchange: a count, then for each the entry index, the expert and nothing else, in host-coherent memory beside the row's normed input.
+The card then computes its resident entries' products as now.
+The hit decision is the card's; the host learns of a step only through the exchange.
+
+**The step on the host.** A step with a count above zero rings a doorbell word (Planned: the rest of the host hand-off, below).
+The host computes each host entry's products from the host tier, `CpuBackend`'s expert rows over the pool (0.048 ms an expert measured over 32 threads), writes them into the exchange's product rows and releases the card.
+A step with no host entry rings nothing: the card's final sum reads its count and takes no products from the host, so a layer whose picks are all resident costs no round trip, and a card whose layers are all resident runs with no doorbell at all.
+
+**The sum.** The card sums the entries in slot order, a host entry's products read from the exchange in its slot's place, then the shared expert, as `moe_step` documents its order.
+So the bits are those of the same step with every product in device memory, given each product's bits.
+
+**Overlap.** The card's resident products and the host's run at once; the card waits for the host only if the host finishes later.
+At about one host pick a token over 48 layers, a step with a miss costs the host about 50 to 115 us beside a card step of that order, so most of it is hidden.
+
+**Owners.**
+- The exchange and the doorbell: the GPU core (`backends/gpu/backend_core.hpp`), the one place every GPU backend gets them from, beside `ExpertRing`.
+- The host's products: `CpuBackend`, through one new Backend call for a list of (entry, expert) products of given rows, the same row kernels `moe_step` uses.
+- Which thread: the host hand-off's server (below); the model layer records the step and holds no thread logic.
+- A prompt's rows do not take this path: a pass above a row threshold streams a layer's non-resident experts through the existing ring into spare slots, all links at once (plan item 6 of the phase, outside this page's steps).
+
+**Falsifiable microbenchmarks.**
+- A layer with 0 host entries costs the fused step's time within 5 us (no round trip); with 1 and 2 host entries the step's wall time is at most the larger of the card's time and the host's plus 40 us.
+- Whole decode on Flash-Next Q8_0, four cards, 0.95 resident: at most 19.0 ms a token (52.6 tok/s) plain, from 18.8 ms of card time plus about one host pick; a result above 19.6 ms rejects the implementation, not the design, until its per-layer time is split.
+- Four requests: host picks grow with rows (about four a step), not to 40 distinct CPU experts a layer.
+
+## Planned: the cache decides hits on the card
+
+`--expert-cache` keeps its meaning, residency that changes while serving, for the case where homes cannot be fixed (no profile, or a workload unlike it), and takes two things from the parts above.
+- **Warm start.** Its slots are filled at load in profile order, or in layer order without a profile, from the host tier, in place of starting empty.
+- **No handshake on a hit.** Today every cached layer plans its waves on the host each step. With the map on the card, a step whose picks are all in slots records no wave and waits on no word; the host's reader is woken through the doorbell only by a step that pulls.
+Its results stay those of the ring today: an expert's bytes are the same wherever they are, the card computes every product, so the cache is bit-identical to all-resident and needs no twin.
+
+**Falsifiable microbenchmark.** A cached layer whose picks are all in slots costs the fused step within 5 us, against about 150 us today; Flash-Next at 96.5% hits decodes within 1 ms a token of the same placement's resident time.
+
+## The host gate as built on perf/moe-host-gate, not landed (2026-12-12, record)
+
+A layer whose feed-forward block runs on the CPU crosses to it inside its stage, and the device's queue holds a gate for the rows' return (`Backend::host_gate`, `Model::host_layer` in `model/passes.hpp`).
+- Out: the device copies the rows into its host-visible buffer and writes the gate's first word; the host reads that word instead of waiting for a submission.
+- Back: the device's queue waits at a hold of the gate and then copies the rows out of the same buffer; the host puts them there and opens the gate.
+- Look-ahead: the hold and the copies back are recorded before the host computes, and so is the next layer's mixer, behind them. The CPU layer runs on the recording thread after that mixer's submission, so the device starts the mixer the moment the gate opens instead of after the host has recorded it.
+The look-ahead is one mixer deep: the host records it while the device still runs the mixer before the crossing, and a deeper one would delay the CPU layer, which the device waits for.
+Nothing waits for a submission of the device while a hold is closed: a HIP event's wait returned only once the stream had drained, so a wait for the submission ahead of the hold hung.
+The operations on each backend and their order are those of the crossing through the host (`Model::cross`), so greedy ids are those of the path it replaces; a backend without a gate, a tensor group, a streamed layer's split and a cached layer keep that crossing.
+
+## Host hand-off measured on two MI50s (2026-12-12, record)
+
+Qwen4-35B-A3B Q8_0 (40 layers of 256 experts, 8 picked a token and a shared one, width 2048, 4 hyper-connection streams), two gfx906 cards in a layer split, int8, a timing lane of 4 logical CPUs (2 cores of an EPYC 7262), 128 greedy tokens after a 269-token prompt, timers in a diagnostic build of main eaef5ee04 (cba4ef0cb, not landed), host load 19 to 32 from other streams' jobs.
+A CPU layer cost 1.91 to 2.27 ms a token more than the same layer on the card (9.07 ms a token with none, 13.63 with 2 and 16.72 with 4, best runs).
+
+| Part of a CPU layer, a token | us, range of the means over 4 runs |
+|---|---|
+| CPU layer (`arch->ffn`) | 1464 to 1772 |
+| of it `moe_step`: router and shared gate and up | 153 to 179 |
+| of it `moe_step`: the 8 experts' gate and up rows | 656 to 785 |
+| of it `moe_step`: the down rows | 365 to 492 |
+| of it the hyper-connection mix, the inject and the rest | 275 to 363 |
+| Wait for the device's submission (the mixer before the crossing runs in it) | 245 to 376 |
+| Crossing out: the copy recorded and the submission | 81 to 140, and 2208 in one run under load |
+| Write into the CPU's residual | 2.4 to 2.6 |
+| Crossing back: CPU copy, submission and the staged upload | 6.5 to 7.9 |
+
+The CPU layer itself is three quarters of the cost on this lane: the three dispatches run 2.6, 16.8 and 9.4 million multiply-adds at 16 to 26 thousand million a second over 2 cores, cached weights and cold ones alike, so the kernel's arithmetic bounds it, not memory and not the pool's wake.
+The hand-off's own part is what is left of a layer's 2.14 ms (1.91 beside the 0.23 the layer costs on the card) after the CPU layer and the mixer the device has to run anyway: 0.3 to 0.5 ms, in the host's recording of the next mixer while the device idles, the submission and the wait's return.
+The look-ahead above removes the first of these; a second host thread was not built, since the lane's two cores both compute the layer and the recording thread is idle only while it waits for the device.
+
+## Host gate measured on two MI50s: slower, and it hung once (2026-12-12, record)
+
+The gate and look-ahead above, branch perf/moe-host-gate at 0e3f2e4eeb4f, against main eaef5ee04 and a layout control (the same tree with `Model::gated` false, 0435afe6a747), all three built the same way.
+Qwen4-35B-A3B Q8_0, two MI50s in a layer split, int8, `--n-cpu-moe 2`, a timing lane of 4 logical CPUs and 4 threads, rounds rotated; `gen` is 256 greedy tokens after a 269-token prompt and `d16k` 64 tokens after a 17,858-token prompt.
+Greedy ids were equal across the three arms in every cell, and at `--n-cpu-moe 4` on 128 tokens.
+
+| Cell, tok/s | main r1, r2, r3 | control r1, r2, r3 | gate r1, r2, r3 | gate against main, same round |
+|---|---|---|---|---|
+| gen decode | 70.37, 78.41, 78.07 | 70.22, 78.73, 77.03 | 68.09, 74.81, 74.13 | -3.2%, -4.6%, -5.0% |
+| gen prompt | 474.9, 488.5, 490.9 | 382.5, 479.4, 496.1 | 327.3, 413.5, 412.7 | -31.1%, -15.4%, -15.9% |
+| d16k prompt | 588.3, 599.7, 597.4 | 593.2, 591.5, 598.8 | 508.5, 497.6, 512.9 | -13.6%, -17.0%, -14.1% |
+| d16k decode | 73.31, 76.51, 75.44 | 71.49, 76.81, 76.55 | 61.01, 71.36, 71.40 | -16.8%, -6.7%, -5.4% |
+
+Why, measured outside the lane on 16 CPUs (128 tokens, one pair each, host load about 20): with 16 threads the gate decoded at 70.68 tok/s against main's 78.49 and at `--n-cpu-moe 4` at 64.01 against 71.45, and with 8 threads at 88.77 against 86.78.
+While a hold is closed a thread of the HIP runtime runs at 100% beside the pool (seen in the hung process), so a pool that fills the CPUs loses a core for the length of the CPU layer, and the loss grows with the layer's time, a prompt's most.
+One run of the gate, the second with 8 threads, hung after the load with two threads at 100% for 8 minutes and was killed; its cause was not found.
+The first build waited for the submission ahead of the hold (`Backend::wait`) and hung every time: the HIP event's wait did not return while the stream waited at the hold behind it.
+
+So the gate as built is not landed: it costs a core where the lane has none to spare, and it is not safe.
+What it leaves: the look-ahead needs no wait on the device's queue. The host can record the copies back and the next mixer into the backend's held operations without issuing them, compute the layer, write the rows into the host-visible buffer and then issue everything at once, with the submission's wait as today; that removes the host's recording from the device's idle time and holds nothing on the stream.
+
+## Expert homes measured on two MI50s (2026-12-12, record)
+
+Branch perf/moe-expert-homes, binary `0.3.0+g5c69f1c2fece` (the code of a7fc8a2cd), against main eaef5ee04 (`0.3.0+geaef5ee0428d`) and a layout control, the change's binary without a profile, which takes the path main takes.
+Qwen4-35B-A3B Q8_0, two MI50s in a layer split (renderD128 and renderD129), int8, `--n-cpu-moe 2`, a timing lane of 4 logical CPUs, 3 rounds rotated; `gen` is 256 greedy tokens after a 269-token prompt and `d16k` 64 tokens after a 17,858-token prompt.
+The profile counts 29,536 tokens of the wikitext test set that the prompts do not hold; with it the two layers' 512 experts all have homes, 100.0% of the profile's picks, and no cell pulled an expert.
+
+| Cell, tok/s | main r1, r2, r3 | control r1, r2, r3 | homes r1, r2, r3 | homes against main, median | main `--n-cpu-moe 0` |
+|---|---|---|---|---|---|
+| gen decode | 79.36, 76.63, 76.87 | 75.74, 78.72, 76.73 | 110.30, 105.77, 107.32 | 107.32 against 76.87, +39.6% | 109.65 |
+| gen prompt | 487.3, 485.7, 485.5 | 488.9, 488.0, 494.0 | 1437.7, 1436.7, 1437.3 | 1437.3 against 485.7, +196.0% | 1807.5 |
+| d16k decode | 73.54, 72.73, 75.38 | 73.53, 71.85, 75.16 | 98.85, 99.14, 98.39 | 98.85 against 73.54, +34.4% | 100.13 |
+| d16k prompt | 602.0, 607.2, 599.0 | 589.9, 603.6, 601.7 | 1971.3, 1970.7, 1970.9 | 1970.9 against 602.0, +227.4% | 3295.3 |
+
+One round on 16 CPUs (renderD130 and renderD131, no lane, host load 26 to 32) gave main, control and homes 85.29, 85.95 and 108.21 tok/s gen decode, 843, 819 and 1427 tok/s gen prompt, 80.35, 80.04 and 98.89 tok/s d16k decode and 1116, 1089 and 1964 tok/s d16k prompt, against 108.58, 1815, 98.86 and 3269 with no CPU layer.
+
+Greedy ids, as the MD5 of the `ids:` line, in every round of both runs:
+
+| Cell | homes | main `--n-cpu-moe 0` | control | main `--n-cpu-moe 2` |
+|---|---|---|---|---|
+| gen | 2a7d0b60 | 2a7d0b60 | c5d099ef | c5d099ef |
+| d16k | 1e917379 | 1e917379 | 17f82cf2 | 17f82cf2 |
+
+So with a profile `--n-cpu-moe 2` gives the tokens of no CPU layer, not main's `--n-cpu-moe 2` tokens: an intended change, as the two layers' experts now run the cards' kernels, and without a profile the tokens stay main's.
+Decode with homes is 1.3 to 2.1% below no CPU layer; a prompt is further below, 20% at 269 tokens and 40% at 17,858, where it reads 1971 tok/s against 3295 with nothing pulled, so the cache's own step in a prompt pass, rounds of 2048 rows and its handshake, is the cost left, which the fixed homes (Planned: fixed homes and the host tier, above) remove.
+
+## Planned: the rest of the host hand-off
+
+- The look-ahead without a wait on the queue: the copies back and the next mixer recorded but not issued until the rows are in the buffer (a backend call that keeps held operations from being issued, and one that writes a host-visible buffer in place).
+- The CPU layer's arithmetic, the largest part where the host has few cores: step 6 below, and the pool's workers kept spinning from the crossing out to the rows' arrival.
+- The exchange's doorbell (Planned: misses computed on the CPU beside the card's hits, above) takes the gate as its owner.
+
+**Falsifiable microbenchmarks.**
+- The round trip alone, a one-row residual out and back with no CPU work, costs at most 45 us at the median on gfx906 against the 37 us floor.
+- A `--n-cpu-moe` layer costs its CPU arithmetic plus at most 100 us a token, from the difference in ms a token between N and N - 2 CPU layers, greedy ids equal to main's.
+
+## Order of work
+
+Each step lands on its own with its test, its figures and the checks of its scope (AGENTS.md, Merge gates).
+1. **The hand-off of whole CPU layers**: the gate with a one-mixer look-ahead was built and measured slower (Host gate measured on two MI50s, above); next is the look-ahead with the operations held on the host and no wait on the queue, then the pool's wake.
+2. **The profile**: built, `route-profile`, the file, its reader and its load checks (The routing profile, above).
+3. **Homes at load**: built on the cache's slots, `expert_homes` and the fill at load (Expert homes, above); left are the slot map in the fused step without the cache's handshake, the split's footprint term and homes from room alone without `--n-cpu-moe`.
+4. **Misses beside hits**: the exchange, the card's hit decision and the doorbell; host entries computed by the pool while the card computes its own.
+5. **The cache on the card**: the warm start is built with the homes; left is no handshake on a hit.
+6. **The CPU twin** for Q8_0 under int8 activations, then adaptation as an opt-in.
+
+## Open questions
+
+- Whether the card's final sum can wait in the kernel on the exchange's word for a step with host entries, or the stream's word wait must be recorded for every partly resident layer; the second costs a host answer a layer even on a full hit, about 15 us measured for upload and consume, and decides how much of step 4's gain a step with no miss keeps.
+- Where the host's server thread runs when the server has several passes in flight: one a device, as the ring's reader is, or one for the placement.
+- Whether a profile made at one precision ranks the experts of another well enough; the check of the profile section answers it per file.
+- How homes are reported: `info`'s placement lines, and the record of paths that ran (`matrix-paths`), which must count host entries with their reason.

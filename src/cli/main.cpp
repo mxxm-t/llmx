@@ -92,6 +92,8 @@ struct ExecOptions {
     int cpu_moe = 0;              // routed layers whose experts run on the CPU beside a device: the first N, -1 all
     int moe_stream_from = 0;      // prompt length from which those experts are copied to the device for a pass; 0 never
     uint64_t expert_cache = 0;    // the most device bytes for slots of those experts, which every step reads them through; 0 none
+    std::string expert_profile;   // the routing profile whose most picked experts those slots hold from the load; empty takes the model's own `.routes` where it has one
+    infer::RouteHook routes;      // route-profile's counter, which no flag sets
     infer::LoadMode load_mode{};  // how weights are read; the default is the loader's first mode
     bool generic_kernels = false; // --kernels generic: the generic kernels on every device in place of its kernel set
     bool relaxed_numerics = false; // --numerics relaxed: permit reordered prompt tiles with their own frozen HF budget
@@ -358,6 +360,7 @@ infer::ModelOptions model_options(const ExecOptions& exec) {
     if (!exec.cache_type_k.empty()) o.kv_k = backend::kv_type_of(exec.cache_type_k), o.kv_k_given = true;
     if (!exec.cache_type_v.empty()) o.kv_v = backend::kv_type_of(exec.cache_type_v), o.kv_v_given = true;
     o.kv_tokens = exec.kv_tokens > 0 ? (size_t)exec.kv_tokens : 0;
+    o.routes = exec.routes;
     return o;
 }
 
@@ -556,6 +559,7 @@ bool exec_flag(int argc, char** argv, int& i, ExecOptions& exec, bool batch_thre
     else if (f == "--cpu-moe") exec.cpu_moe = -1;
     else if (f == "--moe-stream-from") exec.moe_stream_from = count_arg(argc, argv, i, a, 0);
     else if (f == "--expert-cache") exec.expert_cache = bytes_arg(argc, argv, i, a);
+    else if (f == "--expert-profile") exec.expert_profile = nonempty_value(argc, argv, i, a, "a path");
     else if (f == "--threads") exec.threads = int_arg(argc, argv, i, a, 0);
     else if (batch_threads && f == "--threads-batch") exec.threads_batch = int_arg(argc, argv, i, a, 0);
     else if (f == "--ubatch") exec.ubatch = count_arg(argc, argv, i, a, 1);
@@ -662,6 +666,7 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
     request.cpu_moe = exec.cpu_moe;
     request.stream_from = (size_t)exec.moe_stream_from;
     request.expert_cache = (size_t)exec.expert_cache;
+    request.expert_profile = exec.expert_profile;
     request.lookup_storage = exec.lookup_storage;
     request.host_budget = host_budget;
     request.ubatch = exec.ubatch;
@@ -1088,6 +1093,29 @@ int cmd_perplexity(const std::string& model_path, const std::string& text,
     printf("mean NLL: %.9f\n", mean_nll);
     std::cout << "perplexity: " << ppl << "\n";
     matrix_record(*loaded);
+    return 0;
+}
+
+// route-profile: the text's picks counted through the batched passes a prompt takes, written beside the model or where --out says.
+int cmd_route_profile(const std::string& model_path, const std::string& text, ExecOptions exec, int context_size, const std::string& out) {
+    infer::RouteCounter counter;
+    exec.routes = counter.hook();
+    const auto loaded = open_model(model_path, exec, false, exec.threads_batch > 0 ? exec.threads_batch : exec.threads, 0, 0, exec.verbose);
+    const std::vector<uint32_t> ids = loaded->tok->encode(text);
+    if (ids.empty()) throw std::runtime_error("route-profile: the text has no tokens");
+    const size_t window = std::min<size_t>(context_size > 0 ? (size_t)context_size : infer::kRouteWindow, (size_t)loaded->model->context_length());
+    infer::route_windows(*loaded->model, ids, window);
+    core::Sha digest(true);
+    digest.update(text.data(), text.size());
+    const infer::RouteProfile profile = counter.profile(loaded->routes, digest.hex());
+    const std::string path = out.empty() ? model_path + ".routes" : out;
+    infer::write_route_profile(path, profile);
+    std::cout << "routed layers: " << profile.counts.size() << "\n";
+    std::cout << "experts a layer: " << profile.experts << "\n";
+    std::cout << "picks a token: " << profile.picks << "\n";
+    std::cout << "tokens: " << profile.tokens << "\n";
+    std::cout << "routers: " << profile.routers << "\n";
+    std::cout << "profile: " << path << "\n";
     return 0;
 }
 
@@ -1740,7 +1768,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
     if (!command.empty() && command != "chat" && command != "generate" &&
         command != "serve" && command != "pull" && command != "info" &&
         command != "quantize" && command != "dequantize" && command != "tokenize" &&
-        command != "detokenize" && command != "logits" && command != "perplexity" &&
+        command != "detokenize" && command != "logits" && command != "perplexity" && command != "route-profile" &&
         command != "bench") return false;
     std::ostringstream page;
     auto write_page = [&] {
@@ -1820,6 +1848,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "  detokenize  <model> <ids>            Decode comma/whitespace-separated IDs\n"
             << "  logits      <model> \"<text>\"         Inspect next-token scores\n"
             << "  perplexity  <model> \"<text>\"         Score text or a file\n"
+            << "  route-profile <model> --file <path>  Count each expert's picks over a text, for --expert-profile\n"
             << "  bench                               Measure kernels or a real model\n\n"
             << "A model is a GGUF file, the first shard of a GGUF set, or a Hugging Face model directory.\n"
             << "Downloads require curl 8.4+. No Python runtime is needed.\n\n"
@@ -1879,6 +1908,9 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          pulls a missing expert from the file or host memory and\n"
             << "                          runs on the device (default: 0, none; not with\n"
             << "                          --moe-stream-from).\n"
+            << "  --expert-profile PATH   Routing profile (llmx route-profile) whose most picked experts\n"
+            << "                          of those layers fill their devices' room from the load\n"
+            << "                          (default: the model's own .routes file beside it, if any).\n"
             << "  --lookup-storage S      Bounded lookup tables: auto, device, file or host (default: " << infer::lookup_storage_name(defaults.lookup_storage) << ")\n"
             << "                          Device keeps the whole table on the devices, giving up KV room if it must.\n"
             << "                          File reads the rows from the model file. Auto takes device where it fits\n"
@@ -2049,6 +2081,17 @@ bool print_usage(const std::string& command, std::ostream& out) {
         page << "\nExample: llmx " << command << " model.gguf "
             << (ppl ? "--file corpus.txt --ctx-size 512 --chunks 4\n"
                     : "\"The capital of France is\" --top 10\n");
+    } else if (command == "route-profile") {
+        page << "Count how often each expert of each routed layer is picked over a text.\n\n"
+            << "Usage: llmx route-profile <model.gguf> \"<text>\" [options]\n"
+            << "       llmx route-profile <model.gguf> --file <path> [options]\n"
+            << "\nOptions:\n"
+            << "  --file PATH, -f         UTF-8 input file, immediately after the model\n"
+            << "  --out PATH              The profile's file (default: the model's path with .routes)\n"
+            << "  --ctx-size N            Tokens a window, each read from an empty history (default: " << infer::kRouteWindow << ")\n"
+            << "  --verbose               Show the worker count and a split's plan\n";
+        model_options(true);
+        page << "\nExample: llmx route-profile model.gguf --file corpus.txt\n";
     } else if (command == "bench") {
         const BenchNumbers bench;
         page << "Measure synthetic kernels or a real model after warm-up: pp and tg run generate's path.\n\n"
@@ -2239,6 +2282,27 @@ int main(int argc, char** argv) {
             if (!as_chat && !exec.chat_template_file.empty()) throw UsageError("--chat-template-file renders the one user message --chat sends");
             images.check(as_chat);
             return cmd_generate(argv[2], first == 5 ? read_text_file(argv[4], cmd) : prompt, as_chat, gp, exec, drafts, images);
+        }
+
+        if (cmd == "route-profile") {
+            ExecOptions exec;
+            int context_size = 0;
+            std::string out;
+            GivenFlags given;
+            const int first = text_arg(argc, argv);
+            for (int i = first; i < argc; i++) {
+                const int at = i;
+                const std::string a = argv[i];
+                const std::string_view f = long_spelling(a);
+                no_second_text(a);
+                if (f == "--ctx-size") context_size = count_arg(argc, argv, i, a, 1);
+                else if (f == "--out") out = nonempty_value(argc, argv, i, a, "a path");
+                else if (f == "--verbose") exec.verbose = true;
+                else if (exec_flag(argc, argv, i, exec, true)) {}
+                else throw UsageError("unknown flag: " + a);
+                given.take(a, i > at);
+            }
+            return cmd_route_profile(argv[2], first == 5 ? read_text_file(argv[4], cmd) : argv[3], exec, context_size, out);
         }
 
         if (cmd == "perplexity") {

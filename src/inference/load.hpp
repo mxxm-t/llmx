@@ -24,6 +24,7 @@
 #include "format/file_reader.hpp"
 #include "format/gguf.hpp"
 #include "format/hf_quant.hpp"
+#include "inference/route_profile.hpp"
 #include "inference/read_ring.hpp"
 #include "tokenizer/tokenizer.hpp"
 #include "inference/chat.hpp"
@@ -80,6 +81,7 @@ struct LoadedModel {
     chat::ChatFormat chat;
     bool replaced_template = false;  // ModelOptions::chat_template took the place of a template the file carried
     std::string plan;               // what each device of a split was given (LayerSplit::describe), empty otherwise
+    RouteShape routes;              // for a load that counts routes, the routing identity and routed layers its profile is made for
     DtypePlan dtype;
     size_t checkpoint_kv_tokens = 0; // the KV tokens a server's fitted checkpoint slots took from its budget (PlacedModel)
     std::string kv_kept_context;     // why a server's automatic budget kept the model's context (PlacedModel)
@@ -906,6 +908,30 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
 
 } // namespace detail
 
+// The routing profile of a load that keeps experts on the CPU beside its devices: its picks go to the placement, and the slots take the devices' room where no --expert-cache caps them (docs/MOE-OFFLOAD.md, Expert homes).
+// The file --expert-profile names is refused where it is not the model's; the model's own `.routes` beside it is passed over with a line.
+inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel& file, const ModelWeights& weights, const std::string& model) {
+    const bool named = !placing.expert_profile.empty();
+    if (!placing.cpu_moe || placing.stream_from || placing.width > 1) {
+        if (named) throw std::runtime_error("--expert-profile: it places the experts --n-cpu-moe or --cpu-moe keeps on the CPU, without --moe-stream-from or a tensor width");
+        return;
+    }
+    const std::string path = named ? placing.expert_profile : model + ".routes";
+    if (!named && !std::filesystem::exists(std::filesystem::u8path(path))) return;
+    try {
+        const ModelPlan plan = plan_model(weights, placing.drafter);
+        const RouteShape shape = route_shape(file, plan);
+        const RouteProfile profile = read_route_profile(path);
+        const std::string why = route_profile_refusal(profile, shape);
+        if (!why.empty()) throw std::runtime_error("route profile " + path + ": " + why);
+        placing.expert_picks = route_picks(profile, shape, plan.layers.size());
+        if (!placing.expert_cache) placing.expert_cache = SIZE_MAX;
+    } catch (const std::exception& e) {
+        if (named) throw;
+        std::fprintf(stderr, "%s; the experts stay whole layers on the CPU\n", e.what());
+    }
+}
+
 // Read a GGUF file or a Hugging Face directory (inference/directory.hpp) and its optional paired drafter, then load its weights through the shared placement and I/O path.
 // `history`, where given, is the tokens of the one history the caller holds, read through the tokenizer before the fit, which budgets it (PlacementRequest::histories).
 inline std::unique_ptr<LoadedModel> load_model(const std::string& path, std::vector<backend::BackendPtr> backends,
@@ -933,6 +959,9 @@ inline std::unique_ptr<LoadedModel> load_model(const std::string& path, std::vec
         placing.history_tokens = history(*loaded);
     }
     ModelWeights weights = gguf_weights(loaded->file, request.rope);
+    if (!directory) take_route_profile(placing, loaded->file, weights, path);
+    // A probe that counts routes (ModelOptions::routes) gets the shape its profile is made for, read before the load lets the file's pages go.
+    if (options.routes && !directory) loaded->routes = route_shape(loaded->file, plan_model(weights, placing.drafter));
     return detail::load_weights(std::move(loaded), std::move(weights), std::move(backends), placing, options, report, mode, directory);
 }
 

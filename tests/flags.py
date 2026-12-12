@@ -92,6 +92,7 @@ ROWS = [
     ("moe-stream-from", "generate", G + ["--cpu-moe", "--moe-stream-from", "1"], by(stateffn=refuses("--cpu-moe"), routed_cpu=refuses("--cpu-moe"), routed=works(r"stream"), other=refuses("--cpu-moe")), "cpu-moe", False),
     ("moe-stream-alone", "generate", G + ["--moe-stream-from", "1"], refuses("--moe-stream-from"), "base", True),
     ("expert-cache", "generate", G + ["--cpu-moe", "--expert-cache", "1mb"], by(cpu=refuses("--expert-cache"), other=elsewhere("moe", "--expert-cache")), "base", False),
+    ("expert-profile", "generate", G + ["--cpu-moe", "--expert-profile", "x.routes"], elsewhere("moe", "--expert-profile"), "base", False),
     ("lookup-file", "generate", G + ["--lookup-storage", "file"], by(lookup=works(r"^lookup reads|^load:|^lookup table .*: file"), other=refuses("--lookup-storage")), "base", False),
     ("lookup-device", "generate", G + ["--lookup-storage", "device"], by(lookup_cpu=equal("base"), lookup=works(r"^lookup table .*: device"), other=refuses("--lookup-storage")), "base", False),
     ("lookup-host", "generate", G + ["--lookup-storage", "host"], by(lookup=works(r"^lookup table .*: host"), other=refuses("--lookup-storage")), "base", False),
@@ -264,7 +265,7 @@ def completeness():
         for flag in sorted(rowed[command] - pages[command]):
             problems.append("a row of %s names %s, which its help does not list" % (command, flag))
     parsed = longs(re.findall(r'f == "(--?[a-z][a-z-]*)"', source))
-    other = {"--revision", "--cache-dir", "--parallel"}  # pull's, which reads no model
+    other = {"--revision", "--cache-dir", "--parallel", "--out"}  # pull's, which reads no model, and route-profile's output file
     for flag in sorted(parsed - set().union(*pages.values()) - other):
         problems.append("the parser reads %s, which no model command's help lists" % flag)
     for name, command, args, outcome, _, _ in ROWS:

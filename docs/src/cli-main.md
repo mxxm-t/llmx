@@ -133,6 +133,8 @@ Generate/chat render the loading progress on stderr when attached to a terminal 
 They show processing before prefill and generating before sampling.
 `emit_text` writes and flushes inference text chunks to stdout; the caller appends a newline per reply.
 
+`cmd_route_profile` opens the model with a `RouteCounter`'s hook in `ExecOptions::routes`, runs the text in windows and writes the profile ([route_profile](inference-route_profile.md)); `--expert-profile` reaches the loader as `PlacementRequest::expert_profile`.
+
 The synthetic bench's model comes from `infer::synthetic_model`
 (`model/arch/registry.hpp`). Also holds `print_usage`. See `docs/USAGE.md` for
 the full command reference.

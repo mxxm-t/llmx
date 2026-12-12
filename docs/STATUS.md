@@ -1,5 +1,32 @@
 # llmx - Development Status
 
+## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; open)
+
+- **Goal:** remove the CPU's expert work under `--n-cpu-moe` instead of polishing its hand-off: count each expert's picks once (`llmx route-profile`), and at load give each card's room to its own layers' most picked experts, so a pick finds its expert on the card from the first token ([MOE-OFFLOAD](MOE-OFFLOAD.md), The routing profile and Expert homes).
+- **Done:** `inference/route_profile.hpp` (counting, the `.routes` file, its reader and checks), `llmx route-profile`, `--expert-profile PATH` and the model's own `.routes`; `take_route_profile` in the loader; `expert_homes` in `model/place.hpp` ranks each device's cached layers' experts and sets the slots and `Placement::homes`; `Model` writes the homes into the slots and the cache's state at load. No kernel changed.
+- **Layer and owner:** the profile in `inference/`, the homes in `model/place.hpp` beside `cached_slots`, the fill where `Model` builds a cached layer's slots; the CLI only reads the flag and the command.
+- **Differs from the plan:** an expert without a home is pulled into a slot by the cache when picked, not computed on the CPU, so every expert runs the card's kernels and the ids are those of the experts all on the cards; the cache's handshake a cached layer a step stays, and fixed homes on a slot map without it are left (MOE-OFFLOAD, Planned: fixed homes and the host tier).
+- **Quick proof before the build** (main eaef5ee04, Qwen4-35B-A3B Q8_0, two MI50s renderD130+131 layer split, int8, 16 CPUs, no lane, 2 runs each): `--n-cpu-moe 2` decodes 85.3 tok/s and reads 17858 tokens at 983 to 1042 tok/s with none of the two layers' picks on the cards; with `--expert-cache 4G`, whose 512 slots hold every expert of the two layers, 107.6 to 108.3 tok/s and 1935 tok/s, ids equal to no CPU layers (109.4 to 109.9 tok/s, 3229 to 3272 tok/s), but it starts empty: 90.2 to 91.7% of the picks found their expert in a slot and the 17k prompt waited 8.3 s for pulls.
+- **Measured on the timing lane** (3 rotated rounds, 4 logical CPUs, two MI50s renderD128+129, binary `0.3.0+g5c69f1c2fece`, the code of this commit; base main `0.3.0+geaef5ee0428d`; layout control = this binary without a profile; profile of 29536 tokens of wikitext not in the prompts; MOE-OFFLOAD, Expert homes measured on two MI50s), medians with `--n-cpu-moe 2`:
+
+  | Cell, tok/s | main | control | homes | homes against main | main `--n-cpu-moe 0` |
+  |---|---|---|---|---|---|
+  | 256 tokens decode after 269 | 76.87 | 76.73 | 107.32 | +39.6% | 109.65 |
+  | 269-token prompt | 485.7 | 488.9 | 1437.3 | +196.0% | 1807.5 |
+  | 64 tokens decode after 17858 | 73.54 | 73.53 | 98.85 | +34.4% | 100.13 |
+  | 17858-token prompt | 602.0 | 601.7 | 1970.9 | +227.4% | 3295.3 |
+
+  One round on 16 CPUs (renderD130+131, no lane): 85.29 / 85.95 / 108.21 tok/s decode after 269 tokens, 843 / 819 / 1427 tok/s that prompt, 80.35 / 80.04 / 98.89 tok/s decode after 17858 tokens and 1116 / 1089 / 1964 tok/s that prompt. The homes hold the 2 layers' 512 experts, 100.0% of the profile's picks, and pulled 0 in every cell; the 17k prompt stays below no CPU layer's 3295 tok/s, so the cached step's own cost in a prompt pass is what is left there.
+- **Ids, an intended change:** with a profile `--n-cpu-moe 2` gives the ids of main with no CPU layer, not main's `--n-cpu-moe 2` ids, because the two layers' experts now run the cards' kernels; without a profile the ids stay main's. MD5 of the `ids:` line, every round of both runs:
+
+  | Cell | homes | main `--n-cpu-moe 0` | control | main `--n-cpu-moe 2` |
+  |---|---|---|---|---|
+  | 256 after 269 | 2a7d0b60 | 2a7d0b60 | c5d099ef | c5d099ef |
+  | 64 after 17858 | 1e917379 | 1e917379 | 17f82cf2 | 17f82cf2 |
+- **Checked:** the suite's `moe` component on the CPU with the ROCm build (`check_route_profile`), and on one MI50 and on two (renderD134+135) with `check_expert_homes`, whose generate comparison now runs both sides with `--verbose` so the ids line is compared and the KV and passes-ahead lines are not; `dead-code` and `docs` at the head. On one MI50 the component failed on the first build, where `route-profile` read the file after the load had let its pages go, which `LoadedModel::routes` now avoids.
+- **Left:** CTest, the suite on a device, the Radeon VII check and the hosted run at the head that lands; then the fixed homes on a slot map without the cache's handshake (MOE-OFFLOAD, Planned: fixed homes and the host tier) and homes from room alone without `--n-cpu-moe`.
+- **Gotchas:** a profile turns `--n-cpu-moe` into a cached placement, so a prompt pass takes 2048 rows as under `--expert-cache`, and the CPU's experts are read from the file; `--moe-stream-from` and a tensor width take no profile. Over a layer split each device ranks its own layers only.
+
 ## Drafter shares the target's embedding and head (2026-12-12, branch fix/drafter-shared-head on main eaef5ee04)
 
 - **Goal:** a drafter file whose private embedding and head repeat the target's bytes, as the Qwen3.8-Flash-Next MTP head file does, is not read and kept a second time; main read both again and placed the head on the output card beside the target's.

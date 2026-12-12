@@ -79,6 +79,9 @@ struct Placement {
     size_t stream_tokens() const { return std::max<size_t>(stream_from, 2); }
     // By layer, the experts such a layer keeps in slots on its mixer's device, which its steps read them through (backend::ExpertSlots); empty, or zero for a layer, keeps its experts on the host.
     std::vector<size_t> expert_slots;
+    // By layer, the experts its slots hold from the load, most picked first by a routing profile (expert_homes, model/place.hpp), and the share of the profile's picks they hold; empty starts the slots empty.
+    std::vector<std::vector<uint32_t>> homes;
+    double home_picks = 0;
     // A tensor split (docs/TENSOR-SPLIT.md): each device named above is the first member of a group of `width` consecutive backends that run its roles together, each member its shard of every split role; 1 is one device a name.
     size_t width = 1;
 };
@@ -2135,9 +2138,21 @@ private:
             c.slots.n_expert = n_expert;
             c.counts = std::make_shared<backend::ExpertSlots::RingCounts>();
             c.slots.counts = c.counts.get();
-            const std::vector<uint32_t> zero(c.slots.words(), 0);
-            backend::BufferPtr state = b.alloc(zero.size() * sizeof(uint32_t));
-            b.write(*state, 0, zero.data(), zero.size() * sizeof(uint32_t));
+            // The state starts with the layer's homes in its first slots, their bytes copied from the host stacks, and empty past them.
+            std::vector<uint32_t> words(c.slots.words(), 0);
+            const size_t homes = l < place_.homes.size() ? std::min(place_.homes[l].size(), slots) : 0;
+            for (size_t s = 0; s < homes; ++s) {
+                const uint32_t e = place_.homes[l][s];
+                if (e >= n_expert || words[1 + e]) throw std::runtime_error("expert homes: layer " + std::to_string(l) + " names an expert twice or one it has not");
+                words[1 + e] = (uint32_t)s + 1;
+                words[c.slots.owner_at() + s] = e + 1;
+                for (size_t i = 0; i < 3; ++i) {
+                    const backend::ExpertSlots::Stack& st = c.slots.stack[i];
+                    b.write(*c.keep[i], s * st.stride, st.host + (size_t)e * st.stride, st.stride);
+                }
+            }
+            backend::BufferPtr state = b.alloc(words.size() * sizeof(uint32_t));
+            b.write(*state, 0, words.data(), words.size() * sizeof(uint32_t));
             c.slots.state = {state.get(), 0};
             c.slots.state_owner = state;
             c.keep.push_back(state);

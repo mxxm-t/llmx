@@ -95,6 +95,32 @@
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261212c).
 
 ## Multi-view sparse KV scoring and selection batching on ROCm and CUDA (2026-12-12, branch perf/select-kv-multiview on main 55ef9fc28; landed with land-20261212c by fast-forward)
+## Cached MoE layers run whole on their device and pipeline over a split (2026-12-12, branch perf/cached-layer-pipeline on land/stack189)
+
+- **Goal:** a layer split whose MoE layers run through expert slots reads prompts on all its devices at once, with no placement slower than before.
+- **Cause:** `Model::pipelined_` counted an offloaded layer as the host's even where its experts run on the mixer's device through slots, so one device worked at a time.
+  A layer with a slot for every expert still took the cache's handshake and rounds in every pass, so cutting a prompt into more slices cost more than the pipeline gave.
+- **Done:** the rule is read at load from each cached layer's slots and the profile, never from a model's name.
+  - A slot for every expert (`ExpertCache::whole`): the load puts every expert in the slot of its number, and the layer runs as a layer of its device with no cache state, pipelined and cut as any split.
+    Where that holds for every offloaded layer the split is made again as one with no layer on the host (`holds_every_expert`), so one sequence takes the stage rounds a resident model takes.
+  - Fewer slots, filled by a routing profile: the split pipelines (`Model::layer_cached`) in slices of the whole ubatch (`partial_cache_`), since a slice more pulls evicted experts again.
+  - Fewer slots without a profile, `--moe-stream-from` and layers computed on the CPU: unpipelined, as before.
+- **Measured:** Qwen3.8-Flash-Next Q8_0 at int8 on four MI50s at 135 W, layer split, `--cpu-moe` with a routing profile, a 17141-token prompt and 128 decoded tokens, two rounds against main's a1d1684b0, the text equal in every run (f40e6eed9, the same code for these cells): prompt 1022 to 1554 and 1561 tok/s and decode 30.8 to 33.2 and 33.8 at the defaults; 794 to 1380 and 32.2 to 34.9 at `--ubatch 512`; 687 to 1863 and 37.0 to 42.8 at `--ubatch 512 --layer-shares 12,12,12,12`.
+  Qwen4-35B-A3B Q8_0 at int8 on two MI50s, layer split, rounds rotated over land/stack188's db69aa50f, a second copy of it and this change on it (5ff3e9b48), prompt / decode tok/s by round, the text equal in every cell:
+
+  | Cell | base | base, second copy | this |
+  |---|---|---|---|
+  | `--n-cpu-moe 2 --expert-cache 4G`, 269 tokens | 924 / 109.2, 737 / 106.8 | 844 / 100.5, 635 / 107.7 | 1533 / 107.6, 1529 / 107.2 |
+  | the same, 17858 tokens | 3058 / 98.9, 3169 / 100.1 | 3157 / 94.3, 2708 / 100.5 | 3129 / 99.8, 3214 / 99.1 |
+  | `--cpu-moe` with a routing profile, 7731 tokens | 2092 / 56.1, 2967 / 86.8, 1758 / 80.0 | 2964 / 87.1, 2959 / 90.8, 2420 / 83.7 | 2933 / 103.4, 2872 / 89.7, 2902 / 79.3 |
+  | nothing offloaded, 7731 tokens | 3000 / 92.1, 3032 / 97.5, 3079 / 102.1 | 3081 / 97.5, 3053 / 93.8, 3046 / 75.4 | 3080 / 79.7, 3083 / 98.8, 3080 / 96.4 |
+
+  With every expert in a slot by a profile, a prompt reads about 2% under the base's best rounds (2669 against 2621 ms) and without its slow rounds.
+- **Checked:** the suite's `moe` and `server` pass at 5ff3e9b48 on two MI50s and on one, on two machines; `placement` (1339 checks), `docs` and `dead-code` at the head, and `load-progress` and `server-spec` at 5ff3e9b48, on a Windows CPU build.
+  Between the two lie land/stack189's other changes, which touch `place.hpp` only in the prompt chunk an expert cache prefers.
+- **Left:** the stack's gates.
+
+## Multi-view sparse KV scoring and selection batching on ROCm and CUDA (2026-12-12, branch perf/select-kv-multiview on main 55ef9fc28)
 
 - **Goal:** cut per-view kernel launch overhead and single-block CU underutilization during multi-sequence long-context sparse decode (`select_kv`) without changing any row's arithmetic or selection order.
 - **Done:** `GpuBackend::select_kv` (`src/backends/gpu/backend_core.hpp`) and `llmx_kv_index_scores`, `llmx_kv_index_select`, `llmx_kv_index_select_coop`, and `llmx_kv_index_select_wide` (`src/backends/gpu/kernels/f32.gpu`) accept an optional 6-word per-row `pass_arg` descriptor table `{qrow, out_row, blocks_off, visible, skip, score_off}`. Multi-view non-tiled rows batch across views into one `llmx_kv_index_scores` launch and one `llmx_kv_index_select` / `llmx_kv_index_select_coop` launch (or five-stage `llmx_kv_index_select_wide` sequence) per chunk within the existing `scratch_bytes` score budget, while single-view calls keep the `desc == nullptr` path unchanged. `tests/kv_selection.cpp` holds the multi-view launch counts and bit-exact CPU oracle checks across all selection regimes (`wide_crossover`, `identity_rows`), and `docs/TESTS.md`, `docs/src/backends-gpu.md`, and `CHANGELOG.md` record the behavior.
@@ -206,6 +232,8 @@
 - **Gotchas:** a cached layer with a slot for every expert that keeps no state must be filled there too, so a branch that adds one moves its fill into `fill_homes`.
 
 ## One device's expert slots beside a host lookup table (2026-12-12, branch fix/one-device-expert-slots on main ba0aaef70; landed with land-20261213 by fast-forward)
+- **Gotchas:** a cached layer with a slot for every expert that keeps no state is filled there too, and a pass before that is refused.
+## One device's expert slots beside a host lookup table (2026-12-12, branch fix/one-device-expert-slots on main ba0aaef70)
 
 - **Goal:** one card that keeps a MoE model's experts in slots uses its whole room, so Qwen4-35B-A3B Q8_0 on one MI50 holds most of its experts on the card ([MOE-OFFLOAD](MOE-OFFLOAD.md), Expert homes).
 - **Layer and owner:** `plan_placement` in `model/place.hpp`, for every backend with an expert cache (ROCm, Vulkan, CUDA); no backend, kernel or flag changes.

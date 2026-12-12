@@ -1124,12 +1124,15 @@ inline void Model::single_record(ExecContext& ctx, Pass& p, size_t s, size_t lay
             ffn_split(ctx, p, cur, l);
             continue;
         }
-        // A cached layer's experts run on the mixer's device through its slots (Placement::expert_slots), a step of more experts than slots in rounds.
+        // A cached layer's experts run on the mixer's device through its slots (Placement::expert_slots), a step of more experts than slots in rounds and a whole layer as one on the device.
         if (stream_device_[(size_t)l] == (int)cur && !caches_[(size_t)l].row.empty()) {
             ExpertCache& c = caches_[(size_t)l];
+            if (c.whole && !c.filled) throw std::logic_error("inference: a pass before fill_homes put a layer's experts in its slots");
             Step step = part(ctx, p, cur, c.row.data(), plan_.layers[(size_t)l].kind, 0, p.rows, all, l);
-            step.experts = &c.slots;
-            c.slots.counts = c.counts->data() + kind;
+            if (!c.whole) {
+                step.experts = &c.slots;
+                c.slots.counts = c.counts->data() + kind;
+            }
             arch_->ffn(step);
             continue;
         }
@@ -2030,10 +2033,10 @@ inline std::vector<size_t> Model::readers(size_t from) const {
     for (const Stage& st : stages_)
         for (int l = st.first; l < st.end; ++l) {
             for (size_t a : at) go(a, st.device);
-            const size_t f = (size_t)place_.ffn_device[(size_t)l];
+            const size_t f = layer_cached((size_t)l) ? st.device : (size_t)place_.ffn_device[(size_t)l];
             go(st.device, f);
             at = {f};
-            if (stream_device_[(size_t)l] == (int)st.device) go(f, st.device), at.push_back(st.device);
+            if (!layer_cached((size_t)l) && stream_device_[(size_t)l] == (int)st.device) go(f, st.device), at.push_back(st.device);
         }
     for (size_t a : at) go(a, (size_t)place_.output_device);
     // A drafter's stages apart: the head to each stage's device, and each device of a draft's route to the next; the head's ids to the table's device and its rows to stage 0's.

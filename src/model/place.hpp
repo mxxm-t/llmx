@@ -749,6 +749,14 @@ inline std::vector<size_t> cached_slots(const ModelWeights& weights, const Model
     return slots;
 }
 
+// Whether `slots` (cached_slots) hold every expert of every layer of experts on the CPU, so those layers run on their devices whole (ExpertCache::whole) and nothing crosses to the host.
+inline bool holds_every_expert(const ModelPlan& plan, const PlacementRequest& request, const std::vector<size_t>& slots) {
+    for (size_t l = 0; l < plan.layers.size(); ++l)
+        for (const Role& role : plan.layers[l].roles)
+            if (ffn_on_host(request, plan.layers, l) && role.stream == Stream::window && slots[l] < (size_t)role.experts) return false;
+    return true;
+}
+
 // The experts each cached layer's slots hold from the load (Placement::homes), most picked first, where the request carries a routing profile's picks; nothing without one.
 // A device's slots, which cached_slots spread evenly, go to its layers' most picked experts instead, a slot a layer at the least, so `slots` changes with them; `share` takes the picks the homes hold of all the profile's.
 inline std::vector<std::vector<uint32_t>> expert_homes(const PlacementRequest& request, const LayerSplit& split, std::vector<size_t>& slots, double& share, std::vector<double>& cover) {
@@ -1629,6 +1637,19 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             }
         }
         if (!split) std::rethrow_exception(refused);
+        // Offloaded layers whose slots hold every expert cross nothing, so the split is made again as one with no layer on the host, which may take stage rounds, and kept where the slots still hold them all.
+        if (experts_host && request.expert_cache) {
+            const std::vector<DeviceBudget> at = group_budgets(budgets, request.width, sum_width(plan));
+            const auto whole = [&](const LayerSplit& s) { return holds_every_expert(plan, request, cached_slots(weights, plan, request, s, at)); };
+            if (whole(*split)) {
+                fp.host_ffn.clear();
+                try {
+                    const LayerSplit served = split_at(false);
+                    if (whole(served)) split = served;
+                } catch (const std::runtime_error&) {
+                }
+            }
+        }
         placed.placement = placement_for(*split, request.width);
         placed.plan = split->describe(group_budgets(budgets, request.width, sum_width(plan)), request.width);
         // Beside the CPU added at index 0 every device moves up one, and the first `cpu_moe` routed layers' feed-forward blocks go to the CPU.

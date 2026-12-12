@@ -861,16 +861,16 @@ public:
                 if (std::find(st.touches.begin(), st.touches.end(), d) == st.touches.end()) st.touches.push_back(d);
             };
             touch(st.device);
-            for (int l = st.first; l < st.end; ++l) touch((size_t)place_.ffn_device[(size_t)l]);
+            for (int l = st.first; l < st.end; ++l) touch(layer_cached((size_t)l) ? st.device : (size_t)place_.ffn_device[(size_t)l]);
             if (s == 0) touch((size_t)place_.embed_device);
             if (s + 1 == stages_.size()) touch((size_t)place_.output_device);
         }
-        // A prompt's chunks flow through the stages together when nothing crosses inside a stage: the embedding on the first stage's device, the head on the last's, every feed-forward block beside its mixer.
+        // A prompt's chunks flow through the stages together when nothing crosses inside a stage: the embedding on the first stage's device, the head on the last's, every feed-forward block beside its mixer or cached on its device.
         pipelined_ = stages_.size() > 1 && place_.embed_device == (int)stages_.front().device &&
                      place_.output_device == (int)stages_.back().device;
         for (size_t s = 0; pipelined_ && s < stages_.size(); ++s) {
             for (int l = stages_[s].first; l < stages_[s].end; ++l)
-                pipelined_ = pipelined_ && place_.ffn_device[(size_t)l] == (int)stages_[s].device;
+                pipelined_ = pipelined_ && (layer_cached((size_t)l) || place_.ffn_device[(size_t)l] == (int)stages_[s].device);
         }
         // A stage's thread then records on its own device alone, which the drafter's parts there wait for (Recording).
         // A stage that is not pipelined may also record on a device that runs no mixer, head or drafter table, as on the CPU holding --cpu-moe's experts.
@@ -889,7 +889,7 @@ public:
         // A feed-forward block away from its mixer sends too, since a streamed layer's host rows cross back from it to the mixer's device.
         size_t at = (size_t)place_.embed_device;
         for (int l = 0; l < (int)n_layer; ++l) {
-            const size_t a = (size_t)place_.mixer_device[(size_t)l], f = (size_t)place_.ffn_device[(size_t)l];
+            const size_t a = (size_t)place_.mixer_device[(size_t)l], f = layer_cached((size_t)l) ? a : (size_t)place_.ffn_device[(size_t)l];
             if (a != at) devices_[at]->sends = true;
             if (f != a) devices_[a]->sends = devices_[f]->sends = true;
             at = f;
@@ -1075,13 +1075,19 @@ public:
         retire();
     }
 
-    // Puts each cached layer's homes (Placement::homes) in its first slots, their bytes copied from the host stacks and its state naming them.
-    // The loader calls it before any pass and after its reads, since a direct load fills the host stacks once the model is built; without it the slots start empty.
+    // Puts each cached layer's homes (Placement::homes) in its first slots, their bytes copied from the host stacks and its state naming them, and a whole layer's every expert in the slot of its number.
+    // The loader calls it before any pass and after its reads, since a direct load fills the host stacks once the model is built; without it the slots start empty, and a whole layer refuses its passes.
     void fill_homes() {
-        for (size_t l = 0; l < caches_.size() && l < place_.homes.size(); ++l) {
+        for (size_t l = 0; l < caches_.size(); ++l) {
             ExpertCache& c = caches_[l];
-            if (c.row.empty() || place_.homes[l].empty()) continue;
+            if (c.row.empty()) continue;
             backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
+            if (c.whole) {
+                for (size_t i = 0; i < 3; ++i) b.write(*c.keep[i], 0, c.slots.stack[i].host, c.slots.n_expert * c.slots.stack[i].stride);
+                c.filled = true;
+                continue;
+            }
+            if (l >= place_.homes.size() || place_.homes[l].empty()) continue;
             std::vector<uint32_t> words(c.slots.words(), 0);
             for (size_t s = 0; s < std::min<size_t>(place_.homes[l].size(), c.slots.slots); ++s) {
                 const uint32_t e = place_.homes[l][s];
@@ -1126,7 +1132,7 @@ public:
             struct Sum {
                 uint64_t hits = 0, misses = 0, waves = 0, wait = 0, read = 0, bytes = 0, steps = 0, pulled = 0, held = 0, look = 0, back = 0;
             } all;
-            size_t slots = 0;
+            size_t slots = 0, whole = 0;
             const auto line = [](const std::string& what, size_t slots, const Sum& s, uint64_t steps) {
                 std::fprintf(stderr, "expert cache%s: %zu slots, %llu picked experts in slots, %llu pulled, hit rate %.1f%%, %llu waves, %.1f ms waiting for waves, %.1f ms reading %.1f MiB, "
                              "%llu one-row steps, %.2f pulled a step, %.1f ms reading for them, %.3f ms a step, %llu steps the lookup found in slots, %llu it gave back\n",
@@ -1136,6 +1142,7 @@ public:
             };
             for (size_t l = 0; l < caches_.size(); ++l) {
                 if (caches_[l].row.empty()) continue;
+                if (caches_[l].whole) { ++whole; continue; }
                 const backend::ExpertSlots& c = caches_[l].slots;
                 uint32_t hits = 0;
                 devices_[(size_t)stream_device_[l]]->b->read(*c.state.buffer, c.counts_at() * sizeof(uint32_t), &hits, sizeof(hits));
@@ -1153,6 +1160,7 @@ public:
             }
             // For all layers a one-row step is a token: the most steps any layer took.
             if (all.hits + all.misses) line("", slots, all, all.steps);
+            if (whole) std::fprintf(stderr, "expert cache: %zu layers whole in slots ran as layers on their device\n", whole);
         } catch (...) {
         }
     }
@@ -1612,7 +1620,8 @@ public:
             // Sized before any chunk runs, so nothing in flight loses its storage.
             ensure(ctx_, std::min((size_t)ubatch(), ids.size()), 1, handoffs(1));
             // Slices of at most the ubatch, on a pipelined split cut at each stage's own measured prices (SlicePeriods), one cut short to end at `keep_at`.
-            const size_t cut = keep_at > start ? keep_at - start : 0, S = pipelined_ ? stages_.size() : 1;
+            // Where any cached layer holds fewer slots than experts, keep minimal full-ubatch slices so extra cuts do not re-pull evicted experts, still pipelining them across stages.
+            const size_t cut = keep_at > start ? keep_at - start : 0, S = pipelined_ && !partial_cache_ ? stages_.size() : 1;
             std::vector<double> finish;
             const auto parts = periods_.cut(start, ids.size(), S, (size_t)ubatch(), cut, finish);
             const size_t chunks = parts.size();
@@ -1641,7 +1650,7 @@ public:
             const auto done = run_chunks(ctx_, chunks, chunk, busy);
             std::vector<std::pair<size_t, size_t>> slices(chunks);
             for (size_t c = 0; c < chunks; ++c) slices[c] = {start + parts[c].first, parts[c].second};
-            periods_.observe(slices, busy, std::chrono::duration<double, std::milli>(done.back() - began).count(), finish);
+            if (!partial_cache_) periods_.observe(slices, busy, std::chrono::duration<double, std::milli>(done.back() - began).count(), finish);
         };
         try {
             scoped(0, work);
@@ -1948,6 +1957,7 @@ private:
     std::vector<uint32_t> token_tails_, marked_tokens_; // host IDs indexed by the existing state slot and mark buffer IDs
     std::vector<Stage> stages_;
     bool pipelined_ = false;                     // a prompt's chunks flow through the stages together (prefill)
+    bool partial_cache_ = false;                 // some cached layer holds fewer device slots than experts
     SlicePeriods periods_;                       // the pipelined prefill's measured slice times, which its slicing reads
     size_t prefill_slices_ = 0;                  // the slices the last prefill ran
     // The stages' times kept while tracing (trace_stages), each stage's thread appending its own.
@@ -1982,6 +1992,8 @@ private:
         std::vector<backend::BufferPtr> keep;
         backend::ExpertSlots slots{};
         std::shared_ptr<std::array<backend::ExpertSlots::RingCounts, 2>> counts;   // the ring reader's counts by kind of pass, made with the slots
+        bool whole = false;                                         // a slot for every expert, each in the slot of its number: no state, no ring
+        bool filled = false;                                        // a whole layer's slots hold its experts (fill_homes)
     };
     std::vector<ExpertCache> caches_;
     Experts experts_;   // the placement's part of experts(), fixed at the load
@@ -2277,6 +2289,7 @@ private:
         }
         // The device expert caches (Placement::expert_slots): each streamed layer's window roles as slot stacks on its mixer's device, whose ring copies misses from the host stacks.
         caches_.assign(n_layer, {});
+        partial_cache_ = false;
         for (size_t l = 0; l < n_layer && l < place_.expert_slots.size(); ++l) {
             if (stream_device_[l] < 0 || !place_.expert_slots[l]) continue;
             backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
@@ -2302,6 +2315,10 @@ private:
             }
             if (k != 3) throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has not three expert stacks");
             c.slots.n_expert = n_expert;
+            // A layer with a slot for every expert has each in the slot of its number (fill_homes), so its steps run as a layer on the device.
+            c.whole = slots >= n_expert;
+            if (c.whole) continue;
+            partial_cache_ = true;
             c.counts = std::make_shared<std::array<backend::ExpertSlots::RingCounts, 2>>();
             c.slots.counts = c.counts->data();
             const size_t homes = l < place_.homes.size() ? std::min(place_.homes[l].size(), slots) : 0;
@@ -2503,6 +2520,15 @@ private:
         return std::vector<float>(p, p + ctx.width);
     }
 
+    // Whether layer l counts as its mixer's device's, so a split pipelines through it: its expert cache holds every expert, or a routing profile filled its slots (Placement::homes).
+    // A partial cache without a profile keeps the host's place, since its misses read from the host in every pass; Placement::stream_from crosses too.
+    bool layer_cached(size_t l) const {
+        if (place_.stream_from || stream_device_[l] < 0 || l >= place_.expert_slots.size() || !place_.expert_slots[l]) return false;
+        if (l < place_.homes.size() && !place_.homes[l].empty()) return true;
+        for (const Role& role : plan_.layers[l].roles)
+            if (role.stream == Stream::window && role.kind == RoleKind::experts) return place_.expert_slots[l] >= (size_t)role.experts;
+        return false;
+    }
     // Whether rows of this extent take a streamed layer on the device (Placement::stream_from): a prompt long enough, two tokens at the least, never a generated token.
     bool streams(size_t extent) const { return place_.stream_from && extent >= place_.stream_tokens(); }
     bool streams(const Pass& p, size_t e) const { return streams(p.runs[e].extent); }

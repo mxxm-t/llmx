@@ -43,8 +43,9 @@ delegated to a `backend::Backend`.
   group, the long ones on the device through the layer's streamed row of
   weights and the rest on the host through its own row, with a crossing
   each way. `expert_slots` (`--expert-cache`) gives each such layer an `ExpertCache` instead: slot stacks of that many experts on the mixer's device (`row`), the state the backend's `ExpertSlots` keeps, each stack's host source with the file the loader adopted it with, and the ring reader's counts (`RingCounts`); `expert_cache_report` prints each layer's hits, pulls, waves, reader wait, read time and bytes at exit, and their sum. A layer's `ExpertSlots::cover` is its `Placement::home_cover` where it has homes, else its slots over its experts, and the report's lines end with the one-row steps the lookup found in slots and those it gave back.
+  A layer with a slot for every expert is `whole`: `fill_homes` writes each stack to the slots in one copy, expert e in slot e, and the layer keeps no state and no counts, the report giving only how many such layers ran.
   Where `Placement::homes` names a layer's experts, `fill_homes` writes their bytes from the host stacks into its first slots and names them in the cache's state, so a step finds them without a pull; past them the slots start empty.
-  The loader calls it after its reads and before any pass, since `--load-mode direct` fills the host stacks only once the model is built; a model it is not called for starts with every slot empty.
+  The loader calls it after its reads and before any pass, since `--load-mode direct` fills the host stacks only once the model is built; a model it is not called for starts with every slot empty, and a whole layer there refuses its passes.
   Which side a weight is on is the backend's `reads_in_place()`:
   a backend that reads what it adopts in place is the host side, whether
   or not it is the CPU, and one that copies it is the device side.
@@ -190,7 +191,11 @@ delegated to a `backend::Backend`.
     For a scheduler that keeps passes in flight, `stage_count()` and
     `pipelined()` say whether that can pay: several stages, the embedding on
     the first stage's device, the head on the last's and every feed-forward
-    block beside its mixer. `stage_on_host(s)` says whether stage s runs
+    block beside its mixer or served on the mixer's device by slots that hold
+    every expert or that a routing profile filled (`layer_cached`,
+    [expert homes](../MOE-OFFLOAD.md#expert-homes)). Where such slots are
+    fewer than the experts, `prefill` cuts slices of the whole ubatch, since
+    a slice more pulls evicted experts again. `stage_on_host(s)` says whether stage s runs
     on the CPU, which computes as it is recorded, so a caller records it
     after its device stages, `stage_waits(s)` whether recording it waits on
     its devices, as a tensor group's stage and each device stage of a

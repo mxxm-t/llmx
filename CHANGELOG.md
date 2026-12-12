@@ -56,6 +56,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `bench --model --seqs N` times the server's own batched path, with `--file` and `--drafter lookup` ([usage](docs/USAGE.md)).
 - `/v1/health`, `generate --verbose` and `bench --model` say whether lookup tables sit on the device, in host memory or in the file ([usage](docs/USAGE.md)).
 - `--lookup-storage file` reads a draft's first lookup rows while the drafter runs ([weight rows](docs/src/model-weight_rows.md)).
+- Splits read prompts faster where MoE layers have a slot for every expert or a routing profile ([offload](docs/MOE-OFFLOAD.md#expert-homes)).
 
 ### Fixed
 

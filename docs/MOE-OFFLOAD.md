@@ -84,10 +84,17 @@ The least is 8192 tokens for each request served at once (`kPoolRequestTokens`) 
 
 **The fill.** Once the load has read the host's weights, `Model::fill_homes` (`model/runtime.hpp`) writes each home's bytes from the host stack into its slot and the layer's state with the map and the owners filled, so the first step finds its experts in slots and pulls nothing for them.
 No kernel changes: a step reads the state as it reads one the cache filled itself.
+A layer with a slot for every expert (`ExpertCache::whole`) takes each expert into the slot of its number and keeps no state and no ring traffic: its slot stacks are then the layer's whole stacks, so a pass gives the backend no slots and the step is the resident one, in decode the fused three launches.
+This needs no profile, and no backend knows of it.
+
+**On a layer split.** A prompt's slices flow through the devices at once (`Model::pipelined`) where every offloaded layer is served by slots that hold all its experts or that a profile filled.
+A whole layer is cut as any other; where a layer's slots are fewer than its experts the slices stay a whole ubatch, since each slice more pulls evicted experts again.
+Fewer slots without a profile keep the split unpipelined: their misses read from the host in every pass, and pipelining them read prompts slower on a host with few cores.
 
 **What stays on the host.** An expert without a home stays in host memory or the file, as under the expert cache, and a step that picks it pulls it into a slot through the device's ring, the least recently used slot of the layer giving way.
 So every expert is computed by the device's kernels and summed in the device's order whatever the homes are: the result is the one of the experts all on the devices, bit for bit, and it depends on neither the profile nor what ran before.
-This is where the build differs from the plan below, which fixes the homes and computes a miss on the CPU: a pull keeps the device's bits without the CPU twin, at the cost of the cache's handshake a cached layer a step, and the plan's fixed homes remain the way to remove that handshake.
+This is where the build differs from the plan below, which fixes the homes and computes a miss on the CPU: a pull keeps the device's bits without the CPU twin, at the cost of the cache's handshake a partly homed layer a step.
+Computing the misses on the CPU was built and measured slower than the pulls, in prompts and in decode alike (Planned, below).
 
 ## Planned: fixed homes and the host tier
 

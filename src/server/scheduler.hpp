@@ -678,6 +678,7 @@ public:
     // The only thread that calls the model.
     void run() {
         if (stage_ms) record_.priced = stage_ms;
+        record_.to_end = !model_.pipelined() && model_.stage_count() > 1;
         std::vector<std::shared_ptr<Request>> active;   // in order of first admission
         // Destroyed after the lock below, also where its block is left by the stop or a throw: the idle growth's slabs are made outside the lock (Cache::run_growth).
         struct Growth {
@@ -1022,19 +1023,16 @@ private:
         const size_t S = model_.stage_count();
         p.packed = packed_passes(decoders, model_.decode_columns(), passes_);
         const size_t band = depth_band(deepest);
-        const auto slowest = [&](size_t rows) {
-            double ms = 0;
-            for (size_t s = 0; s < S; ++s) ms = std::max(ms, record_.decode_ms(s, band, rows));
-            return ms;
-        };
-        // The replies' pass packed, the slowest stage's; before it is measured no budget binds.
-        if (p.overlap && slowest(packed_share(decoders, p.packed)) > 0) {
+        // The chunks a reply's pass meets: one at every stage, and on one pass in flight the one that rides it.
+        const size_t met_chunks = passes_ == 1 ? 1 : S;
+        // The replies' pass packed; before it is measured no budget binds.
+        if (p.overlap && replies_price(band, packed_share(decoders, p.packed)) > 0) {
             // The lap is priced (pipeline_layout); where no slice fits the objective's gap prompts still read every round at the smallest slice.
             // On one pass in flight where the reply share binds (reply_share_binds), the chunk takes the step gap's cap and replies-only passes follow it (ReplyDebt).
-            const double replies = slowest(packed_share(decoders, p.packed));
+            const double replies = replies_price(band, packed_share(decoders, p.packed));
             p.out = objective_out_of_reach(fewest, replies);
-            const bool sharing = passes_ == 1 && reply_share_binds(fewest, replies, S);
-            const ChunkPlan c = chunk_plan(fewest, replies, S, sharing ? 0.0 : kReplyTokensPerSecond);
+            const bool sharing = passes_ == 1 && reply_share_binds(fewest, replies, met_chunks);
+            const ChunkPlan c = chunk_plan(fewest, replies, met_chunks, sharing ? 0.0 : kReplyTokensPerSecond);
             const Layout l = layout(*prompts.front(), decoders, band, c.gap_ms);
             p.shares = sharing && l.passes && l.rows;
             p.priced = true;
@@ -1042,37 +1040,37 @@ private:
             p.reading = l.passes > 0;
             if (p.reading) p.packed = l.passes;
             p.capped = c.capped;
-            p.budget_ms = p.reading ? l.budget_ms : c.gap_ms / (double)std::max<size_t>(1, S);
+            p.budget_ms = p.reading ? l.budget_ms : c.gap_ms / (double)std::max<size_t>(1, met_chunks);
             if (p.reading) p.wait_ms = l.wait_ms;
             if (p.reading) p.rows = l.rows;
             p.gap_ms = c.gap_ms;
         }
         p.limit = passes_in_flight(passes_, S, p.overlap, p.packed);
         p.share = packed_share(decoders, p.packed);
-        if (p.priced) p.replies_ms = slowest(p.share);
+        if (p.priced) p.replies_ms = replies_price(band, p.share);
         const size_t reply_share = p.overlap ? p.share : decode_share(decoders, p.limit, S);
         p.rotation = reply_share ? std::max<size_t>(1, (decoders + reply_share - 1) / reply_share) : 1;
         // Least remaining priced work first, any prompt without rows for kPromptWaitMs first of all, the oldest of equals (docs/SERVER.md, Prompt shares).
         const Clock::time_point now = Clock::now();
         std::vector<ReadyPrompt> views;
-        // Each prompt's remaining rows at the slowest stage's price for the quick rule, 0 where a stage cannot price it yet, and the step that would learn it.
+        // Each prompt's remaining rows at a pass's price (pass_price) for the quick rule, 0 where a stage cannot price it yet, and the step that would learn it.
         std::vector<double> cost;
         std::vector<size_t> steps;
         for (const auto& r : prompts) {
             const size_t at = r->seq_.length(), left = history_tokens(*r) - std::min(history_tokens(*r), at);
             const size_t cls = class_id(class_at(r->classes_, at).extent), band = depth_band(at);
             const double row = record_.row_ms(0, cls, band, ubatch_);
-            double slowest = 0;
+            double price = 0;
             bool measured = true;
             size_t step = SIZE_MAX;
             for (size_t s = 0; s < S; ++s) {
                 size_t learn = kPieceStep;
                 const double ms = record_.slice_ms(s, cls, band, std::max<size_t>(left, 1), learn);
                 measured = measured && ms > 0;
-                slowest = std::max(slowest, ms);
+                price = pass_price(price, ms);
                 if (ms <= 0) step = std::min(step, learn);
             }
-            cost.push_back(measured ? slowest : 0.0);
+            cost.push_back(measured ? price : 0.0);
             steps.push_back(measured ? left : std::min(left, step == SIZE_MAX ? kPieceStep : step));
             const Clock::time_point since = std::max(r->rows_at_, r->admitted_);
             views.push_back({(double)left * (row > 0 ? row : 1.0), r->seq_.in_flight() ? 0.0 : std::chrono::duration<double, std::milli>(now - since).count(), 0.0, left});
@@ -1132,13 +1130,21 @@ private:
         while (n > kPieceStep && slice_price(cls, band, n) > budget_ms) n -= kPieceStep;
         return n;
     }
-    // A slice's slowest stage price for the layout, 0 while some stage has none (PriceTable::layout_ms).
+    // A pass's price with a stage of `ms` more: its slowest stage's, and on one pass in flight, where no stage works beside another, the stages' added.
+    double pass_price(double pass_ms, double ms) const { return passes_ == 1 ? pass_ms + ms : std::max(pass_ms, ms); }
+    // The price of a replies' pass of `rows` at depth band `band` (pass_price), 0 before it is measured.
+    double replies_price(size_t band, size_t rows) const {
+        double ms = 0;
+        for (size_t s = 0; s < model_.stage_count(); ++s) ms = pass_price(ms, record_.decode_ms(s, band, rows));
+        return ms;
+    }
+    // A slice's price for the layout (pass_price), 0 while some stage has none (PriceTable::layout_ms).
     double slice_price(size_t cls, size_t band, size_t rows) const {
         double ms = 0;
         for (size_t s = 0; s < model_.stage_count(); ++s) {
             const double at = record_.layout_ms(s, cls, band, rows);
             if (!(at > 0)) return 0.0;
-            ms = std::max(ms, at);
+            ms = pass_price(ms, at);
         }
         return ms;
     }
@@ -1215,8 +1221,8 @@ private:
             for (size_t e = slots_[k].decoders; e < slots_[k].members.size(); ++e) ++prompts;
             if (p.shares && slots_[k].decoders) {
                 const PassWork& w = slots_[k].work;
-                double replies_ms = 0, chunk_ms = 0;
-                for (size_t s = 0; s < model_.stage_count(); ++s) replies_ms = std::max(replies_ms, record_.decode_ms(s, w.decode_band, w.decode_rows));
+                const double replies_ms = replies_price(w.decode_band, w.decode_rows);
+                double chunk_ms = 0;
                 for (const PassWork::Chunk& c : w.chunks) chunk_ms += slice_price(c.cls, c.band, c.rows);
                 if (w.chunks.empty()) debt_.paid(replies_ms);
                 else debt_.chunk(chunk_ms, replies_ms);

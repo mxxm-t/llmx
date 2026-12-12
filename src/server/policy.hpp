@@ -662,6 +662,7 @@ private:
     size_t sum_ = 0, at_ = 0, seen_ = 0;
 };
 // What the gap leaves a chunk pass at each of `stages` stages: a reply's pass meets one chunk at every stage, so the gap is the stages times a chunk and the replies' own pass.
+// On one pass in flight `stages` is 1 and both prices are the whole pass's.
 inline double chunk_budget(double gap_ms, double replies_ms, size_t stages) {
     const double per_stage = gap_ms / (double)std::max<size_t>(1, stages);
     return per_stage > replies_ms ? per_stage - replies_ms : 0.0;
@@ -733,7 +734,7 @@ struct Layout {
     bool met = false;
 };
 // The layout of `slots` passes on `stages` stages of `layers` layers each: of the slices whose reply step is within `gap_ms`, the one scoring the most chunk rows a millisecond of lap a millisecond of step, else the shortest lap.
-// `decode(w)` gives each stage's price of w decode rows, `price(n)` a slice of n rows' slowest stage price, 0 while some stage has none, `most` the largest slice, `host` each stage's replies' recording.
+// `decode(w)` gives each stage's price of w decode rows, `price(n)` a slice of n rows' slowest stage price, or riding, on one slot, its pass's, 0 while some stage has none, `most` the largest slice, `host` each stage's replies' recording.
 template <class Decode, class Price>
 Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::vector<size_t>& layers, double gap_ms, Decode decode, Price price, size_t most, const std::vector<double>& host = {}) {
     Layout best;
@@ -759,8 +760,8 @@ Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::
             const double h = s < host.size() ? host[s] : 0.0;
             budget = std::min(budget, std::max(0.0, allowed - h) * std::max(1.0, (double)L / k));
         }
-        // Riding, c is 1 and the pass itself crosses S stages, so the chunk's budget is the gap's share less the replies' pass at every stage: chunk_budget.
-        if (riding) budget = std::max(0.0, gap_ms / (double)S - (double)r * slowest);
+        // Riding, the chunk and the replies cross the stages in one pass with none beside it, so the chunk's budget over all of them is what the replies' pass leaves of the gap (chunk_budget), however uneven the stages.
+        if (riding) budget = std::max(0.0, gap_ms - own);
         // The candidates are the priced slices within the budget by the table's prices alone, so no single measure caps them: the largest first and each next a step smaller, and the smallest at its price where none is within.
         // A slice not yet priced up to twice the largest within is tried instead, so its first pass measures it; riding, the first candidate alone.
         size_t top = 0;
@@ -777,8 +778,8 @@ Layout pipeline_layout(size_t decoders, size_t slots, size_t stages, const std::
             double queued = 0;
             for (size_t s = 0; s < S && !riding; ++s) queued += std::min(ms, (double)infer::queued_groups(s < host.size() ? host[s] : 0.0, group, allowed) * group);
             const double step = (double)r * own + queued;
-            const double stage = riding ? ms + (double)r * slowest : ms / std::max(1e-9, 1.0 - (double)r * slowest / std::max(step, (double)r * slowest + 1e-9));
-            const double lap = (double)S * stage / (double)c;
+            const double stage = riding ? ms + own : ms / std::max(1e-9, 1.0 - (double)r * slowest / std::max(step, (double)r * slowest + 1e-9));
+            const double lap = riding ? stage : (double)S * stage / (double)c;
             // Riding, a pass is met wherever the replies' pass leaves a budget, as chunk_plan counts it.
             const bool met = budget > 0 && (riding || step <= gap_ms);
             // Chunk rows a millisecond of the lap for each millisecond of the reply's step: what the prompts get times what a reply gets, so a wider slice wins only while it buys the prompts more than it costs the replies, in proportion.

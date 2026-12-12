@@ -1406,6 +1406,28 @@ void device_stage_end() {
     require(s1 >= 3.0 && s1 < 30.0, "the stage after it measured " + std::to_string(s1) + " ms from its upstream's poll");
 }
 
+// On a split that is not pipelined a stage's device works after its host did: a stage of 20 ms of recording whose device then ends 30 ms later is measured to that end, not at the longer of the two (ServiceRecord::to_end).
+void stage_to_end() {
+    using Clock = std::chrono::steady_clock;
+    for (const bool to_end : {false, true}) {
+        HeldDevice d;
+        d.open = false;
+        server::ServiceRecord record(1);
+        record.to_end = to_end;
+        server::PassWork w;
+        w.decode(1, 0);
+        const Clock::time_point now = Clock::now();
+        record.post({1, 0, w, 0.0, now - std::chrono::milliseconds(20), now, 0.0, 0.0, &d, 0, 1});
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        d.open = true;
+        for (int i = 0; i < 2000 && !record.snapshot().stages[0].passes; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        const auto stage = record.snapshot().stages[0];
+        require(stage.passes == 1, "the stage was not measured");
+        const double ms = stage.recent.back().measured_ms;
+        require(to_end ? ms >= 50.0 : ms >= 20.0 && ms < 30.0, "a stage of 20 ms recorded and 30 ms more on its device measured " + std::to_string(ms) + " ms" + (to_end ? " to its end" : ""));
+    }
+}
+
 // A device whose submissions read as retired at once, each ticket's work 10 ms by its timestamps.
 struct TimedDevice : backend::CpuBackend {
     bool done(backend::Ticket) noexcept override { return true; }
@@ -1495,6 +1517,7 @@ int main() {
         bucket_depths();
         seeded_bucket();
         device_stage_end();
+        stage_to_end();
         stage_cut_in();
         std::cout << "sampler: " << checks << " checks pass\n";
         return 0;

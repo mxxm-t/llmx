@@ -87,6 +87,8 @@ public:
     explicit ServiceRecord(size_t stages) : stages_(stages), pending_(stages), last_done_(stages) {}
     // For tests: a stage's time for its work in place of the measured one, so a decision by prices does not follow the test machine's speed; set before the first post.
     std::function<double(size_t stage, const PassWork& work)> priced;
+    // A stage's time runs to its end, set before the first post: on a split that is not pipelined a stage's device works after its host did, and the pass waits for both.
+    bool to_end = false;
     ~ServiceRecord() {
         {
             std::lock_guard<std::mutex> lk(m_);
@@ -271,7 +273,7 @@ private:
             busy = 0;
             for (const auto& [a, b] : r.spans) busy += a < b ? r.backend->busy_ms(a, b) : 0.0;
         }
-        if (busy >= 0) end = std::min(end, std::max(r.recorded, from + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(busy))));
+        if (busy >= 0 && !to_end) end = std::min(end, std::max(r.recorded, from + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double, std::milli>(busy))));
         last_done_[r.stage] = end;
         if (r.stage + 1 < stages_.size()) upstream_[r.pass] = {r.stage, end};
         else if (up != upstream_.end()) upstream_.erase(up);
@@ -279,9 +281,10 @@ private:
         while (!upstream_.empty() && upstream_.begin()->first + 4 * StageRecord::kRecentPasses < r.pass) upstream_.erase(upstream_.begin());
         // A pass recorded between the stage's groups retires inside it and moves that start past them, so the time is the device time of its own submissions where the device keeps times, or its recording past the start if longer.
         const double host = std::max(0.0, std::chrono::duration<double, std::milli>(r.recorded - from).count());
-        const double ms = priced ? priced(r.stage, r.work) : busy >= 0 ? std::max(busy, host) : std::max(0.0, std::chrono::duration<double, std::milli>(end - from).count());
+        const double held = std::max(0.0, std::chrono::duration<double, std::milli>(end - from).count());
+        const double ms = priced ? priced(r.stage, r.work) : busy >= 0 && !to_end ? std::max(busy, host) : held;
         // The price leaves out the host's waits for lookup rows and in sums, which a read from a file or a slow peer stretches by far more than the width does; the time reported keeps them.
-        const double price_ms = !priced && busy >= 0 ? std::max(busy, std::max(0.0, host - r.lookup_ms - r.sum_ms)) : ms;
+        const double price_ms = priced || busy < 0 ? ms : std::max(busy, (to_end ? held : host) - r.lookup_ms - r.sum_ms);
         StageRecord& st = stages_[r.stage];
         ++st.passes;
         st.measured_ms += ms;

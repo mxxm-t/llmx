@@ -535,6 +535,28 @@
 - **Test:** `placement`'s `cached_slots_beside_lookup` fails on main, whose slots take more than the device has beside its split.
 - **Gotchas:** without a lookup table nothing changes, and neither does `--n-cpu-moe` without a profile or `--expert-cache`.
 
+## A chunk beside replies on one pass in flight is priced by the whole pass (2026-12-12, branch fix/serve-host-stage-chunks)
+
+- **Goal:** on a split with one pass in flight, such as experts on the CPU beside several devices, a prompt read beside replies takes the step gap `kMaxStepGapMs` allows, so requests that arrive together start sooner.
+- **Cause:** a chunk was bounded by the gap over the stages less the slowest stage, as on several passes in flight, so with one slow stage it used 258 of the 500 ms.
+- **Layer and owner:** `src/server/`: `Scheduler::pass_price` adds the stages' times on one pass in flight, `pipeline_layout` gives a riding chunk what the replies' pass leaves of the gap, and `ServiceRecord::to_end` measures a stage of a split that is not pipelined to its device's end.
+- **Tests:** `server-spec` expects the widest pass beside a reply between 0.8 and 1.05 of the gap on such a split, which fails without the change; `sampler`'s `stage_to_end` holds the measure.
+- **Measured:** Qwen3.8-Flash-Next Q8_0, int8, four MI50s at 135 W on a Linux host, `serve --max-seqs 4 --n-cpu-moe 2`, the base being fix/reply-share-debt with the same source otherwise, two interleaved rounds, every text equal.
+
+  | Cell | base | this |
+  |---|---|---|
+  | four 574-token prompts at once, the last first token, s | 9.61, 9.83 | 7.04, 7.19 |
+  | the same, decode of all, tok/s | 84.4, 79.1 | 86.8, 84.3 |
+  | three 574-token prompts with a 17k one behind them, the last short first token, s | 6.96, 6.35 | 5.18, 5.19 |
+  | decode of each beside the 17k prompt, tok/s | 14.08, 13.72 | 12.92, 12.65 |
+  | the pause between tokens there, p95 and longest, ms | 283 and 385, 365 and 476 | 481 and 544, 483 and 610 |
+  | a 17k prompt alone, tok/s | 1206 to 1213, 1203 to 1210 | 1215 to 1220, 1217 |
+  | one request's decode after 574 tokens, tok/s | 43.6, 42.7 | 43.4, 42.1 |
+
+  Replies beside a prompt decode 8% slower, the price of chunks that now take the gap they are allowed.
+- **Checked:** CTest and the CPU suite on Linux; `server-resume`'s stall beside a prompt now prices the replies' pass past the step gap's cap, since a pass of 150 ms leaves a chunk room.
+- **Left:** the stack's gates.
+
 ## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; landed with land-20261212b by fast-forward)
 
 - **Goal:** remove the CPU's expert work under `--n-cpu-moe` instead of polishing its hand-off: count each expert's picks once (`llmx route-profile`), and at load give each card's room to its own layers' most picked experts, so a pick finds its expert on the card from the first token ([MOE-OFFLOAD](MOE-OFFLOAD.md), The routing profile and Expert homes).

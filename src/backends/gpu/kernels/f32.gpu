@@ -10176,8 +10176,8 @@ extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* faul
     for (unsigned long long i = first + threadIdx.x; i < last; i += kThreads) st.dst[y][to + i] = st.ring[y][from + i];
 }
 
-// A one-row step's lookup in place of its waves, one block: each entry's slot, or none, for the products, and the step's output copied aside for a step that is given back.
-// One store gives the host the step's number above the count of entries without a slot; a step with none is the cache's step, so the clock advances and its slots take it as their age (llmx_expert_mark).
+// A step's lookup in place of its waves, one block: each entry's slot, or none, for the products, and the step's output copied aside for a step that is given back.
+// One store gives the host the step's number above the count of entries without a slot; a step with none is the cache's step: the clock advances and its slots take it as their age, an expert several rows pick once (llmx_expert_mark).
 extern "C" __global__ void llmx_expert_look(const unsigned* ids, unsigned* out, unsigned* state, unsigned long long* hand, const float* y, float* save, unsigned entries, unsigned n_expert, unsigned width,
                                             unsigned seq, unsigned age, unsigned counts) {
     __shared__ unsigned miss_s, clock_s;
@@ -10199,7 +10199,7 @@ extern "C" __global__ void llmx_expert_look(const unsigned* ids, unsigned* out, 
     __syncthreads();
     unsigned hits = 0;
     for (unsigned j = t; j < entries; j += kThreads)
-        if (out[j] != kNoExpert) state[age + out[j]] = clock_s, ++hits;
+        if (out[j] != kNoExpert && atomicExch(state + age + out[j], clock_s) != clock_s) ++hits;
     if (hits) atomicAdd(state + counts, hits);
 }
 // A round's entries, one block: an entry whose expert the step still needs and is in a slot reads that slot, every other entry none; then those experts are done.

@@ -27,6 +27,21 @@
 - **Test:** `placement`'s `cached_slots_beside_lookup` fails without the change.
 - **Gotchas:** without `--expert-cache` or `--expert-profile` only the tenth kept free is new.
 
+- **Checked (2026-12-13):** on one MI50 the change passes `backend-rocm step` and the full `backend-rocm` (binary `0.3.0+g7f56d4c9c3e0`, from which the head that lands differs in docs only), and the test commit alone, built on the earlier base 62a06d9a0, from which this base differs in no backend or kernel file, fails `backend-rocm step` with 6 lines, all at three generated rows. `rocm-isa` passes 433 checks on 13 targets with `llmx_expert_look` read on each (docs/DEVICE-TUNING.md, Expert cache lookup in decode on four MI50s), and the CUDA build passes `gpu-core`, `gpu-core-host-ring` and `cuda-sass`. CPU ids carry: the change touches `backend_core.hpp`, `kernels/f32.gpu`, the ROCm test and docs, none of which a CPU build compiles.
+- **Timing (2026-12-13, the cell above, `serve --max-seqs 4 --kv-tokens 32768`, replies of 256 tokens, 3 rotated rounds, medians, tok/s; the change on the earlier base against that base and a layout control of the base, built the same way):** every reply's hash equals the base's in every cell, drafted and plain.
+
+  | Cell | base | control | change |
+  |---|---|---|---|
+  | plain, 555-token prompt, two replies | 46.82, 46.98 | 45.52, 46.41 | 46.29, 46.08 (-1.1%, -1.9%) |
+  | plain, 17k prompt | 43.54 | 45.29 | 43.40 (-0.3%) |
+  | plain, 4 requests, all tokens, twice | 54.27, 54.43 | 54.24, 53.97 | 61.35, 61.29 (+13.0%, +12.6%) |
+  | MTP, 555-token prompt, two replies | 59.71, 50.56 | - | 71.11, 61.15 (+19.1%, +20.9%) |
+  | MTP, 17k prompt | 60.60 | - | 70.90 (+17.0%) |
+  | MTP, 4 requests, all tokens, twice | 53.46, 53.19 | - | 60.61, 60.54 (+13.4%, +13.8%) |
+
+  One plain request runs the one-row lookup the base has, and its cells lie inside the code layout band: the control moves them by -2.8%, -1.2% and +4.0% over the base, and the base's own rounds spread 4.6% at 17k.
+- **Left:** for the landing: CTest with `rocm-isa` on every target, the device suite, the hosted run at the stack head. Follow-ups, not this branch: the grouped steps of several rows (Qwen4-35B-A3B at 2048), and the dense two-row and eight-row kernels a verify of 2 and of 5 rows takes.
+- **Gotchas:** a verify whose rows share an expert must count it once and leave one age, or the cache's eviction order drifts from the base's; the three-row case of `expert_look_bits` holds that. The bound is per step, so a layer whose one-row steps take the lookup may keep the cache's step for a wide verify.
 ## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187)
 
 - **Goal:** `serve` with experts on the CPU, a routing profile and no `--kv-tokens` keeps the profile's hot experts in device slots, as `generate` does, instead of giving every free byte to the KV pool ([MOE-OFFLOAD](MOE-OFFLOAD.md), Expert homes).

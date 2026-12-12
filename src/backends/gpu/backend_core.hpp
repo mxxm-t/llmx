@@ -4969,7 +4969,7 @@ public:
     }
     // Whether the latest lookup found every pick in a slot, counted for the layer either way: the host reads the word from host memory once the device wrote it, with no call of the device.
     // A lookup that does not answer in kGridTimeoutMs fails the step.
-    bool look_hit(const MoeStep& m, size_t entries) {
+    bool look_hit(const MoeStep& m, size_t entries, bool one_row) {
         raise_failed();
         flush();
         const volatile uint64_t* hand = (const volatile uint64_t*)as_gpu<Api>(*look_hand_).data();
@@ -4982,13 +4982,15 @@ public:
         const bool hit = !(uint32_t)word;
         if (ExpertSlots::RingCounts* r = m.slots->counts) {
             (hit ? r->look_steps : r->look_back).fetch_add(1, std::memory_order_relaxed);
-            if (hit) r->one_steps.fetch_add(1, std::memory_order_relaxed);
+            if (hit && one_row) r->one_steps.fetch_add(1, std::memory_order_relaxed);
         }
         return hit;
     }
-    // Whether a cache's step takes the lookup and the fused kernels: a step of one row, and only where it is expected to find all its picks in slots three times in four (ExpertSlots::cover), since one that does not runs twice.
+    // Whether a cache's step takes the lookup and the fused kernels: only where it is expected to find every row's picks in slots three times in four (ExpertSlots::cover), since one that does not runs twice.
+    // Several rows the expert-grouped kernels take keep the cache's step, since their group table holds experts and not slots.
     bool lookup_step(const MoeStep& m, CSlice h, size_t nin, size_t rows, RowRuns runs, Dtype dtype) const {
-        return rows == 1 && std::pow(m.slots->cover, (double)m.k) >= 0.75 && fused_step(m, h, nin, rows, runs, dtype);
+        return std::pow(m.slots->cover, (double)rows * (double)m.k) >= 0.75 && fused_step(m, h, nin, rows, runs, dtype) &&
+               (rows == 1 || step_grouped(m, *m.shared, rows, nin, m.gate.rows, dtype == Dtype::int8).pick != gpu_plan::Pick::moe_grouped_q8);
     }
     // Where fused_step holds, a step is three launches (docs/src/backends-gpu.md): route with row gate and twin of h, every gate and up with their SiLU, the down with combine and shared down.
     // Each output keeps the bits of the base's ops (Backend::moe_step), which run every other step.
@@ -5137,7 +5139,7 @@ public:
                                                            {f32(m.gate.out), entries * ff}, {f32(m.up.out), entries * ff}, {f32(s.gate.out), rows * ff}, {f32(s.up.out), rows * ff},
                                                            {f32(s.act), rows * ff}, {f32(y), rows * nin}};
         for (const auto& [p, n] : written) forget_written(p, n);
-        if (!cached || look_hit(m, entries)) return;
+        if (!cached || look_hit(m, entries, rows == 1)) return;
         // An entry without a slot: the step's output goes back to what it was, and the cache's step runs in its place.
         copy(*y.buffer, y.offset * sizeof(float), *look_y_, 0, rows * nin * sizeof(float));
         cached_step(m, h, y, nin, rows, runs, dtype);

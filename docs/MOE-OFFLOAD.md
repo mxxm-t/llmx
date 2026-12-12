@@ -41,7 +41,7 @@ So the plan is the three parts above, in the order their gains were measured or 
 - **The split.** `split_layers` (`model/layer_split.hpp`) gives each device its layers by a footprint a layer; a layer whose experts are on the CPU counts without them (`device_held_plan`).
 - **Routing traces.** `ModelOptions::routes` hands a caller each pass's picks, and `llmx route-profile` adds them up into a routing profile (The routing profile, below).
 - **Expert homes.** With a profile, the layers kept on the CPU run through the device expert cache with their most picked experts in slots from the load (Expert homes, below).
-- **The lookup.** A cached layer's one-row step whose picks are all in slots runs the fused step on slot ids after one lookup launch, with no wave (The lookup, below).
+- **The lookup.** A cached layer's step of generated rows whose picks are all in slots runs the fused step on slot ids after one lookup launch, with no wave (The lookup, below).
 
 ## The routing profile
 
@@ -160,15 +160,16 @@ At about one host pick a token over 48 layers, a step with a miss costs the host
 
 ## The lookup
 
-A cached layer's step of one row, a generated token, looks its picks up on the device (`llmx_expert_look`, `kernels/f32.gpu`; `Backend::moe_step` of the GPU core).
+A cached layer's step of generated rows, a token alone or a token with its drafts in a verify pass, looks its picks up on the device (`llmx_expert_look`, `kernels/f32.gpu`; `Backend::moe_step` of the GPU core).
 After the fused route, one launch reads the layer's map for each pick, writes its slot or none, copies the step's output aside, and stores the step's number above the count of picks without a slot in a word of host-coherent memory.
 The fused gate, up and down are recorded behind it on the slot ids, and the host flushes and reads the word from host memory, with no call of the device, while they run.
-With every pick in a slot the lookup also advances the layer's clock, takes it as the slots' age and counts the hits, so the cache's state is what the cache's own step leaves.
+With every pick in a slot the lookup also advances the layer's clock, takes it as the slots' age and counts the hits, an expert several rows pick once, so the cache's state is what the cache's own step leaves.
 With a pick outside the slots the output goes back to the copy and the step runs again as the cache's step, which pulls the expert in.
 An expert's bytes are the same wherever they are and the device computes every product, so both ways give the bits of the step with every expert on the device, and the lookup needs no twin of its own beyond that comparison (`expert_look_bits`, docs/TESTS.md).
 
-A step that is given back runs twice, so the lookup is taken only where a step is expected to find all its picks three times in four: `ExpertSlots::cover`, the share of the layer's own profile picks its homes hold (`Placement::home_cover`), or its slots over its experts without homes, to the power of the picks is 0.75 or above.
-That is decided at load from the model, the profile and the placement, never from what a step finds, and a layer below the bound keeps the cache's step, as does every step of several rows.
+A step that is given back runs twice, so the lookup is taken only where a step is expected to find all its picks three times in four: `ExpertSlots::cover`, the share of the layer's own profile picks its homes hold (`Placement::home_cover`), or its slots over its experts without homes, to the power of the step's picks, its rows times the picks of a row, is 0.75 or above.
+That is decided from the model, the profile, the placement and the step's rows, never from what a step finds, and a step below the bound keeps the cache's step.
+So does a step of several rows that the expert-grouped kernels take (2048 wide, Qwen4-35B-A3B), whose group table holds experts and not slots, and every prompt pass, which the fused step does not take.
 The `expert cache` lines at exit end with the steps the lookup found in slots and those it gave back.
 The GPU core has the lookup, so a ROCm or a CUDA device takes it; a Vulkan device runs every cached step as before.
 
@@ -176,7 +177,7 @@ The GPU core has the lookup, so a ROCm or a CUDA device takes it; a Vulkan devic
 
 - **Warm start without a profile.** Slots filled at load in layer order from the host tier, in place of starting empty.
 - **No word on a hit.** The lookup folded into the route launch, and a step whose picks are all in slots waiting on no word; the lookup's launch, flush and word cost about 26 us a layer today.
-- **Steps of several rows.** A grouped lookup for the steps of several requests; the group table's shared-expert groups must pass it untouched.
+- **Grouped steps of several rows.** A lookup for the steps the expert-grouped kernels take; the group table's shared-expert groups must pass it untouched.
 
 **Falsifiable microbenchmark.** A cached layer whose picks are all in slots costs the fused step within 5 us; Flash-Next at 96.5% hits decodes within 1 ms a token of the same placement's resident time.
 
@@ -313,7 +314,7 @@ Each step lands on its own with its test, its figures and the checks of its scop
 2. **The profile**: built, `route-profile`, the file, its reader and its load checks (The routing profile, above).
 3. **Homes at load**: built on the cache's slots, `expert_homes` and the fill at load (Expert homes, above); left are the slot map in the fused step without the cache's handshake, the split's footprint term and homes from room alone without `--n-cpu-moe`.
 4. **Misses beside hits**: the exchange, the card's hit decision and the doorbell; host entries computed by the pool while the card computes its own.
-5. **The cache on the card**: the warm start is built with the homes and the lookup for one-row steps (The lookup, above); left are no word on a hit and steps of several rows.
+5. **The cache on the card**: the warm start is built with the homes and the lookup for steps of generated rows (The lookup, above); left are no word on a hit and the grouped steps of several rows.
 6. **The CPU twin** for Q8_0 under int8 activations, then adaptation as an opt-in.
 
 ## Open questions

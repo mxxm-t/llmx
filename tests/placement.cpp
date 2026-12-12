@@ -2205,7 +2205,7 @@ void kv_auto_leaves_hot_experts() {
     for (infer::TensorView& t : weights.tensors)
         if (t.name.find("_exps") != std::string::npos) t.bytes = stack;
     struct CacheDevice : SizedDevice {
-        bool caches_experts() const override { return true; }
+        bool caches_experts() override { return true; }
     };
     struct Took {
         size_t tokens = 0, slots = 0;
@@ -2447,7 +2447,7 @@ void preferred_chunk_fitted() {
 // A device that caches experts in slots (--expert-cache, a routing profile) and where `wide` prefers a prompt chunk above the default.
 struct CachingDevice : SizedDevice {
     bool wide = false;
-    bool caches_experts() const override { return true; }
+    bool caches_experts() override { return true; }
     size_t prompt_rows(size_t, size_t) const override { return wide ? 2048 : 0; }
 };
 
@@ -3205,7 +3205,7 @@ void server_rounds() {
     };
     struct ServedDevice : SizedDevice {
         std::unique_ptr<backend::Handoff> handoff(const std::vector<backend::Backend*>&) override { return std::make_unique<Served>(); }
-        bool caches_experts() const override { return true; }
+        bool caches_experts() override { return true; }
     };
     const auto weights = tiny_qwen(4 * infer::kRunLayers, 2 * 128, true), moe = tiny_qwen_moe(4 * infer::kRunLayers, 2 * 128, true);
     const infer::ModelWeights views = infer::gguf_weights(weights), moe_views = infer::gguf_weights(moe);
@@ -4377,7 +4377,7 @@ void cached_slots_beside_lookup() {
     const auto source = table_source(quant::GGML_TYPE_F32, columns, table_rows, weights.tensors[tensor].data, weights.tensors[tensor].bytes);
     const std::vector<infer::LookupCandidate> candidates{{tensor, source}};
     struct CachingDevice : SizedDevice {
-        bool caches_experts() const override { return true; }
+        bool caches_experts() override { return true; }
         size_t memory_kept(size_t) const override { return 0; }
     };
     const auto device = [](size_t room) {
@@ -4462,7 +4462,7 @@ void cached_experts_pipeline() {
             copying = true;
             room = size_t(1) << 28;
         }
-        bool caches_experts() const override { return true; }
+        bool caches_experts() override { return true; }
         void moe_step(const backend::MoeStep& m, backend::Slice h, backend::Slice y, size_t nin, size_t rows, backend::RowRuns runs, backend::Dtype dtype) override {
             if (!m.slots) return SizedDevice::moe_step(m, h, y, nin, rows, runs, dtype);
             const backend::ExpertSlots& c = *m.slots;

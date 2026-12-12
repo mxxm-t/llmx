@@ -744,7 +744,7 @@ void placement_checks() {
     rejects("an expert cache on the CPU", [&] { infer::place_model(routed, {cpu()}, request, options); });
     rejects("an expert cache on a device without one", [&] { infer::place_model(routed, {device}, request, options); });
     struct Caching : LoadingBackend {
-        bool caches_experts() const override { return true; }
+        bool caches_experts() override { return true; }
     };
     auto caching = std::make_shared<Caching>();
     caching->set_threads(1);

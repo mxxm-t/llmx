@@ -921,8 +921,9 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
 } // namespace detail
 
 // The routing profile of a load that keeps experts on the CPU beside its devices: its picks go to the placement, and the slots take the devices' room where no --expert-cache caps them (docs/MOE-OFFLOAD.md, Expert homes).
-// The file --expert-profile names is refused where it is not the model's; the model's own `.routes` beside it is passed over with a line.
-inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel& file, const ModelWeights& weights, const std::string& model) {
+// The file --expert-profile names is refused where it is not the model's or a device keeps no expert cache; the model's own `.routes` beside it then is passed over with a line.
+inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel& file, const ModelWeights& weights, const std::string& model,
+                               const std::vector<backend::BackendPtr>& backends) {
     const bool named = !placing.expert_profile.empty();
     if (!placing.cpu_moe || placing.stream_from || placing.width > 1) {
         if (named) throw std::runtime_error("--expert-profile: it places the experts --n-cpu-moe or --cpu-moe keeps on the CPU, without --moe-stream-from or a tensor width");
@@ -931,6 +932,8 @@ inline void take_route_profile(PlacementRequest& placing, const gguf::GGUFModel&
     const std::string path = named ? placing.expert_profile : model + ".routes";
     if (!named && !std::filesystem::exists(std::filesystem::u8path(path))) return;
     try {
+        for (const backend::BackendPtr& b : backends)
+            if (b && !b->is_cpu() && !b->caches_experts()) throw std::runtime_error("--expert-profile: the device has no expert cache, whose slots hold the profile's experts");
         const ModelPlan plan = plan_model(weights, placing.drafter);
         const RouteShape shape = route_shape(file, plan);
         const RouteProfile profile = read_route_profile(path);
@@ -972,7 +975,7 @@ inline std::unique_ptr<LoadedModel> load_model(const std::string& path, std::vec
         placing.history_tokens = history(*loaded);
     }
     ModelWeights weights = gguf_weights(loaded->file, request.rope);
-    if (!directory) take_route_profile(placing, loaded->file, weights, path);
+    if (!directory) take_route_profile(placing, loaded->file, weights, path, backends);
     // A probe that counts routes (ModelOptions::routes) gets the shape its profile is made for, read before the load lets the file's pages go.
     if (options.routes && !directory) loaded->routes = route_shape(loaded->file, plan_model(weights, placing.drafter));
     return detail::load_weights(std::move(loaded), std::move(weights), std::move(backends), placing, options, report, mode, directory);

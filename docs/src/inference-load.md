@@ -76,6 +76,6 @@ NVFP4 scale association is resolved by the GGUF adapter through [weight_scales](
 
 Where the model declares a parts join (`Model::parts_join`, deepseek41 on a `-vl` file), the loader sets `ChatFormat::flat` to that join and the image id's text, so a message's parts render as one string, as the model's own encoder renders them (inference-chat.md).
 
-`take_route_profile` reads the routing profile of a load that keeps experts on the CPU beside its devices ([route_profile](inference-route_profile.md)): the file `PlacementRequest::expert_profile` names, refused where it is not the model's, or the model's own `.routes` beside it, passed over with a line on stderr.
+`take_route_profile` reads the routing profile of a load that keeps experts on the CPU beside its devices ([route_profile](inference-route_profile.md)): the file `PlacementRequest::expert_profile` names, refused where it is not the model's or a device keeps no expert cache (`caches_experts()`), or the model's own `.routes` beside it, then passed over with a line on stderr.
 A profile taken fills `expert_picks` and, where no `--expert-cache` caps the slots, sets the cap to every expert, so the load runs as under the expert cache with its slots filled from the start.
 A load whose options count routes (`ModelOptions::routes`) also keeps the model's `RouteShape` in `LoadedModel::routes`, which `route-profile` makes its profile for.

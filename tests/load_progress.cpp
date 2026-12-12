@@ -1026,7 +1026,7 @@ void experts_checks(const std::string& path) {
     }
     // With a routing profile's picks a device that caches experts holds each expert's bytes once the load returns, also where the host's copy of them is read after the model is built.
     struct CachingBackend : CopyingBackend {
-        bool caches_experts() const override { return true; }
+        bool caches_experts() override { return true; }
     };
     for (const infer::LoadMode mode : load_modes(path)) {
         infer::PlacementRequest request;

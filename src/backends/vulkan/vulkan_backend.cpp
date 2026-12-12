@@ -2965,9 +2965,9 @@ public:
     void combine_parts(Slice Y, size_t nout, size_t nrows, const Routing& routing);
     void moe_route_step(const MoeStep& m, CSlice h, size_t nin, size_t rows, bool normalize);
     // The device expert cache (ExpertSlots): the mark, wave, pull and round kernels, a pull's hold on its wave's ticket bounded by the device's clock, and a ring in host memory the device reads past its caches.
-    // A device without that memory, a device clock or 64-byte storage offsets, where a half of the exchange starts, keeps no cache.
-    bool caches_experts() const override {
-        return dev_->device_clock && dev_->uncached_memory && dev_->props.limits.minStorageBufferOffsetAlignment <= ExpertRing::kAlign * sizeof(uint32_t);
+    // A device without that memory, a device clock or 64-byte storage offsets, where a half of the exchange starts, keeps no cache, nor does one whose running shaders see no host write.
+    bool caches_experts() override {
+        return dev_->device_clock && dev_->uncached_memory && dev_->props.limits.minStorageBufferOffsetAlignment <= ExpertRing::kAlign * sizeof(uint32_t) && hold_reads();
     }
     void cached_step(const MoeStep& m, Slice h, Slice y, size_t nin, size_t rows, RowRuns runs, Dtype dtype);
     bool moe_build(const MoeStep& m, size_t nin, size_t rows, RowRuns runs, Dtype dtype, MoePlan& plan) const;

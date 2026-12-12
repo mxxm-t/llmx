@@ -1470,8 +1470,8 @@ public:
         matmul(m.router.weight, h, m.router.out, nin, m.router.rows, rows, runs, Dtype::f32);
         route_experts(m.router.out, rows, m.router.rows, m.k, m.rule, m.ids, m.weights);
     }
-    // Whether moe_step runs a step under a device expert cache (MoeStep::slots), which a placement with --expert-cache asks of its device before it is built.
-    virtual bool caches_experts() const { return false; }
+    // Whether moe_step runs a step under a device expert cache (MoeStep::slots), which a placement with --expert-cache asks of its device before it is built; not const, since a device may run a probe to answer.
+    virtual bool caches_experts() { return false; }
 
     // The GLU of two products of X's rows into act, the dense form of moe_act: gate and up as matmul_group gives them, then silu_mul's GLU; a device may form act in one launch where it gives the same bits, leaving gate.out and up.out unwritten.
     virtual void glu_products(const Projection& gate, const Projection& up, Slice act, Glu glu, CSlice X, size_t nin, size_t rows, RowRuns runs, Dtype dtype) {

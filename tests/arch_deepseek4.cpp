@@ -761,7 +761,7 @@ void positions() {
 
 // A device that caches experts and allocates in units of 1000 bytes, so a slot stack's bytes are rarely whole units.
 struct Cache : Room {
-    bool caches_experts() const override { return true; }
+    bool caches_experts() override { return true; }
     size_t resident_bytes(uint32_t, size_t, size_t, size_t bytes, bool) const override { return (bytes + 999) / 1000 * 1000; }
 };
 

@@ -1663,7 +1663,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             place.stream_from = request.stream_from;
             if (request.expert_cache) {
                 for (size_t d = 0; d < backends.size(); ++d)
-                    if (!backends[d]->caches_experts()) throw std::runtime_error("--expert-cache: the device has no expert cache; it runs on a Vulkan, ROCm or CUDA device");
+                    if (!backends[d]->caches_experts()) throw std::runtime_error("--expert-cache: the device has no expert cache; it runs on a ROCm or CUDA device, or a Vulkan one whose running shaders see host writes");
                 place.expert_slots = cached_slots(weights, plan, request, *split, group_budgets(budgets, request.width, sum_width(plan)));
                 place.homes = expert_homes(request, *split, place.expert_slots, place.home_picks, place.home_cover);
             }
@@ -1680,7 +1680,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         for (size_t l = 0; l < n_layer; ++l)
             if (ffn_on_host(request, plan.layers, l)) place.ffn_device[l] = 0;
         if (request.expert_cache) {
-            if (!backends[0]->caches_experts()) throw std::runtime_error("--expert-cache: the device has no expert cache; it runs on a Vulkan, ROCm or CUDA device");
+            if (!backends[0]->caches_experts()) throw std::runtime_error("--expert-cache: the device has no expert cache; it runs on a ROCm or CUDA device, or a Vulkan one whose running shaders see host writes");
             // The device's room is what the split of its one stage leaves: the split the lookup tables' storage was chosen at, so a table in host memory or read from its file takes none of it.
             const ModelPlan held = device_held_plan(plan, request);
             const std::vector<DeviceBudget> one = group_budgets(budgets, request.width, sum_width(plan));

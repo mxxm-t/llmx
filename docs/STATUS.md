@@ -1,6 +1,15 @@
 # llmx - Development Status
 
 ## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187; landed with land-20261213 by fast-forward)
+## Expert cache refused at load (2026-12-13, branch fix/expert-cache-at-load on land/stack189-c 81662b9ae)
+
+- **Goal:** a Vulkan device whose running shaders see no host write, as a Radeon VII under Windows, refuses `--expert-cache` and `--expert-profile` at load instead of at each request.
+- **Done:** `caches_experts()` runs the hold's probe (`hold_reads`) after its other conditions, once a device and only where a load asks for the cache; `take_route_profile` refuses a named profile on a device without the cache and passes the model's own `.routes` over with its line, the experts staying on the CPU.
+  ROCm and CUDA devices answer as before.
+- **Hand check:** no hosted runner has such a device, so `backend-vulkan --routing` and the suite's `moe` and `server` components on a Radeon VII cover it.
+- **Left:** it lands with the landing stack it is picked into.
+
+## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187)
 
 - **Goal:** `serve` with experts on the CPU, a routing profile and no `--kv-tokens` keeps the profile's hot experts in device slots, as `generate` does, instead of giving every free byte to the KV pool ([MOE-OFFLOAD](MOE-OFFLOAD.md), Expert homes).
 - **The defect:** Qwen3.8-Flash-Next Q8_0 on four MI50s with `--cpu-moe --expert-profile`: the automatic pool took about 28 GiB a card, 3.6M tokens, which left 354 expert slots, a 6.3% hit rate and 1 to 3 tok/s; `generate` on the same files, whose pool holds one request, keeps 20,976 slots at a 96.4% hit rate. The footprint the automatic budget fitted held one slot a cached layer, so the pool asked first and took the rest.

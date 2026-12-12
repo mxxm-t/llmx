@@ -128,7 +128,7 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     if (n_expert != c.n_expert || c.slots > 0xffff || n_expert > 0xffff || m.gate.weight.scales.buffer || m.up.weight.scales.buffer || m.down.scales.buffer)
         throw std::runtime_error("vulkan: an expert cache step of another expert count, over 65535 slots or experts, or of scaled stacks");
     const OpSteps steps(*this);
-    if (!hold_reads()) throw std::runtime_error("vulkan: " + dev_->caps.device + " keeps no expert cache, a hold not seeing the reader's ticket");
+    if (!caches_experts()) throw std::runtime_error("vulkan: " + dev_->caps.device + " keeps no expert cache");
     ExpertRing& ring = ExpertRing::of(expert_ring_, *this, c, "vulkan: ");
     constexpr size_t chunk = 65536;
     ExpertRing::Source src{};

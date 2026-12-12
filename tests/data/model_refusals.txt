@@ -392,9 +392,9 @@ a lookup storage on a model without lookup tables: --lookup-storage file: the mo
 an expert cache without experts on the CPU: --expert-cache: only experts on the CPU are cached; give --n-cpu-moe or --cpu-moe
 an expert cache beside streamed experts: --expert-cache: not with --moe-stream-from; the cache already runs a prompt's experts on the device
 an expert cache on the CPU: --expert-cache: not with the CPU as a device; the cache holds experts on a Vulkan, ROCm or CUDA device
-an expert cache on a device without one: --expert-cache: the device has no expert cache; it runs on a Vulkan, ROCm or CUDA device
+an expert cache on a device without one: --expert-cache: the device has no expert cache; it runs on a ROCm or CUDA device, or a Vulkan one whose running shaders see host writes
 an expert cache of no slot: --expert-cache: 1 bytes hold no expert a layer, which takes 1152
-an expert cache over a split of devices without one: --expert-cache: the device has no expert cache; it runs on a Vulkan, ROCm or CUDA device
+an expert cache over a split of devices without one: --expert-cache: the device has no expert cache; it runs on a ROCm or CUDA device, or a Vulkan one whose running shaders see host writes
 a tensor width refused before the fit: inference: a tensor width of 2 splits blk.0.ffn_down.weight off whole Q8_0 blocks
 a split without device names: split: a name for every device
 three layer shares for two devices: split: 3 layer shares for 2 devices

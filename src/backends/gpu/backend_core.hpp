@@ -2630,10 +2630,14 @@ public:
         const bool hc_q8_fits = hc_pick(1).pick == gpu_plan::Pick::hc_mix_q8;
         const size_t per_launch = hc_q8_fits ? gpu_shape::kHcQ8Rows : kHcColumns;
         const auto build = [&](size_t n) { return hc_q8_fits ? (n == 1 ? kHcMixQ8 : kHcMixQ8C) : hc_build(n, q8, wide); };
-        // llmx_hc_mix_q8c's stream blocks loop over the column roles, so its grid stops at the resident blocks, which hold at least its two-column grid.
+        // llmx_hc_mix_q8c splits an inject output's values over 4 blocks while the grid stays within two blocks a compute unit, else over 2 while it is resident (kernels/int16.gpu, hc_q8c_part).
+        // Otherwise its stream blocks loop over the column roles, so its grid stops at the resident blocks, which hold at least its two-column grid.
         const auto bgrid = [&](size_t n) {
             if (!hc_q8_fits || n == 1) return grid(n) + (hc_q8_fits ? gpu_shape::kHcQ8NormBlocks : 0u);
-            return (unsigned)std::min<size_t>(grid(n), std::max<size_t>(grid(2), resident(hc_per_cu_[12], kHcMixQ8C)));
+            const size_t held = resident(hc_per_cu_[12], kHcMixQ8C), part = grid(n) - grid(0);
+            if (grid(0) + part * 4 <= std::min(held, 2 * size_t(dev_.caps.compute_units))) return (unsigned)(grid(0) + part * 4);
+            if (grid(0) + part * 2 <= held) return (unsigned)(grid(0) + part * 2);
+            return (unsigned)std::min<size_t>(grid(n), std::max<size_t>(grid(2), held));
         };
         // A shape the entry fits mixes every generated row under the entry rule, whatever the rows in the call, so a row's bits never depend on them.
         const bool entry_rule = fits && q8 && entry_fits(streams, dim, low_rank, inj);

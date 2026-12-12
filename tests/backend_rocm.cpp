@@ -4287,7 +4287,7 @@ void barrier_arming() {
 }
 
 // A grid barrier whose blocks cannot all be resident, as when another process holds the device's compute units, ends at its deadline with an error naming it instead of waiting forever.
-// The stream holds one unit while the caps claim eight times the device's, so the 8-row llmx_hc_mix_q8c launch of 96 blocks passes the resident check and its barrier never fills; the device is taken as shared, which arms the deadline.
+// The stream holds one unit while the caps claim eight times the device's, so the 8-row llmx_hc_mix_q8c launch of 192 blocks passes the resident check and never fills its barrier; the device is taken as shared, which arms the deadline.
 void barrier_deadline() {
     if (rocm_device(used[0]).caps.subgroup_size != 64 || !hip_symbol("hipExtStreamCreateWithCUMask")) {
         std::cout << "backend-rocm: barrier deadline skipped, no 64-lane wave or no compute unit masks\n";

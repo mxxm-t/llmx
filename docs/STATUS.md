@@ -1,6 +1,24 @@
 # llmx - Development Status
 
 ## Expert cache refused at load (2026-12-13, branch fix/expert-cache-at-load on land/stack189-c 81662b9ae; landed with land-20261213b by fast-forward)
+## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187; landed with land-20261213 by fast-forward)
+## Stream split of `llmx_hc_mix_q8c` (2026-12-12, branch perf/hc-stream-split on land/stack189-c 314a5dd80)
+
+- **Goal:** take the stream phase of `llmx_hc_mix_q8c`, one block an inject output that norms and twins a whole stream, off the critical path of a launch that mixes the hyper-connection columns of parallel requests, with the same bits.
+- **Done:** layer backends, owner `GpuBackend::hyper_mix` and its kernel `hc_mix_q8c` (`src/backends/gpu/kernels/int16.gpu`), no second path.
+  An inject output has 4 blocks while the grid stays within two blocks a compute unit, else 2 while the grid is resident, else the looped grid as before (`bgrid`); each block (`hc_q8c_part`) sums the whole stream's squares and norms, twins and stores its own share.
+  `rocm_take_grids` gives the tests the widest grid each kernel launched, and `hc_grids` in backend-rocm holds the rule at 2 to 15 columns with bits equal to the chain's.
+  `llmx_hc_mix_q8` and `llmx_hc_join_q8`, which serve one request, keep the base's code on every target.
+- **Measured** on one MI50 at Qwen4-35B-A3B's shape, us a launch at p10: 25.42 to 21.48 at 2 columns, 32.28 to 28.96 at 4, 48.04 to 45.96 at 8, 79.62 to 79.51 at 15, every output's bytes equal over 40 input sets (`docs/DEVICE-TUNING.md`, Stream split of `llmx_hc_mix_q8c` on MI50s).
+  Compiled code read on gfx906, gfx908, gfx90a, gfx942 and gfx950: 79 VGPRs on gfx906 and gfx908 (81 before), 77 on the others, no spilled VGPR and no scratch; rocm-isa passes 25 checks.
+- **Model:** Qwen4-35B-A3B Q8_0 at int8, two MI50s at tensor width 2, `serve` over 3 rotated rounds against the base a1d1684b0 and a layout control, total tok/s at the median of 6: 2 requests 229.1 to 246.3 after a short prompt (+7.5%, +3.9% over the control) and 223.6 to 234.7 after 512 tokens (+4.9%, +3.6%), 4 requests 357.1 to 366.6 (+2.7%, +1.9%) and 343.9 to 351.6 (+2.2%, +1.6%), 8 requests +1.0 and +0.9%, one request -1.3 and -0.3% on the kernel the base has, inside the spread of the rounds.
+  Every reply has the same md5 in all three arms, and 4 requests decode at 2.47 times one against 2.37 and 2.41.
+  `hc_grids` fails on the test commit alone (a grid of 124 run where 80 was passed over) and passes on the change: 4 launches on 4 blocks an output, 26 on 2, 26 looped, bits equal to the chain.
+  The binaries are 601adf863 on a1d1684b0; this head is the same change rebased over the stack, which since changed other kernels of `int16.gpu` and other calls of `backend_core.hpp`, so the model figures are the branch own and the landing gates rerun at the head.
+- **Left:** landing gates at the head that lands.
+- **Gotchas:** the two-blocks-a-unit bound was measured on gfx906 alone.
+  Moving the down dots' loads ahead of their products takes the resident room the split needs and is not landed (same section of `docs/DEVICE-TUNING.md`).
+## Expert cache refused at load (2026-12-13, branch fix/expert-cache-at-load on land/stack189-c 81662b9ae)
 
 - **Goal:** a Vulkan device whose running shaders see no host write, as a Radeon VII under Windows, refuses `--expert-cache` and `--expert-profile` at load instead of at each request.
 - **Done:** `caches_experts()` runs the hold's probe (`hold_reads`) after its other conditions, once a device and only where a load asks for the cache; `take_route_profile` refuses a named profile on a device without the cache and passes the model's own `.routes` over with its line, the experts staying on the CPU.

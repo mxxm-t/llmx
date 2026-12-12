@@ -2212,3 +2212,77 @@ An empty launch of 8704 rows takes 10 us, about 1.15 ns a wave, which the weight
 The fixed part therefore goes only with the launch.
 In the model a layer's gate and up are one launch: at tensor width 4 on four MI50s a third of a token's 192 `llmx_q8_0_half8_1h5` launches take 60 to 65 us, the 8704 rows of both, and the rest 30 to 40 us (per-launch times of `llmx bench --profile`).
 With the down product, one more product of 5120 columns and the output projection (`llmx_q8_0_half8_1h2`, 64 a token) a layer has four held launches, 256 a token, about 1.7 ms of launch floor on Qwen3.8-27B by the 6.5 us above.
+
+## Stream split of `llmx_hc_mix_q8c` on MI50s (2026-12-12, perf/hc-stream-split)
+
+`llmx_hc_mix_q8c` mixes 2 to 15 Q8_0 hyper-connection columns in one launch, and a profile of 4 parallel requests had its stream phase, one block an inject output that norms and twins a whole stream, on the launch's critical path: doubling that phase's work cost 5.6 us a launch at every column count.
+The change gives an inject output 4 or 2 blocks, each of which sums the whole stream's squares and then norms, twins and stores its own share of the values, with the one-block build's bits.
+One MI50, Qwen4-35B-A3B's shape (4 streams of 2048, low rank 256, inject), us a launch at p50 over 30 rounds of 40 launches, the kernel loaded from each build's own code object at the int16dot flags; every output of every arm has the base's bytes over 40 input sets, and the base against a second copy of itself differs by 0.02 to 0.08 us.
+
+| columns | base (main ba0aaef70) | split, most blocks resident | blocks an output | down loads by halves | both |
+|---|---|---|---|---|---|
+| 2 | 25.48 | 21.56 | 4 | 25.63 | 21.55 |
+| 3 | 29.86 | 25.97 | 4 | 29.17 | 25.14 |
+| 4 | 32.29 | 29.33 | 4 | 31.63 | 28.18 |
+| 5 | 38.60 | 35.73 | 4 | 37.81 | 34.27 |
+| 6 | 41.18 | 38.33 | 4 | 40.46 | 37.00 |
+| 7 | 45.49 | 42.75 | 4 | 44.40 | 41.03 |
+| 8 | 48.12 | 46.03 | 2 | 46.92 | 47.10 |
+| 12 | 64.08 | 62.09 | 2 | 61.77 | 61.96 |
+| 15 | 79.82 | 79.60 | 1 | 80.54 | 80.88 |
+
+The grid rule was then measured on the same code object under three host rules, in a run on a loaded machine whose p10 reproduces the quiet run's p50 (base 25.42, 32.28 and 48.04 at 2, 4 and 8 columns), us a launch at p10:
+
+| columns | base | 4 blocks an output while resident | 4 up to 3 columns, else 2 | always 2 |
+|---|---|---|---|---|
+| 2 | 25.42 | 21.48 | 21.48 | 22.11 |
+| 3 | 29.88 | 25.94 | 25.96 | 26.59 |
+| 4 | 32.28 | 29.29 | 28.96 | 28.96 |
+| 5 | 38.62 | 35.71 | 35.31 | 35.28 |
+| 6 | 41.09 | 38.29 | 37.83 | 37.86 |
+| 7 | 45.42 | 42.78 | 43.66 | 42.36 |
+| 8 | 48.04 | 45.96 | 45.96 | 46.04 |
+| 12 | 63.97 | 62.01 | 62.04 | 62.04 |
+| 15 | 79.62 | 79.44 | 79.51 | 79.48 |
+
+At 7 columns the last two rules run the same grid and differ by 1.3 us, the run's noise there.
+Four blocks an output win by 0.6 us at 2 and 3 columns and lose 0.3 to 0.45 us from 4, where the grid passes 120 blocks, two a compute unit: a probe of 256-thread blocks on the same card runs a fixed chain in 372.0 us at 1 to 120 blocks and in 418.6 us at 180.
+So the host takes 4 blocks an output while the grid stays within two blocks a compute unit, else 2 while the grid is resident, else the looped grid (`hyper_mix`'s `bgrid`); the two-blocks-a-unit bound was measured on gfx906 alone.
+Compiled code of `llmx_hc_mix_q8c`, base to split, read from the builds' code objects on every target the mixes build for:
+
+| target, module | VGPRs | spilled VGPRs | spilled SGPRs | scratch | bytes | instructions |
+|---|---|---|---|---|---|---|
+| gfx906 int16dot | 81 to 79 | 0 | 15 | 0 | 21372 to 29288 | 3751 to 5196 |
+| gfx906 int16 | 81 to 79 | 0 | 15 | 0 | 21364 to 29280 | 3749 to 5194 |
+| gfx908 int16 | 81 to 79 | 0 | 15 | 0 | 21076 to 28992 | 3774 to 5218 |
+| gfx90a int16 | 77 | 0 | 15 | 0 | 21056 to 29164 | 3730 to 5206 |
+| gfx942 int16 | 77 | 0 | 15 to 14 | 0 | 20976 to 28908 | 3734 to 5179 |
+| gfx950 int16 | 77 | 0 | 15 to 14 | 0 | 20940 to 28868 | 3730 to 5175 |
+
+The kernel stays under 84 VGPRs on gfx906, so three blocks a compute unit stay resident (180 on an MI50), and `llmx_hc_mix_q8` and `llmx_hc_join_q8` have the base's code on every target.
+
+Not landed, the down dots' loads moved ahead of their products (the columns "down loads by halves" and "both" above).
+A down block waits for a column pair's 8 steps one at a time, 8 waits a pair; loading 4 of the 8 before the first product leaves 2 waits a pair and takes 106 VGPRs with no spill, which drops the kernel to two blocks a compute unit.
+It gains 0.7 to 1.2 us a launch at 3 to 8 columns and loses 0.15 us at 2 and 0.7 us at 15, and with the split it takes the resident room the split needs: at 8 columns the two together run 47.10 us against the split's 46.03.
+Loading all 8 steps first spills (128 VGPRs, 18 spilled, 76 bytes of scratch) and is 3.6 to 13 us a launch slower than the base at every column count.
+A removed wait is worth 0.06 to 0.15 us, not the 0.3 us the plan assumed, because the column twins were written just before and sit in cache, and the loads cost 25 registers where the base has 3 below the 84-VGPR occupancy step.
+A form of the hoist that stays within 84 VGPRs is the only one left to try; the same hoist in the one-column join saves 0.12 us a launch (17.34 to 17.22).
+
+On the model, Qwen4-35B-A3B Q8_0 at int8 on two MI50s at tensor width 2, `serve` decodes 256 tokens a request after a short prompt and after a 512-token one, in 3 rounds of 2 with the arms rotated: the base a1d1684b0, the split, and a layout control that adds the test hook and one unlaunched kernel in `int16.gpu` to the base.
+Total tok/s over the decode window at the median of 6, with tok/s a request in brackets; every reply's md5 is equal across the three arms in every cell.
+The machine was loaded in every round (load average 20 to 50), each arm on the same 4 pinned CPUs.
+
+| prompt, requests | base | control | split | split to base | split to control |
+|---|---|---|---|---|---|
+| short, 1 | 150.6 | 150.7 | 148.6 | -1.30% | -1.39% |
+| short, 2 | 229.1 (114.5) | 237.1 (118.6) | 246.3 (123.2) | +7.53% | +3.86% |
+| short, 4 | 357.1 (89.3) | 359.8 (90.0) | 366.6 (91.7) | +2.67% | +1.90% |
+| short, 8 | 482.4 (60.3) | 488.1 (61.0) | 487.1 (60.9) | +0.96% | -0.20% |
+| 512, 1 | 142.4 | 142.9 | 142.1 | -0.25% | -0.59% |
+| 512, 2 | 223.6 (111.8) | 226.6 (113.3) | 234.7 (117.3) | +4.92% | +3.55% |
+| 512, 4 | 343.9 (86.0) | 346.0 (86.5) | 351.6 (87.9) | +2.24% | +1.60% |
+| 512, 8 | 462.8 (57.8) | 463.1 (57.9) | 467.0 (58.4) | +0.91% | +0.83% |
+
+Four requests decode at 2.47 times one request on both prompts, against the base's 2.37 and 2.41.
+One request runs `llmx_hc_join_q8`, whose code is the base's on every target, and its grid rule is unchanged; single runs of each arm spread from 144 to 151 tok/s on the short prompt, so its -1.3% is inside the rounds' spread and the code layout band.
+A profiled `bench` of 2, 4 and 8 identical sequences gives `llmx_hc_mix_q8c` 2.26, 2.91 and 4.22 ms a pass on the first card against the base's 2.61, 3.24 and 4.47, and the other kernels the base's times.

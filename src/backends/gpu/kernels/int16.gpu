@@ -5642,6 +5642,68 @@ __device__ __forceinline__ float hc_block_sum(float v, float* lds) {
     lds_sync();
     return r;
 }
+// Part pq of SP of stream role s0 on a block of its own: the block sums the whole stream's squares as the role's one block does, then norms, twins and stores its kHcJoinA / SP values a thread.
+// The injected values of its part stay in xk until every block has read x, since the inject's output may be x itself (hc_mix_q8c stores them after its first barrier).
+template <unsigned SP>
+__device__ __forceinline__ void hc_q8c_part(const HcMix& a, const float* __restrict__ blk, const float* __restrict__ gin, unsigned s0, unsigned pq, float* lds, float (&xk)[kHcJoinA / 2]) {
+    constexpr unsigned H = 4, KV = kHcJoinA / SP;
+    static_assert(SP >= 2 && kHcJoinA % SP == 0, "a part holds a whole share of a thread's values");
+    const unsigned t = threadIdx.x, E = a.dim;
+    const float* __restrict__ xs = a.x + s0 * E;
+    const float* __restrict__ ws = a.norm_w + (s0 % H) * E;
+    float xv[kHcJoinA], nw[KV];
+#pragma unroll
+    for (unsigned k = 0; k < kHcJoinA; ++k) {
+        const unsigned i = t + k * kThreads;
+        if (i < E) xv[k] = xs[i];
+    }
+#pragma unroll
+    for (unsigned j = 0; j < KV; ++j) {
+        const unsigned i = t + (pq * KV + j) * kThreads;
+        nw[j] = i < E ? ws[i] : 0.0f;
+    }
+    if (blk) {
+        const float wgt = 2.0f * (1.0f / (1.0f + expf(-(gin[s0] / (float)H))));
+        const float* __restrict__ bp = blk + (s0 / H) * E;
+        float bv[kHcJoinA];
+#pragma unroll
+        for (unsigned k = 0; k < kHcJoinA; ++k) {
+            const unsigned i = t + k * kThreads;
+            if (i < E) bv[k] = bp[i];
+        }
+        schedule_barrier();
+#pragma unroll
+        for (unsigned k = 0; k < kHcJoinA; ++k)
+            if (t + k * kThreads < E) xv[k] = fmaf(bv[k], wgt, xv[k]);
+    }
+    float sq = 0.0f;
+#pragma unroll
+    for (unsigned k = 0; k < kHcJoinA; ++k)
+        if (t + k * kThreads < E) sq = fmaf(xv[k], xv[k], sq);
+    const float r = 1.0f / sqrtf(hc_block_sum(sq, lds) / (float)E + a.eps);
+    if (t == 0 && pq == 0u) a.rr[s0] = r;
+    float v[KV], am[KV];
+#pragma unroll
+    for (unsigned j = 0; j < KV; ++j) {
+        float xq = xv[j];
+#pragma unroll
+        for (unsigned m = 1; m < SP; ++m)
+            if (m == pq) xq = xv[m * KV + j];
+        xk[j] = xq;
+        v[j] = t + (pq * KV + j) * kThreads < E ? xq * (r * nw[j]) : 0.0f;
+    }
+    twin_amax_n(v, am);
+#pragma unroll
+    for (unsigned j = 0; j < KV; ++j) {
+        const unsigned i = t + (pq * KV + j) * kThreads, e = s0 * E + i;
+        if (i < E) {
+            float d;
+            a.normed[e] = v[j];
+            a.nq[e] = (signed char)twin_code8(v[j], am[j], d);
+            if ((i & 31u) == 0u) a.nd[e / 32u] = d;
+        }
+    }
+}
 // Two to gpu_shape::kHcQ8Rows columns of hc_mix_q8's mix on two split grid barriers, each with hc_mix<1>'s bits (docs/src/backends-gpu.md).
 __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restrict__ blk, const float* __restrict__ gin, float* __restrict__ xw) {
 #if GPU_WAVE == 64
@@ -5725,8 +5787,13 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
         float* __restrict__ rr_p = a.rr;
         const float* __restrict__ x_p = a.x;
         const float* __restrict__ nw_p = a.norm_w;
+        // A grid of 2 or 4 blocks a role splits each role's values over them (backend_core.hpp, hyper_mix's bgrid); a smaller one loops its blocks over the roles.
+        const unsigned sb = B - DB, SP = (G - DB) / roles, ps0 = sb % roles, pq = sb / roles;
+        float xk[kHcJoinA / 2];
+        if (SP >= 4u) hc_q8c_part<4>(a, blk, gin, ps0, pq, lds, xk);
+        else if (SP >= 2u) hc_q8c_part<2>(a, blk, gin, ps0, pq, lds, xk);
 #pragma unroll 1
-        for (unsigned s0 = B - DB; s0 < roles; s0 += G - DB) {
+        for (unsigned s0 = sb; SP < 2u && s0 < roles; s0 += G - DB) {
             const float* __restrict__ xs = x_p + s0 * E;
             const float* __restrict__ ws = nw_p + (s0 % H) * E;
             float xv[kHcJoinA], nw[kHcJoinA];
@@ -5770,6 +5837,15 @@ __device__ __forceinline__ void hc_mix_q8c(const HcMix& a, const float* __restri
         if (wv == 0) grid_arrive(a.bar);
         if (wv == 0) grid_wait(a.bar, G);
         acquire_sync();
+        if (SP >= 2u && blk) {
+            const unsigned kv = SP >= 4u ? kHcJoinA / 4 : kHcJoinA / 2;
+            float* __restrict__ xwp = xw + ps0 * E;
+#pragma unroll
+            for (unsigned j = 0; j < kHcJoinA / 2; ++j) {
+                const unsigned i = t + (pq * kv + j) * kThreads;
+                if (j < kv && i < E) xwp[i] = xk[j];
+            }
+        }
         // Barrier 2 (stream): stream blocks write no a.low, so arrive immediately and spread injg across all stream blocks beside down and up.
         if (wv == 0) grid_arrive(a.bar);
 #pragma unroll 1

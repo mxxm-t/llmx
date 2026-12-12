@@ -34,15 +34,10 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
     const float* row = logits.data();   // the prompt's logits, then each step's, read in place
     uint32_t y = infer::sample(row, n_vocab, gp, tok.eos_id, gen, rng);
     bool going = take(y);
-    std::vector<uint32_t> drafts, rest, feed, history;
-    // A draft longer than a pass takes is verified in passes of the model's mark rows, each pass taking the rest only where every draft before it was kept, so its last pick is the rest's first draft.
-    // A proposer on the model's devices drafts no more than one pass takes, its chain's rows being the mark's; the passes of one draft count as one verify in its record.
+    std::vector<uint32_t> drafts, feed, history;
+    // A draft longer than a pass takes is verified in passes of the model's mark rows (spec::LongDraft); a proposer on the model's devices drafts no more than one pass takes, its chain's rows being the mark's.
     const size_t pass_drafts = (model.mark_rows() ? model.mark_rows() : spec::kVerifyRows) - 1;
-    size_t chain_kept = 0, chain_fed = 0;
-    const auto chain_end = [&] {
-        if (chain_fed) drafting->record.verified(chain_kept, chain_fed);
-        chain_kept = chain_fed = 0;
-    };
+    spec::LongDraft long_draft;
     static const spec::Acceptance fresh;
     const bool argmax = infer::plain_argmax(gp);
     // Plain argmax decode runs a pass ahead where the model feeds, with a drafter only through rounds known to be plain (DraftPolicy::plain_next); under ignore_eos the device passes over the end token.
@@ -64,9 +59,8 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
             // One request alone: its verify is the pass, so every column its kernels hold is its own.
             const size_t left = (size_t)gp.max_tokens - gen.size(), room = model.positions() - std::min(model.positions(), (size_t)model.n_tokens());
             spec::Record& record = drafting->record;
-            if (!rest.empty()) {
-                drafts.swap(rest);
-                rest.clear();
+            if (long_draft.pending()) {
+                long_draft.resume(drafts);
                 k = spec::draft_length(drafts.size(), left, room, drafts.size(), SIZE_MAX, fresh);
             } else if (!chained) {
                 record.drafted = spec::Source::proposer;
@@ -100,17 +94,15 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
                 drafts.erase(past, drafts.end());
             }
             if (!on_device) k = std::min(k, drafts.size());
-            if (!on_device && k > pass_drafts) rest.assign(drafts.begin() + (std::ptrdiff_t)pass_drafts, drafts.begin() + (std::ptrdiff_t)k);
-            k = std::min(k, pass_drafts);
-            priced = priced && k && rest.empty();
+            k = on_device ? std::min(k, pass_drafts) : long_draft.split(drafts, k, pass_drafts);
+            priced = priced && k && !long_draft.pending();
             if (!on_device) round_start_ms = drafting->policy.now_ms();
         }
         const size_t start = (size_t)model.n_tokens();
         // On the device the verify is queued behind the chain before the host reads the drafts, of which it keeps those inside the vocabulary.
         if (!k || !(on_device ? model.draft_verify(y, k, drafts, argmax) : model.mark())) {
             if (drafting) {
-                chain_end();
-                rest.clear();
+                long_draft.end(drafting->record);
                 drafting->record.stepped();
             }
             const bool timed = drafting && !k && (chained || !chain);
@@ -153,17 +145,8 @@ inline std::vector<uint32_t> generate(infer::Model& model, bpe::Tokenizer& tok,
                                              tok.eos_id, gen, rng, [&](uint32_t id) { return going = take(id); });
         // y and the drafts its picks equalled were fed; a last pick the reply ends on is not kept even where the verify fed it as its draft.
         model.retract(start + a.rows);
-        chain_kept += a.rows - 1;
-        chain_fed += k;
         y = a.last;
-        // Every draft kept and the pick the rest's first: the next pass verifies the rest after it.
-        if (going && a.rows == k + 1 && !rest.empty() && rest.front() == y) {
-            rest.erase(rest.begin());
-            ++chain_kept, ++chain_fed;
-        } else {
-            rest.clear();
-        }
-        if (rest.empty()) chain_end();
+        long_draft.verified(drafting->record, a.rows, k, y, going);
         drafting->policy.stepped(a.rows);
         if (priced) {
             const double elapsed = drafting->policy.now_ms() - round_start_ms;

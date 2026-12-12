@@ -858,8 +858,7 @@ struct Drafts {
 };
 
 // --drafter and --draft-max, which generate, chat and serve take; true when `f` is one of them.
-// serve verifies a reply's drafts in one pass, so it takes at most a pass's drafts, where generate and chat verify a longer draft over several.
-bool drafts_flag(int argc, char** argv, int& i, const std::string& a, std::string_view f, Drafts& drafts, bool server = false) {
+bool drafts_flag(int argc, char** argv, int& i, const std::string& a, std::string_view f, Drafts& drafts) {
     if (f == "--drafter") {
         const auto sources = drafter_sources(flag_value(argc, argv, i, a));
         drafts.embedded = false;
@@ -879,7 +878,7 @@ bool drafts_flag(int argc, char** argv, int& i, const std::string& a, std::strin
         return true;
     }
     if (f == "--draft-max") {
-        drafts.draft_max = (size_t)int_arg(argc, argv, i, a, 1, server ? (int)infer::spec::kVerifyRows - 1 : infer::spec::kMaxDrafts);
+        drafts.draft_max = (size_t)int_arg(argc, argv, i, a, 1, infer::spec::kMaxDrafts);
         return true;
     }
     return false;
@@ -1990,8 +1989,8 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          tokens that followed the last ones earlier), embedded (the MTP block the\n"
             << "                          file carries) or a file of MTP blocks beside the model. One that runs a\n"
             << "                          model comes last: embedded alone, or lookup,embedded (default: off)\n"
-            << "  --draft-max N           Most drafted tokens checked in a pass, 1 to " << infer::spec::kVerifyRows - 1
-            << " (default: " << Drafts{}.draft_max << "); needs --drafter\n"
+            << "  --draft-max N           Most drafted tokens a draft holds, checked up to " << infer::spec::kVerifyRows - 1 << " a pass, 1 to "
+            << infer::spec::kMaxDrafts << " (default: " << Drafts{}.draft_max << "); needs --drafter\n"
             << "\nImages (on the chat routes, as image_url parts holding data: URLs of PNG or JPEG):\n"
             << "  --mmproj PATH           Vision encoder file of the model's images\n"
             << "  --image-max-tokens N    Most tokens of a resized image, 4k = 4096 (default: the encoder's)\n"
@@ -2362,7 +2361,7 @@ int main(int argc, char** argv) {
                 else if (f == "--mmproj") images.mmproj = nonempty_value(argc, argv, i, a, "a path");
                 else if (f == "--image-max-tokens") images.max_tokens = count_arg<uint64_t>(argc, argv, i, a, 1);
                 else if (f == "--chat-template-file") exec.chat_template_file = nonempty_value(argc, argv, i, a, "a path");
-                else if (drafts_flag(argc, argv, i, a, f, drafts, true)) {}
+                else if (drafts_flag(argc, argv, i, a, f, drafts)) {}
                 else if (exec_flag(argc, argv, i, exec, false)) {}
                 else throw UsageError("unknown flag: " + a);
                 given.take(a, i > at);

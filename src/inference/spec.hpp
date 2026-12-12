@@ -409,6 +409,51 @@ inline size_t lookup_first(Record& r, size_t draft_max, size_t tokens_left, size
     return out.size();
 }
 
+// A draft longer than a pass verifies, taken in passes of `pass` drafts (docs/src/inference-spec.md): the next pass takes the rest only where the one before kept every draft and its last pick is the rest's first.
+// The passes of one draft count as one verify in its record, which takes it once the draft ends.
+class LongDraft {
+public:
+    // The drafts and kept of one draft's passes once it has ended, none fed while it goes on.
+    struct Ended {
+        size_t kept = 0, fed = 0;
+    };
+    bool pending() const { return !rest_.empty(); }
+    // The rest into `drafts`, which the next pass verifies.
+    void resume(std::vector<uint32_t>& drafts) {
+        drafts.swap(rest_);
+        rest_.clear();
+    }
+    // The drafts this pass takes of the first `k` of `drafts`, at most `pass`, the others held as the rest.
+    size_t split(const std::vector<uint32_t>& drafts, size_t k, size_t pass) {
+        if (k > pass) rest_.assign(drafts.begin() + (std::ptrdiff_t)pass, drafts.begin() + (std::ptrdiff_t)k);
+        return std::min(k, pass);
+    }
+    // A pass that fed `k` drafts and gave `rows` picks, `y` the last, with the reply `going` on after it: the rest goes on where it may, and the draft ends otherwise.
+    Ended verified(Record& r, size_t rows, size_t k, uint32_t y, bool going) {
+        kept_ += rows - 1;
+        fed_ += k;
+        if (going && rows == k + 1 && !rest_.empty() && rest_.front() == y) {
+            rest_.erase(rest_.begin());
+            ++kept_, ++fed_;
+        } else {
+            rest_.clear();
+        }
+        return rest_.empty() ? end(r) : Ended{};
+    }
+    // The draft ended, its rest dropped, and its passes recorded as one verify.
+    Ended end(Record& r) {
+        const Ended e{kept_, fed_};
+        if (fed_) r.verified(kept_, fed_);
+        kept_ = fed_ = 0;
+        rest_.clear();
+        return e;
+    }
+
+private:
+    std::vector<uint32_t> rest_;
+    size_t kept_ = 0, fed_ = 0;
+};
+
 // What a pass of generated rows costs, `base_ms` and `row_ms` a row, and a step of the drafter's chains, which run before the pass, `step_ms` and `step_row_ms` a chain.
 // The pass's part is unknown until passes of different rows have been measured (PassTimes), `seen_rows` being their rows, and `rows_ms[r]` is r rows' price from the server's price table in server time, 0 where it has none (pass_ms).
 struct PassCost {

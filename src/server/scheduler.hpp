@@ -264,6 +264,7 @@ private:
     infer::spec::Record record_;
     std::vector<uint32_t> own_draft_;
     std::vector<uint32_t> verify_;
+    infer::spec::LongDraft long_draft_;   // its draft longer than a pass verifies, whose rest a later pass takes
     // The drafts its chain on the head stage's thread gave for its history at length chained_at_, which its next pass verifies (Scheduler::propose).
     std::vector<uint32_t> chained_;
     size_t chained_at_ = SIZE_MAX;
@@ -363,7 +364,7 @@ public:
               size_t ctx_size = 0, infer::spec::DraftPolicy::Clock draft_clock = {})
         : model_(model), tok_(tok), max_seqs_(max_seqs), ubatch_(model.prefill_batch()), max_queue_(max_queue), limit_(request_limit(model, ctx_size)), timed_(timed), host_cap_(host_bytes),
           wait_bound_(std::chrono::duration_cast<Clock::duration>(disk.wait ? *disk.wait : std::chrono::milliseconds(kWaitBound))), read_wait_(disk.read_wait), recompute_row_ms_(disk.recompute_row_ms),
-          proposer_(draft_max ? proposer : nullptr), draft_max_(proposer ? std::min(draft_max, (model.mark_rows() ? model.mark_rows() : infer::spec::kVerifyRows) - 1) : 0), draft_rows_(draft_rows(max_seqs, draft_max_)), priced_(priced), policy_(priced, std::move(draft_clock)), pools_(pools_of(model)),
+          proposer_(draft_max ? proposer : nullptr), draft_max_(proposer ? draft_max : 0), pass_drafts_(std::min(draft_max_, (model.mark_rows() ? model.mark_rows() : infer::spec::kVerifyRows) - 1)), draft_rows_(draft_rows(max_seqs, pass_drafts_)), priced_(priced), policy_(priced, std::move(draft_clock)), pools_(pools_of(model)),
           samplers_(std::min<size_t>(kSamplers, (size_t)core::automatic_threads() - 1)) {
         if (model_.keeps_state() && max_seqs_ > model_.state_slots())
             throw std::logic_error("server: " + std::to_string(max_seqs_) + " requests at once need as many recurrent state slots, and the model holds " +
@@ -378,7 +379,7 @@ public:
         // A pass carries at most draft_rows draft rows beside a row a decoding request and a ubatch of prompt rows, each draft row wanting its logits.
         const size_t drafts = draft_rows_;
         for (;; --p) {
-            logit_rows_ = logit_rows(p, logits_a_pass(max_seqs_, draft_max_));
+            logit_rows_ = logit_rows(p, logits_a_pass(max_seqs_, pass_drafts_));
             try {
                 // Above one pass in flight the replies' passes get a scratch set of their own, so a stage records one between the groups of a chunk's (docs/SERVER.md, The round).
                 model_.reserve_passes(ctx_, p, ubatch_ + max_seqs_ + drafts, logit_rows_.size, p > 1 ? max_seqs_ + drafts : 0);
@@ -1845,7 +1846,7 @@ private:
         }
         const size_t columns = model_.decode_columns();
         size_t free = columns > decoders ? columns - decoders : 0;
-        if (decoders == 1) free = std::max(free, draft_max_);
+        if (decoders == 1) free = std::max(free, pass_drafts_);
         size_t flying = 0;
         for (const Slot& s : slots_)
             if (s.live)
@@ -1880,7 +1881,28 @@ private:
             r->verify_.assign(1, r->last_id_);
             r->verify_.insert(r->verify_.end(), d.begin(), d.begin() + (std::ptrdiff_t)k);
         }
+        // A request whose last pass kept every draft of one longer than a pass verifies takes its rest, within the columns and a free mark, and asks for none; elsewhere the draft ends.
+        for (const auto& r : rs) {
+            if (!r->long_draft_.pending() || std::find(landed_.begin(), landed_.end(), r.get()) != landed_.end()) continue;
+            std::vector<uint32_t>& d = r->own_draft_;
+            r->long_draft_.resume(d);
+            const size_t at = r->seq_.length(), room = std::min(reserved_tokens(*r), token_limit());
+            const size_t left = (size_t)r->params_.max_tokens - r->gen_.size(), positions = room > at ? room - at : 0;
+            static const infer::spec::Acceptance fresh;
+            const size_t k = r->job_ || !model_.can_draft(r->seq_) ? 0 : infer::spec::draft_length(d.size(), left, positions, d.size(), SIZE_MAX, fresh);
+            if (!k || !columns || !model_.mark(r->seq_)) {
+                drafted(*r, r->long_draft_.end(r->record_));
+                continue;
+            }
+            const size_t now = r->long_draft_.split(d, k, std::min(columns, pass_drafts_));
+            columns -= now;
+            r->verify_.assign(1, r->last_id_);
+            r->verify_.insert(r->verify_.end(), d.begin(), d.begin() + (std::ptrdiff_t)now);
+            landed_.push_back(r.get());
+        }
         const bool first = proposer_->after_lookup();
+        // A draft longer than a pass verifies is asked for only on the host and where the pass has the columns of a whole pass for it.
+        const size_t reach = columns >= pass_drafts_ ? draft_max_ : columns;
         for (const auto& r : rs) {
             // A request resumed by a fork of its whole history decodes before any pass has fed its sequence, and drafts from the pass after (Model::can_draft).
             if (r->job_ || !model_.can_draft(r->seq_)) continue;
@@ -1897,9 +1919,11 @@ private:
                 history.assign(r->prompt_.begin(), r->prompt_.end());
                 history.insert(history.end(), r->gen_.begin(), r->gen_.end());
                 asks_[askers_.size()].images = model_.image_rows(r->seq_);
-                k = infer::spec::lookup_first(record, draft_max_, left, positions, columns, history, r->own_draft_, asks_[askers_.size()].images);
+                k = infer::spec::lookup_first(record, draft_max_, left, positions, reach, history, r->own_draft_, asks_[askers_.size()].images);
             }
-            if (!k) k = proposer_->fit(infer::spec::draft_length(draft_max_, left, positions, columns, proposer_->block(), record.proposer), positions);
+            if (!k)
+                k = proposer_->fit(infer::spec::draft_length(draft_max_, left, positions, proposer_->on_device() ? std::min(columns, pass_drafts_) : reach, proposer_->block(), record.proposer),
+                                   positions);
             if (!k) continue;
             // The server's record of a history bucket starts from a shorter one's as the request's does (spec::Record::seed).
             if (record.drafted == Source::lookup) {
@@ -1942,8 +1966,9 @@ private:
         size_t free_marks = marks;
         for (const size_t i : order_) {
             if (!takes_[i]) continue;
-            takes_[i] = free_marks ? std::min(takes_[i], columns) : 0;
-            columns -= takes_[i];
+            const size_t now = std::min({takes_[i], columns, pass_drafts_});
+            takes_[i] = !free_marks ? 0 : now < pass_drafts_ ? now : takes_[i];
+            columns -= std::min(takes_[i], pass_drafts_);
             free_marks -= takes_[i] ? 1 : 0;
         }
         // A chain's asks take its longest ask's rows (Model::draft_begin), so an ask whose room cannot hold them sits the chain out and decodes.
@@ -1952,7 +1977,7 @@ private:
             if (chained_[i]) longest = std::max(longest, takes_[i]);
         for (size_t i = 0; i < askers_.size(); ++i)
             if (chained_[i] && takes_[i] && proposer_->fit(longest, rooms_[i]) < longest) {
-                columns += takes_[i];
+                columns += std::min(takes_[i], pass_drafts_);
                 takes_[i] = 0;
             }
         // The requests that draft: `asked_[i]` is request i's place among the proposer's asks, or none for a draft of its own history.
@@ -2003,7 +2028,7 @@ private:
             }
             const double chain = ms_since(start);
             const double policy_chain = policy_.has_clock() ? policy_.now_ms() - start_ms : chain;
-            if (!failed && !queued) policy_.observe(0, steps, chains, policy_chain);
+            if (!failed && !queued && steps <= pass_drafts_) policy_.observe(0, steps, chains, policy_chain);
             round_.drafting_ms += chain;
             formed_chains_ms_ += chain;
             retirement_.chain_ms += policy_chain;
@@ -2017,8 +2042,9 @@ private:
             const size_t k = std::min(takes_[i], (size_t)(past - d.begin()));
             // A mark is the model's bookkeeping and waits on no device but the history's own tickets, so it needs no hold of the recorders.
             if (!k || !model_.mark(r.seq_)) continue;
+            const size_t now = r.long_draft_.split(d, k, pass_drafts_);
             r.verify_.assign(1, r.last_id_);
-            r.verify_.insert(r.verify_.end(), d.begin(), d.begin() + (std::ptrdiff_t)k);
+            r.verify_.insert(r.verify_.end(), d.begin(), d.begin() + (std::ptrdiff_t)now);
         }
     }
 
@@ -2039,8 +2065,9 @@ private:
             Request& r = *f.members[e];
             if (r.verify_.empty()) continue;
             size_t keep = f.from[e] + 1;
+            bool drawn = false;
             for (const Draw& d : draws_)
-                if (d.r == &r) keep = f.from[e] + d.sampled;
+                if (d.r == &r) keep = f.from[e] + d.sampled, drawn = true;
             const size_t k_drafts = r.verify_.size() - 1;
             r.verify_.clear();
             try {
@@ -2052,8 +2079,8 @@ private:
                 r.error_pending_ = ex.what();
                 continue;
             }
-            std::lock_guard<std::mutex> lk(m_);
-            tally_.at(r.record_.drafted, r.record_.bucket).verified(keep - f.from[e] - 1, k_drafts);
+            // A drawn verify's drafts went to the tally as their draft ended (step); one with no draw ends its draft here.
+            if (!drawn) drafted(r, r.long_draft_.end(r.record_), k_drafts);
         }
         if (timed_) round_.settling_ms += ms_since(start);
     }
@@ -2750,6 +2777,16 @@ private:
         else d.sampled = infer::accept_ids([&](size_t j) { return d.ids[j]; }, [&](size_t j) { return d.reads[j]; }, w, drafts, k, r.params_, tok_.eos_id, r.gen_, r.rng_, pick).rows;
     }
 
+    // A draft of request r that ended, its passes' drafts fed and kept counted as one verify, or `unread` drafts of a verify that gave no picks, none kept.
+    void drafted(Request& r, infer::spec::LongDraft::Ended e, size_t unread = 0) {
+        if (!e.fed && !unread) return;
+        if (e.fed) ++r.verifies_, r.drafted_ += e.fed, r.kept_ += e.kept;
+        std::lock_guard<std::mutex> lk(m_);
+        infer::spec::Acceptance& a = tally_.at(r.record_.drafted, r.record_.bucket);
+        if (e.fed) a.verified(e.kept, e.fed);
+        if (unread) a.verified(0, unread);
+    }
+
     // A draw's tokens on the scheduler thread, pushed to the channel in order, the last its next decode feeds; a request that ends is finished after the pass, once every entry's logits have been read.
     void step(Draw& d) {
         Request& r = *d.r;
@@ -2777,12 +2814,10 @@ private:
         ++r.steps_taken_;
         if (!proposer_) return;
         if (r.verify_.empty()) {
+            drafted(r, r.long_draft_.end(r.record_));
             r.record_.stepped();
         } else {
-            r.record_.verified(d.sampled - 1, r.verify_.size() - 1);
-            ++r.verifies_;
-            r.drafted_ += r.verify_.size() - 1;
-            r.kept_ += d.sampled - 1;
+            drafted(r, r.long_draft_.verified(r.record_, d.sampled, r.verify_.size() - 1, r.last_id_, r.finish_pending_.empty()));
         }
     }
 
@@ -2909,7 +2944,8 @@ private:
     const Clock::time_point epoch_ = Clock::now();   // the stages' clocks count from here
     std::vector<char> plain_;             // per stage, whether it has a thread of its own (Recorder)
     infer::spec::Proposer* const proposer_;   // none drafts nothing
-    const size_t draft_max_;             // the most drafts a pass verifies for a request, at most the model's mark rows less one
+    const size_t draft_max_;             // the most drafts of one draft of a request, verified over passes where it is longer than one takes
+    const size_t pass_drafts_;           // the most drafts a pass verifies for a request, at most the model's mark rows less one
     const size_t draft_rows_;             // the draft rows a pass reserves (draft_rows)
     const bool priced_;
     std::vector<infer::spec::Proposer::Ask> asks_;   // the drafts being proposed, the first of them in use

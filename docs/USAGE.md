@@ -905,7 +905,7 @@ The server-only flags accepted by `llmx serve` are listed below. Each row gives 
 | Prefix reuse | `--state-checkpoints N` | fitted, up to `--max-seqs` | At least 0; saved recurrent states for follow-up turns; 0 disables them; above 0 refused on a model without recurrent layers |
 | Context | `--context-overflow HOW` | `refuse` | `refuse` returns 413; `shift` drops oldest turns when a prompt does not fit, and again as an uncapped reply reaches the limit |
 | Speculative decoding | `--drafter D` | `off` | `off`, `lookup`, `embedded` (the model's MTP block), a drafter file with MTP blocks, or comma-separated sources with a model drafter last |
-| Speculative decoding | `--draft-max N` | `3` | From 1 to 63; maximum drafts checked in a pass; refused without a drafter |
+| Speculative decoding | `--draft-max N` | `3` | most drafts a draft holds, verified up to 63 a pass, or fewer where the model's rings hold fewer rows of headroom, 1 to 1023, as `generate` takes it; refused without a drafter |
 | Images | `--mmproj PATH` | (none) | Vision encoder file beside the model; the chat routes then read `image_url` parts |
 | Images | `--image-max-tokens N` | the encoder's | At least 1, k or m suffix; most tokens of a resized image; needs `--mmproj` |
 | Chat | `--chat-template-file PATH` | the model's | Chat template file that replaces the model's own on every route (Chat template file, above) |

@@ -1,5 +1,31 @@
 # llmx - Development Status
 
+## serve --draft-max up to 1023 (2026-12-11, branch fix/serve-draft-max on main 2383d111d)
+
+- **Goal:** one path for every entry point: `serve` takes `--draft-max` 1 to 1023 like `generate` and `chat`, carrying a draft longer than a pass verifies over successive passes through one owner shared with `generate`.
+- **Done:** `spec::LongDraft` holds a long draft's rest, and `generate` uses it in place of its own copy; the scheduler keeps `draft_max_` as given and verifies at most `pass_drafts_` (63, or the mark's rows less one) a pass, a request whose pass kept every draft taking its rest in the next pass; the passes of one draft count as one verify in the record and the tally; the CLI's serve cap of 63 is gone.
+  Failing tests first: `tests/cli.py` (serve refuses 1024 as generate does), `server-spec`'s long-draft case and the `server` component's `check_long_lookup` on Qwen3-0.6B.
+  Gates on the change at 6baf39448 (source as landing; the squash changes only history and this record):
+  CTest on a CPU build on the build host passes 97 of 97, `server-resume-device` skipped for want of a device; the long-draft case of `server-spec` passes on the CPU and on Windows.
+  The CPU suite passes every component but `docs`, which read the job's own logs beside the tree and passes on the clean tree, and five that need numpy, which the build image lacks (`reference-generator`, `raw-blocks`, `deepseek4`, `tensor-split`, `drafters`) and which run again in an image with numpy.
+  `check_long_lookup` on Qwen3-0.6B Q8_0 feeds drafts to position 112 on the CPU and on one MI50 (`--device vulkan:0 --only server`, renderD136, PASS).
+  `generate` on Qwen3-0.6B Q8_0 on the CPU, greedy, 512 tokens, with `--drafter lookup` at `--draft-max` 3, 63 and 1023 on a copying prompt and on "The capital of France is", prints the same text on main 2383d111d and on the change, and the copying prompt's text is the one it gives without drafts.
+- **Numpy components:** the five that need numpy (`reference-generator`, `raw-blocks`, `deepseek4`, `tensor-split`, `drafters`) pass in an image with numpy.
+- **Timing** (Qwen4-35B-A3B Q8_0, two MI50s renderD134+135, `--tensor-width 2 --dtype int8 --lookup-storage device --drafter lookup`, `serve --host-cache-bytes 0 --max-seqs 4`, 3 rotated rounds, medians; main 2383d111d is `0.3.0+g2383d111df39`, the change at 6baf39448 is `0.3.0+g6baf394486ff`; the first column is the copy prompt's decode over 384 tokens, the others the standard prompts' decode, tok/s):
+
+  | arm | copy prompt decode | c1 p1503 | c1 p2048 | c4 p1503 | c4 p2048 |
+  |---|---|---|---|---|---|
+  | main, draft-max 63 | 614.4 | 122.3 | 114.6 | 83.8 | 68.4 |
+  | change, draft-max 63 | 689.6 | 123.3 | 113.7 | 83.5 | 68.3 |
+  | change, draft-max 127 | 636.8 | 123.6 | 116.0 | 83.3 | 68.1 |
+  | change, draft-max 1023 | 586.9 | 122.4 | 114.2 | 83.6 | 73.0 |
+
+  At 63 the change is level with main: the standard prompts are within -0.8% to +0.8%, inside the code layout band, and the copy prompt's rounds (main 614.4, 665.4, 607.2; change 713.8, 689.6, 603.9) spread wider than the arms differ.
+  Draft-max 127 and 1023 show no gain over 63 on the copy prompt here (636.8 and 586.9 against 689.6, rounds spread 526 to 713), so the longer cap is supported and not faster on this workload; c4 p2048 at 1023 reads 73.0 against 68.3 with rounds 67.3, 73.0 and 73.2.
+- **Left:** nothing for this branch; whether a longer draft pays on a prompt that copies longer than this one is a separate measurement.
+- **Gotchas:** a long draft is asked for only from a proposer on the host (lookup, a history draft) and only where the pass has a whole pass's columns for it, so with several decoders it seldom happens; a proposer on the device drafts at most a pass.
+  The request's live counters `verifies`, `drafted` and `kept` count per draft now, not per pass, which leaves them unchanged at `--draft-max` 63 and below.
+
 ## R9700 layer split reads its prompt in passes of 1024 rows (2026-12-11, branch perf/r9700-ls-pipeline-rows on perf/r9700-ls-rows 067264d13; open)
 
 - **Goal:** a layer split of R9700s, which runs its prompt through its stages as a pipeline, reads it in the smaller passes that measured faster there, without changing the MI50's splits, where they measured slower.

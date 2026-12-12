@@ -2444,6 +2444,72 @@ void preferred_chunk_fitted() {
     checked += 12;
 }
 
+// A device that caches experts in slots (--expert-cache, a routing profile) and where `wide` prefers a prompt chunk above the default.
+struct CachingDevice : SizedDevice {
+    bool wide = false;
+    bool caches_experts() const override { return true; }
+    size_t prompt_rows(size_t, size_t) const override { return wide ? 2048 : 0; }
+};
+
+// Under an expert cache a request naming no chunk takes the widest of 2048, 1024 and 512 rows its devices hold, a server's with an automatic budget too, and is placed wherever a named 512 is.
+void cached_chunk_fitted() {
+    const auto moe = tiny_qwen_moe(2, 2 * 128, true);
+    const infer::ModelWeights views = infer::gguf_weights(moe);
+    const infer::ModelPlan plan = infer::plan_model(views);
+    infer::PlacementRequest request;
+    request.names = {"device"};
+    request.cpu_moe = -1;
+    request.expert_cache = size_t(1) << 28;
+    const auto devices = [](size_t room, bool wide) {
+        auto device = std::make_shared<CachingDevice>();
+        device->room = room;
+        device->wide = wide;
+        device->copying = true;   // a card: its slots are allocated beside the weights it copies
+        device->set_threads(1);
+        return std::vector<backend::BackendPtr>{device};
+    };
+    const auto place = [&](size_t room, bool wide, int ubatch, bool server) {
+        infer::PlacementRequest r = request;
+        r.ubatch = ubatch;
+        if (server) r.slots = 2, r.decode_rows = 2, r.kv_auto = true;
+        return infer::plan_placement(views, devices(room, wide), r, infer::ModelOptions{}, {}, false, std::nullopt);
+    };
+    // The least room the split holds the whole budget in at a chunk, each cached layer's first slot beside it.
+    const auto least = [&](int ubatch) {
+        infer::PlacementRequest r = request;
+        r.ubatch = ubatch;
+        infer::Footprint fp = infer::fit_footprint(views, infer::device_held_plan(plan, r), infer::ModelOptions{}, r);
+        infer::reserve_slot(fp, views, plan, r);
+        size_t lo = 1, hi = size_t(1) << 34;
+        while (hi - lo > 1) {
+            const size_t mid = lo + (hi - lo) / 2;
+            bool holds = true;
+            try {
+                infer::split_layers(fp, infer::budgets_for(devices(mid, false), request.names), infer::fitted_rows(r));
+            } catch (const std::runtime_error&) {
+                holds = false;
+            }
+            (holds ? hi : lo) = mid;
+        }
+        return hi;
+    };
+    const size_t at512 = least(512), at1024 = least(1024), at2048 = least(2048);
+    require(at512 < at1024 && at1024 < at2048, "the fixture's chunks take the same room, so the cases below prove nothing");
+    const struct { int rows; size_t room; } cases[] = {{512, at512 + (at1024 - at512) / 2}, {1024, at1024 + (at2048 - at1024) / 2}, {2048, at2048 + (at2048 - at1024) / 2}};
+    const auto chunk = [](const infer::PlannedModel& placed) { return placed.ubatch > 0 ? placed.ubatch : infer::kDefaultUbatch; };
+    for (const auto& c : cases)
+        for (const bool wide : {false, true}) {
+            const std::string at = "an expert cache in room for " + std::to_string(c.rows) + " rows a pass, its device preferring " + (wide ? "2048" : "none");
+            const infer::PlannedModel named = place(c.room, wide, c.rows, false), chosen = place(c.room, wide, 0, false);
+            require(infer::kv_tokens(named.architecture, named.options) == 256, (at + ": the named chunk does not hold the whole budget, so the case proves nothing").c_str());
+            require(chunk(chosen) == c.rows, (at + ", takes " + std::to_string(chunk(chosen))).c_str());
+            require(infer::kv_tokens(chosen.architecture, chosen.options) == 256, (at + ": the chosen chunk cost KV tokens").c_str());
+        }
+    require(chunk(place(size_t(1) << 30, false, 0, true)) == 2048, "a server's expert cache with room did not take its wide chunk");
+    require(chunk(place(at512 + (at1024 - at512) / 2, false, 0, true)) == 512, "a server's expert cache without room for a wider chunk did not take the default");
+    ++checked;
+}
+
 // A group takes the chunk its members prefer at its width and a layer split the one they prefer alone, or as a stage where they prefer one there.
 // A group that holds its budget at the narrower chunk but not the wider keeps the narrower, not the default.
 void group_chunk_fitted() {
@@ -4603,7 +4669,7 @@ int main() {
     try {
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
         std::vector<std::future<void>> waiting;
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_leaves_hot_experts, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_leaves_hot_experts, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         routed_cut_floor();

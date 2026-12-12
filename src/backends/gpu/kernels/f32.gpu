@@ -6462,36 +6462,30 @@ extern "C" __global__ void llmx_moe_combine4_shared(float* y, const float* part,
                                                     unsigned long long rows, unsigned long long n, unsigned k,
                                                     const float* y0, unsigned long long y0_stride) {
     const unsigned nn = (unsigned)n, q = blockIdx.x * kThreads + threadIdx.x;
-    if ((unsigned long long)q * 4 >= rows * n) return;
-    const unsigned r = q * 4 / nn, o = q * 4 - r * nn;
-    float4 s = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    if ((unsigned long long)q >= rows * n) return;
+    const unsigned r = q / nn, o = q - r * nn;
+    float s = 0.0f;
     unsigned j = 0;
     for (; j + 8 <= k; j += 8) {
         unsigned id[8];
-        float w[8];
-        float4 p[8];
+        float w[8], p[8];
 #pragma unroll
         for (unsigned u = 0; u < 8; ++u) id[u] = ids[r * k + j + u], w[u] = weights[r * k + j + u];
 #pragma unroll
-        for (unsigned u = 0; u < 8; ++u) p[u] = id[u] != kNoExpert ? *(const float4*)(part + (r * k + j + u) * nn + o) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+        for (unsigned u = 0; u < 8; ++u) p[u] = id[u] != kNoExpert ? part[(unsigned long long)(r * k + j + u) * nn + o] : 0.0f;
 #pragma unroll
         for (unsigned u = 0; u < 8; ++u)
             if (id[u] != kNoExpert) {
-                const float4 product = make_float4(w[u] * p[u].x, w[u] * p[u].y, w[u] * p[u].z, w[u] * p[u].w);
-                s = j + u == 0 ? product : make_float4(s.x + product.x, s.y + product.y, s.z + product.z, s.w + product.w);
+                const float product = w[u] * p[u];
+                s = j + u == 0 ? product : s + product;
             }
     }
     for (; j < k; ++j)
         if (ids[r * k + j] != kNoExpert) {
-            const float w = weights[r * k + j];
-            const float4 p = *(const float4*)(part + (r * k + j) * nn + o);
-            const float4 product = make_float4(w * p.x, w * p.y, w * p.z, w * p.w);
-            s = j == 0 ? product : make_float4(s.x + product.x, s.y + product.y, s.z + product.z, s.w + product.w);
+            const float product = weights[r * k + j] * part[(unsigned long long)(r * k + j) * nn + o];
+            s = j == 0 ? product : s + product;
         }
-    const float4 b = *(const float4*)(y0 + (unsigned long long)r * y0_stride + o);
-    const float4 sh = *(const float4*)(sh_out + (unsigned long long)r * nn + o);
-    const float4 c = make_float4(b.x + s.x, b.y + s.y, b.z + s.z, b.w + s.w);
-    *(float4*)(y + (unsigned long long)q * 4) = make_float4(c.x + sh.x, c.y + sh.y, c.z + sh.z, c.w + sh.w);
+    y[q] = (y0[(unsigned long long)r * y0_stride + o] + s) + sh_out[(unsigned long long)r * nn + o];
 }
 
 // A grouped routed call's groups in the Vulkan grouping, a block an expert, the layout of `tab` in docs/src/backends-gpu.md, Kernel notes.
@@ -6565,13 +6559,19 @@ extern "C" __global__ void llmx_moe_group(const unsigned* ids, unsigned* tab, un
 // The indexer (backend.hpp, select_kv and pool_kv), Vulkan's design (kv_index_pool.comp, kv_index_scores_tile.comp, kv_index_select.comp and kv_index_select_wide.comp at 424ea29f3) with the CPU's order where one value is formed.
 // A view's auxiliary blocks hold, each of block_floats, its tokens' raw rows (rows_floats) and then a pooled row a complete group.
 
-// A block a complete group first + blockIdx.x from position `skip` (KVView::first): its raw rows summed times 1 / compression, RMS-normed against w, its first 2 * half values rotated, into its pooled row.
-// With `streams` positions a group (GroupPositions) a pair turns at the one its stream names, counted from group `base`, else at the group's first token; the row sits in the slot its last token falls in (pooled_slot).
-extern "C" __global__ void llmx_kv_index_pool(float* aux, const float* w, const float* cs, const float* sn, const int* blocks, const unsigned* gpos, const unsigned char* of,
-                                              unsigned first, unsigned base, unsigned dim, unsigned half, unsigned compression, unsigned bt, unsigned long long block_floats,
-                                              unsigned rows_floats, float eps, unsigned streams, unsigned skip) {
+// A block a complete group of a view of `table` (GpuBackend::pool_views), counted from the view's first held position: its raw rows summed times 1 / compression, RMS-normed against w, its first 2 * half values rotated, into its pooled row.
+// With `streams` positions a group (GroupPositions) a pair turns at the one its stream names, counted from the view's first new group, else at the group's first token; the row sits in the slot its last token falls in (pooled_slot).
+extern "C" __global__ void llmx_kv_index_pool(float* aux, const float* w, const float* cs, const float* sn, const int* all_blocks, const unsigned* all_gpos, const unsigned char* of,
+                                              const unsigned* table, unsigned n_views, unsigned dim, unsigned half, unsigned compression, unsigned bt, unsigned long long block_floats,
+                                              unsigned rows_floats, float eps, unsigned streams) {
     __shared__ float lds[kThreads], vals[kThreads];
-    const unsigned g = first + blockIdx.x, t = threadIdx.x, start = skip + g * compression, slot = (start + compression - 1u) / compression * compression;
+    unsigned v_at = 0;
+    while (v_at + 1u < n_views && blockIdx.x >= table[5u * v_at]) ++v_at;
+    const unsigned* view = table + 5u * v_at;
+    const unsigned nth = blockIdx.x - (v_at ? view[-5] : 0u), g = view[3] + nth, skip = view[4];
+    const int* blocks = all_blocks + view[1];
+    const unsigned* gpos = all_gpos + view[2];
+    const unsigned t = threadIdx.x, start = skip + g * compression, slot = (start + compression - 1u) / compression * compression;
     float v = 0.0f;
     if (t < dim) {
         for (unsigned i = 0; i < compression; ++i) {
@@ -6588,7 +6588,7 @@ extern "C" __global__ void llmx_kv_index_pool(float* aux, const float* w, const 
     float out = n;
     if (t < 2u * half) {
         const unsigned i = t < half ? t : t - half;
-        const unsigned at = streams == 0u ? start : gpos[(unsigned long long)(g - base) * streams + (streams > 1u ? of[i] : 0u)];
+        const unsigned at = streams == 0u ? start : gpos[(unsigned long long)nth * streams + (streams > 1u ? of[i] : 0u)];
         const unsigned long long ri = (unsigned long long)at * half + i;
         const float c = cs[ri], s = sn[ri], a = vals[i], b = vals[i + half];
         out = t < half ? a * c - b * s : b * c + a * s;

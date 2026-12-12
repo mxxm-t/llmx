@@ -1,5 +1,15 @@
 # llmx - Development Status
 
+## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, its remainder on land/stack187)
+
+- **Goal:** fewer and fuller launches a parallel decode pass of Qwen4 on ROCm and CUDA.
+- **Done:** `GpuBackend::pool_views` pools the groups every view's rows complete in one `llmx_kv_index_pool` launch, a block a group, where `pool_view` made one a view.
+  `llmx_moe_combine4_shared` gives one output a thread in place of four, the same sums in the same order.
+  `sparse_attend` counts its splits where it checks that the four-head blocks fill the compute units.
+  The branch's batching of `llmx_kv_index_all` is not here, since branch perf/kv-index-all-batch does it.
+- **Measured by the branch** with its own `llmx_kv_index_all` batching included (Qwen4-35B-A3B Q8_0 at int8, two MI50s, `--tensor-width 2`, 3 rotated rounds against main ec49c9239 and a layout control): `bench` x4 317.38 to 325.73 tok/s (+2.63%, +2.53% over the control), `serve` 2, 4 and 8 requests +1.05, +1.01 and +1.51%, one request -0.13%, the 3072-token prompt level.
+- **Left:** the stack's own timing round.
+
 ## Multi-view sparse KV scoring and selection batching on ROCm and CUDA (2026-12-12, branch perf/select-kv-multiview on main 55ef9fc28)
 
 - **Goal:** cut per-view kernel launch overhead and single-block CU underutilization during multi-sequence long-context sparse decode (`select_kv`) without changing any row's arithmetic or selection order.

@@ -4627,7 +4627,7 @@ public:
                 const Args args(q + at, o + at, kc, vc, tp, fp + lead, ep + lead, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, vp, idp + size_mul(lead, per), stride, shift, ng);
                 // Four heads of a KV head a block, each head its one-head bits (kernels/f32.gpu, sparse_vec_grouped), where the groups fill the compute units, as the Vulkan backend chooses.
                 // 256-wide heads whose split holds at most a block's slots take the phased build, a thread a slot, with the same bits.
-                if (ratio % 4 == 0 && left * size_t(n_head) / 4 >= size_t(dev_.caps.compute_units))
+                if (ratio % 4 == 0 && left * (size_t(n_head) / 4) * size_t(nsplit) >= size_t(dev_.caps.compute_units))
                     launch(head_dim == 256 ? (ids_per <= kThreads ? kSparseVec256G4Phased : kSparseVec256G4) : kSparseVecG4, (unsigned)(left * (n_head / 4) * nsplit), 1, args);
                 else launch(head_dim == 256 ? kSparseVec256 : kSparseVec, (unsigned)(left * n_head * nsplit), 1, args);
                 if (nsplit > 1) {
@@ -4665,7 +4665,7 @@ public:
     void pool_kv(size_t layer, const KVView* views, size_t n_views, const IndexArgs& index, CSlice key_norm, CSlice cos, CSlice sin, const GroupPositions& positions) override {
         if (!n_views) return;
         const IndexCall c = index_call(layer, views, n_views, index, key_norm, cos, sin, positions, false);
-        for (size_t vi = 0; vi < n_views; ++vi) pool_view(c, views[vi], vi, index);
+        pool_views(c, views, n_views, index);
     }
     void select_kv(CSlice query, size_t layer, const KVView* views, size_t n_views, Slice ids, const IndexArgs& index, CSlice key_norm, CSlice cos, CSlice sin,
                    const GroupPositions& positions) override {
@@ -4706,6 +4706,7 @@ public:
         const size_t state_bytes = select_state_bytes(most_slices);
         if (most_slices && (!select_state_ || select_state_->size() < state_bytes)) select_state_ = alloc(state_bytes, Memory::device);
         unsigned* state = most_slices ? (unsigned*)f32(Slice{select_state_.get(), 0}) : nullptr;
+        pool_views(c, views, n_views, index);
         const size_t whole = index.whole();
         std::vector<unsigned> all_rows;
         for (size_t vi = 0; vi < n_views; ++vi) {
@@ -4780,7 +4781,6 @@ public:
         for (size_t vi = 0; vi < n_views; ++vi) {
             const KVView& v = views[vi];
             if (!v.nq) continue;
-            pool_view(c, v, vi, index);
             const size_t count = pooled_groups(v.length + v.nq, v, index.compression);
             const bool wide = count >= dev_.profile.select_wide_from;
             const size_t taken = whole + v.first > v.length ? std::min(v.nq, whole + v.first - v.length) : 0;
@@ -5031,7 +5031,7 @@ public:
             unsigned long long nr = rows, no = nin, y0s = m.zero ? 0 : nin;
             unsigned kk = (unsigned)k;
             const Args cargs(y_ptr, mout, shout, f32(m.weights), ids, nr, no, kk, y0, y0s);
-            launch_step(grouped, kMoeCombine4Shared, (unsigned)((rows * (nin / 4) + kThreads - 1) / kThreads), 1, cargs);
+            launch_step(grouped, kMoeCombine4Shared, (unsigned)((rows * nin + kThreads - 1) / kThreads), 1, cargs);
             record_matrix_path(MatrixPath::block_int8);
             const std::pair<const float*, size_t> written[] = {{f32(m.router.out), rows * ne}, {f32(s.row_gate.out), rows}, {(const float*)ids, entries}, {f32(m.weights), entries},
                                                                {f32(m.gate.out), entries * ff}, {f32(m.up.out), entries * ff}, {f32(s.gate.out), rows * ff}, {f32(s.up.out), rows * ff},
@@ -5762,21 +5762,29 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         t.block_floats = s.auxiliary_block_bytes(layer) / sizeof(float);
         return t;
     }
-    // The groups view vi's rows complete, pooled into their rows of the auxiliary blocks (kernels/f32.gpu, llmx_kv_index_pool).
-    void pool_view(const IndexCall& c, const KVView& v, size_t vi, const IndexArgs& index) {
-        const size_t done = pooled_groups(v.length, v, index.compression), count = pooled_groups(size_add(v.length, v.nq), v, index.compression);
-        if (count <= done) return;
+    // The groups every view's rows complete, pooled into their rows of the auxiliary blocks in one launch, a block a group (kernels/f32.gpu, llmx_kv_index_pool).
+    void pool_views(const IndexCall& c, const KVView* views, size_t n_views, const IndexArgs& index) {
+        std::vector<unsigned> table;   // a view: the launch's groups up to its end, its first block, its first group's position row, its first group and its first held position
+        size_t total = 0;
+        for (size_t vi = 0; vi < n_views; ++vi) {
+            const size_t fresh = new_groups(views[vi], index.compression);
+            if (!fresh) continue;
+            total += fresh;
+            for (size_t word : {total, c.first[vi], c.gpos ? (size_t)c.gpos_at[vi] : size_t(0), pooled_groups(views[vi].length, views[vi], index.compression), views[vi].first}) table.push_back(u32(word));
+        }
+        if (!total) return;
+        const unsigned* tp = (const unsigned*)pass_arg(table.data(), table.size() * sizeof(unsigned));
         float* aux = c.aux;
         const float *w = c.w, *cs = c.cs, *sn = c.sn;
-        const int* blocks = c.blocks + c.first[vi];
-        const unsigned* gpos = c.gpos ? c.gpos + c.gpos_at[vi] : nullptr;
+        const int* blocks = c.blocks;
+        const unsigned* gpos = c.gpos;
         const unsigned char* of = c.of;
-        unsigned first = u32(done), base = u32(done), skip = u32(v.first), dim = u32(index.dim), half = u32(index.rope_dim / 2), compression = u32(index.compression), bt = (unsigned)kBlockTokens;
+        unsigned nv = u32(table.size() / 5), dim = u32(index.dim), half = u32(index.rope_dim / 2), compression = u32(index.compression), bt = (unsigned)kBlockTokens;
         unsigned rows_floats = c.rows_floats, streams = c.streams;
         unsigned long long block_floats = c.block_floats;
         float eps = index.eps;
-        const Args args(aux, w, cs, sn, blocks, gpos, of, first, base, dim, half, compression, bt, block_floats, rows_floats, eps, streams, skip);
-        launch(kKvIndexPool, u32(count - done), 1, args);
+        const Args args(aux, w, cs, sn, blocks, gpos, of, tp, nv, dim, half, compression, bt, block_floats, rows_floats, eps, streams);
+        launch(kKvIndexPool, u32(total), 1, args);
     }
     static constexpr size_t kSelectRows = 16, kSelectSlice = 1024, kSelectRowWords = 5124, kSelectBarWords = 16, kSelectCoopMaxSlices = 32;   // a selection's rows at most and the wide/coop state layout (kernels/f32.gpu)
 

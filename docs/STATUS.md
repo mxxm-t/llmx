@@ -200,6 +200,15 @@
 - **Layer and owner:** `Model::fill_homes` (`model/runtime.hpp`) owns the fill, and the loader calls it after its reads in every mode; no kernel, placement or flag changes.
 - **Test:** `load-progress`'s `experts_checks` fails on main by a crash in its direct load and passes with the change, on Windows.
 - **Gotchas:** a cached layer with a slot for every expert that keeps no state must be filled there too, so a branch that adds one moves its fill into `fill_homes`.
+## One device's expert slots beside a host lookup table (2026-12-12, branch fix/one-device-expert-slots on main ba0aaef70)
+
+- **Goal:** one card that keeps a MoE model's experts in slots uses its whole room, so Qwen4-35B-A3B Q8_0 on one MI50 holds most of its experts on the card ([MOE-OFFLOAD](MOE-OFFLOAD.md), Expert homes).
+- **Layer and owner:** `plan_placement` in `model/place.hpp`, for every backend with an expert cache (ROCm, Vulkan, CUDA); no backend, kernel or flag changes.
+- **Done:** one device without `--layer-shares` takes the split its lookup tables' storage was chosen at, where it made one of its own that counted a table kept in host memory on the device; the lookup tables' fit reserves a slot a cached layer, which `cached_slots` takes back, where the slots went over the device's room by one expert a cached layer; and that fit counts the expert rings in the host's room as the other splits do.
+- **Measured:** Qwen4-35B-A3B Q8_0 at int8 on one MI50, `--cpu-moe --expert-profile`, its lookup table in host memory: 8560 expert slots against main's 2080, with main's ids; a 269-token prompt and 128 generated tokens run at 397 / 69.8 and 318 / 71.3 tok/s in two rounds against main's 13 / 3.5 and 21 / 3.7, and a layout control of the change at 36 / 47.8, 172 / 68.2 and 40 / 11.7, since a miss is read from a disk other work was using.
+  `--ubatch 512` (8880 slots), `--n-cpu-moe 16` and the `moe` component pass on the card.
+- **Test:** `placement`'s `cached_slots_beside_lookup` fails on main, whose slots take more than the device has beside its split.
+- **Gotchas:** without a lookup table nothing changes, and neither does `--n-cpu-moe` without a profile or `--expert-cache`.
 
 ## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; landed with land-20261212b by fast-forward)
 

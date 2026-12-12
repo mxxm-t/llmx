@@ -1361,6 +1361,9 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     if (prefers) request.ubatch = preferred;
     placed.ubatch = request.ubatch;
     placed.kv_cut = kv_tokens(plan, options) < asked;
+    // A device expert cache's rings take host memory beside every split; its slots take what the split leaves each device (cached_slots).
+    const size_t rings = adds_host_for_experts(backends, request) ? expert_rings(weights, plan, request, backends.size()) : 0;
+    const auto split_room = [&] { return host_room ? std::optional<size_t>(*host_room > rings ? *host_room - rings : 0) : std::nullopt; };
     // All choices use the baseline fit's KV budget and the same reading of free memory; a table read from its file costs only its row staging.
     std::optional<LayerSplit> selected;
     if (!candidates.empty()) {
@@ -1380,6 +1383,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             ModelWeights choice = *bounded;
             for (size_t i = 0; i < candidates.size(); ++i) store_lookup(choice.tensors[candidates[i].tensor], placed.lookups[i], candidates[i].file);
             Footprint fp = fit_footprint(choice, held, options, request);
+            if (adds_host_for_experts(backends, request)) reserve_slot(fp, choice, plan, request);
             fp.host_state = backend::size_add(fp.host_state, host_experts);
             return fp;
         };
@@ -1387,7 +1391,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         const auto fits = [&] {
             try {
                 selected = split_layers(lookup_footprint(), group_budgets(budgets, request.width, sum_width(plan)), fitted_rows(request), request.shares,
-                                        host_room, std::max<size_t>(1, request.slots), request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt,
+                                        split_room(), std::max<size_t>(1, request.slots), request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt,
                                         reply_rows(request), request.rounds, one_sequence(request));
                 return true;
             } catch (const std::runtime_error& e) {
@@ -1581,9 +1585,6 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         Footprint fp = fit_footprint(weights, experts_host ? device_held_plan(plan, request) : plan, options, request);
         if (experts_host) reserve_slot(fp, weights, plan, request);
         fp.host_state = backend::size_add(fp.host_state, host_experts);
-        // A device expert cache's rings take host memory beside the split; its slots take what the split leaves each device (cached_slots).
-        const size_t rings = experts_host ? expert_rings(weights, plan, request, backends.size()) : 0;
-        const std::optional<size_t> room = host_room ? std::optional<size_t>(*host_room > rings ? *host_room - rings : 0) : std::nullopt;
         std::optional<LayerSplit> split;
         std::exception_ptr refused;
         // The split at a reading, or with `unbounded` at devices that each hold whatever is asked of them.
@@ -1591,7 +1592,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             std::vector<DeviceBudget> at = group_budgets(budgets, request.width, sum_width(plan));
             if (unbounded)
                 for (DeviceBudget& b : at) b.bytes.reset();
-            return split_layers(fp, at, rows, request.shares, room, request.slots, request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt,
+            return split_layers(fp, at, rows, request.shares, split_room(), request.slots, request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt,
                                 reply_rows(request), request.rounds, one_sequence(request));
         };
         auto fit = [&] {
@@ -1649,17 +1650,16 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             if (ffn_on_host(request, plan.layers, l)) place.ffn_device[l] = 0;
         if (request.expert_cache) {
             if (!backends[0]->caches_experts()) throw std::runtime_error("--expert-cache: the device has no expert cache; it runs on a Vulkan, ROCm or CUDA device");
-            // The device's room is what the split of its one stage leaves, the rings counted in the host's.
+            // The device's room is what the split of its one stage leaves: the split the lookup tables' storage was chosen at, so a table in host memory or read from its file takes none of it.
             const ModelPlan held = device_held_plan(plan, request);
-            const size_t rings = expert_rings(weights, plan, request, 1);
-            const std::optional<size_t> room = host_room ? std::optional<size_t>(*host_room > rings ? *host_room - rings : 0) : std::nullopt;
             const std::vector<DeviceBudget> one = group_budgets(budgets, request.width, sum_width(plan));
             Footprint fp = footprint(weights, held, options, request.width);
             reserve_slot(fp, weights, plan, request);
             fp.host_state = backend::size_add(fp.host_state, host_experts);
-            const LayerSplit split = split_layers(fp, one, fitted_rows(request), request.shares, room, request.slots,
-                                                  request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt, reply_rows(request),
-                                                  request.rounds, one_sequence(request));
+            const LayerSplit split = selected ? *selected
+                                              : split_layers(fp, one, fitted_rows(request), request.shares, split_room(), request.slots,
+                                                             request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt, reply_rows(request),
+                                                             request.rounds, one_sequence(request));
             place.expert_slots = cached_slots(weights, plan, request, split, one);
             place.homes = expert_homes(request, split, place.expert_slots, place.home_picks, place.home_cover);
         }

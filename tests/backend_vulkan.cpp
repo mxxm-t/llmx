@@ -6233,7 +6233,14 @@ size_t check_cached_step(backend::Backend& vk) {
             const backend::MoeStep m{backend::Projection{{quant::GGML_TYPE_F32, {router.get(), 0}}, {scores.get(), 0}, n_expert}, k, backend::RouteRule::softmax(true), {ids.get(), 0}, {weights.get(), 0},
                                      backend::Projection{{quant::GGML_TYPE_F32, {at[0].get(), 0}}, {gate.get(), 0}, ff}, backend::Projection{{quant::GGML_TYPE_F32, {at[1].get(), 0}}, {up.get(), 0}, ff},
                                      {quant::GGML_TYPE_F32, {at[2].get(), 0}}, {act.get(), 0}, nullptr, nullptr, &scratch, {}, nullptr, cached ? &slots : nullptr};
-            vk.moe_step(m, {h.get(), 0}, {out.get(), 0}, nin, rows, {}, backend::Dtype::f32);
+            // A driver whose running shaders see no host write refuses the first cached step by name, and the check ends there.
+            try {
+                vk.moe_step(m, {h.get(), 0}, {out.get(), 0}, nin, rows, {}, backend::Dtype::f32);
+            } catch (const std::runtime_error& e) {
+                if (!cached || again || std::string(e.what()).find("keeps no expert cache, a hold not seeing the reader's ticket") == std::string::npos) throw;
+                std::cout << "backend-vulkan: cached routed steps refused: " << e.what() << "\n";
+                return steps;
+            }
             std::vector<float> got(rows * nin);
             vk.read(*out, 0, got.data(), got.size() * sizeof(float));
             if (!cached && !again) y[0] = got;

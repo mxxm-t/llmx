@@ -128,6 +128,7 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     if (n_expert != c.n_expert || c.slots > 0xffff || n_expert > 0xffff || m.gate.weight.scales.buffer || m.up.weight.scales.buffer || m.down.scales.buffer)
         throw std::runtime_error("vulkan: an expert cache step of another expert count, over 65535 slots or experts, or of scaled stacks");
     const OpSteps steps(*this);
+    if (!hold_reads()) throw std::runtime_error("vulkan: " + dev_->caps.device + " keeps no expert cache, a hold not seeing the reader's ticket");
     ExpertRing& ring = ExpertRing::of(expert_ring_, *this, c, "vulkan: ");
     constexpr size_t chunk = 65536;
     ExpertRing::Source src{};
@@ -173,7 +174,7 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     const auto whole = [&](const Buffer* b) { return bind(CSlice(b, 0)); };
     const auto pull = [&](uint64_t seq) {
         const size_t at = ring.half_at(seq);
-        const uint32_t hc[3] = {uint32_t(seq), ticks, 0};
+        const uint32_t hc[3] = {uint32_t(seq), ticks, hold_.load ? 2u : 0u};
         dispatch(K_HOLD, {bind(CSlice(&ring.exchange_buffer(), at))}, hc, sizeof(hc), 1);
         const uint32_t pc[9] = {u32(chunks), u32(chunk / 16), strides[0], strides[1], strides[2], u32(at), uint32_t(seq), u32(ExpertRing::kFault), u32(c.counts_at() + 2 + (seq & 1))};
         dispatch(K_EXPERT_PULL, {xchg, whole(&ring.entries(0)), whole(&ring.entries(1)), whole(&ring.entries(2)), whole(c.stack[0].dst), whole(c.stack[1].dst),

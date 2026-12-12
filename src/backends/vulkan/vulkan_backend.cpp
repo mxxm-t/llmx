@@ -1541,26 +1541,26 @@ public:
             hold_.refused = true;
             return;
         }
-        if (!hold_.timeline) {
-            hold_setup();
-            // A volatile load first, since the atomic missed the host's release on the R9700, then an atomic where the load misses it (docs/src/backends-vulkan.md).
-            // A probe that throws leaves the device refusing, so no later call holds unprobed.
-            bool seen = false;
-            try {
-                hold_.load = true;
-                seen = hold_seen() || (hold_.load = false, hold_seen());
-            } catch (...) {
-                hold_.refused = true;
-                throw;
-            }
-            if (!seen) {
-                std::fprintf(stderr, "vulkan: %s keeps no hold between submissions, a hold not seeing its release\n", dev_->caps.device.c_str());
-                hold_.refused = true;
-                return;
-            }
+        if (!hold_reads()) {
+            std::fprintf(stderr, "vulkan: %s keeps no hold between submissions, a hold not seeing its release\n", dev_->caps.device.c_str());
+            hold_.refused = true;
+            return;
         }
         ++hold_.holders;
         hold_.on = true;
+    }
+
+    // Whether a spinning hold sees the host's write, `hold_.load` the read that does: probed once for the holds between submissions and the expert ring's alike, which wait with the same kernel.
+    // A volatile load first, since the atomic missed the host's release on the R9700, then an atomic where the load misses it (docs/src/backends-vulkan.md).
+    bool hold_reads() {
+        if (!hold_.probed) {
+            hold_setup();
+            // Set first, so a probe that throws leaves a device that sees nothing and no later call holds unprobed.
+            hold_.probed = true;
+            hold_.load = true;
+            hold_.sees = hold_seen() || (hold_.load = false, hold_seen());
+        }
+        return hold_.sees;
     }
 
     // The hold's command buffers, timeline, release word and kernel, made once; a failure part way destroys what it made, so a later call starts again.
@@ -3294,6 +3294,7 @@ private:
     struct {
         bool on = false;                        // some holder remains
         bool refused = false;                   // the device keeps no hold, without a device clock or a hold seeing its release, and said so
+        bool probed = false, sees = false;      // hold_reads has run, and found a read that sees the host's write
         bool load = false;                      // the hold reads the release with a volatile load, which saw it at setup (hold_seen), else with an atomic
         uint32_t last_load = 0;                 // the last hold queued with the load, when a missed release turned the device to the atomic; the kHolds holds up to it do not count against the atomic
         size_t holders = 0;

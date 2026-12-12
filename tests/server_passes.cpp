@@ -1653,8 +1653,11 @@ void service_by_hand() {
         return [=](size_t rows) { return fixed + ms * (double)(rows / server::kPieceStep); };
     };
     const server::Layout riding = server::pipeline_layout(1, 1, 1, layers(1), 120, flat(1, 20), slices(0, 25), 1024), riding2 = server::pipeline_layout(3, 1, 2, layers(2), 120, flat(2, 20), slices(0, 10), 1024);
-    require(riding.passes == 1 && riding.chunks == 1 && riding.met && riding.budget_ms == server::chunk_budget(120, 20, 1) && riding.rows == 64 && riding2.budget_ms == server::chunk_budget(120, 20, 2),
+    require(riding.passes == 1 && riding.chunks == 1 && riding.met && riding.budget_ms == server::chunk_budget(120, 20, 1) && riding.rows == 64 && riding2.budget_ms == server::chunk_budget(120, 40, 1),
             "a chunk riding the replies' pass did not take the chunk budget");
+    // Over four uneven stages the replies' pass takes 60 ms in all, and the chunk the 440 ms that leaves of the gap.
+    const server::Layout uneven = server::pipeline_layout(1, 1, 4, layers(4), 500, [](size_t) { return std::vector<double>{45, 5, 5, 5}; }, slices(80, 20), 1024);
+    require(uneven.met && uneven.budget_ms == server::chunk_budget(500, 60, 1) && uneven.rows == 18 * server::kPieceStep, "a chunk over uneven stages was not planned by the pass's whole time");
     // One reply over two stages and three slots: a chunk pass at every stage, recorded in groups the replies' pass goes between, within the 40 ms wait the gap leaves a stage, 24 * 40 / 2 = 480 ms.
     // Slices of 20 ms and 5 ms a step: 352 rows at 130 ms score highest, the step 40 + 2 * 2 * 130 / 24 = 61.7 ms and the lap 130 / (1 - 20 / 61.7) = 192.3 ms, 2 * 352 / 192.3 / 61.7; the budget is that slice's time.
     const server::Layout lone = server::pipeline_layout(1, 3, 2, layers(2), 120, flat(2, 20), slices(20, 5), 1024);

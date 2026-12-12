@@ -1266,6 +1266,45 @@ void unpipelined_slices(const gguf::GGUFModel& file, const bpe::Tokenizer& tok, 
     require(beside.size() == 1 && beside[0] < ubatch - few, "unpipelined slices: " + std::to_string(beside.size()) + " passes held both prompts, the first with " + std::to_string(beside.empty() ? 0 : beside[0]) + " rows beside the short one's " + std::to_string(few));
 }
 
+// A split that is not pipelined has no stage working beside another, so a reply's step beside a chunk is the stages' times added, and the chunk is bounded by that sum (pass_price).
+// The stages times the slowest one, the pipelined bound, would leave most of kMaxStepGapMs unused where one stage takes nearly all of the pass.
+void unpipelined_chunks(const gguf::GGUFModel& file, const bpe::Tokenizer& tok, uint32_t vocab) {
+    const size_t ubatch = 512, rows = 1900, few = 100;
+    infer::ModelOptions options;
+    options.kv_tokens = 8192;
+    infer::Placement placement;
+    placement.mixer_device = {0, 1};
+    placement.ffn_device = {1, 1};
+    placement.output_device = 1;
+    infer::Model model(infer::gguf_weights(file), cpus(2), placement, options);
+    model.set_ubatch((int)ubatch);
+    require(model.stage_count() == 2 && !model.pipelined(), "unpipelined chunks: the fixture is not an unpipelined split of two stages");
+    const auto pass_ms = [](size_t s, size_t replies, size_t n) { return (replies ? s == 0 ? 20.0 : 5.0 : 0.0) + (n ? s == 0 ? 80 + 0.8 * (double)n : 5 + 0.04 * (double)n : 0.0); };
+    const auto stage_ms = [&](size_t s, const server::PassWork& work) {
+        size_t n = 0;
+        for (const auto& c : work.chunks) n += c.rows;
+        return pass_ms(s, work.decode_rows, n);
+    };
+    std::vector<size_t> chunks;
+    serve(model, tok, 4, {{{prompt_of(5, 300, vocab), 8}}, {{prompt_of(6, 700, vocab), 8}}, {{prompt_of(7, few, vocab), 400}, {prompt_of(8, rows, vocab), 4}}}, nullptr, 0, 0, nullptr, 0, true,
+          [&](const server::Scheduler::Retired& t) {
+              bool replies = false;
+              size_t chunk = 0;
+              for (size_t e = 0; e < t.requests.size(); ++e) {
+                  const size_t prompt = t.requests[e]->prompt_tokens();
+                  if (t.from[e] >= prompt) replies = true;
+                  else if (prompt == rows) chunk = t.rows[e];
+              }
+              if (replies && chunk) chunks.push_back(chunk);
+          },
+          stage_ms, true);
+    std::string got;
+    size_t widest = 0;
+    for (size_t n : chunks) got += " " + std::to_string(n), widest = std::max(widest, n);
+    const double step = pass_ms(0, 1, widest) + pass_ms(1, 1, widest);
+    require(step > 0.8 * server::kMaxStepGapMs && step <= 1.05 * server::kMaxStepGapMs, "unpipelined chunks: the widest pass beside a reply takes " + std::to_string(step) + " ms, chunks of" + got);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1317,6 +1356,7 @@ int main(int argc, char** argv) {
         const bpe::Tokenizer q8_tok(q8);
         const uint32_t q8_vocab = (uint32_t)kCpu.vocab;
         for (double slow : {1.0, 2.0}) unpipelined_slices(q8, q8_tok, q8_vocab, slow);
+        unpipelined_chunks(q8, q8_tok, q8_vocab);
         const MakeProposer lookup = [](infer::Model&) { return std::make_unique<infer::spec::Lookup>(); };
         const MakeProposer embedded = [](infer::Model& m) { return std::make_unique<infer::spec::Embedded>(m); };
         for (size_t stages : {size_t(1), size_t(2)}) {

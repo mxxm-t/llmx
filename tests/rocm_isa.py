@@ -66,9 +66,9 @@ END_SLACK = 64
 SHARES = "llmx_group_shares"
 FLUSHES = 2
 # The kernel that holds its whole state in registers, on the read targets that build it.
-HELD = ["llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short"]
+HELD = ["llmx_attention_tile256_h", "llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_expert_look"]
 HELD_TARGETS = ["gfx906", "gfx908", "gfx90a", "gfx942", "gfx950"]
-WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short"]
+WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_expert_look"]
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"
 # The 256-wide tile in gfx906 assembly, in a bundle of its own for xnack- alone: its metadata and its instructions as written.

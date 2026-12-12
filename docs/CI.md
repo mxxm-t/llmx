@@ -268,13 +268,14 @@ offline downloader checks.
 `tools/landing_gate.py` runs a landing's gates on a built tree, and fails unless every step it was given passes.
 It runs where it is started: the containers, cards, locks and models are the caller's, and one start takes the steps one image and set of cards can run.
 The build directory must hold `llmx` and all its tools, and the binary must report `--revision` from a clean tree.
+`cuda-sass` reads only the targets a build compiles, and a kernel may spill on one of them alone, so `ctest:ctest-cuda` refuses a build without sm_86 or without sm_120, the targets of the cards llmx is timed on.
 The step `docs` and a suite step that runs it need a full clone: without git history, or with a shallow one, a check that compares commits can pass on nothing, so the gate fails (docs/TESTS.md, The skip rule).
 The image needs Python with numpy, git that reads the tree (`safe.directory` where it is mounted), and CTest 3.21 or later for the steps that run it.
 
 | Step | Device | What it runs |
 |---|---|---|
 | `ctest:ctest-cpu`, `ctest:ctest-rocm`, `ctest:ctest-vulkan` | none, four ROCm devices, one or more Vulkan devices | the build's whole CTest under the skip rule (docs/TESTS.md, The skip rule) |
-| `ctest:ctest-cuda` | none | the CUDA checks that need no card |
+| `ctest:ctest-cuda` | none | the CUDA checks that need no card, on a build whose `LLMX_CUDA_ARCHS` names 86 and 120 |
 | `suite:cpu` | none | the suite, with every tool |
 | `suite:rocm` | `rocm:0` | the suite |
 | `suite:rocm-int8` | `rocm:0` | the suite with `--dtype int8` |

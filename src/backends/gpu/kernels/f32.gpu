@@ -9984,8 +9984,16 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_delta_step_split(
         }
     }
     {
+#if defined(__HIP__)
         const unsigned long long stride = 8ull * vd;
         float* dp = A.st + tab[5 + 5 * v] * A.slot + matrix + (unsigned long long)part * vd;
+#else
+        // CUDA takes the block's place again from its index, the view and the part the stores test included, so none of it is held across the token loop.
+        const unsigned S = A.vd >> 5u, per_view = A.v_heads * S, at = again(blockIdx.x), v = at / per_view, rest = at - v * per_view, j = rest / S;
+        const unsigned lid = again(threadIdx.x), part = lid & 7u, c = (rest - j * S) * W + (lid >> 3u);
+        const unsigned long long stride = 8ull * vd;
+        float* dp = A.st + tab[5 + 5 * v] * A.slot + ((unsigned long long)j * kd * vd + c) + (unsigned long long)part * vd;
+#endif
 #pragma unroll
         for (unsigned ii = 0; ii < kRows; ++ii) {
             if (part + 8u * ii < kd) GPU_STATE_STORE(s[ii], dp);

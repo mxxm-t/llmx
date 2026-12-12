@@ -229,6 +229,16 @@ def command_steps(args, exe):
     return steps
 
 
+CUDA_TARGETS = ("86", "120")
+
+
+def cuda_targets_missing(cache):
+    """The targets of CUDA_TARGETS that a CMakeCache.txt's CUDA build leaves out: cuda-sass reads only the targets built, and a kernel may spill on one of them alone."""
+    found = re.search(r"^LLMX_CUDA_ARCHS:[A-Z]+=(.*)$", cache, re.M)
+    built = found.group(1).strip().split(";") if found else []
+    return [t for t in CUDA_TARGETS if t not in built]
+
+
 def run_together(commands, logs, timeout):
     """The exit statuses of commands run at once, each into its own log; one still running at `timeout` is stopped and gives 124."""
     processes = [subprocess.Popen(c, stdout=log, stderr=subprocess.STDOUT) for c, log in zip(commands, logs)]
@@ -349,6 +359,11 @@ def main():
     if args.main and held_version(args.main, args.main_revision).rsplit(" ", 1)[1] == held_version(exe, args.revision).rsplit(" ", 1)[1]:
         ap.error("--main and the candidate are the same binary")
     steps = command_steps(args, exe)
+    if "ctest:ctest-cuda" in args.steps:
+        with open(os.path.join(args.build, "CMakeCache.txt"), encoding="utf-8", errors="replace") as f:
+            missing = cuda_targets_missing(f.read())
+        if missing:
+            ap.error("ctest:ctest-cuda needs a build whose LLMX_CUDA_ARCHS names %s too" % ";".join(missing))
     os.makedirs(args.out, exist_ok=True)
     failed = []
     with open(os.path.join(args.out, "summary.txt"), "w", encoding="utf-8") as summary:

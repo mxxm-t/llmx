@@ -3189,3 +3189,32 @@ Qwen3.6-35B-A3B Q4_K_M on one MI50 under RADV, 3 rounds rotated over main, the c
 | tg64 at depth 16896 | 105.89 | 105.80 | 98.06 | +7.9% |
 
 Prompts never take the fused step, so they read the same on every arm.
+
+## CUDA spills by target: three F32 kernels (2026-12-12, fix/cuda-three-spills on ba0aaef70)
+
+Measured with toolkit 12.9.86, `f32.gpu` compiled alone for sm_70, 75, 80, 86, 89, 90, 100 and 120, ptxas's report per kernel as bytes of spill stores/loads.
+Each spill on main was one value stored at entry and loaded once or twice near the end, outside every loop: the 64-bit state offset in `llmx_delta_step_split` (sm_120, 8/8), an output offset in `llmx_attention_rel_tile` (sm_100, 8/8), and a count in `llmx_kv_index_select_coop` (sm_70 8/8, sm_100 and sm_120 8/12, with a 48-byte frame for two register arrays read at a run-time index).
+A build for sm_86 alone shows none of them.
+
+| variant | `llmx_delta_step_split` | `llmx_kv_index_select_coop` | `llmx_attention_rel_tile` |
+|---|---|---|---|
+| main | sm_120 8/8 | sm_70 8/8, sm_100 8/12, sm_120 8/12 | sm_100 8/8 |
+| offset again from the held `j` and `c` at the stores | sm_70 12/16, sm_90 12/16, sm_100 4/4, sm_120 4/4 | - | - |
+| the block's place again from the block and thread index at the stores (taken) | 0 on all 8 | - | - |
+| the same for the whole tail after the token loop | sm_70 12/8, sm_90 12/8, sm_100 4/4, sm_120 4/4 | - | - |
+| one block an SM | 0 on all 8 at 255 registers, half the blocks resident | - | - |
+| output pointer computed at each store, or the two per-head constants read at their use | sm_86 4/4 or sm_120 8/8 | - | - |
+| array elements picked by compares | - | sm_100 4/4, sm_120 4/8, no frame on sm_86 | - |
+| 2 blocks an SM | - | - | 0 on all 8, 126 to 128 registers (taken) |
+| 2 or 3 blocks an SM with the compares | - | 0 on all 8, 42 to 76 registers | - |
+| 4 blocks an SM with the compares | - | 0 on all 8, 42 to 64 registers | - |
+| 4 blocks an SM (taken) | - | 0 on all 8, 42 to 64 registers, the arrays in a frame of 8 to 32 bytes | - |
+| 5 or 6 blocks an SM | - | sm_100 8/8 to 16/24, sm_120 8/8 | - |
+| 1 block an SM | - | sm_120 0 at 76 registers | 0 on all 8 at 156 to 166 registers |
+| output row computed again at the final store | - | - | 0 on all 8, 126 to 128 registers |
+
+What held: a value used at entry and again after a long loop is cheaper to compute twice than to keep, but only when it is computed from what the kernel is given (the block and thread index), since a recomputation from held intermediates keeps those alive instead and moves the spill to another target.
+A block count in the launch bounds is the smallest change where ptxas has registers to spare under the bound, and its effect is not monotonic in the count, so every count is compiled on every target before it is chosen.
+Not measured: the speed of the three kernels on a card, since no timed cell launched them.
+On main 5bd2f49d9 a day later the spills are `llmx_delta_step_split` sm_120 8/8, `llmx_kv_index_select_coop` sm_100 4/4 and `llmx_attention_rel_tile` sm_100 8/8, and the forms taken give 0 on all 8, the select at 43 to 64 registers.
+On main deb35dcc5 (2026-12-17, toolkit 12.9, default targets, fresh nvcc) `llmx_attention_rel_tile`, rewritten as `attention_rel_tile_group` in between, and `llmx_kv_index_select_coop` spill on no target, so the branch keeps only the split step's recomputation; the spills left there are `llmx_delta_step_split` sm_120, which it removes, and `llmx_kv_index_select` (not `_coop`) sm_80 and sm_120, which it does not.

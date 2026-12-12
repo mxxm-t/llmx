@@ -2507,6 +2507,35 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
   One request is the cell the new bound reaches: it reads -2.0%, -0.7% and -1.5% against the control's -1.1%, -0.3% and 0.0%, which is level inside the rounds' spread and not a measured loss.
 - **Left:** the MTP drafter's context rows in every plain pass and its larger donors (issue 1134), and Qwen4 copy 8, which the landing measured 3.0% below main with the chat 1 cells 0.8% and 1.2% below (issue 1458); the gates and timing of the stack it landed with are recorded below (Landing stack land-20261216).
 
+## No spill in the CUDA delta step split, and the landing gate's CUDA targets (2026-12-13, branch fix/cuda-three-spills, stacked on PR 1583 over main 273be7ac9)
+
+**Goal:** `llmx_delta_step_split` spills nothing on any target of the default list, and a landing cannot run its CUDA checks on a build that leaves out sm_86 or sm_120, where kernels spill that an sm_86 build does not see.
+
+**Done:**
+- `llmx_delta_step_split` computes its block's place again from the block and thread index before the state stores (`again`, `kernels/port.h`, CUDA alone), the view and the part its stores test included, so nothing of it is held across the token loop; it stays at two blocks an SM. A HIP build keeps main's lines.
+- `tools/landing_gate.py` refuses `ctest:ctest-cuda` on a build whose `LLMX_CUDA_ARCHS` leaves out 86 or 120 (`docs/CI.md`); landings built CUDA for sm_86 alone, which is how the spills on later targets passed.
+- Stacked on PR 1583, which lists `llmx_delta_step_split` among the kernels `cuda-sass` lets spill; the test commit drops that entry, so `cuda-sass` fails on 1583 and passes here only if the split step spills nowhere.
+- The branch first also bounded `llmx_kv_index_select_coop` and `llmx_attention_rel_tile`; on main deb35dcc5 neither spills on any target, so those parts were dropped (`docs/DEVICE-TUNING.md`, CUDA spills by target).
+
+**Checked:** `cuda-sass` at the default targets, toolkit 12.9 (llmx-cuda-dev:12.9.1, fresh nvcc, offload 20261217-090730-ORPH3-12710), kernels spilling outside the listed families:
+
+| tree | spills |
+|---|---|
+| main deb35dcc5 | `llmx_delta_step_split` sm_120; `llmx_kv_index_select` sm_80, sm_120 |
+| this branch at 1ecba4e27 (with the `_coop` bound) | `llmx_kv_index_select` sm_80, sm_120 |
+
+- The bits of the split step's CUDA code were checked at 800ca25ef, this change on main ba0aaef70: `backend-cuda` on two RTX 3090s gave 131504 PASS with the 5 FAIL lines main had there (a pair without peer access); on sm_86 this tree compiles `llmx_delta_step_split` to the machine code of 800ca25ef, instruction for instruction.
+- Two RTX 3090s at 800ca25ef against its main ba0aaef70, generate, 3 rounds in rotated order, median: Qwen4-35B-A3B Q4_K_M at int8 and tensor width 2 after a 16387-token prompt decoded 109.87 against 109.19 tok/s, and Qwen3.6-27B Q8_0 layer split after 2049 tokens 25.99 against 25.95 tok/s, with equal ids in all 12 cells.
+
+- `backend-cuda` at 3101ef32c (this change on main deb35dcc5) on a rented RTX 3090: PASS 137444, FAIL 1, the same `rows_pair:4` line main deb35dcc5 fails there (issue 1508); `gpu-core` and `gpu-core-host-ring` PASS.
+
+- At f466c557a, stacked on PR 1583 over main 273be7ac9, a build of the default targets (llmx-cuda-dev:12.9.1, offload 20261217-205352-ORPH5-5315) passes `cuda-sass` whole, with PR 1583's `llmx_kv_index_select` entry the only spill listed, and `gpu-core`, `gpu-core-host-ring`, `skips`, `docs` and `dead-code` pass.
+
+**Left:** the split step on an sm_120 card, which no card has run; the hosted run.
+
+**Gotchas:**
+- Variants measured and not taken (`docs/DEVICE-TUNING.md`, CUDA spills by target): recomputing the offset from the held `j` and `c` leaves 4/4 on sm_100 and sm_120 and adds 12/16 on sm_70 and sm_90; one block an SM for the split.
+- The recomputed view and part of the split step must be the ones its stores test: with the held part tested instead, sm_90 spills 4 bytes of stores and 8 of loads.
 
 ## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; landed with land-20261212b by fast-forward)
 

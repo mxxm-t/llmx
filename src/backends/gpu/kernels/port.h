@@ -642,6 +642,11 @@ __device__ __forceinline__ void code_keep(unsigned) {}
 constexpr bool kShortBranches = false;
 template <class T>
 __device__ __forceinline__ T* pointer_hidden(T* p) { return p; }
+// A copy of v the compiler cannot see through, so what is computed from it again is not held in registers since its first use.
+__device__ __forceinline__ unsigned again(unsigned v) {
+    asm volatile("" : "+r"(v));
+    return v;
+}
 
 // tanh as (1 - e) / (1 + e) of e = expf(-2|x|) with an IEEE divide, since CUDA's tanhf flushes subnormals in its reciprocal and the kernels keep them (tests/cuda_sass.py).
 __device__ __forceinline__ float gpu_tanhf(float x) {

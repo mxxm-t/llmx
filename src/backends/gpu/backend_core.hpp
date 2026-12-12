@@ -1162,7 +1162,16 @@ public:
         // A ticket's copies into plain memory end on the host, behind its event (docs/src/backends-gpu.md, Plain host memory).
         const uint64_t seq = ring_seq_[t % kEvents].load(std::memory_order_relaxed);
         const uint64_t main_seq = side ? main_seq_[t % kEvents].load(std::memory_order_relaxed) : 0;
-        const typename Api::Error e = Api::event_sync(events_[t % kEvents]);
+        typename Api::Error e = Api::kSuccess;
+        if (has_ring_.load(std::memory_order_relaxed)) {
+            const auto start = std::chrono::steady_clock::now();
+            while ((e = Api::event_query(events_[t % kEvents])) == Api::kNotReady) {
+                if (std::chrono::steady_clock::now() - start < std::chrono::microseconds(200)) std::this_thread::yield();
+                else std::this_thread::sleep_for(std::chrono::microseconds(50));
+            }
+        } else {
+            e = Api::event_sync(events_[t % kEvents]);
+        }
         held.fetch_sub(1, std::memory_order_acq_rel);
         if (e != Api::kSuccess) remember(e, "a submission");
         (side ? beside_ring_ : host_ring_)->wait(seq);
@@ -4911,6 +4920,7 @@ public:
         if (n_expert != c.n_expert || c.slots > 0xffff || n_expert > 0xffff || m.gate.weight.scales.buffer || m.up.weight.scales.buffer || m.down.scales.buffer)
             throw std::runtime_error(Api::prefix + "an expert cache step of another expert count, over 65535 slots or experts, or of scaled stacks");
         ExpertRing& ring = ExpertRing::of(ring_, *this, c, Api::prefix);
+        has_ring_.store(true, std::memory_order_relaxed);
         constexpr size_t chunk = 65536;
         ExpertStacks st{};
         size_t chunks = 0;
@@ -8373,6 +8383,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     BufferPtr look_hand_;      // the word a cache step's lookup answers in: the step's number above its count of picks outside a slot
     unsigned look_seq_ = 0;    // the latest such step
     BufferPtr look_y_;         // a one-row-form step's output before its products, which a step that is given back returns to
+    std::atomic<bool> has_ring_{false};
     std::unique_ptr<HostRing<Api>> host_ring_, beside_ring_;   // move Memory::host buffers for the main stream and the beside window, made with the backend so no later call pins memory
     HostRing<Api>& ring() { return beside_open_ ? *beside_ring_ : *host_ring_; }
     bool keep_slot_ = false;   // a chunk flush leaves the open host ring slot filling

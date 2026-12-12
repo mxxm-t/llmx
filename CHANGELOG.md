@@ -22,6 +22,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - With no `--ubatch`, Qwen4-35B-A3B reads prompts of 2k tokens and more 9 to 11% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Cold first prompts of MoE models with expert slots read about 2.5x faster on one MI50 ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
+- GPU waits with an active `--expert-cache` ring poll `event_query` with backoff instead of spinning, cutting host CPU use ([GPU](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 serves 4 and 8 requests about 2% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes 8 sequences of 4k to 8k tokens about 11% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - `serve` on one device starts short prompts about 3 s sooner, and 4 running replies slow by 2% ([service rule](docs/SERVER.md#the-service-rule)).

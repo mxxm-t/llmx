@@ -1,5 +1,22 @@
 # llmx - Development Status
 
+## Poll `event_query` with backoff in `GpuBackend::wait` while `ExpertRing` is active (2026-12-13, branch perf/expert-ring-wait-backoff on main 55eb078ff)
+
+- **Goal:** eliminate host CPU busy-spin inside `hipEventSynchronize` (`event_sync`) on GPU devices running an active `ExpertRing` (`--expert-cache` with `--cpu-moe` / `--n-cpu-moe`), freeing host cores for the ring's copy threads while leaving non-cached devices untouched.
+- **Done:** added `std::atomic<bool> has_ring_{false}` set once `ExpertRing::of` starts `ring_` in `src/backends/gpu/backend_core.hpp`; when `has_ring_` is true, `GpuBackend::wait` polls `Api::event_query` (200 us `std::this_thread::yield()`, then 50 us `sleep_for`) instead of `Api::event_sync`; added unit test in `tests/gpu_core.cpp` verifying direct `event_sync` without a ring and `event_query` polling once `cached_step` starts one; updated `docs/src/backends-gpu.md` and `CHANGELOG.md`.
+- **Checked:** Commit 1 red witness (`gpu-core` fails `"wait with an active expert ring polls event_query until ready"` before Commit 2); Commit 2 passes `gpu-core`, `dead-code`, and `docs` (`0` findings) on `55eb078ff`.
+- **Timing** (Qwen4-35B-A3B Q8_0, two MI50s `--device rocm:0,rocm:1 --dtype int8`, 3 rotated rounds R1 `M C B`, R2 `C B M`, R3 `B M C`, `M` `0.3.0+gba0aaef70e06`, same-file layout control `C` `0.3.0+g600c09346ec9`, candidate `B` `0.3.0+g5bcea4f55a27`; greedy output hashes identical across all 9 runs; prompt rates reflect host page-cache state across rounds, so host CPU cores, decode tok/s, and the non-cached `tw2` control decide):
+
+  | cell | 3-round median M / C / B | B vs M / vs C |
+  |---|---|---|
+  | `--cpu-moe --expert-cache 12G` host CPU cores | 2.19 / 2.37 / 1.39 cores | -36.6% / -41.3% |
+  | `--cpu-moe --expert-cache 12G` decode (`tg32`) | 11.26 / 11.31 / 11.86 tok/s | +5.3% / +4.9% |
+  | `--n-cpu-moe 2 --expert-cache 12G` host CPU cores | 0.87 / 0.84 / 0.47 cores | -46.3% / -44.3% |
+  | `--n-cpu-moe 2 --expert-cache 12G` decode (`tg64`) | 80.91 / 74.98 / 101.65 tok/s | +25.6% / +35.6% |
+  | non-cached `tw2` control (`bench tg64`, `has_ring_ == false`) | 156.81 / 156.71 / 156.52 tok/s | -0.18% / -0.12% |
+
+- **Left:** full CPU suite and hosted CI at landing.
+
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward; landed with land-20261213c by fast-forward)
 
 - **Goal:** cache-scenario's two conversations under one system prompt fail only where a job is dropped. On a loaded Windows PC the case failed 42 of 240 runs, with 1 job waiting against 2.

@@ -1146,6 +1146,9 @@ The paused, held and steady loads also run over 1, 2 and 3 stages of tensor grou
 They run the same way over that hybrid model in the shape a group of two splits whole.
 On that model over two stages of groups at two passes, where each stage is recorded on a thread of its own, three requests verify the drafts lookup finds in prompts that end as they began and give the replies they give alone without drafts on one group, with drafts fed and kept: each member saves a marked entry's inputs on its stage's thread, which the TSan job then sees.
 
+`slice-parity` checks prompt slicing parity between `Model::prefill` and `server::Scheduler` over a shared `SlicePeriods` record on a two-stage synthetic split with a scripted stage clock: warm-up in `Model::prefill` followed by a closed-admission `Scheduler`, warm-up in `Scheduler` followed by `Model::prefill`, independent fresh models across cold and warm cuts, and open-admission `kMaxStepGapMs` capping over the shared lines.
+Its exact cases script stage times in seconds, so a prompt's wall time on any host, a sanitizer build's included, stays far below its predicted finish and the wall-time calibration of the fixed costs (`SlicePeriods::calibrate_prefill`) stays at its bound.
+
 `job-threads` runs the threads the scheduler draws a pass's rows on and a Vulkan tensor group queues its members' submissions on (`core/job_threads.hpp`) with no thread and with one, three and four: every index of a job once, for jobs of 0, 1, 2, 5, 64 and 1000 indices and 2000 jobs back to back of 1 to 17, a single index on the calling thread, every thread and the calling one taking an index at once, each on a thread of its own, and calls that throw rethrown by `run` only once every call has returned, after which the next job runs whole.
 
 `backend-errors` injects task and startup-allocation failures, checks completion

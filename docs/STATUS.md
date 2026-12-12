@@ -1,5 +1,17 @@
 # llmx - Development Status
 
+## On-card expert layers in the busiest-device split criterion (2026-12-12, branch fix/moe-split-on-card-layers on fix/moe-host-one-round cefe74436)
+
+- **Goal:** under `--n-cpu-moe`, `split_layers` counted host-offloaded layers toward the busiest device's layer pace, leaving free VRAM unused on the first device while downstream devices stayed pinned at an extra full expert layer (reducing automatic KV room beside a drafter).
+- **Depends on:** `fix/moe-host-one-round` (`cefe74436`, which introduces `Footprint::host_ffn`).
+- **Done:** `split_layers` (`src/model/layer_split.hpp`) scores each device stage in the DP by its on-card expert layers (`k - host_ffn_in_stage`) before bytes, records `Stage::on_card`, and `LayerSplit::busiest()` reports the busiest on-card count (falling back to total layers when all routed layers run on the host under `--cpu-moe`, and unchanged when `host_ffn` is empty).
+  Failing test first (`eb94454c3`): `placement` (`host_ffn_balances_on_card`) places a 16-layer routed model over four equal copying devices with `--n-cpu-moe 4` and holds the split to `7/3/3/3` (`busiest()` 3) and `--cpu-moe` to `4/4/4/4` (`busiest()` 4); it fails on `cefe74436` with `expected 7/3/3/3, got 4/4/4/4`.
+- **Gates:** CPU CTest passes 98 of 98 (`server-resume-device` skipped without a device); `dead-code` and `docs` pass.
+  ROCm gfx906 real-model checks (code `7f9726370` sha `86927424` vs base `cefe74436` sha `41db786f`):
+  - Qwen4-35B-A3B Q8_0 on two MI50s (`--dtype int8 --n-cpu-moe 2`, 64 greedy tokens): split moves `20/20` (`16.07 / 17.68 GiB`) -> `21/19` (`16.93 / 16.82 GiB`); all 64 greedy ids identical.
+  - Qwen3.8-Flash-Next Q8_0 + MTP head on four MI50s (`--dtype int8 --lookup-storage file --n-cpu-moe 4`, 32 greedy tokens): split moves `14/12/12/10` (`26.69 / 30.91 / 30.91 / 30.25 GiB`) -> `15/11/12/10` (`29.27 / 28.34 / 30.91 / 30.25 GiB`, freeing `2.57 GiB` on `rocm:1`); all 32 drafted ids identical.
+- **Left:** optional `--n-cpu-moe` long-prompt rotated timing check beside `fix/drafter-shared-head` and landing after `fix/moe-host-one-round`.
+
 ## One stage round beside host experts (2026-12-12, branch fix/moe-host-one-round on main eaef5ee04)
 
 - **Goal:** one sequence of a routed model whose experts run on the host beside several devices (`--n-cpu-moe`, `--cpu-moe`) takes one stage round a device; main gave it the rule's rounds, and every round adds a host round trip inside each of its host layers that the devices do not serve, so a long prompt read slower.

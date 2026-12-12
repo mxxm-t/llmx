@@ -181,9 +181,10 @@ inline std::string runs_text(const std::vector<std::pair<int, int>>& runs) {
 struct LayerSplit {
     struct Stage {
         int count = 0;   // its share of the layers as fitted, in device order
+        int on_card = 0;   // layers of this stage whose feed-forward block stays on the device (count when none runs on the host)
         std::vector<std::pair<int, int>> runs;   // the layers it runs, a (first, count) a round (round_runs)
         size_t weights = 0, cache = 0, other = 0;
-        bool operator==(const Stage& o) const { return count == o.count && runs == o.runs && weights == o.weights && cache == o.cache && other == o.other; }
+        bool operator==(const Stage& o) const { return count == o.count && on_card == o.on_card && runs == o.runs && weights == o.weights && cache == o.cache && other == o.other; }
     };
     size_t rounds = 1;   // the runs of layers each device takes in turn (stage rounds, docs/MULTI-DEVICE.md)
     std::vector<Stage> stages;
@@ -191,11 +192,11 @@ struct LayerSplit {
     std::vector<int> draft_device;   // each drafter stage's device
     size_t host = 0;   // what the host holds besides mapped weights: logits rows, position tables, the handoff between devices and the used backends' own host memory
 
-    // The most layers one stage runs, which sets a pipeline's pace.
+    // The most on-card expert layers one stage runs (or all layers when every routed layer runs on the host), which sets a pipeline's pace.
     int busiest() const {
-        int most = 0;
-        for (const Stage& st : stages) most = std::max(most, st.count);
-        return most;
+        int most = 0, total = 0;
+        for (const Stage& st : stages) most = std::max(most, st.on_card), total = std::max(total, st.count);
+        return most ? most : total;
     }
     // Each stage's layer count in device order, "11/29".
     std::string counts() const {
@@ -463,7 +464,10 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         for (size_t d = 0, at = 0; d < N; ++d) refuse_cut(at += (size_t)count[d], "the layer shares");
     }
     {
-        // A plan ranks by its layers on devices that read in place, its busiest device's layers (a pipeline's pace), its devices holding drafter stages apart from the head, then the busiest device's bytes (docs/src/model-layer_split.md).
+        // Prefix count of layers whose feed-forward block runs on the host (fp.host_ffn), so the busiest-device criterion counts on-card expert layers rather than host-offloaded ones.
+        std::vector<size_t> host_ffn_prefix(L + 1, 0);
+        for (size_t l = 0; l < L; ++l) host_ffn_prefix[l + 1] = host_ffn_prefix[l] + (l < fp.host_ffn.size() && fp.host_ffn[l] ? 1 : 0);
+        // A plan ranks by its layers on devices that read in place, its busiest device's on-card layers (a pipeline's pace), its devices holding drafter stages apart from the head, then the busiest device's bytes (docs/src/model-layer_split.md).
         // The devices apart are a dimension of the program, each count keeping its best, and the stages go to the devices in order, any number on one, shares fixing the layers alone.
         using Load = std::pair<size_t, size_t>;
         using Score = std::pair<size_t, Load>;
@@ -509,8 +513,9 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
                                     const size_t bytes = backend::size_add(base, stage_bytes(d, t, n, first, last));
                                     if (!fits(d, bytes)) break;
                                     Score next = now;
+                                    const size_t on_card = k - (host_ffn_prefix[i + k] - host_ffn_prefix[i]);
                                     if (devices[d].host) next.first += k;
-                                    else next.second = std::max(next.second, Load{k, bytes});
+                                    else next.second = std::max(next.second, Load{on_card, bytes});
                                     const size_t to = cell(j + 1, i + k, t + n, c + (n && !last ? 1 : 0));
                                     if (next < score[to]) {
                                         score[to] = next;
@@ -553,11 +558,15 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
         }
     }
 
+    std::vector<size_t> host_ffn_prefix(L + 1, 0);
+    for (size_t l = 0; l < L; ++l) host_ffn_prefix[l + 1] = host_ffn_prefix[l] + (l < fp.host_ffn.size() && fp.host_ffn[l] ? 1 : 0);
     LayerSplit out;
     out.stages.resize(N);
     std::vector<size_t> used;
-    for (size_t d = 0; d < N; ++d) {
+    for (size_t d = 0, at = 0; d < N; ++d) {
         out.stages[d].count = count[d];
+        out.stages[d].on_card = (int)((size_t)count[d] - (host_ffn_prefix[at + (size_t)count[d]] - host_ffn_prefix[at]));
+        at += (size_t)count[d];
         if (count[d]) used.push_back(d);
     }
     if (used.empty()) throw std::runtime_error("split: no device runs a layer");

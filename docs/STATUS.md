@@ -1,5 +1,21 @@
 # llmx - Development Status
 
+## One stage round beside host experts (2026-12-12, branch fix/moe-host-one-round on main eaef5ee04)
+
+- **Goal:** one sequence of a routed model whose experts run on the host beside several devices (`--n-cpu-moe`, `--cpu-moe`) takes one stage round a device; main gave it the rule's rounds, and every round adds a host round trip inside each of its host layers that the devices do not serve, so a long prompt read slower.
+- **Done:** `Footprint::host_ffn` (`src/model/layer_split.hpp`) marks each layer whose feed-forward block runs on the host, `fit_footprint` (`src/model/place.hpp`) fills it from `ffn_on_host` when the request puts experts on the CPU, and `split_layers` takes rounds by its rule only where no layer is marked; an asked `--rounds` is still taken.
+  Failing test first: `placement` (`server_rounds`) requires a tiny routed model over two served devices with `cpu_moe` 1 or -1 to take one round and an asked count of 2 to be taken; it fails on main with "one sequence whose layers' experts run on the host placed in more than one round a device".
+- **Gates** (code at b4a18c245, which differs from the head in docs only; base main eaef5ee04; ROCm gfx906 builds, base `0.3.0+geaef5ee0428d` sha `b1aa7fa6`, change `0.3.0+gb4a18c245ac0` sha `9b1e4247`, layout control `0.3.0+gbf0399cda55e` sha `42f05292`, the change with the base's rule, `none_of` over an empty range): CPU CTest passes 98 of 98 with `server-resume-device` skipped for want of a device, and `placement` fails on the test commit 822fd317e. The suite's `dead-code`, `docs` and `drafters` components pass.
+  Qwen3-0.6B Q8_0 on the CPU, 64 greedy tokens, and Qwen4-35B-A3B Q8_0 on two MI50s with `--n-cpu-moe 2`, 128 greedy tokens, print main's text and ids; the change places rocm:0 at layers 0-19 where main places 0-3, 8-11, 16-19, 24-27 and 32-35.
+  Timing: Qwen4-35B-A3B Q8_0 on renderD130 and renderD131, `generate` of a 17,136-token prompt and 128 greedy tokens with `--n-cpu-moe 2`, in timing lane 0 (4 CPUs), 3 rounds rotated over base, change and control; ids and text are identical in all 9 runs. Background activity was not recorded beyond the lane's CPU guard.
+
+  | cell | base r1 / r2 / r3 | change r1 / r2 / r3 | control r1 / r2 / r3 | change vs base (median) |
+  |---|---|---|---|---|
+  | prompt (tok/s) | 552.95 / 547.75 / 539.07 | 642.01 / 640.90 / 640.91 | 538.27 / 537.17 / 539.87 | +17.0% |
+  | decode (tok/s) | 56.70 / 57.84 / 55.01 | 58.38 / 58.40 / 58.73 | 57.81 / 56.85 / 53.51 | +3.0% |
+
+- **Left:** land. Follow-up: the busiest-device criterion of the fit still counts host expert layers as a device's; counting only on-card expert layers changes the placement of every `--n-cpu-moe` split and needs its own timing.
+
 ## serve --draft-max up to 1023 (2026-12-11, branch fix/serve-draft-max on main 2383d111d)
 
 - **Goal:** one path for every entry point: `serve` takes `--draft-max` 1 to 1023 like `generate` and `chat`, carrying a draft longer than a pass verifies over successive passes through one owner shared with `generate`.
@@ -328,7 +344,7 @@
   | default `--max-seqs`, 4 requests total decode (tok/s, control) | 159.4 / 161.0 | 157.8 / 159.4 | -1.0% |
 
 - **Left:** nothing for this change; it landed with the landing stack land-20261210b, whose gates are recorded there (Landing stack land-20261210b, below).
-- **Gotchas:** bench, generate and perplexity keep the rounds rule, where one request's prompt runs faster at R above 1 (Contiguous stages for servers, below).
+- **Gotchas:** bench, generate and perplexity keep the rounds rule, where one request's prompt runs faster at R above 1 (Contiguous stages for servers, below), except where a layer's experts run on the host, which reads a prompt slower at R above 1 and now takes one round (One stage round beside host experts, above).
 
 ## Drafts on a target without state (2026-12-10, branch fix/draft-stateless-target on main 322d131e0; landed with land-20261210b by fast-forward)
 

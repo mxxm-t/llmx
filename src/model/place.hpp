@@ -458,10 +458,14 @@ struct PlacementRequest {
     EncoderMemory encoder;
 };
 
-// The model's footprint as the fit of `request` reads it, with the request's encoder beside the embedding.
+// Whether the request puts routed layer l's feed-forward block on the CPU beside its devices: the first `cpu_moe` routed layers, or every one, whichever device runs their mixers.
+inline bool ffn_on_host(const PlacementRequest& request, const std::vector<LayerPlan>& layers, size_t l);
+
+// The model's footprint as the fit of `request` reads it, with the request's encoder beside the embedding and the layers whose feed-forward blocks run on the host.
 inline Footprint fit_footprint(const ModelWeights& weights, const ModelPlan& plan, const ModelOptions& options, const PlacementRequest& request) {
     Footprint fp = footprint(weights, plan, options, request.width);
     fp.encoder = request.encoder;
+    for (size_t l = 0; request.cpu_moe && l < plan.layers.size(); ++l) fp.host_ffn.push_back(ffn_on_host(request, plan.layers, l));
     return fp;
 }
 
@@ -606,9 +610,6 @@ inline bool host_reads_in_place(const std::vector<backend::BackendPtr>& backends
     return adds_host_for_experts(backends, request) ||
            std::any_of(backends.begin(), backends.end(), [](const backend::BackendPtr& b) { return b && b->reads_in_place(); });
 }
-
-// Whether the request puts routed layer l's feed-forward block on the CPU beside its devices: the first `cpu_moe` routed layers, or every one, whichever device runs their mixers.
-inline bool ffn_on_host(const PlacementRequest& request, const std::vector<LayerPlan>& layers, size_t l);
 
 // The plan's line for experts kept on the host (--n-cpu-moe, --cpu-moe), backend 0: how many layers' feed-forward blocks, and the prompt length from which a pass streams them to the device.
 inline std::string host_experts_line(const Placement& place) {

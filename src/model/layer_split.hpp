@@ -73,6 +73,7 @@ struct Footprint {
     std::vector<size_t> drafter_pairs;   // a paired drafter's target layer a stage (ModelPlan::draft_pairs), each stage on the device running its layer
     size_t drafter_stage_cache = 0;
     size_t host_state = 0;                     // model-owned host state, counted once rather than per device
+    std::vector<char> host_ffn;                // each layer whose feed-forward block runs on the host beside its device (--n-cpu-moe), its rows crossing through the host inside the layer; empty where none does
     size_t context_rows = 0;                   // the model's own context beside a server's passes, which a mark's rerun and a drafter's chain take (Model::reserve_drafting)
     size_t host_scratch_per_row = 0;           // host lookup indices for each used stage's execution arena
     backend::PassWidths widths;                // the widest shapes a device's passes run, a member's heads on a tensor group; rows and logits are the fit's (pass_widths)
@@ -563,10 +564,10 @@ inline LayerSplit split_layers(const Footprint& fp, const std::vector<DeviceBudg
     out.embed_device = (int)used.front();
     out.output_device = (int)used.back();
     // Stage rounds (docs/MULTI-DEVICE.md, Placement and balance): R runs of layers a device, `rounds` where given and else the rule, at least a layer a run and fewer where a device or the host does not hold them.
-    // The rule takes rounds only where every crossing is served on the devices and the split runs one sequence with no passes in flight (`alone`: bench, generate, perplexity).
+    // The rule takes rounds only where every crossing is served on the devices, none through the host inside a layer, and the split runs one sequence with no passes in flight (`alone`: bench, generate, perplexity).
     int least = INT32_MAX;
     for (size_t d : used) least = std::min(least, count[d]);
-    bool served = true;
+    bool served = std::none_of(fp.host_ffn.begin(), fp.host_ffn.end(), [](char h) { return h != 0; });
     for (size_t a : used)
         for (size_t b : used)
             served = served && (a == b || (b < devices[a].serves.size() && devices[a].serves[b]));

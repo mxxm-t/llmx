@@ -223,6 +223,31 @@
   `--ubatch 512` (8880 slots), `--n-cpu-moe 16` and the `moe` component pass on the card.
 - **Test:** `placement`'s `cached_slots_beside_lookup` fails on main, whose slots take more than the device has beside its split.
 - **Gotchas:** without a lookup table nothing changes, and neither does `--n-cpu-moe` without a profile or `--expert-cache`.
+## Phased sparse attention at 1 to 8 heads a block (2026-12-12, branch perf/sparse-attention-kv-shared on main ba0aaef70)
+
+- **Goal:** Qwen4-35B-A3B Q8_0 over two MI50s at int8 and tensor width 2 is to decode above 145 and read prompts above 3750 tok/s; past 2051 positions sparse attention is about 100 ms of a 2048-row prompt slice's 790 ms a card and 55 us of each sparse layer's decode row.
+- **Done:** `sparse_vec_phased` (`kernels/f32.gpu`) takes 1, 2, 4 or 8 heads of a KV head a block and forms the streams' merge weights once a head; `sparse_attend` (`gpu/backend_core.hpp`) takes the most heads a block that leave `kSparsePhasedFill` blocks a compute unit, so a decode row, which ran the one-head build, runs a phased one too.
+  Every head keeps its one-head build's bits.
+  The one-head and four-head builds stay for a split of more than 256 ids, which a stride past 65536 slots gives.
+- **Layer and owner:** the GPU core's `sparse_attend` and its kernels; no model, CLI or server code changed, and `DeviceProfile::sparse_phased` is the tests' hook to the twin.
+- **Tests:** `ds4::sparse_phased` (`tests/deepseek4_checks.hpp`, run by `backend-rocm` and `backend-cuda`) compares every build with its twin bit for bit on both sides of every edge of the rule and reads the kernel that ran; `sparse_grouped` and `sparse-attention` name the phased builds; `rocm-isa` holds the four to no scratch and no spill ([TESTS](TESTS.md)).
+- **Compiled code:** docs/DEVICE-TUNING.md (Phased sparse attention, heads a block) has the registers of every target and the loops against main's.
+- **Measured** over two MI50s at int8, tensor width 2, `--lookup-storage host` and `--ubatch 2048`, medians of 3 rotated rounds on a timing lane, main 55ef9fc28 (`0.3.0+g55ef9fc28c93`), this change on it (`0.3.0+g07a996c40a94`) and a control that loads the new kernels and never launches them (`0.3.0+g469815d2fa56`), greedy ids equal in every run:
+
+  | Qwen4-35B-A3B Q8_0, tok/s | main | this change | layout control |
+  |---|---|---|---|
+  | 256 tokens decode after 1078 | 144.9 | 150.2 (+3.6%) | 146.2 (+0.9%) |
+  | 1078-token prompt | 2934.1 | 2944.7 (+0.4%) | 2952.9 (+0.6%) |
+  | 256 tokens decode after 17690 | 134.7 | 137.3 (+1.9%) | 135.8 (+0.8%) |
+  | 17690-token prompt | 2711.7 | 2750.1 (+1.4%) | 2712.0 (+0.0%) |
+
+  The decode gain after 17690 tokens is inside the control's spread and is not claimed.
+- **Reach:** models with 256-wide heads under sparse attention, which are Qwen4 and Qwen3.8-Flash-Next (12 heads a KV head, so 4, 2 or 1 a block). MiniMax-M3's heads are 128 wide and take `llmx_sparse_attention_vec`, and DeepSeek-V4.1 runs `sparse_attention_sink`, other kernels this change leaves as they were.
+- **Checked:** on one MI50 `backend-rocm attention` passes, `sparse-attention` passes its 409012 checks and `qwen4exp-graph` its 441; on the test commit alone `backend-rocm attention` fails 336 calls on the kernel that ran and `sparse-attention` fails on the kernel name.
+  `rocm-isa` passes its 163 lines on gfx906, gfx942 and gfx1151, the 12 of the phased builds among them, and `rocm-isa-loops` passes.
+  The CUDA build compiles and `gpu-core`, `gpu-port`, `cuda-driver`, `sparse-attention` and `kv-selection` pass without a card; `cuda-sass` fails on `llmx_attention_rel_tile` (sm_100), `llmx_delta_step_split` (sm_120) and `llmx_kv_index_select_coop` (sm_70, sm_100, sm_120), kernels this change does not touch, as its source changes `sparse_cvt` and `sparse_vec_phased` alone; the same check on main was not run here.
+- **Left:** the landing gates at the stack head: CTest, the CPU and device suites, byte identity against main on Qwen4 and on Qwen3.8-Flash-Next, and the hosted run.
+- **Gotchas:** the sizes in the rule are measured on 60 compute units at 9 splits; a device with other units scales them by `compute_units`, unmeasured.
 
 ## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; landed with land-20261212b by fast-forward)
 

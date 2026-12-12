@@ -348,7 +348,7 @@ An op's own kernel is the one it cannot do without; another build gives the same
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_sparse_attention_chunk`<br>`llmx_sparse_attention_merge` | own | attention over the key blocks a row selected, and the sum of its parts | all |
-| `llmx_sparse_attention_vec{,256}`<br>`llmx_sparse_attention_vec_merge{,256}{,_gated}`<br>`llmx_sparse_attention_vec_g4`<br>`llmx_sparse_attention_vec256_g4{,_phased}` | build | one decode row a head; _g4 where four heads share keys, _gated applies the output gate | all |
+| `llmx_sparse_attention_vec{,256}`<br>`llmx_sparse_attention_vec_merge{,256}{,_gated}`<br>`llmx_sparse_attention_vec_g4`<br>`llmx_sparse_attention_vec256_g4`<br>`llmx_sparse_attention_vec256{,_g2,_g4,_g8}_phased` | build | one decode row a head; _g2, _g4 and _g8 where two, four or eight heads share keys, _phased where a split holds at most 256 selected tokens, _gated applies the output gate | all |
 | `llmx_sparse_scores_few{2,4,8,16,32}{,_terms}`<br>`llmx_sparse_values_few{2,4,8,16,16x2}{,_terms}` | build | a few rows, scores then values in two launches; the number is the heads a block and the card's units choose it, _terms where the model adds score terms | all |
 | `llmx_sparse_{scores,values}_tile{,32}{,_terms}` | build | 8 rows or more in tiles, 32 from larger calls | all |
 

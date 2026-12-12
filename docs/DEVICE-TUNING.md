@@ -2064,3 +2064,70 @@ Every prediction of a gain from loading further ahead or across row sets missed:
 The one gain is the host's grid, a block walking 2 row sets on A and 4 on B: 6.8 us a layer against the base of the same run (67.8 and 45.6 us), 6.0% of the two launches, which over 40 layers is 0.27 ms of a 29.9 ms token, 0.9%, a sum and not a model measurement.
 The floor the loads-only arm gives, a kernel with no arithmetic at all, is 13.9 us a layer, 1.9% of the token, so no kernel of this shape reaches the 2% a product path was held to, and none was built.
 Left open: the grid rule (grid / 3 and / 8 lose by 12 to 90%, so it needs the divisors that keep every SIMD filled), and B's short rows, where a form that overlaps a wave's first load with another wave's arithmetic was not written.
+
+## Phased sparse attention, heads a block (2026-12-12, perf/sparse-attention-kv-shared on 55ef9fc28)
+
+`llmx_sparse_attention_vec256_g4_phased` took 5.0 to 5.6 ms a launch of 1024 rows at Qwen4-35B-A3B's shape on one card of a two-card tensor group: 8 heads over one KV head, 256 wide, f16 K and V, 2051 slots in 9 splits.
+Where its time went, by arms on one MI50 at 16384 positions of depth: every slot on one row, so no load misses, 4.85 ms; the loads alone 2.7 to 3.7 ms; every id padding 2.03 ms.
+The launch is bound by the instructions it issues, about a quarter of them outside the two loops, and not by its loads.
+
+Two changes keep the bits: the streams' merge weights are formed once a head in place of once a thread, 32 `expf` a thread before, and 8 heads of a KV head share a block, so a row's keys and values are gathered once and not twice.
+ms a launch of 1024 rows, median of 7 rounds of 10 launches, output bytes equal in every arm:
+
+| Depth, ids | main | second copy of main's kernel | weights once, 4 heads | 8 heads | both |
+|---|---|---|---|---|---|
+| 2048, a row its own | 5.069 | 5.113 | 4.801 (-5.3%) | 4.836 (-4.6%) | 4.379 (-13.6%) |
+| 8192, a row its own | 5.454 | 5.511 | 5.182 (-5.0%) | 5.019 (-8.0%) | 4.684 (-14.1%) |
+| 16384, a row its own | 5.506 | 5.561 | 5.237 (-4.9%) | 5.065 (-8.0%) | 4.725 (-14.2%) |
+| 16384, rows alike | 5.019 | 5.062 | 4.739 (-5.6%) | 4.794 (-4.5%) | 4.335 (-13.6%) |
+
+Fewer heads a block load a row's keys and values more often but leave more blocks, which a small launch needs; us a launch by rows, the best in bold:
+
+| Rows | main's one-head build | main's 4 heads, from 30 rows | 1 head | 2 heads | 4 heads | 8 heads |
+|---|---|---|---|---|---|---|
+| 1 | 43.5 | - | **29.8** | 30.9 | 36.6 | 51.2 |
+| 2 | 61 | - | **40** | **40** | 45 | 55 |
+| 4 | 78 | - | 59 | **46** | 49 | 54 |
+| 8 | 136 | - | 117 | 65 | **61** | 71 |
+| 16 | 250 | 109 | 199 | 124 | **102** | 113 |
+| 32 | 470 | 190 | 388 | 230 | 181 | **175** |
+| 64 | 920 | 370 | 758 | 442 | 347 | **314** |
+| 256 | 3619 | 1412 | 2978 | 1708 | 1331 | **1207** |
+
+The rule read from it: 8 heads a block while that leaves four blocks a compute unit, else 4 or 2 while that leaves two, else 1.
+It is measured on 60 compute units at 9 splits; it takes 1 head at 1 and 2 rows, 2 at 4, 4 at 8 and 16 and 8 from 32, the best or tied build in every row of the table.
+With the caches emptied before each launch one row takes 37.9 us on the one-head phased build against 52 us, where a decode trace reads 55.
+
+Predictions missed, all guessed before the runs: an empty launch at 0.3 ms (2.03 measured), math alone at 3.0 ms (4.85) and 8 heads a block at -23% (-4.6 to -8.0%).
+A void arm: the first 4-head arms ran 2.4 times slower (13.2 ms) because two kernels called one template instance and the compiler left it out of line, so whether a third wave a SIMD matters there is still open.
+
+Compiled code, the four pairings of f16 and f32 K and V in each kernel, read on the 13 architectures of the default build: no scratch and no spilled register on any of them.
+
+| | main, 4 heads | 1 head | 2 heads | 4 heads | 8 heads |
+|---|---|---|---|---|---|
+| VGPRs, gfx906 and gfx908 | 76 | 44 | 54 | 76 | 120 |
+| VGPRs, gfx90a, gfx942 and gfx950 | 76 | 52 | 58 | 76 | 120 |
+| VGPRs, gfx1030 to gfx1102, gfx1200 and gfx1201 | 76 | 65 | 66 | 82 | 120 |
+| VGPRs, gfx1150 and gfx1151 | 76 | 42 | 66 | 82 | 120 |
+| LDS bytes, all | 13568 | 9312 | 9408 | 13696 | 26368 |
+| `v_exp` outside the loops, all | 160 | 64 | 64 | 64 | 96 |
+| Score loop on gfx906, f16 K, instructions a slot | 90 | 63 | 73 | 90 | 124 |
+| of them multiply-adds | 32 | 8 | 16 | 32 | 64 |
+
+On CUDA with toolkit 12.9, compiled and not run on a card, the four builds keep no local memory on any of sm_70 to sm_120: the 1-head build takes 48 to 53 registers, the 2-head 58 to 62, the 4-head 77 to 80 and the 8-head 121 to 128, and the 1-head and 4-head builds hold 8 bytes of stack on some targets.
+| Loads a slot in that loop | 16 bytes | 16 bytes | 16 bytes | 16 bytes | 16 bytes |
+
+The 4-head build's loops are main's instruction for instruction on gfx906; what left it is the merge's repeated `expf`, 8385 instructions to 5925 over its four pairings.
+8 heads cost 15.5 instructions a head and slot in the score loop against 22.5 at 4.
+Every other kernel of the module has main's instructions on gfx906, gfx942 and gfx1151, and main's opcodes in order on gfx1201.
+In the model, over two MI50s at int8, tensor width 2, `--lookup-storage host` and `--ubatch 2048`, medians of 3 rotated rounds on a timing lane, main 55ef9fc28 (`0.3.0+g55ef9fc28c93`), this change on it (`0.3.0+g07a996c40a94`) and a control that loads the new kernels and never launches them (`0.3.0+g469815d2fa56`), greedy ids equal in every run:
+
+| Qwen4-35B-A3B Q8_0, tok/s | main | this change | layout control |
+|---|---|---|---|
+| 256 tokens decode after 1078 | 144.9 | 150.2 (+3.6%) | 146.2 (+0.9%) |
+| 1078-token prompt | 2934.1 | 2944.7 (+0.4%) | 2952.9 (+0.6%) |
+| 256 tokens decode after 17690 | 134.7 | 137.3 (+1.9%) | 135.8 (+0.8%) |
+| 17690-token prompt | 2711.7 | 2750.1 (+1.4%) | 2712.0 (+0.0%) |
+
+The decode gain after 17690 tokens lies inside the spread of the control's runs (132.4 to 136.0 tok/s), so it is unresolved at 3 rounds.
+A profiled 2048-row pass at depth 14000 spends 75.9 to 77.7 ms a card in the 8-head build against 89.0 to 91.1 ms in main's 4-head one, and 64 decode tokens 3.97 ms in the one-head phased build against 5.08.

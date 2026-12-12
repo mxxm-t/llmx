@@ -224,6 +224,24 @@ A call of one row takes it too, so one sequence's decode steps have the bits it 
 Its calibration record and bound are in docs/PRECISION.md (BF16 group sums of the CUDA BF16 tile).
 Only targets from sm_80 have the instructions, so `GPU_FLOAT_MMA` is 0 for older targets and under HIP and their modules lack the tile, which the backend then leaves unloaded: BF16 prompts on Turing and Volta and on AMD take the F32 wide tile (`llmx_bf16_tile_wide`, docs/src/backends-gpu.md), and `--dtype bf16` falls back to F32 there.
 
+## Stream words
+
+Two things on CUDA are ordered by 64-bit counts in host memory that several devices' streams write and wait for with `cuStreamWriteValue64` and `cuStreamWaitValue64`: a tensor group's sums by copies, and the handoffs between a layer split's devices.
+`StreamWords` (`gpu/collective_core.hpp`) holds them in pages of their own, which `cuMemHostRegister` registers for every context, and in `cuMemHostAlloc` memory only where the registration is refused.
+The pages are needed because a driver from 615 refuses some small pinned blocks: it cuts a `cuMemHostAlloc` block below 2 MiB from a 2 MiB chunk, and a block cut after another context's stream has used the chunk is refused, with `CUDA_ERROR_INVALID_VALUE`, to that other context's stream writes and waits, although it was allocated portable.
+Copies through `cuMemcpyAsync` take such a block, and so do the streams of the context that made it.
+
+A standalone probe on two RTX 3090s under driver 615.71.09 (2026-12-12) gave:
+
+| Words in | Other context's stream write and wait |
+| --- | --- |
+| `cuMemHostAlloc`, below 2 MiB, after another context used the chunk | refused |
+| `cuMemHostAlloc`, 2 MiB or more | taken |
+| `cuMemHostRegister` of 4 KiB, 64 KiB and 2 MiB, under either context | taken, 18 of 18 |
+
+`backend-cuda` on a pair failed on this under drivers 615.71.09, 615.71.10, 620.70.06 and 620.73.04, and not under 580.178.04, 595.91.07 and 595.112.07.
+With the counts in `cuMemHostAlloc` memory, `generate` at tensor width 2 over four RTX 3090s stopped at the first prompt under 615.71.09, in a handoff between the two groups, and a group lost its sums by copies; with `StreamWords` both run (2026-12-12).
+
 ## Open questions
 
 - How far the F16 class trails the reference runtime's 8-bit tensor-core prefill on NVIDIA; int8 is the matched cell, and the FP16 tensor-core candidate is the answer if the gap is wide.

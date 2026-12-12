@@ -1567,6 +1567,10 @@ int main(int argc, char** argv) {
         fake.blocks_bound = false;
         require(error.empty() && same, "a handoff's sender and reader streams both take its counts where a driver binds a small pinned block to the device that made it: " + error);
     }
+    // The pick of a member order names a time only where the group was timed.
+    require(order_times(1.25, 2.5, 8) == "1.250 ms of sums of 8 floats in all against 2.500 as listed", "a timed pick names both times: " + order_times(1.25, 2.5, 8));
+    require(order_times(1.25, kUntimed, 8) == "1.250 ms of sums of 8 floats in all against an untimed group as listed", "a listing that was not timed has no time beside the pick's: " + order_times(1.25, kUntimed, 8));
+    require(order_times(kUntimed, kUntimed, 8) == "sums of 8 floats not timed", "an order that was not timed names no time: " + order_times(kUntimed, kUntimed, 8));
     // The duel that keeps a wrap, pulls or copies: host copies need 0.7 of the best kernel form's median, the wrap 0.9, since a pass also makes host copies wait on host events their timing does not see.
     require(!duel_keeps(GpuSumForm::pulls, 0.8, 1.0) && !duel_keeps(GpuSumForm::pulls, 1.0, 1.0) && !duel_keeps(GpuSumForm::copies, 0.75, 1.0), "pulls and copies that win a duel by less than the host margin are not kept");
     require(duel_keeps(GpuSumForm::pulls, 0.6, 1.0) && duel_keeps(GpuSumForm::copies, 0.7, 1.0), "pulls and copies that win a duel by more than the host margin are kept");

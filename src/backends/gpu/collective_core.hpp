@@ -137,6 +137,50 @@ void* placed_host(size_t&, const std::string&, std::string& why) {
     return nullptr;
 }
 #endif
+// Counts that streams of several devices write and wait for, in coherent host memory, zero at first; the owner drains those streams before it drops them.
+// They are pages of their own registered for every device where registered memory is coherent, since an NVIDIA driver from 615 may refuse one card's streams a small pinned block another card's context made (docs/CUDA.md, Stream words).
+template <class Api>
+class StreamWords {
+public:
+    explicit StreamWords(size_t words) {
+        const size_t bytes = size_add(size_mul(words, sizeof(uint64_t)), kPage - 1) / kPage * kPage;
+        if (Api::registered_coherent) {
+            pages_.resize(size_add(bytes, kPage));
+            void* const p = pages_.data() + (kPage - (uintptr_t)pages_.data() % kPage) % kPage;
+            if (register_host<Api>(p, bytes)) host_ = (uint64_t*)p;
+            else pages_ = {};
+        }
+        if (!host_) {
+            Api::check(Api::host_malloc((void**)&host_, words * sizeof(uint64_t), true), "host_malloc");
+            std::memset(host_, 0, words * sizeof(uint64_t));
+        }
+    }
+    ~StreamWords() {
+        if (pages_.empty()) free_memory<Api>(host_, Grave::host);
+        else unregister_host<Api>(host_);
+    }
+    StreamWords(const StreamWords&) = delete;
+    StreamWords& operator=(const StreamWords&) = delete;
+    uint64_t* host() const { return host_; }
+
+private:
+    static constexpr size_t kPage = 4096;
+    std::vector<uint8_t> pages_;   // what the registered pages lie in, empty where host_malloc gave the words
+    uint64_t* host_ = nullptr;
+};
+
+constexpr double kUntimed = 1e30;        // the milliseconds of a sum that gave up or a group that could not be timed, above any time
+// A member order's times as stderr reports them: `picked` milliseconds of sums of n floats beside `listed` for the order given, and no figure where a group was not timed.
+inline std::string order_times(double picked, double listed, size_t n) {
+    const auto text = [](double ms) {
+        char t[32];
+        std::snprintf(t, sizeof t, "%.3f", ms);
+        return std::string(t);
+    };
+    const std::string sums = "sums of " + std::to_string(n) + " floats";
+    if (picked >= kUntimed) return sums + " not timed";
+    return text(picked) + " ms of " + sums + " in all against " + (listed >= kUntimed ? "an untimed group" : text(listed)) + " as listed";
+}
 constexpr double kOrderMargin = 0.04;    // how much faster than the groups it replaces a swap of devices must sum to be taken, so even links and noise keep the listing
 
 const char* transport_name(GroupTransport t) { return t == GroupTransport::peer_writes ? "peer writes" : t == GroupTransport::host_writes ? "host writes" : "peer pulls"; }
@@ -391,7 +435,7 @@ public:
         force_ = pick;
         summed(own, n, true);
         wait(0);
-        double ms = 1e30;
+        double ms = kUntimed;
         // Sums shorter than the span are timed in further rounds of as many sums as fill it, the least round kept.
         for (size_t round = 0, sums = kTimedSums; fast_ && round < kTimedRounds; ++round) {
             const auto t0 = std::chrono::steady_clock::now();
@@ -403,7 +447,7 @@ public:
             sums = std::max<size_t>(kTimedSums, (size_t)std::ceil(kTimedSpanMs / std::max(t, 1e-3)));
         }
         force_ = kept;
-        return fast_ ? ms : 1e30;
+        return fast_ ? ms : kUntimed;
     }
 
     // Every pick timed at the reserved rows and halvings of them in whole rows down to one row, and capped kernel forms beside them, until n reaches what was timed before or kTimedFloor; each n's winner goes into `forms`.
@@ -423,7 +467,7 @@ public:
             }
             if (!fast_) break;
             GpuSumPick best = all[won], other{};
-            double best_ms = ms[won], other_ms = 1e30;   // other: the best pick that is neither the wrap nor host copies, which they have to beat by kWrapMargin
+            double best_ms = ms[won], other_ms = kUntimed;   // other: the best pick that is neither the wrap nor host copies, which they have to beat by kWrapMargin
             for (size_t p = 0; p < all.size(); ++p)
                 if (!dueled(all[p].form) && ms[p] < other_ms) {
                     other = all[p];
@@ -466,7 +510,7 @@ public:
             }
             // The wrap, pulls and copies are kept only where the median of kDuelRounds timings, each beside one of the best other pick, is under kWrapMargin of that pick's median, so noise does not swap two forms whose links load differently.
             // Pulls and copies also wait on the host's events in a pass, which their timing alone does not see.
-            if (fast_ && dueled(best.form) && other_ms < 1e30) {
+            if (fast_ && dueled(best.form) && other_ms < kUntimed) {
                 std::vector<double> w, o;
                 for (size_t duel = 0; fast_ && duel < kDuelRounds; ++duel) {
                     const bool first = duel % 2 == 0;   // alternated, so neither pick always runs after the other
@@ -602,9 +646,8 @@ private:
         s.placed.assign(W, 0);
         const size_t bytes = page_round(area_bytes(t));
         if (s.host() && copies_ && !words_) {
-            Api::check(Api::host_malloc((void**)&words_, W * kCopyWords * sizeof(uint64_t), true), "host_malloc");
-            std::memset(words_, 0, W * kCopyWords * sizeof(uint64_t));
-            Api::check(Api::host_device_pointer((void**)&words_at_, words_), "host_device_pointer");
+            words_ = std::make_unique<StreamWords<Api>>(W * kCopyWords);
+            Api::check(Api::host_device_pointer((void**)&words_at_, words_->host()), "host_device_pointer");
         }
         for (size_t m = 0; m < W; ++m) {
             GpuBackend<Api>& b = *members_[m];
@@ -1008,8 +1051,7 @@ private:
         }
         if (status_) free_memory<Api>(status_, Grave::host);
         status_ = nullptr;
-        if (words_) free_memory<Api>(words_, Grave::host);
-        words_ = nullptr;
+        words_.reset();
     }
 
     std::vector<GpuBackend<Api>*> members_;
@@ -1030,7 +1072,7 @@ private:
     std::vector<Ticket> last_, before_;   // per member, the ticket holding the last sum and the sum before it
     std::vector<typename Api::Stream> copy_stream_;   // per member under host writes, the stream its copies' copies go on
     std::vector<typename Api::Event> added_, sent_;   // per member, the events after its copies' first kernel and after its total's copies
-    uint64_t* words_ = nullptr;   // coherent host memory, kCopyWords a member for copies, and its device address
+    std::unique_ptr<StreamWords<Api>> words_;   // kCopyWords a member for copies, and their device address
     uint64_t* words_at_ = nullptr;
     uint64_t copy_base_ = 0;   // the count every member's copies words reached at the last copies sum
     std::vector<typename Api::Stream> beside_;   // per member on the fast path of two or more, the stream lanes' sums cross on (send)
@@ -1229,7 +1271,7 @@ std::vector<size_t> GpuBackend<Api>::member_order(const std::vector<Backend*>& d
     const auto cost = [&](const std::vector<size_t>& members) {
         auto at = costs.find(members);
         if (at != costs.end()) return at->second;
-        double ms = 1e30;
+        double ms = kUntimed;
         // A group of another kind, or whose probe or timing throws, is never formed, as a probe that fails falls conservative.
         // The access a probe enabled is disabled once the group is timed, as a CUDA device holds at most eight peers; group_path enables the picked groups' again.
         std::vector<GpuBackend<Api>*> group;
@@ -1248,7 +1290,7 @@ std::vector<size_t> GpuBackend<Api>::member_order(const std::vector<Backend*>& d
                 for (const GpuSumPick& p : c.picks()) ms = std::min(ms, c.timed(p, n));
             }
         } catch (const std::exception&) {
-            ms = 1e30;
+            ms = kUntimed;
         }
         for (auto* g : group) g->sync();
         for (const auto& [a, b] : enabled)
@@ -1313,8 +1355,8 @@ std::vector<size_t> GpuBackend<Api>::member_order(const std::vector<Backend*>& d
         picked += (d == 0 ? "" : d % W ? "+" : ", ") + id_of(perm[d]);
     }
     const double took = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
-    std::fprintf(stderr, "%stensor groups %s take devices %s, %.3f ms of sums of %zu floats in all against %.3f as listed; %zu groups timed in %.0f ms\n",
-                 Api::prefix.c_str(), listed.c_str(), picked.c_str(), picked_ms, n, listed_ms, costs.size(), took);
+    std::fprintf(stderr, "%stensor groups %s take devices %s, %s; %zu groups timed in %.0f ms\n", Api::prefix.c_str(), listed.c_str(), picked.c_str(),
+                 order_times(picked_ms, listed_ms, n).c_str(), costs.size(), took);
     // Each group's forms are timed in place into its path as ordered, so join times nothing twice, and every collective timed is gone before the fit reads free memory.
     for (size_t g = 0; g < N / W; ++g) {
         std::vector<Backend*> members;
@@ -1380,11 +1422,7 @@ template <class Api>
 class GpuHandoff final : public Handoff {
 public:
     GpuHandoff(GpuBackend<Api>& sender, std::vector<GpuBackend<Api>*> readers)
-        : sender_(sender), readers_(std::move(readers)), counts_(readers_.size(), 0), waited_(readers_.size(), 0) {
-        const size_t words = 1 + readers_.size();
-        Api::check(Api::host_malloc((void**)&words_, words * sizeof(uint64_t), true), "host_malloc");
-        std::memset(words_, 0, words * sizeof(uint64_t));
-    }
+        : sender_(sender), readers_(std::move(readers)), counted_(1 + readers_.size()), words_(counted_.host()), counts_(readers_.size(), 0), waited_(readers_.size(), 0) {}
     ~GpuHandoff() override { release(); }
 
     bool serves(size_t reader) const override { return reader < readers_.size() && readers_[reader]; }
@@ -1430,11 +1468,11 @@ private:
         for (GpuBackend<Api>* b : readers_)
             if (b) b->sync();
         sender_.sync();
-        if (words_) free_memory<Api>(words_, Grave::host);
     }
     GpuBackend<Api>& sender_;
     std::vector<GpuBackend<Api>*> readers_;   // per reader, null for one this handoff does not serve
-    uint64_t* words_ = nullptr;   // coherent host memory: the sends so far, then each reader's takes so far
+    const StreamWords<Api> counted_;
+    uint64_t* const words_;   // counted_'s: the sends so far, then each reader's takes so far
     std::vector<uint64_t> counts_;   // per reader, its takes so far, written on its thread before the sender's next begin reads it
     std::vector<uint64_t> waited_;   // per reader, the send its stream last waited for
     std::atomic<uint64_t> sends_{0};   // sent calls so far, read on the readers' threads

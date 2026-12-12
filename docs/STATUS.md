@@ -336,6 +336,31 @@
 - **Checked:** `placement` (`cached_chunk_fitted`) places a small routed model in room for 512, 1024 and 2048 rows and names none: the test alone is refused, "the model does not fit", and the change takes the widest chunk that fits at the KV budget a named one holds (Windows CPU build).
   The suite's `moe`, `docs` and `dead-code` pass at d044b1dd8, this change on land/stack188 (Windows CPU build).
 - **Left:** the stack's gates.
+## Stream words on CUDA drivers from 615 (2026-12-13, branch fix/cuda-no-peer-sum on main 6d61e15ac; measured on ba0aaef70)
+
+- **Goal:** a CUDA tensor group keeps its sums by copies, and devices their handoffs, under NVIDIA drivers from 615, which refuse one card's stream a small pinned block that another card's context made ([CUDA](CUDA.md), Stream words).
+- **Done:** `StreamWords` in `gpu/collective_core.hpp` is the one owner of the counts that streams of several devices write and wait for: pages of their own registered for every device where the Api's registered memory is coherent (CUDA), `host_malloc` memory where it is not (ROCm) or where the registration is refused. `GpuCollective`'s copies words and `GpuHandoff`'s counts use it. `order_times` words the member order's line, which names no time for a group that was not timed in place of 1e30 ms.
+  Failing test first: `gpu-core`'s fake refuses a stream a word of a pinned block that another device made, and a handoff between two devices throws on main.
+- **Layer and owner:** the shared GPU host core; no kernel, flag, model or server code changes, and ROCm keeps its memory.
+- **Checked:** on four RTX 3090s under driver 615.71.09, which have no peer access, main ba0aaef70 beside the change; the changed binary was built in a copy of main's tree, with the same compiled kernels.
+  `generate` at tensor width 2 over four cards, two groups of two, stops on main at the first prompt with `write_word failed with CUDA_ERROR_INVALID_VALUE`, on Qwen3-0.6B and Qwen3-8B Q8_0; the change runs both with the ids of one group of two.
+  Main does not stop in `generate` on one card, a layer split over 2 or 4 cards, or one group of 2 or 4 cards, nor in `serve` on a layer split over 2 or 4 cards or at width 2 over four; the ids and the served text equal the change's in each of them.
+  The whole `backend-cuda` passes with the change, 131565 checks and 0 failures, where main fails 13 checks of its `groups` part, in the groups of 2, 3 and 4 cards and the handoffs.
+  No cell moved beyond its spread (2048-token prompt, 256 tokens, median tok/s, main / change):
+
+  | Model, layout | Rounds | Prompt | Decode |
+  | --- | --- | --- | --- |
+  | Qwen3-8B Q8_0, layer split over 4 | 3 | 2028 / 2021 | 76.1 / 75.8 |
+  | Qwen3-8B Q8_0, width 2 over 2 | 3 | 1212 / 1212 | 122.9 / 122.9 |
+  | Qwen3-8B Q8_0, width 2 over 4 | 3 | stops / 1882 | stops / 125.9 |
+  | Qwen3-8B Q8_0, width 4 | 12 | 984 / 986 | 164.9 / 163.2 |
+  | Qwen3-0.6B Q8_0, width 2 over 2 | 12 | 9051 / 9029 | 399.5 / 398.3 |
+  | Qwen3-0.6B Q8_0, width 4 | 12 | 4965 / 4960 | 198.5 / 197.7 |
+
+  `gpu-core` passes on the change and its new check is the one failure on the test commit.
+  The ROCm build's code objects equal main's, `backend-rocm` passes on two MI50s, and greedy ids equal main's there at width 2 and on a layer split over four alternated rounds, with timing level (2048-token prompt, 256 tokens, median tok/s, main / change): Qwen3.5-9B Q4_K_M at width 2 1719 / 1720 prompt and 137.3 / 137.5 decode, on a layer split 1439 / 1440 and 79.3 / 82.0, Qwen3-0.6B Q8_0 at width 2 15601 / 15546 and 397.9 / 403.7.
+- **Left:** CTest and the suite on the CPU build, with the landing checks.
+- **Gotchas:** the refusal depends on the order of allocations and first uses inside the driver's 2 MiB chunk, so main may run one layout on such a driver and stop on another: here it took the handoffs of a layer split and refused a write in a run of two groups.
 
 ## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; landed with land-20261212b by fast-forward)
 

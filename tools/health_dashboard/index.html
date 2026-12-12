@@ -584,6 +584,38 @@ p {
 .lookup-size .unit { display: inline; font-size: 11px }
 .lookup-item span { display: block; color: var(--muted); font-size: 11px; line-height: 1.55; overflow-wrap: anywhere }
 .lookup-empty { color: var(--muted); padding: 9px 0 1px; font-size: 11px }
+ .expert-cache-card { margin: 0 0 18px }
+ .expert-cache-head { padding: 20px 22px 0; display: flex; align-items: flex-start; justify-content: space-between; gap: 12px }
+ .expert-cache-head p { margin-top: 5px }
+ .expert-cache-mode { flex: 0 0 auto }
+ .expert-cache-layout { display: grid; grid-template-columns: minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr); gap: 18px; padding: 18px 22px 22px }
+ .expert-cache-block { min-width: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--inset); padding: 14px }
+ .expert-cache-block h3 { margin-bottom: 12px }
+ .expert-hit-row { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line) }
+ .expert-hit-row:first-of-type { border-top: 0; padding-top: 0 }
+ .expert-hit-label { color: var(--secondary); font-size: 12px }
+ .expert-hit-value { text-align: right; font-size: 19px; font-weight: 600; font-variant-numeric: tabular-nums }
+ .expert-hit-basis { display: block; color: var(--muted); font-size: 10px; font-weight: 400; margin-top: 3px }
+ .expert-hit-value .expert-hit-basis { text-align: right }
+ .expert-spark { display: block; width: 100%; height: 36px; margin-top: 5px; overflow: visible }
+ .expert-spark path { fill: none; stroke: var(--cyan); stroke-width: 2; vector-effect: non-scaling-stroke }
+ .expert-spark .expert-spark-empty { stroke: var(--line); stroke-dasharray: 3 3 }
+ .expert-spark circle { fill: var(--cyan) }
+ .expert-warning { display: none; border: 1px solid color-mix(in srgb,var(--amber) 40%,var(--line)); background: color-mix(in srgb,var(--amber) 9%,var(--panel)); color: var(--amber); border-radius: 7px; padding: 10px 12px; margin: 0 22px 18px; font-size: 11px; line-height: 1.5 }
+ .expert-warning.show { display: block }
+ .expert-device-list { display: grid; gap: 13px }
+ .expert-device { min-width: 0 }
+ .expert-device-head { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 6px; font-size: 11px }
+ .expert-device-head strong { color: var(--secondary); font-weight: 500 }
+ .expert-device-head span { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums }
+ .expert-device .bar { height: 5px }
+ .expert-device .bar>span { background: var(--blue) }
+ .expert-metrics { display: grid; grid-template-columns: 1fr 1fr; gap: 15px 12px }
+ .expert-metrics .stat-value { font-size: 14px }
+ .expert-cache-note { color: var(--muted); font-size: 10px; margin-top: 13px; line-height: 1.5 }
+ .expert-unavailable { color: var(--muted); font-size: 11px; padding: 10px 0 }
+ @media(max-width:900px) { .expert-cache-layout { grid-template-columns: repeat(2,minmax(0,1fr)) } .expert-activity { grid-column: 1 / -1 } }
+ @media(max-width:600px) { .expert-cache-head { padding: 16px 15px 0 } .expert-cache-layout { grid-template-columns: 1fr; padding: 14px 15px 16px } .expert-activity { grid-column: auto } .expert-warning { margin: 0 15px 15px } }
 @media(max-width:760px) {
   .topology-head { flex-direction: column }
   .topology-badges { justify-content: flex-start }
@@ -2226,6 +2258,38 @@ button[hidden] {
     <summary>About throughput rates</summary>
     <p id="rate-explainer">PP and TG above describe completed-request work. Health telemetry does not report live prefill or generation engine speed. Zero means no tokens were counted in that interval.</p>
    </details>
+   <section class="card expert-cache-card" id="expert-cache-card" aria-labelledby="expert-cache-title" aria-live="polite" hidden>
+    <div class="expert-cache-head">
+     <div>
+      <h2 id="expert-cache-title">MoE expert cache</h2>
+      <p id="expert-cache-description">Expert routing and cache activity by health sample.</p>
+     </div>
+     <span class="small-pill expert-cache-mode" id="expert-cache-mode"></span>
+    </div>
+    <div class="expert-cache-layout">
+     <section class="expert-cache-block" aria-labelledby="expert-hit-title">
+      <h3 id="expert-hit-title">Cache hit rate</h3>
+      <div id="expert-hit-metrics"></div>
+      <p class="expert-cache-note" id="expert-cache-context"></p>
+     </section>
+     <section class="expert-cache-block" aria-labelledby="expert-device-title">
+      <h3 id="expert-device-title">Expert slots by card</h3>
+      <div class="expert-device-list" id="expert-device-list"></div>
+      <p class="expert-cache-note" id="expert-host-summary"></p>
+     </section>
+     <section class="expert-cache-block expert-activity" aria-labelledby="expert-activity-title">
+      <h3 id="expert-activity-title">Expert cache activity</h3>
+      <div class="expert-metrics">
+       <div><div class="stat-label">Host read time / second</div><div class="stat-value" id="expert-read-time-rate">--</div></div>
+       <div><div class="stat-label">CPU time / second</div><div class="stat-value" id="expert-cpu-rate">--</div></div>
+       <div><div class="stat-label">Expert bytes read / second</div><div class="stat-value" id="expert-read-rate">--</div></div>
+       <div><div class="stat-label">Prompt picks / interval</div><div class="stat-value" id="expert-prompt-picks">--</div></div>
+      </div>
+      <p class="expert-cache-note" id="expert-interval-note">Rates use consecutive health samples.</p>
+     </section>
+    </div>
+    <p class="expert-warning" id="expert-low-hit-warning" role="status">Decode expert cache estimate is low. Review expert slot allocation and --kv-tokens if TG is low.</p>
+   </section>
    <div class="section-title">
     <h2>Model placement</h2>
     <span>REALIZED BACKEND TOPOLOGY</span>
@@ -3989,6 +4053,149 @@ function renderLookupStorage(raw) {
   }
   host.append(list)
 }
+function expertInterval(samples, mode) {
+  if (!Array.isArray(samples) || samples.length < 2) return null;
+  const end = samples.at(-1), start = samples.at(-2), dt = end.t - start.t;
+  if (!number(dt) || dt <= 0 || dt > Math.max(15, state.interval * 3) || start.reset || end.reset) return null;
+  const a = start.metrics, b = end.metrics;
+  const delta = name => {
+    const av = a['experts.since_start.' + name], bv = b['experts.since_start.' + name];
+    return number(av) && number(bv) && bv >= av ? bv - av : null
+  };
+  const group = name => {
+    const picks = delta(name + '.picks'), pulled = delta(name + '.pulled');
+    const onDevice = delta(name + '.on_device'), onCpu = delta(name + '.on_cpu');
+    return {picks, pulled, onDevice, onCpu,
+      hit: mode === 'cache' || mode === 'homes' ? picks > 0 && pulled !== null && pulled <= picks ? 1 - pulled / picks : null : null}
+  };
+  return {dt, prompt: group('prompt'), decode: group('decode'), readBytes: delta('read_bytes'),
+    readMs: delta('read_ms'), cpuMs: delta('cpu_ms')}
+}
+function expertHistory(samples, mode, name) {
+  const values = [];
+  const first = Math.max(1, samples.length - 60);
+  for (let i = first; i < samples.length; i++) {
+    const interval = expertInterval([samples[i - 1], samples[i]], mode);
+    values.push(interval && number(interval[name].hit) ? interval[name].hit : null)
+  }
+  return values
+}
+function renderExpertSparkline(host, values, label) {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('class', 'expert-spark');
+  svg.setAttribute('viewBox', '0 0 120 32');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', label);
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  if (values.some(number)) {
+    let d = '', active = false;
+    values.forEach((value, i) => {
+      if (!number(value)) { active = false; return }
+      const x = values.length === 1 ? 120 : i * 120 / (values.length - 1);
+      const y = 28 - value * 24;
+      if (!active && !number(values[i + 1])) {
+        const point = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
+        point.setAttribute('cx', x.toFixed(1));
+        point.setAttribute('cy', y.toFixed(1));
+        point.setAttribute('r', '2.5');
+        svg.append(point);
+        return
+      }
+      d += (active ? ' L' : ' M') + x.toFixed(1) + ' ' + y.toFixed(1);
+      active = true;
+    });
+    if (d) {
+      path.setAttribute('d', d);
+      svg.append(path)
+    }
+  } else {
+    path.setAttribute('class', 'expert-spark-empty');
+    path.setAttribute('d', 'M0 28 L120 28');
+    svg.append(path)
+  }
+  host.replaceChildren(svg)
+}
+function renderExperts(raw, samples, fresh) {
+  const panel = $('expert-cache-card');
+  const experts = raw && typeof raw === 'object' ? raw.experts : null;
+  panel.hidden = !experts || typeof experts !== 'object' || Array.isArray(experts) || experts.mode === 'device';
+  if (panel.hidden) return;
+  const mode = typeof experts.mode === 'string' ? experts.mode : 'unknown';
+  const interval = expertInterval(samples, mode);
+  const cacheMode = mode === 'cache' || mode === 'homes';
+  txt('expert-cache-mode', mode.toUpperCase());
+  txt('expert-cache-description', (number(experts.routed_layers) ? fmt(experts.routed_layers) + ' routed layers' : 'Routed layer count unavailable') +
+    (number(experts.experts_per_layer) ? ' / ' + fmt(experts.experts_per_layer) + ' experts per layer' : '') +
+    (number(experts.picks_per_token) ? ' / top ' + fmt(experts.picks_per_token) + ' picks' : ''));
+  const hitHost = $('expert-hit-metrics');
+  hitHost.replaceChildren();
+  const historyNote = fresh ? 'Each line shows the latest interval and its history.' : 'Health telemetry is stale. Rates use the last valid interval.';
+  for (const [name, title] of [['decode', 'Decode'], ['prompt', 'Prompt']]) {
+    const stats = interval && interval[name];
+    const row = element('div', 'expert-hit-row');
+    const copy = element('div', 'expert-hit-label');
+    copy.append(element('span', '', name === 'decode' ? 'Decode hit estimate / TG' : 'Prompt copy avoidance / PP'));
+    const breakdown = stats && number(stats.picks) ? fmt(stats.picks) + ' picks' +
+      (number(stats.pulled) ? ' / ' + fmt(stats.pulled) + ' copies' : '') +
+      (number(stats.onDevice) ? ' / ' + fmt(stats.onDevice) + ' on card' : '') +
+      (number(stats.onCpu) ? ' / ' + fmt(stats.onCpu) + ' on CPU' : '') : 'Interval data unavailable';
+    copy.append(element('span', 'expert-hit-basis', breakdown));
+    const spark = element('div', 'expert-spark-host');
+    renderExpertSparkline(spark, expertHistory(samples, mode, name), title + (name === 'decode' ? ' decode hit estimate' : ' prompt copy avoidance') + ' over recent health intervals');
+    copy.append(spark);
+    const value = element('div', 'expert-hit-value');
+    value.append(element('span', '', cacheMode && number(stats?.hit) ? fmt(stats.hit * 100) + '%' :
+      cacheMode && stats?.picks === 0 ? 'No picks' : cacheMode ? '--' : 'N/A'));
+    const throughput = $(name === 'decode' ? 'throughput-value' : 'prompt-value').textContent.trim();
+    value.append(element('span', 'expert-hit-basis', (name === 'decode' ? 'TG ' : 'PP ') + throughput + ' tok/s'));
+    row.append(copy, value);
+    hitHost.append(row);
+  }
+  const profileNote = experts.profile && typeof experts.profile === 'object' ?
+    (typeof experts.profile.file === 'string' ? 'Routing profile ' + experts.profile.file : 'Routing profile') +
+    (number(experts.profile.picks_covered) ? ' covers ' + fmt(experts.profile.picks_covered * 100) + '% of picks. ' : '. ') : '';
+  txt('expert-cache-context', cacheMode ? 'Ratios use 1 - copied experts / picks. Decode hit rate is exact for one request. Grouped decodes share copies. Prompt is copy avoidance, not a hit rate. Display warning threshold is below 90% on decode. ' + profileNote + historyNote :
+    mode === 'host' ? 'Whole-layer host placement has no device cache hit rate.' : 'Cache hit rate is unavailable for this placement mode.');
+  const deviceHost = $('expert-device-list');
+  deviceHost.replaceChildren();
+  let deviceCount = 0;
+  for (const device of Array.isArray(experts.devices) ? experts.devices : []) {
+    if (!device || typeof device !== 'object') continue;
+    deviceCount++;
+    const slots = number(device.slots) && device.slots >= 0 ? device.slots : null;
+    const resident = number(device.resident) && device.resident >= 0 ? device.resident : null;
+    const total = number(device.experts) && device.experts >= 0 ? device.experts : null;
+    const item = element('div', 'expert-device');
+    const head = element('div', 'expert-device-head');
+    head.append(element('strong', '', typeof device.device === 'string' ? device.device : 'Device unavailable'));
+    const present = slots === null || resident === null ? null : slots + resident;
+    head.append(element('span', '', present === null || total === null ? 'Unavailable' : fmt(resident) + ' resident + ' + fmt(slots) + ' slots / ' + fmt(total) + ' experts'));
+    const bar = element('div', 'bar');
+    const fillBar = element('span');
+    const fit = present !== null && total !== null && total > 0 ? Math.min(1, present / total) : 0;
+    fillBar.style.width = (fit * 100) + '%';
+    bar.setAttribute('role', 'img');
+    bar.setAttribute('aria-label', present === null || total === null ? 'Expert capacity unavailable' : fmt(present) + ' of ' + fmt(total) + ' experts are resident or have slots');
+    bar.append(fillBar);
+    item.append(head, bar);
+    if (number(device.slots_bytes)) item.append(element('p', 'expert-cache-note', bytes(device.slots_bytes) + ' total slot storage'));
+    deviceHost.append(item)
+  }
+  if (!deviceCount) deviceHost.append(element('p', 'expert-unavailable', 'Per-card slot counts unavailable.'));
+  const hostParts = [];
+  if (number(experts.host_layers)) hostParts.push(fmt(experts.host_layers) + ' whole layers on host');
+  if (number(experts.host_bytes) && experts.host_bytes >= 0) hostParts.push(bytes(experts.host_bytes) + ' host expert storage');
+  txt('expert-host-summary', hostParts.length ? hostParts.join(' / ') : 'Host expert storage unavailable.');
+  const perSecond = value => number(value) && interval && interval.dt > 0 ? value / interval.dt : null;
+  txt('expert-read-time-rate', number(perSecond(interval?.readMs)) ? fmt(perSecond(interval.readMs)) + ' ms/s' : '--');
+  txt('expert-cpu-rate', number(perSecond(interval?.cpuMs)) ? fmt(perSecond(interval.cpuMs)) + ' ms/s' : '--');
+  txt('expert-read-rate', number(perSecond(interval?.readBytes)) ? bytes(perSecond(interval.readBytes)) + '/s' : '--');
+  txt('expert-prompt-picks', number(interval?.prompt.picks) ? fmt(interval.prompt.picks) : '--');
+  txt('expert-interval-note', interval ? 'Rates cover ' + fmt(interval.dt) + ' s between the latest consecutive health samples.' : 'Interval rates unavailable until two valid consecutive health samples arrive.');
+  const warning = $('expert-low-hit-warning');
+  warning.classList.toggle('show', cacheMode && number(interval?.decode.hit) && interval.decode.hit < 0.9);
+  warning.hidden = !warning.classList.contains('show')
+}
 function flattenAll(value, path = '', rows = []) {
   if (value !== null && typeof value === 'object') {
     const entries = Object.entries(value);
@@ -4634,6 +4841,7 @@ function render() {
   const motion = chartMotionFor(view);
   stopChartMotion();
   chartConfigurations.forEach(config => renderChart(view.samples, view.lastSuccess, config, view.events, motion, telemetryHealthy));
+  renderExperts(raw, view.samples, telemetryHealthy);
   startChartMotion();
   if (inspection.time !== null) {
     const end = Math.max(view.lastSuccess || 0, view.events.length ? view.events.at(-1).t : 0);

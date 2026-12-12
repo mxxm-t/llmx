@@ -1299,6 +1299,88 @@ document.querySelector('#rate-test-results').textContent = JSON.stringify(outcom
         self.assertIn("Repeated snapshots while requests remain active show the last measured rate as stale", source)
         self.assertIn("same consecutive distinct runtime snapshots", source)
 
+    def test_expert_cache_intervals_capacity_and_warnings(self):
+        source = without_stream_start(HTML_FILE.read_text(encoding="utf-8"))
+        cases = r"""
+const outcomes = [];
+function check(name, ok) { outcomes.push({name, ok: !!ok}); }
+function sample(t, values, reset = false) {
+  const metrics = {};
+  function flatten(value, path) {
+    if (value && typeof value === 'object') for (const [key, child] of Object.entries(value)) flatten(child, path + '.' + key);
+    else metrics['experts.since_start.' + path] = value;
+  }
+  for (const [key, value] of Object.entries(values)) flatten(value, key);
+  return {t, reset, metrics};
+}
+const first = sample(10, {prompt:{picks:0,pulled:0,on_device:0,on_cpu:0},decode:{picks:0,pulled:0,on_device:0,on_cpu:0},read_bytes:0,read_ms:0,cpu_ms:0});
+const second = sample(12, {prompt:{picks:80,pulled:8,on_device:60,on_cpu:20},decode:{picks:80,pulled:75,on_device:80,on_cpu:0},read_bytes:2048,read_ms:40,cpu_ms:20});
+const experts = {mode:'cache',routed_layers:4,experts_per_layer:16,picks_per_token:2,host_layers:0,host_bytes:0,
+ profile:null,devices:[{device:'rocm:0',experts:64,resident:16,slots:32,slots_bytes:4096}]};
+txt('throughput-value', '42');
+txt('prompt-value', '10');
+renderExperts({experts}, [first, second], true);
+check('cache mode shows interval decode estimate', !$('expert-cache-card').hidden && $('expert-hit-metrics').textContent.includes('6.3%'));
+check('decode estimate is paired with live TG throughput', $('expert-hit-metrics').textContent.includes('TG 42 tok/s'));
+check('prompt is copy avoidance and separate', $('expert-hit-metrics').textContent.includes('Prompt copy avoidance') && $('expert-cache-context').textContent.includes('90%'));
+check('decode low-rate warning names KV budget', $('expert-low-hit-warning').classList.contains('show') && $('expert-low-hit-warning').textContent.includes('--kv-tokens'));
+check('per-card coverage includes resident experts and slots', $('expert-device-list').textContent.includes('16 resident + 32 slots / 64 experts') && $('expert-device-list').querySelector('.bar>span').style.width === '75%');
+check('slot bytes show total device storage', $('expert-device-list').textContent.includes('4 KiB total slot storage'));
+check('activity rates use sample elapsed time', $('expert-read-time-rate').textContent.includes('20 ms/s') && $('expert-cpu-rate').textContent.includes('10 ms/s') && $('expert-read-rate').textContent.includes('1 KiB/s'));
+check('single interval history points remain visible', $('expert-hit-metrics').querySelectorAll('svg circle').length === 2);
+const missing = sample(second.t + 2, {prompt:{picks:100,pulled:10,on_device:75,on_cpu:25},decode:{picks:100,on_device:100,on_cpu:0},read_bytes:4096,read_ms:80,cpu_ms:40});
+const resumed = sample(second.t + 4, {prompt:{picks:120,pulled:12,on_device:90,on_cpu:30},decode:{picks:120,pulled:90,on_device:120,on_cpu:0},read_bytes:6144,read_ms:120,cpu_ms:60});
+const gapValues = expertHistory([first, second, missing, resumed], 'cache', 'decode');
+check('missing counter intervals remain sparkline gaps', gapValues.length === 3 && gapValues[0] !== null && gapValues[1] === null && gapValues[2] === null);
+const isolated = document.createElement('div');
+renderExpertSparkline(isolated, [0.5, null, 0, null, 1], 'Intermittent picks');
+check('isolated intervals remain visible without connecting idle gaps', isolated.querySelectorAll('circle').length === 3 && !isolated.querySelector('path')?.getAttribute('d')?.includes('L'));
+const longHistory = Array.from({length:80}, (_, i) => sample(100 + i * 2, {prompt:{picks:i*10,pulled:i,on_device:i*9,on_cpu:i},decode:{picks:i*10,pulled:i,on_device:i*10,on_cpu:0},read_bytes:i*100,read_ms:i*10,cpu_ms:i*5}));
+check('sparkline history stays bounded', expertHistory(longHistory, 'cache', 'decode').length === 60);
+renderExperts({experts}, longHistory, true);
+const lines = $('expert-hit-metrics').querySelectorAll('svg path:not(.expert-spark-empty)');
+check('both histories join consecutive active intervals', lines.length === 2 && Array.from(lines).every(path => path.getAttribute('d').split('L').length === 60));
+const idle = sample(14, {prompt:{picks:80,pulled:8,on_device:60,on_cpu:20},decode:{picks:80,pulled:75,on_device:80,on_cpu:0},read_bytes:2048,read_ms:40,cpu_ms:20});
+renderExperts({experts}, [second, idle], true);
+check('zero picks stay idle and clear the warning', $('expert-hit-metrics').textContent.includes('No picks') && !$('expert-low-hit-warning').classList.contains('show'));
+renderExperts({experts}, [first, {...second, reset:true}], true);
+check('counter reset does not produce a negative estimate', $('expert-hit-metrics').textContent.includes('--') && !$('expert-low-hit-warning').classList.contains('show'));
+renderExperts({experts:{...experts,mode:'device'}}, [first, second], true);
+check('device placement hides the panel', $('expert-cache-card').hidden);
+renderExperts({experts:null}, [first, second], true);
+check('no routed experts hides the panel', $('expert-cache-card').hidden);
+renderExperts({experts:{...experts,mode:'homes'}}, [first, second], true);
+check('homes mode remains visible', !$('expert-cache-card').hidden && $('expert-cache-mode').textContent === 'HOMES');
+first.metrics['requests.live.sample_elapsed_ms'] = 1000;
+first.metrics['requests.live.work.prefilled_tokens'] = 0;
+first.metrics['requests.live.work.generated_tokens'] = 0;
+first.metrics['requests.now.active'] = 1;
+second.metrics['requests.live.sample_elapsed_ms'] = 3000;
+second.metrics['requests.live.work.prefilled_tokens'] = 200;
+second.metrics['requests.live.work.generated_tokens'] = 8;
+second.metrics['requests.now.active'] = 1;
+first.t = Date.now() / 1000 - 2;
+second.t = Date.now() / 1000;
+state.samples = [first, second];
+state.latest = {experts, requests:{now:{active:1},live:{sample_elapsed_ms:3000,work:{prefilled_tokens:200,generated_tokens:8}}}};
+state.lastSuccess = Date.now() / 1000;
+state.ok = true;
+state.received = true;
+state.collector = 'expert-fixture';
+state.seq = 2;
+state.events = [];
+state.startup = null;
+check('full-render fixture has expected direct TG rate', workRateMeasurement(state.samples, 1, 'requests.live.work.generated_tokens', 'requests.live.sample_elapsed_ms')?.rate === 4);
+render();
+check('full render pairs the cache estimate with the just-updated TG rate', $('expert-hit-metrics').textContent.includes('TG 4.00 tok/s'));
+document.querySelector('#rate-test-results').textContent = JSON.stringify(outcomes);
+"""
+        document = source.replace("</body>", "<pre hidden id='rate-test-results'></pre><script>" + cases + "</script></body>")
+        for width in (1440, 390):
+            with self.subTest(width=width):
+                outcomes = self.run_browser(document, width)
+                self.assertEqual(len(outcomes), 19)
+
 
 if __name__ == "__main__":
     unittest.main()

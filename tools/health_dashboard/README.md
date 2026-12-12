@@ -176,6 +176,18 @@ The dashboard groups requests, cache tiers, drafting, scheduling and recovery.
 The searchable metrics explorer exposes the complete latest health document,
 including fields introduced by newer server versions.
 
+When `/v1/health` reports `experts` in `cache` or `homes` mode, the MoE expert
+cache panel shows prompt copy avoidance and a decode hit estimate over recent
+poll intervals beside the existing PP/TG rates, device expert coverage, host
+read time, CPU time and expert bytes read per second. Decode `1 - pulled / picks`
+is exact for one decoding request. With grouped decodes, one copied expert can
+serve multiple picks. Prompt ratios describe copies avoided per pick rather than
+a hit rate. A decode estimate below the display threshold of 90% raises a warning
+to review `--kv-tokens` and expert slot allocation. Reset counters, missing
+fields, poll gaps and intervals with no picks remain unavailable or idle rather
+than creating negative rates or a false 100% hit rate. The card is hidden when
+routed experts are absent or all experts are assigned to devices.
+
 Run the focused rate-window regression with
 `python -m unittest tools.health_dashboard.test_ui_rates`. When Chrome or Edge
 is installed, it uses a local headless browser to execute the dashboard's rate
@@ -243,7 +255,10 @@ and absence of credentials from browser snapshots.
 Browser checks cover desktop/mobile rendering, range selection, pause/resume,
 metrics search, stale data and recovery. They are recorded at the feature
 checkpoint; focused lookup-storage cases also cover empty, older-API and
-incomplete metadata states.
+incomplete metadata states. Expert cache fixtures check counter deltas, resets,
+idle intervals, the single-request decode estimate, prompt copy avoidance,
+per-card resident-plus-slot coverage and the low-estimate warning on desktop
+and mobile.
 
 The Python collector owns upstream polling, health-response validation, the shared
 bounded sample/event history, and the small browser-facing history endpoint. It

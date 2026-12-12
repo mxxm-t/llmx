@@ -14,6 +14,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A load warns when the device expert slots hold under half of a routing profile's picks ([MoE offload](docs/MOE-OFFLOAD.md)).
 - With a routing profile (`llmx route-profile`), `--n-cpu-moe` layers run on the cards from the first token ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - Inkling-2-Mini drafts with its DSpark drafter (`--drafter FILE`) on the CPU, ROCm and Vulkan ([speculative decoding](docs/SPECULATIVE.md)).
+- Monitor shows [expert cache activity](tools/health_dashboard/README.md), per-card capacity and a warning when the estimated decode hit rate is low.
 - llmx reads Qwen's FP8 Qwen4 MoE Hugging Face directory directly, with no conversion ([Qwen4 files](docs/QWEN38-FLASH.md)).
 - Vulkan tensor groups run on Windows: two cards sum through host memory both import, with no fence on decode ([tensor split](docs/TENSOR-SPLIT.md)).
 

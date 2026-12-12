@@ -353,6 +353,12 @@ An F32 router of 512 experts is 0.7% slower a launch (0.18 us), which no named u
   The plan checks the actual weight type, wave size, both modules and the optional short symbol. A missing symbol now leaves the generic reader available.
 - **Left:** check the combined 256-expert set on gfx906 and finish the coordinated stack checks.
 - **Gotchas:** the screen had CPU and I/O pressure. The operator timing does not measure model speed. Larger prompt passes use separate tiles.
+## Monitor expert cache (2026-12-12, branch feat/monitor-expert-cache on 55ef9fc28)
+
+- **Goal:** show where routed experts run and whether copies to the cards coincide with slow decode.
+- **Done:** the standalone dashboard and Chat's embedded Monitor read the optional `experts` object from the existing health stream. The browser computes interval rates and per-card capacity. Older servers and models that keep every expert on the cards show no panel.
+- **Left:** check the browser fixtures against a live response when the server change in `feat/health-experts` is available. The static change can run on its own.
+- **Gotchas:** one transfer can serve several picks. Prompt copy avoidance and the decode hit estimate describe different workloads. Missing counters do not imply zero activity.
 
 ## R9700 prompt passes of 2048 rows on Vulkan (2026-12-11, branch perf/r9700-prompt-rows on main 2383d111d; landed with land-20261212 by fast-forward)
 

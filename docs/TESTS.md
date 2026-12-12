@@ -32,7 +32,7 @@ do not require a model. Dashboard browser coverage distinguishes healthy idle
 throughput readouts, held active rates, historical selection, disconnected
 gaps and the independently buffered chart timeline. Startup checks distinguish model
 information that is pending, a failed startup and a ready server that omits a field.
-Request capacity retains the last counts on disconnect and distinguishes stale, frozen and live views.
+Request capacity retains the last counts on disconnect and distinguishes stale, frozen and live views. Expert cache browser fixtures exercise cache and homes modes, counter resets and idle intervals, decode and prompt copy ratios, per-card coverage and low-estimate warnings at desktop and mobile widths.
 
 The standalone [chat companion](../tools/chat_ui/README.md) is checked with
 `python -X utf8 -m unittest discover -s tools/chat_ui -v`. The Workspace checks

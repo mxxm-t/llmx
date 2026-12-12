@@ -371,6 +371,7 @@ void deepseek4(Backend& g) {
     });
     guarded("sparse_tile_pair", [&] { ds4::sparse_tile_pair(g, cuda_caps, cuda_take_launches, require); });
     guarded("sparse_grouped", [&] { ds4::sparse_grouped(g, cuda_caps, cuda_profile, cuda_take_launches, require); });
+    guarded("sparse_phased", [&] { ds4::sparse_phased(g, cuda_caps, cuda_profile, cuda_take_launches, require); });
     guarded("router", [&] { ds4::router(g, cuda_caps, cuda_take_launches, require); });
 }
 

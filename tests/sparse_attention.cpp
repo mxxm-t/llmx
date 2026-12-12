@@ -474,7 +474,9 @@ void run_case(Backend& device, const std::string& name, size_t dim, backend::KVT
         // On the GPU core heads 128 and 256 wide take the per-row body's sparse build and its split merge, other widths the chunk body's.
         const auto ran = launches(device, name);
         if (gpu_core_hooks::on(name)) {
-            const std::string body = dim == 256 ? "llmx_sparse_attention_vec256" : dim == 128 ? "llmx_sparse_attention_vec" : "llmx_sparse_attention_chunk";
+            // A 256-wide split of 256 ids takes a phased build, whose heads a block follow the device's units (tests/deepseek4_checks.hpp, sparse_phased); the wider splits of 65537 slots keep the one-head build.
+            const std::string one = "llmx_sparse_attention_vec256";
+            const std::string body = dim == 256 ? (stride > 65536 ? one : ran.count(one + "_phased") ? one + "_phased" : one + "_g2_phased") : dim == 128 ? "llmx_sparse_attention_vec" : "llmx_sparse_attention_chunk";
             const std::string merge = dim == 256 ? "llmx_sparse_attention_vec_merge256" : dim == 128 ? "llmx_sparse_attention_vec_merge" : "llmx_sparse_attention_merge";
             require(ran.size() == 2 && ran.count(body) && ran.count(merge), at + " ran other kernels than " + body + " and " + merge + " on " + name);
         }

@@ -75,6 +75,8 @@ WAVE32_HELD = ["llmx_gated_delta_rule", "llmx_gated_delta_rule_short", "llmx_exp
 ROUTE_STEPS, ROUTE_CAP, ROUTE_SCORED, ROUTE_SCORED_CAP = ["llmx_route_step_f32", "llmx_route_step_bf16"], 448 * 64, "llmx_route_step_bf16", 512 * 64
 # The shared gated attention row, whose scalar q reads and counter rest on its waits.
 SHARED = "llmx_attention_gated_shared256"
+# The phased sparse attention builds, every cache type of a build in one kernel, hold no scratch and no spill on each target read.
+PHASED = ["llmx_sparse_attention_vec256" + g + "_phased" for g in ["", "_g2", "_g4", "_g8"]]
 # The 256-wide tile in gfx906 assembly, in a bundle of its own for xnack- alone: its metadata and its instructions as written.
 TILE, TILE_TARGET = "llmx_attention_tile256_gfx906", "hipv4-amdgcn-amd-amdhsa--gfx906:xnack-"
 TILE_META = {".vgpr_count": "127", ".sgpr_count": "72", ".group_segment_fixed_size": "17408", ".kernarg_segment_size": "76", ".max_flat_workgroup_size": "256"}
@@ -962,6 +964,10 @@ def main():
         for kernel, want in WIDTHS.items():
             why = width_finding(notes, kernel, want)
             print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "built for %d threads a block" % want))
+            fails += why is not None
+        for kernel in PHASED:
+            why = spill_finding(notes, kernel)
+            print("%s %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "no scratch and no spill"))
             fails += why is not None
         held_kernels = (HELD + (["llmx_matmul_rows_staged_bf16"] if t == "gfx906" else [])) if t in HELD_TARGETS else (WAVE32_HELD if t in WAVE32 else [])
         for kernel in held_kernels:

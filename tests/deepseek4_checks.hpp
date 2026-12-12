@@ -1200,6 +1200,14 @@ void sparse_tile_pair(backend::Backend& g, const std::function<backend::DeviceCa
                 backend::sparse_few_two(c60, 2, 64, 512, 16, 16, 16, 3) && !backend::sparse_few_two(c304, 7, 64, 512, 16, 16, 16, 3),
             "the few-row values kernel takes two columns a lane once its one-column blocks give each unit three");
 }
+// The 256-wide phased sparse build for a launch of `one_head` (row, head, split) blocks: 8 heads of a KV head a block where four blocks a compute unit are left, 4 or 2 where two are, else 1.
+struct PhasedRule { size_t heads, per_unit; };
+constexpr PhasedRule kPhasedRules[] = {{8, 4}, {4, 2}, {2, 2}};
+std::string phased_build(size_t units, size_t one_head, size_t ratio) {
+    for (const PhasedRule& p : kPhasedRules)
+        if (ratio % p.heads == 0 && one_head / p.heads >= p.per_unit * units) return "llmx_sparse_attention_vec256_g" + std::to_string(p.heads) + "_phased";
+    return "llmx_sparse_attention_vec256_phased";
+}
 // The four-head and phased sparse builds against the one-head build: 12 heads over one KV head against the same queries over six copies of it, every head the same bits.
 // The cases, ids a row and a split, and the special K and V values are in docs/TESTS.md (backend-rocm).
 void sparse_grouped(backend::Backend& g, const std::function<backend::DeviceCaps&(backend::Backend&)>& caps_of, const std::function<backend::DeviceProfile&(backend::Backend&)>& profile_of,
@@ -1253,15 +1261,95 @@ void sparse_grouped(backend::Backend& g, const std::function<backend::DeviceCaps
                     backend::KVView view{storage.get(), map.data(), map.size(), length, rows};
                     launches(g);
                     profile_of(g).sparse_split_ids = c.split;
+                    profile_of(g).sparse_phased = side == 0;
                     g.sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {ob.get(), 0}, int(heads), int(kv_heads), int(dim));
                     profile_of(g).sparse_split_ids = keep;
+                    profile_of(g).sparse_phased = true;
                     for (const auto& [kn, n] : launches(g))
                         if (kn.find("sparse_attention_vec") != std::string::npos && kn.find("merge") == std::string::npos) ran[side] = kn;
                     outs[side] = twin_checks::read(g, *ob, rows * heads * dim);
                 }
-                const std::string want = std::string("llmx_sparse_attention_vec") + (dim == 256 ? "256" : ""), grouped = want + (dim == 256 && c.split <= 256 ? "_g4_phased" : "_g4");
-                require(ran[0] == (rows > 1 ? grouped : want) && ran[1] == want, at + ": one KV head takes " + (rows > 1 ? grouped : want) + " and six take " + want + ", ran " + ran[0] + " and " + ran[1]);
-                require(twin_checks::same(outs[0], outs[1]), at + ": every head of the four-head build is the one-head build's, bit for bit");
+                const std::string one = std::string("llmx_sparse_attention_vec") + (dim == 256 ? "256" : "");
+                const std::string want = dim == 256 && c.split <= 256 ? phased_build(caps_of(g).compute_units, rows * heads * ((stride + c.split - 1) / c.split), heads) : rows > 1 ? one + "_g4" : one;
+                require(ran[0] == want && ran[1] == one, at + ": one KV head takes " + want + " and six take " + one + ", ran " + ran[0] + " and " + ran[1]);
+                require(twin_checks::same(outs[0], outs[1]), at + ": every head of " + want + " is the one-head build's, bit for bit");
             }
+}
+// The phased sparse builds against the generic ones the profile's sparse_phased reaches, on the same call: the build each row count takes, either side of every edge of its rule, and its bits (docs/TESTS.md, backend-rocm).
+void sparse_phased(backend::Backend& g, const std::function<backend::DeviceCaps&(backend::Backend&)>& caps_of, const std::function<backend::DeviceProfile&(backend::Backend&)>& profile_of,
+                   const std::function<std::map<std::string, size_t>(backend::Backend&)>& launches, const std::function<void(bool, const std::string&)>& require) {
+    const size_t dim = 256, bt = g.kv_layout().block_tokens, length = 2118, most = 1024, total = length + most, units = caps_of(g).compute_units;
+    const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+    uint32_t seed = 1523;
+    const auto next = [&seed] { seed = seed * 1664525u + 1013904223u; return seed >> 8; };
+    std::vector<int32_t> map(backend::blocks_for(total, bt));
+    for (size_t i = 0; i < map.size(); ++i) map[i] = int32_t(map.size() - 1 - i);
+    std::set<std::string> reached;
+    // Query heads, KV heads, id groups, ids a group, positions an id, and whether K and V hold NaN, infinities, -0 and denormals.
+    struct Case { size_t heads, kv, groups, stride, block; bool special; };
+    for (const Case c : {Case{8, 1, 1, 2051, 1, false}, Case{16, 2, 2, 513, 4, false}, Case{16, 2, 1, 256, 1, false}, Case{4, 2, 1, 2051, 1, false}, Case{3, 1, 1, 257, 1, false}, Case{8, 1, 1, 257, 1, true}, Case{16, 2, 1, 1, 64, true}}) {
+        const size_t slots = c.stride * c.block, splits = (slots + 255) / 256, ratio = c.heads / c.kv;
+        std::vector<float> k(total * c.kv * dim), v(k.size()), q(most * c.heads * dim);
+        for (size_t i = 0; i < k.size(); ++i) k[i] = float(int(next() % 2001u) - 1000) / 1600.0f, v[i] = float(int(next() % 2001u) - 1000) / 900.0f;
+        for (float& x : q) x = float(int(next() % 2001u) - 1000) / 700.0f;
+        for (size_t t = 0; c.special && t < total * c.kv; ++t) {
+            float *kr = &k[t * dim], *vr = &v[t * dim];
+            if (t % 509 == 3) vr[t % dim] = t % 2 ? nan : -nan;
+            if (t % 521 == 5) vr[(t * 7) % dim] = t % 2 ? inf : -inf;
+            if (t % 4099 == 6) kr[(t * 3) % dim] = t % 2 ? -nan : nan;
+            if (t % 4111 == 7) kr[(t * 5) % dim] = t % 2 ? inf : -inf;
+            if (t % 5 == 1) vr[(t * 11) % dim] = -0.0f, kr[(t * 13) % dim] = 1e-40f, vr[(t * 17) % dim] = -1e-40f;
+        }
+        std::vector<uint32_t> ids(most * c.groups * c.stride);
+        for (size_t r = 0; r < most; ++r)
+            for (size_t e = 0; e < c.groups * c.stride; ++e) {
+                const uint32_t pick = next(), seen = uint32_t((length + r) / c.block);
+                ids[r * c.groups * c.stride + e] = c.stride > 1 && e % 9 == 0 ? (pick % 2 ? UINT32_MAX : seen + 1) : pick % seen;
+            }
+        std::set<size_t> counts = {1, 2, 3, 4, 8, 16, 32, 64, 256, most};
+        for (const PhasedRule& p : kPhasedRules) {
+            const size_t edge = (p.per_unit * units * p.heads + c.heads * splits - 1) / (c.heads * splits);
+            if (ratio % p.heads == 0 && edge <= most) counts.insert({edge, std::max<size_t>(edge, 2) - 1});
+        }
+        auto qb = g.adopt(q.data(), q.size() * 4), ib = g.adopt(ids.data(), ids.size() * 4), kb = g.adopt(k.data(), k.size() * 4), vb = g.adopt(v.data(), v.size() * 4);
+        for (backend::KVType kt : {backend::KVType::f16, backend::KVType::f32})
+            for (backend::KVType vt : {backend::KVType::f16, backend::KVType::f32}) {
+                auto storage = g.kv_alloc(1, c.kv, dim, map.size() * bt, kt, vt);
+                backend::KVView w{storage.get(), map.data(), map.size(), 0, total};
+                g.kv_write(0, &w, 1, {kb.get(), 0}, {vb.get(), 0});
+                // Special values can leave a whole row NaN, so their share is held over a pairing's row counts together.
+                size_t finite_all = 0, outputs_all = 0;
+                for (size_t rows : counts) {
+                    const std::string at = "phased sparse attention, " + std::to_string(c.heads) + " heads over " + std::to_string(c.kv) + ", " + std::to_string(slots) + " slots, K " + backend::kv_type_name(kt) +
+                                           " V " + backend::kv_type_name(vt) + (c.special ? ", special values, " : ", ") + std::to_string(rows) + " rows";
+                    std::vector<float> outs[2];
+                    std::map<std::string, size_t> ran[2];
+                    for (int side = 0; side < 2; ++side) {
+                        auto ob = g.alloc(rows * c.heads * dim * 4);
+                        const backend::KVView view{storage.get(), map.data(), map.size(), length, rows};
+                        launches(g);
+                        profile_of(g).sparse_phased = side == 0;
+                        g.sparse_attention({qb.get(), 0}, 0, &view, 1, {ib.get(), 0}, c.stride, {ob.get(), 0}, int(c.heads), int(c.kv), int(dim), c.groups, c.block);
+                        profile_of(g).sparse_phased = true;
+                        for (const auto& [kn, n] : launches(g))
+                            if (kn.find("sparse_attention_vec") != std::string::npos && kn.find("merge") == std::string::npos) ran[side][kn] += n;
+                        outs[side] = twin_checks::read(g, *ob, rows * c.heads * dim);
+                    }
+                    const std::string want = phased_build(units, rows * c.heads * splits, ratio), generic = std::string("llmx_sparse_attention_vec256") + (ratio % 4 == 0 && rows * c.heads / 4 * splits >= units ? "_g4" : "");
+                    require(ran[0].size() == 1 && ran[0].count(want), at + ": takes " + want + ", ran " + (ran[0].empty() ? "none" : ran[0].begin()->first));
+                    require(ran[1].size() == 1 && ran[1].count(generic), at + ": the twin takes " + generic + ", ran " + (ran[1].empty() ? "none" : ran[1].begin()->first));
+                    require(twin_checks::same(outs[0], outs[1]), at + ": " + want + " gives " + generic + "'s bits");
+                    size_t finite = 0;
+                    for (float x : outs[0]) finite += std::isfinite(x) && x != 0.0f;
+                    finite_all += finite, outputs_all += outs[0].size();
+                    require(c.special || finite * 2 > outs[0].size(), at + ": most outputs are finite and not zero");
+                    for (const auto& r : ran[0]) reached.insert(r.first);
+                }
+                const std::string all = "phased sparse attention, " + std::to_string(c.heads) + " heads over " + std::to_string(c.kv) + ", " + std::to_string(slots) + " slots, K " + backend::kv_type_name(kt) + " V " + backend::kv_type_name(vt);
+                require(finite_all * 2 > outputs_all, all + ": most outputs over its row counts are finite and not zero");
+                require(!c.special || finite_all < outputs_all, all + ": special values reach the outputs");
+            }
+    }
+    require(reached.size() == 4, "the phased cases reach all four builds");
 }
 } // namespace ds4

@@ -9157,6 +9157,7 @@ int main(int argc, char** argv) {
             dspine_checks::window_noncausal(*g, *c, rocm_take_launches, require);
             vec_bits(*g);
             ds4::sparse_grouped(*g, rocm_caps, rocm_profile, rocm_take_launches, require);
+            ds4::sparse_phased(*g, rocm_caps, rocm_profile, rocm_take_launches, require);
             std::cout << (failures ? "backend-rocm attention: FAIL\n" : "backend-rocm attention: PASS\n");
             return failures ? 1 : 0;
         }
@@ -9312,6 +9313,7 @@ int main(int argc, char** argv) {
         dspine_checks::ops(*g, *c, require, {1, 4, 1}); dspine_checks::dflash2_ops(*g, *c, require, 0, 1);
         vec_bits(*g);
         ds4::sparse_grouped(*g, rocm_caps, rocm_profile, rocm_take_launches, require);
+        ds4::sparse_phased(*g, rocm_caps, rocm_profile, rocm_take_launches, require);
         pass_args(*g);
         twin_checks::kernel_times(*rocm_backend(0, true), *g, rocm_take_launches, require);
         twin_checks::host_stall(*rocm_backend(0, true), rocm_profile, rocm_delay_launches, require);

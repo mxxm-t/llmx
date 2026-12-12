@@ -113,6 +113,8 @@ struct DeviceProfile {
     size_t gated_shared_from = SIZE_MAX;
     // Selected ids a split of the per-row sparse attention takes, the split doubling until the merge's 256 splits cover the stride; 256 was best on an MI50 at Flash-Next's 2051 ids (docs/STATUS.md).
     size_t sparse_split_ids = 256;
+    // GPU core only: 256-wide splits of at most a block's slots take the phased builds; a test clears it to reach the one-head and four-head builds they are compared with.
+    bool sparse_phased = true;
     // Workgroups per compute unit below which the integer-dot tile splits a call's inner dimension, for rows at least tile_narrow_nin wide and narrower, and the fewest quant blocks of 32 a part may sum.
     uint32_t tile_split_per_cu = 8, tile_split_per_cu_narrow = 4, tile_split_min_blocks = 8;
     // The float tile's target when it splits, which only a call of a quarter of a workgroup per compute unit or fewer does, such as a router's.

@@ -4631,7 +4631,7 @@ public:
                 // Four heads of a KV head a block, each head its one-head bits (kernels/f32.gpu, sparse_vec_grouped), where the groups fill the compute units, as the Vulkan backend chooses.
                 // 256-wide heads whose split holds at most a block's slots take the phased build, a thread a slot, with the same bits.
                 if (ratio % 4 == 0 && left * (size_t(n_head) / 4) * size_t(nsplit) >= size_t(dev_.caps.compute_units))
-                    launch(head_dim == 256 ? (ids_per <= kThreads ? kSparseVec256G4Phased : kSparseVec256G4) : kSparseVecG4, (unsigned)(left * (n_head / 4) * nsplit), 1, args);
+                    launch(head_dim == 256 ? (ids_per <= kThreads && dev_.profile.sparse_phased ? kSparseVec256G4Phased : kSparseVec256G4) : kSparseVecG4, (unsigned)(left * (n_head / 4) * nsplit), 1, args);
                 else launch(head_dim == 256 ? kSparseVec256 : kSparseVec, (unsigned)(left * n_head * nsplit), 1, args);
                 if (nsplit > 1) {
                     bool fuse_gate = g && g->gate.buffer && wide.empty() && lead == 0 && g->rows == rows && rows > 0;

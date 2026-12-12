@@ -545,6 +545,8 @@ An expert without a slot stays in host memory or the file and is pulled into a s
 This is a change from the same flags without a profile, which compute those layers' experts on the CPU: with one, `--n-cpu-moe 2` gives the tokens of `--n-cpu-moe 0`, not those it gave before, because the experts now run the device's kernels.
 The profile is the file `--expert-profile` names, refused where it is not this model's (its version, its routers' SHA-256, its layers and experts, its counts), or else the model's own `.routes` file beside it, which is passed over with one line on stderr where it is not, the experts then staying whole layers on the CPU.
 `--verbose` shows the homes as `expert homes: N experts of L of those layers in device slots from the load, P% of the routing profile's picks`.
+A server without `--kv-tokens` leaves those experts their slots before its KV pool takes the rest (`llmx serve`, below); with it, the pool is the number given and the slots take what it leaves.
+To choose the split yourself, pass the tokens your requests hold at once, as `serve MODEL --cpu-moe --expert-profile FILE --max-seqs 4 --kv-tokens 131072` for four requests of 32768.
 `--expert-profile` is refused without experts on the CPU, with `--moe-stream-from` and with a tensor width.
 
 The experts the host holds and the expert cache's rings stay in host memory for the model's life, so a host without room for both is refused before any split is tried, naming the flag, as `--cpu-moe: the host holds X of the model's Y expert bytes and R bytes of expert-cache rings, but has Z bytes free; give the CPU fewer layers or add devices`.
@@ -883,6 +885,12 @@ beside the weights, a pass's activations, a recurrent state for each of the
 `--max-seqs` requests, the state checkpoints and an embedded drafter with its
 first mark; on the CPU, or over devices among which one's free memory is the
 host's or unknown, it is the model's context, and the start line says why.
+Beside experts on the CPU with a routing profile or `--expert-cache`, the pool
+first leaves the experts their slots: those that hold 99% of the profile's
+picks, at most the SIZE, as far as they fit beside a pool of 8192 tokens for
+each of the `--max-seqs` requests (the model's context where that is fewer)
+and at least 32768 in all; the pool then takes the rest.
+A server whose prompts are longer than that names its pool with `--kv-tokens`.
 A model with lookup tables places them first, under `auto` or `device`
 storage: each table goes to the devices where it fits beside a pool of the
 model's context or 8192 tokens, whichever is fewer, else to its file, and

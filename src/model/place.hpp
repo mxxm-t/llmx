@@ -3,8 +3,10 @@
 #include <chrono>
 #include <cstdio>
 #include <exception>
+#include <functional>
 #include <limits>
 #include <memory>
+#include <numeric>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -678,14 +680,36 @@ inline std::vector<Matrix> slot_matrices(const ModelWeights& weights, const Mode
     return out;
 }
 
-// Under --expert-cache each cached layer's footprint keeps one slot, so neither the KV budget nor the split takes the room an expert a layer needs (cached_slots gives the slots the rest).
-inline void reserve_slot(Footprint& fp, const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request) {
+// The share of a routing profile's picks an automatic KV budget leaves slots for, and its least tokens a request served at once and in all (docs/MOE-OFFLOAD.md, Expert homes).
+inline constexpr double kHotPicks = 0.99;
+inline constexpr size_t kPoolRequestTokens = 8192, kPoolTokens = 32768;
+
+// The slots a cached layer an automatic KV budget leaves at most: the experts that hold kHotPicks of the profile's picks, spread over those layers, or the SIZE's cap where that is fewer or there is no profile.
+inline size_t hot_slots(const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request) {
+    const size_t cap = expert_slots(weights, plan, request);
+    if (request.expert_picks.empty()) return cap;
+    std::vector<uint32_t> counts;
+    size_t layers = 0;
+    for (size_t l = 0; l < plan.layers.size() && l < request.expert_picks.size(); ++l)
+        if (ffn_on_host(request, plan.layers, l)) {
+            ++layers;
+            counts.insert(counts.end(), request.expert_picks[l].begin(), request.expert_picks[l].end());
+        }
+    std::sort(counts.begin(), counts.end(), std::greater<uint32_t>());
+    const double all = std::accumulate(counts.begin(), counts.end(), 0.0);
+    size_t n = 0;
+    for (double held = 0; n < counts.size() && held < kHotPicks * all; ++n) held += counts[n];
+    return layers ? std::min(cap, std::max<size_t>(1, (n + layers - 1) / layers)) : cap;
+}
+
+// Under --expert-cache each cached layer's footprint keeps `n` slots, so neither the KV budget nor the split takes their room (cached_slots gives the slots the rest).
+inline void reserve_slot(Footprint& fp, const ModelWeights& weights, const ModelPlan& plan, const PlacementRequest& request, size_t n = 1) {
     size_t expert = 0;
     if (!request.expert_cache || !request.cpu_moe || !expert_slots(weights, plan, request, &expert)) return;
-    const std::vector<Matrix> one = slot_matrices(weights, plan, request, expert, 1);
+    const std::vector<Matrix> kept = slot_matrices(weights, plan, request, expert, n);
     fp.widths.expert_cache = true;
     for (size_t l = 0; l < fp.layers.size() && l < plan.layers.size(); ++l)
-        if (ffn_on_host(request, plan.layers, l)) fp.layers[l].insert(fp.layers[l].end(), one.begin(), one.end());
+        if (ffn_on_host(request, plan.layers, l)) fp.layers[l].insert(fp.layers[l].end(), kept.begin(), kept.end());
 }
 
 // The slots each layer of experts on the CPU keeps on its mixer's device (Placement::expert_slots): what the split leaves the device, spread over its cached layers as it allocates them (DeviceBudget::resident).
@@ -842,6 +866,7 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
     size_t kept = options.checkpoint_slots;
     // A cache of no slot is refused here by name rather than as a fit that does not hold (reserve_slot).
     if (request.expert_cache && request.cpu_moe) expert_slots(weights, plan, request);
+    size_t expert_slots_kept = 1;   // a cached layer's, raised for an automatic budget below
     const auto fits = [&](size_t tokens) {
         ModelOptions o = options;
         o.kv_tokens = tokens;
@@ -850,7 +875,7 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
             try {
                 Footprint fp = fit_footprint(source, *fitting, o, request);
                 fp.host_state = backend::size_add(fp.host_state, host_bytes);
-                reserve_slot(fp, weights, plan, request);
+                reserve_slot(fp, weights, plan, request, expert_slots_kept);
                 // A cache buffer past a device's largest allocation fails however much memory is free, and any device may hold the layer, so each one stating a limit holds every buffer to it.
                 for (const DeviceBudget& device : budgets)
                     for (const auto& buffers : fp.cache_buffers)
@@ -945,6 +970,18 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
         const size_t per_token = (kv_bytes(2 * block) - kv_bytes(block) + block - 1) / block;
         want = kv_search_bound(plan.context_length, free, per_token, block);
         if (kept_context && !per_token) *kept_context = "the model keeps no KV that grows with the pool";
+        // Beside experts in host memory the pool leaves the hot ones the most slots up to hot_slots at which its least tokens still fit, a third more where checkpoints then take up to a quarter.
+        if (request.expert_cache && request.cpu_moe && per_token) {
+            size_t least = std::max(kPoolTokens, backend::size_mul(std::max<size_t>(1, request.decode_rows), std::min(plan.context_length, kPoolRequestTokens)));
+            if (choose) least += (least + 2) / 3;
+            least = std::min(want, (least + block - 1) / block * block);
+            size_t hi = hot_slots(weights, plan, request);
+            while (expert_slots_kept < hi) {
+                const size_t lo = expert_slots_kept;
+                expert_slots_kept = lo + (hi - lo + 1) / 2;
+                if (!fits(least)) hi = expert_slots_kept - 1, expert_slots_kept = lo;
+            }
+        }
     } else if ((drafter || most_marks) && !fits(want)) {
         // A budget the devices do not hold whole even without drafting is cut to their memory, so it is cut with the drafter and its first mark in the fit, as the automatic budget is; one they hold whole keeps the rule above.
         fitting = &held;

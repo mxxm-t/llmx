@@ -1,6 +1,27 @@
 # llmx - Development Status
 
 ## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, what the other branches of its stack do not have; landed with land-20261212c by fast-forward)
+## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187)
+
+- **Goal:** `serve` with experts on the CPU, a routing profile and no `--kv-tokens` keeps the profile's hot experts in device slots, as `generate` does, instead of giving every free byte to the KV pool ([MOE-OFFLOAD](MOE-OFFLOAD.md), Expert homes).
+- **The defect:** Qwen3.8-Flash-Next Q8_0 on four MI50s with `--cpu-moe --expert-profile`: the automatic pool took about 28 GiB a card, 3.6M tokens, which left 354 expert slots, a 6.3% hit rate and 1 to 3 tok/s; `generate` on the same files, whose pool holds one request, keeps 20,976 slots at a 96.4% hit rate. The footprint the automatic budget fitted held one slot a cached layer, so the pool asked first and took the rest.
+- **Layer and owner:** `fitted_kv` in `src/model/place.hpp`, which fits both; `hot_slots` beside it gives the slots the pool leaves. No flag, no kernel, no server change.
+- **The rule:** the slots of the experts with 99% of the profile's picks first, as far as they fit beside 8192 tokens for each `--max-seqs` request and 32768 in all, then the pool. `--expert-cache SIZE` caps them, and without a profile the pool leaves the SIZE. A budget given with `--kv-tokens` is unchanged, and is the way to choose the split by hand.
+- **Done:** `kv_auto_leaves_hot_experts` in the `placement` CTest, which fails on the base and passes with the change.
+- **Measured (2026-12-12):** Qwen3.8-Flash-Next Q8_0 at int8, `serve --max-seqs 4 --cpu-moe` with a routing profile over four MI50s in a layer split, the lookup tables in host memory, the base ba0aaef70 in one run against the change on it (7415f1af8) in two; replies equal wherever the base answered.
+
+  | Cell | base | change |
+  |---|---|---|
+  | 17223-token prompt, first and second, tok/s | under 29, given up after 600 s | 380 and 350, 380 and 351 |
+  | decode after the first, tok/s | not reached | 34.4, 34.0 |
+  | 574-token prompt, first token, s | 28.7 to 29.8 | 1.84 to 2.05 |
+  | decode after it, tok/s | 4.0 to 4.2 | 37.7 to 39.2 |
+
+- **Checked:** the suite's `server`, `moe`, `docs` and `dead-code` components pass; `placement` alone takes 185 s with the change and 203 s without on a loaded build host.
+- **Left:** the stack's gates.
+- **Gotchas:** fix/serve-ubatch changes `fitted_kv` in the same place: its choice of the prompt chunk compares two automatic pools, so once both are in, the slots are chosen for each chunk before that comparison, and the two tokens-a-request constants become one.
+
+## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, its remainder on land/stack187)
 
 - **Goal:** fewer and fuller launches a parallel decode pass of Qwen4 on ROCm and CUDA.
 - **Done:** `GpuBackend::pool_views` pools the groups every view's rows complete in one `llmx_kv_index_pool` launch, a block a group, where `pool_view` made one a view.

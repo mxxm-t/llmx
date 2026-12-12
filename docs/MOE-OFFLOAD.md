@@ -72,6 +72,14 @@ Without `--expert-cache` the slots take what room each device has after the spli
 For each device it ranks its own cached layers' experts by the profile's picks, a tie to the earlier layer and expert, gives every layer its first, and the rest of the device's slots to the most picked, so a layer whose picks are spread takes more slots than one whose picks are few experts'; an expert's bytes are one size in a model, so the most picked a byte is the most picked.
 `Placement::homes` lists each layer's experts in that order and `home_picks` the share of the profile's picks they hold, which the plan shows as its `expert homes:` line.
 
+**The KV pool beside the homes.** A pool given by number (`--kv-tokens`), and the one `generate` sizes for its request, is fitted first and the slots take what it leaves.
+A server's automatic pool would take every free byte, so `fitted_kv` (`model/place.hpp`) leaves the slots room before it sizes the pool (`hot_slots`).
+The experts that hold 99% of the profile's picks (`kHotPicks`) come first, as many slots a layer as fit beside the pool's least tokens, and the pool takes what they leave.
+The least is 8192 tokens for each request served at once (`kPoolRequestTokens`) and 32768 in all (`kPoolTokens`), and a third more where checkpoints then take up to a quarter of the pool.
+- Why the slots come first: in the Qwen4-35B-A3B profile 99% of the picks fall on 69% of the experts and the last 1% on another 25%, so a byte of a hot expert saves host work at every token while a byte of pool past the requests' own tokens only keeps more finished prefixes.
+- Why 99% and not all: the experts past it cost a third as much memory again for one pick in a hundred.
+- `--expert-cache SIZE` caps the slots left; without a profile the pool leaves the SIZE itself, since nothing says which experts are hot.
+
 **The fill.** Where `Model` builds a cached layer's slots it writes each home's bytes from the host stack into its slot and starts the layer's state with the map and the owners filled (`model/runtime.hpp`), so the first step finds its experts in slots and pulls nothing for them.
 No kernel changes: a step reads the state as it reads one the cache filled itself.
 

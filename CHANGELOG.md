@@ -29,7 +29,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Multi-device `--n-cpu-moe` splits balance on-card expert layers, freeing room on binding devices ([split](docs/src/model-layer_split.md)).
 - A routing profile makes `--n-cpu-moe` give the tokens of no CPU layer, as its experts run on the cards ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - With a routing profile, `--cpu-moe` decodes about 9% faster on four MI50s, skipping the host where it can ([the lookup](docs/MOE-OFFLOAD.md#the-lookup)).
-- With a routing profile and a drafter, `--cpu-moe` verifies drafts faster, on the card alone ([the lookup](docs/MOE-OFFLOAD.md#the-lookup)).
+- Drafting with `--cpu-moe` and a routing profile decodes 17 to 21% faster on Qwen3.8-Flash-Next ([lookup](docs/MOE-OFFLOAD.md#the-lookup)).
 - `generate` and `serve` choose draft depth, rests and round prices by one rule ([speculative](docs/SPECULATIVE.md)).
 - `--lookup-storage auto` puts lookup tables in host memory first, saving GPU memory ([usage](docs/USAGE.md#bounded-lookup-tables---lookup-storage)).
 - Prompts on an R9700 under Vulkan read in passes of 2048 tokens, about 41% faster at 16k on one card ([device tuning](docs/DEVICE-TUNING.md)).
@@ -58,7 +58,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `bench --model --seqs N` times the server's own batched path, with `--file` and `--drafter lookup` ([usage](docs/USAGE.md)).
 - `/v1/health`, `generate --verbose` and `bench --model` say whether lookup tables sit on the device, in host memory or in the file ([usage](docs/USAGE.md)).
 - `--lookup-storage file` reads a draft's first lookup rows while the drafter runs ([weight rows](docs/src/model-weight_rows.md)).
-- Splits read prompts faster where MoE layers have a slot for every expert or a routing profile ([offload](docs/MOE-OFFLOAD.md#expert-homes)).
+- Splits read prompts up to 52% faster with `--cpu-moe` and a routing profile ([offload](docs/MOE-OFFLOAD.md#expert-homes)).
 
 ### Fixed
 

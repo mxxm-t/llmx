@@ -995,6 +995,16 @@ int main(int argc, char** argv) {
 
     BackendPtr g = make_backend("cuda:0");
     BackendPtr cpu = make_backend("cpu");
+    // The kernel plan's record through the Backend interface, as matrix-paths prints it: live rows by default and none under the generic switch.
+    guarded("kernel_record", [&] {
+        g->generic_kernels(true);
+        const backend::KernelPaths generic = g->take_kernel_paths();
+        g->generic_kernels(false);
+        const backend::KernelPaths plan = g->take_kernel_paths();
+        require(generic.live.empty() && generic.took.empty() && generic.launches.empty(), "no plan row is live under the generic switch");
+        require(!plan.live.empty(), "the plan's rows are live by default");
+        std::printf("kernel record: %zu live rows by default, none under the generic switch\n", plan.live.size());
+    });
     if (mode == "bench") {
         bench(*g);
         return 0;

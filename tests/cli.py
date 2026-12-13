@@ -663,6 +663,32 @@ def check_console(model):
     print("cli console: wide and narrow terminals, redirected records and server readiness [ok]")
 
 
+def check_kernel_record(model):
+    """generate's matrix-paths line carries each device's kernel plan record (docs/USAGE.md, matrix-paths): on a ROCm or CUDA device it names live rows by default and no row under --kernels generic, and every other device's record is empty.
+    Returns the live rows the default run named."""
+    configured = os.environ.get("LLMX_DEVICE", "cpu")
+    planned = any(d.split(":")[0] in ("rocm", "cuda") for d in configured.split(","))
+    layer_split = ["--tensor-width", "1"] if common.tensor_width() > 1 else []
+    live = 0
+    for generic in (False, True):
+        args = ["generate", model, "a", "-n", "2", "--temp", "0", "--verbose"] + layer_split + (["--kernels", "generic"] if generic else [])
+        p = common.run_process(args)
+        stderr = p.stderr.decode("utf-8", "replace")
+        assert p.returncode == 0, (args, p.returncode, stderr)
+        record = common.matrix_paths(stderr)
+        kernels = record.get("kernels")
+        assert isinstance(kernels, list) and len(kernels) == len(record["devices"]), ("the matrix-paths line has no kernel record a device", args, record)
+        for device in kernels:
+            assert isinstance(device, dict) and set(device) == {"live", "took", "launches", "fallbacks"}, ("malformed kernel record", args, device)
+            if generic or not planned:
+                assert not device["live"] and not device["took"] and not device["launches"], ("a kernel record names a row where no row is live", args, device)
+        named = sum(len(device["live"]) for device in kernels)
+        assert generic or not planned or named > 0, ("a ROCm or CUDA device's kernel record names no live row by default", args, kernels)
+        if not generic:
+            live = named
+    return live
+
+
 def run():
     with tempfile.TemporaryDirectory(prefix="llmx_cli_") as directory:
         model = f32.write_model(os.path.join(directory, "tiny-f32.gguf"), f32.tensors(False))
@@ -675,14 +701,16 @@ def run():
         check_alias_values(directory, model)
         budget = check_generate_budget(directory)
         check_console(model)
+        live = check_kernel_record(model)
     check_usage_errors()
     taken, switches, refused, twice = check_help()
     print("cli: a Vulkan and a ROCm device refused without the backend or without the device, experts on the CPU refused on a model without routed layers "
           "on %d device(s) by the flag's name, CPU thread counts %s on a placement without the CPU, info's architecture, layers and tensors, known unsupported storage metadata and execution refusals, "
           "generate's KV budget of its prompt and reply (%d and %d bytes for -n 1 and 200), "
+          "the kernel plan's record in matrix-paths (%d live rows by default, none under --kernels generic), "
           "usage errors exiting 2 with the command's page, and every help page shown without a model, "
           "with %d lines of the flags it lists taken, %d of them giving a switch twice, %d of the flags it does not list refused and %d repeated settings refused  [ok]"
-          % (devices, "noted" if noted else "not reached", budget[0], budget[1], taken, switches, refused, twice))
+          % (devices, "noted" if noted else "not reached", budget[0], budget[1], live, taken, switches, refused, twice))
     return True
 
 

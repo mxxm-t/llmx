@@ -35,6 +35,7 @@ op | rows_half | Q8_0 matrix product of one decode row at --dtype int8, builds b
 op | rows_steps | Q8_0 matrix product of one decode row at --dtype int8, builds by their steps | nin=input width, nout=output width
 op | rows_columns | Q8_0 matrix product of 2 to 16 decode rows, builds by the rows and outputs | nin=input width, nout=output width, cols=input rows
 op | exact_columns | Matrix product of exact (unquantized) weights, several rows that skip the prompt tile | rows=input rows, nin=input width
+op | routed_tile | Expert product of prompt rows | rows=picked experts of all rows, nin=input width, nout=output width, cols=projections
 
 pick | q4_k_place | decodes the file's rows where they lie
 pick | q8_walk1 | four output rows a wave, each read in one pass
@@ -93,6 +94,7 @@ pick | q8_half_wide | the narrowest build of 11 to 15 rows that holds the call
 pick | q8_four_rows | four output rows a wave, each twin load serving all four
 pick | mxfp4_quad | four lanes an output row, the input staged in shared memory
 pick | column_builds | each weight read once for every row, the few-row or the many-row build by the rows
+pick | routed_mat_tile | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201
 
 rule | hc_grid | a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column |
 rule | hc_join_grid | a low rank in whole blocks of 32, the width's up blocks fit the grid of one column and the width is a multiple of 256 |

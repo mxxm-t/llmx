@@ -17,9 +17,9 @@ constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Expert
 constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2;
 
 // The choices that have rows, each with a table of its own in the backend so a call reads only its rows.
-enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, kOps };
+enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, kOps };
 // The ops' names, which a rule id starts with (kRuleRows).
-constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns"};
+constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns", "routed_tile"};
 static_assert(sizeof(kOpNames) / sizeof(*kOpNames) == (size_t)Op::kOps);
 // The most rows a table holds, which bounds a rule id: an op's name and the row's place in its table, as hyper_mix:1.
 constexpr size_t kRuleRows = 16;
@@ -86,6 +86,7 @@ enum class Pick : uint8_t {
     q8_four_rows,
     mxfp4_quad,
     column_builds,
+    routed_mat_tile,
 };
 // A row's numerics against the family's: the same bits or another order of sums (docs/PRECISION.md).
 enum class Tier : uint8_t { bits, order };

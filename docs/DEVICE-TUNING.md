@@ -1899,6 +1899,7 @@ A boundary is a constant of the code; nothing is timed at load, and no row names
 | `staged_f32` (`llmx_matmul_rows_staged_f32`) | width 2048, F32: at most 512 rows and at most 3072 outputs times rows; or at most 256 outputs and at least 65536 outputs times rows; or at least 257 outputs and at least 81920 outputs times rows | `llmx_matmul_rows_f32` | gfx906: 256x12 21.37 to 20.69 us and 256x13 21.87 to 21.96 us, 16x192 21.76 to 21.65 us and 16x224 23.79 to 24.39 us, 256x224 132.16 to 132.47 us and 256x256 147.47 to 145.19 us, 512x128 155.60 to 156.67 us and 512x160 188.57 to 183.85 us; Qwen4-35B-A3B Q8_0, two MI50s, tw2, int8, F32 rows+staged profile drops on both cards at P=128 (9.10 to 8.87 ms), P=269 (18.72 to 18.28 ms), P=512 (25.11 to 24.83 ms) and P=2048 (66.38 to 65.71 ms), generate pp269 1680.44 to 1691.45 tok/s median (+0.66%, 1679.12 to 1689.03 mean, control 1686.83) and pp1499 2945.24 to 2947.68 median (control 2942.74), bench pp512 2256.50 to 2256.31 median (2254.83 to 2256.57 mean, control 2252.93), greedy ids identical (`docs/STATUS.md`, staged F32 regime bounds) |
 | `staged_bf16` (`llmx_matmul_rows_staged_bf16`) | BF16 rows past the column builds: width at least 256 and at least 12 outputs; or width 2048 and fewer outputs | `llmx_matmul_rows_bf16` | gfx906: SenseNova-Loop-9B BF16, one MI50, f16, a 524-token prompt 116.02 to 138.55 tok/s (control 115.86), greedy ids identical (`docs/STATUS.md`, the 12x8 BF16 block); the box below 12 outputs was not timed alone |
 | `mat_tile` (`llmx_q4_k_tile16_mat`) | gfx1200 and gfx1201 (a wave of 32 lanes), Q4_K at 16-bit activations: every call the 16-bit tile takes, a group and a split call included | `llmx_q4_k_tile16` | gfx1201: `attn_output` 2048 x 4096 5225 to 824 us a call, the `qkv` group 12047 to 1952; Qwen4-35B-A3B Q4_K_M, one R9700, f16, a 2048-token prompt 1006.6 to 1830.9 tok/s and a 16323-token text 927.4 to 1589.1 (gfx12 matrix tile, below) |
+| `routed_mat_tile` (`llmx_q4_k_routed_tile16_mat`) | gfx1200 and gfx1201 (a wave of 32 lanes), Q4_K at 16-bit activations: every routed group of a prompt, of any size | `llmx_q4_k_routed_tile16`, `_mid16`, `_narrow16` | gfx1201: a 2048-row expert step's routed Q4_K kernels 12598 to 3161 us, a 64-row step's 1124 to 646; Qwen4-35B-A3B Q4_K_M, one R9700, f16, a 2048-token prompt 1820.0 to 2856.1 tok/s and a 16323-token text 1586.0 to 2432.4 (gfx12 routed matrix tile, below) |
 
 ## BF16 wide tile, BF16 prompt products on one MI50 (2026-11-27, INKVIS25, inkvis25/bf16-wide-tile on 3291c4ef)
 
@@ -2539,6 +2540,59 @@ The box is shared: the timed runs waited for builds to end (`R97_QUIET`), yet ot
 **What is left of a pass** (`bench --p 2048 --profile --ubatch 2048`, one whole pass, device time 1042 ms; read from one run): `llmx_q4_k_routed_tile16` 459 ms, `llmx_q4_k_tile16_mat` 167, `llmx_q6_k_routed_tile16` 109, `llmx_attention_tile256` 66, `llmx_gated_delta_rule` 29, `llmx_q4_k_routed_mid16` 25.
 Vulkan's pass on the same card takes 947 ms, so the routed expert tiles, 57% of the ROCm pass and still a lane a row, are the gap.
 A pass of 2048 rows in place of the default 512 reads the 2048-token prompt at 1941 and 1931 tok/s against 1819 and 1819 (two rotated rounds, `--ubatch`), and 1024 rows at 1894 and 1884; the device profile's default is not changed here.
+
+## gfx12 routed matrix tile: a prompt's Q4_K expert products on the R9700's matrix unit (2026-12-13, perf/rocm-gfx12-routed-mat-p)
+
+After the dense matrix tile (gfx12 matrix tile, above), the routed Q4_K expert builds, `llmx_q4_k_routed_tile16`, `_mid16` and `_narrow16`, were the largest cost of a prompt pass on gfx1201, still a lane a row with no matrix instruction.
+`llmx_q4_k_routed_tile16_mat` is the dense matrix tile's body over the grouped call's table, built for gfx1200 and gfx1201 alone, and it takes every 16-bit Q4_K routed group of a prompt in place of all three generic builds.
+
+**Why the bits are the generic builds'.** Each group's sums are the dense matrix tile's: a sub-block's exact 32-bit sum as two `v_wmma_i32_16x16x16_iu8` products of a signed high and an unsigned low activation byte plane, then the generic F32 steps in their order.
+Every generic routed build gives an entry's output the same bits whatever group it falls in, so one kernel for every group size keeps them, and the twin test asks for equal bytes.
+
+**Layout.** A block row is a group of up to 64 entries of one expert, as the generic routed tile's; a lane's row is its entry's twin row, read through the table, and its output goes to the entry's own row.
+Each half of the block takes 32 of the rows: a half with no entry returns, one with 16 or fewer runs one row group, and one with more runs two, as the dense tile does.
+The routed call has no parts and adds nothing, so the body's split and add paths are left out at compile time.
+
+**Which groups.** The frozen rule was a group-size floor of 0, 16 or 32 entries, the lowest step time that loses nowhere; a floor of 0 won at every row count (shape bench, below), so the plan row `routed_mat_tile` takes every group the routed tiles took; a step of 2 to 16 rows runs the routed rows kernel `llmx_q4_k_routed16` in both arms, as before.
+
+**Compiled code** (gfx1201, ROCm 7.2.1 `hipcc` on Linux, read): the kernel holds two inlined bodies, of two and of one row group, with 24 `v_wmma_i32_16x16x16_iu8` in all, 12 of them with a signed second operand, 129 VGPRs, 4096 bytes of shared memory, no spilled register, no scratch and no private segment.
+The two-group body's step has 16 products, 32 `v_perm_b32`, 36 conversions and 8 `global_load_b128`, the dense tile's step; `rocm-isa` holds the product count, the signed operand and the absence of spills, and the kernel's absence from every other target's code object.
+Against the base, every kernel of the gfx906 code objects is unchanged, and on gfx1201 only the dense tile, now an instance of the same template, moves: its step keeps its 16 products, conversions and loads, and takes 317 instructions against 314, with 3 fewer paired multiply-adds (`v_dual_fmac_f32`), as register allocation differs; the layout control's prompt figures, which run that dense tile, are within 0.4% of the base's in the model table below.
+The Windows code object is not read.
+
+**Kernel, real shapes.** `llmx-shape-bench` `moe_step` on the model's shapes, one R9700 under Windows, device us of a whole expert step and of its routed Q4_K kernels, weighted over the layers, medians of two rotated rounds (64 rows and up) or of three rotated rounds taken later with the box's other card held idle (2 to 32 rows); the arms are one experiment binary on PR 1068's head, the generic builds against the matrix tile at a floor of 0.
+
+| rows | step, generic | step, matrix tile | routed Q4_K, generic | routed Q4_K, matrix tile | ratio |
+|---|---|---|---|---|---|
+| 2 to 16 | 249 to 550 | 257 to 551 | 76 to 338 | 76 to 337 | 1.00 (the same rows kernel) |
+| 32 | 1179 | 801 | 847 | 478 | 1.77 |
+| 64 | 1517 | 1059 | 1124 | 646 | 1.74 |
+| 128 | 1919 | 1202 | 1444 | 734 | 1.97 |
+| 256 | 2758 | 1413 | 2108 | 764 | 2.76 |
+| 512 | 5016 | 2180 | 3878 | 983 | 3.95 |
+| 1024 | 10489 | 4236 | 7955 | 1617 | 4.92 |
+| 2048 | 17082 | 7707 | 12598 | 3161 | 3.99 |
+
+A floor of 16 entries was slower than 0 at every row count from 64 (x1.02 to x1.54 of the generic step at 64 to 512 rows against x1.43 to x2.30), and a floor of 32 slower still.
+
+**Removal arms** (the routed kernel's time at the same cells, against the tile, one round with the other card held idle): at 2048 rows, removing the float epilogue saves 16%, the matrix products 13%, the twin's reads past its first block 46%, the weights' reads 6%, both reads 47%, independent byte planes 1%, and all but the setup 89%; at 256 rows only the reads count, the weights' 14% and both 31%, removing the epilogue or the products saves nothing (the kernel takes 2% and 3% longer), and all but the setup saves 90%.
+The prediction frozen before the run, 35 to 40% each for the epilogue and the products and under 10% for the reads, missed: the deep tile is bound by reading the twin's rows, which a group gathers from scattered entries where the dense tile reads them in order, not by issue.
+
+**Model.** Qwen4-35B-A3B Q4_K_M at f16 on one R9700 under Windows (card 0300 as `rocm:2` and `vulkan:2`), tok/s, prompt / decode: the base, PR 1068's head ac9732897; this change; a layout control, the change with the plan row's pick forced off in the host, so it runs the base's kernels from the change's code layout; and llmx Vulkan of the base on the same card.
+`bench --p N --n 64 --r 3` is the median of three rotated rounds of three runs, and the real text is `generate --temp 0 -n 64 --kv-tokens 20480` on a 16323-token file, three rotated rounds; the box's other card was held idle throughout, so no other run shared the machine, and each cell's monitor saw no other process above 0.1% of its CPU.
+
+| cell | base | routed matrix tile | layout control | Vulkan |
+|---|---|---|---|---|
+| bench 269 | 1677.0 / 117.7 | 2678.5 / 118.7 | 1679.2 / 118.7 | 1321.6 / 140.3 |
+| bench 2048 | 1820.0 / 117.5 | 2856.1 / 117.9 | 1811.9 / 117.5 | 2243.6 / 124.9 |
+| real text, 16323 tokens | 1586.0 / 108.6 | 2432.4 / 108.6 | 1587.5 / 108.6 | 1785.2 / 117.2 |
+
+Prompts read 53 to 60% faster than the base and the control, whose prompt figures are within 0.4% of the base's, and every ROCm prompt cell is now ahead of Vulkan on the same card, by 27% at 2048 tokens and 36% on the real text; decode, which runs no routed tile, is level.
+A first set of these cells ran while another run used the box's other card, with other processes at up to 55% of the machine's CPU and decode spread from 80.7 to 118.7 tok/s; its prompt gains were the same, 51 to 59%, and it is replaced here by the set above.
+The 64 greedy tokens after a 2790-token text and after the 16323-token text are equal in the base, the change, the control and the change under `--kernels generic`; Vulkan gives its own text, as its sums differ.
+
+**What is left of a pass** (`bench --p 2048 --profile`, the change, 399 ms of sampled device time; read from one run): `llmx_q4_k_tile16_mat` 111 ms, `llmx_q4_k_routed_tile16_mat` 92, the Q6_K routed builds 83 (`_tile16` 62, `_narrow16` 13, `_mid16` 8), `llmx_attention_tile256` 27 and `llmx_gated_delta_rule` 20.
+The Q6_K routed builds, still a lane a row, are the next cost, and the routed Q4_K tile's next gain at depth is in how it reads the twin's rows.
 
 ## Where a `llmx_hc_mix_q8c` launch spends its time on one MI50, and three null arms (2026-12-13, perf/hc-stream-split-189d on d1f55133d)
 

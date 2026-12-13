@@ -58,7 +58,9 @@ profile, wave32 decode fusions, HIP WMMA tiles and native FP8/BF16) is in
 [R9700](R9700.md).
 Its dense Q4_K prompt products at 16-bit activations run on the matrix unit as
 `llmx_q4_k_tile16_mat`, with the generic tile's bits
-([device tuning](DEVICE-TUNING.md), gfx12 matrix tile).
+([device tuning](DEVICE-TUNING.md), gfx12 matrix tile), and its routed Q4_K
+expert products as `llmx_q4_k_routed_tile16_mat`, with the generic routed
+builds' bits ([device tuning](DEVICE-TUNING.md), gfx12 routed matrix tile).
 
 GPU SDK/runtime dependencies are the existing backend exception. HIP is the
 foundation. Evaluate RCCL early as an optional ROCm-backend dependency for large

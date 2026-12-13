@@ -7801,18 +7801,20 @@ typedef int mat_i8 __attribute__((ext_vector_type(8)));
 template <bool A_SIGNED, bool B_SIGNED> __device__ __forceinline__ mat_i8 mat_iu8(mat_i2 a, mat_i2 b, mat_i8 c) { return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(A_SIGNED, a, B_SIGNED, b, c, false); }
 // Q4_K's 16-bit prompt tile on the matrix unit, llmx_q4_k_tile16's grid and bits: a wave takes 16 outputs by 32 rows, the twin's values as a signed high and an unsigned low byte plane, so each sub-block's integer sum is exact.
 // A lane is a row and a register half an output, so the twin's scale and sum are a lane's own and the weights' scale and min come from the wave's shared memory, which its first 16 lanes write.
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_tile16_mat(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) {
-    constexpr int OUTS = kTileOut, ROWS = kTileRows, G = 2;   // a wave's row groups of 16
+template <bool ROUTED, int G> __device__ __forceinline__ void q4k_mat(const TileCall& c, const short* q, const float* dx, const TileGroups& tg) {
+    constexpr int OUTS = kTileOut, ROWS = kTileRows;   // G is a wave's row groups of 16
     static_assert(kThreads == 256 && OUTS == 64 && ROWS == 64, "eight waves of 16 outputs by 32 rows fill the tile");
     const unsigned pi = tile_proj(c, blockIdx.x);
-    const unsigned long long nout = c.nout[pi], nrows = c.nrows, nin = c.nin, blocks = nin / 32, row_bytes = nin / 256 * 144;
+    const unsigned long long gi = ROUTED ? tg.first + blockIdx.y : 0;
+    const unsigned long long nout = c.nout[pi], nrows = ROUTED ? tg.tab[4 * gi + 2] : c.nrows, nin = c.nin, blocks = nin / 32, row_bytes = nin / 256 * 144;
     const int t = threadIdx.x, wave = t / 32, col = t % 16, half = t % 32 / 16;
-    const unsigned long long o0 = (unsigned long long)(blockIdx.x - c.start[pi]) * OUTS + 16 * (wave % 4), b0 = (unsigned long long)blockIdx.y * ROWS;
+    const unsigned long long o0 = (unsigned long long)(blockIdx.x - c.start[pi]) * OUTS + 16 * (wave % 4), b0 = ROUTED ? 0 : (unsigned long long)blockIdx.y * ROWS;
     const unsigned long long kbeg = (unsigned long long)blockIdx.z * c.kper;
     const unsigned long long kend = kbeg + c.kper < blocks ? kbeg + c.kper : blocks;
     __shared__ float2 scale[kThreads / 32][2][16];
     const unsigned long long o = o0 + col;
-    const unsigned char* wrow = c.w[pi] + (o < nout ? o : 0) * row_bytes;
+    const unsigned* ent = ROUTED ? tg.tab + tg.order0 + tg.tab[4 * gi + 1] : nullptr;
+    const unsigned char* wrow = c.w[pi] + (ROUTED ? tg.tab[4 * gi] * tg.stride[pi] : 0) + (o < nout ? o : 0) * row_bytes;
     const short* qt = q + b0 * c.xrow * 32;
     const float* dxt = dx + b0 * c.xrow;
     const unsigned char* sxt = (const unsigned char*)c.xs + b0 * c.xrow * 8;
@@ -7821,7 +7823,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_tile16_mat(LLMX
 #pragma unroll
     for (int g = 0; g < G; ++g) {
         const unsigned r = 32 * (wave / 4) + 16 * g + col;
-        xr[g] = b0 + r < nrows ? r * c.xrow : 0u;
+        xr[g] = b0 + r < nrows ? (ROUTED ? (unsigned)(ent[r] / tg.per) : r) * c.xrow : 0u;
         acc[g] = (mat_i8)0;
     }
     // A part starts and ends at an even sub-block, so a step is the two sub-blocks of one 32-byte run of nibbles.
@@ -7857,7 +7859,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_tile16_mat(LLMX
                 xd[g] = at<float>(dxt, xb * 4u);
                 xsum[g] = (float)(at<int>(sxt, xb * 8u) + at<int>(sxt, xb * 8u + 4u));
             }
-            // The two row groups in turn at each step, so a group's next product does not wait on its last.
+            // The row groups in turn at each step, so a group's next product does not wait on its last.
             mat_i8 is[G];
 #pragma unroll
             for (int g = 0; g < G; ++g) is[g] = mat_iu8<false, true>(a0, hi[g][0], (mat_i8)0);
@@ -7888,7 +7890,9 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_tile16_mat(LLMX
             const unsigned long long oo = o0 + v + 8 * half;
             if (oo >= nout || bb >= nrows) continue;
             const float sum = __int_as_float(acc[g][v]);
-            if (c.parts > 1) {
+            if constexpr (ROUTED) {
+                c.y[pi][ent[bb] * nout + oo] = k_out<rq::Q4_K>(sum, c.f[pi]);
+            } else if (c.parts > 1) {
                 c.partials[c.parts * nrows * before + blockIdx.z * nrows * nout + bb * nout + oo] = sum;
             } else {
                 float* y = c.y[pi] + bb * nout + oo;
@@ -7896,6 +7900,14 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_tile16_mat(LLMX
             }
         }
     }
+}
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_tile16_mat(LLMX_GRID_CONST TileCall c, const short* q, const float* dx LLMX_SEEN) { q4k_mat<false, 2>(c, q, dx, TileGroups{}); }
+// The routed build: a block row is a group of up to 64 entries of one expert, a lane's row its entry's twin row, and a wave with no entry past its first 16 runs one row group.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_routed_tile16_mat(LLMX_GRID_CONST TileCall c, LLMX_GRID_CONST TileGroups tg, const short* q, const float* dx LLMX_SEEN) {
+    const unsigned nrows = tg.tab[4 * (tg.first + blockIdx.y) + 2], first = 32u * (threadIdx.x / 128);
+    if (first >= nrows) return;
+    if (first + 16 < nrows) q4k_mat<true, 2>(c, q, dx, tg);
+    else q4k_mat<true, 1>(c, q, dx, tg);
 }
 #endif
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_bf16_tile_wide(LLMX_GRID_CONST TileCall c, const float* X LLMX_SEEN) { f32_tile<false, true>(c, X); }

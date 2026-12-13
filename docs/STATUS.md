@@ -1,5 +1,18 @@
 # llmx - Development Status
 
+## gfx12 routed matrix tile for a prompt's Q4_K expert products (2026-12-13, branch perf/rocm-gfx12-routed-mat-p on main 38342f90c, measured on PR 1068's head ac9732897)
+
+- **Goal:** ROCm prompts on an R9700 (gfx1201) at least as fast as llmx's Vulkan on the same card; this step is the routed Q4_K expert products, the largest cost left after the dense matrix tile.
+- **Done:** `llmx_q4_k_routed_tile16_mat` (`kernels/int16.gpu`, gfx1200 and gfx1201 alone) runs the dense matrix tile's body over the grouped call's table, with the generic routed builds' bits, picked by the plan row `routed_mat_tile` (op `routed_tile`, `kRoutedTileRows`) for every 16-bit Q4_K routed group in place of `llmx_q4_k_routed_tile16`, `_mid16` and `_narrow16`, default on those devices and off under `--kernels generic` (`docs/DEVICE-TUNING.md`, gfx12 routed matrix tile; `docs/src/backends-gpu.md`).
+- **Measured:** Qwen4-35B-A3B Q4_K_M, f16, one R9700 under Windows, base ac9732897 against the change and a layout control, medians of three rotated rounds: a 269-token prompt 1677.0 to 2678.5 tok/s (control 1679.2), 2048 tokens 1820.0 to 2856.1 (control 1811.9), a 16323-token real text 1586.0 to 2432.4 (control 1587.5); decode level (117.5, 117.9 and 117.5 at 2048); Vulkan of the base reads 1321.6, 2243.6 and 1785.2, with the box's other card held idle.
+  The shape bench's routed Q4_K kernels take 1.74x to 4.92x less time at 32 to 2048 rows, and 2 to 16 rows run the same rows kernel in both arms.
+  Greedy text after the 2790 and 16323-token prompts is equal in the base, the change, the control and `--kernels generic`.
+- **Gates run:** backend-rocm `mat` on the R9700 (5 routed matrix-tile calls, 215 dense ones, bytes equal to the generic builds); rocm-isa on gfx906 and gfx1201 at the change, and failing on the base with the tests alone; backend-rocm whole on one MI50 (the plan twin 34 of 36 rows, `prompt_tile:6` and `routed_tile:0` not asked of a wave64 device); `docs` and `dead-code` at the head.
+  The MI50 timing round is not run: every gfx906 symbol of the int16 code object and every other module are equal to the base's.
+- **Hand check:** no hosted runner has a gfx12 card, so backend-rocm `mat` on an R9700 covers the launch and the twin, and `rocm-isa` holds the compiled kernel in the hosted ROCm build.
+- **Left:** the routed Q6_K builds (83 of 399 ms of a 2048-token pass's sampled device time), the routed Q4_K tile's reads of the twin's rows at depth, Q8_0 and the attention tile on the matrix unit; it lands with the landing stack it is picked into.
+- **Gotchas:** the R9700 box is shared and its timed runs wait for builds, and a first timing set that ran beside a run on the other card was replaced by one with that card held idle; the routed kernel's removal arms missed the frozen prediction (reads, not issue, bound it at depth).
+
 ## ROCm on Windows names every allocation a call reaches (2026-12-14, branch fix/rocm-write-order on main 858d19dc2)
 
 - **Goal:** a Windows HIP launch is ordered after the copies and kernels before it for every allocation its call structs reach, so `backend-rocm-order` never reads back a stale output.

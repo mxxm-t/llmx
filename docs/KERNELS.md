@@ -266,6 +266,12 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_sparse_attention_vec256_phased` | one head a block, a thread a selected token | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, head width 256, selected tokens a split 1 to 256, heads a block 1 | exact | all |
 | `llmx_sparse_attention_vec_g4`<br>`llmx_sparse_attention_vec256_g4` | 4 heads a block that share keys | head width 128 to 256, heads a block 4 | exact | all |
 
+### Expert product of prompt rows (`routed_tile`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_q4_k_routed_tile16_mat` | the 16-bit Q4_K expert groups of a prompt on the matrix unit of gfx1200 and gfx1201 | Q4_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.

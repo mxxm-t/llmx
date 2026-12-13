@@ -170,6 +170,7 @@ inline const std::vector<FastPath>& fast_paths() {
          {c(BF16, A, A, 1, 2560, 512, 1, CU), c(BF16, A, A, 2, 2560, 512), c(BF16, A, A, 2, 1ull << 31, 512, 1, CU), c(F8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
         {Op::dense_group, 3, {c(F16, A, A, 2, 2560, 512, 1, CU), c(F16, A, A, 4, 2560, 512, 1, CU), c(F16, A, A, 33, 2560, 512, 1, CU)},
          {c(F16, A, A, 1, 2560, 512, 1, CU), c(F16, A, A, 2, 2560, 512), c(F16, A, A, 2, 1ull << 31, 512, 1, CU), c(F8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
+        {Op::routed_tile, 0, {c(Q4K, A, A, 4096, 2048, 512, 2), c(Q4K, A, A, 520, 512, 2048), c(Q4K, A, A, 16, 256, 64, 2), c(Q4K, A, A, 3, 256, 64)}, {c(Q4K, A, A, 4096, 2048, 512, 2, I8), c(Q8, A, A, 4096, 2048, 512, 2)}, "llmx_q4_k_routed_tile16_mat", ""},
     };
     return rows;
 }

@@ -261,6 +261,28 @@ inline Floats experts_sum(Backend& g, uint32_t type, size_t nin, size_t nout, si
     g.matmul_experts_add({type, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, 1, {{ids.get(), 0}, {by.get(), 0}, k, ne}, {run, 1}, dt, z.get());
     return read(g, *y, nout);
 }
+// A prompt's `entries` picks, eight a row where they divide, over 24 experts of uneven shares: `cols` projections of the rows, or with one the weighted sum added to the rows' values.
+inline Floats experts_prompt(Backend& g, uint32_t type, size_t nin, size_t nout, size_t entries, size_t cols) {
+    const size_t k = entries % 8 ? 1 : 8, rows = entries / k, n_expert = 24;
+    std::vector<uint32_t> picks(entries);
+    for (size_t r = 0; r < rows; ++r)
+        for (size_t j = 0; j < k; ++j) picks[r * k + j] = uint32_t((j * 3 + (r % 7 < 4 ? 0 : r % 3)) % n_expert);
+    const BufferPtr w = held(g, matrix(type, nin, nout * n_expert, 581)), w2 = held(g, matrix(type, nin, nout * n_expert, 585)), x = held(g, row_classes::values(nin * (cols > 1 ? rows : entries), 582)), by = held(g, row_classes::values(entries, 583));
+    const BufferPtr ids = g.alloc(entries * 4);
+    g.write(*ids, 0, picks.data(), entries * 4);
+    const RowRun run[1] = {{rows, rows}};
+    const Backend::Routing routing{{ids.get(), 0}, {by.get(), 0}, k, n_expert};
+    if (cols == 1) {
+        const BufferPtr y = held(g, row_classes::values(nout * rows, 584));
+        g.matmul_experts_add({type, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, rows, routing, {run, 1}, Dtype::f16);
+        return read(g, *y, nout * rows);
+    }
+    const BufferPtr ya = g.alloc(entries * nout * 4), yb = g.alloc(entries * nout * 4);
+    g.matmul_experts({{{type, {w.get(), 0}}, {ya.get(), 0}, nout}, {{type, {w2.get(), 0}}, {yb.get(), 0}, nout}}, {x.get(), 0}, nin, rows, routing, {run, 1}, Dtype::f16);
+    Floats all = read(g, *ya, entries * nout);
+    append(all, read(g, *yb, entries * nout));
+    return all;
+}
 // Eight query heads over two kv heads of `dim` values, 300 prompt rows after 200 tokens of an f16 cache.
 inline Floats attention(Backend& g, size_t dim) {
     const size_t hist = 200, rows = 300;
@@ -324,6 +346,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::rows_half:
         case Op::rows_steps: return nin % 64 ? Floats{} : product(g, t, nin, nout, 1, 1, Dtype::int8, false);
         case Op::rows_columns: return product(g, t, nin, nout, c.cols, 1, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16, false);
+        case Op::routed_tile: return nin % 256 ? Floats{} : experts_prompt(g, t, nin, nout, rows, c.cols);
         default: return {};
     }
 }

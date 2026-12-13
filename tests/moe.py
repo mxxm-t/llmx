@@ -312,6 +312,9 @@ def check_expert_homes(directory, devices):
                 assert placed[0].endswith("100.0% of the routing profile's picks") and total == [WHOLE_LAYERS], "expert homes: every expert has a home, yet the layers ran through the cache (%s)" % total
             else:
                 assert int(total[0].split(", ")[1].split()[0]), "expert homes: no pick found its expert in a slot (%s)" % total[0]
+                # The host keeps the experts without a home from the load, so a pull of one copies it from memory; a pull of a home a later expert took the slot of reads the file.
+                # A direct load has every expert in memory already.
+                assert os.environ.get("LLMX_LOAD_MODE") == "direct" or placed[0].endswith(" GiB of host memory") and int(total[0].split(", ")[-1].split()[0]), "expert homes: no pull of an expert the host keeps (%s; %s)" % (placed[0], total[0])
                 if args[0] == "logits":
                     # The prompt picks every expert, and those in slots run first without a wave, so a layer's waves, of up to eight experts, bring only the others, a round of its slots at a time.
                     held = [int(line.split(": ")[1].split()[0]) for line in lines(homed, "expert cache layer ")]
@@ -323,7 +326,7 @@ def check_expert_homes(directory, devices):
                     first = [next(x for x in ranked if x[1] == l) for l in range(2)]
                     held = first + [x for x in ranked if x not in first][:2 * 3 - 2]
                     share = sum(x[0] for x in held) / sum(sum(layer) for layer in counts)
-                    assert placed[0].endswith("%.1f%% of the routing profile's picks" % (100 * share)), "expert homes: three slots a layer hold other than the most picked (%s)" % placed[0]
+                    assert placed[0].split(", the others in ")[0].endswith("%.1f%% of the routing profile's picks" % (100 * share)), "expert homes: three slots a layer hold other than the most picked (%s)" % placed[0]
             print("moe: expert homes %s with %d slots a layer identical to the experts on the device; %s  [ok]" % (args[0], slots, placed[0]))
     args = ["logits", model, TEXTS[-1], "--top", "257", "--cpu-moe"]
     with open(profile, "rb") as src, open(model + ".routes", "wb") as dst:

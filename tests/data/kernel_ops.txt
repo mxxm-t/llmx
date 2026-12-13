@@ -27,6 +27,10 @@ op | dense_group | Up to three matrices that read the same input | rows=input ro
 op | attention_lanes | Decode attention with relative positions |
 op | prompt_stand_in | Prompt rows of BF16 weights |
 op | routed_rows | Expert product of generated rows | rows=picked experts, nin=input width, nout=output width
+op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
+op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
+op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
+op | sparse_vec | Sparse decode attention, one row a block of heads | rows=input rows, nin=head width, nout=selected tokens a split, cols=heads a block
 
 pick | q4_k_place | decodes the file's rows where they lie
 pick | q8_walk1 | four output rows a wave, each read in one pass
@@ -56,6 +60,24 @@ pick | group_bf16 | all the matrices in one launch
 pick | rel_lanes_wide | attention lanes over 512 threads, sums in another order
 pick | wide_stand_in | the F32 prompt tile in place of a 16-bit tile
 pick | q8_routed_short | each half of a wave gives one output row
+pick | select_wide | five passes over slices of a long history
+pick | kv_scores_tile | scores 32 rows by 32 key groups a block
+pick | tile_halves | stages an f16 cache's keys and values as halves
+pick | tile256_halves | stages an f16 cache's keys and values as halves, 256-wide heads
+pick | sparse_tile32 | tiles of 256 kept rows for up to 32 heads
+pick | sparse_few16x2 | the values of 16 heads, two columns a lane
+pick | sparse_few32 | the scores of 32 heads a block in registers, over tiles twice as wide
+pick | sparse_few16 | the scores of 16 heads a block
+pick | sparse_few8 | the scores of 8 heads a block
+pick | sparse_few4 | the scores of 4 heads a block
+pick | values_few16 | the values of 16 heads a block
+pick | values_few8 | the values of 8 heads a block
+pick | values_few4 | the values of 4 heads a block
+pick | vec_g8_phased | 8 heads a block that share keys, a thread a selected token
+pick | vec_g4_phased | 4 heads a block that share keys, a thread a selected token
+pick | vec_g2_phased | 2 heads a block that share keys, a thread a selected token
+pick | vec_phased | one head a block, a thread a selected token
+pick | vec_g4 | 4 heads a block that share keys
 
 rule | hc_grid | a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column |
 rule | hc_join_grid | a low rank in whole blocks of 32, the width's up blocks fit the grid of one column and the width is a multiple of 256 |
@@ -68,7 +90,7 @@ flag | kInject | the mix has an inject matrix |
 flag | kFp4Keys | keys stored in 4-bit floats |
 flag | kManyOutputs | enough outputs to fill the card (7680 on a 60-unit MI50) |
 flag | kFewOutputs | at most 8 outputs for each of the card's compute units |
-flag | kFills | the work fills the card by the op's first bound in the device profile |
+flag | kFills | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on |
 flag | kLong | past the op's second bound in the device profile: at least select_wide_from key groups (5120 on an MI50) |
 flag | kStandInReach | a prompt as long as the card's stand-in tile needs (32 rows on an MI50) |
 
@@ -130,7 +152,6 @@ form | Rotary positions | the same with the write into the cache, in one launch 
 base | KV cache | writes keys and values into the cache in its type; pools and packs the index rows beside them | llmx_kv_write llmx_pool_write llmx_compress_pool llmx_model_format_qdq
 base | Attention | prompt attention for any head width, and the sum of a long history's parts | llmx_attention_chunk llmx_attention_merge
 shape | Attention | prompt rows in tiles, 128-wide or 256-wide heads, 64 is a vision encoder's | llmx_attention_tile{,256} llmx_attention_tile64
-form | Attention | prompt rows in tiles over an f16 cache, staging its halves | llmx_attention_tile{,256}_h
 shape | Attention | one decode row a head, 128-wide or 256-wide heads; _major also writes the next product's integer blocks | llmx_attention_vec{,256}{,_major} llmx_attention_vec_merge{,256}{,_major}
 shape | Attention | caches whose model keeps only a window of positions | llmx_attention_chunk_window llmx_attention_vec{,256}_window
 shape | Attention | a gated layer's decode row in one launch | llmx_attention_gated256 llmx_attention_gated_merge256
@@ -143,13 +164,9 @@ shape | Attention with relative positions | decode rows with extra score terms, 
 form | Attention with relative positions | decode rows with extra score terms, three query heads in blocks of 512 threads | llmx_attention_terms_g3_512
 base | Sparse attention | attention over the key blocks a row selected, and the sum of its parts | llmx_sparse_attention_chunk llmx_sparse_attention_merge
 shape | Sparse attention | one decode row a head; _gated applies the output gate | llmx_sparse_attention_vec{,256} llmx_sparse_attention_vec_merge{,256}{,_gated}
-form | Sparse attention | one decode row a block of heads; _g2, _g4 and _g8 where two, four or eight heads share keys, _phased where a split holds at most 256 selected tokens | llmx_sparse_attention_vec_g4 llmx_sparse_attention_vec256_g4 llmx_sparse_attention_vec256{,_g2,_g4,_g8}_phased
 shape | Sparse attention | a few rows, scores then values in two launches, two heads a block; _terms where the model adds score terms | llmx_sparse_scores_few2{,_terms} llmx_sparse_values_few2{,_terms}
-form | Sparse attention | a few rows with more heads a block, which the card's units choose | llmx_sparse_scores_few{4,8,16,32}{,_terms} llmx_sparse_values_few{4,8,16,16x2}{,_terms}
 shape | Sparse attention | 8 rows or more in tiles; _terms where the model adds score terms | llmx_sparse_{scores,values}_tile{,_terms}
-form | Sparse attention | tiles of up to 32 heads from larger calls | llmx_sparse_{scores,values}_tile32{,_terms}
 base | Indexed attention: choosing positions | pools the index, scores its groups for a row and picks the best ones | llmx_kv_index_pool llmx_kv_index_scores llmx_kv_index_select llmx_kv_index_all llmx_indexer_scores llmx_raw_index_scores llmx_topk_rows
-form | Indexed attention: choosing positions | prompt rows score in tiles, and long histories select with a wider block | llmx_kv_index_scores_tile llmx_kv_index_select_wide
 base | Linear attention (gated delta) | the recurrent state's update and read | llmx_gated_delta_rule
 form | Linear attention (gated delta) | calls of a few rows | llmx_gated_delta_rule_short
 shape | Linear attention (gated delta) | the whole step, norms and gates included, in one launch | llmx_delta_step

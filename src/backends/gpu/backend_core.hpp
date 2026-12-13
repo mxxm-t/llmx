@@ -3792,27 +3792,35 @@ public:
         for (size_t first = 0; first < rows; first += chunk) {
             const size_t n = std::min(chunk, rows - first);
             const unsigned fr = u32(first);
-            // From kSparseWideRows rows the tile pair runs, its 32-head build at up to 32 heads; below them the few-row pair, its heads a block from the device's units, so that its blocks fill them.
+            // From kSparseWideRows rows the tile pair runs, sparse_rows' 32-head build at up to 32 heads; below them the few-row pair, its heads a block from the device's units, so that its blocks fill them.
             if (n >= kSparseWideRows) {
-                const bool h32 = heads <= kSparseTileHeads32;
+                const Ruled rule = plan(gpu_plan::Op::sparse_rows, kSparseRows, {{kAnyT, kAnyT, kAnyT}, n, heads, dim});
+                const bool h32 = rule.pick == gpu_plan::Pick::sparse_tile32;
                 const size_t tw = h32 ? kSparseTileWide32 : kSparseTileWide;
-                launch(built(h32 ? kSparseScoresTile32 : kSparseScoresTile), u32((named + tw - 1) / tw), u32(n),
+                launch(rule, built(h32 ? kSparseScoresTile32 : kSparseScoresTile), u32((named + tw - 1) / tw), u32(n),
                        Args(pt, den, kept, counts, qp, kp, ip, aux, tab, ep, h, d, kk, ek, scale, kr, tokens, bt, bf, rf, width, kf, ef, kws, fr, bias, tail, trows), 1, kThreads, 0, alone);
-                launch(built(h32 ? kSparseValuesTile32 : kSparseValuesTile), u32((dim + tw - 1) / tw), u32(n),
+                launch(rule, built(h32 ? kSparseValuesTile32 : kSparseValuesTile), u32((dim + tw - 1) / tw), u32(n),
                        Args(o, (const float*)pt, (const float*)den, (const float* const*)kept, (const unsigned*)counts, sk, h, d, nm, kf, ef, fr, gate, gt, tail, tail_end), 1, kThreads, 0, alone);
                 continue;
             }
+            // The scores ask sparse_rows and the values sparse_values, each by the heads a block the device's units choose (cols), the values also by two columns a lane (kFills); the generic pair takes kSparseFewLeast heads.
             // Scores at twice kSparseFewMost heads take the register-tiled build, tiles twice as wide; the values kernel reads its tiles' maxima at that width.
-            const size_t th = sparse_few_heads(dev_.caps, n, heads, named, dim, kSparseFewWide, kSparseFewMost, kSparseFewLeast), tv = std::min(th, kSparseFewMost);
-            static constexpr Kernel few[5][2] = {{kSparseScoresFew32, kSparseValuesFew16}, {kSparseScoresFew16, kSparseValuesFew16}, {kSparseScoresFew8, kSparseValuesFew8},
-                                                 {kSparseScoresFew4, kSparseValuesFew4}, {kSparseScoresFew2, kSparseValuesFew2}};
-            const size_t f = th == 32 ? 0 : th == 16 ? 1 : th == 8 ? 2 : th == 4 ? 3 : 4, sw = th == 32 ? 2 * kSparseFewWide : kSparseFewWide;
-            const bool two = sparse_few_two(dev_.caps, n, heads, dim, kSparseFewWide, tv, kSparseFewMost, kSparseFewTwoPerUnit);
+            const auto heads_of = [](gpu_plan::Pick p) {
+                return p == gpu_plan::Pick::sparse_few32 ? 32 : p == gpu_plan::Pick::sparse_few16 || p == gpu_plan::Pick::sparse_few16x2 || p == gpu_plan::Pick::values_few16 ? 16 :
+                       p == gpu_plan::Pick::sparse_few8 || p == gpu_plan::Pick::values_few8 ? 8 : p == gpu_plan::Pick::sparse_few4 || p == gpu_plan::Pick::values_few4 ? 4 : kSparseFewLeast;
+            };
+            const Ruled scores_rule = plan(gpu_plan::Op::sparse_rows, kSparseRows, {{kAnyT, kAnyT, kAnyT}, n, heads, dim, sparse_few_heads(dev_.caps, n, heads, named, dim, kSparseFewWide, kSparseFewMost, kSparseFewLeast)});
+            const size_t th = heads_of(scores_rule.pick), sw = th == 32 ? 2 * kSparseFewWide : kSparseFewWide, want = std::min(th, kSparseFewMost);
+            const bool fills = sparse_few_two(dev_.caps, n, heads, dim, kSparseFewWide, want, kSparseFewMost, kSparseFewTwoPerUnit);
+            const Ruled values_rule = plan(gpu_plan::Op::sparse_values, kSparseValueRows, {{kAnyT, kAnyT, kAnyT}, n, heads, dim, want, (uint16_t)(fills ? gpu_plan::kFills : 0)});
+            const size_t tv = heads_of(values_rule.pick);
+            const bool two = values_rule.pick == gpu_plan::Pick::sparse_few16x2;
+            const auto by_heads = [](size_t w, Kernel k32, Kernel k16, Kernel k8, Kernel k4, Kernel k2) { return w == 32 ? k32 : w == 16 ? k16 : w == 8 ? k8 : w == 4 ? k4 : k2; };
             const unsigned tile = u32(sw), vw = u32((two ? 2 : 1) * kSparseFewWide);
-            launch(built(few[f][0]), u32((named + sw - 1) / sw), u32(n),
+            launch(scores_rule, built(by_heads(th, kSparseScoresFew32, kSparseScoresFew16, kSparseScoresFew8, kSparseScoresFew4, kSparseScoresFew2)), u32((named + sw - 1) / sw), u32(n),
                    Args(pt, den, kept, counts, qp, kp, ip, aux, tab, ep, h, d, kk, ek, scale, kr, tokens, bt, bf, rf, width, kf, ef, kws, fr, bias, tail, trows),
                    u32((heads + th - 1) / th), u32(th == 32 ? 256 : th * kSparseFewWide), 0, alone);
-            launch(built(two ? kSparseValuesFew16x2 : few[f][1]), u32((dim + vw - 1) / vw), u32(n),
+            launch(values_rule, built(two ? kSparseValuesFew16x2 : by_heads(tv, kSparseValuesFew16, kSparseValuesFew16, kSparseValuesFew8, kSparseValuesFew4, kSparseValuesFew2)), u32((dim + vw - 1) / vw), u32(n),
                    Args(o, (const float*)pt, (const float*)den, (const float* const*)kept, (const unsigned*)counts, sk, h, d, nm, tile, kf, ef, fr, gate, gt, tail, tail_end),
                    u32((heads + tv - 1) / tv),
                    u32(tv * kSparseFewWide), 0, alone);
@@ -4529,14 +4537,13 @@ public:
     void attention_tiles(const float* q, float* o, const void* kc, const void* vc, const int* tp, const int* wv, int nviews, int tiles, int n_head, int n_head_kv, int head_dim, int kh,
                          int vh, float scale) {
         const Args args(q, o, kc, vc, tp, wv, nviews, n_head, n_head_kv, (int)kBlockTokens, kh, vh, scale);
-        // An f16 cache of 128- or 256-wide heads takes the tiles that stage halves where the module has them, with the f32 staging's bits (kernels/f32.gpu).
-        // Where its module loaded, the 256-wide one is the gfx906 assembly, which stages whole tiles of 8 tokens and so needs blocks of a multiple of 8; it has its twin's bits.
+        // An f16 cache asks attention_tile's rows: the gfx906 assembly, which stages whole tiles of 8 tokens and so needs blocks of a multiple of 8, then the tiles that stage halves, each with the f32 staging's bits (kernels/f32.gpu).
         static_assert(kBlockTokens % 8 == 0 && kThreads == 256, "llmx_attention_tile256_gfx906 stages 8 tokens a tile in groups of 256 threads");
-        const Ruled hand_rule = kh && vh ? plan(gpu_plan::Op::attention_tile, kAttentionRows, {{kAnyT, kAnyT, kAnyT}, 1, (unsigned long long)head_dim}) : Ruled{};
-        const bool hand = hand_rule.pick == gpu_plan::Pick::attention_tile256_gfx906;
+        const Ruled rule = kh && vh ? plan(gpu_plan::Op::attention_tile, kAttentionRows, {{kAnyT, kAnyT, kAnyT}, 1, (unsigned long long)head_dim}) : Ruled{};
         const Kernel plain = head_dim == 256 ? kAttentionTile256 : head_dim == 64 ? kAttentionTile64 : kAttentionTile;
-        const Kernel halves = hand ? kAttentionTile256Gfx906 : head_dim == 256 ? kAttentionTile256Halves : kAttentionTileHalves;
-        launch(hand_rule, kh && vh && head_dim != 64 && kernels_[halves] ? halves : plain, (unsigned)(tiles * n_head), 1, args);
+        const Kernel k = rule.pick == gpu_plan::Pick::attention_tile256_gfx906 ? kAttentionTile256Gfx906 : rule.pick == gpu_plan::Pick::tile256_halves ? kAttentionTile256Halves :
+                         rule.pick == gpu_plan::Pick::tile_halves ? kAttentionTileHalves : plain;
+        launch(rule, k, (unsigned)(tiles * n_head), 1, args);
     }
 
     // Attention with terms: every row on attention_terms (kernels/f32.gpu), heads 128 wide three query heads a block where a KV head's group divides by three, else one, and heads 256 wide one.
@@ -4671,15 +4678,17 @@ public:
                 float* vp = nsplit > 1 ? (float*)as_gpu<Api>(*parts_).data() : nullptr;
                 const Args args(q + at, o + at, kc, vc, tp, fp + lead, ep + lead, n_head, n_head_kv, bt, kh, vh, scale, nsplit, chunk, vp, idp + size_mul(lead, per), stride, shift, ng);
                 // Heads of a KV head share a block, each head its one-head bits (kernels/f32.gpu, sparse_vec_grouped), where the groups fill the compute units, as the Vulkan backend chooses.
-                // 256-wide heads whose split holds at most a block's slots take the phased builds, a thread a slot, with the same bits, at the most heads a block that still leaves the blocks kSparsePhasedFill asks for.
+                // sparse_vec's rows take the heads a block that fill the units (cols) and, for 256-wide heads whose split holds at most a block's slots, the profile's phased builds (kFills), a thread a slot with the same bits.
                 const size_t units = size_t(dev_.caps.compute_units), heads = left * size_t(n_head);
-                if (head_dim == 256 && ids_per <= kThreads && dev_.profile.sparse_phased) {
-                    const auto fills = [&](int g, size_t per_unit) { return ratio % g == 0 && heads / size_t(g) * size_t(nsplit) >= per_unit * units; };
-                    const int g = fills(8, 2 * kSparsePhasedFill) ? 8 : fills(4, kSparsePhasedFill) ? 4 : fills(2, kSparsePhasedFill) ? 2 : 1;
-                    launch(g == 8 ? kSparseVec256G8Phased : g == 4 ? kSparseVec256G4Phased : g == 2 ? kSparseVec256G2Phased : kSparseVec256Phased, (unsigned)(left * (n_head / g) * nsplit), 1, args);
-                } else if (ratio % 4 == 0 && heads / 4 * size_t(nsplit) >= units)
-                    launch(head_dim == 256 ? kSparseVec256G4 : kSparseVecG4, (unsigned)(left * (n_head / 4) * nsplit), 1, args);
-                else launch(head_dim == 256 ? kSparseVec256 : kSparseVec, (unsigned)(left * n_head * nsplit), 1, args);
+                const auto fills = [&](int g, size_t per_unit) { return ratio % g == 0 && heads / size_t(g) * size_t(nsplit) >= per_unit * units; };
+                const bool phased = head_dim == 256 && ids_per <= kThreads && dev_.profile.sparse_phased;
+                const int want = phased ? (fills(8, 2 * kSparsePhasedFill) ? 8 : fills(4, kSparsePhasedFill) ? 4 : fills(2, kSparsePhasedFill) ? 2 : 1) : fills(4, 1) ? 4 : 1;
+                const Ruled rule = plan(gpu_plan::Op::sparse_vec, kSparseVecRows, {{kAnyT, kAnyT, kAnyT}, left, (unsigned long long)head_dim, ids_per, (unsigned long long)want, (uint16_t)(dev_.profile.sparse_phased ? gpu_plan::kFills : 0)});
+                const gpu_plan::Pick p = rule.pick;
+                const int hb = p == gpu_plan::Pick::vec_g8_phased ? 8 : p == gpu_plan::Pick::vec_g4_phased || p == gpu_plan::Pick::vec_g4 ? 4 : p == gpu_plan::Pick::vec_g2_phased ? 2 : 1;
+                const Kernel k = p == gpu_plan::Pick::vec_g8_phased ? kSparseVec256G8Phased : p == gpu_plan::Pick::vec_g4_phased ? kSparseVec256G4Phased : p == gpu_plan::Pick::vec_g2_phased ? kSparseVec256G2Phased :
+                                 p == gpu_plan::Pick::vec_phased ? kSparseVec256Phased : p == gpu_plan::Pick::vec_g4 ? (head_dim == 256 ? kSparseVec256G4 : kSparseVecG4) : head_dim == 256 ? kSparseVec256 : kSparseVec;
+                launch(rule, k, (unsigned)(left * (n_head / hb) * nsplit), 1, args);
                 if (nsplit > 1) {
                     bool fuse_gate = g && g->gate.buffer && wide.empty() && lead == 0 && g->rows == rows && rows > 0;
                     const size_t glast = fuse_gate ? size_add(size_add(size_mul(rows - 1, g->stride), size_mul((size_t)n_head - 1, g->head_stride)), (size_t)head_dim) : 0;
@@ -4785,6 +4794,7 @@ public:
             const uint16_t flags = (uint16_t)((coop ? gpu_plan::kFills : 0) | (wide ? gpu_plan::kLong : 0));
             return gpu_plan::plan(kSelectKvRows, live_[(size_t)gpu_plan::Op::select_kv], {{kAnyT, kAnyT, kAnyT}, rows, count, 1, 1, flags});
         };
+        const auto score_row = [&](size_t rows) { return gpu_plan::plan(kKvScoreRows, live_[(size_t)gpu_plan::Op::kv_scores], {{kAnyT, kAnyT, kAnyT}, rows, dim}); };
         const auto run_single = [&](size_t vi, size_t taken, size_t count, bool wide) {
             const KVView& v = views[vi];
             unsigned groups = u32(count), skip = u32(v.first), slices = u32((count + kSelectSlice - 1) / kSelectSlice);
@@ -4796,9 +4806,10 @@ public:
                 const size_t prows = std::min(chunk, v.nq - part);
                 const float* qp = q + (c.row0[vi] + part) * width;
                 const unsigned phist = u32(v.length + part);
-                if (count && dim <= 128 && prows >= kScoreTileRows) {
+                const gpu_plan::Choice tile = count ? score_row(prows) : gpu_plan::Choice{};
+                if (tile.pick == gpu_plan::Pick::kv_scores_tile) {
                     const Args sargs(qp, aux, sc, blocks, phist, groups, heads, dim, compression, bt, block_floats, rows_floats, scale, skip, u32(prows));
-                    launch(kKvIndexScoresTile, u32((count + 31) / 32), u32((prows + 31) / 32), sargs);
+                    launch(took(gpu_plan::Op::kv_scores, tile), kKvIndexScoresTile, u32((count + 31) / 32), u32((prows + 31) / 32), sargs);
                 } else if (count) {
                     const Args sargs(qp, aux, sc, blocks, phist, groups, heads, dim, compression, bt, block_floats, rows_floats, scale, skip, no_desc);
                     launch(kKvIndexScores, u32((count + 7) / 8), u32(prows), sargs);
@@ -4822,14 +4833,15 @@ public:
                         launch(took(gpu_plan::Op::select_kv, pick), kKvIndexSelectCoop, u32(cs), (unsigned)rows, args);
                         continue;
                     }
-                    if (!wide) {
+                    if (pick.pick != gpu_plan::Pick::select_wide) {
                         const Args args(srow, o, hist, groups, compression, budget, ostride, skip, no_desc);
                         launch(kKvIndexSelect, (unsigned)rows, 1, args);
                         continue;
                     }
+                    const Ruled wide_rule = took(gpu_plan::Op::select_kv, pick);
                     for (unsigned stage = 0; stage < 5; ++stage) {
                         const Args args(srow, o, state, hist, groups, compression, budget, ostride, stage, slices, skip, no_desc);
-                        launch(kKvIndexSelectWide, slices, (unsigned)rows, args);
+                        launch(wide_rule, kKvIndexSelectWide, slices, (unsigned)rows, args);
                     }
                 }
             }
@@ -4842,11 +4854,12 @@ public:
             const size_t taken = whole + v.first > v.length ? std::min(v.nq, whole + v.first - v.length) : 0;
             if (taken >= v.nq) continue;
             const size_t rem = v.nq - taken;
-            if (!count || (dim <= 128 && rem >= kScoreTileRows)) {
+            const gpu_plan::Pick pick = select_row(rem, count, count >= dev_.profile.select_coop_from, wide).pick;
+            if (!count || score_row(rem).pick == gpu_plan::Pick::kv_scores_tile) {
                 run_single(vi, taken, count, wide);
-            } else if (select_row(rem, count, count >= dev_.profile.select_coop_from, wide).pick == gpu_plan::Pick::select_coop) {
+            } else if (pick == gpu_plan::Pick::select_coop) {
                 coop_batch.push_back({vi, taken, count});
-            } else if (wide) {
+            } else if (pick == gpu_plan::Pick::select_wide) {
                 wide_batch.push_back({vi, taken, count});
             } else {
                 narrow_batch.push_back({vi, taken, count});
@@ -4881,9 +4894,10 @@ public:
                     launch(took(gpu_plan::Op::select_kv, select_row(batch_rows, most_groups, true, false)), kKvIndexSelectCoop, u32(cs), u32(batch_rows), args);
                 } else {
                     const unsigned slices = u32((max_count + kSelectSlice - 1) / kSelectSlice);
+                    const Ruled wide_rule = took(gpu_plan::Op::select_kv, select_row(batch_rows, max_count, false, true));
                     for (unsigned stage = 0; stage < 5; ++stage) {
                         const Args args(sc, out, state, z, z, compression, budget, ostride, stage, slices, z, dp);
-                        launch(kKvIndexSelectWide, slices, u32(batch_rows), args);
+                        launch(wide_rule, kKvIndexSelectWide, slices, u32(batch_rows), args);
                     }
                 }
                 desc.clear();
@@ -7353,6 +7367,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     // The gfx906 assembly tile for 256-wide heads, a call's width being its head's.
     static constexpr gpu_plan::Row kAttentionRows[] = {
         {gpu_plan::Pick::attention_tile256_gfx906, {kAnyT, kAnyT, kAnyT}, {kAttentionTile256Gfx906 + 1}, gpu_plan::kTileModule, 0, 0, {}, {256, 256}},
+        {gpu_plan::Pick::tile_halves, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalves + 1}, 0, 0, 0, {}, {128, 128}},
+        {gpu_plan::Pick::tile256_halves, {kAnyT, kAnyT, kAnyT}, {kAttentionTile256Halves + 1}, 0, 0, 0, {}, {256, 256}},
     };
     // A hyper-connection mix of generated rows at int8 on a 64-lane wave by its down type, its rows the streams, its width the dim, its outputs the low rank and its columns the rows of one launch; the three builds come and go together.
     static constexpr gpu_plan::Row kHcMixRows[] = {
@@ -7364,9 +7380,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kHcJoinRows[] = {
         {gpu_plan::Pick::hc_join_q8, {kQ8T, kAnyT, kAnyT}, {kHcJoinQ8 + 1, kHcMixQ8 + 1, kHcMixQ8C + 1}, gpu_plan::kWave64, gpu_plan::kInject | gpu_plan::kInt8, gpu_plan::kInject | gpu_plan::kInt8, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {1, 1}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_join_grid, 0, gpu_plan::Budget::twin, 1},
     };
-    // The selection several blocks share, where its slices fill the device from the profile's select_coop_from key groups on (select_kv, kFills), a call's width being its key groups: at least two slices of 256.
+    // A selection's rows by its count, its width: the shared selection where its slices fill the device from select_coop_from key groups (kFills), at least two slices of 256.
+    // Then the wide selection from select_wide_from key groups (kLong).
     static constexpr gpu_plan::Row kSelectKvRows[] = {
         {gpu_plan::Pick::select_coop, {kAnyT, kAnyT, kAnyT}, {kKvIndexSelectCoop + 1}, gpu_plan::kCoopSelect, gpu_plan::kFills, gpu_plan::kFills, {}, {257, ~0ull}},
+        {gpu_plan::Pick::select_wide, {kAnyT, kAnyT, kAnyT}, {kKvIndexSelectWide + 1}, 0, gpu_plan::kLong, gpu_plan::kLong},
     };
     // The index score tiles where a tile's work fills the device (indexer_scores, kFills), a call's width being the key dim: the integer tile for FP4 power keys of its one dim, then the tile.
     static constexpr gpu_plan::Row kIndexScoreRows[] = {
@@ -7388,6 +7406,33 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kStandInRows[] = {
         {gpu_plan::Pick::wide_stand_in, {kAnyT, kAnyT, kAnyT}, {kBF16Wide + 1}, 0, gpu_plan::kStandInReach, gpu_plan::kStandInReach, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::wide_tile},
     };
+    // The selection's scores of a view's rows by their count and head width: the tile of 32 rows by 32 groups from kScoreTileRows rows of heads up to 128 wide, with the row kernel's bits.
+    static constexpr gpu_plan::Row kKvScoreRows[] = {
+        {gpu_plan::Pick::kv_scores_tile, {kAnyT, kAnyT, kAnyT}, {kKvIndexScoresTile + 1}, 0, 0, 0, {kScoreTileRows, ~0ull}, {1, 128}},
+    };
+    // Sparse attention with a sink by its rows, heads, head width and heads a block (cols), each row with its _terms builds: the 32-head tile pair from kSparseWideRows rows, then the few-row pair's scores below them.
+    static constexpr gpu_plan::Row kSparseRows[] = {
+        {gpu_plan::Pick::sparse_tile32, {kAnyT, kAnyT, kAnyT}, {kSparseScoresTile32 + 1, kSparseValuesTile32 + 1, kSparseScoresTile32Terms + 1, kSparseValuesTile32Terms + 1}, 0, 0, 0, {kSparseWideRows, ~0ull}, {1, kSparseTileHeads32}},
+        {gpu_plan::Pick::sparse_few32, {kAnyT, kAnyT, kAnyT}, {kSparseScoresFew32 + 1, kSparseScoresFew32Terms + 1}, 0, 0, 0, {1, kSparseWideRows - 1}, {}, {}, {32, 32}},
+        {gpu_plan::Pick::sparse_few16, {kAnyT, kAnyT, kAnyT}, {kSparseScoresFew16 + 1, kSparseScoresFew16Terms + 1}, 0, 0, 0, {1, kSparseWideRows - 1}, {}, {}, {16, 16}},
+        {gpu_plan::Pick::sparse_few8, {kAnyT, kAnyT, kAnyT}, {kSparseScoresFew8 + 1, kSparseScoresFew8Terms + 1}, 0, 0, 0, {1, kSparseWideRows - 1}, {}, {}, {8, 8}},
+        {gpu_plan::Pick::sparse_few4, {kAnyT, kAnyT, kAnyT}, {kSparseScoresFew4 + 1, kSparseScoresFew4Terms + 1}, 0, 0, 0, {1, kSparseWideRows - 1}, {}, {}, {4, 4}},
+    };
+    // The few-row pair's values by the same numbers, asked once a call after its scores: two columns a lane where they still fill the units (kFills), then the heads a block; every build keeps the generic pair's bits.
+    static constexpr gpu_plan::Row kSparseValueRows[] = {
+        {gpu_plan::Pick::sparse_few16x2, {kAnyT, kAnyT, kAnyT}, {kSparseValuesFew16x2 + 1, kSparseValuesFew16x2Terms + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {1, kSparseWideRows - 1}, {}, {}, {16, 16}},
+        {gpu_plan::Pick::values_few16, {kAnyT, kAnyT, kAnyT}, {kSparseValuesFew16 + 1, kSparseValuesFew16Terms + 1}, 0, 0, 0, {1, kSparseWideRows - 1}, {}, {}, {16, 16}},
+        {gpu_plan::Pick::values_few8, {kAnyT, kAnyT, kAnyT}, {kSparseValuesFew8 + 1, kSparseValuesFew8Terms + 1}, 0, 0, 0, {1, kSparseWideRows - 1}, {}, {}, {8, 8}},
+        {gpu_plan::Pick::values_few4, {kAnyT, kAnyT, kAnyT}, {kSparseValuesFew4 + 1, kSparseValuesFew4Terms + 1}, 0, 0, 0, {1, kSparseWideRows - 1}, {}, {}, {4, 4}},
+    };
+    // Sparse decode attention by its rows, head width, ids a split and the heads a block that fill the units (cols): the phased builds of 256-wide heads whose split fits a block where the profile takes them (kFills), then four heads a block.
+    static constexpr gpu_plan::Row kSparseVecRows[] = {
+        {gpu_plan::Pick::vec_g8_phased, {kAnyT, kAnyT, kAnyT}, {kSparseVec256G8Phased + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {256, 256}, {1, kThreads}, {8, 8}},
+        {gpu_plan::Pick::vec_g4_phased, {kAnyT, kAnyT, kAnyT}, {kSparseVec256G4Phased + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {256, 256}, {1, kThreads}, {4, 4}},
+        {gpu_plan::Pick::vec_g2_phased, {kAnyT, kAnyT, kAnyT}, {kSparseVec256G2Phased + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {256, 256}, {1, kThreads}, {2, 2}},
+        {gpu_plan::Pick::vec_phased, {kAnyT, kAnyT, kAnyT}, {kSparseVec256Phased + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {256, 256}, {1, kThreads}, {1, 1}},
+        {gpu_plan::Pick::vec_g4, {kAnyT, kAnyT, kAnyT}, {kSparseVecG4 + 1, kSparseVec256G4 + 1}, 0, 0, 0, {}, {128, 256}, {}, {4, 4}},
+    };
     // One table with its op, which a table must be sound to be (gpu_plan::sound).
     template <const auto& Rows, class F>
     static void table(gpu_plan::Op op, F& f) {
@@ -7401,7 +7446,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kRouteRows>(gpu_plan::Op::moe_route, f), table<kStepUpRows>(gpu_plan::Op::moe_up, f), table<kStepDownRows>(gpu_plan::Op::moe_down, f), table<kStepGroupRows>(gpu_plan::Op::moe_grouped, f);
         table<kAttentionRows>(gpu_plan::Op::attention_tile, f), table<kHcMixRows>(gpu_plan::Op::hyper_mix, f), table<kHcJoinRows>(gpu_plan::Op::hyper_join, f), table<kSelectKvRows>(gpu_plan::Op::select_kv, f);
         table<kIndexScoreRows>(gpu_plan::Op::index_scores, f), table<kColumnRows>(gpu_plan::Op::dense_columns, f), table<kDenseGroupRows>(gpu_plan::Op::dense_group, f), table<kLaneRows>(gpu_plan::Op::attention_lanes, f);
-        table<kStandInRows>(gpu_plan::Op::prompt_stand_in, f), table<kRoutedRows>(gpu_plan::Op::routed_rows, f);
+        table<kStandInRows>(gpu_plan::Op::prompt_stand_in, f), table<kRoutedRows>(gpu_plan::Op::routed_rows, f), table<kKvScoreRows>(gpu_plan::Op::kv_scores, f);
+        table<kSparseRows>(gpu_plan::Op::sparse_rows, f), table<kSparseValueRows>(gpu_plan::Op::sparse_values, f), table<kSparseVecRows>(gpu_plan::Op::sparse_vec, f);
     }
     // Each table's live rows, a bit each, among those whose modules, wave size, profile and kernels this backend has: the rows of the family's bits unless --kernels generic, and the rows of another order under --numerics relaxed.
     // A repack row is live only where a live row of another table reads the layout it writes, so no load writes a layout nothing reads.

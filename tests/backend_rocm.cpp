@@ -4634,11 +4634,22 @@ void tile_twin(Backend& g) {
         const std::vector<float> q = row_classes::values(cs.rows * cs.n_head * dim, 83, 4.0f);
         std::string at = std::to_string(cs.n_head) + " heads over " + std::to_string(cs.n_head_kv) + ", " + std::to_string(cs.rows) + " rows after " + std::to_string(cs.hist) + " tokens";
         if (cs.wild) at += " with an infinite key, a NaN value and an infinite value";
-        rocm_take_launches(g), rocm_take_launches(*twin);
+        rocm_take_launches(g), rocm_take_launches(*twin), (void)twin->take_kernel_paths();
         const std::vector<float> hand = attention_tiles::run(g, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
         const std::vector<float> ref = attention_tiles::run(*twin, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
         require(rocm_take_launches(g).count("llmx_attention_tile256_gfx906") == 1, "a prompt of " + at + " takes llmx_attention_tile256_gfx906");
         const auto ran = rocm_take_launches(*twin);
+        require(twin->take_kernel_paths().took.count("attention_tile:2") == 1, "a prompt of " + at + " is attention_tile:2's where the tile module is refused");
+        // attention_tile:2's twin, which row 0 shadows on the first backend: the generic switch takes llmx_attention_tile256 with the same bits.
+        twin->generic_kernels(true);
+        const std::vector<float> plain = attention_tiles::run(*twin, q, k, v, cs.hist, cs.rows, cs.n_head, cs.n_head_kv, dim, false);
+        const auto ran_plain = rocm_take_launches(*twin);
+        twin->generic_kernels(false);
+        require(ran_plain.count("llmx_attention_tile256") == 1 && !ran_plain.count("llmx_attention_tile256_h"), "the generic switch takes llmx_attention_tile256 at " + at);
+        size_t off = 0;
+        for (size_t i = 0; i < ref.size(); ++i) off += !(std::isnan(ref[i]) && std::isnan(plain[i])) && std::memcmp(&ref[i], &plain[i], 4) != 0;
+        std::printf("backend-rocm: attention_tile:2 twin, %s: %zu of %zu differ from llmx_attention_tile256\n", at.c_str(), off, ref.size());
+        require(plain.size() == ref.size() && off == 0, "attention_tile:2 has the generic path's bits at " + at);
         require(ran.count("llmx_attention_tile256_h") == 1 && !ran.count("llmx_attention_tile256_gfx906"), "a prompt of " + at + " takes llmx_attention_tile256_h where the tile module is refused");
         size_t differ = 0, nans = 0;
         for (size_t i = 0; i < hand.size(); ++i) {

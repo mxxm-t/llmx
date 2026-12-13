@@ -129,6 +129,8 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_attention_tile256_gfx906` | handwritten gfx906 assembly for 256-wide heads | head width 256 | exact | gfx906 |
+| `llmx_attention_tile_h` | stages an f16 cache's keys and values as halves | head width 128 | exact | AMD gfx9 |
+| `llmx_attention_tile256_h` | stages an f16 cache's keys and values as halves, 256-wide heads | head width 256 | exact | AMD gfx9 |
 
 ### Hyper-connection mix around a block (`hyper_mix`)
 
@@ -148,14 +150,15 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_kv_index_select_coop` | several blocks share one row's selection | the work fills the card by the op's first bound in the device profile, key groups from 257 | exact | gfx906 |
+| `llmx_kv_index_select_coop` | several blocks share one row's selection | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, key groups from 257 | exact | gfx906 |
+| `llmx_kv_index_select_wide` | five passes over slices of a long history | past the op's second bound in the device profile: at least select_wide_from key groups (5120 on an MI50) | exact | all |
 
 ### Scoring cached positions for indexed attention (`index_scores`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_indexer_scores_int` | scores 4-bit keys with the integer dot | keys stored in 4-bit floats, the work fills the card by the op's first bound in the device profile, key width 128 | exact | AMD gfx9, NVIDIA |
-| `llmx_indexer_scores_tile` | scores a tile of rows and positions together | the work fills the card by the op's first bound in the device profile | exact | all |
+| `llmx_indexer_scores_int` | scores 4-bit keys with the integer dot | keys stored in 4-bit floats, the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, key width 128 | exact | AMD gfx9, NVIDIA |
+| `llmx_indexer_scores_tile` | scores a tile of rows and positions together | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on | exact | all |
 
 ### Q8_0 matrix product of many input rows (`dense_columns`)
 
@@ -186,6 +189,41 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_q8_0_routed16_short` | each half of a wave gives one output row | Q8_0 weights, input width 256, output width 2048 | exact | gfx906 |
+
+### Scoring key groups for indexed attention's pick (`kv_scores`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_kv_index_scores_tile` | scores 32 rows by 32 key groups a block | input rows from 32, head width 1 to 128 | exact | all |
+
+### Sparse attention with a sink, tiles of rows or a few rows' scores (`sparse_rows`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_sparse_scores_tile32`<br>`llmx_sparse_values_tile32`<br>`llmx_sparse_scores_tile32_terms`<br>`llmx_sparse_values_tile32_terms` | tiles of 256 kept rows for up to 32 heads | input rows from 8, heads 1 to 32 | exact | all |
+| `llmx_sparse_scores_few32`<br>`llmx_sparse_scores_few32_terms` | the scores of 32 heads a block in registers, over tiles twice as wide | input rows 1 to 7, heads a block 32 | exact | all |
+| `llmx_sparse_scores_few16`<br>`llmx_sparse_scores_few16_terms` | the scores of 16 heads a block | input rows 1 to 7, heads a block 16 | exact | all |
+| `llmx_sparse_scores_few8`<br>`llmx_sparse_scores_few8_terms` | the scores of 8 heads a block | input rows 1 to 7, heads a block 8 | exact | all |
+| `llmx_sparse_scores_few4`<br>`llmx_sparse_scores_few4_terms` | the scores of 4 heads a block | input rows 1 to 7, heads a block 4 | exact | all |
+
+### Sparse attention with a sink, a few rows' values (`sparse_values`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_sparse_values_few16x2`<br>`llmx_sparse_values_few16x2_terms` | the values of 16 heads, two columns a lane | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, input rows 1 to 7, heads a block 16 | exact | all |
+| `llmx_sparse_values_few16`<br>`llmx_sparse_values_few16_terms` | the values of 16 heads a block | input rows 1 to 7, heads a block 16 | exact | all |
+| `llmx_sparse_values_few8`<br>`llmx_sparse_values_few8_terms` | the values of 8 heads a block | input rows 1 to 7, heads a block 8 | exact | all |
+| `llmx_sparse_values_few4`<br>`llmx_sparse_values_few4_terms` | the values of 4 heads a block | input rows 1 to 7, heads a block 4 | exact | all |
+
+### Sparse decode attention, one row a block of heads (`sparse_vec`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_sparse_attention_vec256_g8_phased` | 8 heads a block that share keys, a thread a selected token | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, head width 256, selected tokens a split 1 to 256, heads a block 8 | exact | all |
+| `llmx_sparse_attention_vec256_g4_phased` | 4 heads a block that share keys, a thread a selected token | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, head width 256, selected tokens a split 1 to 256, heads a block 4 | exact | all |
+| `llmx_sparse_attention_vec256_g2_phased` | 2 heads a block that share keys, a thread a selected token | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, head width 256, selected tokens a split 1 to 256, heads a block 2 | exact | all |
+| `llmx_sparse_attention_vec256_phased` | one head a block, a thread a selected token | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, head width 256, selected tokens a split 1 to 256, heads a block 1 | exact | all |
+| `llmx_sparse_attention_vec_g4`<br>`llmx_sparse_attention_vec256_g4` | 4 heads a block that share keys | head width 128 to 256, heads a block 4 | exact | all |
 
 ## Kernels each weight type has
 
@@ -335,7 +373,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_attention_vec{,256}{,_major}`<br>`llmx_attention_vec_merge{,256}{,_major}` | shape | one decode row a head, 128-wide or 256-wide heads; _major also writes the next product's integer blocks | all |
 | `llmx_attention_chunk_window`<br>`llmx_attention_vec{,256}_window` | shape | caches whose model keeps only a window of positions | all |
 | `llmx_attention_gated256`<br>`llmx_attention_gated_merge256` | shape | a gated layer's decode row in one launch | all |
-| `llmx_attention_tile{,256}_h` | build | prompt rows in tiles over an f16 cache, staging its halves | AMD gfx9 |
 | `llmx_attention_gated_shared256` | build | the gated decode row that reads the keys once for several heads on a long history | AMD gfx9 |
 
 ### Attention with relative positions
@@ -357,16 +394,12 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_sparse_attention_vec{,256}`<br>`llmx_sparse_attention_vec_merge{,256}{,_gated}` | shape | one decode row a head; _gated applies the output gate | all |
 | `llmx_sparse_scores_few2{,_terms}`<br>`llmx_sparse_values_few2{,_terms}` | shape | a few rows, scores then values in two launches, two heads a block; _terms where the model adds score terms | all |
 | `llmx_sparse_{scores,values}_tile{,_terms}` | shape | 8 rows or more in tiles; _terms where the model adds score terms | all |
-| `llmx_sparse_attention_vec_g4`<br>`llmx_sparse_attention_vec256_g4`<br>`llmx_sparse_attention_vec256{,_g2,_g4,_g8}_phased` | build | one decode row a block of heads; _g2, _g4 and _g8 where two, four or eight heads share keys, _phased where a split holds at most 256 selected tokens | all |
-| `llmx_sparse_scores_few{4,8,16,32}{,_terms}`<br>`llmx_sparse_values_few{4,8,16,16x2}{,_terms}` | build | a few rows with more heads a block, which the card's units choose | all |
-| `llmx_sparse_{scores,values}_tile32{,_terms}` | build | tiles of up to 32 heads from larger calls | all |
 
 ### Indexed attention: choosing positions
 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_kv_index_pool`<br>`llmx_kv_index_scores`<br>`llmx_kv_index_select`<br>`llmx_kv_index_all`<br>`llmx_indexer_scores`<br>`llmx_raw_index_scores`<br>`llmx_topk_rows` | own | pools the index, scores its groups for a row and picks the best ones | all |
-| `llmx_kv_index_scores_tile`<br>`llmx_kv_index_select_wide` | build | prompt rows score in tiles, and long histories select with a wider block | all |
 
 ### Linear attention (gated delta)
 

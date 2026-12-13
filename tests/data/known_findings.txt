@@ -62,14 +62,9 @@ kernel | tests/data/kernel_ops.txt | llmx_q8_0_rows16_1_pair | 1 | kernel plan f
 kernel | tests/data/kernel_ops.txt | llmx_q8_0_rows{16,8}_1_conv | 1 | kernel plan follow-ups, F7b (item 9): the one-row Q8_0 product with the ring convolution after it
 kernel | tests/data/kernel_ops.txt | llmx_mxfp4_quad_rows8_1 | 1 | kernel plan follow-ups, F7a (item 7): the MXFP4 rows four a wave, dense and through experts
 kernel | tests/data/kernel_ops.txt | llmx_norm_rope_kv | 1 | kernel plan follow-ups, F7d (item 38): the norm and rotary position with the cache write in one launch
-kernel | tests/data/kernel_ops.txt | llmx_attention_tile{,256}_h | 1 | kernel plan follow-ups, F7c-1 (PR 1090): the prompt tiles that stage an f16 cache's halves, which only a wave of 64 builds
 kernel | tests/data/kernel_ops.txt | llmx_attention_gated_shared256 | 1 | kernel plan follow-ups, F7c-2 (item 21): the gated decode row that reads keys once for several heads, which only a wave of 64 builds
 kernel | tests/data/kernel_ops.txt | llmx_attention_rel_tile_g3 | 1 | kernel plan follow-ups, F7c-1: the relative-position prompt tile of three query heads a key head, whose sums differ from rel_tile's, so it waits for a row of another order
 kernel | tests/data/kernel_ops.txt | llmx_attention_terms_g3_512 | 1 | kernel plan follow-ups, F7c-1 (item 41): the score-terms decode row of three query heads in blocks of 512 threads
-kernel | tests/data/kernel_ops.txt | llmx_sparse_attention_vec_g4 | 1 | kernel plan follow-ups, F7c-1 (item 22): the sparse decode builds of more heads a block and the phased ones
-kernel | tests/data/kernel_ops.txt | llmx_sparse_scores_few{4,8,16,32}{,_terms} | 1 | kernel plan follow-ups, F7c-1 (item 23): the sparse few-row builds of more heads a block, picked from the units
-kernel | tests/data/kernel_ops.txt | llmx_sparse_{scores,values}_tile32{,_terms} | 1 | kernel plan follow-ups, F7c-1 (item 23): the sparse tiles of up to 32 heads
-kernel | tests/data/kernel_ops.txt | llmx_kv_index_scores_tile | 1 | kernel plan follow-ups, F7c-1 (items 24, 25): the index score tile and the wide selection
 kernel | tests/data/kernel_ops.txt | llmx_gated_delta_rule_short | 1 | kernel plan follow-ups, F7c-2 (item 19): the delta rule for calls of a few rows
 kernel | tests/data/kernel_ops.txt | llmx_delta_step{_split,_row} | 1 | kernel plan follow-ups, F7c-2 (item 20): the delta step split for one sequence's rows, or a row each, which only a wave of 64 builds
 kernel | tests/data/kernel_ops.txt | llmx_conv_ring_parts | 1 | kernel plan follow-ups, F7d (item 39): the ring split by rows, or joined with the sum or the mix

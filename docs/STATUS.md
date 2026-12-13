@@ -1,5 +1,13 @@
 # llmx - Development Status
 
+## Kernel plan rows for the hyper-connection entry's fusions (2026-12-14, branch kplan/hc-entry on kplan/hc-join-q4k 5466c3f1b)
+
+- **Goal:** F7d step 3 (#31): the fusions of the entry rule are chosen by rows of a new op `hyper_entry`, so `--kernels generic` issues the held inject and take alone and mixes a row a launch, and the record of the paths names each row.
+- **Done:** the entry rule's order of sums is not the chain's (docs/PRECISION.md), so a row with the chain as its twin could not have its bits; per the rule question's answer, `llmx_hc_entry_row` is the rule's own build on its shapes (a `shape` line) and runs under `--kernels generic` too. Rows `hyper_entry:0` (pick `hc_entry`, one row with its held inject and a pair's take) and `hyper_entry:1` (pick `hc_entry_rows`, 2 to `kEntryColumns` rows a launch), Q8_0 at int8 on a 64-lane wave; the shape's fit (`entry_fits`, all three builds resident) is unchanged. Their `fast_paths` lines, `plan_twins`' entry after a held inject, backend-rocm's `hc_entry_rows` and `hc_take_pair` under `--kernels generic` with the fused bytes, the `kernel_ops.txt` op, picks and shape line in place of the `form` line, and docs/KERNELS.md. No kernel source changes.
+- **Left:** nothing; the owner keeps the entry rule as it is, a hand build as the reference under `--kernels generic`.
+- **Checked:** measured, the step's source built as llmx 0.3.0+g690493767711 against step 2's: greedy ids on Qwen3.8-Flash-Next UD-Q4_K_XL at int8 over four MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at kplan/norm-hc and at kplan/normed-product with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: pp512 +0.08%, tg128 -1.21%, tg-forced128 -0.46%, and at depth 15872 pp512 -12.88% and tg-forced64 -17.10% from one slow head round (tg-forced64 also one slow control round) and tg64 -1.61%, then over 5 more rounds pp512 +0.02%, tg64 -0.45% (head equal to the base), tg-forced64 -0.39%.
+- **Gotchas:** Qwen4-35B-A3B (width 2048) never reaches the entry, so its ids say nothing about this step.
+
 ## Kernel plan row for the Q4_K hyper-connection join (2026-12-14, branch kplan/hc-join-q4k on kplan/hc-mix-rows f5b9b0bc8)
 
 - **Goal:** F7d step 2 (#30): `llmx_hc_join_q4_k` is chosen by a row of the kernel plan, so `--kernels generic` issues the held inject and runs the chain in its place, and the record of the paths names the row.

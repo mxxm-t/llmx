@@ -574,6 +574,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::query_mix_few: return mixes(g, c.flags & gpu_plan::kFills ? compute_units : rows, nin, nout);
         // A Q4_K routed down at f16, which no walk build takes, so its parts join the row in the combine.
         case Op::moe_combine: return experts_sum(g, quant::GGML_TYPE_Q4_K, 256, nout, rows);
+        // The entry's rows mix after a held inject: one row folds it, several issue it first, and the twin issues it alone and mixes a row at a time.
+        case Op::hyper_entry: return hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, true);
         case Op::delta_rule: return rules(g, rows, nout, nin);
         // A step that fills the device by its V split (kFills) runs one view at a quarter of the compute units' V heads, whose whole heads fill less than half of them; any other runs 16 heads a view.
         case Op::delta_step: return c.flags & gpu_plan::kFills ? deltas(g, 1, c.cols, 1, std::max<size_t>(1, (compute_units + 3) / 4), nin, nout) : deltas(g, std::max<size_t>(1, rows / 16), c.cols, 16, 16, nin, nout);

@@ -34,6 +34,7 @@ op | query_mix_few | Weighted sums of held rows for the items the row form leave
 op | delta_rule | Gated delta rule of linear attention | rows=views, nin=V head width, nout=most rows a view holds
 op | delta_step | The whole linear-attention step in one launch | rows=views times K heads, nin=K head width, nout=V head width, cols=most rows a view holds
 op | moe_combine | Adding the picked experts' results to each row | rows=picked entries, nout=output width, outputs=entries times outputs
+op | hyper_entry | Hyper-connection mix under the entry rule, a width of whole 1280-wide groups | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -89,6 +90,8 @@ pick | delta_short | the build for at most 8 rows a view
 pick | delta_row | one row each of many views, its four waves splitting the step
 pick | delta_split | several rows of few views, each V head in blocks of 32 columns
 pick | combine4 | four outputs a thread with 16-byte loads and stores
+pick | hc_entry | the mix of one row with the held inject, and a tensor group's sum where one is held, in one launch
+pick | hc_entry_rows | one launch for the mix of 2 to 8 rows
 pick | select_wide | five passes over slices of a long history
 pick | kv_scores_tile | scores 32 rows by 32 key groups a block
 pick | tile_halves | stages an f16 cache's keys and values as halves
@@ -228,7 +231,7 @@ form | Convolutions over past rows | the ring split by rows, or joined with the 
 base | MoE: routing and combining | picks each row's experts, groups rows by expert and adds the picked experts' results | llmx_moe_route llmx_moe_group llmx_moe_combine llmx_route_biased
 base | Experts streamed from the host | marks the experts a step needs, gives them slots, copies them in and opens each round | llmx_expert_mark llmx_expert_wave llmx_expert_pull llmx_expert_round
 base | Hyper-connections | the streams' sum, inject, expand and coefficient steps on their own | llmx_mix_streams llmx_inject_streams llmx_hc_coeffs_collapse llmx_hc_expand
-form | Hyper-connections | the mix that also takes a tensor group's sum: any rows, several rows, one row | llmx_hc_entry{,_rows,_row}
+shape | Hyper-connections | the entry rule's own build, one row a launch, for Q8_0 mixes at int8 on a 64-lane wave whose width is whole 1280-wide groups | llmx_hc_entry_row
 base | Mixing rows by weights | weighted sums of table rows or of a layer's earlier outputs, and a gate by signed root | llmx_mix_rows llmx_query_mix llmx_tap_weighted_rows llmx_signed_sqrt_gate
 base | Choosing the next token on the card | the largest value of each row, in slices or across a tensor group, and a drafter's walk | llmx_argmax_slices llmx_argmax_merge llmx_argmax_part llmx_argmax_pick llmx_chain_pick
 base | Sums across a tensor group's cards | each card sends its part to the others and adds theirs; the form with the best timing for the size is chosen at start | llmx_group_sum llmx_group_push llmx_group_take llmx_group_chain llmx_group_shares llmx_group_copies

@@ -2774,8 +2774,11 @@ public:
         }
         if (entry_rule) {
             entry_mixes_ = true;
-            if (rows == 1 && pending_ && pending_->inject && pending_->dst == f32(x) && (!pending_->take || pending_->take->members == 2)) entry(out, x, m, streams, dim, low_rank, eps, runs);
-            else entry_rows(out, x, m, rows, streams, dim, low_rank, eps, runs);
+            const gpu_plan::Call ec{{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, 1, hc_flags};
+            const bool held = rows == 1 && pending_ && pending_->inject && pending_->dst == f32(x) && (!pending_->take || pending_->take->members == 2);
+            const Ruled er = held ? ask(gpu_plan::Op::hyper_entry, kHcEntryPlan, ec) : Ruled{};
+            if (er.pick == gpu_plan::Pick::hc_entry) entry(out, x, m, streams, dim, low_rank, eps, runs, er);
+            else entry_rows(out, x, m, rows, streams, dim, low_rank, eps, runs, ec);
             return;
         }
         // The launch's scratch: the two barrier counters first, which the allocation zeroes and every launch leaves at zero, then each stream's root, the twin's scales and the twin, for a launch's columns.
@@ -2957,8 +2960,8 @@ public:
     void entry_scratch(size_t need) {
         if (!hc_entry_scratch_ || hc_entry_scratch_->size() < need) hc_entry_scratch_ = alloc(need, Memory::device);
     }
-    // Rows the inject already ran on, each with the one-row entry's bits: llmx_hc_entry_rows takes 2 to kEntryColumns rows a launch, as many as its arena holds, and llmx_hc_entry_row one.
-    void entry_rows(Slice out, CSlice x, const HyperMix& m, size_t rows, size_t streams, size_t dim, size_t low, float eps, RowRuns runs) {
+    // Rows the inject already ran on, each with the one-row entry's bits: under hyper_entry:1 llmx_hc_entry_rows takes 2 to kEntryColumns rows a launch, as many as its arena holds, and llmx_hc_entry_row one otherwise.
+    void entry_rows(Slice out, CSlice x, const HyperMix& m, size_t rows, size_t streams, size_t dim, size_t low, float eps, RowRuns runs, gpu_plan::Call ec) {
         const bool inj = m.inject.data.buffer != nullptr;
         const size_t width = streams * dim, nb = streams * (dim / kEntryGroup) * (low / 32);
         entry_scratch(entry_need(kEntryColumns, streams, dim, low));
@@ -2968,17 +2971,20 @@ public:
         if (t.major || t.level == 1) t = {};
         const size_t per = low / 4 + low / 32 + streams * 32 * (low / 64) + streams * 32;
         for (size_t at = 0; at < rows;) {
-            const size_t n = std::min({rows - at, kEntryColumns, kEntryArena / per});
+            ec.cols = std::min({rows - at, kEntryColumns, kEntryArena / per});
+            const Ruled er = ec.cols > 1 ? ask(gpu_plan::Op::hyper_entry, kHcEntryPlan, ec) : Ruled{};
+            const size_t n = er.pick == gpu_plan::Pick::hc_entry_rows ? ec.cols : 1;
             const HcEntry a{const_cast<float*>(f32(x)) + at * width, nullptr, nullptr, f32(m.norm), bytes(m.down.data), bytes(m.up.data), inj ? f32(m.inject.data) : nullptr, (float*)(sc + 64),
                             f32(m.low) + at * low, inj ? f32(m.inject_gates) + at * streams : nullptr, f32(out) + at * dim, t.q ? (signed char*)t.q + at * dim : nullptr,
                             t.q ? t.d + at * dim / 32 : nullptr, (unsigned*)sc, nullptr, 0, 0, 0, 0, (unsigned)streams, (unsigned)dim, (unsigned)low, 1u, 0u, (unsigned)n, eps,
                             1.0f / float(streams)};
-            launch(n == 1 ? kHcEntryRow : kHcEntryRows, (unsigned)nb, 1, Args(a));
+            if (n > 1) launch(took(er), kHcEntryRows, (unsigned)nb, 1, Args(a));
+            else launch(kHcEntryRow, (unsigned)nb, 1, Args(a));
             at += n;
         }
         keep(t.t, f32(out), rows * dim);
     }
-    void entry(Slice out, CSlice x, const HyperMix& m, size_t streams, size_t dim, size_t low, float eps, RowRuns runs) {
+    void entry(Slice out, CSlice x, const HyperMix& m, size_t streams, size_t dim, size_t low, float eps, RowRuns runs, const Ruled& rule) {
         const bool inj = m.inject.data.buffer != nullptr;
         const size_t nb = streams * (dim / kEntryGroup) * (low / 32), need = entry_need(kEntryColumns, streams, dim, low);
         // The pending join leaves before the allocation, whose held fill would issue it first and leave the launch nothing to take.
@@ -3002,7 +3008,7 @@ public:
                         inj ? f32(m.inject_gates) : nullptr, f32(out), t.q ? (signed char*)t.q : nullptr, t.q ? t.d : nullptr, (unsigned*)sc, k ? k->peers : nullptr,
                         k ? k->half_at : 0, k ? k->cap : 0, k ? k->timeout : 0, k ? k->tick : 0, (unsigned)streams, (unsigned)dim, (unsigned)low, k ? 2u : 1u, k ? (unsigned)k->rank : 0u,
                         1u, eps, 1.0f / float(streams)};
-        launch(kHcEntry, (unsigned)nb, 1, Args(a));
+        launch(took(rule), kHcEntry, (unsigned)nb, 1, Args(a));
         if (k) take_status_ = k->status;
         keep(t.t, f32(out), dim);
     }
@@ -7592,6 +7598,11 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kCombineRows[] = {
         {gpu_plan::Pick::combine4, {kAnyT, kAnyT, kAnyT}, {kMoeCombine4 + 1}, 0, 0, 0, {}, {}, {}, {}, {}, {0, (1ull << 32) - 1}, gpu_plan::Tier::bits, gpu_plan::quads},
     };
+    // The entry rule's fusions over llmx_hc_entry_row, its one-row build, which mixes the entry's shapes under --kernels generic: a held inject with the mix of its one row, and 2 to kEntryColumns rows a launch.
+    static constexpr gpu_plan::Row kHcEntryPlan[] = {
+        {gpu_plan::Pick::hc_entry, {kQ8T, kAnyT, kAnyT}, {kHcEntry + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {1, 1}},
+        {gpu_plan::Pick::hc_entry_rows, {kQ8T, kAnyT, kAnyT}, {kHcEntryRows + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {2, kEntryColumns}},
+    };
     // The selection's scores of a view's rows by their count and head width: the tile of 32 rows by 32 groups from kScoreTileRows rows of heads up to 128 wide, with the row kernel's bits.
     static constexpr gpu_plan::Row kKvScoreRows[] = {
         {gpu_plan::Pick::kv_scores_tile, {kAnyT, kAnyT, kAnyT}, {kKvIndexScoresTile + 1}, 0, 0, 0, {kScoreTileRows, ~0ull}, {1, 128}},
@@ -7662,7 +7673,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kConvRows>(gpu_plan::Op::conv_rows, f), table<kGluRows>(gpu_plan::Op::routed_glu, f), table<kRouteStepRows>(gpu_plan::Op::route_step, f), table<kSlotRows>(gpu_plan::Op::expert_slots, f);
         table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
         table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
-        table<kCombineRows>(gpu_plan::Op::moe_combine, f);
+        table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {

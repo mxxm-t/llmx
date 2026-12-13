@@ -352,6 +352,13 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_moe_combine4` | four outputs a thread with 16-byte loads and stores | entries times outputs up to 4294967295, outputs in whole groups of 4 | exact | all |
 
+### Hyper-connection mix under the entry rule, a width of whole 1280-wide groups (`hyper_entry`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_hc_entry` | the mix of one row with the held inject, and a tensor group's sum where one is held, in one launch | Q8_0 weights, at --dtype int8, input rows in one launch 1 | exact | AMD gfx9 |
+| `llmx_hc_entry_rows` | one launch for the mix of 2 to 8 rows | Q8_0 weights, at --dtype int8, input rows in one launch 2 to 8 | exact | AMD gfx9 |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -551,7 +558,7 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_mix_streams`<br>`llmx_inject_streams`<br>`llmx_hc_coeffs_collapse`<br>`llmx_hc_expand` | own | the streams' sum, inject, expand and coefficient steps on their own | all |
-| `llmx_hc_entry{,_rows,_row}` | build | the mix that also takes a tensor group's sum: any rows, several rows, one row | all |
+| `llmx_hc_entry_row` | shape | the entry rule's own build, one row a launch, for Q8_0 mixes at int8 on a 64-lane wave whose width is whole 1280-wide groups | all |
 
 ### Mixing rows by weights
 

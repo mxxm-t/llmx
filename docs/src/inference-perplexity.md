@@ -19,5 +19,5 @@ Each target's negative log-likelihood is `token_nll`: its logit less `log_sum_ex
 `PerplexityResult` stores the window size it scored with (`context`, the one given or the model's context), used input tokens, scored targets, total NLL and each window's scored targets and NLL (`windows`, one per chunk, in order).
 The total adds every target itself, as it did before the windows were kept, so it does not change with them.
 `mean_nll()` divides total NLL by scored targets.
-`docs/USAGE.md` documents the CLI counters and examples.
+`docs/CLI.md` documents the CLI counters and examples.
 The analytic test covers boundaries without a real model; pinned HF goldens cover continuous and chunked real-model scores.

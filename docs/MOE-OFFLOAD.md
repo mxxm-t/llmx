@@ -2,7 +2,7 @@
 
 A mixture-of-experts model larger than its cards keeps part of its experts in host memory.
 This page is the design for doing that at expert granularity with the host's work beside the cards', and the record of the steps built from it.
-It continues `--n-cpu-moe`, which keeps whole layers' experts on the CPU ([MULTI-DEVICE](MULTI-DEVICE.md), Expert tiers; [USAGE](USAGE.md)), and the device expert cache ([backends-expert_ring](src/backends-expert_ring.md)).
+It continues `--n-cpu-moe`, which keeps whole layers' experts on the CPU ([MULTI-DEVICE](MULTI-DEVICE.md), Expert tiers; [CLI](CLI.md)), and the device expert cache ([backends-expert_ring](src/backends-expert_ring.md)).
 ROCm is first; the interfaces are the GPU core's, so Vulkan and CUDA follow from the same owners.
 
 Three parts make one architecture:
@@ -48,7 +48,7 @@ So the plan is the three parts above, in the order their gains were measured or 
 **What it is.** For each routed layer, how often each expert was picked over a calibration run, with the tokens counted and the picks a token.
 Nothing else: no prompt text and no ids.
 
-**Who makes it.** `llmx route-profile <model> --file TEXT [--out PATH]` ([USAGE](USAGE.md)): it runs the text in windows through the batched passes a prompt takes with `ModelOptions::routes` set and adds the picks up.
+**Who makes it.** `llmx route-profile <model> --file TEXT [--out PATH]` ([CLI](CLI.md)): it runs the text in windows through the batched passes a prompt takes with `ModelOptions::routes` set and adds the picks up.
 One owner, `inference/route_profile.hpp` ([route_profile](src/inference-route_profile.md)), holds the counting, the file's writer and its reader and the checks, so the command, the loader and the tests share them.
 A profile is made once per model file, on the CPU or on devices.
 
@@ -105,6 +105,22 @@ Fewer slots without a profile keep the split unpipelined: their misses read from
 So every expert is computed by the device's kernels and summed in the device's order whatever the homes are: the result is the one of the experts all on the devices, bit for bit, and it depends on neither the profile nor what ran before.
 This is where the build differs from the plan below, which fixes the homes and computes a miss on the CPU: a pull keeps the device's bits without the CPU twin, at the cost of the cache's handshake a partly homed layer a step.
 Computing the misses on the CPU was built and measured slower than the pulls, in prompts and in decode alike (Planned, below).
+
+### Expert homes on the command line
+
+With a routing profile, the layers whose experts `--n-cpu-moe` or `--cpu-moe` keeps on the CPU run on their devices through expert slots, as under `--expert-cache`, and the slots hold the profile's most picked experts from the load, so the first token already finds them there.
+Each device gives its room after the split to its own layers' most picked experts, a slot a layer at the least, up to every expert; `--expert-cache SIZE` caps the slots as it does without a profile.
+A generated token's step of such a layer finds its picks' slots on the device and runs without the host planning it when they are all there, on a layer whose slots hold nearly all its picks; the `expert cache` lines at exit end with the steps found in slots and those given back ([MOE-OFFLOAD](MOE-OFFLOAD.md)).
+A layer with a slot for every expert, with a profile or without, holds them all from the load and runs as a layer on its device does, at that layer's speed; `--verbose` counts such layers at exit as `expert cache: N layers whole in slots ran as layers on their device`.
+An expert without a slot stays in host memory or the file and is pulled into a slot when a step picks it, so every expert is computed by the device's kernels and the result is the one of the experts all on the devices, bit for bit, whatever the profile.
+This is a change from the same flags without a profile, which compute those layers' experts on the CPU: with one, `--n-cpu-moe 2` gives the tokens of `--n-cpu-moe 0`, not those it gave before, because the experts now run the device's kernels.
+The profile is the file `--expert-profile` names, refused where it is not this model's (its version, its routers' SHA-256, its layers and experts, its counts), or else the model's own `.routes` file beside it, which is passed over with one line on stderr where it is not, the experts then staying whole layers on the CPU.
+A device without an expert cache, such as a Vulkan one whose running shaders see no host write, has no slots for a profile: the named file is refused and the model's own passed over.
+`--verbose` shows the homes as `expert homes: N experts of L of those layers in device slots from the load, P% of the routing profile's picks`.
+A server without `--kv-tokens` leaves those experts their slots before its KV pool takes the rest (CLI.md, `llmx serve`); with it, the pool is the number given and the slots take what it leaves.
+To choose the split yourself, pass the tokens your requests hold at once, as `serve MODEL --cpu-moe --expert-profile FILE --max-seqs 4 --kv-tokens 131072` for four requests of 32768.
+A load whose slots hold less than half of the profile's picks prints a warning, and a smaller `--kv-tokens` leaves the slots more memory; `/v1/health` gives the hit counts under `experts`.
+`--expert-profile` is refused without experts on the CPU, with `--moe-stream-from` and with a tensor width.
 
 ## Planned: fixed homes and the host tier
 

@@ -56,7 +56,7 @@ THREADS_NOTE = "note: --threads and --threads-batch set the CPU's workers, and t
 
 
 def check_threads_note(directory, model):
-    """A positive --threads or --threads-batch on a placement that runs nothing on the CPU is noted once, from a model command and the synthetic bench (docs/USAGE.md).
+    """A positive --threads or --threads-batch on a placement that runs nothing on the CPU is noted once, from a model command and the synthetic bench (docs/CLI.md).
     The CPU, experts kept on the CPU beside a device, and counts left automatic run without the note; the note is reached only where the configured device is not the CPU."""
     configured = os.environ.get("LLMX_DEVICE", "cpu")
     gpu_only = "cpu" not in configured.split(",")

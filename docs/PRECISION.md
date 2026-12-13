@@ -308,7 +308,14 @@ It was no fault of Vulkan's: over all 16,383 targets of `raw` Vulkan less ROCm i
 - `f32` means F32 activations on every path. Vulkan quantized weights use the F32-activation row kernel for narrow batches and the float tile for wider batches, bypassing the integer activation twins.
 - `int8` (2026-10-05) sets the input precision of every matrix product at every row count, prompt and decode alike, as every value does, at 8 bits: a speed option below the default precision, which auto never chooses. Quantized-weight products read the activations rounded per block of 32 to 8-bit integers by the twin's rule at 127 levels, with exact integer sums and F32 scaling. A product without an 8-bit build takes the next wider form it has, as `f16` does where it has no F16 build: F32-weight products F32, MXFP4 block-int16, IQ4_NL rows block-int16 on lookup-dot profiles, tiles block-int16 where the device prefers integer tiles, and F32 otherwise. On Vulkan a device that prefers the integer dot lists it natively (the 8-bit builds of `matmul_row.comp`, `matmul_vec_q8.comp` and `matmul_tile_q.comp`, `LLMX_I8`); the CPU and the Radeon VII do not, and run it as `f16` with the warning. Its witness is `block-int8`, and a run whose products reached no 8-bit input is held to the F16 budget.
 
-What each value covers, stated the same way for every value, is the table in [USAGE](USAGE.md#precision): its columns are the quantized-weight products, the F32-weight products, the routers, and attention and the KV cache.
+What each value covers, stated the same way for every value, is the table in [CLI](CLI.md#precision): its columns are the quantized-weight products, the F32-weight products, the routers, and attention and the KV cache.
+
+### What `int8` gives up
+
+What `int8` gives up for its speed, as measured on an MI50 (`docs/STATUS.md`): rankings near a tie can turn, and routed models choose other experts more often.
+Two cells of the real-model HF gate that `f16` passes fail under it: Qwen3-0.6B Q4_0 keeps 3 of HF's top five tokens for "The capital of France is" where the gate asks for 4, and Qwen3.5-0.8B Q8_0 keeps 4 of 5 on one chat prompt where it asks for 5; every perplexity cell of those files passes.
+A routed model picks another set of experts than F32 inputs give in 9 to 17 percent of its token-layer routings, against 1 to 1.5 percent under `f16` (Qwen3-30B-A3B Q8_0 and Qwen3.6-35B-A3B Q4_K_M), and its top token then differs from `f16`'s at 6 to 8 of 512 positions.
+After 16384 tokens of context Qwen3.5-9B Q4_K_M chose another token than the HF reference at 4 or 5 of 512 positions of raw text and at 1 of a chat, where `f16` chose HF's token at every one.
 
 ## What each part computes in
 

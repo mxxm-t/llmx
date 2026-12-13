@@ -1,6 +1,6 @@
 # `src/model/rope.hpp` - the rope tables, scaling keys and YaRN
 
-The rotary position tables every text architecture reads, in namespace `infer::rope`: the reading of a file's rope scaling keys and of the command line's request, the policy they resolve to, and the one writer of the tables, so all of it has one owner (docs/USAGE.md, Rope scaling).
+The rotary position tables every text architecture reads, in namespace `infer::rope`: the reading of a file's rope scaling keys and of the command line's request, the policy they resolve to, and the one writer of the tables, so all of it has one owner (docs/CLI.md, Rope scaling).
 It names no architecture; each module (qwen3 and qwen3moe, qwen35 and qwen35moe, qwen4exp, minimax-m3 and deepseek41) hands it neutral inputs from its reader and calls it from its `fill_tables`.
 The vision tower's 2-D rope ([qwen3vl_vision](model-arch-qwen3vl_vision.md)) is not a text rope, HF does not scale it, and it keeps its own tables.
 

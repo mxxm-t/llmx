@@ -1364,7 +1364,7 @@ public:
     void prepare_pass_stage(ExecContext& ctx, size_t slot, size_t s);
     bool record_pass_stage(ExecContext& ctx, size_t slot, size_t s, size_t layers = 0);
     void pace_pass_stage(ExecContext& ctx, size_t slot, double wait_ms);
-    // The pacing waits since the model was made, those that found every queued group already retired, the stage's devices dry behind the host, and the groups each kept queued (docs/USAGE.md, passes.since_start).
+    // The pacing waits since the model was made, those that found every queued group already retired, the stage's devices dry behind the host, and the groups each kept queued (docs/API.md, passes.since_start).
     struct Pacing {
         size_t paces = 0, idle = 0, queued = 0, most_queued = 0;
     };

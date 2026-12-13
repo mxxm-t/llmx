@@ -270,7 +270,7 @@ delegated to a `backend::Backend`.
   - `prefill` and `score` take a prompt's images beside its ids (`MediaRun`, counted from the prompt's first id), which `add_media` gives the sequence first ([history](model-history.md)); `takes_images()`, `embedding_width()` and `embedding_backend()` are what `inference/media.hpp` opens an encoder beside the model with.
   - `set_ubatch(n)` / `prefill_batch()`: physical batch, set by `--ubatch`
     through `place_model`; `ubatch()` is the private getter the passes
-    use. llmx has no logical batch; see `docs/USAGE.md`.
+    use. llmx has no logical batch; see `docs/CLI.md`.
   - `reset()`: the default sequence's history returns to the pool while
     allocated KV capacity is retained.
   - The math is the architecture's: the model calls its parts and holds no

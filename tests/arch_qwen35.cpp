@@ -2525,7 +2525,7 @@ bool close(const Drafted& a, const Drafted& b) {
     return true;
 }
 
-// --yarn 4 reaches the DSpine drafter's rope tables (2 and 3) as the target's: its 4-wide head's slow pair turns at 0.01 / 4 and both tables scale by 0.1 ln 4 + 1, as docs/USAGE.md says of a draft model.
+// --yarn 4 reaches the DSpine drafter's rope tables (2 and 3) as the target's: its 4-wide head's slow pair turns at 0.01 / 4 and both tables scale by 0.1 ln 4 + 1, as docs/CLI.md says of a draft model.
 void dspine_yarn() {
     const gguf::GGUFModel file = tiny_dspine();
     for (const bool yarn : {false, true}) {

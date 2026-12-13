@@ -242,7 +242,7 @@ stall the decoding requests for a whole pass: they advance one token a
 pass while the prompt goes through in slices. That is the reason the
 prompt slice comes after the decode entries and is bounded by what is left
 of `ubatch`.
-What `--ubatch` trades when serving, by placement, is measured in `docs/USAGE.md` (Physical batch): a decoder's token waits for the pass its row rides, so fewer prompt rows a pass shorten the longest gap and cost output; the scheduler has no rule of its own for it, a cap on the prompt rows of a pass that carries decoders having measured as a trade on tensor groups and a loss on a layer split.
+What `--ubatch` trades when serving, by placement, is measured in `docs/CLI.md` (Physical batch): a decoder's token waits for the pass its row rides, so fewer prompt rows a pass shorten the longest gap and cost output; the scheduler has no rule of its own for it, a cap on the prompt rows of a pass that carries decoders having measured as a trade on tensor groups and a loss on a layer split.
 
 Layer split phase 3's step 0 (`docs/STATUS-2026-09.md`) timed the host time between a pass's logits and the next pass on Qwen3-8B-Q8_0 on one MI50: 0.26 to 0.71 ms a row greedy and at the defaults at 1 to 32 sequences, nearly all of it sampling and about half of a greedy row the copy out of the mapped logits, which is 7 to 14 percent of a greedy pass at 8 to 32 sequences; the 25 microseconds an earlier timing build recorded did not hold.
 For the same requests a second pass in flight would not hide that time, because the next pass's tokens come from this one, so one device keeps one pass in flight; on a split the passes in flight carry different requests, and one is sampled while the stages run the others.
@@ -278,7 +278,7 @@ Decode rows in a band not yet measured take the nearest band below, so a reply c
 
 The table's search gives the rows of a slice that stays within a stage time (`PriceTable::chunk_rows`): twice the largest slice measured within it while nothing above that is over, the bracket's middle in steps of 16 while it is wider than a step, and half the smallest over where nothing is within, or its rows scaled to the time where that is less, as for a band measured only at a whole ubatch read alone, each by the cells' last measures, so an overrun acts at once.
 A band not measured starts at the largest slice within of the nearest band below that has one, and a class's first slice is one step.
-The service rule sizes its chunks by it (The service rule, below), and `/v1/health` shows it under `service` beside each stage's measures (docs/USAGE.md, `/v1/health` and `/v1/live`).
+The service rule sizes its chunks by it (The service rule, below), and `/v1/health` shows it under `service` beside each stage's measures (docs/CLI.md, `/v1/health` and `/v1/live`).
 The record also counts the rows passes carried by kind and the prompt rows by depth band, and each request's wait for admission, its time from reading to its first token and the gaps between its tokens, a step's gap spread over the tokens it published; the health gives their percentiles over the last 1024 of each, and each live request its own.
 
 ### The service rule
@@ -487,7 +487,7 @@ They are a JSON mapping in the routes file over the scheduler the native routes 
 What the shape cannot carry, token ids and the `eos` finish, stays on the native routes; the compatible replies carry the reused-prefix count as `timings.cache_n` and `usage.prompt_tokens_details.cached_tokens`.
 A field a request sends that llmx cannot honour is refused with a 400 naming it, not ignored (`Api::refuse_unsupported`): `tools` and a `tool_choice` other than `"none"` on `/v1/completions`, which renders no chat template, what the chat routes cannot honour of their tools (Tool calls, below), `response_format` other than text, `logit_bias`, `best_of` above 1, `echo`, `suffix`, `reasoning_effort` on `/v1/completions`, `n` above 1 and a prompt array of several entries; `user`, `metadata`, `store`, `service_tier`, `model` and the `stream_options` other than `include_usage` are accepted and ignored.
 The role `developer` renders as `system`, and an assistant message with `tool_calls` may leave its content null.
-Where a request leaves a sampling field out, llmx's defaults apply (temperature 0.8, `top_k` 40, `top_p` 0.95) and not the OpenAI API's (temperature 1, `top_p` 1), which USAGE.md states beside the fields.
+Where a request leaves a sampling field out, llmx's defaults apply (temperature 0.8, `top_k` 40, `top_p` 0.95) and not the OpenAI API's (temperature 1, `top_p` 1), which CLI.md states beside the fields.
 On these routes the stop text is left out of the reply (`StopTrim`): the end of the text so far that could still grow into a stop text is held back, whole and streamed, and released when the reply ends without one; the scheduler's own end check and the native routes keep the stop text in the reply.
 The text leaves the stop text out but the tokens do not: the stop text's tokens stay in `usage.completion_tokens`, in the log-probabilities and in the completions route's `text_offset`.
 `stop` takes at most 16 texts of at most 256 bytes each (`infer::Sampling::stop_texts` and `stop_bytes`, which bound `StopTrim`'s scan of every stop at every length per token), where the compatible API allows 4; a request past either bound is refused with 400 naming the field and the bound, and the CLI's `--stop` takes the same length.
@@ -517,7 +517,7 @@ The `experts` object in `/v1/health` says where a mixture-of-experts model's exp
 - `picks` are the rows run times `picks_per_token` times the routed layers, `on_device` + `on_cpu` of them. Rows of generated tokens and drafts are `decode` and all others `prompt`; a drafter's own routed layers are not counted.
 - `pulled` counts the experts copied to a device, one copy serving a pass's every pick of it, and a pass holding any prompt row counts its copies under `prompt`. With one request decoding, 1 - `pulled` / `picks` is the share of picks found in slots. A layer with a slot for every expert holds them all from the load, so it copies none.
 - `read_bytes` are the bytes of those copies. `read_ms` is the host's time reading them for slots, which a decode step waits for and a prompt partly overlaps, and is left out in the modes without slots, which do not measure it. `cpu_ms` is the CPU's time on the feed-forward parts of host layers.
-The `rope` object in `/v1/health` is the rope the model runs, from the file and `--yarn` (`docs/USAGE.md`, Rope scaling), which `Api::rope_json` writes from `Model::rope_policy`.
+The `rope` object in `/v1/health` is the rope the model runs, from the file and `--yarn` (`docs/CLI.md`, Rope scaling), which `Api::rope_json` writes from `Model::rope_policy`.
 The `precision` object in `/v1/health` is the placement record passed at startup: `requested`, `declared`, `effective` and `devices`, each with `device`, `effective`, `how` and `paths`. A device may report F32 fallback while another implements the requested dtype. An entirely F32 run reports F32 as the overall effective dtype. The API serializes it without resolving precision or treating the listed paths as execution witnesses.
 
 The model's name in `/v1/health`, `/v1/models` and every compatible reply is its file name, which on Linux can hold bytes that are not UTF-8, and an error message can carry text from outside the request, such as a chat template's from the model file or a backend's failure.
@@ -544,7 +544,7 @@ A model whose layers keep a recurrent state, a `qwen35` file, has a state only a
 A finished request's donor is its history back to that checkpoint, which a follow-up turn forks, reading the state in place; a paused request keeps its whole history as its checkpoint where a slot is free, taking it back on resuming, and its prompt's checkpoint otherwise.
 A checkpoint takes a free slot, else the oldest donor holding one goes (`make_room`), else it is left out; nothing is paused for one.
 `--state-checkpoints N` sets the slots, by default the fewer of `--max-seqs` and the most that take at most a quarter of the KV budget's room, and 0 keeps no checkpoint, so a follow-up turn recomputes its history and a paused request resumes from its start; each admitted request also holds one of the `--max-seqs` state slots the load reserves.
-A donor the devices evict, to admit a request, to make a growth step's room or for a checkpoint slot, is first copied to host memory, its whole blocks up to its checkpoint on a model that keeps one ([SPECULATIVE](SPECULATIVE.md), section 2, Host tier), within the prefixes' share of `--host-cache-bytes`, what a lookup table's hot rows leave of it ([USAGE](USAGE.md), Bounded lookup tables), by default what `--max-seqs` histories take at the most one request may hold, within half of the host's free memory once the model is loaded less those rows, and none where every cache is on the CPU, and leaving the host a reserve fixed at the start, a twentieth of what it then had free, below which idle slabs are given back, the room going by the ranking stated once in [DISK-TIER](DISK-TIER.md) (What the host tier does now).
+A donor the devices evict, to admit a request, to make a growth step's room or for a checkpoint slot, is first copied to host memory, its whole blocks up to its checkpoint on a model that keeps one ([SPECULATIVE](SPECULATIVE.md), section 2, Host tier), within the prefixes' share of `--host-cache-bytes`, what a lookup table's hot rows leave of it ([CLI](CLI.md), Bounded lookup tables), by default what `--max-seqs` histories take at the most one request may hold, within half of the host's free memory once the model is loaded less those rows, and none where every cache is on the CPU, and leaving the host a reserve fixed at the start, a twentieth of what it then had free, below which idle slabs are given back, the room going by the ranking stated once in [DISK-TIER](DISK-TIER.md) (What the host tier does now).
 A donor whose conversation did not come back, its request having forked nothing the tiers kept, takes only the room that ranking gives it: users taking turns over more conversations than the tier holds would otherwise evict, each time, the one needed next.
 A paused request's own donor counts as one whose conversation came back, whatever its request forked: the request resumes, and a copy the tier refused would be recomputed at that resume.
 A request matching a copy in host memory better than any donor on the devices promotes it, taking its blocks and checkpoint slot as a first admission takes room and writing it back before its first pass, then forks it, so more conversations than the devices hold resume rather than recompute; the copies keep the bytes the storages held, so the reply is the one a fresh server gives.
@@ -617,6 +617,69 @@ Speculative decoding is available through `--drafter` ([SPECULATIVE](SPECULATIVE
 ### Open gaps
 
 None: forks across row classes, the last, closed with `Model::row_class` ([SPECULATIVE](SPECULATIVE.md), step 1), so a first admission forks only rows computed as it computes them.
+
+## Serving flags in depth
+
+### The pass width while serving
+
+When serving, `--ubatch` is also how long a decoding request waits while a prompt is read: its row rides a pass, and its token comes when that pass has left the last stage.
+On Qwen3-32B Q8_0 over four MI50s at `--dtype int8`, a pass of 512 prompt rows takes about 1.0 s on two stages of tensor groups of two and 1.6 s on a layer split of four, and one of 128 rows 0.27 and 0.42 s.
+So a smaller value shortens the longest gap between a request's tokens and costs output, since smaller passes read a prompt slower (8 percent at 128 rows, 16 to 24 at 64).
+Measured there: on tensor groups `--ubatch 128` cut the inter-token p99 at 32 and 64 users two to three times (946 to 335 ms at 32 users on 128-token prompts) for 1 to 4 percent of the output on short prompts and 8 to 11 on long ones, and raised it at 16 users (56 to 396 ms), where requests start decoding sooner and then ride more, shorter prompt passes; on a layer split it helped the closed loads the same way and, with long prompts arriving beside decoding users, made the p99 worse (94 to 546 ms) for a fifth of the output.
+The default of 512 is the setting for output and for a layer split; 128 is the setting for the steadiest tokens on tensor groups at 32 users and more; 64 was worse than 128 on every count.
+`docs/STATUS.md` has the tables.
+
+
+### Placement and passes in flight
+
+A server places a layer split in one stage a device at any `--max-seqs` and `--passes`, since its passes fill the stages themselves; stage rounds serve one sequence with no passes in flight, as bench, generate and perplexity run (`docs/MULTI-DEVICE.md`, Placement and balance).
+`--passes` is how many passes the server keeps in flight: on a layer split whose every device runs its layers whole, a pass per stage and one more by default, of which the server keeps one a stage in flight and the one more only while a prompt is read beside replies, so every device works on some pass while the host samples another and a prompt's next chunk continues beside a pass of replies; one elsewhere, where a number above 1 is refused as the server starts.
+A split whose expert cache misses experts also keeps one by default where one device holds more than two thirds of the layers, since passes in flight then pull each other's experts again; there `--passes` still takes a higher number.
+The server prints the number it keeps, and passes whose buffers the memory cannot hold are dropped at start with a line on stderr.
+A request already generating keeps being served while a prompt is read, by one rule on every placement with no setting (docs/SERVER.md, The service rule).
+While both wait, the replies are served at least every few times the step they take alone, and the prompt is read in chunks sized by the measured price of a stage's work to fit between their steps; on a split the replies' passes and the prompt's chunks go in passes of their own, and on one device or one tensor group the chunk rides the replies' pass.
+A prompt alone or replies alone run as before; several prompts read the least work left first, and none goes without rows for more than ten seconds.
+`--timing` times the rounds and each device's work for `/v1/health`, its dispatches between timestamps, which slows serving: throughput is read from a server without it.
+A model whose layers keep a recurrent state, a `qwen35` file such as Qwen3.5 or Qwen3.6-27B, holds a state for each of the `--max-seqs` requests it runs at once, and keeps a request's state where its prompt's last whole block ends within what a follow-up turn begins with, so a chat's next turn forks that state and reads only the rest (docs/SERVER.md).
+
+
+### The host cache
+
+`--host-cache-bytes SIZE` is how much host memory the server keeps a lookup table's hot rows and the prefixes the devices evict in; the rows take first, at most half of it ([Bounded lookup tables](CLI.md#bounded-lookup-tables---lookup-storage)), and the start line gives both shares.
+The prefixes' share is by default what `--max-seqs` histories take at the most one request may hold (the model context or the KV pool, whichever is smaller), within half of the memory the host has free once the model and its caches are loaded, less the rows, and none where every cache sits on the CPU, whose copies would only move host memory into more of it (an explicit value is still taken), 0 keeping none; a copy whose new memory would leave the host less free than the tier's reserve, a twentieth of what the host had free at the start and fixed then, is not kept: a donor the devices evict is copied there, and a request that matches it is given it back, so more conversations than the devices hold resume rather than read their history again; eviction follows the conversation policy described in [SERVER](SERVER.md).
+The server takes that memory while it has nothing to do, four slabs of 64 MiB a step from its start on, or as many as the shortest conversation's copy needs where that is more, so its resident memory reaches the tier's size within seconds of a start whether or not a conversation has yet been evicted, as far as the host's memory allows: the size is a cap, every slab must leave the host a reserve, a twentieth of what it had free at the start and fixed then, and the slabs taken ahead must leave twice that; a copy made later then waits for no allocation.
+Once a second the server looks at the host's free memory, and where that is below the reserve it gives idle slabs back, never one that holds a conversation, and takes none ahead again until the host has twice the reserve free; a copy or a read that would leave less than the reserve is refused, and its request reads its prompt instead.
+This guards against the server's own growth; it reads a figure that another process can change the next moment and is no guarantee that the host does not run out.
+
+
+### Stopping
+
+SIGTERM or SIGINT, or on Windows Ctrl-C, Ctrl-Break or closing its console, stops the server cleanly: it takes no new request, ends the ones it runs as cancelled and, under `--disk-cache-keep`, writes memory to disk, then exits with status 0; a second one ends it at once.
+
+
+### Drafting and sampling threads
+
+`--drafter` (`lookup`, `embedded`, `PATH`, or `lookup,embedded` and `lookup,PATH`) and `--draft-max N` draft as `generate` does (CLI.md, `llmx generate`), each decoding request in the scheduler's passes beside the others, and every reply is the one it gives without drafts, greedy or seeded, alone or among others (docs/SERVER.md, Drafts).
+A drafter file must hold MTP blocks; the server refuses a draft model by name, since it drafts on its own history.
+A request drafts where its pass has decode columns to spare, the rows the device's decode kernels read each weight once for less a row for each request decoding in that pass, or alone, and where the server's measured cost of its passes finds a gain in the drafts it expects the request to keep, so drafting goes off as more requests decode; not while every seat is taken and a request waits for one; a request that waits for room does not stop it, since it waits for the drafting request to end; its drafts stay inside the room its reservation holds, so they never pause, stall or evict anything.
+A request drafting holds a mark of its history for the verify: on a model whose layers keep a recurrent state, each mark is a state slot with saved rows for the requests' verify passes.
+If `--kv-tokens` is omitted and device memory can size an automatic pool, the fit includes the embedded drafter and its first mark before choosing that pool.
+With an explicit `--kv-tokens` limit, the no-drafter fit chooses the pool first; the drafter and first mark must fit beside that pool without lowering it.
+Automatic state checkpoints can be reduced to make room; a `--state-checkpoints` count given by number is held, and if the drafter still does not fit the server refuses with the budget and checkpoint count.
+Lower `--kv-tokens` or use fewer `--state-checkpoints` to leave room.
+`--ctx-size` limits each request; it does not set the shared KV pool.
+More marks, up to half the devices' decode columns and `--max-seqs`, take only what is then left; the requests that draft at once are at most the marks.
+The server draws a pass's tokens on its scheduler thread and up to four sampling threads beside it, one fewer sampling thread than the CPUs the process may use where that is fewer, whatever `--threads` says, which counts the CPU backend's workers; it prints the number of sampling threads as it starts.
+
+
+### Admission and donors
+
+A request is admitted when the KV pool can hold its prompt plus `max_tokens`, otherwise it waits in the queue; one whose prompt plus `max_tokens` passes the smaller of the model context and the pool is refused with 413 before it waits.
+A greedy request gives the ids `generate --temp 0` gives for the same prompt, alone or beside other requests, and a seeded request gives the ids `generate` gives with the same settings and `--seed`, whatever it is batched with.
+A finished request's cache stays a while as a donor: a new prompt that repeats its tokens shares those KV blocks read-only and prefills only what follows, `reused_tokens` in the reply, whole blocks only and never the last prompt token.
+Donors give their blocks up, oldest first, when a request needs them, except that the donor a request forks is kept and, if the pool is still short, consumed by it: the blocks it shares pass to the request and the rest are freed.
+A follow-up turn or a resumed request, which shares every full block of its donor, consumes that donor before any other gives its blocks up.
+Only rows computed as the new prompt computes them are shared: a follow-up turn shares the previous turn's prompt and computes the previous reply again as rows of its own prompt, so every reply equals `generate`'s for the same prompt.
 
 ## Startup
 
@@ -720,7 +783,7 @@ request: 297844 prompt tokens (297600 reused), 812 generated, 3 ms preparing, 0 
 - `ms a pass` is the time after the first token over the passes after the first, so the rate is the tokens a pass over it: a reply slow at one depth and fast at another either kept fewer drafts a verify or waited longer between its passes.
 - The time between passes holds what the request did not run in: the passes it sat out short of room (`sat out N passes`), and its pauses with what their resumes took back or recomputed (`paused N times, M taken back, R tokens recomputed`), each said only where it happened, then a late read and the restores (What a restore cost, below).
 - The counts are the scheduler's own as it publishes the tokens, so they need no wait on a device; `/v1/health`'s live item for a running request gives its passes as `steps` (every pass, verifies included), `verifies`, `drafted` and `kept`.
-- The compatible routes' `timings` carry the same passes as `steps`, `verifies`, `drafted`, `kept` and `pass_ms` (docs/USAGE.md).
+- The compatible routes' `timings` carry the same passes as `steps`, `verifies`, `drafted`, `kept` and `pass_ms` (docs/CLI.md).
 
 ## What a restore cost
 
@@ -793,7 +856,7 @@ placement nor cache reservations are physical GPU memory telemetry.
 
 `/v1/health` is one flat object of about 45 fields in the order they were added, and the `serve` help page is two long groups.
 This plan regroups both for a person reading them, keeps every value, renames no flag and changes no default.
-`docs/USAGE.md` (`/v1/health` and `/v1/live`) lists the fields as the server prints them; this section is the design, and the mapping from the flat names for anyone who read them.
+`docs/CLI.md` (`/v1/health` and `/v1/live`) lists the fields as the server prints them; this section is the design, and the mapping from the flat names for anyone who read them.
 
 ### The shape
 
@@ -909,7 +972,7 @@ No flag is renamed, added or removed and no default changes; `tests/cli.py` read
 
 ### What breaks
 
-The flat names go in one change with their readers: `tools/server_load.py`, `tools/server_mix_check.py`, `tests/server.py`, `tests/qwen35.py`, `tests/drafters.py`, `tests/server_mix_tool.py`, `tests/common.py` (it reads only `status`) and the fields named in `docs/USAGE.md`, `docs/DISK-TIER.md`, `docs/SPECULATIVE.md` and this file.
+The flat names go in one change with their readers: `tools/server_load.py`, `tools/server_mix_check.py`, `tests/server.py`, `tests/qwen35.py`, `tests/drafters.py`, `tests/server_mix_tool.py`, `tests/common.py` (it reads only `status`) and the fields named in `docs/CLI.md`, `docs/DISK-TIER.md`, `docs/SPECULATIVE.md` and this file.
 There is no copy of the old flat fields beside the new ones: two shapes would be two things to keep true, and the readers are all in this tree.
 Recorded benchmark scripts under `docs/benchmarks/` read the old shape and are history.
 A person or script outside the tree reading the old names must move, among them the operator's own readiness polls (`disk_ready` and `disk_writing` tell a restart that the disk tier is ready), which move in the same change; the release notes say so.

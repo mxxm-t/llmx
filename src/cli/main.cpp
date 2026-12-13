@@ -741,7 +741,7 @@ std::vector<std::string> exec_specs(const ExecOptions& exec) {
 }
 
 
-// A positive --threads or --threads-batch where no backend has CPU workers changes nothing, which is said once rather than left silent (docs/USAGE.md, Device selection).
+// A positive --threads or --threads-batch where no backend has CPU workers changes nothing, which is said once rather than left silent (docs/CLI.md, Device selection).
 void note_unused_threads(int threads, int threads_batch, int available) {
     if ((threads > 0 || threads_batch > 0) && available == 0)
         std::cerr << "note: --threads and --threads-batch set the CPU's workers, and this placement runs nothing on the CPU, so they change nothing\n";
@@ -1542,7 +1542,7 @@ double batched_tg(infer::Model& model, const std::vector<uint32_t>& prompt, cons
     return rate;
 }
 
-// Times what generate runs after warm-up: the prompt through prefill_turn and, on one sequence, a greedy reply of `G` tokens through infer::generate with `drafts` as generate drafts (docs/USAGE.md, bench).
+// Times what generate runs after warm-up: the prompt through prefill_turn and, on one sequence, a greedy reply of `G` tokens through infer::generate with `drafts` as generate drafts (docs/CLI.md, bench).
 // `text` is a file whose tokens give the depth's history and then the prompt, the next `P` or with `P` 0 the rest, and the kernel views after the reply run fixed ids (pp-synthetic, tg-forced, rollback, draft-phase).
 int cmd_bench_model(const std::string& path, const std::string& text, const ExecOptions& exec, int P, int G, int R, bool profile, int seqs, int D, Drafts& drafts) {
     const bool from_text = !text.empty();
@@ -2369,7 +2369,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "  --expert-profile PATH   Routing profile (llmx route-profile) whose most picked experts\n"
             << "                          of those layers fill their devices' room from the load\n"
             << "                          (default: the model's own .routes file beside it, if any).\n"
-            << "  --lookup-storage S      Bounded lookup tables: auto, device, file or host (default: " << infer::lookup_storage_name(defaults.lookup_storage) << ")\n"
+            << "  --lookup-storage S      Bounded lookup tables: auto, device, file or host (default: " << infer::lookup_storage_name(defaults.lookup_storage) << ").\n"
             << "                          Device keeps the whole table on the devices, giving up KV room if it must.\n"
             << "                          File reads each pass's rows from the model file.\n"
             << "                          Host holds the whole table in host memory and copies each pass's rows from it.\n"
@@ -2463,10 +2463,10 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          for the next server. The exit takes " << server::kDiskFlush.count() << " s or more, and prints its bound\n"
             << "  --disk-cache-max-age TIME  Delete entries unused for longer than TIME: seconds, or a number\n"
             << "                          followed by s, m, h or d. Use 0 for no limit (default: " << (server::DiskOptions{}.max_age / 3600) << "h)\n"
-            << "  --disk-cache-adopt WHICH  Which kept entries a server takes over: exact, those of its own build\n"
-            << "                          (the default), or proved, also another build's of the same model and\n"
-            << "                          placement, each compared at its first use with what this build computes and\n"
-            << "                          deleted where it differs. The comparison covers a conversation's first\n"
+            << "  --disk-cache-adopt WHICH  Which kept entries a server takes over: exact, those of its own build,\n"
+            << "                          or proved, also another build's of the same model and placement, each\n"
+            << "                          compared at its first use with what this build computes and deleted where\n"
+            << "                          it differs (default: exact). The comparison covers a conversation's first\n"
             << "                          block and its last stretch, not the rows between\n"
             << "  --context-overflow HOW  What to do when a prompt does not fit: refuse with a 413 and its numbers\n"
             << "                          (default), or shift, which drops the oldest turns to half the context,\n"
@@ -2565,7 +2565,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "  --model PATH            Benchmark this model instead of synthetic weights\n"
             << "  --repeats N                   Real-model repetitions (default: " << bench.repeats << ")\n"
             << "  --seqs N                Concurrent replies for batched decode (default: " << bench.seqs << ")\n"
-            << "  --depth N               History of N tokens, filled untimed, that each test runs after (default: " << bench.depth << ")\n"
+            << "  --depth N               History of N tokens, filled untimed, that each test runs after (default: " << bench.depth << ").\n"
             << "                          It counts toward --moe-stream-from's prompt length.\n"
             << "  --profile               Real-model kernel timing on Vulkan, ROCm and CUDA devices, and statistics on Vulkan\n"
             << "  --file PATH             Prompt text: its first --depth tokens are the history, then\n"
@@ -2601,7 +2601,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "Usage: llmx detokenize <model.gguf> <ids>\n\n"
             << "Example: llmx detokenize model.gguf \"1,2,3\"\n";
     }
-    page << '\n' << option_label("--help") << " shows this page. Full reference: docs/USAGE.md\n";
+    page << '\n' << option_label("--help") << " shows this page. Full reference: docs/CLI.md\n";
     write_page();
     return true;
 }

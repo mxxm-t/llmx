@@ -11,7 +11,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Added
 
 - A reference page for the server's HTTP routes, fields, replies and errors ([API](docs/API.md)).
-- Short option spellings are available across the CLI, with canonical long names and retained compatibility aliases ([usage](docs/USAGE.md#option-reference)).
+- Short option spellings are available across the CLI, with canonical long names and retained compatibility aliases ([usage](docs/CLI.md#option-reference)).
 - `/v1/health` shows how a MoE model's experts fit and how often they are copied ([server](docs/SERVER.md#protocol)).
 - A load warns when the device expert slots hold under half of a routing profile's picks ([MoE offload](docs/MOE-OFFLOAD.md)).
 - With a routing profile (`llmx route-profile`), `--n-cpu-moe` layers run on the cards from the first token ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
@@ -22,16 +22,17 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Changed
 
+- The usage guide walks through the common tasks; every command and flag is on a new page ([USAGE](docs/USAGE.md), [CLI](docs/CLI.md)).
 - With no `--ubatch`, Qwen4-35B-A3B reads prompts of 2k tokens and more 9 to 11% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Cold first prompts of MoE models with expert slots read about 2.5x faster on one MI50 ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - GPU waits with an active `--expert-cache` ring poll `event_query` with backoff instead of spinning, cutting host CPU use ([GPU](docs/src/backends-gpu.md)).
-- The new [console layout](docs/USAGE.md#interactive-console-output) groups results in tables. Scripts keep the same redirected output.
-- Model loading and `pull` show live progress. Verbose output lists kernel paths ([console](docs/USAGE.md#interactive-console-output)).
+- The new [console layout](docs/CLI.md#interactive-console-output) groups results in tables. Scripts keep the same redirected output.
+- Model loading and `pull` show live progress. Verbose output lists kernel paths ([console](docs/CLI.md#interactive-console-output)).
 - Qwen4-35B-A3B Q8_0 serves 4 and 8 requests about 2% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes 8 sequences of 4k to 8k tokens about 11% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - `serve` on one device starts short prompts about 3 s sooner, and 4 running replies slow by 2% ([service rule](docs/SERVER.md#the-service-rule)).
 - ROCm: Qwen4 mixes the hyper-connection columns of parallel Q8_0 requests faster on MI50s ([GPU backend](docs/src/backends-gpu.md)).
-- Models and lookup tables too large for the ZFS cache load faster from datasets with 4 KiB records ([loading](docs/USAGE.md)).
+- Models and lookup tables too large for the ZFS cache load faster from datasets with 4 KiB records ([loading](docs/CLI.md)).
 - `--tensor-width` loads take less host CPU time: the cards gather their weight columns themselves ([loading](docs/src/inference-load.md)).
 - `serve --n-cpu-moe` on several devices starts short prompts sent together about a quarter sooner ([service rule](docs/SERVER.md#the-service-rule)).
 - ROCm on an R9700 reads Q4_K prompts 71 to 89% faster, on the card's matrix unit ([device tuning](docs/DEVICE-TUNING.md)).
@@ -43,7 +44,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - With a routing profile, `--cpu-moe` decodes about 9% faster on four MI50s, skipping the host where it can ([the lookup](docs/MOE-OFFLOAD.md#the-lookup)).
 - Drafting with `--cpu-moe` and a routing profile decodes 17 to 21% faster on Qwen3.8-Flash-Next ([lookup](docs/MOE-OFFLOAD.md#the-lookup)).
 - `generate` and `serve` choose draft depth, rests and round prices by one rule ([speculative](docs/SPECULATIVE.md)).
-- `--lookup-storage auto` puts lookup tables in host memory first, saving GPU memory ([usage](docs/USAGE.md#bounded-lookup-tables---lookup-storage)).
+- `--lookup-storage auto` puts lookup tables in host memory first, saving GPU memory ([usage](docs/CLI.md#bounded-lookup-tables---lookup-storage)).
 - `--numerics relaxed` reads Qwen4-35B-A3B Q4_K_M prompts 27 to 31% faster on an R9700 under Vulkan ([tuning](docs/DEVICE-TUNING.md)).
 - `--numerics relaxed` reads Q6_K prompts on an R9700's matrix unit, 8 to 30% faster ([tuning](docs/DEVICE-TUNING.md)).
 - Prompts on an R9700 under Vulkan read in passes of 2048 tokens, about 41% faster at 16k on one card ([device tuning](docs/DEVICE-TUNING.md)).
@@ -59,18 +60,18 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `--kernels generic` now turns off every specialized GPU kernel, not only the gfx906 set ([kernel selection](docs/src/backends-gpu.md#kernel-selection)).
 - A single-request `serve` reaches its first token 23% to 30% sooner on Qwen3.8-27B Q8_0 over four MI50s ([split](docs/MULTI-DEVICE.md#placement-and-balance)).
 - Lookup at `--draft-max 63` decodes 19% and DFlash2 3% faster on Qwen4-35B-A3B Q8_0 over two MI50s ([speculative](docs/SPECULATIVE.md)).
-- `bench --model` times the path `generate` runs, with a prompt `--file` and any drafter ([usage](docs/USAGE.md)).
+- `bench --model` times the path `generate` runs, with a prompt `--file` and any drafter ([usage](docs/CLI.md)).
 - Qwen4 with MTP reads 8k and 16k prompts 28% to 30% faster on two MI50s, keeping 2048-row prefill ([qwen4exp](docs/src/model-arch-qwen4exp.md)).
 - Multi-row Q8_0 MoE decode reads exact BF16 router and gate copies on MI50 with identical bits ([GPU backend](docs/src/backends-gpu.md)).
 - FP8 (F8_E4M3) files on CUDA decode 2 to 4 requests at once 2 to 4 times faster, with the same bits per row ([timings](docs/DEVICE-TUNING.md)).
-- `--stop` can be given up to 16 times, and the reply ends at the first text met ([USAGE](docs/USAGE.md)).
+- `--stop` can be given up to 16 times, and the reply ends at the first text met ([CLI](docs/CLI.md)).
 - `generate` and the server end a reply in one place and never feed its last token ([reply](docs/src/inference-reply.md)).
 - `generate`'s `tg` rate at its limit counts N tokens over N-1 steps, with no change in speed ([reply](docs/src/inference-reply.md)).
 - Out-of-memory warnings for GPU weight repacks and BF16 copies print once, not once a matrix ([kernel selection](docs/src/backends-gpu.md#kernel-selection)).
 - `serve` keeps the next step queued on the card while a drafter rests, as `generate` does ([server](docs/SERVER.md)).
 - `serve` queues a lone request's draft and its check together, with no host wait between them ([speculative](docs/SPECULATIVE.md)).
-- `bench --model --seqs N` times the server's own batched path, with `--file` and `--drafter lookup` ([usage](docs/USAGE.md)).
-- `/v1/health`, `generate --verbose` and `bench --model` say whether lookup tables sit on the device, in host memory or in the file ([usage](docs/USAGE.md)).
+- `bench --model --seqs N` times the server's own batched path, with `--file` and `--drafter lookup` ([usage](docs/CLI.md)).
+- `/v1/health`, `generate --verbose` and `bench --model` say whether lookup tables sit on the device, in host memory or in the file ([usage](docs/CLI.md)).
 - `--lookup-storage file` reads a draft's first lookup rows while the drafter runs ([weight rows](docs/src/model-weight_rows.md)).
 - Splits read prompts up to 52% faster with `--cpu-moe` and a routing profile ([offload](docs/MOE-OFFLOAD.md#expert-homes)).
 
@@ -80,18 +81,18 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Loads on Windows near the commit limit retry a refused read in smaller pieces ([file reader](docs/src/format-file_reader.md)).
 - A Vulkan device that cannot keep an expert cache refuses `--expert-cache` at load instead of at each request ([Vulkan backend](docs/src/backends-vulkan.md)).
 - A model with a routing profile loads about 5 times faster from a cold disk ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
-- `/v1/models` gives as `context_length` what a request can hold on this server, not the model file's context ([usage](docs/USAGE.md#llmx-serve)).
-- `bench --profile` on Windows ROCm counts no host stall as an op's time and says which short ops it cannot measure ([usage](docs/USAGE.md)).
+- `/v1/models` gives as `context_length` what a request can hold on this server, not the model file's context ([usage](docs/CLI.md#llmx-serve)).
+- `bench --profile` on Windows ROCm counts no host stall as an op's time and says which short ops it cannot measure ([usage](docs/CLI.md)).
 - A MoE model with a routing profile reads long prompts about 20% faster on one MI50 ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - `serve` with a routing profile and no `--kv-tokens` leaves the hot experts their card memory ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - `--expert-cache` and `--expert-profile` work on an R9700 under Windows with Vulkan ([Vulkan backend](docs/src/backends-vulkan.md)).
 - `serve` with experts on the CPU beside several cards reads a long prompt in wider slices while no other request waits ([server](docs/SERVER.md)).
 - `--expert-profile` with `--load-mode direct` loads instead of crashing ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - One card keeps as many experts as it holds beside a lookup table in host memory ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
-- A routing profile or `--expert-cache` takes a smaller prompt chunk where 2048 tokens do not fit, instead of refusing the model ([usage](docs/USAGE.md)).
+- A routing profile or `--expert-cache` takes a smaller prompt chunk where 2048 tokens do not fit, instead of refusing the model ([usage](docs/CLI.md)).
 - A kept disk cache no longer passes between servers of other `--numerics` or with and without an expert cache ([disk tier](docs/DISK-TIER.md)).
-- On a PC short of RAM, a lookup table no longer takes the card's room from the experts ([usage](docs/USAGE.md#bounded-lookup-tables---lookup-storage)).
-- A lookup table kept in host memory leaves a tenth of it free for the system ([usage](docs/USAGE.md#bounded-lookup-tables---lookup-storage)).
+- On a PC short of RAM, a lookup table no longer takes the card's room from the experts ([usage](docs/CLI.md#bounded-lookup-tables---lookup-storage)).
+- A lookup table kept in host memory leaves a tenth of it free for the system ([usage](docs/CLI.md#bounded-lookup-tables---lookup-storage)).
 - `generate` on two tensor groups of NVIDIA cards no longer stops with `CUDA_ERROR_INVALID_VALUE` on driver 615 ([CUDA](docs/CUDA.md#stream-words)).
 - Offloaded experts with a routing profile and an MTP drafter no longer run out of GPU memory in a prompt ([GPU backend](docs/src/backends-gpu.md)).
 - ROCm on Windows copies a conversation back from host memory without sleeping a 15.6 ms timer tick at a time ([GPU backends](docs/src/backends-gpu.md)).
@@ -112,10 +113,10 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - `--numerics relaxed` runs BF16 prompts up to 2.3x faster on ROCm; the default `exact` keeps exact F32 sums ([precision](docs/PRECISION.md)).
 - Qwen4's updated official MTP head loads as published; about 1.5x decode on code ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
-- MI50 runs its gfx906 kernel set by default with the same results, and `--kernels generic` turns it off ([USAGE](docs/USAGE.md)).
+- MI50 runs its gfx906 kernel set by default with the same results, and `--kernels generic` turns it off ([CLI](docs/CLI.md)).
 - At int8 on MI50, Qwen4 Q4_K matrices are repacked in place for faster decode ([Q4_K repack](docs/src/backends-gpu.md#q4_k-repack)).
-- `--lookup-storage host` keeps a model's lookup tables in host memory and copies each pass's rows to the GPUs, freeing their memory ([usage](docs/USAGE.md)).
-- `llmx pull` resumes an interrupted download, splits its slowest range across idle streams and shows live progress ([pull](docs/USAGE.md#llmx-pull)).
+- `--lookup-storage host` keeps a model's lookup tables in host memory and copies each pass's rows to the GPUs, freeing their memory ([usage](docs/CLI.md)).
+- `llmx pull` resumes an interrupted download, splits its slowest range across idle streams and shows live progress ([pull](docs/CLI.md#llmx-pull)).
 - Qwen4 and Qwen4-MoE models run as `qwen4exp`, from files with their projection pairs split or merged ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - `serve` and `chat` run on Qwen4 files: the chat renderer takes Jinja's `sort` filter ([chat renderer](docs/src/inference-chat.md)).
 - A DFlash2 drafter drafts beside a Qwen4 model, and `generate` and `chat` draft only as deep as pays ([speculative decoding](docs/SPECULATIVE.md)).
@@ -133,7 +134,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - A DFlash drafter (`--drafter FILE`), such as z-lab's for Qwen3.6-35B-A3B, drafts beside a Qwen 3.5-family model ([speculative decoding](docs/SPECULATIVE.md)).
 - The server reads tool calls in the Inkling-2-Mini chat format and streams reasoning apart from the answer ([tool calls](docs/SERVER.md#tool-calls)).
 - MiniMax-M3.1-Flash runs on the CPU, with Vulkan and ROCm in development ([MiniMax](docs/MINIMAX.md)).
-- `--expert-cache SIZE` keeps hot CPU-held MoE experts on the device ([usage](docs/USAGE.md#expert-offload---n-cpu-moe-n---cpu-moe)).
+- `--expert-cache SIZE` keeps hot CPU-held MoE experts on the device ([usage](docs/CLI.md#expert-offload---n-cpu-moe-n---cpu-moe)).
 
 ### Changed
 
@@ -141,7 +142,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Qwen4-35B-A3B Q8_0 with its MTP drafter decodes one request 9 to 11% faster on two MI50s ([GPU](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 `serve` decodes one request about 4% faster on two MI50s at int8 ([GPU kernels](docs/src/backends-gpu.md)).
 - `--lookup-storage auto` moves a lookup table to host memory where it would unbalance the layer split ([split](docs/MULTI-DEVICE.md#placement-and-balance)).
-- `--lookup-storage auto` keeps a table the GPUs cannot hold in host memory where it fits ([usage](docs/USAGE.md)).
+- `--lookup-storage auto` keeps a table the GPUs cannot hold in host memory where it fits ([usage](docs/CLI.md)).
 - Qwen4-35B-A3B Q8_0 decodes 7 to 13% faster at 2k to 16k and prompts 17 to 21% faster at 8k to 16k on two MI50s ([GPU kernels](docs/src/backends-gpu.md)).
 - Flash-Next decodes 15 to 17% faster on four MI50s at `--tensor-width 4` ([GPU kernels](docs/src/backends-gpu.md)).
 - File-backed lookup tables split store and I/O locks and prefetch the next prompt slice ahead ([weight rows](docs/src/model-weight_rows.md)).
@@ -170,7 +171,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Inkling-2-Mini decodes about 6% faster on two MI50s (96.6 to 102.8 tok/s) and 5% on four ([kernel](docs/src/backends-gpu.md)).
 - On gfx906, the ROCm dot kernel for small Q8_0 expert groups skips padded prompt entries ([GPU kernels](docs/src/backends-gpu.md)).
 - A tensor group keeps a lookup table on its cards, whole or split by rows, in place of reading it from the file ([TENSOR-SPLIT](docs/TENSOR-SPLIT.md)).
-- `--lookup-storage auto` tries the devices again at the default prompt chunk before it reads a table from its file ([usage](docs/USAGE.md)).
+- `--lookup-storage auto` tries the devices again at the default prompt chunk before it reads a table from its file ([usage](docs/CLI.md)).
 - ROCm decodes Qwen4 and DeepSeek-V4.1 in graph runs again, which an embedding of several ids a row had turned off ([Runs](docs/src/backends-gpu.md)).
 - Inkling-2-Mini encodes a 1080p image on one MI50 under ROCm in 1.83 s, not 12.29 s, 1 s less with `--numerics relaxed` ([tuning](docs/DEVICE-TUNING.md)).
 - Prompts at 16k context on the MI50 (gfx906) run about 2% faster on ROCm ([kernel](docs/src/backends-gpu.md)).
@@ -218,9 +219,9 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - DeepSeek-V4.1 decodes short contexts faster by skipping its indexer ([DeepSeek-V4.1](docs/src/model-arch-deepseek4.md)).
 - Q8_0 int8 decode of 9 or 10 sequences at once is faster on ROCm ([ROCm](docs/ROCM.md)).
 - Qwen3.6-35B-A3B and other MoE files with K-quant downs decode faster on an MI50 with ROCm ([kernel notes](docs/src/backends-gpu.md)).
-- `--verbose` placement lines call their weights figure an estimate of device memory, given per member for a tensor group ([usage](docs/USAGE.md)).
-- `logits --verbose` and the `experts:` placement line show `--per-token`, `--cpu-moe` and `--moe-stream-from` at work ([usage](docs/USAGE.md#llmx-logits)).
-- `serve` reports its cache types, threads and load mode at start and in `/v1/health` ([usage](docs/USAGE.md#llmx-serve)).
+- `--verbose` placement lines call their weights figure an estimate of device memory, given per member for a tensor group ([usage](docs/CLI.md)).
+- `logits --verbose` and the `experts:` placement line show `--per-token`, `--cpu-moe` and `--moe-stream-from` at work ([usage](docs/CLI.md#llmx-logits)).
+- `serve` reports its cache types, threads and load mode at start and in `/v1/health` ([usage](docs/CLI.md#llmx-serve)).
 - Inkling-2-Mini decodes 8 to 14% faster on two and four MI50s, its tensor-group sums now inside graph runs ([GPU backends](docs/src/backends-gpu.md)).
 - Qwen3.8-27B Q8_0 at `--dtype int8` runs prompts 2 to 8% and decode 3 to 8% faster on two and four MI50s ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
 - Qwen3-0.6B Q8_0 decodes about 10% faster on one MI50 ([DEVICE-TUNING](docs/DEVICE-TUNING.md)).
@@ -231,12 +232,12 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `llmx logits` reserves KV for its prompt, not the whole context, which ran Qwen3-8B out of memory on a Radeon VII ([CLI](docs/src/cli-main.md)).
 - A request paused inside a block on a hybrid model and evicted to host memory comes back without recomputing its history ([Server](docs/SERVER.md)).
 - `serve` drafting no longer switches itself off after a slow pass ([server](docs/SERVER.md)).
-- A DeepSeek-V4.1 DFly2 sidecar on a tensor group is refused at load, before any output, not at the first draft ([USAGE](docs/USAGE.md)).
+- A DeepSeek-V4.1 DFly2 sidecar on a tensor group is refused at load, before any output, not at the first draft ([CLI](docs/CLI.md)).
 - Loading a Hugging Face directory with assembled tensors no longer registers 16 copies of its largest one ([loader](docs/src/inference-load.md)).
 - `bench --model --seqs N` no longer runs out of device memory at long prompts ([CLI](docs/src/cli-main.md)).
 - An idle `serve` no longer holds its lock while it takes host cache memory ahead, which kept new requests waiting up to 42 s ([server](docs/src/server.md)).
 - Decode over two R9700 cards on Windows no longer runs at the idle clock ([Vulkan backend](docs/src/backends-vulkan.md)).
-- `serve` without `--kv-tokens` places lookup tables on the devices before sizing the KV pool, which keeps at least 8192 tokens ([serve](docs/USAGE.md)).
+- `serve` without `--kv-tokens` places lookup tables on the devices before sizing the KV pool, which keeps at least 8192 tokens ([serve](docs/CLI.md)).
 - GGUFs with norms or tables in BF16 or F16, such as ggml-org's Qwen4, load ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - Qwen4-MoE files without a gate key take the released model's sigmoid gate ([Qwen4 files](docs/QWEN38-FLASH.md#14-qwen4-files)).
 - Qwen4-MoE PLE hashes that wrap int64 now match HF instead of refusing ([math](docs/QWEN38-FLASH.md#13-reference-math-that-must-remain-exact)).
@@ -252,33 +253,33 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - `serve` with a block drafter keeps a batch's drafts when one request nears its context's end ([speculative decoding](docs/SPECULATIVE.md)).
 - Qwen, MiniMax and SenseNova-Loop files with `attention.sliding_window` are refused at load ([registry](docs/src/model-arch-registry.md)).
 - `--drafter embedded` loads Qwen3.6-35B-A3B-MTP, whose MTP block stores its shared expert's gate in BF16 ([Qwen3.5](docs/QWEN35.md)).
-- `--cpu-moe` and `--n-cpu-moe` refuse a host without room for their experts, by flag name ([usage](docs/USAGE.md#expert-offload---n-cpu-moe-n---cpu-moe)).
+- `--cpu-moe` and `--n-cpu-moe` refuse a host without room for their experts, by flag name ([usage](docs/CLI.md#expert-offload---n-cpu-moe-n---cpu-moe)).
 - ROCm tensor-group prompts no longer stall 30 s and fail when an allocation is refused during a sum ([GPU backends](docs/src/backends-gpu.md)).
 - On ROCm and CUDA a prompt's last row alone in a chunk takes the product it takes in a wider chunk ([GPU core](docs/src/backends-gpu.md)).
-- `bench --profile` on ROCm and CUDA no longer books the host's launch time into decode kernels, and says how many ops it timed ([usage](docs/USAGE.md)).
+- `bench --profile` on ROCm and CUDA no longer books the host's launch time into decode kernels, and says how many ops it timed ([usage](docs/CLI.md)).
 - Small split Vulkan float-weight products no longer overflow to infinity, and add to their output as unsplit ones do ([Vulkan](docs/VULKAN.md#kernel-notes)).
 - GPU tensor groups no longer stall for 30 s and give up a sum when device memory is freed during lane sums ([GPU backends](docs/src/backends-gpu.md)).
 - A GPU tensor group keeps each device at four hardware queues however many sum collectives are open ([GPU backends](docs/src/backends-gpu.md)).
 - `serve` with an automatic KV budget no longer runs a nearly empty GPU out of memory after loading ([placement](docs/src/model-place.md)).
-- `--yarn` now reaches a DFlash or DSpine drafter's rope, as it reaches the target ([usage](docs/USAGE.md)).
-- `--lookup-storage` without lookup tables and `--cpu-moe` or `--n-cpu-moe` with the CPU alone are refused, not ignored ([usage](docs/USAGE.md)).
-- `serve` refuses disk cache flags without `--disk-cache-bytes` and `--state-checkpoints` without recurrent layers ([usage](docs/USAGE.md#llmx-serve)).
+- `--yarn` now reaches a DFlash or DSpine drafter's rope, as it reaches the target ([usage](docs/CLI.md)).
+- `--lookup-storage` without lookup tables and `--cpu-moe` or `--n-cpu-moe` with the CPU alone are refused, not ignored ([usage](docs/CLI.md)).
+- `serve` refuses disk cache flags without `--disk-cache-bytes` and `--state-checkpoints` without recurrent layers ([usage](docs/CLI.md#llmx-serve)).
 - MiniMax-M3.1 GGUF files load as published: llmx reads their `minimax-m2` tokenizer ([tokenizer](docs/src/tokenizer-tokenizer.md)).
-- The automatic KV budget on Vulkan no longer asks for one buffer past the driver's largest allocation ([usage](docs/USAGE.md)).
+- The automatic KV budget on Vulkan no longer asks for one buffer past the driver's largest allocation ([usage](docs/CLI.md)).
 - DeepSeek-V4.1 on a tensor group of two or more devices gives the right logits on prompts of 128 tokens or more ([tensor split](docs/TENSOR-SPLIT.md)).
 - GELU on Vulkan, ROCm and CUDA keeps its precision for negative inputs, as image encoders need ([GPU backends](docs/src/backends-gpu.md)).
 - `--mmproj` no longer runs a card out of memory: the fit leaves room for the vision encoder before the KV ([vision](docs/VISION.md)).
 - Qwen3.8-Flash-Next's MTP drafts after an image use the image's positions, as the model's layers do ([vision](docs/VISION.md)).
 - Monitor shows the current request count and labels older detail rows when requests arrive or finish between snapshots.
 - A tensor group no longer hangs when one of its cards fails; its sums give up after 30 seconds ([tensor split](docs/TENSOR-SPLIT.md)).
-- A load that keeps `--moe-stream-from` or `--expert-cache` layers on the host says why in one line ([usage](docs/USAGE.md)).
+- A load that keeps `--moe-stream-from` or `--expert-cache` layers on the host says why in one line ([usage](docs/CLI.md)).
 - Vulkan prompt products over float weights sum in 256-input blocks, so long F32 rows stay near float32 rounding ([Vulkan](docs/VULKAN.md#kernel-notes)).
 - Vulkan prompts over F16 weights run faster and no longer lose the device on long calls ([Vulkan](docs/VULKAN.md#kernel-notes)).
 - MiniMax-M3 files whose indexer block size is not a power of two are refused at load, not mid-pass ([MiniMax](docs/MINIMAX.md)).
 - Attention on the CPU and Vulkan sums its values by blocks, so a 1080p image meets its HF bound ([precision](docs/PRECISION.md#attention-value-sums)).
-- `--verbose`'s kv line counts every card of a tensor group and names recurrent state bytes ([usage](docs/USAGE.md)).
+- `--verbose`'s kv line counts every card of a tensor group and names recurrent state bytes ([usage](docs/CLI.md)).
 - `--draft-max` without `--drafter` is refused instead of ignored ([speculative decoding](docs/SPECULATIVE.md)).
-- `--threads` and `--threads-batch` on a placement with nothing on the CPU now say they change nothing ([usage](docs/USAGE.md)).
+- `--threads` and `--threads-batch` on a placement with nothing on the CPU now say they change nothing ([usage](docs/CLI.md)).
 - Chat templates that use Jinja's `float` filter, such as Inkling-2-Mini's, render ([chat templates](docs/src/inference-chat.md)).
 - MiniMax-M3.1's attention runs on Vulkan with `--cpu-moe` instead of failing ([MiniMax](docs/MINIMAX.md)).
 - DeepSeek-V4.1-Flash with its DSpark drafter fits the ten-card layer split ([speculative decoding](docs/SPECULATIVE.md)).
@@ -302,7 +303,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Fixed
 
 - A follow-up turn that sends back the reply's reasoning now reuses the kept conversation ([README](README.md#conversation-cache)).
-- The Docker and server examples now pass `--api-key-file` or `--no-auth`, which the server requires ([USAGE](docs/USAGE.md#llmx-serve)).
+- The Docker and server examples now pass `--api-key-file` or `--no-auth`, which the server requires ([CLI](docs/CLI.md#llmx-serve)).
 - The health dashboard and chat Monitor mark capacity as the last sample once the server stops answering ([dashboard](tools/health_dashboard/README.md)).
 - The dashboard's model details say whether the server is starting, loading, failed or silent ([dashboard](tools/health_dashboard/README.md)).
 
@@ -316,15 +317,15 @@ The first release.
 - Docker images `0.2.0-vulkan` and `0.2.0-rocm7`, signed with cosign ([RELEASE](docs/RELEASE.md#the-images)).
 - CPU, Vulkan and ROCm backends; CUDA builds from source only ([README](README.md#backends)).
 - Qwen3, Qwen3.5, Qwen3.6, Qwen3.8, Qwen3.8-Flash-Next and DeepSeek-V4.1-Flash models ([README](README.md#models)).
-- GGUF and safetensors files, and `llmx pull` to download from Hugging Face ([USAGE](docs/USAGE.md#llmx-pull)).
+- GGUF and safetensors files, and `llmx pull` to download from Hugging Face ([CLI](docs/CLI.md#llmx-pull)).
 - Weight formats from `F32` to the `IQ` and `TQ` families ([README](README.md#quantization-types)).
 - `--dtype` picks the matrix-product precision: `f16`, `f32`, `bf16` or `int8` ([README](README.md#precision---dtype)).
-- Commands `generate`, `chat`, `serve`, `pull`, `quantize` and `bench` ([USAGE](docs/USAGE.md)).
-- A server for the OpenAI API with tool calls, started with `--api-key-file` or `--no-auth` ([USAGE](docs/USAGE.md#llmx-serve)).
+- Commands `generate`, `chat`, `serve`, `pull`, `quantize` and `bench` ([CLI](docs/CLI.md)).
+- A server for the OpenAI API with tool calls, started with `--api-key-file` or `--no-auth` ([CLI](docs/CLI.md#llmx-serve)).
 - A conversation cache in GPU memory, system RAM and on disk, so follow-up turns skip old text ([README](README.md#conversation-cache)).
 - One model over several devices, with expert offload and tensor split ([MULTI-DEVICE](docs/MULTI-DEVICE.md)).
 - Drafting with `--drafter` for faster replies ([SPECULATIVE](docs/SPECULATIVE.md)).
 - Image input with `--mmproj` ([VISION](docs/VISION.md)).
-- `--load-mode direct` reads weights around the file cache ([USAGE](docs/USAGE.md#reading-the-weights---load-mode)).
+- `--load-mode direct` reads weights around the file cache ([CLI](docs/CLI.md#reading-the-weights---load-mode)).
 - The chat companion and the health dashboard are in the source tree ([chat companion](tools/chat_ui/README.md)).
 - llmx is MIT licensed ([README](README.md#license)).

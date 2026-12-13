@@ -74,7 +74,7 @@ Use `llmx --help` for the command list and `llmx serve --help` for server option
 - `--numerics relaxed` allows faster kernels that sum in another order; the default `exact` keeps the reference order bit for bit.
 - `--lookup-storage auto|device|file|host` chooses where a model's large lookup tables live; `host` and `file` leave the GPU memory to the layers and the cache.
 
-The full list is in `docs/USAGE.md` in the repository.
+The full list is in `docs/CLI.md` in the repository.
 
 ## How fast is it
 

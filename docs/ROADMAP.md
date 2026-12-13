@@ -333,7 +333,7 @@ The Qwen image path reads a separate GGUF `mmproj`, decodes PNG and JPEG, and ru
 - **The vision encoder** lives under `model/arch/`, with backend ops on the CPU and Vulkan and the reference checks required by `docs/ADDING-AN-ARCHITECTURE.md`.
 - **Image decoding** lives under `image/`. Additional formats follow a concrete use.
 - **Prompt and cache integration** share the media-run identity used by prompt positions, prefix reuse, checkpoints and the disk tier.
-- **The chat routes** accept PNG and JPEG data URLs. They do not fetch remote image URLs; the exact limits and supported commands are in [USAGE](USAGE.md).
+- **The chat routes** accept PNG and JPEG data URLs. They do not fetch remote image URLs; the exact limits and supported commands are in [CLI](CLI.md).
 - **Audio input and output remain planned**, with an audio encoder using the encoder contract, an in-tree decoder, and the omni models' output side after that.
 
 ## 11. Owner chat and workspace companion [implemented; follow-ups]

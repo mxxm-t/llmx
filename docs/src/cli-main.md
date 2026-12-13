@@ -39,7 +39,7 @@ Commands and their entry points:
 - Usage errors: a command line a command cannot take throws `UsageError`, and `main` prints that command's page on stderr (the overview for `--help` or `--version` followed by anything), then `error:` and the reason, and returns 2.
   This covers a missing or extra argument, an unknown flag, a flag without its value, a number out of form or range and the refusals below, for every command, `serve` and `pull` included.
   An unknown command prints `unknown command:` and returns 2, bare `llmx` prints the overview on stdout and returns 1, and any other error prints `error:` and returns 1.
-- `long_spelling` and `print_usage` share `kOptionSpellings`. The table lists each option's long and short forms, legacy spellings and command scope. For example, `-n` means `--decode-tokens` on `bench` and `--max-tokens` on `generate` and `chat`. The parser keeps the user's spelling for diagnostics. See the [complete list](../USAGE.md#option-reference).
+- `long_spelling` and `print_usage` share `kOptionSpellings`. The table lists each option's long and short forms, legacy spellings and command scope. For example, `-n` means `--decode-tokens` on `bench` and `--max-tokens` on `generate` and `chat`. The parser keeps the user's spelling for diagnostics. See the [complete list](../CLI.md#option-reference).
 - `GivenFlags`: the flags one command line gives, recorded by each command's loop once the flag's branch has read it (`take`), with whether the branch read a value, so a second value for a flag, in the same spelling or its other one, is a usage error rather than overwriting the first.
   A switch given again changes nothing and is taken, and `--cpu-moe` and `--n-cpu-moe` are refused together, since `--cpu-moe` is `--n-cpu-moe` for every routed layer.
   `spelling` gives the spelling a line used for a flag, empty when it gave none, which is how `perplexity` refuses `--threads-batch` with `--per-token`.
@@ -150,5 +150,5 @@ They show processing before prefill and generating before sampling.
 `cmd_route_profile` opens the model with a `RouteCounter`'s hook in `ExecOptions::routes`, runs the text in windows and writes the profile ([route_profile](inference-route_profile.md)); `--expert-profile` reaches the loader as `PlacementRequest::expert_profile`.
 
 The synthetic bench's model comes from `infer::synthetic_model`
-(`model/arch/registry.hpp`). Also holds `print_usage`. See `docs/USAGE.md` for
+(`model/arch/registry.hpp`). Also holds `print_usage`. See `docs/CLI.md` for
 the full command reference.

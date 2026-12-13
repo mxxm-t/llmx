@@ -228,7 +228,7 @@ HF top-k tie behavior is unspecified, so the tests claim no HF tie-membership pa
 The PLE table is declared as a lookup (`LayerPlan::lookup`) over a mixer `RoleKind::gather` role, and the architecture computes each pass's row ids (`Architecture::lookup_ids`) from the tokens and the layer's token history.
 Hashing, row layout interpretation and the learned operations stay in the architecture; the storage and the transfer are generic, so another architecture with an immutable lookup table reuses them.
 
-`--lookup-storage` chooses where each declared table lives, independent of `--load-mode` ([USAGE](USAGE.md)):
+`--lookup-storage` chooses where each declared table lives, independent of `--load-mode` ([CLI](CLI.md)):
 
 - `device` keeps the whole table on the devices that run its layer; under a fitted KV budget the budget is fitted beside the table, and otherwise a table that does not fit is refused.
 - `file` reads each pass's rows from the model file on the table's reader threads and uploads only those packed rows: buffered reads in `--load-mode auto` and `mapped` and direct reads in `direct`. Lookup reads do not use a mapping.

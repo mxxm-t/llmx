@@ -576,14 +576,14 @@ def span_findings(tree, doc, t, src_dirs, add):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
-# docs/USAGE.md against the help pages, and the load tool's table against its options.
+# docs/CLI.md against the help pages, and the load tool's table against its options.
 
-USAGE = "docs/USAGE.md"
+USAGE = "docs/CLI.md"
 NUMBER = r"-?\d+(?:\.\d+)?"
 
 
 def usage_sections(text):
-    """USAGE.md's level-2 sections: [(command or None, heading, [(line number, line)])]."""
+    """CLI.md's level-2 sections: [(command or None, heading, [(line number, line)])]."""
     out = []
     for n, line in enumerate(text.split("\n"), 1):
         if line.startswith("## "):
@@ -625,7 +625,7 @@ def table_rows(lines):
 
 
 def usage_findings(tree):
-    """`usage`: each command's flags as its help page lists them against its USAGE.md section, synopsis, table and numeric defaults, and the load tool's options against its table."""
+    """`usage`: each command's flags as its help page lists them against its CLI.md section, synopsis, table and numeric defaults, the option reference against every help page, and the load tool's options against its table."""
     found = Findings()
 
     def add(name, n, why):
@@ -635,7 +635,7 @@ def usage_findings(tree):
     sections = usage_sections(text)
     commands = sorted(c for c in tree.commands)
     if not commands or not any(tree.help[c] for c in commands):
-        raise RuntimeError("the binary's help pages list no commands or no flags, so docs/USAGE.md would be held to nothing")
+        raise RuntimeError("the binary's help pages list no commands or no flags, so docs/CLI.md would be held to nothing")
     flag = re.compile(r"(?<![\w-])(-{1,2}[A-Za-z][\w-]*)")
     for c in commands:
         own = [s for s in sections if s[0] == c]
@@ -667,6 +667,24 @@ def usage_findings(tree):
                     theirs = defaults.get(max(group["spellings"], key=len)) if group else None
                     if ours is not None and theirs is not None and ours != theirs:
                         add("%s %s default" % (c, f), n, "default %g here, %g in the help" % (ours, theirs))
+    # The option reference: a row for each flag, naming only flags a command takes, its numeric default every help page's.
+    reference = next((s for s in sections if s[1] == "## Option reference"), None)
+    rows = set()
+    for n, flags, cells, header in table_rows(reference[2] if reference else []):
+        for f in flags:
+            rows.add(f)
+            groups = [g for c in commands for g in tree.help[c] if f in g["spellings"]]
+            if not groups:
+                add("reference " + f, n, "an option reference row for a flag no command takes")
+            ours = row_default(cells, header)
+            for theirs in {number(g["default"]) for g in groups} - {None}:
+                if ours is not None and ours != theirs:
+                    add("reference %s default" % f, n, "default %g here, %g in the help" % (ours, theirs))
+    for c in commands:
+        for g in tree.help[c]:
+            if reference and not g["spellings"] & rows:
+                rows |= g["spellings"]
+                add("reference " + max(g["spellings"], key=len), reference[2][0][0] - 1, "a flag the option reference has no row for")
     for c, h, lines in sections:
         if c and c not in tree.commands:
             add(c, lines[0][0] - 1 if lines else 1, "a section for a command the binary lacks")
@@ -1298,10 +1316,10 @@ def self_test(tree, found, listed):
             ("a missing heading of the same doc", ("section", "docs/BUILD.md", "Planted heading, above")),
             ("a comment naming a doc that does not exist", ("path", "src/core/utf8.hpp", "docs/PLANTED.md")),
             ("a qualified name whose member only a string holds", ("name", "docs/ARCHITECTURE.md", "PlantedHolder::planted_member"))]),
-        (usage_findings, planted(tree, [(USAGE, "| `--seed N`", "| `--planted-flag N` | a flag generate does not take | 1 |\n"),
-                                        (USAGE, "| `--iters N`", "| `--size N` | matrix width | 2048 |\n")]), [
-            ("a wrong flag in USAGE.md", ("usage", USAGE, "generate --planted-flag")),
-            ("a wrong default in USAGE.md", ("usage", USAGE, "bench --size default"))]),
+        (usage_findings, planted(tree, [(USAGE, "`--seed` is a decimal", "| Flag | Meaning | Default |\n|---|---|---|\n| `--planted-flag N` | a flag generate does not take | 1 |\n\n"),
+                                        (USAGE, "| `--iters N`     |", "| `--size N` | matrix width | 2048 |\n")]), [
+            ("a wrong flag in CLI.md", ("usage", USAGE, "generate --planted-flag")),
+            ("a wrong default in CLI.md", ("usage", USAGE, "bench --size default"))]),
         (src_page_findings, planted(tree, [("docs/src/core-planted.md", None, "# `src/core/planted.hpp` - nothing\n")]), [
             ("a page for a file that does not exist", ("src-page", "docs/src/core-planted.md", "src/core/planted.hpp"))]),
         (comment_findings, walls, [("a comment of four sentences", ("comment", "src/core/utf8.hpp", "wall"))]),

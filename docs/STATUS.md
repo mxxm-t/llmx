@@ -1,5 +1,17 @@
 # llmx - Development Status
 
+## Usage guide and CLI reference (2026-12-13, branch docs/usage-restructure on land/stack191 858d19dc2)
+
+- **Goal:** `docs/USAGE.md` was 1594 lines of flag detail and design; it becomes a task guide, with every command and flag in `docs/CLI.md` and the design in its owner docs.
+- **Done:** USAGE.md is a guide of 15 tasks with a command each; CLI.md holds the global conventions, an option reference generated from the help pages (flag, short form, default, meaning, commands), each command's section ending with the flags it takes, and the shared option sections, one sentence a line.
+  Design moved: int8's costs to PRECISION.md, tensor groups and clocks to MULTI-DEVICE.md, expert homes to MOE-OFFLOAD.md, cache types to KV-CACHE.md, the disk flags to DISK-TIER.md, scheduling, the host cache, drafting and admission to SERVER.md, and the route behaviour and the full `/v1/health` reply to API.md.
+  The `usage` check of the docs component reads CLI.md and also holds its option reference to the help pages; links to USAGE.md's sections point at their new homes, and `llmx --help` names docs/CLI.md.
+  The branch carries PR 1083's docs/API.md as its first commit, with its line endings made LF.
+  After the docs review, the help pages give `--disk-cache-adopt`'s default as `exact` and end the `--lookup-storage` and `bench --depth` sentences, so the option reference has them, and USAGE.md says which archive runs a GPU, when to take a device list or `--tensor-width`, how `vulkan:N` counts, and when and how far to offload experts.
+- **Left:** a reader's pass over the moved serve paragraphs in SERVER.md and API.md for statements their pages already made in other words; the review's CLI.md trim (order, long blocks to their owners, one table per fact, a paragraph cap in the docs check) is branch docs/cli-trim.
+- **Gotchas:** every sentence of the old page was checked present in the new pages by a script; the route table and the per-command flag tables were dropped for API.md's routes and the generated option reference, and one stale sentence (`--threads` has no short form; it has `-t`) was corrected.
+- **Gates:** docs only, plus help-page strings and comments: the `docs` and `dead-code` components on a fresh build of this tree; lands by fast-forward.
+
 ## Short and long CLI options (2026-12-13, branch feat/xdev-cli-landing189-dec13 on main 55eb078ff; landed with land-20261213d by fast-forward)
 
 - **Goal:** Give every public option a short and a descriptive long spelling, including `-tw` for `--tensor-width` and `-pres` for `--presence-penalty`, and publish the complete list by command.
@@ -8780,7 +8792,7 @@ Every logits and chat check kept the top-5 overlap at 5 of 5 against a bound of 
   Only a given `--yarn-original-ctx` is held to the model's context: a declared original past it, as the tiny deepseek41 golden's 65536 over 256, takes `--yarn F` alone (`rope` CTest).
   Tests: `rope` CTest, the tiny HF YaRN fixture and its `--yarn` twin byte-equal in `f32`, the YaRN golden, device rope cases on scaled tables in backend-vulkan and backend-rocm, the flags' refusals on every model command in `cli`, and `/v1/health`, the CLI-equal greedy reply and a disk identity per rope in `server` (docs/TESTS.md).
 - **Left:** `--yarn` in the tools `llmx-split-check`, `llmx-model-logits` and `llmx-decode-probe` (plan step 3); the fill-time and table-memory profile at 131072 x 64 and 1048576 x 32 pairs.
-- **Gotchas:** transformers 4.55.2 (the qwen3 pin) recomputes the factor as max_position_embeddings / original whenever the original is given, 5.16.1 and 5.17.0 only when the factor is absent (docs/USAGE.md, Rope scaling). `--yarn` applies to every model a command loads, a draft model included. The numerics fingerprint covers `src/model/`, so this build's disk entries are a new identity whatever the rope.
+- **Gotchas:** transformers 4.55.2 (the qwen3 pin) recomputes the factor as max_position_embeddings / original whenever the original is given, 5.16.1 and 5.17.0 only when the factor is absent (docs/CLI.md, Rope scaling). `--yarn` applies to every model a command loads, a draft model included. The numerics fingerprint covers `src/model/`, so this build's disk entries are a new identity whatever the rope.
   With `--ctx-size 1m` on Flash-Next over four MI50s the KV pool holds 815104 tokens, and the server caps a request there and says so.
 
 | Check | Result | Tree |

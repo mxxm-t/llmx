@@ -2505,7 +2505,7 @@ Wikitext-2 (Merity, Xiong, Bradbury and Socher, "Pointer Sentinel Mixture Models
 
 `llmx.exe perplexity <model.gguf> --file tests/data/wiki.test.raw --ctx-size 512`
 reads UTF-8 text and scores disjoint 512-token windows. Add `--chunks 4` to
-evaluate only the first four windows. See `docs/USAGE.md` for target selection;
+evaluate only the first four windows. See `docs/CLI.md` for target selection;
 line endings are preserved, so use identical bytes and scoring policies for
 both arms of a comparison.
 

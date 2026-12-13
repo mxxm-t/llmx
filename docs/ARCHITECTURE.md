@@ -156,7 +156,7 @@ A new architecture is added as [ADDING-AN-ARCHITECTURE](ADDING-AN-ARCHITECTURE.m
 
 Source and subsystem documentation lives in `docs/src/`, covering
 what each header does, its public surface, and its place in the layering. See
-`docs/src/cli-main.md` for the CLI entry points and `docs/USAGE.md` for the
+`docs/src/cli-main.md` for the CLI entry points and `docs/CLI.md` for the
 command reference.
 
 `hub/` is a CLI-invoked acquisition path beside the inference stack. It depends

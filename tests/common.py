@@ -237,7 +237,7 @@ def gguf_context(path):
 
 
 def pool_args(model):
-    """`--kv-tokens` at the model's context, so a server a check starts takes the pool it took before the automatic default and backs no whole card (docs/USAGE.md, serve)."""
+    """`--kv-tokens` at the model's context, so a server a check starts takes the pool it took before the automatic default and backs no whole card (docs/CLI.md, serve)."""
     context = gguf_context(model)
     return ["--kv-tokens", str(context)] if context else []
 

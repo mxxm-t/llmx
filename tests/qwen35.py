@@ -429,7 +429,7 @@ def check_serve(directory):
 
 
 def check_pure_embedded(model):
-    """The list's order is the drafting's (docs/USAGE.md, generate).
+    """The list's order is the drafting's (docs/CLI.md, generate).
     On a prompt that repeats itself `lookup,embedded` takes drafts from the reply's own history ahead of the MTP block and prints them as `own drafts kept:`, and `embedded` alone takes none.
     Served, health names the sources in the flag's order and counts the own-history drafts."""
     import server

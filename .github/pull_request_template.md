@@ -13,7 +13,7 @@
 
 ## Checklist
 
-- [ ] Docs updated, including `docs/USAGE.md` for a new flag.
+- [ ] Docs updated, including `docs/CLI.md` for a new flag.
 - [ ] A line under Unreleased in `CHANGELOG.md` if people running llmx will notice the change.
 - [ ] I can explain what this code does, what it builds or fixes, and what it improves.
 

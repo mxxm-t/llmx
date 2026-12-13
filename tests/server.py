@@ -2908,7 +2908,7 @@ def disk_identity_text(model, cache, *flags):
 
 
 def check_rope(model, directory):
-    """The rope a server runs (docs/USAGE.md, Rope scaling) on the synthetic model of a 16-token context: /v1/health's rope without --yarn and with --yarn 2, which doubles the context, a forced greedy reply equal to generate with the same flag, logits unlike the unscaled rope's with the record and its warning on stderr, and the disk tier's identity keyed on the rope, a line for YaRN only and another factor another identity."""
+    """The rope a server runs (docs/CLI.md, Rope scaling) on the synthetic model of a 16-token context: /v1/health's rope without --yarn and with --yarn 2, which doubles the context, a forced greedy reply equal to generate with the same flag, logits unlike the unscaled rope's with the record and its warning on stderr, and the disk tier's identity keyed on the rope, a line for YaRN only and another factor another identity."""
     srv = Server(model)
     try:
         assert srv.get("/v1/health")["rope"] == {"type": "none", "context": 16, "forced": False, "declared": {"type": "none"}, "requested": None}, srv.get("/v1/health")["rope"]

@@ -15,7 +15,7 @@ CONFIG = {"block_count": 2, "embedding_length": 37, "feed_forward_length": 19,
           "attention.head_count": 2, "attention.head_count_kv": 1,
           "attention.key_length": 42, "context_length": 16}
 TEXTS = ["a", "ab", "abc", "abcdefg", "abcdefghijklm"]
-# The same model declaring YaRN at factor 4 over 512 tokens, its context 4 x 512 as transformers needs to run that factor (docs/USAGE.md, Rope scaling), so the ramp lies inside the 21 pairs; and its twin without the keys.
+# The same model declaring YaRN at factor 4 over 512 tokens, its context 4 x 512 as transformers needs to run that factor (docs/CLI.md, Rope scaling), so the ramp lies inside the 21 pairs; and its twin without the keys.
 YARN_TWIN = dict(CONFIG, context_length=2048)
 YARN_CONFIG = dict(YARN_TWIN, **{"rope.scaling.type": "yarn", "rope.scaling.factor": 4.0, "rope.scaling.original_context_length": 512})
 YARN_SCALING = {"rope_type": "yarn", "factor": 4.0, "original_max_position_embeddings": 512}

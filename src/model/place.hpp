@@ -1564,7 +1564,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
         if (!selected)
             throw std::runtime_error("placement: lookup storage " + std::string(lookup_storage_name(request.lookup_storage)) +
                                      " does not fit beside the KV budget of " + std::to_string(kv_tokens(plan, options)) + " tokens (" + why + ")");
-        // `automatic` takes host memory first where a device has memory of its own, leaving the devices their memory (docs/USAGE.md, Bounded lookup tables), then the devices, then the file.
+        // `automatic` takes host memory first where a device has memory of its own, leaving the devices their memory (docs/CLI.md, Bounded lookup tables), then the devices, then the file.
         // Where every device's memory is the host's, a table on them is already in host memory and read in place, so the devices come first and host memory second.
         const bool host_first = std::any_of(backends.begin(), backends.end(), [](const backend::BackendPtr& b) { return b && !b->is_cpu() && !b->memory_is_host(); });
         if (request.lookup_storage == LookupStorage::automatic) {

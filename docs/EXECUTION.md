@@ -267,12 +267,12 @@ device, so no device waits on the host between chunks
 Flags are named for what fits best (AGENTS.md, Configuration). `--device`
 already selects `cpu` or `vulkan:N`; ROCm selection waits for that backend.
 `--n-cpu-moe N` and `--cpu-moe` put the experts of the first `N` routed
-layers, or all, on the CPU beside a device or a layer split (`docs/USAGE.md`). A layer
+layers, or all, on the CPU beside a device or a layer split (`docs/CLI.md`). A layer
 split is a `--device` list, fitted to the memory each backend reports free
 (`Backend::memory_available`, `split_layers` in `model/layer_split.hpp`)
 unless `--layer-shares` sets the proportions. The flags for the tensor split
 are sketched in [MULTI-DEVICE](MULTI-DEVICE.md) and land in
-`docs/USAGE.md` and `print_usage` with their phase.
+`docs/CLI.md` and `print_usage` with their phase.
 
 Two implementation notes for the crossing itself. A handoff buffer is
 host memory the destination reads in place, so a device-to-CPU crossing is
@@ -281,7 +281,7 @@ into the device per token: moving an expert's bytes across the bus every
 token is slower than running it where it is. A long prompt is the
 exception, since its tokens share each copy: from `--moe-stream-from`
 tokens of a prompt's whole length, two at the least, a host-placed routed layer runs on its mixer device,
-its experts copied into a window there once per pass (`docs/USAGE.md`).
+its experts copied into a window there once per pass (`docs/CLI.md`).
 
 ## Order of work
 

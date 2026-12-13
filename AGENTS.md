@@ -130,7 +130,7 @@ That leaves the shared machine's packages untouched.
     Its twin test requires equal bits on inputs whose sums are exact in any order, and elsewhere a bound derived from the inputs.
   - It is correct against the HF reference under the unchanged precision rules (`docs/PRECISION.md`); a lower precision stays an opt-in.
   - It lands with a measured gain in model tok/s over the generic path on its use case; a kernel timing alone does not admit it, and the steps before that gain stay on the branch.
-  - Work a fast path cannot serve runs on the generic path, with the same bits where the fast path gives the twin's bits, and the record of the paths that ran (`matrix-paths`, `docs/USAGE.md`) counts it with its reason, never silently.
+  - Work a fast path cannot serve runs on the generic path, with the same bits where the fast path gives the twin's bits, and the record of the paths that ran (`matrix-paths`, `docs/CLI.md`) counts it with its reason, never silently.
 - **Not overengineer, not underdo, no bloat.** This is a ground-up runtime with a
   deliberately small surface, so the default is to build *only* what the current
   feature needs and no more. But "lean" is not an excuse to ship a half-built
@@ -169,8 +169,7 @@ do not want while measuring.
   That is test configuration, not runtime configuration, and it reaches the binary only as the flags.
 
 Give each new option a short and a long spelling in `kOptionSpellings`.
-Update `print_usage`, `docs/USAGE.md` and the option inventory in `tests/cli.py`
-in the same change.
+Update `print_usage`, `docs/CLI.md` (its command's section and the option reference) and the option inventory in `tests/cli.py` in the same change, and `docs/USAGE.md` where the flag serves a task it walks through.
 
 ## Verify
 
@@ -428,7 +427,7 @@ The first set is ROCm's gfx906 set (`src/backends/rocm/sets/gfx906/`, `docs/src/
 ### Selection, location and gates
 
 - One flag, `--kernels default|generic`: `default` takes the set for each device in the `--device` list that has one and the generic path for every device that has none, and `generic` the generic path everywhere, the reference and a diagnostic.
-  Every set reuses this flag (`docs/USAGE.md`); no environment variable selects a set.
+  Every set reuses this flag (`docs/CLI.md`); no environment variable selects a set.
 - One owner per set: it lives under its backend, in `src/backends/<backend>/sets/<set>/`, and is reached through the same Backend calls as the generic kernels.
   Kernels are named by the computation, not by the model.
 - Gates: a set lands only with hardware in the test pool that runs it.

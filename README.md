@@ -37,7 +37,7 @@ $model = .\llmx.exe pull Qwen/Qwen3-0.6B-GGUF:Q8_0
 
 Without `--device` llmx runs on the CPU; `--device vulkan:0` or `--device rocm:0` picks a GPU.
 Terminal chat defaults to 64 tokens per reply. Use `-n` to change the limit.
-See the [command option reference](docs/USAGE.md#option-reference) for all short and long spellings.
+See the [command option reference](docs/CLI.md#option-reference) for all short and long spellings.
 The native API also defaults to 64. On the OpenAI-compatible endpoints, set `max_tokens` to limit a reply or omit it for an uncapped reply.
 Without curl 8.4, download a GGUF file yourself and pass its path.
 
@@ -87,7 +87,7 @@ Run `llmx bench --model FILE` to measure your own machine.
 
 - List several GPUs, `--device rocm:0,rocm:1`, and llmx splits the layers over them to fit; add `cpu` to the list to keep the last layers in system RAM ([MULTI-DEVICE](docs/MULTI-DEVICE.md)).
 - `--cpu-moe` keeps a mixture-of-experts model's experts in system RAM and the rest on the GPU, and `--n-cpu-moe N` only the first N layers' experts; not with `--tensor-width`.
-- `--load-mode direct` reads the weights around the system's file cache, which loads a large model faster from some file systems; `auto`, the default, picks for you ([USAGE](docs/USAGE.md#reading-the-weights---load-mode)).
+- `--load-mode direct` reads the weights around the system's file cache, which loads a large model faster from some file systems; `auto`, the default, picks for you ([CLI](docs/CLI.md#reading-the-weights---load-mode)).
 
 ## Install
 
@@ -151,7 +151,7 @@ curl http://127.0.0.1:8080/v1/chat/completions -H "Authorization: Bearer $KEY" \
   `lookup` drafts from the prompt and reply, `embedded` from the MTP block a Qwen 3.5 file carries, and a file path from a drafter file: a DSpark file beside DeepSeek-V4.1-Flash, or a DSpine, DFlash2 or DFlash file, which drafts a block of tokens beside a Qwen 3.5-family model ([SPECULATIVE](docs/SPECULATIVE.md#11-dflash-drafters-beside-a-qwen35-model-dspine)).
   DeepSeek-V4.1-Flash also drafts with its DFly2 drafter ([DeepSeek-V4.1-Flash-DFly2-GGUF](https://huggingface.co/mxxm-t/DeepSeek-V4.1-Flash-DFly2-GGUF)): its output matches plain decoding, and its speed work is still open, so it is not yet faster than decoding without it.
   Lookup combines with the others, `--drafter lookup,embedded` or `--drafter lookup,FILE`: it drafts where the text repeats and the model drafter covers the rest.
-- `llmx <command> --help` lists a command's options, and [USAGE](docs/USAGE.md) every command and flag.
+- `llmx <command> --help` lists a command's options, [USAGE](docs/USAGE.md) walks through the common tasks, and [CLI](docs/CLI.md) gives every command and flag.
 
 ### Conversation cache
 
@@ -233,7 +233,7 @@ A device without the asked form runs the next wider one and says so ([PRECISION]
 | Mode | Flags | Status |
 |---|---|---|
 | Layer split: consecutive layers on different devices, GPUs and the CPU mixed | `--device A,B,...`, `--layer-shares` | Supported ([MULTI-DEVICE](docs/MULTI-DEVICE.md)) |
-| Expert offload: a mixture-of-experts model's experts on the CPU, not with `--tensor-width`; a device cache of the hot ones on Vulkan and ROCm | `--n-cpu-moe N`, `--cpu-moe`, `--expert-cache SIZE` | Supported ([USAGE](docs/USAGE.md#expert-offload---n-cpu-moe-n---cpu-moe)) |
+| Expert offload: a mixture-of-experts model's experts on the CPU, not with `--tensor-width`; a device cache of the hot ones on Vulkan and ROCm | `--n-cpu-moe N`, `--cpu-moe`, `--expert-cache SIZE` | Supported ([CLI](docs/CLI.md#expert-offload---n-cpu-moe-n---cpu-moe)) |
 | Tensor split: every layer over a group of devices, Vulkan and ROCm on Linux | `--tensor-width N` | Supported ([TENSOR-SPLIT](docs/TENSOR-SPLIT.md)) |
 | Several machines | | Planned |
 
@@ -241,7 +241,8 @@ A device without the asked form runs the next wider one and says so ([PRECISION]
 
 For users:
 - [CHANGELOG](CHANGELOG.md): what each release changed.
-- [USAGE](docs/USAGE.md): every command and flag.
+- [USAGE](docs/USAGE.md): the common tasks, one command each.
+- [CLI](docs/CLI.md): every command and flag.
 - [OPERATING](docs/OPERATING.md): running a server, reading its health, fixing problems.
 - [API](docs/API.md): the server's HTTP routes, fields, replies and errors.
 - [SERVER](docs/SERVER.md): how the server schedules users, and its cache.

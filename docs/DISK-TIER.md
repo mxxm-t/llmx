@@ -46,7 +46,7 @@ One file per entry, written once; its payload is never changed, and its header o
   - each device's effective activation dtype and the K and V cache types;
   - the layers whose experts run in device slots (`--expert-cache`, `--expert-profile`), whose device kernels give other bits than the host gives the same experts; how many slots is not named, since it changes no bit, and without slots nothing is added;
   - `--numerics relaxed`, named in the device's identity on ROCm and CUDA, whose relaxed sums give other bits; `exact` adds nothing;
-  - a scaled rope: YaRN's factor, original length, betas and attention factor (`rope::Policy::identity`, `docs/USAGE.md`, Rope scaling), so `--yarn` with another value reads no entry; the unscaled rope adds nothing;
+  - a scaled rope: YaRN's factor, original length, betas and attention factor (`rope::Policy::identity`, `docs/CLI.md`, Rope scaling), so `--yarn` with another value reads no entry; the unscaled rope adds nothing;
   - what in the build can change a history's bits, and not the revision, so an update that changes none of it reads the entries of the server before (`disk_identity` in `src/server/disk_tier.hpp`):
     - the numerics fingerprint: the SHA-256 over every file under `src/`, `cmake/`, `CMakeLists.txt` and `build.bat` that `cmake/numerics-sources.txt` does not name out, each file's bytes with CRLF read as LF. A file is in unless a line there argues it out (the CLI, the hub, the server, the tokenizer, and the files that only parse, sample or print), so the backends and their shaders, the model and its architectures, the quantization decoders, the format readers and the loader are in without being named. Both build routes compute it at every build, CMake in `cmake/build-info.cmake` and `build.bat` through `cmake/numerics-fingerprint.ps1`, with no Git, and `tests/version.py` computes it a third time and holds the binary to it;
     - the compiler's own version text, the compiler, configuration, flags and options the build system used, which no file holds, and the shader compiler's version;
@@ -249,7 +249,7 @@ The index (tokens, row classes, ranking state) stays in the scheduler beside `ho
 ## Surface
 
 **Flags** (`serve`):
-- `--disk-cache-bytes SIZE`: the disk tier's size, a number of bytes or one with a unit such as `100gib` ([USAGE](USAGE.md)); 0, the default, turns it off.
+- `--disk-cache-bytes SIZE`: the disk tier's size, a number of bytes or one with a unit such as `100gib` ([CLI](CLI.md)); 0, the default, turns it off.
 - `--disk-cache-dir PATH`: where it lives, by default `<home>/.cache/llmx/kv`.
 - `--disk-cache-floor SIZE`: the free space the file system keeps after every write, by default the larger of 16 GiB and a twentieth of the file system.
 - At startup the server prints the directory, the file system's free space and the floor, and refuses to start when the cap plus the floor exceed the free space, naming the three numbers.
@@ -272,6 +272,29 @@ Until the digest and the store's probe finish, the server serves without the dis
 - the edited-turn workload against main and the reference server at the default host tier with a disk tier, the edit's and regenerate's p50 and p99, with the disk's bytes written;
 - many conversations coming back: more users than the host tier holds (24 users of twenty turns on Qwen3.8-27B Q8_0), the follow-ups' time to first token, the reads they took from disk and the conversations recomputed, against main and the reference server;
 - the same on `<pool>` and on the NVMe pool, so the plan's read and write figures are checked against the server's own.
+
+## The disk flags in detail
+
+`--disk-cache-bytes SIZE` keeps up to SIZE on disk of what the host cache would drop next ([DISK-TIER](DISK-TIER.md)), bit for bit as host memory holds it, 0, the default, keeping none; it needs a host cache, and is refused where there is none.
+The server writes an entry while it is still in host memory, once the entries not yet on disk fill three quarters of the host cache, so room the host cache needs later releases entries already on disk at once and a request never waits for a write.
+`--disk-cache-keep` keeps the entries for the next server: at a clean exit the server first writes what memory holds, the conversations that came back before the rest, newest first, within a bound it prints (20 seconds, or longer where what is left needs it at the disk's measured rate), and leaves its directory for the next server of the same model and the same numerics fingerprint under the same directory, which adopts the entries, so an update that touches no kernel, model or decoder keeps them, and one that does says which part of the identity differs and adopts nothing unless `--disk-cache-adopt proved` asks (below); without it a clean exit removes them.
+Once no request has been active or waiting for five seconds, a server under `--disk-cache-keep` writes the same entries ahead, so a stop finds little left; give the server at least the bound it prints before killing it (`docker stop -t 30` or more).
+What is written is what a turn added: its new blocks, 68 KiB a token on a 27B model over two cards, and its state, 150 MiB on that model, never the conversation again, so an idle moment after a turn writes 0.165 GB, or nothing where the turn filled no block, where the whole copy at 76k tokens is 5.2 GB.
+A crash loses at most the turn not yet written, and every message boundary's state stays on disk within the size and the age limit, so an edit of any earlier message reads only that message again.
+`--disk-cache-max-age TIME` deletes entries unused for longer than TIME, a number of seconds or one followed by `s`, `m`, `h` or `d`, by default `24h`, `0` keeping them until room takes them; a server under keep adopts only conversations used within its limit, with the older files they stand on.
+`--disk-cache-adopt WHICH` says which kept entries a server takes over ([DISK-TIER](DISK-TIER.md), Adopting another build's entries).
+`exact`, the default, takes those written under its own numerics fingerprint, compiler, flags, kernels and math library, so every entry it serves holds the bits this build computes, and an upgrade that changes any of them starts with an empty cache.
+`proved` also takes the entries of another build of the same model and placement, unproved, and the first request of each conversation proves its own: it computes its first block and the last stretch of what the entries hold, from the highest point below their end where a history can be restored, and the server compares those rows, as far back as the conversation's last file holds them, and the state at the end on a model that keeps one, with the files byte for byte.
+Equal, the entries are this build's from then on and the request has reused what lies below that point, so a conversation of two turns and more comes back in about the time of its last turn; a conversation of one turn on a model that keeps a state has no such point and is read again.
+Unequal, the entries and every other unproved entry of that build are deleted and the request reads its prompt from the start, which costs that one request about twice its prompt.
+A proof compares the first block and the last stretch, not the rows between them, a kind of row neither holds, or a context longer than the conversation reached, and it computes the last stretch over the rows the entries hold below it, not over rows of its own: a build that differs only in the rows between passes, and its entries are served as this build's, so use `exact` where every served bit must be this build's own.
+`proved` needs `--disk-cache-keep`, under which alone entries are adopted, and is refused without it; on a model that keeps a state it also needs two `--state-checkpoints` or more, and proves nothing with one.
+`--disk-cache-dir`, `--disk-cache-floor`, `--disk-cache-keep`, `--disk-cache-max-age` and `--disk-cache-adopt` set the tier `--disk-cache-bytes` sizes, and each is refused while that is 0; the start line `server: disk cache of ...` names the directory, the floor, the age limit, keep and the adopt policy.
+
+`--disk-cache-dir PATH` is where it lives, by default `<home>/.cache/llmx/kv`, each server in a directory of its own, readable by its owner alone on Linux and macOS and with the access of `PATH` on Windows, removed when the server exits and by the next server to start if it crashed; `--disk-cache-floor N` is the free space the file system keeps after every write, by default the larger of 16 GiB and a twentieth of the file system.
+
+As it starts the server prints the directory, the file system's free space and the floor, and refuses to start where the cap and the floor together exceed the free space; a write that fails, the disk full among them, stops writing until a check a minute later finds the floor and a tenth of the cap free.
+A request whose history an entry on disk shares more of than anything in memory has it read back into host memory as it waits to be admitted, at most two reads at once, and is admitted once it is there; requests behind it that fit go ahead meanwhile, and a read that fails, or would take longer than computing the shared tokens at the prompt rate the server measures, leaves the request to compute them.
 
 ## Order of work
 

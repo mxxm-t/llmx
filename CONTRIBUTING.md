@@ -32,7 +32,7 @@ The rules that matter most ([AGENTS](AGENTS.md) has all of them):
 - Correctness is the Hugging Face reference, not agreement with llmx itself ([PRECISION](docs/PRECISION.md)).
 - A speed claim comes with before and after numbers on real prompts, the exact command and the hardware.
 - A bug fix lands its failing test first.
-- A new flag is described in [USAGE](docs/USAGE.md) and in `llmx --help`.
+- A new flag is described in [CLI](docs/CLI.md) and in `llmx --help`.
 - ASCII only; comments short and only where the code needs them.
 
 ### What you run and what the maintainers run

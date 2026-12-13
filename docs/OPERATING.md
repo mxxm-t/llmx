@@ -1,13 +1,13 @@
 # Running a server
 
 This page is for the person who starts `llmx serve` and keeps it running: setups to copy, what `/v1/health` tells you and what to do when something looks wrong.
-[USAGE](USAGE.md) lists every flag and every health field, and [SERVER](SERVER.md) explains the scheduler behind them.
+[CLI](CLI.md) lists every flag, [API](API.md) every health field, and [SERVER](SERVER.md) explains the scheduler behind them.
 Nothing here is a speed claim; the figures belong to the measurement records in [STATUS](STATUS.md).
 
 ## Setups
 
 Each command serves one model on `127.0.0.1:8080`, which only the machine itself can reach.
-Each also needs `--api-key-file PATH` or `--no-auth`, left out below ([USAGE](USAGE.md), `serve`).
+Each also needs `--api-key-file PATH` or `--no-auth`, left out below ([CLI](CLI.md), `serve`).
 `--host 0.0.0.0` listens on every interface; there is no TLS, so put a reverse proxy in front of a server that faces a network.
 
 **One GPU**
@@ -45,11 +45,11 @@ An upgrade usually changes the build's numerics, so by default the first server 
 `--disk-cache-adopt proved` keeps the conversations across an upgrade: the new build takes the old build's entries of the same model and placement and proves each conversation as it comes back, by computing its first block and its last stretch and comparing them with the files.
 Conversations of two turns and more come back in about the time of their last turn, and one-turn conversations on a model with recurrent layers are read again.
 Where the new build does compute other bits, the first conversation to come back pays about twice its prompt, once, and the old build's entries are deleted.
-The comparison does not cover the rows between the two stretches, as `--disk-cache-adopt` in [USAGE](USAGE.md) spells out; leave the default, `exact`, where every served bit must be the running build's own.
+The comparison does not cover the rows between the two stretches, as `--disk-cache-adopt` in [CLI](CLI.md) spells out; leave the default, `exact`, where every served bit must be the running build's own.
 
 **Drafting.**
 The server proposes several tokens and checks them in one pass, which gives the same reply and can be faster where the passes have room.
-`lookup` needs nothing in the model file, `embedded` uses the MTP block a file carries, and a path names a file of MTP blocks beside the model; sources are tried in the order listed, so `lookup,embedded` takes the reply's own history first and the block where it has nothing, the form to run on a file that carries the block (docs/USAGE.md, `generate`).
+`lookup` needs nothing in the model file, `embedded` uses the MTP block a file carries, and a path names a file of MTP blocks beside the model; sources are tried in the order listed, so `lookup,embedded` takes the reply's own history first and the block where it has nothing, the form to run on a file that carries the block (docs/CLI.md, `generate`).
 The server drafts only while its measured cost finds a gain, so it goes off as more requests decode.
 
 ```

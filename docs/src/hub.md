@@ -27,7 +27,7 @@ runtime option. See [curl's documentation](https://curl.se/docs/manpage.html).
 
 `pull.hpp` resolves metadata before downloading immutable URLs. Each pull owns
 one temporary directory inside the requested cache (`Temporary`, `.pull-*`), for metadata and files below 8 MiB (`min_chunk`), which take one plain request.
-It holds a `lock` file in its directory while it runs (on Windows open without delete sharing, elsewhere under `flock`) and on start removes every other `.pull-*` directory whose lock no run holds; a directory with no lock, as an older llmx leaves, is removed only if empty or still lockless and present on a second look, so a concurrent older llmx can lose its directory (docs/USAGE.md, `llmx pull`).
+It holds a `lock` file in its directory while it runs (on Windows open without delete sharing, elsewhere under `flock`) and on start removes every other `.pull-*` directory whose lock no run holds; a directory with no lock, as an older llmx leaves, is removed only if empty or still lockless and present on a second look, so a concurrent older llmx can lose its directory (docs/CLI.md, `llmx pull`).
 A larger file downloads as a grid of chunks (`chunk_grid`): one per 64 MiB (`max_chunk`), or up to 16 of at least 8 MiB where that gives more.
 The grid depends on the file size alone, so a rerun with another `--parallel` finds the same chunks.
 Its bytes live in a resume folder, `<cache>/.partial/<digest>` (`resume_folder`), whose `record` names the digest and size; a folder recorded for anything else is discarded.

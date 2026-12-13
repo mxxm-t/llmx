@@ -2557,6 +2557,120 @@ void group_chunk_fitted() {
     checked += 6;
 }
 
+// A device whose prompts read faster up to 8192 rows a pass (Backend::prompt_rows_most), where `plain` only up to its preferred 2048, and as a stage of a split at the preferred chunk alone.
+struct WidestChunkDevice : SizedDevice {
+    bool plain = false, caches = false;
+    bool caches_experts() override { return caches; }
+    size_t prompt_rows(size_t, size_t) const override { return 2048; }
+    size_t prompt_rows_most(size_t, size_t stages) const override { return plain || stages > 1 ? 0 : 8192; }
+};
+
+// A request naming no chunk takes the widest chunk its devices read faster where the whole request fits at it, else the widest half of it down to the preferred chunk that holds the budget, and never cuts the budget for it.
+void widest_chunk_fitted() {
+    const gguf::GGUFModel weights = infer::synthetic_model({2, 64, 128, 4, 2, 16, 64, 11u});
+    const auto place = [&](size_t room, size_t width, size_t budget, int ubatch, size_t slots = 0, bool plain = false) {
+        std::vector<backend::BackendPtr> two;
+        for (int i = 0; i < 2; ++i) {
+            auto device = std::make_shared<WidestChunkDevice>();
+            device->plain = plain && i == 1;
+            device->room = room;
+            device->set_threads(1);
+            two.push_back(device);
+        }
+        infer::PlacementRequest request;
+        request.names = {"device 0", "device 1"};
+        request.width = width;
+        request.shares.assign(2 / width, 1);
+        request.ubatch = ubatch;
+        request.slots = slots;
+        infer::ModelOptions options;
+        options.kv_tokens = budget;
+        return infer::plan_placement(infer::gguf_weights(weights), std::move(two), request, options);
+    };
+    const size_t roomy = size_t(1) << 30;
+    require(place(roomy, 2, 0, 0).ubatch == 8192, "a group with room did not take the widest chunk its members read faster");
+    require(place(roomy, 2, 0, 1024).ubatch == 1024, "a named chunk gave way to the widest");
+    require(place(roomy, 2, 0, 0, 2).ubatch == 0, "a server's request took the widest chunk");
+    require(place(roomy, 1, 0, 0).ubatch == 2048, "a layer split took the widest chunk its stages do not read faster");
+    require(place(roomy, 2, 0, 0, 0, true).ubatch == 2048, "a group took a chunk wider than one member reads faster");
+    // For each step down, the room per device whose budget at the narrower chunk the next wider one would cut.
+    size_t cases = 0;
+    for (const int narrow : {4096, 2048}) {
+        size_t room = 0, budget = 0;
+        for (size_t r = 2 << 20; r <= (256 << 20) && !room; r *= 2) {
+            try {
+                const infer::PlannedModel at = place(r, 2, size_t(1) << 20, narrow);
+                const size_t tokens = infer::kv_tokens(at.architecture, at.options);
+                const infer::PlannedModel wide = place(r, 2, tokens, 2 * narrow);
+                if (tokens && infer::kv_tokens(wide.architecture, wide.options) < tokens) room = r, budget = tokens;
+            } catch (const std::runtime_error&) {
+            }
+        }
+        require(room != 0, "no room of a group holds a budget at half a chunk that the chunk cuts, so the case below proves nothing");
+        const infer::PlannedModel kept = place(room, 2, budget, 0);
+        require(kept.ubatch == narrow && infer::kv_tokens(kept.architecture, kept.options) == budget,
+                "a group holding its budget only at half a wider chunk took another chunk or cut the budget");
+        cases += 2;
+    }
+    // Beside an expert cache the chunk stays the devices' own: the cache's slots take what the split leaves, which a wider pass would take from them.
+    {
+        const auto moe = tiny_qwen_moe(2, 2 * 128, true);
+        auto device = std::make_shared<WidestChunkDevice>();
+        device->caches = device->copying = true;
+        device->room = roomy;
+        device->set_threads(1);
+        infer::PlacementRequest request;
+        request.names = {"device"};
+        request.cpu_moe = -1;
+        request.expert_cache = size_t(1) << 28;
+        require(infer::plan_placement(infer::gguf_weights(moe), {device}, request, infer::ModelOptions{}, {}, false, std::nullopt).ubatch == 2048,
+                "a request with an expert cache took the widest chunk");
+    }
+    // A lookup table host memory does not hold stays on the device at the widest narrower chunk that leaves it room, before the default chunk and before its file.
+    {
+        const auto file = fixture();
+        infer::ModelWeights views = infer::gguf_weights(file);
+        views.arch = std::make_shared<LookupArchitecture>(views.arch);
+        const size_t columns = 16, rows = size_t(1) << 18;
+        std::vector<float> table(columns * rows);
+        const size_t tensor = views.tensors.size();
+        views.tensors.push_back({"placement.lookup", {columns, rows}, quant::GGML_TYPE_F32, reinterpret_cast<const uint8_t*>(table.data()), table.size() * sizeof(float)});
+        const auto source = table_source(quant::GGML_TYPE_F32, columns, rows, views.tensors[tensor].data, views.tensors[tensor].bytes);
+        const std::vector<infer::LookupCandidate> candidates{{tensor, source}};
+        using S = infer::LookupStorage;
+        const auto place_table = [&](size_t room, int ubatch) {
+            auto device = std::make_shared<WidestChunkDevice>();
+            device->copying = true;
+            device->room = room;
+            device->set_threads(1);
+            infer::PlacementRequest request;
+            request.names = {"device"};
+            request.ubatch = ubatch;
+            return infer::plan_placement(views, {device}, request, infer::ModelOptions{}, candidates, false, size_t(12) << 20);
+        };
+        const auto on_device = [&](size_t room, int ubatch) {
+            try {
+                return place_table(room, ubatch).lookups == std::vector<S>{S::device};
+            } catch (const std::runtime_error&) {
+                return false;
+            }
+        };
+        // The least room that holds the table beside a chunk of 4096 rows, by bisection, since more room only adds to what the device holds.
+        size_t lo = size_t(1) << 20, room = size_t(1) << 30;
+        while (room - lo > (size_t(1) << 16)) {
+            const size_t mid = lo + (room - lo) / 2;
+            (on_device(mid, 4096) ? room : lo) = mid;
+        }
+        require(on_device(room, 4096) && !on_device(room, 8192), "no room holds a lookup table beside a chunk of 4096 rows and not beside one of 8192, so the case below proves nothing");
+        const infer::PlannedModel stepped = place_table(room, 0);
+        require(stepped.lookups == std::vector<S>{S::device} && stepped.ubatch == 4096 && stepped.lookup_why.size() == 1 &&
+                    stepped.lookup_why[0].find("at a chunk of 4096 rows, not 8192") != std::string::npos,
+                "a lookup table the widest chunk leaves no room went to the default chunk or its file before a narrower chunk, or did not say so");
+        cases += 2;
+    }
+    checked += 6 + cases;
+}
+
 // A load that cannot hold the model, or one KV block beside it, is refused as such, and experts on the CPU leave their bytes off the device.
 void kv_refused() {
     const auto weights = fixture();
@@ -4836,7 +4950,7 @@ int main() {
     try {
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
         std::vector<std::future<void>> waiting;
-        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_leaves_hot_experts, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
+        for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_leaves_hot_experts, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
         routed_cut_floor();

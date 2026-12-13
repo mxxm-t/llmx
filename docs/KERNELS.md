@@ -261,7 +261,7 @@ The integer types are those with 16-bit and 8-bit activation kernels: Q8_0, Q4_K
 
 ## Every other kernel
 
-An op's own kernel is the one it cannot do without; another build gives the same result and is picked by shape or by the card's numbers, whatever `--kernels` says.
+An op's own kernel is the one it cannot do without, and a shape the only kernel for the calls it takes; another build gives the same result and is picked by shape or by the card's numbers, whatever `--kernels` says, until a row of the kernel plan takes it.
 
 ### Adding, copying and scaling values
 
@@ -280,7 +280,7 @@ An op's own kernel is the one it cannot do without; another build gives the same
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_rms_norm_rows`<br>`llmx_layer_norm_rows`<br>`llmx_unit_rows`<br>`llmx_l2_clip`<br>`llmx_group_rms_norm`<br>`llmx_gated_rms_norm` | own | RMS norm, layer norm, unit length and norm clipping, for any width | all |
-| `llmx_rms_norm_{16,32}`<br>`llmx_tanh_norm_16` | build | widths of 16 or 32 values a thread | all |
+| `llmx_rms_norm_{16,32}`<br>`llmx_tanh_norm_16` | shape | widths of 16 or 32 values a thread | all |
 | `llmx_l2_clip_lanes` | build | many short heads share a block | all |
 | `llmx_normed_gate_mix{,_twin16,_twin8}`<br>`llmx_query_mix_norm` | build | the norm also mixes or gates its input, in one launch | all |
 
@@ -290,7 +290,8 @@ An op's own kernel is the one it cannot do without; another build gives the same
 |---|---|---|---|
 | `llmx_twin{16,8}{,_major}` | own | a row's values to 16-bit or 8-bit blocks (its twin), which the quantized products read; _major writes them in the prompt tile's order | all |
 | `llmx_twin_bf16` | own | a row's values to BF16 for the CUDA tensor cores | NVIDIA from sm_80 |
-| `llmx_silu_mul_twin{16,8}{,_major}`<br>`llmx_rms_norm_{16,32}_twin{16,8}{,_major}`<br>`llmx_rms_norm_row64_twin{16,8}{,_major}`<br>`llmx_tanh_norm_16_twin{16,8}` | build | the norm or SiLU that makes the values writes the blocks too, saving a launch | all |
+| `llmx_silu_mul_twin{16,8}{,_major}`<br>`llmx_rms_norm_{16,32}_twin{16,8}{,_major}`<br>`llmx_tanh_norm_16_twin{16,8}` | shape | the op's own build; it also writes the rounded copy the next product reads, with the bits of `llmx_twin` | all |
+| `llmx_rms_norm_row64_twin{16,8}{,_major}` | build | rows of at least four a compute unit, a 64-thread block a row | all |
 
 ### Matrix products
 
@@ -330,28 +331,35 @@ An op's own kernel is the one it cannot do without; another build gives the same
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_attention_chunk`<br>`llmx_attention_merge` | own | prompt attention for any head width, and the sum of a long history's parts | all |
-| `llmx_attention_tile{,256}{,_h}`<br>`llmx_attention_tile64` | build | prompt rows in tiles, 128-wide or 256-wide heads; _h reads an f16 cache, 64 is a vision encoder's | all; AMD gfx9 |
-| `llmx_attention_vec{,256}{,_major}`<br>`llmx_attention_vec_merge{,256}{,_major}` | build | one decode row a head, 128-wide or 256-wide heads; _major also writes the next product's integer blocks | all |
-| `llmx_attention_chunk_window`<br>`llmx_attention_vec{,256}_window` | build | caches whose model keeps only a window of positions | all |
-| `llmx_attention_gated256`<br>`llmx_attention_gated_merge256`<br>`llmx_attention_gated_shared256` | build | a gated layer's decode row in one launch; shared reads the keys once for several heads on a long history | all; AMD gfx9 |
+| `llmx_attention_tile{,256}`<br>`llmx_attention_tile64` | shape | prompt rows in tiles, 128-wide or 256-wide heads, 64 is a vision encoder's | all |
+| `llmx_attention_vec{,256}{,_major}`<br>`llmx_attention_vec_merge{,256}{,_major}` | shape | one decode row a head, 128-wide or 256-wide heads; _major also writes the next product's integer blocks | all |
+| `llmx_attention_chunk_window`<br>`llmx_attention_vec{,256}_window` | shape | caches whose model keeps only a window of positions | all |
+| `llmx_attention_gated256`<br>`llmx_attention_gated_merge256` | shape | a gated layer's decode row in one launch | all |
+| `llmx_attention_tile{,256}_h` | build | prompt rows in tiles over an f16 cache, staging its halves | AMD gfx9 |
+| `llmx_attention_gated_shared256` | build | the gated decode row that reads the keys once for several heads on a long history | AMD gfx9 |
 
 ### Attention with relative positions
 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_attention_rel_sink`<br>`llmx_rel_sink_store` | own | a row over a part of the keys, and the write of its results | all |
-| `llmx_attention_rel_lanes_g{3,4}` | build | decode rows, several parts of the keys a block; _g3 and _g4 by the query heads that share keys | all |
-| `llmx_attention_rel_tile{,_g3}` | build | prompt rows in tiles; _g3 where three query heads share keys | all |
-| `llmx_attention_terms_g1`<br>`llmx_attention_terms_g3{,_512}`<br>`llmx_attention_terms256_g1` | build | decode rows with extra score terms, by query heads that share keys, head width and block size | all |
+| `llmx_attention_rel_lanes_g{3,4}` | shape | decode rows, several parts of the keys a block; _g3 and _g4 by the query heads that share keys | all |
+| `llmx_attention_rel_tile` | shape | prompt rows in tiles | all |
+| `llmx_attention_terms_g1`<br>`llmx_attention_terms_g3`<br>`llmx_attention_terms256_g1` | shape | decode rows with extra score terms, by query heads that share keys and head width | all |
+| `llmx_attention_rel_tile_g3` | build | prompt rows in tiles where three query heads share keys | all |
+| `llmx_attention_terms_g3_512` | build | decode rows with extra score terms, three query heads in blocks of 512 threads | all |
 
 ### Sparse attention
 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_sparse_attention_chunk`<br>`llmx_sparse_attention_merge` | own | attention over the key blocks a row selected, and the sum of its parts | all |
-| `llmx_sparse_attention_vec{,256}`<br>`llmx_sparse_attention_vec_merge{,256}{,_gated}`<br>`llmx_sparse_attention_vec_g4`<br>`llmx_sparse_attention_vec256_g4`<br>`llmx_sparse_attention_vec256{,_g2,_g4,_g8}_phased` | build | one decode row a head; _g2, _g4 and _g8 where two, four or eight heads share keys, _phased where a split holds at most 256 selected tokens, _gated applies the output gate | all |
-| `llmx_sparse_scores_few{2,4,8,16,32}{,_terms}`<br>`llmx_sparse_values_few{2,4,8,16,16x2}{,_terms}` | build | a few rows, scores then values in two launches; the number is the heads a block and the card's units choose it, _terms where the model adds score terms | all |
-| `llmx_sparse_{scores,values}_tile{,32}{,_terms}` | build | 8 rows or more in tiles, 32 from larger calls | all |
+| `llmx_sparse_attention_vec{,256}`<br>`llmx_sparse_attention_vec_merge{,256}{,_gated}` | shape | one decode row a head; _gated applies the output gate | all |
+| `llmx_sparse_scores_few2{,_terms}`<br>`llmx_sparse_values_few2{,_terms}` | shape | a few rows, scores then values in two launches, two heads a block; _terms where the model adds score terms | all |
+| `llmx_sparse_{scores,values}_tile{,_terms}` | shape | 8 rows or more in tiles; _terms where the model adds score terms | all |
+| `llmx_sparse_attention_vec_g4`<br>`llmx_sparse_attention_vec256_g4`<br>`llmx_sparse_attention_vec256{,_g2,_g4,_g8}_phased` | build | one decode row a block of heads; _g2, _g4 and _g8 where two, four or eight heads share keys, _phased where a split holds at most 256 selected tokens | all |
+| `llmx_sparse_scores_few{4,8,16,32}{,_terms}`<br>`llmx_sparse_values_few{4,8,16,16x2}{,_terms}` | build | a few rows with more heads a block, which the card's units choose | all |
+| `llmx_sparse_{scores,values}_tile32{,_terms}` | build | tiles of up to 32 heads from larger calls | all |
 
 ### Indexed attention: choosing positions
 
@@ -365,8 +373,9 @@ An op's own kernel is the one it cannot do without; another build gives the same
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_gated_delta_rule` | own | the recurrent state's update and read | all |
+| `llmx_delta_step` | shape | the whole step, norms and gates included, in one launch | all |
 | `llmx_gated_delta_rule_short` | build | calls of a few rows | all |
-| `llmx_delta_step{,_split,_row}` | build | the whole step, norms and gates included, in one launch; split for several rows of one sequence, row for one row each of many | all; AMD gfx9 |
+| `llmx_delta_step{_split,_row}` | build | the whole step split for several rows of one sequence, or a row each of many | all; AMD gfx9 |
 
 ### Convolutions over past rows
 
@@ -395,7 +404,7 @@ An op's own kernel is the one it cannot do without; another build gives the same
 |---|---|---|---|
 | `llmx_mix_streams`<br>`llmx_inject_streams`<br>`llmx_hc_coeffs_collapse`<br>`llmx_hc_expand` | own | the streams' sum, inject, expand and coefficient steps on their own | all |
 | `llmx_hc_mix{,8}{,_q4_k,_q4_k16}` | build | the whole mix of one row, or of up to 8 rows, in one launch, by the mix matrices' type | all |
-| `llmx_hc_join_q4_k{,16}` | build | the mix with the pending add in its first blocks, Q4_K matrices | AMD gfx9 |
+| `llmx_hc_join_q4_k{,16}` | build | the mix with the pending add in its first blocks, Q4_K matrices | all |
 | `llmx_hc_entry{,_rows,_row}` | build | the mix that also takes a tensor group's sum: any rows, several rows, one row | all |
 
 ### Mixing rows by weights

@@ -15,19 +15,6 @@ import kernel_tables
 
 GUIDE = "docs/KERNELS.md"
 MARKER = "<!-- The tables below are written by tools/kernel_guide.py from the kernel tables; change those, then run it. -->"
-# The cards a kernel is compiled for, by the condition its definition stands under; a new condition needs its words here.
-CARDS = {
-    "assembled": "gfx906",
-    "defined(__gfx906__)": "gfx906",
-    "defined LLMX_DOT16": "gfx906",
-    "defined(__gfx906__) && defined(LLMX_DOT16)": "gfx906",
-    "GPU_WAVE == 64": "AMD gfx9",
-    "defined(__gfx1200__) || defined(__gfx1201__)": "gfx1200, gfx1201",
-    "GPU_DOT4": "AMD gfx9, NVIDIA",
-    "GPU_IMMA8": "NVIDIA",
-    "GPU_FLOAT_MMA": "NVIDIA from sm_80",
-    "defined(__CUDA_ARCH__)": "NVIDIA",
-}
 SPANS = ("rows", "nin", "nout", "cols", "weights", "outputs")
 
 
@@ -84,7 +71,7 @@ class Guide:
         found = []
         for n in names:
             for c in self.kernels.defined[n][1] or ("",):
-                word = CARDS[c] if c else "all"
+                word = kernel_tables.CARDS[c] if c else "all"
                 if word not in found:
                     found.append(word)
         return "; ".join(found) if len(found) > 1 or not found else found[0]
@@ -146,14 +133,14 @@ class Guide:
 
     def op_tables(self):
         out, k = ["## Every other kernel", "",
-                  "An op's own kernel is the one it cannot do without; another build gives the same result and is picked by shape or by the card's numbers, whatever `--kernels` says.", ""], self.kernels
-        lines = [(kind, l) for kind in ("base", "form") for l in k.ops[kind]]
+                  "An op's own kernel is the one it cannot do without, and a shape the only kernel for the calls it takes; another build gives the same result and is picked by shape or by the card's numbers, whatever `--kernels` says, until a row of the kernel plan takes it.", ""], self.kernels
+        lines = [(kind, l) for kind in ("base", "shape", "form") for l in k.ops[kind]]
         for op in dict.fromkeys(l[0] for _, l in lines):
             out += ["### " + op + (": other builds" if op in {n for n, _, _ in k.ops["family"]} else ""), "", "| Kernel | Kind | What it does, or when it is chosen | Cards |", "|---|---|---|---|"]
             for kind, (n, words, patterns) in lines:
                 if n == op:
                     names = [x for p in patterns for x in kernel_tables.names_of(p)]
-                    out.append("| %s | %s | %s | %s |" % ("<br>".join("`%s`" % p for p in patterns), {"base": "own", "form": "build"}[kind], words, self.cards(names)))
+                    out.append("| %s | %s | %s | %s |" % ("<br>".join("`%s`" % p for p in patterns), {"base": "own", "shape": "shape", "form": "build"}[kind], words, self.cards(names)))
             out.append("")
         return out
 

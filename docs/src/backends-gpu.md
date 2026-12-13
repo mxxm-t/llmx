@@ -157,8 +157,8 @@ A repack's choice waits on its buffer (`pending_rule`) for the pack, which may r
 The CLI prints the record a device in the `matrix-paths` line (`docs/CLI.md`), and the tests read it through the same call.
 A fallback is a set or fused op that would take a call and cannot: the set tile on a row-major twin or a weight too wide for its offsets, a hyper-connection mix whose grid is not resident, and a repack or a BF16 copy out of memory at load.
 Each predicate gives its kind to `fell_back`, the one owner, which builds and writes one stderr line the first time a backend meets the kind, naming the set or op, the tensor type and the reason, and counts every one; a device without a set and a shape a row leaves to the family by choice are no fallback and say nothing.
-Every kernel has an owner, which the `dead-code` component's `kernel` check holds (docs/TESTS.md): a row of the plan, a weight type's table (`kTypes`, `TwinKernels`), or a line of `tests/data/kernel_ops.txt`, which says in plain words what an op's own kernel does or when another build of it is picked by shape or device numbers.
-A faster kernel that only one card family has takes a row.
+Every kernel has an owner, which the `dead-code` component's `kernel` check holds (docs/TESTS.md): a row of the plan, a weight type's table (`kTypes`, `TwinKernels`), or a line of `tests/data/kernel_ops.txt`, which says in plain words what an op's own kernel does, which kernel is the only one for the calls it takes (`shape`), or when another build of it is picked by shape or device numbers (`form`).
+A faster kernel, and any kernel some cards do not build, takes a row; a `form` line is a finding of the check until a row takes its kernels, and `tests/data/known_findings.txt` names the step of the kernel plan that does.
 [KERNELS](../KERNELS.md) lists every kernel with when it is chosen, written from the same tables by `tools/kernel_guide.py`.
 The type families' own guards stay with them: a family kernel that does not read a repacked matrix's layout throws (`bytes`, `tile8_of`, `rows_launch`, `tile`).
 

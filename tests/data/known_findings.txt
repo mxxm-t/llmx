@@ -43,6 +43,48 @@ test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_may_flush_float32 | 
 test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_row_reads_float | 1 | the row plan rule for a row reading F32 activations, which backend-vulkan feeds its reference by (fed); goes only with that check
 test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_abort_tagged | 1 | has a test's gated collective abort its next batch of tagged sums as a receiver's timeout does, which backend-vulkan's collective check needs to reach the abort and its fallback to fences; goes only with that check
 
+# Kernels the backend's code picks outside the kernel plan: a form line of tests/data/kernel_ops.txt each, or a base line naming a kernel only some cards build, until the step of the kernel plan follow-ups the line names gives them a row (review item numbers, or the PR).
+kernel | tests/data/kernel_ops.txt | llmx_twin_bf16 | 1 | kernel plan follow-ups, F7e (items 13, 14): the BF16 rounding of a row for the tensor cores, which only NVIDIA from sm_80 builds, as a base line; it goes into the BF16 column rows with the products that read it
+kernel | tests/data/kernel_ops.txt | llmx_l2_clip_lanes | 1 | kernel plan follow-ups, F7c-2 (item 17): the norm clip with many short heads a block, picked by head width and blocks against the compute units
+kernel | tests/data/kernel_ops.txt | llmx_normed_gate_mix{,_twin16,_twin8} | 1 | kernel plan follow-ups, F7d (items 32, 33): the norm with the gate mix, and the query mix with its norm, in one launch
+kernel | tests/data/kernel_ops.txt | llmx_rms_norm_row64_twin{16,8}{,_major} | 1 | kernel plan follow-ups, F7c-2 (item 16): the twin-writing norm a 64-thread block a row, picked from four rows a compute unit
+kernel | tests/data/kernel_ops.txt | llmx_matmul_group_f32 | 1 | kernel plan follow-ups, F7d (item 35): up to three F32 matrices of one row in one launch, which dense_group's rows take
+kernel | tests/data/kernel_ops.txt | llmx_matmul_normed_f32 | 1 | kernel plan follow-ups, F7d (item 34): the norm and an F32 product of one row in one launch
+kernel | tests/data/kernel_ops.txt | llmx_f32_tile_mix | 1 | kernel plan follow-ups, F7d (item 36): the gated mix formed as an F32 prompt tile loads its input
+kernel | tests/data/kernel_ops.txt | llmx_bf16_cols1{,_half} | 1 | kernel plan follow-ups, F7e (items 13, 14): the BF16 tensor-core column builds and their half and wide forms, picked by input rows and blocks a unit
+kernel | tests/data/kernel_ops.txt | llmx_q8_0_half8_1{p,r2,s1,r2s1,r2s4} | 1 | kernel plan follow-ups, F7a (item 1): the one-row 8-bit Q8_0 builds picked by blocks, wave and the profile's row bounds
+kernel | tests/data/kernel_ops.txt | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9} | 1 | kernel plan follow-ups, F7a (item 2): the held one-row 8-bit Q8_0 builds, picked by spans of blocks
+kernel | tests/data/kernel_ops.txt | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w} | 1 | kernel plan follow-ups, F7a (item 3): the held builds that also send or take a tensor group's sum
+kernel | tests/data/kernel_ops.txt | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,list} | 1 | kernel plan follow-ups, F7a (item 3): the held builds for two calls or a list in one launch
+kernel | tests/data/kernel_ops.txt | llmx_q8_0_half8_{11,12,13,14,15} | 1 | kernel plan follow-ups, F7a (item 4): the 9 to 15 row 8-bit Q8_0 builds in place of the 16-column one
+kernel | tests/data/kernel_ops.txt | llmx_q8_0_rows16_1_walk{2,3,5} | 1 | kernel plan follow-ups, F7a (item 5): the one-row 16-bit Q8_0 walks, picked by passes and waves a unit
+kernel | tests/data/kernel_ops.txt | llmx_q8_0_rows16_1_pair | 1 | kernel plan follow-ups, F7a (item 6): two one-row 16-bit Q8_0 calls in one launch
+kernel | tests/data/kernel_ops.txt | llmx_q8_0_rows{16,8}_1_conv | 1 | kernel plan follow-ups, F7b (item 9): the one-row Q8_0 product with the ring convolution after it
+kernel | tests/data/kernel_ops.txt | llmx_mxfp4_quad_rows8_1 | 1 | kernel plan follow-ups, F7a (item 7): the MXFP4 rows four a wave, dense and through experts
+kernel | tests/data/kernel_ops.txt | llmx_norm_rope_kv | 1 | kernel plan follow-ups, F7d (item 38): the norm and rotary position with the cache write in one launch
+kernel | tests/data/kernel_ops.txt | llmx_attention_tile{,256}_h | 1 | kernel plan follow-ups, F7c-1 (PR 1090): the prompt tiles that stage an f16 cache's halves, which only a wave of 64 builds
+kernel | tests/data/kernel_ops.txt | llmx_attention_gated_shared256 | 1 | kernel plan follow-ups, F7c-2 (item 21): the gated decode row that reads keys once for several heads, which only a wave of 64 builds
+kernel | tests/data/kernel_ops.txt | llmx_attention_rel_tile_g3 | 1 | kernel plan follow-ups, F7c-1: the relative-position prompt tile of three query heads a key head, whose sums differ from rel_tile's, so it waits for a row of another order
+kernel | tests/data/kernel_ops.txt | llmx_attention_terms_g3_512 | 1 | kernel plan follow-ups, F7c-1 (item 41): the score-terms decode row of three query heads in blocks of 512 threads
+kernel | tests/data/kernel_ops.txt | llmx_sparse_attention_vec_g4 | 1 | kernel plan follow-ups, F7c-1 (item 22): the sparse decode builds of more heads a block and the phased ones
+kernel | tests/data/kernel_ops.txt | llmx_sparse_scores_few{4,8,16,32}{,_terms} | 1 | kernel plan follow-ups, F7c-1 (item 23): the sparse few-row builds of more heads a block, picked from the units
+kernel | tests/data/kernel_ops.txt | llmx_sparse_{scores,values}_tile32{,_terms} | 1 | kernel plan follow-ups, F7c-1 (item 23): the sparse tiles of up to 32 heads
+kernel | tests/data/kernel_ops.txt | llmx_kv_index_scores_tile | 1 | kernel plan follow-ups, F7c-1 (items 24, 25): the index score tile and the wide selection
+kernel | tests/data/kernel_ops.txt | llmx_gated_delta_rule_short | 1 | kernel plan follow-ups, F7c-2 (item 19): the delta rule for calls of a few rows
+kernel | tests/data/kernel_ops.txt | llmx_delta_step{_split,_row} | 1 | kernel plan follow-ups, F7c-2 (item 20): the delta step split for one sequence's rows, or a row each, which only a wave of 64 builds
+kernel | tests/data/kernel_ops.txt | llmx_conv_ring_parts | 1 | kernel plan follow-ups, F7d (item 39): the ring split by rows, or joined with the sum or the mix
+kernel | tests/data/kernel_ops.txt | llmx_moe_combine4 | 1 | kernel plan follow-ups, F7b (items 26, 27): the combine four values a thread and the router with its norm in one launch
+kernel | tests/data/kernel_ops.txt | llmx_q8_0_routed16_walk{2,3,5} | 1 | kernel plan follow-ups, F7b (item 5): the 16-bit Q8_0 expert walks
+kernel | tests/data/kernel_ops.txt | llmx_q8_0_routed16_walk{2,3,5}_add{,_conv} | 1 | kernel plan follow-ups, F7b (item 10): the expert walks that also add, or add and run the ring convolution
+kernel | tests/data/kernel_ops.txt | llmx_q8_0_routed16_walk{3,5}_glu | 1 | kernel plan follow-ups, F7b (item 11): the gate and up expert walks with their activation
+kernel | tests/data/kernel_ops.txt | llmx_q8_0_routed_half8s1 | 1 | kernel plan follow-ups, F7b (item 12): the 8-bit Q8_0 experts with short rows
+kernel | tests/data/kernel_ops.txt | llmx_expert_look | 1 | kernel plan follow-ups, F7b (item 28): one generated row whose experts are all in slots
+kernel | tests/data/kernel_ops.txt | llmx_hc_mix{,8}{,_q4_k,_q4_k16} | 1 | kernel plan follow-ups, F7d (item 29): the whole hyper-connection mix in one launch
+kernel | tests/data/kernel_ops.txt | llmx_hc_join_q4_k{,16} | 1 | kernel plan follow-ups, F7d (item 30): the mix with the pending add, Q4_K matrices
+kernel | tests/data/kernel_ops.txt | llmx_hc_entry{,_rows,_row} | 1 | kernel plan follow-ups, F7d (item 31): the mix that also takes a tensor group's sum
+kernel | tests/data/kernel_ops.txt | llmx_query_mix4 | 1 | kernel plan follow-ups, F7c-2 (item 18): the query mix of at most four items, or one launch a row count
+kernel | tests/data/kernel_ops.txt | llmx_group_sum_norm{16,8} | 1 | kernel plan follow-ups, F7d (item 40): the group's sum with the next norm in one launch
+
 # Functions only test executables keep, from the linked build (tests/dead_code.py --linked, in the Vulkan job).
 linked-test-only | src/backends/cpu/cpu_backend.hpp | backend::CpuKVStorage::k(unsigned long, int) const | 1 | the const read of a key block, which kv-cache takes on a storage it holds const; product code holds its storage mutable
 linked-test-only | src/backends/cpu/cpu_backend.hpp | backend::CpuKVStorage::kraw(unsigned long, int) const | 1 | what the const k reads through; goes with it

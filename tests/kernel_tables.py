@@ -55,12 +55,12 @@ def expand(text, macros, depth=0):
 
 
 def defined_kernels(code):
-    """The kernels one device source defines, each with the conditions its definition stands under; both arms of a condition count."""
-    macros, kernels, stack, chunk = {}, {}, [], []
+    """The kernels one device source defines, each with the conditions its definition stands under; a kernel every arm of a condition with an #else defines stands outside it."""
+    macros, found, stack, chunk, arms = {}, {}, [], [], []
 
     def flush():
         for name in KERNEL.findall(expand("\n".join(chunk), macros)):
-            kernels.setdefault(name, tuple(stack))
+            found.setdefault(name, []).append(tuple(stack))
         del chunk[:]
 
     for line in re.sub(r"\\\r?\n", " ", code).split("\n"):
@@ -77,12 +77,28 @@ def defined_kernels(code):
         elif word in ("if", "ifdef", "ifndef", "elif", "else", "endif"):
             flush()
             if word.startswith("if"):
-                stack.append({"if": "", "ifdef": "defined ", "ifndef": "not defined "}[word] + rest)
+                arms.append([1, False])
+                stack.append(({"if": "", "ifdef": "defined ", "ifndef": "not defined "}[word] + rest, len(arms) - 1, 0))
             elif word == "endif":
                 stack.pop()
             else:
-                stack[-1] = rest if word == "elif" else "not (%s)" % stack[-1]
+                cond, group, arm = stack[-1]
+                arms[group][0] += 1
+                arms[group][1] |= word == "else"
+                stack[-1] = (rest if word == "elif" else "not (%s)" % cond, group, arm + 1)
     flush()
+    kernels = {}
+    for name, places in found.items():
+        while True:
+            seen = collections.defaultdict(set)
+            for p in places:
+                if p:
+                    seen[p[:-1], p[-1][1]].add(p[-1][2])
+            whole = [k for k, got in seen.items() if arms[k[1]][1] and len(got) == arms[k[1]][0]]
+            if not whole:
+                break
+            places = [p[:-1] if p and (p[:-1], p[-1][1]) in whole else p for p in places]
+        kernels[name] = tuple(c for c, _, _ in min(places, key=len))
     return kernels
 
 
@@ -183,7 +199,7 @@ class Tables:
         return found
 
 
-OPS_KINDS = ("base", "form", "family", "op", "pick", "rule", "flag")
+OPS_KINDS = ("base", "shape", "form", "family", "op", "pick", "rule", "flag")
 
 
 def names_of(pattern):
@@ -232,8 +248,19 @@ def all_defined(texts):
     return out
 
 
-# The conditions that leave a kernel to gfx906 alone: its target macro, the 16-bit dot's module and the assembler's target.
-ONE_CARD = {"defined(__gfx906__)", "defined LLMX_DOT16", "defined(__gfx906__) && defined(LLMX_DOT16)", "assembled"}
+# The cards a kernel is built for, by the condition its definition stands under; a kernel under any of them is built for fewer than all targets, and a new condition needs its words here.
+CARDS = {
+    "assembled": "gfx906",
+    "defined(__gfx906__)": "gfx906",
+    "defined LLMX_DOT16": "gfx906",
+    "defined(__gfx906__) && defined(LLMX_DOT16)": "gfx906",
+    "GPU_WAVE == 64": "AMD gfx9",
+    "defined(__gfx1200__) || defined(__gfx1201__)": "gfx1200, gfx1201",
+    "GPU_DOT4": "AMD gfx9, NVIDIA",
+    "GPU_IMMA8": "NVIDIA",
+    "GPU_FLOAT_MMA": "NVIDIA from sm_80",
+    "defined(__CUDA_ARCH__)": "NVIDIA",
+}
 
 
 class Kernels:
@@ -260,17 +287,21 @@ class Kernels:
         for n in t.names:
             if n not in self.defined:
                 out.append((CORE, n, "kKernelNames names it and no device source defines it"))
+        for n, (path, conds) in self.defined.items():
+            out += [(path, "%s %s" % (n, c), "a condition the CARDS table has no cards for") for c in conds if c not in CARDS]
         listed = {}
-        for kind in ("base", "form"):
+        for kind in ("base", "shape", "form"):
             for op, _, patterns in self.ops[kind]:
+                if kind == "form":
+                    out.append((OPS, patterns[0], "a form line: a kernel the backend's code picks outside the kernel plan, which takes a row of it"))
                 for n in (n for p in patterns for n in names_of(p)):
                     listed[n] = kind
                     if n not in t.names:
                         out.append((OPS, n, "a %s line names it and kKernelNames does not" % kind))
                     elif n in self.row_owned or n in self.family_owned:
                         out.append((OPS, n, "a %s line names it and a plan row or a type family owns it" % kind))
-                    elif ONE_CARD & set(self.defined.get(n, ("", ()))[1]):
-                        out.append((OPS, n, "a %s line names a kernel only gfx906 has, which takes a row of the kernel plan" % kind))
+                    elif kind != "form" and self.defined.get(n, ("", ()))[1]:
+                        out.append((OPS, n, "a %s line names a kernel only some cards build (%s), which takes a row of the kernel plan" % (kind, "; ".join(CARDS.get(c, c) for c in self.defined[n][1]))))
         for n in t.names:
             if n not in listed and n not in self.row_owned and n not in self.family_owned:
                 out.append((CORE, n, "no plan row, type family or base op owns it: a faster kernel takes a row of the kernel plan, an op's own kernel a line of " + OPS))

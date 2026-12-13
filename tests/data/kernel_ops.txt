@@ -2,11 +2,12 @@
 # kind | name | words | kernels; {a,b} in a kernel's name stands for each alternative, an empty one included, and <t> for a weight type.
 #
 # base    an op's own kernel, without which the op has none, with what it does.
-# form    another kernel of the op with the same results, picked in the backend's code by shape or device numbers, with when.
+# shape   the only kernel for the calls it takes, picked by what the call is (a head width, a cache type, the --dtype a twin is written in), with when.
+# form    another kernel of the op with the same results, picked in the backend's code by shape or device numbers outside the kernel plan, with when; the `kernel` check fails each line until a row takes its kernels, and tests/data/known_findings.txt lists each with the step of the kernel plan that does.
 # family  a kernel each weight type's table names (kTypes, TwinKernels), with when; <t> is the type.
 # op, pick, rule, flag   the words of the kernel plan's ops (with what a row's spans measure), picks, further rules and call flags.
 #
-# A new kernel that replaces a generic one for speed is a row of the kernel plan (docs/src/backends-gpu.md, Kernel selection), not a `form` line here.
+# A new kernel that replaces a generic one for speed, or one some cards do not build, is a row of the kernel plan (docs/src/backends-gpu.md, Kernel selection), not a `shape` or `form` line here.
 
 op | rows_place | Matrix product of one decode row | nin=input width, nout=output width, weights=matrix values
 op | rows_staged | Matrix product of exact (unquantized) weights, several rows | rows=input rows, nin=input width, nout=output width, outputs=outputs times rows
@@ -102,12 +103,13 @@ family | MoE step in three launches | the same two at 16-bit activations | llmx_
 base | Adding, copying and scaling values | adds one buffer to another, copies bytes, copies or adds rows, adds a bias | llmx_add llmx_copy llmx_copy_rows llmx_add_bias
 base | Activation functions and gates | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap and tanh gates | llmx_silu_mul llmx_gelu llmx_sigmoid_mul llmx_silu_scaled llmx_softcap llmx_tanh_gate_mix llmx_tanh_gate_add llmx_sigmoid_gate_rows
 base | Norms | RMS norm, layer norm, unit length and norm clipping, for any width | llmx_rms_norm_rows llmx_layer_norm_rows llmx_unit_rows llmx_l2_clip llmx_group_rms_norm llmx_gated_rms_norm
-form | Norms | widths of 16 or 32 values a thread | llmx_rms_norm_{16,32} llmx_tanh_norm_16
+shape | Norms | widths of 16 or 32 values a thread | llmx_rms_norm_{16,32} llmx_tanh_norm_16
 form | Norms | many short heads share a block | llmx_l2_clip_lanes
 form | Norms | the norm also mixes or gates its input, in one launch | llmx_normed_gate_mix{,_twin16,_twin8} llmx_query_mix_norm
 base | Rounding activations to integer blocks | a row's values to 16-bit or 8-bit blocks (its twin), which the quantized products read; _major writes them in the prompt tile's order | llmx_twin{16,8}{,_major}
 base | Rounding activations to integer blocks | a row's values to BF16 for the CUDA tensor cores | llmx_twin_bf16
-form | Rounding activations to integer blocks | the norm or SiLU that makes the values writes the blocks too, saving a launch | llmx_silu_mul_twin{16,8}{,_major} llmx_rms_norm_{16,32}_twin{16,8}{,_major} llmx_rms_norm_row64_twin{16,8}{,_major} llmx_tanh_norm_16_twin{16,8}
+shape | Rounding activations to integer blocks | the op's own build; it also writes the rounded copy the next product reads, with the bits of `llmx_twin` | llmx_silu_mul_twin{16,8}{,_major} llmx_rms_norm_{16,32}_twin{16,8}{,_major} llmx_tanh_norm_16_twin{16,8}
+form | Rounding activations to integer blocks | rows of at least four a compute unit, a 64-thread block a row | llmx_rms_norm_row64_twin{16,8}{,_major}
 base | Matrix products | adds the parts of a prompt product that was split along its width | llmx_tile_reduce
 base | Matrix products | scores given token ids against the output matrix | llmx_matmul_at_ids
 form | Matrix products | up to three F32 matrices that read one row | llmx_matmul_group_f32
@@ -127,23 +129,31 @@ base | Rotary positions | norm and rotary position of heads, with the variants a
 form | Rotary positions | the same with the write into the cache, in one launch | llmx_norm_rope_kv llmx_norm_rope_kv_aux
 base | KV cache | writes keys and values into the cache in its type; pools and packs the index rows beside them | llmx_kv_write llmx_pool_write llmx_compress_pool llmx_model_format_qdq
 base | Attention | prompt attention for any head width, and the sum of a long history's parts | llmx_attention_chunk llmx_attention_merge
-form | Attention | prompt rows in tiles, 128-wide or 256-wide heads; _h reads an f16 cache, 64 is a vision encoder's | llmx_attention_tile{,256}{,_h} llmx_attention_tile64
-form | Attention | one decode row a head, 128-wide or 256-wide heads; _major also writes the next product's integer blocks | llmx_attention_vec{,256}{,_major} llmx_attention_vec_merge{,256}{,_major}
-form | Attention | caches whose model keeps only a window of positions | llmx_attention_chunk_window llmx_attention_vec{,256}_window
-form | Attention | a gated layer's decode row in one launch; shared reads the keys once for several heads on a long history | llmx_attention_gated256 llmx_attention_gated_merge256 llmx_attention_gated_shared256
+shape | Attention | prompt rows in tiles, 128-wide or 256-wide heads, 64 is a vision encoder's | llmx_attention_tile{,256} llmx_attention_tile64
+form | Attention | prompt rows in tiles over an f16 cache, staging its halves | llmx_attention_tile{,256}_h
+shape | Attention | one decode row a head, 128-wide or 256-wide heads; _major also writes the next product's integer blocks | llmx_attention_vec{,256}{,_major} llmx_attention_vec_merge{,256}{,_major}
+shape | Attention | caches whose model keeps only a window of positions | llmx_attention_chunk_window llmx_attention_vec{,256}_window
+shape | Attention | a gated layer's decode row in one launch | llmx_attention_gated256 llmx_attention_gated_merge256
+form | Attention | the gated decode row that reads the keys once for several heads on a long history | llmx_attention_gated_shared256
 base | Attention with relative positions | a row over a part of the keys, and the write of its results | llmx_attention_rel_sink llmx_rel_sink_store
-form | Attention with relative positions | decode rows, several parts of the keys a block; _g3 and _g4 by the query heads that share keys | llmx_attention_rel_lanes_g{3,4}
-form | Attention with relative positions | prompt rows in tiles; _g3 where three query heads share keys | llmx_attention_rel_tile{,_g3}
-form | Attention with relative positions | decode rows with extra score terms, by query heads that share keys, head width and block size | llmx_attention_terms_g1 llmx_attention_terms_g3{,_512} llmx_attention_terms256_g1
+shape | Attention with relative positions | decode rows, several parts of the keys a block; _g3 and _g4 by the query heads that share keys | llmx_attention_rel_lanes_g{3,4}
+shape | Attention with relative positions | prompt rows in tiles | llmx_attention_rel_tile
+form | Attention with relative positions | prompt rows in tiles where three query heads share keys | llmx_attention_rel_tile_g3
+shape | Attention with relative positions | decode rows with extra score terms, by query heads that share keys and head width | llmx_attention_terms_g1 llmx_attention_terms_g3 llmx_attention_terms256_g1
+form | Attention with relative positions | decode rows with extra score terms, three query heads in blocks of 512 threads | llmx_attention_terms_g3_512
 base | Sparse attention | attention over the key blocks a row selected, and the sum of its parts | llmx_sparse_attention_chunk llmx_sparse_attention_merge
-form | Sparse attention | one decode row a head; _g2, _g4 and _g8 where two, four or eight heads share keys, _phased where a split holds at most 256 selected tokens, _gated applies the output gate | llmx_sparse_attention_vec{,256} llmx_sparse_attention_vec_merge{,256}{,_gated} llmx_sparse_attention_vec_g4 llmx_sparse_attention_vec256_g4 llmx_sparse_attention_vec256{,_g2,_g4,_g8}_phased
-form | Sparse attention | a few rows, scores then values in two launches; the number is the heads a block and the card's units choose it, _terms where the model adds score terms | llmx_sparse_scores_few{2,4,8,16,32}{,_terms} llmx_sparse_values_few{2,4,8,16,16x2}{,_terms}
-form | Sparse attention | 8 rows or more in tiles, 32 from larger calls | llmx_sparse_{scores,values}_tile{,32}{,_terms}
+shape | Sparse attention | one decode row a head; _gated applies the output gate | llmx_sparse_attention_vec{,256} llmx_sparse_attention_vec_merge{,256}{,_gated}
+form | Sparse attention | one decode row a block of heads; _g2, _g4 and _g8 where two, four or eight heads share keys, _phased where a split holds at most 256 selected tokens | llmx_sparse_attention_vec_g4 llmx_sparse_attention_vec256_g4 llmx_sparse_attention_vec256{,_g2,_g4,_g8}_phased
+shape | Sparse attention | a few rows, scores then values in two launches, two heads a block; _terms where the model adds score terms | llmx_sparse_scores_few2{,_terms} llmx_sparse_values_few2{,_terms}
+form | Sparse attention | a few rows with more heads a block, which the card's units choose | llmx_sparse_scores_few{4,8,16,32}{,_terms} llmx_sparse_values_few{4,8,16,16x2}{,_terms}
+shape | Sparse attention | 8 rows or more in tiles; _terms where the model adds score terms | llmx_sparse_{scores,values}_tile{,_terms}
+form | Sparse attention | tiles of up to 32 heads from larger calls | llmx_sparse_{scores,values}_tile32{,_terms}
 base | Indexed attention: choosing positions | pools the index, scores its groups for a row and picks the best ones | llmx_kv_index_pool llmx_kv_index_scores llmx_kv_index_select llmx_kv_index_all llmx_indexer_scores llmx_raw_index_scores llmx_topk_rows
 form | Indexed attention: choosing positions | prompt rows score in tiles, and long histories select with a wider block | llmx_kv_index_scores_tile llmx_kv_index_select_wide
 base | Linear attention (gated delta) | the recurrent state's update and read | llmx_gated_delta_rule
 form | Linear attention (gated delta) | calls of a few rows | llmx_gated_delta_rule_short
-form | Linear attention (gated delta) | the whole step, norms and gates included, in one launch; split for several rows of one sequence, row for one row each of many | llmx_delta_step{,_split,_row}
+shape | Linear attention (gated delta) | the whole step, norms and gates included, in one launch | llmx_delta_step
+form | Linear attention (gated delta) | the whole step split for several rows of one sequence, or a row each of many | llmx_delta_step{_split,_row}
 base | Convolutions over past rows | causal convolutions with SiLU, dilated ones and the ring that holds past rows | llmx_causal_conv_silu llmx_dilated_conv_silu_add llmx_conv_ring
 form | Convolutions over past rows | the ring split by rows, or joined with the sum or the mix beside it | llmx_conv_ring_parts llmx_conv_ring_sum llmx_conv_ring_mix4
 base | MoE: routing and combining | picks each row's experts, groups rows by expert and adds the picked experts' results | llmx_moe_route llmx_moe_group llmx_moe_combine llmx_route_biased

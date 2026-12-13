@@ -1,5 +1,15 @@
 # llmx - Development Status
 
+## Kernel plan follow-ups, F6: the kernel check reads every build guard (2026-12-13, branch test/kernel-check-every-guard on F5 (PR 1109, 145e15253) on stack 1 (head 810e1ed15))
+
+- **Goal:** the dead-code component's `kernel` check knows every condition a kernel is built under, not only the four gfx906 spellings, and fails each kernel the backend's code picks outside the kernel plan (review section 6, F6).
+- **Done:** layer tests and tools, owner the kernel tables (`tests/kernel_tables.py`), which now hold the `CARDS` table `tools/kernel_guide.py` reads.
+  A kernel under any condition of `CARDS` is built for fewer than all targets, and a `base` or `shape` line naming one is a finding; a kernel every arm of a condition with an `#else` defines counts as built for every card, as `llmx_attention_tile64` is, and a condition `CARDS` has no cards for is a finding.
+  `tests/data/kernel_ops.txt` splits its `form` lines into `shape`, the only kernel for the calls it takes (a head width, a cache type, a twin's width), and `form`, a kernel picked outside the plan; the check fails every `form` line, and `tests/data/known_findings.txt` lists today's 40, and `llmx_twin_bf16`'s base line, each with the step of the kernel plan follow-ups (F7a to F7e, or PR 1090 for F7c-1) that gives it a row.
+  `docs/KERNELS.md` is written again: the vision encoder's tile and two others are built for every card, and the other kernels' table shows the shape lines.
+- **Checked:** the test commit fails dead-code's self-test on the base with the three new planted faults (a wave-64 kernel on a base line, a gfx12 kernel, a form line); docs and dead-code pass on this head.
+- **Left:** the stack it lands with; each F7 step removes its lines from `known_findings.txt` as it moves the kernels into rows.
+- **Gotchas:** PR 1090 (F7c-1) changes the same attention and sparse lines of `kernel_ops.txt`; whichever lands second drops the `form` lines and their `known_findings.txt` lines that the other turned into rows.
 ## Fast prompt KV index selection (2026-12-13, branch perf/kv-index-select-prompt on main 858d19dc2; landed with land-20261214 by fast-forward)
 
 - **Goal.** Eliminate prompt KV index-selection overhead on sparse-attention Qwen4-35B-A3B prompts without changing selection order or spilling registers.

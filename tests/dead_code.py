@@ -1508,7 +1508,7 @@ def python_nested_self_test():
 
 
 def self_test(texts, found, listed):
-    """The planted faults: a dead function, one after a function with a braced default argument, a function only tests call, an unused value of an enum a template parameter shares a name with, a macro never used, an override nothing calls, one declared over several lines and one with a braced default argument, an unreached shader, a kernel only a wave of 64 or the gfx12 cards build on a base line, a form line, a flag whose value only the help prints, a flag parsed and dropped, an unreached Python function, an option only another module's namespace reads, an unbuilt test source a record names, a test object under a path holding src/, and a stale list entry.
+    """The planted faults: a dead function, one after a function with a braced default argument, a function only tests call, an unused value of an enum a template parameter shares a name with, a macro never used, an override nothing calls, one declared over several lines and one with a braced default argument, an unreached shader, a kernel only a wave of 64 builds on a base line and one only the gfx12 cards build on a shape line, a form line, a flag whose value only the help prints, a flag parsed and dropped, an unreached Python function, an option only another module's namespace reads, an unbuilt test source a record names, a test object under a path holding src/, and a stale list entry.
     The faults one check reports share a copy of the tree, so each check runs once."""
     # The planted flags go before the --ignore-eos branch, found by its comparison whatever the parser names its spelling.
     anchor = re.search(r'else if \(\w+ == "--ignore-eos"\)', texts[MAIN])
@@ -1533,7 +1533,7 @@ def self_test(texts, found, listed):
     guards = texts[kernel_tables.CORE].replace("kKernels };", "kPlanted, kPlantedGfx12, kKernels };", 1)
     names_end = guards.index("}", guards.index("kKernelNames[kKernels] = {"))
     guards = guards[:names_end] + ', "llmx_planted", "llmx_planted_gfx12"' + guards[names_end:]
-    guard_ops = kernel_tables.source(texts, kernel_tables.OPS) + "base | Planted | wave 64 | llmx_planted\nbase | Planted gfx12 | gfx12 | llmx_planted_gfx12\n"
+    guard_ops = kernel_tables.source(texts, kernel_tables.OPS) + "base | Planted | wave 64 | llmx_planted\nshape | Planted gfx12 | gfx12 | llmx_planted_gfx12\n"
     guard_kernels = ('\n#if GPU_WAVE == 64\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n#endif\n'
                      '#if defined(__gfx1200__) || defined(__gfx1201__)\nextern "C" __global__ void llmx_planted_gfx12(float* x) { x[0] = 0; }\n#endif\n')
     cases = [
@@ -1577,7 +1577,7 @@ def self_test(texts, found, listed):
             ("a kernel only gfx906 has in a form line", ("kernel", kernel_tables.OPS, "llmx_planted"))]),
         (kernel_findings, plant(dict(texts, **{kernel_tables.CORE: guards, kernel_tables.OPS: guard_ops}), kernel_tables.DEVICE_DIR + "f32.gpu", None, guard_kernels), [
             ("a kernel only a wave of 64 builds in a base line", ("kernel", kernel_tables.OPS, "llmx_planted")),
-            ("a kernel only the gfx12 cards build in a base line", ("kernel", kernel_tables.OPS, "llmx_planted_gfx12"))]),
+            ("a kernel only the gfx12 cards build in a shape line", ("kernel", kernel_tables.OPS, "llmx_planted_gfx12"))]),
         (kernel_findings, plant(dict(texts, **{kernel_tables.CORE: core, kernel_tables.OPS: kernel_tables.source(texts, kernel_tables.OPS) + "form | Planted | every card's | llmx_planted\n"}),
                                 kernel_tables.DEVICE_DIR + "f32.gpu", None, '\nextern "C" __global__ void llmx_planted(float* x) { x[0] = 0; }\n'), [
             ("a form line, a kernel picked outside the kernel plan", ("kernel", kernel_tables.OPS, "llmx_planted"))]),

@@ -2197,11 +2197,8 @@ void mapped_experts_fit() {
     checked += 3;
 }
 
-// A server's automatic KV budget beside experts in host memory leaves a routing profile's hot experts their slots and takes the rest, never below its requests' share.
-// Four routed layers of 64 experts of 96 KiB, 16 of which hold 99.4% of a layer's picks; a KV token takes 64 bytes over the layers at f16.
-void kv_auto_leaves_hot_experts() {
-    const size_t layers = 4, experts = 64, hot = 16, context = size_t(1) << 17, MiB = size_t(1) << 20, stack = experts * (size_t(32) << 10);
-    gguf::GGUFModel file = tiny_qwen_moe((int)layers, context, true);
+// Gives a tiny routed model `experts` experts a layer, their stacks and routers zeros at the file's end.
+void set_experts(gguf::GGUFModel& file, size_t experts) {
     for (auto& [key, value] : file.kv)
         if (key == "qwen3moe.expert_count") value.u = experts;
     for (size_t i = 0; i < file.tensors.size(); ++i) {
@@ -2213,6 +2210,14 @@ void kv_auto_leaves_hot_experts() {
         file.offsets[i] = file.blob.size();
         file.blob.resize(file.blob.size() + count * sizeof(float));
     }
+}
+
+// A server's automatic KV budget beside experts in host memory leaves a routing profile's hot experts their slots and takes the rest, never below its requests' share.
+// Four routed layers of 64 experts of 96 KiB, 16 of which hold 99.4% of a layer's picks; a KV token takes 64 bytes over the layers at f16.
+void kv_auto_leaves_hot_experts() {
+    const size_t layers = 4, experts = 64, hot = 16, context = size_t(1) << 17, MiB = size_t(1) << 20, stack = experts * (size_t(32) << 10);
+    gguf::GGUFModel file = tiny_qwen_moe((int)layers, context, true);
+    set_experts(file, experts);
     infer::ModelWeights weights = infer::gguf_weights(file);
     for (infer::TensorView& t : weights.tensors)
         if (t.name.find("_exps") != std::string::npos) t.bytes = stack;
@@ -3318,6 +3323,25 @@ void host_ffn_balances_on_card() {
     const infer::LayerSplit sp_all = infer::split_layers(fp_all, budgets, 4);
     const std::string sam = "host_ffn_balances_on_card: split_layers --cpu-moe expected 4/4/4/4 busiest 4, got " + sp_all.counts() + " busiest " + std::to_string(sp_all.busiest());
     require(sp_all.counts() == "4/4/4/4" && sp_all.busiest() == 4, sam.c_str());
+    // Experts in device slots (--expert-cache, a routing profile) run on their layer's device, so every layer counts, however many bytes the last device holds beside its layers: less memory, or a drafter of four layers' bytes beside the head.
+    for (const int cpu_moe : {-1, 4})
+        for (const bool drafter : {false, true}) {
+            infer::PlacementRequest cached;
+            cached.cpu_moe = cpu_moe;
+            cached.expert_cache = size_t(1) << 28;
+            infer::Footprint fp = infer::fit_footprint(views, plan, infer::ModelOptions{}, cached);
+            std::vector<infer::DeviceBudget> uneven = budgets;
+            if (drafter) {
+                size_t layer = 0;
+                for (const infer::Matrix& m : fp.layers[0]) layer += m.bytes;
+                fp.drafter = {infer::Matrix{0, 1, 1, 4 * layer, true}};
+            } else {
+                uneven[3].bytes = size_t(1) << 29;
+            }
+            const infer::LayerSplit split = infer::split_layers(fp, uneven, 4);
+            const std::string msg = "host_ffn_balances_on_card: cached experts with --cpu-moe " + std::to_string(cpu_moe) + (drafter ? " and a drafter" : "") + " expected 4/4/4/4 busiest 4, got " + split.counts() + " busiest " + std::to_string(split.busiest());
+            require(split.counts() == "4/4/4/4" && split.busiest() == 4, msg.c_str());
+        }
     ++checked;
 }
 
@@ -3365,13 +3389,13 @@ void server_rounds() {
     // A layer whose experts run on the host crosses through it inside the layer, so one sequence takes one round there as a server does, and an asked count is still taken.
     require(rounds(0, 0, 0, 1) == 1 && rounds(0, 1, 0, -1) == 1, "one sequence whose layers' experts run on the host placed in more than one round a device");
     require(rounds(0, 0, 2, 1) == 2, "an asked count of rounds not taken beside experts on the host");
-    // Slots for every expert keep every crossing on the devices, so those layers take the rounds a split without experts on the host takes; one expert fewer a layer does not.
+    // A layer whose experts are in device slots runs on its device, so it takes the rounds of a split without experts on the host, with fewer slots than experts too (docs/MOE-OFFLOAD.md).
     size_t experts = 0;
     for (const auto& t : moe_views.tensors)
         if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) experts += t.bytes;
     const size_t all = 4 * infer::kRunLayers * experts;
     require(rounds(0, 0, 0, -1, all) == 2 && rounds(0, 1, 0, 1, all) == 2, "one sequence whose offloaded layers have a slot for every expert not in the rule's two rounds");
-    require(rounds(0, 0, 0, -1, all - 1) == 1, "one sequence whose offloaded layers have fewer slots than experts placed in more than one round a device");
+    require(rounds(0, 0, 0, -1, all - 1) == 2, "one sequence whose offloaded layers have fewer slots than experts not in the rule's two rounds");
     require(rounds(3, 1, 0, -1, all) == 1, "a server whose offloaded layers have a slot for every expert placed in more than one round a device");
     ++checked;
 }
@@ -4615,7 +4639,103 @@ void cached_slots_beside_lookup() {
     checked += 2;
 }
 
-// A split pipelines through offloaded routed layers whose expert cache holds every expert or a routing profile filled, and not through the other offloaded ones, with the bits of one CPU either way.
+// The experts a load puts in the slots (expert_homes): a device's missing experts go to as few of its layers as keep two thirds of theirs, every other layer is whole, and where they cannot the slots spread over every layer.
+void whole_layers_first() {
+    constexpr size_t L = 12, E = 12;
+    gguf::GGUFModel file = tiny_qwen_moe((int)L, 2 * 128, true);
+    set_experts(file, E);
+    const infer::ModelWeights weights = infer::gguf_weights(file);
+    size_t expert = 0;
+    for (const infer::TensorView& t : weights.tensors)
+        if (t.name.rfind("blk.0.", 0) == 0 && t.name.find("_exps") != std::string::npos) expert += t.bytes / E;
+    struct CacheDevice : SizedDevice {
+        bool caches_experts() override { return true; }
+    };
+    // Two devices of six layers each, or one of twelve, whose slots --expert-cache caps at `slots` a layer on average.
+    const auto place = [&](size_t slots, const std::vector<std::vector<uint32_t>>& picks, size_t devices = 2) {
+        std::vector<backend::BackendPtr> on;
+        for (size_t d = 0; d < devices; ++d) {
+            auto device = std::make_shared<CacheDevice>();
+            device->room = size_t(1) << 28;
+            device->copying = true;
+            device->set_threads(1);
+            on.push_back(device);
+        }
+        infer::PlacementRequest request;
+        request.names = devices == 2 ? std::vector<std::string>{"a", "b"} : std::vector<std::string>{"a"};
+        if (devices == 2) request.shares = {1, 1};
+        request.ubatch = 2;
+        request.cpu_moe = -1;
+        request.expert_cache = slots * L * expert;
+        request.expert_picks = picks;
+        const infer::Placement p = infer::plan_placement(weights, on, request, {}, {}, true, size_t(1) << 40).placement;
+        require(p.homes.size() == L && p.home_cover.size() == (picks.empty() ? 0 : L), "the load leaves the slots of cached layers empty");
+        size_t sum[2] = {0, 0}, layers[2] = {0, 0};
+        for (size_t l = 0; l < L; ++l) {
+            std::vector<char> seen(E, 0);
+            for (uint32_t e : p.homes[l]) require(e < E && !seen[e]++, "a layer's homes name an expert twice or one it has not");
+            require(p.homes[l].size() == p.expert_slots[l], "a layer's homes do not fill its slots");
+            const int d = p.mixer_device[l] - 1;
+            sum[d] += p.expert_slots[l], ++layers[d];
+        }
+        require(layers[0] == L / devices && sum[0] == slots * layers[0] && sum[1] == slots * layers[1], "a device's slots changed in number as its layers took them");
+        return p;
+    };
+    const auto text = [](const std::vector<size_t>& slots) {
+        std::string s;
+        for (size_t n : slots) s += " " + std::to_string(n);
+        return s;
+    };
+    // The slots a layer where each device's last `k` layers hold `n` and the others every expert.
+    const auto last = [&](const infer::Placement& p, size_t k, size_t n) {
+        std::vector<size_t> want(L, E);
+        size_t left[2] = {k, k};
+        for (size_t l = L; l-- > 0;)
+            if (left[p.mixer_device[l] - 1]) want[l] = n, --left[p.mixer_device[l] - 1];
+        return want;
+    };
+    // Six experts short on a device: its last two layers give three each. Twelve short: three give four each, a third of theirs.
+    infer::Placement p = place(11, {});
+    require(p.expert_slots == last(p, 2, 9), ("without a profile the missing experts did not go to each device's last layers:" + text(p.expert_slots)).c_str());
+    p = place(10, {});
+    require(p.expert_slots == last(p, 3, 8), ("a layer gave more than a third of its experts:" + text(p.expert_slots)).c_str());
+    // More short than a third of every layer: the slots stay spread evenly.
+    p = place(7, {});
+    require(p.expert_slots == std::vector<size_t>(L, 7), ("slots for less than two thirds of the experts were not spread over every layer:" + text(p.expert_slots)).c_str());
+    p = place(12, {});
+    require(p.expert_slots == std::vector<size_t>(L, E), "slots for every expert left a layer short");
+    // With a profile the layers whose least picked experts count the fewest give way, here each device's first two, and of their experts the least picked.
+    std::vector<std::vector<uint32_t>> picks(L, std::vector<uint32_t>(E, 100));
+    std::vector<size_t> low, want(L, E), found(2, 0);
+    for (size_t l = 0; l < L; ++l)
+        if (found[p.mixer_device[l] - 1]++ < 2) low.push_back(l), want[l] = 9;
+    for (size_t l : low)
+        for (uint32_t e = 0; e < 4; ++e) picks[l][2 * e + 1] = e + 1;
+    p = place(11, picks);
+    require(p.expert_slots == want, ("a profile's least picked experts did not give way:" + text(p.expert_slots)).c_str());
+    for (size_t l : low)
+        for (uint32_t e : {1u, 3u, 5u}) require(std::find(p.homes[l].begin(), p.homes[l].end(), e) == p.homes[l].end(), "a layer gave up another expert than its least picked");
+    const double all = 8 * 1200 + 4 * (800 + 10);
+    require(std::abs(p.home_picks - (all - 4 * 6) / all) < 1e-12, "the share of the picks the homes hold is not the profile's");
+    // Where no layer can be whole, the most picked experts take the slots, a slot a layer at the least.
+    picks.assign(L, std::vector<uint32_t>(E, 1));
+    picks[low[0]].assign(E, 50);
+    p = place(6, picks);
+    require(p.expert_slots[low[0]] == E && std::all_of(p.expert_slots.begin(), p.expert_slots.end(), [](size_t n) { return n > 0; }),
+            ("in tight room the most picked experts did not take the slots:" + text(p.expert_slots)).c_str());
+    // One device with a profile keeps the most picked experts of every layer, so each layer goes without its one least picked; without a profile its whole layers come first as on a split.
+    picks.assign(L, std::vector<uint32_t>(E, 100));
+    for (size_t l = 0; l < L; ++l) picks[l][l] = 1;
+    p = place(11, picks, 1);
+    require(p.expert_slots == std::vector<size_t>(L, 11), ("one device with a profile did not keep the most picked experts of every layer:" + text(p.expert_slots)).c_str());
+    for (size_t l = 0; l < L; ++l)
+        require(std::find(p.homes[l].begin(), p.homes[l].end(), (uint32_t)l) == p.homes[l].end(), "one device with a profile kept a layer's least picked expert");
+    p = place(11, {}, 1);
+    require(p.expert_slots == last(p, 3, 8), ("one device without a profile did not put whole layers first:" + text(p.expert_slots)).c_str());
+    checked += 9;
+}
+
+// A split pipelines through offloaded routed layers whose experts the load puts in device slots, every one or part of them, and not through the other offloaded ones, with the bits of one CPU either way.
 void cached_experts_pipeline() {
     struct CachedDevice final : SizedDevice {
         CachedDevice() {
@@ -4700,7 +4820,7 @@ void cached_experts_pipeline() {
         placed.model->reserve_passes(ctx, 2, 3, 2);
         ++checked;
     }
-    // Partial cache (2 of 4 experts a layer): on the host's path without a routing profile; with one it pipelines in full ubatch-sized slices, so extra cuts do not thrash slots.
+    // Partial cache (2 of 4 experts a layer), with a routing profile and without: it pipelines in full ubatch-sized slices, so extra cuts do not thrash slots.
     for (const bool profiled : {false, true}) {
         infer::PlacementRequest req;
         req.names = {"a", "b"};
@@ -4710,12 +4830,11 @@ void cached_experts_pipeline() {
         req.expert_cache = 4 * 2 * expert_bytes;
         if (profiled) req.expert_picks.assign(4, {5, 4, 3, 2});
         infer::PlacedModel placed = infer::place_model(infer::gguf_weights(moe), make_devices(), req, options);
-        require(placed.model->pipelined() == profiled, profiled ? "a partial cache a routing profile fills is not pipelined" : "a partial cache without a routing profile is pipelined");
+        require(placed.model->pipelined(), profiled ? "a partial cache a routing profile fills is not pipelined" : "a partial cache filled without a routing profile is not pipelined");
         placed.model->fill_homes(placed.model->home_stacks());
         exact(want, placed.model->prefill(prompt), "prefill with a partial expert cache differs from one CPU");
         const size_t min_slices = (prompt.size() + (size_t)req.ubatch - 1) / (size_t)req.ubatch;
-        if (profiled)
-            require(placed.model->prefill_slices() == min_slices,
+        require(placed.model->prefill_slices() == min_slices,
                     ("partial-slot cached split cut extra slices (" + std::to_string(placed.model->prefill_slices()) + " vs " + std::to_string(min_slices) + ")").c_str());
         ++checked;
     }
@@ -5056,6 +5175,7 @@ int main() {
         passes_continue();
         passes_match_alone();
         cached_slots_beside_lookup();
+        whole_layers_first();
         cached_experts_pipeline();
         for (auto& settling : waiting) settling.get();
         std::cout << "placement: " << checked << " checks across two, three and four CPU backends\n";

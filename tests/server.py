@@ -2132,7 +2132,6 @@ def check_experts(directory):
     made = common.run_process(["route-profile", model, "ab", "--out", profile], cache="f32")
     assert made.returncode == 0, made.stderr.decode("utf-8", "replace")
     _, counts = moe.read_profile(profile)
-    touched = sum(x > 0 for layer in counts for x in layer)
 
     def read(srv):
         e = srv.get("/v1/health")["experts"]
@@ -2218,10 +2217,13 @@ def check_experts(directory):
         print("server: SKIPPED the experts object of an expert cache, which the device does not keep")
         return modes
     cached = lambda slots: ["--expert-cache", str(layers * slots * expert)]
-    # A layer with a slot for every expert holds them all from the load and pulls nothing; with a slot fewer, the first prompt pulls each expert it picks once.
+    # A layer with a slot for every expert holds them all from the load and pulls nothing; with a slot a layer fewer, one device's last layer goes without its last two experts, or each device's one layer without its last.
     served("cache", ["--cpu-moe"] + cached(n), 2, layers * n, pulled=0)
-    assert k * 2 < n, "the two-token prompt may pick more experts than the slots hold"
-    served("cache", ["--cpu-moe"] + cached(n - 1), 2, layers * (n - 1), pulled=touched)
+    # The first prompt pulls each of those it picks once.
+    assert k * 2 < n - 1, "the two-token prompt may pick more experts than the slots hold"
+    missed = sum(counts[l][e] > 0 for l, e in (((0, n - 1), (1, n - 1)) if "," in device else ((1, n - 2), (1, n - 1))))
+    assert missed, "the two-token prompt picks no expert without a slot"
+    served("cache", ["--cpu-moe"] + cached(n - 1), 2, layers * (n - 1), pulled=missed)
     assert served("cache", ["--cpu-moe"] + cached(3), 2, layers * 3)["decode"]["pulled"], "three slots of eight experts pulled nothing"
     served("homes", ["--cpu-moe", "--expert-profile", profile], 2, layers * n, pulled=0, covered=1.0)
     # One slot a layer holds the layer's most picked expert, too few of the profile's picks for the load to pass without its warning.

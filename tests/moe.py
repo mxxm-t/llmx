@@ -205,7 +205,7 @@ WHOLE_LAYERS = "expert cache: 2 layers whole in slots ran as layers on their dev
 
 def check_expert_cache(directory, devices):
     """On `devices` GPU devices, one or a layer split, --cpu-moe --expert-cache gives every logit and generated token of the experts all on the devices, bit for bit; False where the device keeps no cache.
-    Three slots a layer of eight experts run a prompt in rounds and a generated token misses, hits and evicts, and a chat's second turn takes experts from the slots its first turn left.
+    Three slots a layer of eight experts, filled from the load, run a prompt in rounds and a generated token misses, hits and evicts, and a chat's second turn takes experts from the slots its first turn left.
     Eight slots, with a routing profile or without, hold each layer whole from the load: it runs as a layer on the device and nothing goes through the cache."""
     model = write_model(os.path.join(directory, "cache-moe.gguf"), tensors(config=CACHE_CONFIG), config=CACHE_CONFIG, arch="qwen3moe",
                         chat_template="{% for m in messages %}{{ m['content'] }}{% endfor %}")
@@ -219,13 +219,17 @@ def check_expert_cache(directory, devices):
                             (["chat", model, "-n", "3", "--temp", "0", "--ignore-eos"], b"ab\ncdef\n")):
             # A tiny model's tokens are any bytes, so the outputs are compared as bytes, without generate's timing lines.
             plain = common.run_process(args, input=given, cache="f32")
-            cache = common.run_process(args + cached, input=given, cache="f32")
+            cache = common.run_process(args + cached + (["--verbose"] if args[0] == "logits" else []), input=given, cache="f32")
             errors = (plain.stderr + cache.stderr).decode("utf-8", "replace")
             assert plain.returncode == 0 and cache.returncode == 0, "expert cache: " + errors
             untimed = [[line for line in p.stdout.split(b"\n") if not line.startswith((b"pp:", b"tg:"))] for p in (plain, cache)]
             assert untimed[0] == untimed[1], "expert cache: %s with %d slots differs from the experts all on the device" % (args[0], slots)
-            counts = [line for line in cache.stderr.decode("utf-8", "replace").splitlines() if line.startswith("expert cache: ")]
+            said = cache.stderr.decode("utf-8", "replace").splitlines()
+            counts = [line for line in said if line.startswith("expert cache: ")]
             assert len(counts) == 1, "expert cache: no count of experts in slots and pulled"
+            if args[0] == "logits":
+                homes = "expert homes: %d experts of 2 of those layers in device slots from the load" % (2 * slots)
+                assert any(line == homes or line.startswith(homes + ", the others in ") for line in said), "expert cache: the load did not fill the slots (%s)" % [line for line in said if line.startswith("expert homes: ")]
             if slots == 8:
                 assert counts[0] == WHOLE_LAYERS, "expert cache: layers with a slot for every expert ran through the cache (%s)" % counts[0]
                 print("moe: --expert-cache %s with a slot for every expert identical to the experts on the device; %s  [ok]" % (args[0], counts[0]))

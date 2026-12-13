@@ -721,19 +721,19 @@ void identity_rows(Backend& device, const std::string& name) {
                            {{whole - 2, 3}, {whole + 40, 1}, {whole + 80, 2}}};
     for (const Spans& spans : cases) {
         std::string at = "views";
-        size_t all = 0, narrow_views = 0, narrow_rem = 0, tiles = 0, tile_selects = 0, history = 0, completed = 0;
+        size_t all = 0, narrow_views = 0, tiles = 0, tile_selects = 0, history = 0, completed = 0;
         for (const auto& [length, rows] : spans) {
             const size_t taken = whole > length ? std::min(rows, whole - length) : 0;
             if (taken) all = 1;
             if (length >= h.c.compression) history = 1;
             if ((length + rows) / h.c.compression > length / h.c.compression) completed = 1;
             const size_t rem = rows - taken;
-            if (rem && rem < 32) ++narrow_views, narrow_rem += rem;
-            if (rem >= 32) ++tiles, tile_selects += (rem + 15) / 16;
+            if (rem && rem < 32) ++narrow_views;
+            if (rem >= 32) ++tiles, ++tile_selects;
             at += " of " + std::to_string(rows) + " rows seeing " + std::to_string(length + 1) + " to " + std::to_string(length + rows) + " tokens,";
         }
         const size_t chunks = narrow_views ? 1 : 0;
-        const size_t selects = (narrow_views == 1 ? (narrow_rem + 15) / 16 : narrow_views ? 1 : 0) + tile_selects;
+        const size_t selects = chunks + tile_selects;
         at += " " + std::to_string(whole) + " the most a row takes whole";
         launches(device, name);
         h.run(device, spans, at);

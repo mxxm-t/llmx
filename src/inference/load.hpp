@@ -14,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -69,7 +70,7 @@ struct LoadTimes {
     size_t direct_files = 0;    // files they were streamed from around it
     size_t streamed = 0;        // bytes read for them, gaps and granule rounding included
     size_t copied = 0;          // bytes the devices copied straight out of the reads, each device's counted, where the rest go through their staging
-    size_t read_at = 0;         // bytes of expert stacks the CPU reads from their files at the picked experts' offsets, which the load neither reads nor warms: all but the experts the devices' slots hold from the load
+    size_t read_at = 0;         // bytes of expert stacks the CPU reads from their files at the picked experts' offsets, which the load neither reads nor warms: all but the experts the devices' slots hold, or the host keeps, from the load
     size_t table_bytes = 0;     // bytes of the lookup tables read whole into host memory beside the stream
     double construct = 0, read = 0, upload = 0, wait = 0, tables = 0;   // tables: the longest of those tables' reads
 };
@@ -855,7 +856,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
             return file.offsets[a.tensor] != file.offsets[b.tensor] ? file.offsets[a.tensor] < file.offsets[b.tensor] : a.tensor < b.tensor;
         });
         std::vector<size_t> homed;
-        std::vector<detail::Extent> home_reads;
+        std::vector<detail::Extent> runs, home_reads;
         size_t home_bytes = 0;
         std::vector<Model::HomeStack> in_memory;
         for (Model::HomeStack& h : homes) {
@@ -869,14 +870,21 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
                 for (const shard::Run& run : h.runs) {
                     home_bytes += run.bytes;
                     if (plan.files[i].first) loaded->times.read_at -= run.bytes;
-                    detail::Extent* last = home_reads.empty() ? nullptr : &home_reads.back();
-                    if (last && last->tensor == i && last->offset + last->bytes == run.from) last->bytes += run.bytes;
-                    else home_reads.push_back({i, run.from, run.bytes});
+                    runs.push_back({i, run.from, run.bytes});
                 }
             }
             plan.uploads.push_back({i, h.backend, std::move(h.slots), std::nullopt, std::move(h.runs)});
         }
         homes = std::move(in_memory);
+        // A stack's experts for the slots and those for the host's memory lie among one another, so their reads join where they meet.
+        std::sort(runs.begin(), runs.end(), [&](const detail::Extent& a, const detail::Extent& b) {
+            return std::tuple(file.offsets[a.tensor], a.tensor, a.offset) < std::tuple(file.offsets[b.tensor], b.tensor, b.offset);
+        });
+        for (const detail::Extent& r : runs) {
+            detail::Extent* last = home_reads.empty() ? nullptr : &home_reads.back();
+            if (last && last->tensor == r.tensor && last->offset + last->bytes == r.offset) last->bytes += r.bytes;
+            else home_reads.push_back(r);
+        }
         if (mode == LoadMode::direct) {
             const size_t bytes = gguf::bytes_of(file, hosted);
             const auto available = core::host_memory_available();

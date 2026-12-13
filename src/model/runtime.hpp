@@ -85,6 +85,7 @@ struct Placement {
     // By layer, the share of the layer's own profile picks its homes hold; empty without a profile.
     std::vector<double> home_cover;
     std::string homes_file;   // that profile's file
+    size_t kept_experts = 0;  // the bytes of those layers' other experts, which the host keeps in memory from the load; zero reads them from their file (keeps_experts, model/place.hpp)
     // A tensor split (docs/TENSOR-SPLIT.md): each device named above is the first member of a group of `width` consecutive backends that run its roles together, each member its shard of every split role; 1 is one device a name.
     size_t width = 1;
 };
@@ -1098,9 +1099,30 @@ public:
                 for (size_t s = 0; s < homes.size(); ++s) h.runs.push_back({homes[s] * stride, stride, s * stride});
                 std::sort(h.runs.begin(), h.runs.end(), [](const shard::Run& a, const shard::Run& b) { return a.from < b.from; });
                 stacks.push_back(std::move(h));
+                if (!c.keeper) continue;
+                HomeStack k{c.tensor[i], c.slots.stack[i].host, c.keeper, c.kept[i], {}};
+                for (size_t e = 0; e < c.kept_at.size(); ++e)
+                    if (c.kept_at[e]) k.runs.push_back({e * stride, stride, (c.kept_at[e] - 1) * stride});
+                stacks.push_back(std::move(k));
             }
         }
         return stacks;
+    }
+
+    // Gives layer `l`'s experts without a home memory of the host that has its experts, which home_stacks has the load fill.
+    void keep_experts(size_t l) {
+        ExpertCache& c = caches_[l];
+        c.kept_at.assign(c.slots.n_expert, 1);
+        for (const uint32_t e : homes_of(l)) c.kept_at[e] = 0;
+        uint32_t n = 0;
+        for (uint32_t& at : c.kept_at)
+            if (at) at = ++n;
+        c.keeper = devices_[(size_t)place_.ffn_device[l]]->b.get();
+        for (size_t i = 0; i < 3; ++i) {
+            c.kept[i] = c.keeper->alloc(backend::size_mul(n, c.slots.stack[i].stride));
+            c.slots.stack[i].kept = (const uint8_t*)c.kept[i]->host_ptr();
+        }
+        c.slots.kept_at = c.kept_at.data();
     }
 
     // Puts each cached layer's homes in its first slots and names them in its state, and a whole layer's every expert in the slot of its number.
@@ -1151,15 +1173,16 @@ public:
     void expert_cache_report() noexcept {
         try {
             struct Sum {
-                uint64_t hits = 0, misses = 0, waves = 0, wait = 0, read = 0, bytes = 0, steps = 0, pulled = 0, held = 0, look = 0, back = 0;
+                uint64_t hits = 0, misses = 0, waves = 0, wait = 0, read = 0, bytes = 0, steps = 0, pulled = 0, held = 0, look = 0, back = 0, kept = 0;
             } all;
             size_t slots = 0, whole = 0;
             const auto line = [](const std::string& what, size_t slots, const Sum& s, uint64_t steps) {
                 std::fprintf(stderr, "expert cache%s: %zu slots, %llu picked experts in slots, %llu pulled, hit rate %.1f%%, %llu waves, %.1f ms waiting for waves, %.1f ms reading %.1f MiB, "
-                             "%llu one-row steps, %.2f pulled a step, %.1f ms reading for them, %.3f ms a step, %llu steps the lookup found in slots, %llu it gave back\n",
+                             "%llu one-row steps, %.2f pulled a step, %.1f ms reading for them, %.3f ms a step, %llu steps the lookup found in slots, %llu it gave back, %llu pulled from the experts the host keeps\n",
                              what.c_str(), slots, (unsigned long long)s.hits, (unsigned long long)s.misses, s.hits + s.misses ? 100.0 * double(s.hits) / double(s.hits + s.misses) : 0.0,
                              (unsigned long long)s.waves, double(s.wait) * 1e-6, double(s.read) * 1e-6, double(s.bytes) / double(1 << 20), (unsigned long long)steps,
-                             steps ? double(s.pulled) / double(steps) : 0.0, double(s.held) * 1e-6, steps ? double(s.held) * 1e-6 / double(steps) : 0.0, (unsigned long long)s.look, (unsigned long long)s.back);
+                             steps ? double(s.pulled) / double(steps) : 0.0, double(s.held) * 1e-6, steps ? double(s.held) * 1e-6 / double(steps) : 0.0, (unsigned long long)s.look, (unsigned long long)s.back,
+                             (unsigned long long)s.kept);
             };
             for (size_t l = 0; l < caches_.size(); ++l) {
                 if (caches_[l].row.empty()) continue;
@@ -1170,14 +1193,14 @@ public:
                 Sum s;
                 s.hits = hits;
                 for (const backend::ExpertSlots::RingCounts& r : *caches_[l].counts) {
-                    s.misses += r.pulled.load(), s.waves += r.waves.load(), s.wait += r.wait_ns.load(), s.read += r.read_ns.load(), s.bytes += r.bytes.load();
+                    s.kept += r.kept.load(), s.misses += r.pulled.load(), s.waves += r.waves.load(), s.wait += r.wait_ns.load(), s.read += r.read_ns.load(), s.bytes += r.bytes.load();
                     s.steps += r.one_steps.load(), s.pulled += r.one_pulled.load(), s.held += r.one_read_ns.load();
                     s.look += r.look_steps.load(), s.back += r.look_back.load();
                 }
                 if (s.hits + s.misses) line(" layer " + std::to_string(l), c.slots, s, s.steps);
                 slots += c.slots;
                 all.hits += s.hits, all.misses += s.misses, all.waves += s.waves, all.wait += s.wait, all.read += s.read, all.bytes += s.bytes;
-                all.steps = std::max(all.steps, s.steps), all.pulled += s.pulled, all.held += s.held, all.look += s.look, all.back += s.back;
+                all.steps = std::max(all.steps, s.steps), all.pulled += s.pulled, all.held += s.held, all.look += s.look, all.back += s.back, all.kept += s.kept;
             }
             // For all layers a one-row step is a token: the most steps any layer took.
             if (all.hits + all.misses) line("", slots, all, all.steps);
@@ -2025,6 +2048,10 @@ private:
         std::shared_ptr<std::array<backend::ExpertSlots::RingCounts, 2>> counts;   // the ring reader's counts by kind of pass, made with the slots
         bool whole = false;                                         // a slot for every expert, each in the slot of its number: no state, no ring
         bool filled = false;                                        // a whole layer's slots hold its experts (fill_homes)
+        // Where the host keeps the experts without a home (Placement::kept_experts): its backend, each stack's copies of them, and by expert its place there + 1.
+        backend::Backend* keeper = nullptr;
+        backend::BufferPtr kept[3];
+        std::vector<uint32_t> kept_at;
     };
     std::vector<ExpertCache> caches_;
     // The experts layer `l`'s partial cache holds from the load, by slot; empty where it names none.
@@ -2374,6 +2401,7 @@ private:
             c.slots.state = {state.get(), 0};
             c.slots.state_owner = state;
             c.keep.push_back(state);
+            if (place_.kept_experts && homes) keep_experts(l);
         }
         for (const auto& [device, n] : repacked)
             if (n.second) std::fprintf(stderr, "device %zu: %zu of %zu marked matrices repacked in place\n", device, n.second, n.first);

@@ -131,7 +131,6 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
     if (!caches_experts()) throw std::runtime_error("vulkan: " + dev_->caps.device + " keeps no expert cache");
     ExpertRing& ring = ExpertRing::of(expert_ring_, *this, c, "vulkan: ");
     constexpr size_t chunk = 65536;
-    ExpertRing::Source src{};
     uint32_t strides[3];
     size_t chunks = 0;
     for (int i = 0; i < 3; ++i) {
@@ -139,13 +138,9 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
         if (st.stride % 16 || !st.host || bytes_from(CSlice(st.dst, 0)) < c.slots * st.stride || st.stride > ring.entry(i))
             throw std::runtime_error("vulkan: an expert cache stack off its alignment, outside its allocation or wider than the ring");
         strides[i] = u32(st.stride / 16);
-        src.at[i] = st.host;
-        src.stride[i] = st.stride;
-        src.file[i] = st.file;
-        src.file_at[i] = st.file_at;
         chunks = std::max<size_t>(chunks, groups(st.stride, chunk));
     }
-    ExpertRing::count_step(src, c, rows);
+    const ExpertRing::Source src = ExpertRing::source(c, rows);
     // The routing the step without the cache takes: the fused route where that step fuses, else the base's.
     MoePlan plan;
     const bool fused = moe_build(m, nin, rows, runs, dtype, plan) && plan.route;

@@ -155,6 +155,15 @@
   With a planted fault in one check the component fails in 496 s and names it.
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
 
+## Experts without a slot kept in host memory from the load (2026-12-13, branch perf/experts-kept-at-load, measured on perf/cached-decode-runs 7b49f5a6e and picked onto perf/expert-residents-first)
+
+- **Goal:** a cold first prompt of a cached MoE layer whose slots a routing profile filled reads the experts outside the slots from memory rather than from the file one wave at a time.
+- **Layer and owner:** `keeps_experts` (`src/model/place.hpp`) sizes it, `Model::keep_experts` and `home_stacks` (`src/model/runtime.hpp`) give the loader's stream the runs, and `ExpertRing::source` (`src/backends/expert_ring.hpp`) copies a pull from them. No kernel, no flag.
+- **Done:** the load reads those experts into host memory in the slots' reads where they fit in half of the host's room beside the split and the host budget; `load-progress` and `moe`'s homes check fail on the base and pass with the change; CTest and the CPU suite pass on the change's source.
+- **Measured (`docs/DEVICE-TUNING.md`):** Qwen4-35B-A3B Q8_0 at int8 on one MI50 under a 34 GiB cap, ids equal: with the files dropped a 269-token prompt reads at 1062 tok/s against 423 and a 17858-token one at 1140 against 445; with every load reading from disk, 1038 against 431 short and 1132 against 967 long, inside the noise; serve at 4 users 119.0 against 110.4 tok/s; 5.3 GiB more host memory.
+- **Left:** the landing gates at the stack head.
+- **Gotchas:** an expert with a home that a pull pushed out of its slot is still read from the file; a server's host cache takes half of what is free after the load, which is why the keep takes at most the other half.
+
 ## Experts in slots run before the host's read (2026-12-13, branch perf/expert-residents-first on perf/homes-read-once 016055ab8)
 
 - **Goal:** a prompt step of a cached MoE layer whose slots a routing profile filled runs the picks they hold while the host reads the others, where its first products waited for the first read: on Qwen4-35B-A3B Q8_0 at int8 on one MI50, 97.5% of a 17,858-token prompt's picks are in slots, the host reads 1.7 to 2.2 s of the 12.7 s, and a layer runs about 50 waves a slice for 7 to 8 experts outside its slots.

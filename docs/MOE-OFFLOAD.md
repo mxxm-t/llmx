@@ -82,13 +82,20 @@ The least is 8192 tokens for each request served at once (`kPoolRequestTokens`) 
 - Why 99% and not all: the experts past it cost a third as much memory again for one pick in a hundred.
 - `--expert-cache SIZE` caps the slots left; without a profile the pool leaves the SIZE itself, since nothing says which experts are hot.
 
-**The fill.** `Model::home_stacks` (`model/runtime.hpp`) names the runs of each stack the slots hold from the load, and the loader's stream sends them there: it reads them beside the devices' weights, in file order, in reads of up to 16 MiB with eight in flight, and leaves the other experts in the file.
+**The fill.** `Model::home_stacks` (`model/runtime.hpp`) names the runs of each stack the slots hold from the load, and the loader's stream sends them there: it reads them beside the devices' weights, in file order, in reads of up to 16 MiB with eight in flight, and the other experts stay in the file or go to host memory in the same reads (The experts the host keeps, below).
 A copy out of the file's mapping takes a page a fault instead, which read a cold file at 0.16 to 0.22 GiB/s and 2.3 times the bytes against 1.4 to 1.5 GiB/s in the stream's order (docs/DEVICE-TUNING.md, Filling the expert slots from a cold file).
 A direct load sends them out of the host's copy as it is read, and a mapped load copies them from the mapping.
 `Model::fill_homes` then writes the layer's state with the map and the owners filled, so the first step finds its experts in slots and pulls nothing for them.
 No kernel changes: a step reads the state as it reads one the cache filled itself.
 A layer with a slot for every expert (`ExpertCache::whole`) takes each expert into the slot of its number and keeps no state and no ring traffic: its slot stacks are then the layer's whole stacks, so a pass gives the backend no slots and the step is the resident one, in decode the fused three launches.
 This needs no profile, and no backend knows of it.
+
+**The experts the host keeps.** Where the experts without a home of the layers a profile filled all fit in half of the room the host has left beside the split's own memory and the host budget (`keeps_experts`, `model/place.hpp`), the load reads them into host memory; a server's host cache takes half of what is free once the model is loaded, so the two do not count on the same bytes.
+`Model::keep_experts` gives each such layer's stacks memory for them on the device's backend, and `home_stacks` names their runs beside the slots', so the loader's stream reads a stack once, in file order, and its reads join where an expert for a slot meets one for the host.
+A pull then copies such an expert from memory in place of reading its file (`ExpertRing::source`), and the exit line counts those pulls as `pulled from the experts the host keeps`; the plan's `expert homes:` line gives their size.
+An expert with a home that a later pull pushed out of its slot is still read from the file.
+Where they do not fit, and in a direct load, which has every expert in memory already, nothing changes, and no flag selects it.
+- Why: the load passes over these experts anyway, and a first prompt otherwise reads them again one wave at a time, which on a cold file is the prompt's critical path (docs/DEVICE-TUNING.md, Experts without a slot kept in host memory from the load).
 
 **On a layer split.** A prompt's slices flow through the devices at once (`Model::pipelined`) where every offloaded layer is served by slots that hold all its experts or that a profile filled.
 A whole layer is cut as any other; where a layer's slots are fewer than its experts the slices stay a whole ubatch, since each slice more pulls evicted experts again.

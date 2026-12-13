@@ -46,6 +46,7 @@ delegated to a `backend::Backend`.
   A layer with a slot for every expert is `whole`: each stack goes to the slots in one run, expert e in slot e, and the layer keeps no state and no counts, the report giving only how many such layers ran.
   Where `Placement::homes` names a layer's experts, they go to its first slots and the cache's state names them, so a step finds them without a pull; past them the slots start empty.
   `home_stacks` gives each such stack as the runs of its bytes the slots take (`HomeStack`), which the loader puts through its stream, and `fill_homes` writes the stacks it is given from the host's bytes and then every layer's state.
+  Under `Placement::kept_experts`, `keep_experts` gives a layer's experts without a home memory of the backend that holds its slots, a buffer a stack, and `home_stacks` lists their runs into it beside the slots', so the same stream fills both; `expert_cache_report` counts the pulls copied from it.
   The loader calls it after its reads and before any pass, since `--load-mode direct` fills the host stacks only once the model is built; a model it is not called for starts with every slot empty, and a whole layer there refuses its passes.
   Which side a weight is on is the backend's `reads_in_place()`:
   a backend that reads what it adopts in place is the host side, whether

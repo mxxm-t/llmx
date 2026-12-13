@@ -4913,7 +4913,6 @@ public:
         ExpertRing& ring = ExpertRing::of(ring_, *this, c, Api::prefix);
         constexpr size_t chunk = 65536;
         ExpertStacks st{};
-        ExpertRing::Source src{};
         size_t chunks = 0;
         for (int i = 0; i < 3; ++i) {
             const ExpertSlots::Stack& s = c.stack[i];
@@ -4922,13 +4921,9 @@ public:
             st.ring[i] = (const void*)as_gpu<Api>(ring.entries(i)).device_ptr();
             st.dst[i] = (void*)as_gpu<Api>(*s.dst).data();
             st.stride[i] = s.stride / 16;
-            src.at[i] = s.host;
-            src.stride[i] = s.stride;
-            src.file[i] = s.file;
-            src.file_at[i] = s.file_at;
             chunks = std::max<size_t>(chunks, (s.stride + chunk - 1) / chunk);
         }
-        ExpertRing::count_step(src, c, rows);
+        const ExpertRing::Source src = ExpertRing::source(c, rows);
         if (m.zero) repeat_row(y, *m.zero, rows, nin);
         moe_router(m, h, nin, rows, runs);
         if (!expert_ids_ || expert_ids_->size() < entries * sizeof(unsigned)) expert_ids_ = alloc(entries * sizeof(unsigned), Memory::device);

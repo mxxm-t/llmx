@@ -323,11 +323,14 @@ struct ExpertSlots {
         size_t stride = 0;              // an expert's bytes
         const format::FileReader* file = nullptr;  // where given, the file the ring reads misses from, the first expert at file_at (Buffer::file)
         uint64_t file_at = 0;
+        const uint8_t* kept = nullptr;  // the experts kept_at places, copied into host memory at the load
     } stack[3];
+    const uint32_t* kept_at = nullptr;  // where given, by expert, its place in the stacks' kept experts + 1, or 0 for one read from the file
     // The ring's work for the layer, which its reader adds to: waves, the experts they pulled, the time it waited for a wave to retire and then read its experts, and the bytes it read.
     // Of those, one-row steps' (decode) alone: the steps, the experts their waves pulled and the reads, during which the step's pull holds the device.
     struct RingCounts {
         std::atomic<uint64_t> waves{0}, pulled{0}, wait_ns{0}, read_ns{0}, bytes{0};
+        std::atomic<uint64_t> kept{0};  // of those pulled, the experts the host kept in memory
         std::atomic<uint64_t> one_steps{0}, one_pulled{0}, one_read_ns{0};
         // The steps the lookup served from slots with the fused kernels, and those it gave back to the cache's step.
         std::atomic<uint64_t> look_steps{0}, look_back{0};

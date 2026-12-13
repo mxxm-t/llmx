@@ -2003,6 +2003,28 @@ Not gained: `--n-cpu-moe 2` with a profile, whose two layers hold 59.5% of their
 Compiled code, read on gfx906, gfx942 and gfx1151: `llmx_expert_look` is 213 instructions on gfx906, 216 on gfx942 and 262 on gfx1151 at 32 lanes, with 11 vector registers on gfx906 and 8 on gfx942 and gfx1151, no scratch and no spill on each. Each target has the source's shape: 5 loads and 3 word stores, the clock's among them, and one atomic exchange of a slot's age over 256 threads, the miss count reduced over the wave and added once in shared memory, 3 barriers, one 64-bit store of the word by thread 0, and after the early end of a step with a miss the clock's load and store and one atomic add of the hits. The slot store needs no select, since no slot is 0 - 1.
 Read, not measured apart: running the 24 layers whose experts all have homes as plain device layers adds about 3 tok/s on top (46.8 and 47.8), which is another change.
 
+## Experts without a slot kept in host memory from the load (2026-12-13, perf/experts-kept-at-load, measured on perf/cached-decode-runs 7b49f5a6e and picked onto perf/expert-residents-first)
+
+With a routing profile filling the slots, the load passed over the other experts of those layers and left them in the file, so a cold first prompt read them again one wave at a time.
+The change reads them into host memory in the same stream and the same reads as the slots' experts where they fit in half of the host's room, and a pull copies them from there.
+Qwen4-35B-A3B Q8_0 at int8 on one MI50, `--cpu-moe` with a routing profile in a container capped at 34 GiB, `generate` of 128 tokens, greedy ids equal in every cell; llmx's own memory goes from 21.0 to 21.1 GiB to 26.3 to 26.8 GiB.
+
+| Run | Prompt | without (tok/s) | with (tok/s) |
+|---|---|---|---|
+| files dropped before each run, medians of 3 (076fdc8dd against 563bc4b92) | 269 tokens | 423 | 1062 |
+| same | 17858 tokens | 445 | 1140 |
+| 3 to 4 runs each, every load reading 29 to 66 GiB from disk (6364564b3 against 6e09e2885) | 269 tokens | 431 (342 to 450) | 1038 (964 to 1078) |
+| same | 17858 tokens | 967 (731 to 1275) | 1132 (744 to 1266) |
+
+Medians, with the range of the runs.
+Decode over 128 tokens swung 51 to 104 tok/s in both arms at a machine load of 24 to 48, so no decode difference can be read from `generate`.
+`serve` with 4 sequences, 512-token prompts and 128 tokens out, medians of 3 server runs: 4 users 119.0 tok/s (117.0 to 119.8) against 110.4 (101.1 to 123.8) over the whole wall time, the worst first token 1.6 s against 2.0 s, and each request's decode 44.3 against 44.9 tok/s; 1 user 79.0 against 71.8.
+
+A 17858-token prompt still makes 1491 of its 2791 pulls from the file: experts with a home that a pull pushed out of their slot.
+Letting the last 8, 16 or 32 slots of a layer give way first cut those to 1408, 1350 and 1344 with no timing gain readable, a null.
+With 10 GiB of the least picked experts held in the page cache the long prompt read at 1723 and 1726 tok/s against 1655 and 1182 without, with 0 GiB read during the prompt, so on this host the file reads of evicted homes are what is left.
+An earlier design that filled the host's copy on a thread after the load lost under a 16 GiB cap on a cold long prompt, medians of 3: prompt 182 to 162 tok/s and decode 35.0 to 18.6 (f60173d0c against 8d621333f), so the experts are read in the load's own stream.
+
 ## The BF16 router of DeepSeek-V4.1-Flash (2026-12-12, dspp11/route-step-bf16 on 55ef9fc28)
 
 `llmx_route_step_bf16` at DeepSeek-V4.1-Flash's shape (5120 inputs, 384 experts, 6 picks, a bias, sqrt_softplus) took 28.0 us a launch on one MI50, and 40 launches a token sit on the critical path.

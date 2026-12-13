@@ -62,14 +62,23 @@ public:
         size_t stride[3];
         const format::FileReader* file[3];
         uint64_t file_at[3];
+        const uint8_t* kept[3];
+        const uint32_t* kept_at;
         ExpertSlots::RingCounts* counts;
         bool one_row;
     };
-    // A cached step's source counts: its layer's counts, and whether it is a one-row step, which it counts.
-    static void count_step(Source& s, const ExpertSlots& c, size_t rows) {
+    // The source of a cached step over layer `c`, with the layer's counts, in which a one-row step is counted.
+    static Source source(const ExpertSlots& c, size_t rows) {
+        Source s{};
+        for (int i = 0; i < 3; ++i) {
+            const ExpertSlots::Stack& st = c.stack[i];
+            s.at[i] = st.host, s.stride[i] = st.stride, s.file[i] = st.file, s.file_at[i] = st.file_at, s.kept[i] = st.kept;
+        }
+        s.kept_at = c.kept_at;
         s.counts = c.counts;
         s.one_row = rows == 1;
         if (s.counts && s.one_row) s.counts->one_steps.fetch_add(1, std::memory_order_relaxed);
+        return s;
     }
 
     // A fault from a pull or a short round, thrown once the device is idle by the backend's next check of its results or by the next cached step.
@@ -239,7 +248,9 @@ private:
                     while (q >= pieces[i]) q -= pieces[i++];
                     const size_t e = load(w + kPairs + 2 * p) & 0xffffu, stride = r.s.stride[i], at = q * ExpertSlots::kPiece, len = std::min(ExpertSlots::kPiece, stride - at);
                     uint8_t* to = ring_[i] + (base + p) * stride + at;
-                    if (!r.s.file[i]) std::memcpy(to, r.s.at[i] + e * stride + at, len);
+                    const uint32_t kept = r.s.kept_at ? r.s.kept_at[e] : 0;
+                    if (kept) std::memcpy(to, r.s.kept[i] + (kept - 1) * stride + at, len);
+                    else if (!r.s.file[i]) std::memcpy(to, r.s.at[i] + e * stride + at, len);
                     else if (r.s.file[i]->read(r.s.file_at[i] + e * stride + at, to, len) != len) throw std::runtime_error("expert ring: a short read of an expert");
                 });
                 for (size_t p = 0; p < n; ++p) w[kPairs + 2 * p + 1] = uint32_t(base + p);
@@ -252,6 +263,9 @@ private:
             c->read_ns.fetch_add(t, std::memory_order_relaxed);
             if (!failed) {
                 c->pulled.fetch_add(n, std::memory_order_relaxed);
+                size_t kept = 0;
+                for (size_t p = 0; r.s.kept_at && p < n; ++p) kept += r.s.kept_at[load(w + kPairs + 2 * p) & 0xffffu] != 0;
+                c->kept.fetch_add(kept, std::memory_order_relaxed);
                 c->bytes.fetch_add(n * (r.s.stride[0] + r.s.stride[1] + r.s.stride[2]), std::memory_order_relaxed);
             }
             if (r.s.one_row) {

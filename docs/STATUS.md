@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## Kernel plan rows for the norm, the clip and the query mixes (2026-12-13, branch kplan/norm-rows on main 412e7f47b)
+
+- **Goal:** the held norm's 64-thread build, the clip's lanes build and the query mix's row form and four-row build are chosen by rows of the kernel plan, so `--kernels generic` runs `llmx_rms_norm_16_twin8`, `llmx_l2_clip` and `llmx_query_mix` in their place and the record of the paths names the rows.
+- **Done:** ops `norm_rows`, `clip_rows`, `query_mix_rows` and `query_mix_few`, one row each, the call flag `gpu_plan::kFills`, their `fast_paths` lines and `plan_twins` runs; `tests/data/kernel_ops.txt` drops the three `form` lines the rows now own, and docs/KERNELS.md is regenerated. No kernel source changes; the default launches the kernels it launched before at the same shapes.
+- **Left:** nothing; the device gates passed with the stack at its head, recorded in the block of kplan/norm-hc.
+- **Gotchas:** the held norm's 16 and 32 builds that write a twin stay outside the plan as the op's generic form, since a build that also writes the rounded copy is the op's own kernel (owner's decision on the twin-writing builds); `query_mix_few` is asked once a call with the most rows an item holds, so the row form's items are never counted twice.
+
 ## Serve KV room: per-row attention scratch priced for its rows (2026-12-14, branch fix/serve-drafter-kv on main 412e7f47b)
 
 - **Goal:** a server on a nearly full card keeps the KV room the device really has: Qwen3.6-27B-MTP Q8_0 on one MI50 served 1600 KV tokens with its embedded drafter against 14336 without.

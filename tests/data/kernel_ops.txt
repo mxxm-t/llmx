@@ -27,6 +27,10 @@ op | dense_group | Up to three matrices that read the same input | rows=input ro
 op | attention_lanes | Decode attention with relative positions |
 op | prompt_stand_in | Prompt rows of BF16 weights |
 op | routed_rows | Expert product of generated rows | rows=picked experts, nin=input width, nout=output width
+op | norm_rows | RMS norm that also writes the integer twin | rows=input rows, nin=values a row
+op | clip_rows | Norm clipping of many short heads | rows=input rows, nin=widest head rounded up to a power of two, nout=heads
+op | query_mix_rows | Weighted sums of held rows, one item a launch | rows=input rows, nin=values a row, nout=rows the item holds
+op | query_mix_few | Weighted sums of held rows for the items the row form leaves | rows=input rows, nin=values a row, nout=most rows an item holds
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -69,6 +73,10 @@ pick | group_bf16 | all the matrices in one launch
 pick | rel_lanes_wide | attention lanes over 512 threads, sums in another order
 pick | wide_stand_in | the F32 prompt tile in place of a 16-bit tile
 pick | q8_routed_short | each half of a wave gives one output row
+pick | norm_row64 | one 64-thread block a row
+pick | l2_lanes | several heads share a block, a segment of lanes each
+pick | query_rows | loads a row once for all its queries
+pick | query_few | the build for at most four rows an item, four waves a SIMD
 pick | select_wide | five passes over slices of a long history
 pick | kv_scores_tile | scores 32 rows by 32 key groups a block
 pick | tile_halves | stages an f16 cache's keys and values as halves
@@ -121,7 +129,7 @@ flag | kInject | the mix has an inject matrix |
 flag | kFp4Keys | keys stored in 4-bit floats |
 flag | kManyOutputs | enough outputs to fill the card (7680 on a 60-unit MI50) |
 flag | kFewOutputs | at most 8 outputs for each of the card's compute units |
-flag | kFills | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on |
+flag | kFills | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on |
 flag | kLong | past the op's second bound in the device profile: at least select_wide_from key groups (5120 on an MI50) |
 flag | kStandInReach | a prompt as long as the card's stand-in tile needs (32 rows on an MI50) |
 flag | kTwoRowOutputs | at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50) |
@@ -165,12 +173,11 @@ base | Adding, copying and scaling values | adds one buffer to another, copies b
 base | Activation functions and gates | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap and tanh gates | llmx_silu_mul llmx_gelu llmx_sigmoid_mul llmx_silu_scaled llmx_softcap llmx_tanh_gate_mix llmx_tanh_gate_add llmx_sigmoid_gate_rows
 base | Norms | RMS norm, layer norm, unit length and norm clipping, for any width | llmx_rms_norm_rows llmx_layer_norm_rows llmx_unit_rows llmx_l2_clip llmx_group_rms_norm llmx_gated_rms_norm
 shape | Norms | widths of 16 or 32 values a thread | llmx_rms_norm_{16,32} llmx_tanh_norm_16
-form | Norms | many short heads share a block | llmx_l2_clip_lanes
 form | Norms | the norm also mixes or gates its input, in one launch | llmx_normed_gate_mix{,_twin16,_twin8} llmx_query_mix_norm
 base | Rounding activations to integer blocks | a row's values to 16-bit or 8-bit blocks (its twin), which the quantized products read; _major writes them in the prompt tile's order | llmx_twin{16,8}{,_major}
 base | Rounding activations to integer blocks | a row's values to BF16 for the CUDA tensor cores | llmx_twin_bf16
 shape | Rounding activations to integer blocks | the op's own build; it also writes the rounded copy the next product reads, with the bits of `llmx_twin` | llmx_silu_mul_twin{16,8}{,_major} llmx_rms_norm_{16,32}_twin{16,8}{,_major} llmx_tanh_norm_16_twin{16,8}
-form | Rounding activations to integer blocks | rows of at least four a compute unit, a 64-thread block a row | llmx_rms_norm_row64_twin{16,8}{,_major}
+shape | Rounding activations to integer blocks | the norm_row64 row's build where a map lays the twin out in the prompt tile's order | llmx_rms_norm_row64_twin{16,8}_major
 base | Matrix products | adds the parts of a prompt product that was split along its width | llmx_tile_reduce
 base | Matrix products | scores given token ids against the output matrix | llmx_matmul_at_ids
 form | Matrix products | up to three F32 matrices that read one row | llmx_matmul_group_f32
@@ -213,7 +220,6 @@ form | Hyper-connections | the whole mix of one row, or of up to 8 rows, in one 
 form | Hyper-connections | the mix with the pending add in its first blocks, Q4_K matrices | llmx_hc_join_q4_k{,16}
 form | Hyper-connections | the mix that also takes a tensor group's sum: any rows, several rows, one row | llmx_hc_entry{,_rows,_row}
 base | Mixing rows by weights | weighted sums of table rows or of a layer's earlier outputs, and a gate by signed root | llmx_mix_rows llmx_query_mix llmx_tap_weighted_rows llmx_signed_sqrt_gate
-form | Mixing rows by weights | at most four items a row, or one launch a row count of 1 to 5 items | llmx_query_mix4 llmx_query_mix_rows{1,2,3,4,5}
 base | Choosing the next token on the card | the largest value of each row, in slices or across a tensor group, and a drafter's walk | llmx_argmax_slices llmx_argmax_merge llmx_argmax_part llmx_argmax_pick llmx_chain_pick
 base | Sums across a tensor group's cards | each card sends its part to the others and adds theirs; the form with the best timing for the size is chosen at start | llmx_group_sum llmx_group_push llmx_group_take llmx_group_chain llmx_group_shares llmx_group_copies
 form | Sums across a tensor group's cards | the sum and the next norm, with its integer blocks, in one launch | llmx_group_sum_norm{16,8}

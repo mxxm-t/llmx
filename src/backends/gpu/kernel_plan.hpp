@@ -17,9 +17,9 @@ constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Expert
 constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2;
 
 // The choices that have rows, each with a table of its own in the backend so a call reads only its rows.
-enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, conv_rows, routed_glu, route_step, expert_slots, kOps };
+enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, conv_rows, routed_glu, route_step, expert_slots, norm_rows, clip_rows, query_mix_rows, query_mix_few, kOps };
 // The ops' names, which a rule id starts with (kRuleRows).
-constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns", "routed_tile", "conv_rows", "routed_glu", "route_step", "expert_slots"};
+constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns", "routed_tile", "conv_rows", "routed_glu", "route_step", "expert_slots", "norm_rows", "clip_rows", "query_mix_rows", "query_mix_few"};
 static_assert(sizeof(kOpNames) / sizeof(*kOpNames) == (size_t)Op::kOps);
 // The most rows a table holds, which bounds a rule id: an op's name and the row's place in its table, as hyper_mix:1.
 constexpr size_t kRuleRows = 16;
@@ -57,6 +57,10 @@ enum class Pick : uint8_t {
     rel_lanes_wide,
     wide_stand_in,
     q8_routed_short,
+    norm_row64,
+    l2_lanes,
+    query_rows,
+    query_few,
     select_wide,
     kv_scores_tile,
     tile_halves,
@@ -101,7 +105,7 @@ enum class Budget : uint8_t { twin, wide_tile, by_hand };
 // What a row needs of the backend, constant once it is built; kCoopSelect is a device profile that runs the shared selection (select_coop_from) with two of its blocks resident.
 enum : uint8_t { kWave64 = 1, kDotModule = 2, kTileModule = 4, kSetModule = 8, kWave32 = 16, kCoopSelect = 32 };
 // What a call says of itself beyond its spans; a decode row's outputs are many where at four a wave they give each compute unit the profile's row_walk_waves_per_cu waves, and few at 8 a compute unit or less.
-// kFills and kLong are an op's first and second bound in the device profile (docs/src/backends-gpu.md, Kernel selection).
+// kFills says the work fills the card by the op's own measure, for select_kv and index_scores its first bound in the device profile, and kLong is past their second (docs/src/backends-gpu.md, Kernel selection).
 enum : uint16_t { kInt8 = 1, kTypedShared = 2, kInject = 4, kFp4Keys = 8, kManyOutputs = 16, kFewOutputs = 32, kFills = 64, kLong = 128 };
 // A prompt reaches the device profile's stand_in_rows_from.
 enum : uint16_t { kStandInReach = 1024 };

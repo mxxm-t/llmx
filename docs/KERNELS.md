@@ -152,15 +152,15 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_kv_index_select_coop` | several blocks share one row's selection | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, key groups from 257 | exact | gfx906 |
+| `llmx_kv_index_select_coop` | several blocks share one row's selection | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, key groups from 257 | exact | gfx906 |
 | `llmx_kv_index_select_wide` | five passes over slices of a long history | past the op's second bound in the device profile: at least select_wide_from key groups (5120 on an MI50) | exact | all |
 
 ### Scoring cached positions for indexed attention (`index_scores`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_indexer_scores_int` | scores 4-bit keys with the integer dot | keys stored in 4-bit floats, the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, key width 128 | exact | AMD gfx9, NVIDIA |
-| `llmx_indexer_scores_tile` | scores a tile of rows and positions together | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on | exact | all |
+| `llmx_indexer_scores_int` | scores 4-bit keys with the integer dot | keys stored in 4-bit floats, the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, key width 128 | exact | AMD gfx9, NVIDIA |
+| `llmx_indexer_scores_tile` | scores a tile of rows and positions together | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on | exact | all |
 
 ### Q8_0 matrix product of many input rows (`dense_columns`)
 
@@ -222,7 +222,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_sparse_values_few16x2`<br>`llmx_sparse_values_few16x2_terms` | the values of 16 heads, two columns a lane | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, input rows 1 to 7, heads a block 16 | exact | all |
+| `llmx_sparse_values_few16x2`<br>`llmx_sparse_values_few16x2_terms` | the values of 16 heads, two columns a lane | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, input rows 1 to 7, heads a block 16 | exact | all |
 | `llmx_sparse_values_few16`<br>`llmx_sparse_values_few16_terms` | the values of 16 heads a block | input rows 1 to 7, heads a block 16 | exact | all |
 | `llmx_sparse_values_few8`<br>`llmx_sparse_values_few8_terms` | the values of 8 heads a block | input rows 1 to 7, heads a block 8 | exact | all |
 | `llmx_sparse_values_few4`<br>`llmx_sparse_values_few4_terms` | the values of 4 heads a block | input rows 1 to 7, heads a block 4 | exact | all |
@@ -231,10 +231,10 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_sparse_attention_vec256_g8_phased` | 8 heads a block that share keys, a thread a selected token | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, head width 256, selected tokens a split 1 to 256, heads a block 8 | exact | all |
-| `llmx_sparse_attention_vec256_g4_phased` | 4 heads a block that share keys, a thread a selected token | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, head width 256, selected tokens a split 1 to 256, heads a block 4 | exact | all |
-| `llmx_sparse_attention_vec256_g2_phased` | 2 heads a block that share keys, a thread a selected token | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, head width 256, selected tokens a split 1 to 256, heads a block 2 | exact | all |
-| `llmx_sparse_attention_vec256_phased` | one head a block, a thread a selected token | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on, head width 256, selected tokens a split 1 to 256, heads a block 1 | exact | all |
+| `llmx_sparse_attention_vec256_g8_phased` | 8 heads a block that share keys, a thread a selected token | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, head width 256, selected tokens a split 1 to 256, heads a block 8 | exact | all |
+| `llmx_sparse_attention_vec256_g4_phased` | 4 heads a block that share keys, a thread a selected token | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, head width 256, selected tokens a split 1 to 256, heads a block 4 | exact | all |
+| `llmx_sparse_attention_vec256_g2_phased` | 2 heads a block that share keys, a thread a selected token | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, head width 256, selected tokens a split 1 to 256, heads a block 2 | exact | all |
+| `llmx_sparse_attention_vec256_phased` | one head a block, a thread a selected token | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, head width 256, selected tokens a split 1 to 256, heads a block 1 | exact | all |
 | `llmx_sparse_attention_vec_g4`<br>`llmx_sparse_attention_vec256_g4` | 4 heads a block that share keys | head width 128 to 256, heads a block 4 | exact | all |
 
 ### Q8_0 matrix product of one decode row at --dtype int8, builds by the row's spans of blocks (`rows_half`)
@@ -303,6 +303,30 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_expert_look` | the picks' slots looked up in one launch, without the marks and rounds | at --dtype int8, every pick expected in a slot at least three times in four (kLookCover) | exact | AMD gfx9 |
+
+### RMS norm that also writes the integer twin (`norm_rows`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_rms_norm_row64_twin16`<br>`llmx_rms_norm_row64_twin8` | one 64-thread block a row | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, values a row up to 8192 | exact | all |
+
+### Norm clipping of many short heads (`clip_rows`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_l2_clip_lanes` | several heads share a block, a segment of lanes each | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, widest head rounded up to a power of two up to 128 | exact | all |
+
+### Weighted sums of held rows, one item a launch (`query_mix_rows`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_query_mix_rows1`<br>`llmx_query_mix_rows2`<br>`llmx_query_mix_rows3`<br>`llmx_query_mix_rows4`<br>`llmx_query_mix_rows5` | loads a row once for all its queries | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, values a row up to 2304, rows the item holds 1 to 5 | exact | all |
+
+### Weighted sums of held rows for the items the row form leaves (`query_mix_few`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_query_mix4` | the build for at most four rows an item, four waves a SIMD | most rows an item holds up to 4 | exact | all |
 
 ## Kernels each weight type has
 
@@ -398,7 +422,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 |---|---|---|---|
 | `llmx_rms_norm_rows`<br>`llmx_layer_norm_rows`<br>`llmx_unit_rows`<br>`llmx_l2_clip`<br>`llmx_group_rms_norm`<br>`llmx_gated_rms_norm` | own | RMS norm, layer norm, unit length and norm clipping, for any width | all |
 | `llmx_rms_norm_{16,32}`<br>`llmx_tanh_norm_16` | shape | widths of 16 or 32 values a thread | all |
-| `llmx_l2_clip_lanes` | build | many short heads share a block | all |
 | `llmx_normed_gate_mix{,_twin16,_twin8}`<br>`llmx_query_mix_norm` | build | the norm also mixes or gates its input, in one launch | all |
 
 ### Rounding activations to integer blocks
@@ -408,7 +431,7 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_twin{16,8}{,_major}` | own | a row's values to 16-bit or 8-bit blocks (its twin), which the quantized products read; _major writes them in the prompt tile's order | all |
 | `llmx_twin_bf16` | own | a row's values to BF16 for the CUDA tensor cores | NVIDIA from sm_80 |
 | `llmx_silu_mul_twin{16,8}{,_major}`<br>`llmx_rms_norm_{16,32}_twin{16,8}{,_major}`<br>`llmx_tanh_norm_16_twin{16,8}` | shape | the op's own build; it also writes the rounded copy the next product reads, with the bits of `llmx_twin` | all |
-| `llmx_rms_norm_row64_twin{16,8}{,_major}` | build | rows of at least four a compute unit, a 64-thread block a row | all |
+| `llmx_rms_norm_row64_twin{16,8}_major` | shape | the norm_row64 row's build where a map lays the twin out in the prompt tile's order | all |
 
 ### Matrix products
 
@@ -516,7 +539,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_mix_rows`<br>`llmx_query_mix`<br>`llmx_tap_weighted_rows`<br>`llmx_signed_sqrt_gate` | own | weighted sums of table rows or of a layer's earlier outputs, and a gate by signed root | all |
-| `llmx_query_mix4`<br>`llmx_query_mix_rows{1,2,3,4,5}` | build | at most four items a row, or one launch a row count of 1 to 5 items | all |
 
 ### Choosing the next token on the card
 

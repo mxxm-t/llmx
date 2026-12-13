@@ -127,12 +127,14 @@ The Flash-Next stream and conv ops and the auxiliary planes are held by the devi
 ## Kernel selection
 
 `kernel_plan.hpp` holds the kernel plan: the rows a specialized kernel is chosen by, and the calls that read them.
-Each op that has such kernels has a table of rows in `backend_core.hpp` (`kPlaceRows` to `kSlotRows`, listed once in `tables`), and a row names its pick, the weight types and call flags it takes, the kernels and backend properties it needs, inclusive spans of the call's rows, width, outputs, columns, weights (width times outputs) and outputs times rows, its tier, an optional further rule, the layout it reads and its budget.
+Each op that has such kernels has a table of rows in `backend_core.hpp` (`kPlaceRows` to `kQueryFewRows`, listed once in `tables`), and a row names its pick, the weight types and call flags it takes, the kernels and backend properties it needs, inclusive spans of the call's rows, width, outputs, columns, weights (width times outputs) and outputs times rows, its tier, an optional further rule, the layout it reads and its budget.
 `kRoutedTileRows` holds the gfx12 routed matrix tile's one row, every 16-bit Q4_K routed tile call on a wave of 32 lanes.
 On gfx906, `kRoutedRows` selects `llmx_q8_0_routed16_short` for one ungrouped Q8_0 projection of 256 inputs to 2048 outputs with one input row per expert entry.
 The plan tests the projection type and requires a 64-lane wave, the dot and set modules and the short kernel. A missing short kernel leaves the ordinary routed launch in use.
 Each half of a wave reduces one output, starting at distance 16 because the first addition in the generic reader only adds zeros.
 The original file layout and block-int16 products stay the same. The launch records `routed_rows:0`.
+Four ops hold the faster builds of a norm and two mixes, each with the same bits as its generic kernel: `norm_rows` the 64-thread build of a held norm that writes a twin, `clip_rows` the clip's lanes build, `query_mix_rows` the row form asked once an item, and `query_mix_few` the build of at most `kQueryMixFew` rows an item for the items the row form leaves, asked once a call with the most rows an item holds, so no item is counted twice.
+Their calls say with `kFills` that they fill the device by the op's own measure: four rows a compute unit for the norm, within the bound a twin map allows and with its operands on 16 bytes, a block a compute unit for the clip, and a row a compute unit for the row form.
 A one-column int8 Q8_0 half-block row (`rows_build`) asks `kHalfRows` (op `rows_half`) and then `kStepRows` (op `rows_steps`), and takes `llmx_q8_0_half8_1` where neither has a row; every build keeps that kernel's bits.
 `kHalfRows` gives the held builds of 2 to 9 spans of half a wave's blocks on a 64-lane wave, of 2 to 5 on a 32-lane one, the held kernel being the one of the row's spans, and the paired build `llmx_q8_0_half8_1p` up to 16 blocks on a 64-lane wave.
 `kStepRows` gives two rows a wave where the call's outputs reach the profile's `q8_decode_two_rows_from` (`kTwoRowOutputs`), a step at a time under a wave's blocks, four steps ahead from `q8_decode_four_steps_from` blocks (`kFourStepRow`) and in the plain build otherwise, which only a 32-lane wave reaches, then one row a wave a step at a time under a wave's blocks.
@@ -302,7 +304,7 @@ What the kernels' comments leave out, file by file and in file order: their layo
   A launch may cut each row into parts in blockIdx.y, whole 32-value blocks each; every part sums the whole row the same way and writes only its share, so the parts give the bits of one.
   Out of place a map-free build (P) runs a part on kThreads threads, each holding its K values in registers for the sum's chains and reading x and w again for its share; the map builds keep the 1024-thread path, which the parts branch spilled to 124 bytes of scratch on gfx906.
   The part count is a kernel argument, since reading gridDim.y adds hidden kernel arguments that cost every launch 1.4 to 2.9 us on an MI50.
-- A row a 64-thread block (`llmx_rms_norm_row64_twin16` and `_twin8`, map-free and `_major`), which rms_norm_rows takes for at least four rows a compute unit that write a twin, with its operands on 16 bytes.
+- A row a 64-thread block (`llmx_rms_norm_row64_twin16` and `_twin8`, map-free and `_major`), which rms_norm_rows takes through the row `norm_rows:0` for at least four rows a compute unit that write a twin, with its operands on 16 bytes.
   A `_major` build is taken up to 64 rows a compute unit at n of 2560 or less and up to 16 above that; a call without a twin, every strided one among them, and a mapped call past its bound take the held builds.
   Thread t loads elements 256 j + 4 t + c as float4 and chains them as block_tree<256>'s thread 4 t + c, so a row has the held builds' bits; the twin is twin_four's, eight threads a 32-value block.
   The sum streams the row and the scaling reads it again with w, three float4 chunks loaded before any is stored, so one build takes any width; the held 1024-thread build holds two rows a compute unit, which left it 5 times above its byte floor at prompt shapes (docs/DEVICE-TUNING.md).
@@ -594,7 +596,7 @@ What the kernels' comments leave out, file by file and in file order: their layo
   R is the output rows a wave takes and G the columns whose loads issue together; a build named _r4 takes four rows where its namesake takes two, the host choosing between them by the call's rows (backend_core.hpp, the rows_columns rows).
 
 Kernel comment details moved out of the sources:
-- `l2_clip` lanes build: four values a lane of a 32-lane wave, used where every head fits the lanes and its blocks fill every compute unit, below which the block build is faster; its stages past the segment add zeros.
+- `l2_clip` lanes build: four values a lane of a 32-lane wave, the row `clip_rows:0`, used where every head fits the lanes and its blocks fill every compute unit, below which the block build is faster; its stages past the segment add zeros.
 - `walk_glu` takes `kGluOut` outputs of an entry a block, and under `own` the projections of one split share a launch; the int8 twin of the routed GLU and of the routed down holds H half-block steps a lane in the order of `llmx_q8_0_routed_half8`, for rows of an even block count of at most 32 H.
 - `silu_mul` form 2 is `L tanh(g / L) sigmoid(g) U tanh(u / U)` with `L` the limit and `U` `up_limit`, clamping nothing.
 - The prompt tile for F32 weights, in its MIX build, sums projections 0 and 1 (forget and gain of equal widths) in one block and writes their `tanh_gate` of `mx`'s h and m into `y[0]`; it never splits.

@@ -45,9 +45,7 @@ test-only | src/backends/vulkan/vulkan_backend.cpp | vulkan_abort_tagged | 1 | h
 
 # Kernels the backend's code picks outside the kernel plan: a form line of tests/data/kernel_ops.txt each, or a base line naming a kernel only some cards build, until the step of the kernel plan follow-ups the line names gives them a row (review item numbers, or the PR).
 kernel | tests/data/kernel_ops.txt | llmx_twin_bf16 | 1 | kernel plan follow-ups, F7e (items 13, 14): the BF16 rounding of a row for the tensor cores, which only NVIDIA from sm_80 builds, as a base line; it goes into the BF16 column rows with the products that read it
-kernel | tests/data/kernel_ops.txt | llmx_l2_clip_lanes | 1 | kernel plan follow-ups, F7c-2 (item 17): the norm clip with many short heads a block, picked by head width and blocks against the compute units
 kernel | tests/data/kernel_ops.txt | llmx_normed_gate_mix{,_twin16,_twin8} | 1 | kernel plan follow-ups, F7d (items 32, 33): the norm with the gate mix, and the query mix with its norm, in one launch
-kernel | tests/data/kernel_ops.txt | llmx_rms_norm_row64_twin{16,8}{,_major} | 1 | kernel plan follow-ups, F7c-2 (item 16): the twin-writing norm a 64-thread block a row, picked from four rows a compute unit
 kernel | tests/data/kernel_ops.txt | llmx_matmul_group_f32 | 1 | kernel plan follow-ups, F7d (item 35): up to three F32 matrices of one row in one launch, which dense_group's rows take
 kernel | tests/data/kernel_ops.txt | llmx_matmul_normed_f32 | 1 | kernel plan follow-ups, F7d (item 34): the norm and an F32 product of one row in one launch
 kernel | tests/data/kernel_ops.txt | llmx_f32_tile_mix | 1 | kernel plan follow-ups, F7d (item 36): the gated mix formed as an F32 prompt tile loads its input
@@ -65,7 +63,6 @@ kernel | tests/data/kernel_ops.txt | llmx_moe_combine4 | 1 | kernel plan follow-
 kernel | tests/data/kernel_ops.txt | llmx_hc_mix{,8}{,_q4_k,_q4_k16} | 1 | kernel plan follow-ups, F7d (item 29): the whole hyper-connection mix in one launch
 kernel | tests/data/kernel_ops.txt | llmx_hc_join_q4_k{,16} | 1 | kernel plan follow-ups, F7d (item 30): the mix with the pending add, Q4_K matrices
 kernel | tests/data/kernel_ops.txt | llmx_hc_entry{,_rows,_row} | 1 | kernel plan follow-ups, F7d (item 31): the mix that also takes a tensor group's sum
-kernel | tests/data/kernel_ops.txt | llmx_query_mix4 | 1 | kernel plan follow-ups, F7c-2 (item 18): the query mix of at most four items, or one launch a row count
 kernel | tests/data/kernel_ops.txt | llmx_group_sum_norm{16,8} | 1 | kernel plan follow-ups, F7d (item 40): the group's sum with the next norm in one launch
 
 # Functions only test executables keep, from the linked build (tests/dead_code.py --linked, in the Vulkan job).

@@ -2118,8 +2118,11 @@ public:
         for (unsigned i = 0; i < a.n; ++i)
             while (pow2 < a.item[i].dim) pow2 *= 2;
         const size_t lanes = std::min<size_t>(pow2, dev_.caps.subgroup_size), units = size_mul(rows, heads), per = kThreads / lanes, blocks = (units + per - 1) / per;
-        if (pow2 <= 128 && units <= UINT32_MAX - kThreads && blocks >= std::max(1u, dev_.caps.compute_units))
-            launch(kL2ClipLanes, u32(blocks), 1, Args(a, (unsigned)heads, (unsigned)lanes, (unsigned)(pow2 / lanes), (unsigned)units));
+        // The lanes' segments fill the device where their blocks give every compute unit one.
+        const uint16_t fills = blocks >= std::max(1u, dev_.caps.compute_units) ? gpu_plan::kFills : 0;
+        const Ruled r = units <= UINT32_MAX - kThreads ? plan(gpu_plan::Op::clip_rows, kClipRows, {{kAnyT, kAnyT, kAnyT}, rows, pow2, heads, 1, fills}) : Ruled{};
+        if (r.pick == gpu_plan::Pick::l2_lanes)
+            launch(r, kL2ClipLanes, u32(blocks), 1, Args(a, (unsigned)heads, (unsigned)lanes, (unsigned)(pow2 / lanes), (unsigned)units));
         else
             launch(kL2Clip, u32(rows), (unsigned)heads, Args(a));
         kept_ = kept;
@@ -2173,26 +2176,28 @@ public:
         // As launch_writing, for a count of writes known only here.
         const auto kept = kept_;
         const unsigned count = a.count;
-        // With a row a compute unit or more, a held mix of at most kQueryMixRowsItems items takes the row form, a launch an item whose block loads a row once for all its queries.
-        if (dim <= kQueryMixHeld && rows >= std::max(1u, dev_.caps.compute_units)) {
-            static constexpr Kernel row_form[kQueryMixRowsItems] = {kQueryMixRows1, kQueryMixRows2, kQueryMixRows3, kQueryMixRows4, kQueryMixRows5};
-            unsigned rest = 0;
-            for (unsigned i = 0; i < a.count; ++i) {
-                if (a.item[i].n > kQueryMixRowsItems) {
-                    a.item[rest++] = a.item[i];
-                    continue;
-                }
-                QueryMixArgs one = a;
-                one.item[0] = a.item[i], one.count = 1;
-                launch(row_form[a.item[i].n - 1], u32(rows), 1, Args(one));
-                queries -= a.item[i].nq;
+        // With a row a compute unit or more, the call fills the device for the row form, a launch an item whose block loads a row once for all its queries.
+        static constexpr Kernel row_form[kQueryMixRowsItems] = {kQueryMixRows1, kQueryMixRows2, kQueryMixRows3, kQueryMixRows4, kQueryMixRows5};
+        const uint16_t fills = rows >= std::max(1u, dev_.caps.compute_units) ? gpu_plan::kFills : 0;
+        unsigned rest = 0, most = 0;
+        for (unsigned i = 0; i < a.count; ++i) {
+            const Ruled r = plan(gpu_plan::Op::query_mix_rows, kQueryRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, a.item[i].n, 1, fills});
+            if (r.pick != gpu_plan::Pick::query_rows) {
+                most = std::max(most, a.item[i].n);
+                a.item[rest++] = a.item[i];
+                continue;
             }
-            a.count = rest;
+            QueryMixArgs one = a;
+            one.item[0] = a.item[i], one.count = 1;
+            launch(r, row_form[a.item[i].n - 1], u32(rows), 1, Args(one));
+            queries -= a.item[i].nq;
         }
+        a.count = rest;
         // Mixes of at most kQueryMixFew items each take the build of that many, whose registers allow four waves a SIMD where the full build holds one.
-        bool few = true;
-        for (unsigned i = 0; i < a.count; ++i) few = few && a.item[i].n <= kQueryMixFew;
-        if (a.count) launch(few ? kQueryMix4 : kQueryMix, u32(rows), (unsigned)queries, Args(a));
+        if (a.count) {
+            const Ruled r = plan(gpu_plan::Op::query_mix_few, kQueryFewRows, {{kAnyT, kAnyT, kAnyT}, rows, dim, most});
+            launch(r, r.pick == gpu_plan::Pick::query_few ? kQueryMix4 : kQueryMix, u32(rows), (unsigned)queries, Args(a));
+        }
         kept_ = kept;
         for (unsigned i = 0; i < count; ++i) forget_written((const float*)written[i].first, written[i].second);
         for (const QueryMixRows& it : items)
@@ -2257,13 +2262,15 @@ public:
         float* td = t.d;
         TwinMap map = t.map;
         const Kernel build = twin_build(k, map);
-        // Rows of at least four a compute unit that write a twin take a 64-thread block a row with the same bits, up to a bound where a map lays the twin out (docs/src/backends-gpu.md).
+        // Rows of at least four a compute unit that write a twin fill the device for the 64-thread build, up to a bound where a map lays the twin out (docs/src/backends-gpu.md).
         const size_t cu = std::max(1u, dev_.caps.compute_units);
-        if (t.q && rows >= 4 * cu && (build == k || rows <= (n <= 10 * kThreads ? 64 : 16) * cu) && ((uintptr_t)d | (uintptr_t)s | (uintptr_t)wp) % 16 == 0) {
+        const bool fills = t.q && rows >= 4 * cu && (build == k || rows <= (n <= 10 * kThreads ? 64 : 16) * cu) && ((uintptr_t)d | (uintptr_t)s | (uintptr_t)wp) % 16 == 0;
+        const Ruled r = plan(gpu_plan::Op::norm_rows, kNormRows, {{kAnyT, kAnyT, kAnyT}, rows, n, 1, 1, (uint16_t)((t.int8 ? gpu_plan::kInt8 : 0) | (fills ? gpu_plan::kFills : 0))});
+        if (r.pick == gpu_plan::Pick::norm_row64) {
             const Kernel k64 = t.int8 ? kRmsNormRow64Twin8 : kRmsNormRow64Twin16, b64 = twin_build(k64, map);
             Args a(d, s, wp, in, st, eps, q, td, t.s);
             if (b64 != k64) a.put(map);
-            launch_writing({{d, size_mul(rows, n)}}, b64, (unsigned)rows, 1, a, 1, 64);
+            launch_writing(r, {{d, size_mul(rows, n)}}, b64, (unsigned)rows, 1, a, 1, 64);
             keep(t, d, rows * n);
             return;
         }
@@ -7544,6 +7551,22 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kStandInRows[] = {
         {gpu_plan::Pick::wide_stand_in, {kAnyT, kAnyT, kAnyT}, {kBF16Wide + 1}, 0, gpu_plan::kStandInReach, gpu_plan::kStandInReach, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::order, nullptr, 0, gpu_plan::Budget::wide_tile},
     };
+    // A held norm that writes a twin over at least four rows a compute unit (kFills) in the 64-thread build, a call's width being its values (rms_norm_rows); the held builds are the family's.
+    static constexpr gpu_plan::Row kNormRows[] = {
+        {gpu_plan::Pick::norm_row64, {kAnyT, kAnyT, kAnyT}, {kRmsNormRow64Twin16 + 1, kRmsNormRow64Twin8 + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {0, 32 * kThreads}},
+    };
+    // A clip's segments of lanes where every head is at most 128 wide, a call's width being the widest head rounded up to a power of two, and its blocks fill every compute unit (kFills).
+    static constexpr gpu_plan::Row kClipRows[] = {
+        {gpu_plan::Pick::l2_lanes, {kAnyT, kAnyT, kAnyT}, {kL2ClipLanes + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {0, 128}},
+    };
+    // A query mix's row form, asked an item, its width the values and its outputs the item's held rows, over at least a row a compute unit (kFills).
+    static constexpr gpu_plan::Row kQueryRows[] = {
+        {gpu_plan::Pick::query_rows, {kAnyT, kAnyT, kAnyT}, {kQueryMixRows1 + 1, kQueryMixRows2 + 1, kQueryMixRows3 + 1, kQueryMixRows4 + 1, kQueryMixRows5 + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {0, kQueryMixHeld}, {1, kQueryMixRowsItems}},
+    };
+    // The build of a query mix's other items where each holds at most kQueryMixFew rows, a call's outputs being the most an item holds.
+    static constexpr gpu_plan::Row kQueryFewRows[] = {
+        {gpu_plan::Pick::query_few, {kAnyT, kAnyT, kAnyT}, {kQueryMix4 + 1}, 0, 0, 0, {}, {}, {0, kQueryMixFew}},
+    };
     // The selection's scores of a view's rows by their count and head width: the tile of 32 rows by 32 groups from kScoreTileRows rows of heads up to 128 wide, with the row kernel's bits.
     static constexpr gpu_plan::Row kKvScoreRows[] = {
         {gpu_plan::Pick::kv_scores_tile, {kAnyT, kAnyT, kAnyT}, {kKvIndexScoresTile + 1}, 0, 0, 0, {kScoreTileRows, ~0ull}, {1, 128}},
@@ -7612,6 +7635,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kSparseRows>(gpu_plan::Op::sparse_rows, f), table<kSparseValueRows>(gpu_plan::Op::sparse_values, f), table<kSparseVecRows>(gpu_plan::Op::sparse_vec, f);
         table<kHalfRows>(gpu_plan::Op::rows_half, f), table<kStepRows>(gpu_plan::Op::rows_steps, f), table<kColumnBuildRows>(gpu_plan::Op::rows_columns, f), table<kExactColRows>(gpu_plan::Op::exact_columns, f), table<kRoutedTileRows>(gpu_plan::Op::routed_tile, f);
         table<kConvRows>(gpu_plan::Op::conv_rows, f), table<kGluRows>(gpu_plan::Op::routed_glu, f), table<kRouteStepRows>(gpu_plan::Op::route_step, f), table<kSlotRows>(gpu_plan::Op::expert_slots, f);
+        table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {

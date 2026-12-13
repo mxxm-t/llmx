@@ -411,6 +411,40 @@ inline Floats attention(Backend& g, size_t dim) {
     return attention_tiles::run(g, row_classes::values(rows * 8 * dim, 561, 4.0f), row_classes::values((hist + rows) * 2 * dim, 562), row_classes::values((hist + rows) * 2 * dim, 563), hist, rows, 8, 2, int(dim), false);
 }
 
+// Norms of `rows` rows of n values: one writing no twin, its rows padded, then one after a 16-bit and one after an int8 product, each read by a product of that class: every output.
+inline Floats norms(Backend& g, size_t rows, size_t n) {
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    const size_t nout = 64;
+    const BufferPtr x = held(g, row_classes::values(rows * (n + 32), 581)), w = held(g, row_classes::values(n, 582)), m = held(g, matrix(q8, n, nout, 583));
+    const BufferPtr y = g.alloc(rows * (n + 32) * 4), p = g.alloc(rows * nout * 4);
+    const WeightView weight{q8, {m.get(), 0}};
+    g.rms_norm_rows({y.get(), 0}, {x.get(), 0}, {w.get(), 0}, rows, n, n + 32, 1e-6f);
+    Floats all = read(g, *y, rows * (n + 32));
+    for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
+        g.matmul(weight, {x.get(), 0}, {p.get(), 0}, n, nout, rows, {}, dt);
+        g.rms_norm_rows({y.get(), 0}, {x.get(), 0}, {w.get(), 0}, rows, n, n, 1e-6f);
+        g.matmul(weight, {y.get(), 0}, {p.get(), 0}, n, nout, rows, {}, dt);
+        append(all, read(g, *y, rows * n)), append(all, read(g, *p, rows * nout));
+    }
+    return all;
+}
+// A clip of `rows` rows of `heads` heads of dim values at half the first head's length.
+inline Floats clips(Backend& g, size_t rows, size_t dim, size_t heads) {
+    const Floats v = row_classes::values(rows * heads * dim, 591);
+    double ss = 0;
+    for (size_t i = 0; i < dim; ++i) ss += double(v[i]) * v[i];
+    const BufferPtr x = held(g, v);
+    g.l2_clip({backend::ClipRows{{x.get(), 0}, {}, {}, heads, dim, heads * dim, float(0.5 * std::sqrt(ss))}}, rows);
+    return read(g, *x, rows * heads * dim);
+}
+// A query mix of one item of n held rows of dim values by two queries over `rows` rows.
+inline Floats mixes(Backend& g, size_t rows, size_t dim, size_t n) {
+    const size_t nq = 2;
+    const BufferPtr src = held(g, row_classes::values(rows * n * dim, 601)), q = held(g, row_classes::values(nq * dim, 602)), out = g.alloc(rows * nq * dim * 4);
+    g.query_mix({backend::QueryMixRows{{out.get(), 0}, {src.get(), 0}, {q.get(), 0}, n, nq}}, rows, dim, n * dim, 1e-6f);
+    return read(g, *out, rows * nq * dim);
+}
+
 // A listed call run through the backend's own op; empty where no real call has its numbers: a quantized width that is not whole blocks, or a prompt the 8-bit tiles leave to the rows or split.
 inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
     const uint32_t t = uint32_t(c.types[0]);
@@ -489,12 +523,17 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::rows_steps: return nin % 64 ? Floats{} : product(g, t, nin, nout, 1, 1, Dtype::int8, false);
         case Op::rows_columns: return product(g, t, nin, nout, c.cols, 1, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16, false);
         case Op::routed_tile: return nin % 256 ? Floats{} : experts_prompt(g, t, nin, nout, rows, c.cols);
+        // A call that fills the device (kFills) runs four rows a compute unit for a norm, 512 rows for a clip and a row a compute unit for a query mix.
+        case Op::norm_rows: return norms(g, c.flags & gpu_plan::kFills ? 4 * compute_units : rows, nin);
+        case Op::clip_rows: return clips(g, c.flags & gpu_plan::kFills ? 512 : rows, nin, nout);
+        case Op::query_mix_rows:
+        case Op::query_mix_few: return mixes(g, c.flags & gpu_plan::kFills ? compute_units : rows, nin, nout);
         default: return {};
     }
 }
 
-// The rows whose call launches one of their own kernels, a form by the call's outputs or rows, in place of each: dense_columns' 16-column and four-row chunked builds, and the exact column builds' few- and many-row builds.
-inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3"};
+// The rows whose call launches one of their own kernels in place of each, by the call's outputs or rows or by the twin the next product reads: dense_columns' chunked builds, the exact column builds, and the held norm's twin builds.
+inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0"};
 
 // Each row the record counts as having taken a call launched one of its kernels under its rule id, and at least as often as it counts, so a choice asked as a probe and left, or asked twice for one launch, is never counted.
 // A row of kOneKernelACall is held to its kernels' launches together, any other to its most-launched kernel with that kernel's _terms build, since each of its calls launches every kernel it takes, with a term or without.

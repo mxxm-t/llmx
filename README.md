@@ -243,6 +243,7 @@ For users:
 - [CHANGELOG](CHANGELOG.md): what each release changed.
 - [USAGE](docs/USAGE.md): every command and flag.
 - [OPERATING](docs/OPERATING.md): running a server, reading its health, fixing problems.
+- [API](docs/API.md): the server's HTTP routes, fields, replies and errors.
 - [SERVER](docs/SERVER.md): how the server schedules users, and its cache.
 - [BUILD](docs/BUILD.md): building on each platform; [RELEASE](docs/RELEASE.md): what the downloads and images hold.
 - [MULTI-DEVICE](docs/MULTI-DEVICE.md) and [TENSOR-SPLIT](docs/TENSOR-SPLIT.md): running one model on several devices.

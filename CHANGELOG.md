@@ -10,6 +10,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 ### Added
 
+- A reference page for the server's HTTP routes, fields, replies and errors ([API](docs/API.md)).
 - Short option spellings are available across the CLI, with canonical long names and retained compatibility aliases ([usage](docs/USAGE.md#option-reference)).
 - `/v1/health` shows how a MoE model's experts fit and how often they are copied ([server](docs/SERVER.md#protocol)).
 - A load warns when the device expert slots hold under half of a routing profile's picks ([MoE offload](docs/MOE-OFFLOAD.md)).

@@ -1248,7 +1248,7 @@ It is refused with 400 where the model's chat template reads no reasoning effort
 A model whose template the renderer refuses is refused as `serve` starts, before it serves.
 A stream whose pass fails ends with one `data:` event holding the error in that shape, without `data: [DONE]`, since its 200 head has gone out.
 The native routes carry what the shape cannot: token ids and the `eos` finish.
-On every route `temperature` and `top_k` are at least 0, `top_p` is 0 to 1, `penalty`, or `repetition_penalty` on the compatible routes, is at least 1, `presence_penalty` and `frequency_penalty` are -2 to 2 and `min_p` is 0 to 1, as the CLI's flags are, and a value outside is refused with 400.
+A sampling field takes the range the CLI's flag for it takes, and a value outside is refused with 400 (API, Sampling fields).
 `presence_penalty` and `frequency_penalty` are the compatible APIs' additive penalties and `penalty` is llmx's multiplicative one, and they combine (`--presence-penalty` above gives the order).
 A request that leaves a sampling field out gets llmx's default, not the OpenAI API's: `temperature` 0.8 where the API's is 1, `top_k` 40 and `top_p` 0.95 where the API's `top_p` is 1 and it has no `top_k`, so a request that sends none of them samples more conservatively than the API would; send `temperature`, `top_p` and `top_k: 0` to sample the full distribution.
 The compatible routes also take a `top_k` of -1, which clients send for no top-k, as 0, which keeps every token.
@@ -1265,10 +1265,7 @@ A field with a harmless default is accepted and ignored: `user`, `metadata`, `st
 
 Every generating route gives log-probabilities when asked, at most 20 of the most likely tokens a position: `"logprobs": true` with `"top_logprobs": k` on `/v1/generate`, `/v1/chat` and `/v1/chat/completions`, and `"logprobs": k` on `/v1/completions`, as the compatible APIs take them.
 Each value is the log-softmax of the model's logits for that position, before the penalty, the temperature, top-k and top-p, written as the shortest decimal that reads back as the same 32-bit float.
-The native routes add `"logprobs": [v, ...]` beside `ids`, and with a `top_logprobs` above 0 `"top_logprobs": [[{"id", "logprob"}, ...], ...]`, and a streamed event its token's `logprob`, and its `top_logprobs` when asked.
-`/v1/chat/completions` gives `choices[0].logprobs.content`, one `{"token", "logprob", "bytes", "top_logprobs"}` per token, beside a null `refusal`, and `/v1/completions` gives `choices[0].logprobs` as `tokens`, `token_logprobs`, `top_logprobs` (a map from text to value, the sampled token included) and `text_offset`; a streamed chunk carries its own token's.
-A token that splits a character is written `bytes:\xe2\x80` and so on.
-A value JSON has no number for, minus infinity for a token given no probability, is `null` on the native routes; the compatible routes, whose fields are numbers, write -9999 for it and for any value below -9999.
+Each route's shape for them is in [API](API.md) (Log-probabilities).
 The values cost a pass over the vocabulary per token, so they are computed only for a request that asks, and a reply that does not ask is unchanged.
 
 With `"stream": true` the reply is `text/event-stream`: one `data:` line per token holding its id and text (a character split across tokens is held until complete), then `data: {"done": true, "finish": ..., "tokens": N}` and `data: [DONE]`.

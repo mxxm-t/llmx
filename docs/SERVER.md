@@ -452,6 +452,8 @@ They are what shows a difference in logits before a greedy token flips, which id
 
 ### Protocol
 
+The fields, replies and errors of each route are in [API](API.md); this section says why they are shaped as they are.
+
 ```
 POST /v1/generate    {"prompt": "...", "max_tokens": 64, "temperature": 0.8,
                       "top_k": 40, "top_p": 0.95, "seed": 0, "stop": ["..."],

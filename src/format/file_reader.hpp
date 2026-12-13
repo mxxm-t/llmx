@@ -6,11 +6,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <system_error>
+#include <thread>
 
 #include "core/host_memory.hpp"
 
@@ -157,6 +161,11 @@ public:
     // The unit a read starts and ends on: for buffered reads the larger of the page and the file's block size, which is the recordsize on ZFS; for direct reads the alignment the file system requires, at least a page.
     size_t granule() const { return granule_; }
 
+    // Waits, of 1, 2, 4 and so on to 512 ms, for resources a read of one granule still lacks before it fails.
+    static constexpr int kResourceWaits = 10;
+    // Test hook: called before each system read with its offset and length; a nonzero return is taken as that read's system error and nothing is read.
+    std::function<unsigned long(uint64_t offset, size_t bytes)> fault;
+
     // Read up to `bytes` from `offset` into `dst` and return how many were read, fewer only at the end of the file.
     // A direct read must start and end on granule() and land on a page; one that does not is a caller's error, since some file systems would serve it through their cache instead of refusing it.
     size_t read(uint64_t offset, void* dst, size_t bytes) const {
@@ -177,14 +186,40 @@ private:
     // One call's worth, 0 at the end of the file.
     size_t read_some(uint64_t offset, uint8_t* dst, size_t bytes) const {
 #if defined(_WIN32)
-        // Each call waits on its own event, since the handle's own signal is shared by every read in flight on it.
+        DWORD want = (DWORD)std::min(bytes, size_t(1) << 30);
+        for (int waits = 0;;) {
+            DWORD got = 0;
+            DWORD err = fault ? (DWORD)fault(offset, want) : ERROR_SUCCESS;
+            if (err == ERROR_SUCCESS) err = system_read(offset, dst, want, got);
+            if (err == ERROR_SUCCESS) return got;
+            if (err == ERROR_HANDLE_EOF) return 0;
+            if (err != ERROR_NO_SYSTEM_RESOURCES && err != ERROR_WORKING_SET_QUOTA) fail(offset, want, err);
+            // The system could not lock the buffer for this length: retry shorter on the granule down to one, then wait a bounded time for the resources.
+            if (want > granule_) want = (DWORD)std::max(granule_, want / 2 / granule_ * granule_);
+            else if (waits < kResourceWaits) std::this_thread::sleep_for(std::chrono::milliseconds(1 << waits++));
+            else fail(offset, want, err);
+        }
+#else
+        // At most 1 GiB a call, which every direct granule divides: systems cap or refuse larger counts.
+        const size_t want = std::min(bytes, size_t(1) << 30);
+        for (;;) {
+            const int injected = fault ? (int)fault(offset, want) : 0;
+            if (injected) fail(offset, want, (unsigned long)injected);
+            const ssize_t n = pread(fd_, dst, want, (off_t)offset);
+            if (n >= 0) return (size_t)n;
+            if (errno != EINTR) fail(offset, want, errno);
+        }
+#endif
+    }
+
+#if defined(_WIN32)
+    // One ReadFile of `want` bytes, its error code returned; each call waits on its own event, since the handle's own signal is shared by every read in flight on it.
+    DWORD system_read(uint64_t offset, uint8_t* dst, DWORD want, DWORD& got) const {
         OVERLAPPED ov{};
         ov.Offset = (DWORD)offset;
         ov.OffsetHigh = (DWORD)(offset >> 32);
         ov.hEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-        if (!ov.hEvent) throw std::runtime_error("cannot read file: " + path_);
-        const DWORD want = (DWORD)std::min(bytes, size_t(1) << 30);
-        DWORD got = 0;
+        if (!ov.hEvent) return GetLastError();
         BOOL ok = ReadFile(file_, dst, want, nullptr, &ov);
         DWORD err = ok ? ERROR_SUCCESS : GetLastError();
         if (ok || err == ERROR_IO_PENDING) {
@@ -192,17 +227,14 @@ private:
             err = ok ? ERROR_SUCCESS : GetLastError();
         }
         CloseHandle(ov.hEvent);
-        if (err == ERROR_HANDLE_EOF) return 0;
-        if (err != ERROR_SUCCESS) throw std::runtime_error("cannot read file: " + path_);
-        return got;
-#else
-        // At most 1 GiB a call, which every direct granule divides: systems cap or refuse larger counts.
-        for (;;) {
-            const ssize_t n = pread(fd_, dst, std::min(bytes, size_t(1) << 30), (off_t)offset);
-            if (n >= 0) return (size_t)n;
-            if (errno != EINTR) throw std::runtime_error("cannot read file: " + path_);
-        }
+        return err;
+    }
 #endif
+
+    // A read the system refused, with its error code: GetLastError's on Windows, errno elsewhere.
+    [[noreturn]] void fail(uint64_t offset, size_t bytes, unsigned long code) const {
+        throw std::runtime_error("cannot read file: " + path_ + ": " + std::to_string(bytes) + " bytes at offset " + std::to_string(offset) + ": " +
+                                 std::system_category().message((int)code) + " (error " + std::to_string(code) + ")");
     }
 
     void close() {

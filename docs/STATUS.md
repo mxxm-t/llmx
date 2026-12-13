@@ -1,5 +1,20 @@
 # llmx - Development Status
 
+## Windows reads refused near the commit limit (2026-12-13, branch fix/windows-file-read-error on main 55eb078ff)
+
+- **Goal:** a load on Windows close to the system commit limit does not fail on a weight read the system refuses for lack of resources.
+- **Cause:** `ReadFile` locks the buffer's pages for the transfer, and near the commit limit it refuses with `ERROR_NO_SYSTEM_RESOURCES` (1450), which `FileReader` threw at once with the file's name alone.
+  Measured on one R9700 under Windows with Qwen4-35B-A3B Q4_K_M (20.02 GiB), `--device rocm:0 --lookup-storage host`, a 23 GB llmx holding the same model beside every load and a build that names the read but does not retry it: 1 of 15 loads failed in `auto`, 0 of 15 in `direct` and 9 of 15 in `mapped`, each on an 8 MiB lookup-table read with error 1450, with 0 to 574 MiB of commit left.
+- **Done:** `read_some` retries a read refused with 1450 or `ERROR_WORKING_SET_QUOTA` (1453) at the same offset at half the length on the granule, down to one granule, then waits 1 to 512 ms over `kResourceWaits` tries, then fails naming the file, offset, length, system text and code; any other error fails at once with the same message, on every system.
+  `FileReader::fault`, a test hook, injects a system error before each read.
+- **Test:** `file-reader` checks that a refused read names its file, offset, length and code, that 1450 and 1453 halve the length on the granule to a read that goes through with the file's bytes, that one granule waits a bounded number of times and then succeeds or fails, and that another error fails without a retry.
+  The test commit does not compile on main, which has no hook; on the fix it passes on Windows with `/W4 /WX` (78 checks) and on the R9700.
+- **Checked** (measured, same card, model and flags, a build of the fix's source): 0 of 48 loads failed, 16 each in `auto`, `direct` and `mapped`.
+  In 19 of them (8 `auto`, 5 `direct`, 6 `mapped`) a second llmx of the fixed build held the same model, 21.4 GB, while benching on another card, and 23 loads came within 600 MiB of the commit limit; the second llmx finished all 6 of its runs with exit 0.
+  The retry is silent, so how many reads it shortened is not recorded.
+- **Hand check:** no hosted runner reproduces 1450, which needs a Windows host at its commit limit; the hosted CTest's `file-reader` holds the retry rule through the hook.
+- **Left:** follow-up, not this fix: a ROCm load of the 20.02 GiB file raises system commit by about 44 GB (95.6 to 139.5 GB) while available memory falls about 21 GB, where a Vulkan llmx commits 23 GB for the same model; the ROCm process's own commit per load stage is to be measured.
+
 ## Poll `event_query` with backoff in `GpuBackend::wait` while `ExpertRing` is active (2026-12-13, branch perf/expert-ring-wait-backoff on main 55eb078ff)
 
 - **Goal:** eliminate host CPU busy-spin inside `hipEventSynchronize` (`event_sync`) on GPU devices running an active `ExpertRing` (`--expert-cache` with `--cpu-moe` / `--n-cpu-moe`), freeing host cores for the ring's copy threads while leaving non-cached devices untouched.

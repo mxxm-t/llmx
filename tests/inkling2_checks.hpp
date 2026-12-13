@@ -1685,9 +1685,48 @@ void attention_terms_mixed_parts(backend::Backend& dev, backend::KVType type) {
                         std::to_string(row) + " 1 / " + std::to_string(keys + row));
 }
 
+// A decode row with terms has the bits alone that it has beside 1, 3 and 7 other rows of one call, at three query heads 128 wide a KV head and at the DFly2 correction's shape.
+void attention_terms_alone_beside(backend::Backend& dev, backend::KVType type) {
+    struct Shape { size_t heads, kv_heads, D, R; };
+    const size_t keys = 2048;
+    for (const Shape& s : {Shape{12, 4, 128, 0}, Shape{16, 2, 256, 16}}) {
+        const size_t HD = s.heads * s.D, KD = s.kv_heads * s.D, extent = 64;
+        std::unique_ptr<backend::KVStorage> kv = dev.kv_alloc(1, s.kv_heads, s.D, keys, type, type);
+        std::vector<int32_t> blocks(backend::blocks_for(keys, dev.kv_layout().block_tokens));
+        std::iota(blocks.begin(), blocks.end(), 0);
+        const backend::KVView all{kv.get(), blocks.data(), blocks.size(), 0, keys};
+        BufferPtr k = upload(dev, random(keys * KD, -1.0f, 1.0f)), v = upload(dev, random(keys * KD, -1.0f, 1.0f));
+        dev.kv_write(0, &all, 1, {k.get(), 0}, {v.get(), 0});
+        const size_t most = 8;
+        const std::vector<float> q = random(most * HD, -1.0f, 1.0f), rel = random(most * s.heads * (s.R ? s.R : 1), -1.0f, 1.0f), sink = random(most * s.heads, -2.0f, 2.0f);
+        BufferPtr qb = upload(dev, q), rb = upload(dev, rel), sb = upload(dev, sink), tb = upload(dev, random((s.R ? s.R : 1) * extent, -1.0f, 1.0f));
+        const auto run = [&](size_t rows) {
+            std::vector<backend::KVView> views;
+            for (size_t r = 0; r < rows; ++r) views.push_back({kv.get(), blocks.data(), blocks.size(), keys - 1 - 211 * r, 1});
+            BufferPtr o = upload(dev, std::vector<float>(rows * HD));
+            backend::AttentionTerms terms;
+            terms.sink = {sb.get(), 0};
+            if (s.R) terms.rel = {rb.get(), 0}, terms.table = {tb.get(), 0}, terms.rank = s.R, terms.extent = extent;
+            dev.attention({qb.get(), 0}, 0, views.data(), views.size(), {o.get(), 0}, int(s.heads), int(s.kv_heads), int(s.D), &terms);
+            std::vector<float> got = download(dev, *o, rows * HD);
+            got.resize(HD);
+            return got;
+        };
+        const std::vector<float> alone = run(1);
+        for (size_t rows : {size_t(2), size_t(4), most}) {
+            const std::vector<float> beside = run(rows);
+            require(std::memcmp(alone.data(), beside.data(), HD * sizeof(float)) == 0,
+                    "a row with terms at " + std::to_string(s.heads) + " heads " + std::to_string(s.D) + " wide over " + std::to_string(s.kv_heads) + " and " +
+                        (type == backend::KVType::f16 ? "f16" : "f32") + " sides has its bits alone beside " + std::to_string(rows - 1) + " other rows");
+        }
+    }
+}
+
 void device_attention_terms(backend::Backend& dev) {
     attention_terms_mixed_parts(dev, backend::KVType::f32);
     attention_terms_mixed_parts(dev, backend::KVType::f16);
+    attention_terms_alone_beside(dev, backend::KVType::f32);
+    attention_terms_alone_beside(dev, backend::KVType::f16);
     int mode = 0;
     for (size_t heads : {size_t(6), size_t(4)})
         for (backend::KVType type : {backend::KVType::f32, backend::KVType::f16})

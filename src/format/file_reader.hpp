@@ -4,8 +4,11 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 
@@ -26,6 +29,7 @@
 #include <unistd.h>
 #if defined(__linux__)
 #include <sys/syscall.h>
+#include <sys/vfs.h>
 #endif
 #endif
 
@@ -52,6 +56,34 @@ struct KernelStatx {
 };
 static_assert(offsetof(KernelStatx, dio_mem_align) == 152 && sizeof(KernelStatx) == 256, "struct statx layout");
 #endif
+
+// The most bytes ZFS caches (c_max of its arcstats), or none where the system does not say.
+inline std::optional<size_t> zfs_cache_bytes() {
+    std::ifstream stats("/proc/spl/kstat/zfs/arcstats");
+    for (std::string line; std::getline(stats, line);) {
+        unsigned long long value = 0;
+        if (std::sscanf(line.c_str(), "c_max %*u %llu", &value) == 1) return size_t(value);
+    }
+    return std::nullopt;
+}
+
+// Whether a load of `bytes` in large reads is quicker around the file cache from a file in blocks of `block`: ZFS spends more time on a record of a few KiB than the disk does, and less of it around its cache.
+// A load that cache can hold goes through it, since the next one is then read from memory (docs/src/format-file_reader.md).
+inline bool quicker_around(bool zfs, size_t block, size_t bytes, std::optional<size_t> cache) {
+    return zfs && block && block <= 8192 && cache && bytes > *cache;
+}
+
+// The same for the file at `path`; a file the system says nothing about is read through the cache.
+inline bool quicker_around(const std::string& path, size_t bytes) {
+#if defined(__linux__)
+    struct stat st {};
+    struct statfs fs {};
+    return stat(path.c_str(), &st) == 0 && statfs(path.c_str(), &fs) == 0 && quicker_around((uint32_t)fs.f_type == 0x2fc12fc1u, (size_t)st.st_blksize, bytes, zfs_cache_bytes());
+#else
+    (void)path, (void)bytes;
+    return false;
+#endif
+}
 
 class FileReader {
 public:

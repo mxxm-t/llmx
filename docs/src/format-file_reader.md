@@ -14,6 +14,21 @@ On Windows it opens the file from its UTF-8 path with `CreateFileW` (`FILE_SHARE
 Direct reads on Linux open the file `O_DIRECT` and read the alignment from `statx(STATX_DIOALIGN)`, called by raw syscall with the kernel's struct layout (`KernelStatx`) whatever the C library declares; a kernel without it (before 6.1), a file system that reports no alignment (ZFS with `direct=disabled`) or one that refuses `O_DIRECT`, and a memory alignment above a page, are refused. The granule is the larger of the page and the offset alignment, the recordsize on ZFS.
 On Windows direct reads open the file `FILE_FLAG_NO_BUFFERING`, take the granule from the larger of the page and the logical and physical sector sizes `GetFileInformationByHandleEx(FileStorageInfo)` reports, and make one aligned probe read at open, whose failure refuses them. Other systems refuse direct reads.
 
+`quicker_around(path, bytes)` says whether a load of `bytes` in large reads is quicker around the file cache, which the loader's `auto` goes by: on Linux a file on ZFS in records of 8 KiB or less, where the load is more than the most ZFS caches (`zfs_cache_bytes`, `c_max` of `/proc/spl/kstat/zfs/arcstats`), and nothing elsewhere.
+A load the cache can hold stays in it, because such a file read again comes from memory about twice as fast as around the cache (the table's first row); one it cannot hold pushes its own start out and is never read again from memory.
+The other file systems (ext4, XFS, Btrfs, NTFS, APFS) and ZFS at 16 KiB records or more keep their way.
+Measured 2026-12-13, 8 MiB reads on 16 threads into fresh host memory, medians in GiB/s, the host at a load of 27 to 60 on 16 threads:
+
+| Storage, ZFS on Linux | Through the cache, cold | Through the cache, again | Around it |
+|---|---|---|---|
+| 4 KiB records, six SATA SSDs | 0.35 | 0.80 | 0.44 (32 threads 0.57) |
+| 16 KiB records, the same pool | 1.0 | 2.0 | 1.0 |
+| 128 KiB records, an NVMe drive | 1.8 | 4.5 | 1.7 |
+| 1 MiB records, six SATA SSDs | 2.0 | 4.5 | 1.5 |
+
+A read of 4 KiB records costs 5 to 9 s of kernel time a GiB whichever way it goes, where one of 1 MiB records costs 1 s, so the record size and not the disk sets its speed.
+On Windows 11 with an NVMe drive a 19.7 GiB model's reads take 2.9 s either way cold and 1.6 s from the cache, so the cache stays the default there.
+
 `read_aligned(reader, offset, dst, bytes, window, capacity, what)` reads any span through an aligned window a page holds, a chunk the window takes at a time, so a direct reader reads a span off its granule; `WeightRows` reads a direct table's rows through it and the loader a source role's bytes (docs/src/inference-load.md).
 
 Buffered reads go through the operating system's file cache, so a model read once is served from it again while the host has room; `tests/file_reader.cpp` (CTest `file-reader`) checks the reads on a file of several granules, the short read at the end, empty and tiny files, and concurrent readers; where the file system takes direct reads, aligned ranges, a read rounded up past the end short by what the file lacks, and misaligned requests refused, and where it does not, a refusal naming the file.

@@ -611,6 +611,10 @@ std::string load_timing(const infer::LoadTimes& t) {
         std::snprintf(line, sizeof line, "load: %s; construct %.2f s\n", infer::load_mode_name(t.mode), t.construct);
     }
     std::string text = line;
+    if (t.table_bytes) {
+        std::snprintf(line, sizeof line, "load: %.2f GiB of lookup tables read into host memory in %.2f s\n", double(t.table_bytes) / double(size_t(1) << 30), t.tables);
+        text += line;
+    }
     if (t.read_at) {
         std::snprintf(line, sizeof line, "load: %.2f GiB of experts on the CPU read from their files as they are routed to\n", double(t.read_at) / double(size_t(1) << 30));
         text += line;

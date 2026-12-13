@@ -70,7 +70,8 @@ struct LoadTimes {
     size_t streamed = 0;        // bytes read for them, gaps and granule rounding included
     size_t copied = 0;          // bytes the devices copied straight out of the reads, each device's counted, where the rest go through their staging
     size_t read_at = 0;         // bytes of expert stacks the CPU reads from their files at the picked experts' offsets, which the load neither reads nor warms
-    double construct = 0, read = 0, upload = 0, wait = 0;
+    size_t table_bytes = 0;     // bytes of the lookup tables read whole into host memory beside the stream
+    double construct = 0, read = 0, upload = 0, wait = 0, tables = 0;   // tables: the longest of those tables' reads
 };
 
 // A model file loaded for use: the file, its tokenizer and chat format, and the model placed over the caller's backends.
@@ -284,9 +285,9 @@ inline bool reads_around(size_t streamed, std::optional<size_t> available) {
     return available && streamed > *available;
 }
 
-// A reader for the file at `path`, direct when `around` asks and the file system takes direct reads, and through the cache otherwise.
-inline std::unique_ptr<format::FileReader> open_reader(const std::string& path, bool around) {
-    if (around) {
+// A reader for the file at `path`: direct when `around` asks, or when a load of `bytes` in large reads is quicker so (format::quicker_around), and the file system takes direct reads; through the cache otherwise.
+inline std::unique_ptr<format::FileReader> open_reader(const std::string& path, bool around, size_t bytes = 0) {
+    if (around || format::quicker_around(path, bytes)) {
         try {
             return std::make_unique<format::FileReader>(path, true);
         } catch (const format::DirectUnavailable&) {
@@ -672,17 +673,19 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     // A host table is read on its own readers beside the device weights' stream, started once the stream's read mode is known, and waited for as the load ends.
     std::vector<std::shared_ptr<const WeightRows>> held;
     size_t held_bytes = 0;
-    std::vector<std::future<void>> wholes;
+    std::vector<std::future<double>> wholes;
     // Read around the file cache with the stream, since the table is a private copy the cache cannot hold for it.
-    const auto read_tables = [&](bool around) {
+    const auto read_tables = [&](bool around, size_t bytes) {
         for (const auto& rows : held) {
             std::vector<std::shared_ptr<const format::FileReader>> through;
             for (const WeightRows::Part& p : rows->parts())
-                through.push_back(around && !p.reader->direct() ? detail::open_reader(p.reader->path(), true) : p.reader);
+                through.push_back(p.reader->direct() ? p.reader : detail::open_reader(p.reader->path(), around, bytes));
             wholes.push_back(std::async(std::launch::async, [rows = rows, through] {
+                const auto t0 = std::chrono::steady_clock::now();
                 std::vector<const format::FileReader*> each;
                 for (const auto& r : through) each.push_back(r.get());
                 rows->read_all(each);
+                return detail::seconds_since(t0);
             }));
         }
     };
@@ -797,7 +800,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     // The model filled its tables from the sources as it was built and keeps no view of them.
     for (size_t i : source_tensors) weights.tensors[i].data = nullptr;
     sources.clear();
-    if (mode == LoadMode::mapped) read_tables(false);
+    if (mode == LoadMode::mapped) read_tables(false, held_bytes);
     if (mode != LoadMode::mapped) {
         // Every weight has storage now, so a model that cannot be placed has failed before any weight is uploaded.
         // The payload the backends take, each tensor read once: copied weights streamed in file order, host-read ones read into the host's copy (direct), from which a device that also takes one is written, or warmed from the mapping after (auto).
@@ -830,7 +833,8 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         size_t done = 0;
         if (progress && total) progress(0, total);
         // auto reads around the file cache only when the load would not fit in it beside the host tables and the file system takes direct reads, decided before any table fills.
-        const bool around = mode == LoadMode::automatic && detail::reads_around(gguf::bytes_of(file, streamed) + held_bytes, core::host_memory_available());
+        const size_t whole = gguf::bytes_of(file, streamed) + held_bytes;
+        const bool around = mode == LoadMode::automatic && detail::reads_around(whole, core::host_memory_available());
         std::vector<size_t> file_of(file.tensors.size(), 0);
         std::vector<format::FileSpan> spans(file.tensors.size());
         std::vector<char> streamed_file(paths.size(), 0);
@@ -840,7 +844,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
                 const size_t f = file_of[i] = file_index(spans[i].file);
                 if (streamed_file[f]) continue;
                 streamed_file[f] = 1;
-                if (!readers[f] || (around && !readers[f]->direct())) readers[f] = detail::open_reader(paths[f], around);
+                if (!readers[f] || !readers[f]->direct()) readers[f] = detail::open_reader(paths[f], around, whole);
                 gguf::check_size(file, paths[f], readers[f]->size());
             }
         // A composite's parts are read by the stream's readers, so their files' readers open here.
@@ -849,10 +853,10 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
                 const size_t f = file_index(file.part_span(part.second, size_t(part.first.data_size())).file);
                 if (streamed_file[f]) continue;
                 streamed_file[f] = 1;
-                if (!readers[f] || (around && !readers[f]->direct())) readers[f] = detail::open_reader(paths[f], around);
+                if (!readers[f] || !readers[f]->direct()) readers[f] = detail::open_reader(paths[f], around, whole);
                 gguf::check_size(file, paths[f], readers[f]->size());
             }
-        read_tables(around);
+        read_tables(around, whole);
         std::vector<size_t> granules(paths.size(), core::page_size());
         for (size_t f = 0; f < paths.size(); ++f)
             if (readers[f]) {
@@ -931,7 +935,8 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         for (size_t i = 0; i < plan.host_reads.size(); ++i)
             if (!plan.host_reads[i]) file.drop_pages(i);
     }
-    for (std::future<void>& whole : wholes) whole.get();
+    for (std::future<double>& whole : wholes) loaded->times.tables = std::max(loaded->times.tables, whole.get());
+    loaded->times.table_bytes = held_bytes;
     return loaded;
 }
 

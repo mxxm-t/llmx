@@ -24,6 +24,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Qwen4-35B-A3B Q8_0 decodes 8 sequences of 4k to 8k tokens about 11% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - `serve` on one device starts short prompts about 3 s sooner, and 4 running replies slow by 2% ([service rule](docs/SERVER.md#the-service-rule)).
 - ROCm: Qwen4 mixes the hyper-connection columns of parallel Q8_0 requests faster on MI50s ([GPU backend](docs/src/backends-gpu.md)).
+- Models and lookup tables too large for the ZFS cache load faster from datasets with 4 KiB records ([loading](docs/USAGE.md)).
 - `--tensor-width` loads take less host CPU time: the cards gather their weight columns themselves ([loading](docs/src/inference-load.md)).
 - ROCm: Qwen4 decodes parallel requests with fewer launches a pass ([GPU backend](docs/src/backends-gpu.md)).
 - Multi-view sparse-KV decode batches all fitting views into one `llmx_kv_index_all` launch with 16-byte stores ([GPU backend](docs/src/backends-gpu.md)).

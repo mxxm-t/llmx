@@ -309,6 +309,29 @@
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213).
 - **Gotchas:** a branch that computes experts without a home on the CPU beside the slots (perf/moe-fixed-homes) has to add their picks to `expert_work_.on_cpu` and take them from `on_device`.
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward)
+
+## Loads read ZFS records of a few KiB around the file cache (2026-12-13, branch perf/load-fast-reads on perf/load-upload)
+
+- **Goal:** a model whose lookup table is held in host memory loads as fast as its files are read, from the user's file as it is.
+- **Done:** `format::quicker_around` names the loads quicker around the file cache, files in ZFS records of 8 KiB or less in a load larger than the most ZFS caches, and `detail::open_reader` goes by it for the weights' stream and the host lookup tables in `auto`.
+  The load's timing has a second line with the lookup tables read into host memory and their seconds.
+- **Measured** on one MI50, ROCm, int8, Qwen4-35B-A3B Q4_K_M as a 20.3 GiB lookup table on 4 KiB records and 20 GiB of weights on 1 MiB records, `generate` of 16 tokens, seconds from start to the first ids, at a host load of 20 to 50 from other work on 16 threads that also read the same disks.
+  Both arms run `auto`, perf/load-upload 8a753c80c against this change in rotated rounds; the ids are equal in every run.
+
+  | Files | Rounds | Before, median (range) | After, median (range) |
+  |---|---|---|---|
+  | 40 GiB, more than the 16 GiB ZFS caches | 13 | 67.9 (46.0-94.8) | 57.8 (34.0-73.5) |
+  | A 4.7 GiB model on 4 KiB records, held in the cache | 4 | 6.3 (5.5-7.4) | 5.9 (5.2-6.2) |
+
+  The change is quicker in 9 of the 13 cold rounds; in an earlier quieter run of 3 rounds `--load-mode direct`, the path `auto` now takes, took 31.6 to 34.5 s against 43.2 to 48.0.
+  Two more rounds are left out, since the host had no room to cache the files and the base read around the cache as well.
+  The table's read ends last in every run: the weights alone are read in 10 to 33 s.
+  Reads alone by record size are in docs/src/format-file_reader.md; a dataset of 1 MiB records reads such a table about six times faster than one of 4 KiB, which no read pattern makes up.
+- **Rejected:** choosing the way from the reads' own times, since trials under load did not tell the ways apart, and reading around the cache on Windows NVMe drives, which gains nothing cold and loses 1.3 s of 2.9 on a cached 19.7 GiB model on Windows 11.
+- **Checked:** `file-reader` and `load-progress` do not build on the test commit alone and pass on Linux and Windows.
+  With perf/lookup-rows-along on top (bf0e3892f): CTest 99 of 99, the CPU suite, the suites on one MI50 and at tensor width 2 over two, and the Radeon VII check on Windows (perf/load-upload's block).
+- **Left:** the landing checks at the head that lands.
+
 ## A tensor group's load gathers column shards on the device (2026-12-12, branch perf/load-upload on land/stack187 c6da7104f)
 
 - **Goal:** load a split model as fast as its file is read.

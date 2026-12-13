@@ -14,7 +14,7 @@ The Python standard-library service owns persisted conversations, branches, runs
 
 - `GET /api/session`: `{authenticated, password_required}`. All other APIs require a session when a password is configured.
 - `POST /api/login` with `{password}` sets an HttpOnly session cookie. `POST /api/logout` clears it.
-- `GET /api/config`: `{models: [{id, context_length?}], settings_defaults, tools: [{name, description, inputSchema, server, approval}], upstream_available, upstream_error, tools_error, pdf_reader}`. The boolean `pdf_reader` reports whether the optional local PDF reader is installed. No credentials are returned. A tool discovery failure does not disable a reachable model.
+- `GET /api/config`: `{models: [{id}], settings_defaults, tools: [{name, description, inputSchema, server, approval}], upstream_available, upstream_error, tools_error, pdf_reader}`. The boolean `pdf_reader` reports whether the optional local PDF reader is installed. No credentials are returned. A tool discovery failure does not disable a reachable model.
 - `GET /api/chats`: `{chats: [{id,title,pinned,archived,folder,created,updated,active_leaf,settings}]}`.
 - `GET /api/chats/run-status`: `{chats: [{id,status}]}` from the durable Store. Includes only latest attempts in `running`, `approval`, `failed`, or `interrupted`. Latest follows run insertion order, independent of the selected branch. The Store derives the list after recovery and updates it after commits. No transcript, settings, error detail or temporary status is included. The signed-in browser polls at three-second intervals while Chat is visible. Each request and its snapshot expire nine seconds after request start. Leaving or hiding Chat cancels the current request.
 - `POST /api/chats/search` with `{query,archived}` returns `{chats: [{id,title,folder,pinned,archived,updated}]}` in pinned-first, newest-first order. The query is trimmed and must contain 1 to 256 characters. `archived` must be a boolean. Search matches a case-folded literal substring of the title, folder or user and assistant message content across saved branches in that archive view. It omits temporary chats, reasoning, attachments, tool payloads, settings and events. A search holds a read-only snapshot on its own WAL connection. Another search receives HTTP 429 while that reader is active.
@@ -190,8 +190,8 @@ file text through the same explicit draft attachment action.
 
 Settings: `{model,system,temperature,top_p,top_k,max_tokens,tools:[]}`. Omitted settings use the companion defaults returned in `settings_defaults`. `max_tokens` defaults to null, meaning no additional client cap; the engine omits that field from the upstream request. A positive integer sets an explicit reply cap. Null is accepted only for this numeric setting, and existing numeric chat settings stay unchanged. Tools are selected by the exposed tool name. A model name selects only what the configured upstream actually serves.
 
-The optional positive integer `context_length` is forwarded from `/models`.
-The browser also reads `latest.server.request_tokens` through the existing
+The browser reads `latest.server.context_tokens`, the model's context, and
+`latest.server.request_tokens`, what one request may hold, through the existing
 monitor stream while Settings is visible, requiring a successful recent sample
 whose model matches the selection. It presents model capacity and request
 capacity separately, and does not use stale metadata to clamp saved values.

@@ -664,12 +664,12 @@ private:
                ",\"open_wait_ms\":" + mean(t.open_wait_ms) + ",\"logits_wait_ms\":" + mean(t.logits_wait_ms) + ",\"stage_idle_share\":[" + idle +
                "],\"device_bound_rows_per_s\":" + jmini::number((float)(busiest > 0 ? 1000.0 * (double)t.rows / busiest : 0.0)) + "}";
     }
-    // The list clients read the model id from, with the file's context length and vocabulary beside the standard fields.
+    // The list clients read the model id from, with the tokens a request may hold as its context length, which they size a conversation by, and the vocabulary beside the standard fields.
     void models(http::Connection& c) {
         c.respond(200, "application/json",
                   "{\"object\":\"list\",\"data\":[{\"id\":" + jmini::quote(cfg_.model_name) +
                   ",\"object\":\"model\",\"created\":" + std::to_string(started_) + ",\"owned_by\":\"llmx\"" +
-                  ",\"context_length\":" + std::to_string(model_.context_length()) +
+                  ",\"context_length\":" + std::to_string(sched_.token_limit()) +
                   ",\"vocab\":" + std::to_string(model_.n_vocab()) + "}]}");
     }
 

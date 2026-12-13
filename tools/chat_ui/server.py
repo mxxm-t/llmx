@@ -196,11 +196,7 @@ class Application:
             for model in models.get("data", []):
                 if not isinstance(model, dict) or not isinstance(model.get("id"), str):
                     continue
-                item = {"id": model["id"]}
-                context_length = model.get("context_length")
-                if type(context_length) is int and context_length > 0:
-                    item["context_length"] = context_length
-                result["models"].append(item)
+                result["models"].append({"id": model["id"]})
             result["upstream_available"] = True
         except Exception as exc:
             result["upstream_error"] = f"Unable to reach llmx: {type(exc).__name__}"

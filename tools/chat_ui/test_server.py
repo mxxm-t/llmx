@@ -399,24 +399,6 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(chat_server.settings_of({"max_tokens": 1})["max_tokens"], 1)
         self.assertEqual(chat_server.settings_of({"max_tokens": 1_000_000})["max_tokens"], 1_000_000)
 
-    def test_model_state_preserves_only_positive_integer_context_lengths(self):
-        data = {"data": [
-            {"id": "valid", "context_length": 32768},
-            {"id": "missing"},
-            {"id": "zero", "context_length": 0},
-            {"id": "negative", "context_length": -1},
-            {"id": "bool", "context_length": True},
-            {"id": "float", "context_length": 4096.0},
-            {"id": "string", "context_length": "8192"},
-        ]}
-        with mock.patch.object(chat_server.Connection, "json", return_value=data):
-            result = self.app.model_state()
-        self.assertEqual(result["models"], [
-            {"id": "valid", "context_length": 32768}, {"id": "missing"},
-            {"id": "zero"}, {"id": "negative"}, {"id": "bool"},
-            {"id": "float"}, {"id": "string"},
-        ])
-
     def login(self):
         result = self.request("POST", "/api/login", {"password": "correct horse"})
         self.assertEqual(result[0], 200)

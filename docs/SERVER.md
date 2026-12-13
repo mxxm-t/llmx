@@ -480,6 +480,7 @@ POST /v1/completions        request: one parse, one request, one drain loop
 ```
 
 The compatible routes exist so existing tools connect without a client of their own: they list `/v1/models`, send its `id` back as the model, and stream `/v1/chat/completions` as chunks with the role in the first delta, `finish_reason` in the last and `data: [DONE]` after.
+The list's `context_length` is what one request may hold on this server, prompt and reply (`Scheduler::token_limit`, `server.request_tokens` in `/v1/health`), since clients size a conversation by it; the model file's own context is `server.context_tokens`.
 They are a JSON mapping in the routes file over the scheduler the native routes use, with llmx's own knobs (`top_k`, `penalty`, `seed`, `ignore_eos`) accepted as extra fields and the synonyms the clients send (`max_completion_tokens`, `repetition_penalty`) beside them, validated before anything reaches the model, and they cost a request exactly what a native one costs.
 What the shape cannot carry, token ids and the `eos` finish, stays on the native routes; the compatible replies carry the reused-prefix count as `timings.cache_n` and `usage.prompt_tokens_details.cached_tokens`.
 A field a request sends that llmx cannot honour is refused with a 400 naming it, not ignored (`Api::refuse_unsupported`): `tools` and a `tool_choice` other than `"none"` on `/v1/completions`, which renders no chat template, what the chat routes cannot honour of their tools (Tool calls, below), `response_format` other than text, `logit_bias`, `best_of` above 1, `echo`, `suffix`, `reasoning_effort` on `/v1/completions`, `n` above 1 and a prompt array of several entries; `user`, `metadata`, `store`, `service_tier`, `model` and the `stream_options` other than `include_usage` are accepted and ignored.
@@ -867,7 +868,7 @@ New, with where each comes from:
 |---|---|
 | `server.version`, `server.numerics` | `LLMX_VERSION_STRING` and the first 16 characters of `LLMX_NUMERICS`, as `--version` prints them |
 | `server.uptime_s` | seconds since the `Api` was made (`started_` is already kept) |
-| `server.context_tokens` | `Model::context_length()`, as `/v1/models` gives it |
+| `server.context_tokens` | `Model::context_length()`, the model file's context; `/v1/models` gives what a request may hold (`Scheduler::token_limit`) |
 | `server.devices` | the names in `Config::dtype.devices` |
 | `requests.limits.*` | `Config::max_seqs`, `Config::max_queue` |
 | `requests.since_start.*` | three atomic counters in the scheduler, added where a client's request that was admitted ends: requests finished, prompt tokens, generated tokens; a re-read job (`reread`) is not counted |

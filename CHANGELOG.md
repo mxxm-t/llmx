@@ -69,6 +69,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 
 - A Vulkan device that cannot keep an expert cache refuses `--expert-cache` at load instead of at each request ([Vulkan backend](docs/src/backends-vulkan.md)).
 - A model with a routing profile loads about 5 times faster from a cold disk ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
+- `/v1/models` gives as `context_length` what a request can hold on this server, not the model file's context ([usage](docs/USAGE.md#llmx-serve)).
 - `serve` with a routing profile and no `--kv-tokens` leaves the hot experts their card memory ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - `--expert-cache` and `--expert-profile` work on an R9700 under Windows with Vulkan ([Vulkan backend](docs/src/backends-vulkan.md)).
 - `serve` with experts on the CPU beside several cards reads a long prompt in wider slices while no other request waits ([server](docs/SERVER.md)).

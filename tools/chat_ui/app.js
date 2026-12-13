@@ -255,7 +255,7 @@
     const age = runtimeLimits ? Date.now() / 1000 - runtimeLimits.observed : Infinity;
     const server = runtimeLimits?.server;
     const fresh = S.config.upstream_available && age >= -5 && age < runtimeLimits?.maxAge && server?.model === model?.id;
-    const modelText = model && valid(model.context_length) ? number(model.context_length) + ' tokens' : 'Unavailable';
+    const modelText = fresh && valid(server.context_tokens) ? number(server.context_tokens) + ' tokens' : 'Unavailable';
     const requestText = fresh && valid(server.request_tokens) ? number(server.request_tokens) + ' tokens' : 'Unavailable';
     if ($('model-context-limit').textContent !== modelText) $('model-context-limit').textContent = modelText;
     if ($('request-context-limit').textContent !== requestText) $('request-context-limit').textContent = requestText;

@@ -3461,9 +3461,10 @@ try {
   await wait('healthStreams.length===1', 'one shared collector subscription');
   await openConversationSettings();
   assert.equal(await evaluate('healthStreams.length'), 1, 'Settings added a second monitor subscription during generation');
-  await evaluate(`window.capacitySample=(model,limit,age=0,ok=true)=>healthStreams.at(-1).dispatchEvent(new MessageEvent('history',{data:JSON.stringify({collector_id:'browser-collector',ok,interval_s:2,last_success:Date.now()/1000-age,samples:[],latest:{server:{model,request_tokens:limit}}})}))`);
+  await evaluate(`window.capacitySample=(model,limit,age=0,ok=true)=>healthStreams.at(-1).dispatchEvent(new MessageEvent('history',{data:JSON.stringify({collector_id:'browser-collector',ok,interval_s:2,last_success:Date.now()/1000-age,samples:[],latest:{server:{model,context_tokens:40960,request_tokens:limit}}})}))`);
   await evaluate("capacitySample('qwen3-local',8192)");
   assert.equal(await evaluate("document.querySelector('#request-context-limit').textContent"), '8,192 tokens');
+  assert.equal(await evaluate("document.querySelector('#model-context-limit').textContent"), '40,960 tokens');
   for (const value of ["capacitySample('another-model',8192)", "capacitySample('qwen3-local',true)", "capacitySample('qwen3-local',8192,60)", "capacitySample('qwen3-local',8192,0,false)"]) {
     await evaluate(value);
     assert.equal(await evaluate("document.querySelector('#request-context-limit').textContent"), 'Unavailable', 'stale, invalid or mismatched context shown as current');

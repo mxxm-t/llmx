@@ -141,6 +141,10 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_hc_wide_prep`<br>`llmx_hc_wide_injg`<br>`llmx_hc_wide_down`<br>`llmx_hc_wide_up_mix` | four launches, each over every row | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 16 to 128, a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column | exact | AMD gfx9 |
 | `llmx_hc_mix_q8c` | one launch for the mix of 2 to 8 rows | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 2 to 128, a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column | exact | AMD gfx9 |
 | `llmx_hc_mix_q8` | one launch for the whole mix of one row | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 1, a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column | exact | AMD gfx9 |
+| `llmx_hc_mix` | one launch for the whole mix of one row, Q8_0 matrices | Q8_0 weights, at --dtype int8, input rows in one launch 1 | exact | AMD gfx9 |
+| `llmx_hc_mix8` | one launch for the mix of 2 to 8 rows, Q8_0 matrices | Q8_0 weights, at --dtype int8, input rows in one launch 2 to 8 | exact | AMD gfx9 |
+| `llmx_hc_mix_q4_k` | one launch for the whole mix of one row, Q4_K matrices | Q4_K weights, at --dtype int8, input rows in one launch 1 | exact | AMD gfx9 |
+| `llmx_hc_mix8_q4_k` | one launch for the mix of 2 to 8 rows, Q4_K matrices | Q4_K weights, at --dtype int8, input rows in one launch 2 to 8 | exact | AMD gfx9 |
 
 ### Hyper-connection mix that also adds the block before it (`hyper_join`)
 
@@ -546,7 +550,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_mix_streams`<br>`llmx_inject_streams`<br>`llmx_hc_coeffs_collapse`<br>`llmx_hc_expand` | own | the streams' sum, inject, expand and coefficient steps on their own | all |
-| `llmx_hc_mix{,8}{,_q4_k}` | build | the whole mix of one row, or of up to 8 rows, in one launch, by the mix matrices' type | all |
 | `llmx_hc_join_q4_k` | build | the mix with the pending add in its first blocks, Q4_K matrices | all |
 | `llmx_hc_entry{,_rows,_row}` | build | the mix that also takes a tensor group's sum: any rows, several rows, one row | all |
 

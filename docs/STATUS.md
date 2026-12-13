@@ -1,5 +1,13 @@
 # llmx - Development Status
 
+## Kernel plan rows for the hyper-connection mix's generic builds (2026-12-14, branch kplan/hc-mix-rows on kplan/norm-hc d9161bb9d)
+
+- **Goal:** F7d step 1 (#29): `llmx_hc_mix`, `llmx_hc_mix8`, `llmx_hc_mix_q4_k` and `llmx_hc_mix8_q4_k` are chosen by rows of the kernel plan, so `--kernels generic` runs the chain of ops they replace and the record of the paths names the rows.
+- **Done:** rows `hyper_mix:3` to `hyper_mix:6` (picks `hc_mix`, `hc_mix8`, `hc_mix_q4k`, `hc_mix8_q4k`) by down type and one column or 2 to `kHcColumns`; `hyper_mix`'s build maps each pick to its kernel, and a call no row takes runs the chain, so `hc_build` goes. Their `fast_paths` lines, `plan_twins`' mix by down type with or without inject gates, backend-rocm's record check, the `kernel_ops.txt` picks in place of the `form` line, and docs/KERNELS.md. No kernel source changes; the default launches the kernels it launched before.
+- **Left:** nothing; the timing confirmation of Qwen4-35B-A3B Q8_0 at int8 over two MI50s at tensor width 2 after a 15872-token prompt, measured over 4 more rounds rotated over the base, the control and the head on the same binaries: head 135.73 tok/s decode and 2138.95 tok/s prompt at the mean against the control's 134.92 and 2140.04 (+0.60%, -0.05%) and the base's 135.36 and 2141.56 (+0.27%, -0.12%), so the earlier -2.07% was round noise.
+- **Checked:** measured, the step's source built as llmx 0.3.0+gbc4b0ae0dee6 against kplan/norm-hc's: greedy ids on Qwen4-35B-A3B Q8_0 and Q4_K_M at int8 over two MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at kplan/norm-hc and at kplan/normed-product with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: Q8_0 pp512 +3.16%, tg128 +0.90%, Q4_K_M pp512 -0.04%, tg128 +0.55%, Q8_0 at depth 15872 pp512 -2.23% and tg64 -2.07%, and over the first 2 of 4 confirmation rounds -0.08% and +0.24%.
+- **Gotchas:** the gpu-core fake makes this core at 64 lanes (`fake.wave`), since the rows need `kWave64`; the Q4_K join (`llmx_hc_join_q4_k`) stays outside the plan until step 2 (#30), and the entry builds until step 3 (#31).
+
 ## Unreachable f16 hyper-connection builds removed (2026-12-13, branch kplan/norm-hc on kplan/norm-combine)
 
 - **Goal:** remove the hyper-connection builds no call can take, so the kernel plan's hyper_mix rows stand on what runs.

@@ -33,6 +33,7 @@ using backend::MoeShared;
 using backend::MoeStep;
 using backend::Projection;
 using backend::RowRun;
+using backend::Slice;
 using backend::StateShape;
 using backend::StateView;
 using backend::WeightView;
@@ -111,20 +112,20 @@ inline Floats step(Backend& g, uint32_t up, uint32_t down, uint32_t shared, size
     append(all, read(g, *scores, rows * ne)), append(all, read(g, *ids, entries)), append(all, read(g, *weights, entries)), append(all, read(g, *rg, rows));
     return all;
 }
-// A hyper-connection mix with inject gates of `cols` generated rows, after an inject the backend may still hold where `inject`: the streams and every output but the gates.
-inline Floats hyper(Backend& g, size_t streams, size_t dim, size_t low, size_t cols, bool inject) {
+// A hyper-connection mix of `cols` generated rows of down and up matrices of `type`, with inject gates where `gated`, after an inject the backend may still hold where `inject`: the streams and every output but the gates.
+inline Floats hyper(Backend& g, uint32_t type, size_t streams, size_t dim, size_t low, size_t cols, bool gated, bool inject) {
     const size_t width = streams * dim;
-    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
-    const BufferPtr down = held(g, matrix(q8, width, low, 521)), up = held(g, matrix(q8, low, width, 522)), norm = held(g, row_classes::values(width, 523)), inj = held(g, row_classes::values(streams * width, 524));
+    const BufferPtr down = held(g, matrix(type, width, low, 521)), up = held(g, matrix(type, low, width, 522)), norm = held(g, row_classes::values(width, 523)), inj = held(g, row_classes::values(streams * width, 524));
     const BufferPtr x = held(g, row_classes::values(cols * width, 525)), block = held(g, row_classes::values(cols * dim, 526)), by = held(g, row_classes::values(cols * streams, 527));
     const BufferPtr out = g.alloc(cols * dim * 4), normed = g.alloc(cols * width * 4), lowb = g.alloc(cols * low * 4), gates = g.alloc(cols * width * 4), injg = g.alloc(cols * streams * 4);
-    const Backend::HyperMix m{{norm.get(), 0}, {q8, {down.get(), 0}}, {q8, {up.get(), 0}}, WeightView{quant::GGML_TYPE_F32, {inj.get(), 0}}, {normed.get(), 0}, {lowb.get(), 0}, {gates.get(), 0}, {injg.get(), 0}};
+    const Backend::HyperMix m{{norm.get(), 0}, {type, {down.get(), 0}}, {type, {up.get(), 0}}, gated ? WeightView{quant::GGML_TYPE_F32, {inj.get(), 0}} : WeightView{}, {normed.get(), 0}, {lowb.get(), 0}, {gates.get(), 0}, gated ? Slice{injg.get(), 0} : Slice{}};
     const RowRun run[1] = {{cols, 1}};
     g.sync();
     if (inject) g.inject_streams({x.get(), 0}, {block.get(), 0}, {by.get(), 0}, cols, streams, dim);
     g.hyper_mix({out.get(), 0}, {x.get(), 0}, m, cols, streams, dim, low, 1e-6f, {run, 1}, Dtype::int8);
     Floats all = read(g, *out, cols * dim);
-    append(all, read(g, *x, cols * width)), append(all, read(g, *normed, cols * width)), append(all, read(g, *lowb, cols * low)), append(all, read(g, *injg, cols * streams));
+    append(all, read(g, *x, cols * width)), append(all, read(g, *normed, cols * width)), append(all, read(g, *lowb, cols * low));
+    if (gated) append(all, read(g, *injg, cols * streams));
     return all;
 }
 // The ids select_kv picks for `rows` rows of 4 heads of `dim` values after `count` groups of 4 keys in all, a budget of 512 positions.
@@ -525,8 +526,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
             return all;
         }
         case Op::attention_tile: return attention(g, nin);
-        case Op::hyper_mix: return nout % 32 ? Floats{} : hyper(g, rows, nin, nout, c.cols, false);
-        case Op::hyper_join: return hyper(g, rows, nin, nout, c.cols, true);
+        case Op::hyper_mix: return nout % 32 ? Floats{} : hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, false);
+        case Op::hyper_join: return hyper(g, t, rows, nin, nout, c.cols, true, true);
         case Op::select_kv: return select(g, rows, 128, nin);
         case Op::kv_scores: return select(g, rows, nin, 1028);
         case Op::sparse_rows:

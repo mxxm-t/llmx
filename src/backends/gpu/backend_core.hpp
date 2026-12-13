@@ -2723,10 +2723,17 @@ public:
         const auto hc_pick = [&](size_t n) { return ask(gpu_plan::Op::hyper_mix, kHcMixRows, {{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, n, hc_flags}); };
         const bool hc_q8_fits = hc_pick(1).pick == gpu_plan::Pick::hc_mix_q8;
         const size_t per_launch = hc_q8_fits ? gpu_shape::kHcQ8Rows : kHcColumns;
-        // A launch of n columns runs the kernel of the row that takes n, or the generic build where none does.
+        // A launch of n columns runs the kernel of the row that takes n; where none does, kKernels, the call runs the chain.
         const auto build = [&](size_t n) {
-            const gpu_plan::Pick p = hc_pick(n).pick;
-            return p == gpu_plan::Pick::hc_mix_q8c ? kHcMixQ8C : p == gpu_plan::Pick::hc_mix_q8 ? kHcMixQ8 : hc_build(n, q8);
+            switch (hc_pick(n).pick) {
+                case gpu_plan::Pick::hc_mix_q8c: return kHcMixQ8C;
+                case gpu_plan::Pick::hc_mix_q8: return kHcMixQ8;
+                case gpu_plan::Pick::hc_mix: return kHcMix;
+                case gpu_plan::Pick::hc_mix8: return kHcMix8;
+                case gpu_plan::Pick::hc_mix_q4k: return kHcMixQ4K;
+                case gpu_plan::Pick::hc_mix8_q4k: return kHcMix8Q4K;
+                default: return kKernels;
+            }
         };
         // llmx_hc_mix_q8c splits an inject output's values over 4 blocks while the grid stays within two blocks a compute unit, else over 2 while it is resident (kernels/int16.gpu, hc_q8c_part).
         // Otherwise its stream blocks loop over the column roles, so its grid stops at the resident blocks, which hold at least its two-column grid.
@@ -2749,7 +2756,7 @@ public:
             for (size_t left = rows; left && fits;) {
                 const size_t n = std::min(left, per_launch);
                 left -= n;
-                if (!hc_wide_q8(n)) fits = hc_resident(build(n), bgrid(n));
+                if (!hc_wide_q8(n)) fits = build(n) != kKernels && hc_resident(build(n), bgrid(n));
             }
         if (!fits) {
             Backend::hyper_mix(out, x, m, rows, streams, dim, low_rank, eps, runs, dtype);
@@ -5510,11 +5517,6 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                   kRowsNVFP416x1, kRowsNVFP416x2, kRowsNVFP416x4, kRowsNVFP416x8, kRowsNVFP416x16, kRowsNVFP48x1, kRowsNVFP48x2, kRowsNVFP48x4, kRowsNVFP48x8, kRowsNVFP48x16, kTileNVFP416, kTileNVFP48, kRoutedNVFP416, kRoutedNVFP48, kGroupedNVFP416x2, kGroupedNVFP416x4, kGroupedNVFP416x8, kGroupedNVFP48x2, kGroupedNVFP48x4, kGroupedNVFP48x8, kRoutedTileNVFP416, kRoutedTileNVFP48, kRoutedNarrowNVFP416, kRoutedStream16NVFP48, kRoutedStreamNVFP48, kRoutedMidNVFP416, kRoutedMidNVFP48,
                   kQuarterQ5016x1, kQuarterQ5016x2, kQuarterQ5016x4, kQuarterQ5016x8, kQuarterQ5016x16, kQuarterRoutedQ5016, kQuarterGroupedQ5016x2, kQuarterGroupedQ5016x4, kQuarterGroupedQ5016x8, kQuarterQ4016x1, kQuarterQ4016x2, kQuarterQ4016x4, kQuarterQ4016x8, kQuarterQ4016x16, kQuarterRoutedQ4016, kQuarterGroupedQ4016x2, kQuarterGroupedQ4016x4, kQuarterGroupedQ4016x8, kQuarterQ4116x1, kQuarterQ4116x2, kQuarterQ4116x4, kQuarterQ4116x8, kQuarterQ4116x16, kQuarterRoutedQ4116, kQuarterGroupedQ4116x2, kQuarterGroupedQ4116x4, kQuarterGroupedQ4116x8, kQuarterQ5116x1, kQuarterQ5116x2, kQuarterQ5116x4, kQuarterQ5116x8, kQuarterQ5116x16, kQuarterRoutedQ5116, kQuarterGroupedQ5116x2, kQuarterGroupedQ5116x4, kQuarterGroupedQ5116x8, kHcMix, kHcMix8, kHcMixQ4K, kHcMix8Q4K, kHcJoinQ4K, kHcEntry, kHcEntryRows, kHcEntryRow, kHcMixQ8, kHcJoinQ8, kHcMixQ8C, kHcWidePrep, kHcWideInjg, kHcWideDown, kHcWideUpMix, kMoeStepUpQ4K, kMoeStepUpQ4KW, kMoeStepUpQ5K, kMoeStepUpQ5KW, kMoeStepUpQ6K, kMoeStepUpQ6KW, kMoeStepUpQ40, kMoeStepUpQ40W, kMoeStepUpQ41, kMoeStepUpQ41W, kMoeStepUpQ50, kMoeStepUpQ50W, kMoeStepUpQ51, kMoeStepUpQ51W, kMoeStepUpQ8, kMoeStepUpQ8W, kMoeStepDownQ8, kMoeStepDownQ4K, kMoeStepDownQ5K, kMoeStepDownQ6K, kMoeStepDownQ40, kMoeStepDownQ41, kMoeStepDownQ50, kMoeStepDownQ51, kMoeStepUpQ4KC2, kMoeStepUpQ4KWC2, kMoeStepUpQ5KC2, kMoeStepUpQ5KWC2, kMoeStepUpQ6KC2, kMoeStepUpQ6KWC2, kMoeStepUpQ40C2, kMoeStepUpQ40WC2, kMoeStepUpQ41C2, kMoeStepUpQ41WC2, kMoeStepUpQ50C2, kMoeStepUpQ50WC2, kMoeStepUpQ51C2, kMoeStepUpQ51WC2, kMoeStepUpQ4KC4, kMoeStepUpQ4KWC4, kMoeStepUpQ5KC4, kMoeStepUpQ5KWC4, kMoeStepUpQ6KC4, kMoeStepUpQ6KWC4, kMoeStepUpQ40C4, kMoeStepUpQ40WC4, kMoeStepUpQ41C4, kMoeStepUpQ41WC4, kMoeStepUpQ50C4, kMoeStepUpQ50WC4, kMoeStepUpQ51C4, kMoeStepUpQ51WC4, kMoeStepDownQ4KC2, kMoeStepDownQ5KC2, kMoeStepDownQ6KC2, kMoeStepDownQ40C2, kMoeStepDownQ41C2, kMoeStepDownQ50C2, kMoeStepDownQ51C2, kMoeStepDownQ4KC4, kMoeStepDownQ5KC4, kMoeStepDownQ6KC4, kMoeStepDownQ40C4, kMoeStepDownQ41C4, kMoeStepDownQ50C4, kMoeStepDownQ51C4, kMoeStepUpQ4K16, kMoeStepUpQ4K16W, kMoeStepUpQ5K16, kMoeStepUpQ5K16W, kMoeStepUpQ6K16, kMoeStepUpQ6K16W, kMoeStepDownQ4K16, kMoeStepDownQ5K16, kMoeStepDownQ6K16, kMoeStepUpQ4K16C2, kMoeStepUpQ4K16WC2, kMoeStepUpQ5K16C2, kMoeStepUpQ5K16WC2, kMoeStepUpQ6K16C2, kMoeStepUpQ6K16WC2, kMoeStepUpQ4K16C4, kMoeStepUpQ4K16WC4, kMoeStepUpQ5K16C4, kMoeStepUpQ5K16WC4, kMoeStepUpQ6K16C4, kMoeStepUpQ6K16WC4, kMoeStepDownQ4K16C2, kMoeStepDownQ5K16C2, kMoeStepDownQ6K16C2, kMoeStepDownQ4K16C4, kMoeStepDownQ5K16C4, kMoeStepDownQ6K16C4, kF16Tile, kF8Tile, kF32Tile, kTallQ4K8, kTallQ5K8, kTallQ6K8, kSquareQ4K8, kSquareQ5K8, kSquareQ6K8, kRows16x1Walk3, kRows16x1Walk5, kRouted16Walk3, kRouted16Walk5, kRouted16Walk3Add, kRouted16Walk5Add, kRows16x1Pair, kRows16x1Walk3Pair, kRows16x1Walk5Pair, kRows16x1Conv, kRows8x1Conv, kRouted16Walk3AddConv, kRouted16Walk5AddConv, kRows16x1Walk2, kRouted16Walk2, kRouted16Walk2Add, kRows16x1Walk2Pair, kRouted16Walk2AddConv, kRouted16Walk3Glu, kRouted16Walk5Glu, kF32TileMix, kBF16Tile, kBF16TileBF16, kBF16Wide, kBF16Cols1, kBF16Cols1Half, kBF16Cols2, kBF16Cols4, kBF16Cols2Wide, kBF16Cols4Wide, kTwinBF16, kRoutedHalf8WalkAdd, kRoutedHalf8WalkAddConv, kRoutedHalf8Walk3Glu, kRows16x1Walk1, kRows16x1Single, kMoeStepDown1Q4K, kMoeStepDown1Q6K, kMoeStepDownQ8P16, kMoeStepUpQ8N, kMoeStepUpQ8G, kMoeStepUpQ8G2, kMoeStepDownQ8G, kRowsQ4KTile8, kPackQ4KTile8, kTileQ4KT8, kTileQ4K16Mat, kRoutedTileQ4K16Mat, kRowsQ4KT8x2, kRowsQ4KT8x4, kRowsQ4KT8x8, kRowsQ4KT8x16, kRowsQ4KT8x1, kRoutedQ8Short, kKernels };
     static constexpr size_t kHcColumns = 8;   // llmx_hc_mix8's columns, hc_mix<8> in kernels/int16.gpu: a mix of more columns launches it once per 8
-    // The build for n columns: one column's own, else the one of up to kHcColumns.
-    static Kernel hc_build(size_t n, bool q8) {
-        if (q8) return n == 1 ? kHcMix : kHcMix8;
-        return n == 1 ? kHcMixQ4K : kHcMix8Q4K;
-    }
     static constexpr const char* kKernelNames[kKernels] = {"llmx_add", "llmx_copy", "llmx_silu_mul", "llmx_silu_mul_twin16", "llmx_silu_mul_twin8", "llmx_rms_norm_rows",
                                                            "llmx_rms_norm_16", "llmx_rms_norm_16_twin16", "llmx_rms_norm_16_twin8", "llmx_rms_norm_32",
                                                            "llmx_rms_norm_32_twin16", "llmx_rms_norm_32_twin8", "llmx_norm_rope", "llmx_norm_rope_kv", "llmx_gather",
@@ -7506,11 +7508,16 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         {gpu_plan::Pick::tile_halves, {kAnyT, kAnyT, kAnyT}, {kAttentionTileHalves + 1}, 0, 0, 0, {}, {128, 128}},
         {gpu_plan::Pick::tile256_halves, {kAnyT, kAnyT, kAnyT}, {kAttentionTile256Halves + 1}, 0, 0, 0, {}, {256, 256}},
     };
-    // A hyper-connection mix of generated rows at int8 on a 64-lane wave by its down type, its rows the streams, its width the dim, its outputs the low rank and its columns the rows of one launch; the three builds come and go together.
+    // A hyper-connection mix of generated rows at int8 on a 64-lane wave by its down type, its rows the streams, its width the dim, its outputs the low rank and its columns the rows of one launch; the three Q8_0 builds come and go together.
+    // The generic builds take any other mix the fit allows, one column or up to kHcColumns a launch by the down type, so --kernels generic runs the chain of ops in their place.
     static constexpr gpu_plan::Row kHcMixRows[] = {
         {gpu_plan::Pick::hc_wide_q8, {kQ8T, kAnyT, kAnyT}, {kHcWidePrep + 1, kHcWideInjg + 1, kHcWideDown + 1, kHcWideUpMix + 1, kHcMixQ8 + 1, kHcMixQ8C + 1}, gpu_plan::kWave64, gpu_plan::kInject | gpu_plan::kInt8, gpu_plan::kInject | gpu_plan::kInt8, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {gpu_shape::kHcQ8WideFrom, gpu_shape::kHcQ8Rows}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_grid, 0, gpu_plan::Budget::twin, 4},
         {gpu_plan::Pick::hc_mix_q8c, {kQ8T, kAnyT, kAnyT}, {kHcMixQ8C + 1, kHcMixQ8 + 1}, gpu_plan::kWave64, gpu_plan::kInject | gpu_plan::kInt8, gpu_plan::kInject | gpu_plan::kInt8, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {2, gpu_shape::kHcQ8Rows}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_grid, 0, gpu_plan::Budget::twin, 1},
         {gpu_plan::Pick::hc_mix_q8, {kQ8T, kAnyT, kAnyT}, {kHcMixQ8 + 1, kHcMixQ8C + 1}, gpu_plan::kWave64, gpu_plan::kInject | gpu_plan::kInt8, gpu_plan::kInject | gpu_plan::kInt8, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {1, 1}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_grid, 0, gpu_plan::Budget::twin, 1},
+        {gpu_plan::Pick::hc_mix, {kQ8T, kAnyT, kAnyT}, {kHcMix + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {1, 1}},
+        {gpu_plan::Pick::hc_mix8, {kQ8T, kAnyT, kAnyT}, {kHcMix8 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {2, kHcColumns}},
+        {gpu_plan::Pick::hc_mix_q4k, {kQ4KT, kAnyT, kAnyT}, {kHcMixQ4K + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {1, 1}},
+        {gpu_plan::Pick::hc_mix8_q4k, {kQ4KT, kAnyT, kAnyT}, {kHcMix8Q4K + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {2, kHcColumns}},
     };
     // The join a one-column Q8_0 mix runs in its stream blocks.
     static constexpr gpu_plan::Row kHcJoinRows[] = {

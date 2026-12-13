@@ -68,6 +68,10 @@ pick | hc_mix_q8 | one launch for the whole mix of one row
 pick | hc_mix_q8c | one launch for the mix of 2 to 8 rows
 pick | hc_wide_q8 | four launches, each over every row
 pick | hc_join_q8 | the mix with the pending add in its first blocks
+pick | hc_mix | one launch for the whole mix of one row, Q8_0 matrices
+pick | hc_mix8 | one launch for the mix of 2 to 8 rows, Q8_0 matrices
+pick | hc_mix_q4k | one launch for the whole mix of one row, Q4_K matrices
+pick | hc_mix8_q4k | one launch for the mix of 2 to 8 rows, Q4_K matrices
 pick | select_coop | several blocks share one row's selection
 pick | index_tile | scores a tile of rows and positions together
 pick | index_int_tile | scores 4-bit keys with the integer dot
@@ -222,7 +226,6 @@ form | Convolutions over past rows | the ring split by rows, or joined with the 
 base | MoE: routing and combining | picks each row's experts, groups rows by expert and adds the picked experts' results | llmx_moe_route llmx_moe_group llmx_moe_combine llmx_route_biased
 base | Experts streamed from the host | marks the experts a step needs, gives them slots, copies them in and opens each round | llmx_expert_mark llmx_expert_wave llmx_expert_pull llmx_expert_round
 base | Hyper-connections | the streams' sum, inject, expand and coefficient steps on their own | llmx_mix_streams llmx_inject_streams llmx_hc_coeffs_collapse llmx_hc_expand
-form | Hyper-connections | the whole mix of one row, or of up to 8 rows, in one launch, by the mix matrices' type | llmx_hc_mix{,8}{,_q4_k}
 form | Hyper-connections | the mix with the pending add in its first blocks, Q4_K matrices | llmx_hc_join_q4_k
 form | Hyper-connections | the mix that also takes a tensor group's sum: any rows, several rows, one row | llmx_hc_entry{,_rows,_row}
 base | Mixing rows by weights | weighted sums of table rows or of a layer's earlier outputs, and a gate by signed root | llmx_mix_rows llmx_query_mix llmx_tap_weighted_rows llmx_signed_sqrt_gate

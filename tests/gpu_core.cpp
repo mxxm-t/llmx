@@ -1725,6 +1725,47 @@ int main(int argc, char** argv) {
         }
         fake.no_tile = false;
     }
+    {
+        // The norm's, the clip's and the query mixes' faster builds are rows of the kernel plan: a launch records its row, and --kernels generic launches the generic kernel and no row (docs/src/backends-gpu.md, Kernel selection).
+        auto core_p = make_core();
+        GpuBackend<FakeApi>& core = *core_p;
+        Backend& b = core;
+        const size_t cu = size_t(fake.units), wide = 8192;
+        BufferPtr x = b.alloc(64 * wide * sizeof(float), Memory::device), y = b.alloc(64 * wide * sizeof(float), Memory::device), w = b.alloc(wide * sizeof(float), Memory::device);
+        const auto ran = [&](bool generic, const std::function<void()>& op) {
+            b.generic_kernels(generic);
+            b.wait(b.submit());
+            (void)core.take_kernel_paths().launches;
+            fake.watched.clear();
+            fake.watching = true;
+            std::string got;
+            try {
+                op();
+                b.wait(b.submit());
+            } catch (const std::exception& e) {
+                got = std::string("threw ") + e.what() + " ";
+            }
+            fake.watching = false;
+            for (const GroupLaunch& l : fake.watched) got += l.name + " ";
+            for (const auto& [p, n] : core.take_kernel_paths().launches) got += "[" + p + "] ";
+            return got;
+        };
+        const auto takes = [&](const std::string& what, const std::function<void()>& op, const std::string& row, const std::string& fast, const std::string& generic) {
+            const std::string f = ran(false, op), g = ran(true, op);
+            require(f.find("[" + row + " " + fast + "]") != std::string::npos, what + " takes " + fast + " under " + row + ": " + f);
+            require(g.find(generic + " ") != std::string::npos && g.find(fast + " ") == std::string::npos && g.find('[') == std::string::npos, what + " under --kernels generic takes " + generic + " and no row: " + g);
+        };
+        const auto norm = [&](size_t rows, size_t n) { return [&b, &x, &y, &w, rows, n] { b.rms_norm_rows({y.get(), 0}, {x.get(), 0}, {w.get(), 0}, rows, n, n, 1e-6f); }; };
+        // A product that read an int8 twin makes the norm write one, and four rows a compute unit take the 64-thread build.
+        BufferPtr q8 = b.alloc(quant::row_bytes(quant::GGML_TYPE_Q8_0, 256, 64), Memory::device);
+        b.matmul(WeightView{quant::GGML_TYPE_Q8_0, {q8.get(), 0}}, CSlice{x.get(), 0}, Slice{y.get(), 0}, 256, 64, 1, {}, Dtype::int8);
+        takes("a norm of four rows a compute unit writing a twin", norm(4 * cu, 256), "norm_rows:0", "llmx_rms_norm_row64_twin8", "llmx_rms_norm_16_twin8");
+        const auto clip = [&](size_t rows) { return [&b, &x, rows] { b.l2_clip({ClipRows{{x.get(), 0}, {}, {}, 24, 128, 24 * 128, 1.0f}}, rows); }; };
+        takes("a clip of 128 rows of 24 heads of 128", clip(128), "clip_rows:0", "llmx_l2_clip_lanes", "llmx_l2_clip");
+        const auto mix = [&](size_t rows) { return [&b, &x, &y, &w, rows] { b.query_mix({QueryMixRows{{y.get(), 0}, {x.get(), 0}, {w.get(), 0}, 3, 1}}, rows, 256, 3 * 256, 1e-6f); }; };
+        takes("a query mix of 3 items over a row a compute unit", mix(cu), "query_mix_rows:0", "llmx_query_mix_rows3", "llmx_query_mix");
+        takes("a query mix of 3 items over one row", mix(1), "query_mix_few:0", "llmx_query_mix4", "llmx_query_mix");
+    }
     // A Qwen4Exp MTP block's projection runs a row for every residual stream at the extent of the pass's own rows (Qwen4Exp::draft_input); a device of 60 compute units splits it.
     fake.units = 60;
     for (const auto& [split, rows] : std::vector<std::pair<bool, size_t>>{{false, 256}, {false, 2048}, {true, 256}, {true, 2048}}) {

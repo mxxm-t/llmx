@@ -155,6 +155,30 @@ A faster kernel that only one card family has takes a row.
 [KERNELS](../KERNELS.md) lists every kernel with when it is chosen, written from the same tables by `tools/kernel_guide.py`.
 The type families' own guards stay with them: a family kernel that does not read a repacked matrix's layout throws (`bytes`, `tile8_of`, `rows_launch`, `tile`).
 
+### Attention's kernel by shape
+
+An op may have several kernels that each sum in their own order, one for each shape, and such a kernel is the op's own kernel for its shape, not a fast path, when three things hold.
+First, the choice reads only what is the same for a row however it is recorded: the model's and the load's constants (head width, head ratio, relative values, cache type, device) and the row's class (`row_class`, Batch invariance, above).
+Second, the default has run no other kernel for that shape since its HF and long-context gates were taken, so its bits are the earlier bits.
+Third, the other kernel that could serve the call is another shape's own kernel, and nothing falls back to it for this shape.
+Such a kernel has no row of the plan and `--kernels generic` runs it, although a more general kernel would give other bits there.
+A choice that reads the call's rows, or a threshold on a row's own length that exists for speed alone, fails the test, and its kernel is another order of sums (docs/PRECISION.md, Attention value sums).
+
+| Op | Shape | Kernel |
+|---|---|---|
+| `attend` | a causal prompt view of extent at least `attention_tile_rows` with no window or first row, heads 128 or 256 wide | `llmx_attention_tile`, `llmx_attention_tile256`, over an f16 cache on wave64 `llmx_attention_tile_h` and `llmx_attention_tile256_h` |
+| `attend` | a non-causal view of that extent, heads 64 wide | `llmx_attention_tile64` |
+| `attend` | other rows, heads 128 or 256 wide | `llmx_attention_vec`, `llmx_attention_vec256`, merged past one split |
+| `attend` | other rows, other widths | `llmx_attention_chunk` and `llmx_attention_merge` |
+| `attention_rel_sink` | a prompt view of extent at least `attention_tile_rows`, heads 128 wide, at most `kRelTileValues` relative values, three heads a kv head | `llmx_attention_rel_tile_g3` |
+| `attention_rel_sink` | such a view at another head ratio | `llmx_attention_rel_tile` |
+| `attention_rel_sink` | other rows, heads 128 wide, at most 16 relative values, a head ratio that 4 or else 3 divides | `llmx_attention_rel_lanes_g4`, `llmx_attention_rel_lanes_g3` |
+| `attention_rel_sink` | other rows | `llmx_attention_rel_sink` |
+| `gated_attention_layer` | a decode row below the tile rows | `llmx_attention_gated256`, `llmx_attention_gated_merge256` past one split |
+
+The rows of the plan beside these are fast paths and orders of their own: `attention_tile:0` takes `llmx_attention_tile256_gfx906` with `llmx_attention_tile256_h`'s bits, and `attention_lanes:0` the `_wide` lanes builds under `--numerics relaxed` alone.
+Two choices on this path fail the test: `llmx_attention_gated_shared256`, taken from `gated_shared_from` positions of a row, and the terms builds' threads and parts, which follow the call's head groups (Kernel notes, below).
+
 ## Q4_K repack
 
 By default, unless `--kernels generic` is given, in a run whose products take int8 (`set_run_dtype`), on a device whose gfx906 kernel set loaded ([rocm](backends-rocm.md)) and whose code objects hold the pack and every lt8 build, a Q4_K product matrix that its role marks (`Role::repack`) and that holds whole 8-row tiles of whole 1024-value spans is repacked in place into the lt8 record layout (`repack_matrix`); those conditions are the repack table's lt8 row (Kernel selection, above).

@@ -63,8 +63,11 @@ struct HipApi {
     static constexpr bool registered_coherent = false;   // hipHostRegister takes no coherent flag, so armed host slots stay in hipHostMalloc memory (collective_core.hpp, stage_for)
     static constexpr bool shared_block_cap = false;   // caps.shared_bytes is a compute unit's whole LDS
 #if defined(_WIN32)
+    // The Windows runtime orders a kernel against copies and other kernels only by the allocations it takes as top-level pointers, so every launch names those its structs reach (docs/src/backends-gpu.md, Seen allocations).
+    static constexpr bool seen_args = true;
     static constexpr bool early_stamps = true;   // HIP on Windows may give an event recorded while earlier work runs a time before the work between them (docs/src/backends-gpu.md, Device times)
 #else
+    static constexpr bool seen_args = false;
     static constexpr bool early_stamps = false;
 #endif
     static constexpr bool dot4_everywhere = false;   // gfx9 alone compiles GPU_DOT4, which the dot module's load marks

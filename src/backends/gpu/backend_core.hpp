@@ -95,15 +95,22 @@ template <class Api> class GpuCollective;
 template <class Api> class GpuHandoff;
 
 // A kernel's arguments by value, packed at their natural alignments as the kernel's argument segment lays them out, so a launch can be held and issued later.
+// The base of a call struct holding no device pointers; any other struct argument holds some, and its kernel takes the seen slots (kernels/port.h, LLMX_SEEN).
+struct NoPointers {};
+template <class T>
+constexpr bool holds_pointers = std::is_class_v<T> && !std::is_base_of_v<NoPointers, T>;
+
 struct Args {
     static constexpr size_t kBytes = 1024;
     alignas(16) uint8_t bytes[kBytes];
     size_t size = 0;
+    bool named = false;   // a struct argument holds device pointers, so the kernel takes the seen slots (kernels/port.h, LLMX_SEEN)
     template <class... A>
     explicit Args(const A&... a) { (put(a), ...); }
     template <class T>
     void put(const T& v) {
         static_assert(std::is_trivially_copyable_v<T>, "a kernel argument is copied by its bytes");
+        named = named || holds_pointers<T>;
         const size_t at = (size + alignof(T) - 1) / alignof(T) * alignof(T);
         if (at + sizeof(T) > kBytes) throw std::logic_error("gpu: kernel arguments past their buffer");
         // The gap an alignment leaves is zeroed, since a run's key is its kernels' argument bytes (Runs) and stale bytes there made one run read as new.
@@ -225,6 +232,51 @@ void unregister_host(void* memory) {
     r.held.erase(it);
 }
 
+// The spans of memory one device's kernels may reach, which a launch names as its kernel's trailing pointers where the runtime orders work only by top-level pointer arguments (docs/src/backends-gpu.md, Seen allocations).
+struct Allocations {
+    std::mutex m;
+    std::vector<std::pair<uintptr_t, uintptr_t>> spans;   // [base, end) by base, a span once per view of it
+    uintptr_t lo = ~uintptr_t(0), hi = 0;                 // every span lies within [lo, hi)
+    void add(const void* p, size_t bytes) {
+        if (!p || !bytes) return;
+        const uintptr_t b = (uintptr_t)p;
+        std::lock_guard<std::mutex> lock(m);
+        spans.insert(std::upper_bound(spans.begin(), spans.end(), std::make_pair(b, ~uintptr_t(0))), {b, b + bytes});
+        lo = std::min(lo, b), hi = std::max(hi, b + bytes);
+    }
+    void drop(const void* p) {
+        const uintptr_t b = (uintptr_t)p;
+        std::lock_guard<std::mutex> lock(m);
+        const auto it = std::lower_bound(spans.begin(), spans.end(), std::make_pair(b, uintptr_t(0)));
+        if (it == spans.end() || it->first != b) return;
+        spans.erase(it);
+    }
+    // The base of a span holding address a, or 0; spans of views may overlap, so every span from the first whose end passes a is looked at.
+    uintptr_t base_of(uintptr_t a) const {
+        if (a < lo || a >= hi) return 0;
+        auto it = std::upper_bound(spans.begin(), spans.end(), std::make_pair(a, ~uintptr_t(0)));
+        while (it != spans.begin())
+            if ((--it)->second > a) return it->first;
+        return 0;
+    }
+    // The distinct span bases the 8-byte words of a call's argument bytes fall in, into out[0, most), the rest null.
+    void name(const uint8_t* bytes, size_t size, void** out, size_t most) {
+        size_t n = 0;
+        const auto put = [&](uintptr_t b) {
+            if (!b || std::find(out, out + n, (void*)b) != out + n) return;
+            if (n == most) throw std::logic_error("gpu: a kernel's arguments name more allocations than its seen slots");
+            out[n++] = (void*)b;
+        };
+        std::lock_guard<std::mutex> lock(m);
+        for (size_t at = 0; at + 8 <= size; at += 8) {
+            uint64_t w;
+            std::memcpy(&w, bytes + at, 8);
+            put(base_of((uintptr_t)w));
+        }
+        std::fill(out + n, out + most, nullptr);
+    }
+};
+
 // Memory of dropped buffers, freed once the work recorded before the drop is done, since hipFree does not wait for a launch or copy still queued that names it.
 // The backend's own thread frees it: hipFree waits for every stream of the device, so a recording or waiting thread that freed would stop feeding its device until all the work queued after the drop had run (docs/src/backends-gpu.md).
 template <class Api>
@@ -241,6 +293,7 @@ struct Graves {
     std::function<void()> watch;                                    // reads whether another process shares the device, at most once a second
     bool stop = false;                                              // set as the backend goes, which frees what is left and ends the thread
     std::thread thread;
+    Allocations seen;                                               // the device's live spans, kept where Api::seen_args
 
     // The thread: a grave whose covering ticket is recorded has its work done once that ticket's event is; a stream synchronise would also wait for a held sum's part issued after it (docs/src/backends-gpu.md, Held sums).
     void run(int device) {
@@ -337,10 +390,13 @@ public:
         taken(host ? Api::host_malloc(&p_, words, coherent) : Api::malloc(&p_, words), host ? "host_malloc" : "malloc");
         device_ = p_;
         if (host) Api::check(Api::host_device_pointer(&device_, p_), "host_device_pointer");
+        if constexpr (Api::seen_args) graves_->seen.add(device_, words);
     }
     // A view of memory register_host holds a count of.
     GpuBuffer(void* memory, size_t bytes, void* device, std::shared_ptr<Graves<Api>> graves)
-        : p_(memory), device_(device), size_(bytes), host_(true), registered_(true), graves_(std::move(graves)) {}
+        : p_(memory), device_(device), size_(bytes), host_(true), registered_(true), graves_(std::move(graves)) {
+        if constexpr (Api::seen_args) graves_->seen.add(device_, bytes);
+    }
     // Plain process memory (Memory::host), zero from calloc, so a large block faults on a ring thread rather than the caller; a drop with copies queued frees it after them.
     explicit GpuBuffer(size_t bytes) : size_(bytes), host_(true) {
         if (!bytes) return;
@@ -350,6 +406,7 @@ public:
     }
     ~GpuBuffer() override {
         if (!p_) return;
+        if constexpr (Api::seen_args) graves_->seen.drop(device_);
         if (registered_) {
             {
                 std::lock_guard<std::mutex> lock(graves_->m);
@@ -6550,7 +6607,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     };
     static_assert(sizeof(TileGroups) == 56 && offsetof(TileGroups, stride) == 32, "TileGroups is the kernel's layout");
     // The host's copy of the twin's layout (kernels/f32.gpu, TwinMap), field for field.
-    struct TwinMap {
+    struct TwinMap : NoPointers {
         static constexpr unsigned kRegions = 8;
         unsigned regions, blocks, shift, magic_lo, magic_hi;
         unsigned first[kRegions], base[kRegions], pad[kRegions];
@@ -8139,9 +8196,20 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         // A held inject goes first, since its hold may flush and empty op_bytes_ under an offset taken before it.
         materialize();
         const size_t at = (op_bytes_.size() + 15) & ~size_t(15);
-        op_bytes_.resize(at + args.size);
+        size_t size = args.size, slots_at = 0;
+        void* slots[gpu_shape::kSeenSlots];
+        if constexpr (Api::seen_args)
+            if (args.named) {
+                // The slots follow the arguments at a pointer's alignment, as Args::put would lay them out, with the gap left zero by the resize.
+                slots_at = (args.size + 7) & ~size_t(7);
+                size = slots_at + sizeof slots;
+                if (size > Args::kBytes) throw std::logic_error("gpu: kernel arguments past their buffer");
+                graves_->seen.name(args.bytes, args.size, slots, gpu_shape::kSeenSlots);
+            }
+        op_bytes_.resize(at + size);
         std::memcpy(op_bytes_.data() + at, args.bytes, args.size);
-        hold({Held::kernel, f, gx, gy, gz, threads, name, at, args.size, nullptr, nullptr, shared, Api::kAnyCopy, head_, alone, false, rule.first, rule.second});
+        if (slots_at) std::memcpy(op_bytes_.data() + at + slots_at, slots, sizeof slots);
+        hold({Held::kernel, f, gx, gy, gz, threads, name, at, size, nullptr, nullptr, shared, Api::kAnyCopy, head_, alone, false, rule.first, rule.second});
     }
     // A copy named by what kernel_times calls it: an upload from host memory, a readback to it, or a copy on the device.
     void hold_copy(void* dst, const void* src, size_t bytes, typename Api::CopyKind dir, const char* name) { hold({Held::copy, nullptr, 0, 0, 0, 0, name, 0, 0, dst, src, bytes, dir}); }

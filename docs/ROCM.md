@@ -301,6 +301,7 @@ That runtime lacks `hipGetDevicePropertiesR0600`, so the backend reads a device'
 Launch test of 2026-11-27 on a Radeon VII under driver 31.0.21925.1001 (`amdhip64.dll` 10.0.3584, runtime 50731541): a gfx906 code object of version 5 or 6 fails `hipModuleLoadData` with 303 (shared object initialization failed), and the same kernel at code object version 4 loads, launches and writes all 4096 outputs correctly; a Windows build therefore compiles gfx906 at version 4.
 gfx906 on Windows is experimental: it runs on a runtime AMD no longer maintains, and a driver update may drop it.
 The Windows exit keeps HIP's own teardown: the CRT has no exit hook that sees the status, and whether the Windows runtime has the race of the Process exit section (below) is not known.
+A Windows build's kernels take trailing pointers naming every allocation their call structs reach, since the Windows runtime orders and flushes work only for allocations passed as top-level pointer arguments (docs/src/backends-gpu.md, Seen allocations).
 Tensor groups are refused on Windows, in `member_order` and `join` of `collective_core.hpp`: their stream word waits (`hipStreamWaitValue64`, `hipStreamWriteValue64`) are reported broken on the Windows runtime and peer access under WDDM is generally unavailable.
 
 ## Process exit

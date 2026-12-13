@@ -508,6 +508,10 @@ if(LLMX_HAS_BACKEND_ROCM)
     if(WIN32 AND "gfx906" IN_LIST LLMX_ROCM_ARCHS)
         set(LLMX_ROCM_WINDOWS_FLAGS -Xarch_gfx906 -mcode-object-version=4)
     endif()
+    # The Windows runtime orders work only by the allocations a kernel takes as top-level pointers, so its kernels take the trailing slots the host fills (docs/src/backends-gpu.md, Seen allocations).
+    if(WIN32)
+        list(APPEND LLMX_ROCM_WINDOWS_FLAGS -DLLMX_SEEN_SLOTS)
+    endif()
     # TheRock keeps the device libraries under lib/llvm, where --rocm-path does not look.
     if(WIN32)
         set(LLMX_HIP_BITCODE_HINTS ${LLMX_ROCM_ROOT}/amdgcn/bitcode ${LLMX_ROCM_ROOT}/lib/llvm/amdgcn/bitcode)

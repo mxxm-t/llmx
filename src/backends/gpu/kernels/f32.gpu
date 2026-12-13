@@ -1044,7 +1044,7 @@ struct GateNorm {
 };
 // The held norm over the tanh gate mix's values, map-free, for rows of up to 4096 values lying row after row, blockIdx.y the item (a, b or c) in one part.
 #define LLMX_NORM_MIX(name, QT, L)                                                                                                       \
-    extern "C" __global__ void __launch_bounds__(kNormThreads) name(GateNorm a, GateNorm b, GateNorm c, int n, float eps) {              \
+    extern "C" __global__ void __launch_bounds__(kNormThreads) name(GateNorm a, GateNorm b, GateNorm c, int n, float eps LLMX_SEEN) {              \
         const GateNorm& g = blockIdx.y == 0 ? a : blockIdx.y == 1 ? b : c;                                                               \
         rms_norm_held<16, QT, L, true, true>(g.dst, nullptr, g.w, n, (unsigned long long)n, eps, 1, (QT*)g.q, g.d, g.s, nullptr, g.mx);   \
     }
@@ -1273,7 +1273,7 @@ struct ClipArgs {
 };
 
 // A block a (row, head) of dim floats in place, the heads of n items in order: times scale[h][d] if given, then min(1, t / (norm + 1e-6)), then row_scale[r] if given.
-extern "C" __global__ void llmx_l2_clip(ClipArgs a) {
+extern "C" __global__ void llmx_l2_clip(ClipArgs a LLMX_SEEN) {
     __shared__ float lds[kThreads];
     // The item by constant indices, so the argument is read as scalars rather than copied to scratch.
     unsigned h = blockIdx.y;
@@ -1302,7 +1302,7 @@ extern "C" __global__ void llmx_l2_clip(ClipArgs a) {
 }
 
 // l2_clip where every item's dim <= 128: a segment of `lanes` lanes a (row, head) of the items' heads in order, each lane `m` values lane + lanes * k, summed as block_sum's tree sums them, so the bits are the block build's.
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_l2_clip_lanes(ClipArgs a, unsigned heads, unsigned lanes, unsigned m, unsigned units) {
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_l2_clip_lanes(ClipArgs a, unsigned heads, unsigned lanes, unsigned m, unsigned units LLMX_SEEN) {
     const unsigned lane = threadIdx.x % lanes, u = blockIdx.x * (kThreads / lanes) + threadIdx.x / lanes;
     if (u >= units) return;   // a segment leaves whole, so no shuffle reads a lane that left
     const unsigned r = u / heads;
@@ -1588,9 +1588,9 @@ __device__ inline void query_mix_build(const QueryMixArgs& a, unsigned r, unsign
 #undef LLMX_MIX_ITEMS
     if constexpr (MAXN > 6) query_mix_items<16, false>(out, src, queries, n, nq, q, dim, stride, eps, r);
 }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix(QueryMixArgs a) { query_mix_build<12>(a, blockIdx.x, blockIdx.y); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix(QueryMixArgs a LLMX_SEEN) { query_mix_build<12>(a, blockIdx.x, blockIdx.y); }
 // The calls whose mixes take at most four items each (backend_core.hpp, kQueryMixFew): 64 VGPRs where the full build takes 188, 0.54-0.80 of its time at 2304 values and the same bits.
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix4(QueryMixArgs a) { const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_query_mix4_stop, blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x, 1024u); query_mix_build<4>(a, blockIdx.x, blockIdx.y); code_keep(pf); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix4(QueryMixArgs a LLMX_SEEN) { const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_query_mix4_stop, blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x, 1024u); query_mix_build<4>(a, blockIdx.x, blockIdx.y); code_keep(pf); }
 GPU_CODE_STOP(llmx_query_mix4_stop)
 
 // A block a row of item 0's mix of N held items over all its queries: the row loads and its squares' sums once, then each query as query_mix_held sums it, the same bits.
@@ -1667,11 +1667,11 @@ __device__ inline void query_mix_rows(const QueryMixArgs& a) {
         }
     }
 }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_rows1(QueryMixArgs a) { query_mix_rows<1>(a); }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_rows2(QueryMixArgs a) { query_mix_rows<2>(a); }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_rows3(QueryMixArgs a) { query_mix_rows<3>(a); }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_rows4(QueryMixArgs a) { query_mix_rows<4>(a); }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_rows5(QueryMixArgs a) { query_mix_rows<5>(a); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_rows1(QueryMixArgs a LLMX_SEEN) { query_mix_rows<1>(a); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_rows2(QueryMixArgs a LLMX_SEEN) { query_mix_rows<2>(a); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_rows3(QueryMixArgs a LLMX_SEEN) { query_mix_rows<3>(a); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_rows4(QueryMixArgs a LLMX_SEEN) { query_mix_rows<4>(a); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_rows5(QueryMixArgs a LLMX_SEEN) { query_mix_rows<5>(a); }
 
 // llmx_query_mix of one normed mix of a held row, each query normed against its own weight, in a build of its own so the plain mix keeps its registers.
 constexpr unsigned kQueryMixNormItems = 6;
@@ -1688,7 +1688,7 @@ __device__ inline LLMX_FLAT void query_mix_norm(const QueryMixArgs& a, unsigned 
     default: return query_mix_held<6, true>(it.out, it.src, it.queries, it.nq, q, a.dim, a.stride, a.eps, r, part, nm);
     }
 }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_norm(QueryMixArgs a) { query_mix_norm(a, blockIdx.x, blockIdx.y); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_query_mix_norm(QueryMixArgs a LLMX_SEEN) { query_mix_norm(a, blockIdx.x, blockIdx.y); }
 
 // A thread a float of `width` and blockIdx.y a row, stepping by the grid's height: out = (1 - tanh f) h + tanh(g) m, out, h and m `stride` apart a row and f and g `width`.
 extern "C" __global__ void llmx_tanh_gate_mix(float* out, const float* h, const float* m, const float* f, const float* g, unsigned long long rows, unsigned width,
@@ -2171,7 +2171,7 @@ template <class D> __device__ void routed_exact(const unsigned char* W, const fl
     extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_##t(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, int add) { \
         exact_wave<__VA_ARGS__>(W, X, Y, nin, nout, add);                                        \
     }                                                                                                                                                              \
-    extern "C" __global__ void __launch_bounds__(kThreads) llmx_routed_##t(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, RoutedExact r) { \
+    extern "C" __global__ void __launch_bounds__(kThreads) llmx_routed_##t(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, RoutedExact r LLMX_SEEN) { \
         routed_exact<__VA_ARGS__>(W, X, Y, nin, nout, r);                                                                                                       \
     }                                                                                                                                                              \
     extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_rows_##t(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout,          \
@@ -2442,7 +2442,7 @@ struct NormItems {
     float eps;
     unsigned long long st[3], st2[3];   // each item's source row strides, blockIdx.z the row
 };
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_normed_f32(unsigned long long nout, NormItems a) {
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_normed_f32(unsigned long long nout, NormItems a LLMX_SEEN) {
     // The item by ternaries, which keep the argument loads scalar where an index would go through scratch.
     const unsigned y = blockIdx.y;
     const unsigned long long r = blockIdx.z;
@@ -2606,9 +2606,9 @@ __device__ __forceinline__ void normed_gate_mix_any(const GateSteps& a) {
             default: break;
         }
 }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_normed_gate_mix(GateSteps a) { normed_gate_mix_any<short, 0>(a); }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_normed_gate_mix_twin16(GateSteps a) { normed_gate_mix_any<short, 32767>(a); }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_normed_gate_mix_twin8(GateSteps a) { normed_gate_mix_any<signed char, 127>(a); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_normed_gate_mix(GateSteps a LLMX_SEEN) { normed_gate_mix_any<short, 0>(a); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_normed_gate_mix_twin16(GateSteps a LLMX_SEEN) { normed_gate_mix_any<short, 32767>(a); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_normed_gate_mix_twin8(GateSteps a LLMX_SEEN) { normed_gate_mix_any<signed char, 127>(a); }
 LLMX_EXACT(q8_0, ExactQ8)
 // Up to six F32 products in one launch, blockIdx.y the projection reading its own rows x and blockIdx.z the row, each output the bits of llmx_matmul_f32's.
 struct ExactGroup {
@@ -2660,7 +2660,7 @@ __device__ void exact_narrow(const unsigned char* W, const float* X, float* Y, u
         for (int j = 0; j < h; ++j) s[j] += s[j + h];
     if (t == 0) Y[o] = s[0];
 }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_group_f32(ExactGroup g, unsigned long long nin) {
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_group_f32(ExactGroup g, unsigned long long nin LLMX_SEEN) {
     const unsigned lanes = exact_lanes(ExactF32::units(nin));
     const unsigned long long r = blockIdx.z, nout = g.nout[blockIdx.y];
     const float* x = g.x[blockIdx.y] + r * nin;
@@ -2685,12 +2685,12 @@ __device__ __forceinline__ void cols_call(const ColsCall& c, const float* X, uns
 #endif
 #if GPU_WAVE == 32
 #define LLMX_COLS(t, D, MB) \
-    extern "C" __global__ void LLMX_BLOCK_BOUNDS(128, 5) llmx_matmul_cols_few_##t(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, unsigned long long nrows, unsigned ls, int add) { cols_call<D, 2, 2, 4, false>(c, X, nin, nrows, ls, add); } \
-    extern "C" __global__ void LLMX_BLOCK_BOUNDS(256, MB) llmx_matmul_cols_many_##t(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, unsigned long long nrows, unsigned ls, int add) { cols_call<D, 4, 2, 8, true>(c, X, nin, nrows, ls, add); }
+    extern "C" __global__ void LLMX_BLOCK_BOUNDS(128, 5) llmx_matmul_cols_few_##t(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, unsigned long long nrows, unsigned ls, int add LLMX_SEEN) { cols_call<D, 2, 2, 4, false>(c, X, nin, nrows, ls, add); } \
+    extern "C" __global__ void LLMX_BLOCK_BOUNDS(256, MB) llmx_matmul_cols_many_##t(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, unsigned long long nrows, unsigned ls, int add LLMX_SEEN) { cols_call<D, 4, 2, 8, true>(c, X, nin, nrows, ls, add); }
 #else
 #define LLMX_COLS(t, D, MB) \
-    extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_cols_few_##t(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, unsigned long long nrows, unsigned ls, int add) { cols_call<D, 2, 4, 4, false>(c, X, nin, nrows, ls, add); } \
-    extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_cols_many_##t(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, unsigned long long nrows, unsigned ls, int add) { cols_call<D, 1, 8, 4, true>(c, X, nin, nrows, ls, add); }
+    extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_cols_few_##t(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, unsigned long long nrows, unsigned ls, int add LLMX_SEEN) { cols_call<D, 2, 4, 4, false>(c, X, nin, nrows, ls, add); } \
+    extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_cols_many_##t(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, unsigned long long nrows, unsigned ls, int add LLMX_SEEN) { cols_call<D, 1, 8, 4, true>(c, X, nin, nrows, ls, add); }
 #endif
 LLMX_COLS(f32, ExactF32, 1)
 
@@ -2725,7 +2725,7 @@ LLMX_DECODED(bf16, BF16)
 LLMX_DECODED(f16, F16)
 LLMX_COLS(bf16, ExactDecoded<rq::BF16>, LLMX_COLS16_BLOCKS)
 // Up to three one-row BF16 exact projections of one input in a single launch, each output calling exact_row verbatim for bit identity with llmx_matmul_bf16.
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_group_bf16(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, int add) {
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_group_bf16(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, int add LLMX_SEEN) {
     const unsigned m1 = blockIdx.x >= c.start[1], m2 = blockIdx.x >= c.start[2];
     const unsigned bx = blockIdx.x - (m2 ? c.start[2] : m1 ? c.start[1] : 0u);
     const unsigned char* W = m2 ? c.w[2] : m1 ? c.w[1] : c.w[0];
@@ -2782,7 +2782,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_nvfp4(const u
     exact_wave<ExactNVFP4>(W, X, Y, nin, nout, add, decoder<ExactNVFP4>(scales, 0));
 }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_routed_nvfp4(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, RoutedExact r,
-                                                                         const float* scales, unsigned long long step) {
+                                                                         const float* scales, unsigned long long step LLMX_SEEN) {
     routed_exact<ExactNVFP4>(W, X, Y, nin, nout, r, scales, step);
 }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_rows_nvfp4(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout,
@@ -2929,7 +2929,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_f8_e4m3(const
     f8_wave(W, X, Y, nin, nout, add, ExactF8{{}, W, grid, nin, (unsigned)shift});
 }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_routed_f8_e4m3(const unsigned char* W, const float* X, float* Y, unsigned long long nin, unsigned long long nout, RoutedExact r,
-                                                                           const float* grid, unsigned long long step, unsigned long long shift) {
+                                                                           const float* grid, unsigned long long step, unsigned long long shift LLMX_SEEN) {
     const unsigned long long e = r.first + blockIdx.y;
     const unsigned id = r.ids[e];
     if (id >= r.n_expert) return;
@@ -3038,11 +3038,11 @@ __device__ __forceinline__ void f8_cols(const ColsCall& c, const float* X, unsig
 // F8_E4M3's column builds, two rows then three or more (backend_core.hpp, kColsGridShapes), which take the grid and row shift after the column call's arguments; the CUDA modules alone hold them, so a HIP device keeps llmx_matmul_rows_f8_e4m3.
 #if defined(__CUDA_ARCH__)
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_cols_few_f8_e4m3(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, unsigned long long nrows, unsigned, int add,
-                                                                                    const float* grid, unsigned long long shift) {
+                                                                                    const float* grid, unsigned long long shift LLMX_SEEN) {
     f8_cols<2, 2>(c, X, nin, nrows, add, grid, (unsigned)shift);
 }
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_matmul_cols_many_f8_e4m3(LLMX_GRID_CONST ColsCall c, const float* X, unsigned long long nin, unsigned long long nrows, unsigned, int add,
-                                                                                     const float* grid, unsigned long long shift) {
+                                                                                     const float* grid, unsigned long long shift LLMX_SEEN) {
     f8_cols<1, 4>(c, X, nin, nrows, add, grid, (unsigned)shift);
 }
 #endif
@@ -3623,7 +3623,7 @@ LLMX_ATTENTION_TILE(llmx_attention_tile256_h, 256, LLMX_TILE_BOUNDS(2), true, fa
 #endif
 // attention_rel_sink's prompt rows, 128-wide heads: the tile's REL form over the views whose prompt's extent reaches rt.tile_rows, a block a tile of a view and a head in view order.
 // Launched at kThreads, which lets a thread hold its rows and the tile ahead in registers: unbounded, the compiler assumed 1024 threads, capped it at 64 VGPRs and spilled.
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_attention_rel_tile(const float* Q, float* O, LLMX_GRID_CONST RelTile rt, int nviews, int n_head, int heads_kv, float scale) {
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_attention_rel_tile(const float* Q, float* O, LLMX_GRID_CONST RelTile rt, int nviews, int n_head, int heads_kv, float scale LLMX_SEEN) {
     attention_tile<128, true>(Q, O, nullptr, nullptr, nullptr, nullptr, nviews, n_head, heads_kv, 0, 0, 0, scale, rt);
 }
 
@@ -3846,7 +3846,7 @@ __device__ inline void attention_rel_tile_group(const float* Q, float* O, const 
             }
 }
 // attention_rel_sink's prompt rows where a kv head serves kRelTileGroup query heads, 128-wide: the head-group build, a block a tile of a view and a kv head in view order.
-extern "C" __global__ void __launch_bounds__(gpu_shape::kRelGroupThreads) llmx_attention_rel_tile_g3(const float* Q, float* O, RelTile rt, int nviews, int n_head, int heads_kv, float scale) {
+extern "C" __global__ void __launch_bounds__(gpu_shape::kRelGroupThreads) llmx_attention_rel_tile_g3(const float* Q, float* O, RelTile rt, int nviews, int n_head, int heads_kv, float scale LLMX_SEEN) {
     attention_rel_tile_group<gpu_shape::kRelTileGroup, 2, gpu_shape::kRelGroupThreads>(Q, O, rt, nviews, n_head, heads_kv, scale);
 }
 
@@ -5646,7 +5646,7 @@ __device__ __forceinline__ void conv_ring_body(const ConvArgs& a, const ConvSum*
     }
     if (post) conv_ring_post(a, it, blockIdx.y, row0, c, last);
 }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring(ConvArgs a) { conv_ring_body(a, nullptr); }
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring(ConvArgs a LLMX_SEEN) { conv_ring_body(a, nullptr); }
 constexpr unsigned kConvPart = 8;
 // A thread a channel over one part of kConvPart rows of a view (grid.z), with conv_ring_body's sums: a later part's lags are the input rows before it, part 0's the ring history.
 // Part 0 also writes the ring's new rows from the input, as their slots may be the history's; a part's loads are all issued before its first store, which would otherwise order them.
@@ -5711,7 +5711,7 @@ __device__ LLMX_FLAT void conv_ring_parts(const ConvArgs::Item& it, const ConvAr
     }
 }
 // llmx_conv_ring over parts of a view's rows, for a call none of whose items writes its own input, as a part's lags are the rows before it.
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring_parts(ConvArgs a) {
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring_parts(ConvArgs a LLMX_SEEN) {
     unsigned blk = blockIdx.x;
     ConvArgs::Item it = a.item[0];
 #pragma unroll
@@ -5819,7 +5819,7 @@ template <class Head> __device__ LLMX_FLAT void conv_ring_take(const ConvArgs& a
     }
     __syncthreads();
 }
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring_sum(ConvArgs a, LLMX_GRID_CONST ConvSum s) {
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring_sum(ConvArgs a, LLMX_GRID_CONST ConvSum s LLMX_SEEN) {
     const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_conv_ring_sum_stop, blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x, 1024u);
     conv_ring_body(a, &s);
     code_keep(pf);
@@ -5827,7 +5827,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring_sum(ConvAr
 GPU_CODE_STOP(llmx_conv_ring_sum_stop)
 // A one-row ring convolution of blocks of kThreads channels, its sum taken first where s.p is set, then the query mix of the rows it wrote as llmx_query_mix4's blocks of row 0.
 // Every block arrives at `bar` once its stores are done, the mix's blocks wait for the whole resident grid, and the last to pass zeroes `bar` (docs/src/backends-gpu.md).
-extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring_mix4(ConvArgs a, LLMX_GRID_CONST ConvSum s, QueryMixArgs m, unsigned* bar) {
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_conv_ring_mix4(ConvArgs a, LLMX_GRID_CONST ConvSum s, QueryMixArgs m, unsigned* bar LLMX_SEEN) {
     // Each thread reads one line of the whole kernel's code first, since a decode step finds the mix's code cold.
     const unsigned pf = GPU_CODE_PREFETCH_TO(llmx_conv_ring_mix4_stop, blockIdx.x + gridDim.x * blockIdx.y + gridDim.x * gridDim.y * threadIdx.x, 1024u);
     conv_ring_body(a, s.p ? &s : nullptr);
@@ -5852,7 +5852,7 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_attention_rel_sink(f
                                                                                unsigned n_views, unsigned heads, unsigned kv_heads, unsigned D, unsigned NR, unsigned extent,
                                                                                unsigned window, float scale, unsigned tile_rows, const float* gate, unsigned long long gs,
                                                                                unsigned long long ghs, int store, void* tq, float* td, void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm,
-                                                                               int major, float* part, unsigned* counter, unsigned g0, const float* cq, const float* cr, const float* cs, float qlim, float rlim) {
+                                                                               int major, float* part, unsigned* counter, unsigned g0, const float* cq, const float* cr, const float* cs, float qlim, float rlim LLMX_SEEN) {
     __shared__ __align__(16) float qs[kThreads];
     __shared__ float ps[kThreads], lds[kThreads], rs[32], wm[kThreads / 32];
     __shared__ bool last;
@@ -6334,7 +6334,7 @@ __device__ __forceinline__ void rel_lanes(float* out, const float* q, const floa
     extern "C" __global__ void __launch_bounds__(T) name(float* out, const float* q, const float* rel, const float* table, const float* sink, LLMX_GRID_CONST RelKeys a, unsigned n_views, \
                                                                 unsigned heads, unsigned kv_heads, unsigned D, unsigned NR, unsigned extent, unsigned window, float scale,                   \
                                                                 unsigned tile_rows, const float* gate, unsigned long long gs, unsigned long long ghs, int store, void* tq, float* td,       \
-                                                                void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm, int major, float* part, unsigned* counter, unsigned g0) {                \
+                                                                void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm, int major, float* part, unsigned* counter, unsigned g0 LLMX_SEEN) {                \
         rel_lanes<G, T>(out, q, rel, table, sink, a, n_views, heads, kv_heads, NR, extent, window, scale, tile_rows, gate, gs, ghs, store, tq, td, ts, tlevel, tm, major, part, counter, g0, \
                      [](unsigned line) { return GPU_CODE_PREFETCH(name##_end, line, T); });                                                                                \
         GPU_CODE_END(name##_end);                                                                                                                                                    \
@@ -6346,7 +6346,7 @@ LLMX_REL_LANES(llmx_attention_rel_lanes_g4_wide, 4, gpu_shape::kRelLaneWideThrea
 
 // attention_rel_sink's stores, a thread a float of the [k|v] row, blockIdx.x a column block of `cols` and one of `chunks` row chunks, blockIdx.y a view, after every read.
 // A ring's slot d takes the pass's row at position mod R == d among its last R rows, else the src slot's row where the ring moves; a pooled view stores every row into its pooled row.
-extern "C" __global__ void llmx_rel_sink_store(RelKeys a, unsigned cols, unsigned chunks) {
+extern "C" __global__ void llmx_rel_sink_store(RelKeys a, unsigned cols, unsigned chunks LLMX_SEEN) {
     const unsigned j = blockIdx.x % cols * kThreads + threadIdx.x, chunk = blockIdx.x / cols, row_w = 2 * a.kd;
     if (j >= row_w) return;
     const unsigned* view = a.tab + 7 * blockIdx.y;
@@ -7503,7 +7503,7 @@ __device__ inline void step_route(const MfRoute& a, Prefetch prefetch) {
 
 // The fused step's route, a build for each pair of the router's and the row gate's float types, in the order of backend_core.hpp's TypeKernels::step_route (moe_step).
 #define LLMX_MOE_STEP_ROUTE(name, RW, GW)                                                                                                \
-    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route##name(MfRoute a) {                                             \
+    extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route##name(MfRoute a LLMX_SEEN) {                                             \
         step_route<RW, GW, 0>(a, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route##name##_stop, line, 448u); });        \
     }                                                                                                                                    \
     GPU_CODE_STOP(llmx_moe_step_route##name##_stop)
@@ -7517,12 +7517,12 @@ LLMX_MOE_STEP_ROUTE(_bf16_f32, ExactDecoded<rq::BF16>, ExactF32)
 LLMX_MOE_STEP_ROUTE(_bf16_f16, ExactDecoded<rq::BF16>, ExactDecoded<rq::F16>)
 LLMX_MOE_STEP_ROUTE(_bf16_bf16, ExactDecoded<rq::BF16>, ExactDecoded<rq::BF16>)
 // One row of 256 experts of the F32 pair, a decode step of Qwen4-35B-A3B's routed layers (backend_core.hpp moe_step).
-extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_j4(MfRoute a) {
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_j4(MfRoute a LLMX_SEEN) {
     step_route<ExactF32, ExactF32, 4>(a, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route_j4_stop, line, 448u); });
 }
 GPU_CODE_STOP(llmx_moe_step_route_j4_stop)
 // The same row over the BF16 copies a load keeps beside an F32 router and row gate whose every value is BF16-exact (llmx_pack_bf16_exact), so its bits are the F32 build's.
-extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_j4_bf16(MfRoute a) {
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_j4_bf16(MfRoute a LLMX_SEEN) {
     step_route<ExactDecoded<rq::BF16>, ExactDecoded<rq::BF16>, 4>(a, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route_j4_bf16_stop, line, 448u); });
 }
 GPU_CODE_STOP(llmx_moe_step_route_j4_bf16_stop)
@@ -7725,12 +7725,12 @@ __device__ inline void step_route_g(MfRouteG ag, Prefetch prefetch) {
     code_keep(pf);
 #endif
 }
-extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_g(MfRouteG ag) {
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_g(MfRouteG ag LLMX_SEEN) {
     step_route_g<false>(ag, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route_g_stop, line, 448u); });
 }
 GPU_CODE_STOP(llmx_moe_step_route_g_stop)
 // The same grouped multi-row route over BF16-exact router and row gate copies (llmx_pack_bf16_exact): half the weight bytes and half the weight VGPRs, bit-identical to llmx_moe_step_route_g.
-extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_g_bf16(MfRouteG ag) {
+extern "C" __global__ void __launch_bounds__(256) llmx_moe_step_route_g_bf16(MfRouteG ag LLMX_SEEN) {
     step_route_g<true>(ag, [](unsigned line) { return GPU_CODE_PREFETCH_TO(llmx_moe_step_route_g_bf16_stop, line, 448u); });
 }
 GPU_CODE_STOP(llmx_moe_step_route_g_bf16_stop)
@@ -9596,7 +9596,7 @@ struct DeltaStepArgs {
 // It runs alpha and beta in the base product's order (DeltaStepArgs form), then the conv, delta rule and gated norm of the three chain ops, each output their bits, for at most 8 rows a view.
 
 // loop: fma 192, fadd 28, fmul 68, ds2x32 48, ds32 9, scratch 0, barrier 0, vgpr<=256
-extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step(DeltaStepArgs A) {
+extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step(DeltaStepArgs A LLMX_SEEN) {
     constexpr unsigned kTb = 4, kRows = 16, kMaxQ = 8, P = 4, W = 128;
     const unsigned kd = A.kd, vd = A.vd;
     __shared__ float kn[kTb][128], qn[kTb][128], vs[kTb][W], betas[kTb], decays[kTb];
@@ -9788,7 +9788,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step(DeltaS
 }
 
 // V-split multi-row fused delta step (32 V columns per block, S = vd / 32 >= 2 blocks per V head, docs/src/backends-gpu.md, delta_step).
-extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_delta_step_split(DeltaStepArgs A) {
+extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_delta_step_split(DeltaStepArgs A LLMX_SEEN) {
     constexpr unsigned kTb = 4, kRows = 16, kMaxQ = 8, W = 32;
     const unsigned kd = A.kd, vd = A.vd, S = vd >> 5u;
     __shared__ float kn[kTb][128], qn[kTb][128], vs[kTb][W], betas[kTb], decays[kTb];
@@ -10011,7 +10011,7 @@ extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_delta_step_split(
 // llmx_delta_step for views of one row each at kd = vd = 128 on 64-lane waves, its twin's bits (docs/src/backends-gpu.md, delta_step).
 // Waves 0 and 1 run the q and k conv and norm, waves 2 and 3 alpha and beta, and wave 0 the gated norm, so a block takes two barriers.
 #if GPU_WAVE == 64
-extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step_row(DeltaStepArgs A) {
+extern "C" __global__ void __launch_bounds__(kThreads, 1) llmx_delta_step_row(DeltaStepArgs A LLMX_SEEN) {
     constexpr unsigned kRows = 16, P = 4;
     typedef float v4f __attribute__((ext_vector_type(4)));
     static_assert(kThreads == 256 && GPU_WAVE == 64, "four waves of 64 lanes a block");
@@ -10272,7 +10272,7 @@ struct ExpertStacks {
 
 // A wave's copies from the ring into slots once the reader has filled them: block (x, y) copies chunk x % chunks of stack y for pull x / chunks.
 // The ticket is read here: one below `seq` (a wait whose bound ended) or with its top bit (a failed read) copies nothing and sets the fault word the host reads.
-extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* fault, ExpertStacks st, unsigned chunks, unsigned long long chunk, unsigned long long seq, const unsigned* pulls) {
+extern "C" __global__ void llmx_expert_pull(const unsigned* xchg, unsigned* fault, ExpertStacks st, unsigned chunks, unsigned long long chunk, unsigned long long seq, const unsigned* pulls LLMX_SEEN) {
     __shared__ unsigned word_s, entry_s, go_s;
     const unsigned p = blockIdx.x / chunks;
     // A block past the wave's pulls, which the wave left in device memory, ends without reading the exchange, which is host memory (docs/src/backends-expert_ring.md).

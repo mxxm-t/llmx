@@ -2,6 +2,17 @@
 // Under HIP each wrapper expands to exactly the builtin or inline assembly the kernels called before it, so moving a call behind one changes no code object.
 #pragma once
 
+// The trailing pointers a Windows HIP module's kernels take when a parameter is a struct holding device pointers, unread, so the runtime sees every allocation the call names (docs/src/backends-gpu.md, Seen allocations).
+#if defined(LLMX_SEEN_SLOTS)
+#define LLMX_SEEN                                                                                                                                          \
+    , void *seen0, void *seen1, void *seen2, void *seen3, void *seen4, void *seen5, void *seen6, void *seen7, void *seen8, void *seen9, void *seen10, void *seen11, \
+        void *seen12, void *seen13, void *seen14, void *seen15, void *seen16, void *seen17, void *seen18, void *seen19, void *seen20, void *seen21, void *seen22,   \
+        void *seen23
+#define LLMX_SEEN_COUNT 24
+#else
+#define LLMX_SEEN
+#endif
+
 #if defined(__HIP__)
 
 #include <hip/hip_runtime.h>

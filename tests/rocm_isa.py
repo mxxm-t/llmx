@@ -18,6 +18,7 @@ WAVE32 = ["gfx1030", "gfx1100", "gfx1151", "gfx1201"]
 # The lt8 tile reads the Q4_K repack, which only wave64 targets build.
 WAVE64_TILES = ["llmx_q4_kt_tile8"]
 INT16_SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src", "backends", "gpu", "kernels", "int16.gpu")
+F32_SRC = os.path.join(os.path.dirname(INT16_SRC), "f32.gpu")
 # Those bounded by a stop function after the kernel, whose prefetch ends at the symbol end exactly.
 STOPPED = ["llmx_conv_ring_mix4", "llmx_conv_ring_sum", "llmx_query_mix4"] + TILE_KERNELS
 # The plan's fast paths (twin_checks.hpp, fast_paths) name the kernels whose code is read here and what each is held to.
@@ -880,6 +881,13 @@ def planted():
     ROW_META.clear()
     ROW_META.update(kept[0])
     globals()["ROW_VECTORS"], globals()["ROW_LAST"] = kept[1], kept[2]
+    structs = "struct In { const float* x; };\nstruct Outer { In in; };\nstruct Map { unsigned n; };\n"
+    seen = {"seen struct": ("__global__ void k(In c LLMX_SEEN)", False), "seen nested": ("__global__ void k(Outer c, int n LLMX_SEEN)", False),
+            "seen missing": ("__global__ void k(In c, const float* y)", True), "seen plain": ("__global__ void k(Map m LLMX_SEEN)", True),
+            "seen pointers only": ("__global__ void k(const float* x, int n)", False), "seen pointers slots": ("__global__ void k(const float* x LLMX_SEEN)", True)}
+    for name, (kernel, fails) in seen.items():
+        if bool(seen_findings(structs + kernel + " {}")) != fails:
+            bad.append(name)
     return bad
 
 
@@ -949,6 +957,42 @@ def wave_findings():
     return found
 
 
+def struct_bodies(text):
+    """Each struct the kernel source defines, by name, with its body."""
+    out = {}
+    for m in re.finditer(r"\bstruct\s+(\w+)\b[^;{(]*\{", text):
+        i, depth = m.end(), 1
+        while depth and i < len(text):
+            depth += {"{": 1, "}": -1}.get(text[i], 0)
+            i += 1
+        out.setdefault(m.group(1), re.sub(r"//[^\n]*", "", text[m.end():i]))
+    return out
+
+
+def seen_findings(text):
+    """A kernel takes the Windows seen slots exactly when a by-value parameter is a struct holding device pointers (docs/src/backends-gpu.md, Seen allocations)."""
+    bodies = struct_bodies(text)
+
+    def holds(name, seen=()):
+        b = bodies.get(name, "")
+        return "*" in b or any(t in bodies and t not in seen and holds(t, seen + (name,)) for t in re.findall(r"\b([A-Z]\w*)\s+\w+\s*[\[;]", b))
+
+    flat = text.replace("\\\n", "\n")
+    found = []
+    for m in re.finditer(r"__global__\s+void\s+(?:__launch_bounds__\([^)]*\)\s+)?(\w+)\s*\(", flat):
+        i, depth = m.end(), 1
+        while depth:
+            depth += {"(": 1, ")": -1}.get(flat[i], 0)
+            i += 1
+        params = re.sub(r"/\*.*?\*/", "", flat[m.end():i - 1])
+        slots = "LLMX_SEEN" in params
+        types = [p.replace("LLMX_GRID_CONST", "").replace("const ", "").split() for p in params.replace("LLMX_SEEN", "").split(",") if "*" not in p and "&" not in p]
+        named = any(w and holds(w[0]) for w in types)
+        if slots != named:
+            found.append("%s %s" % (m.group(1), "takes the seen slots and no struct of device pointers" if slots else "takes a struct of device pointers without the seen slots"))
+    return found
+
+
 def main():
     if len(sys.argv) != 3:
         print("usage: rocm_isa.py <build>/generated/rocm <ROCm llvm bin dir>")
@@ -961,7 +1005,7 @@ def main():
     if not MIXES or not LANE_SPILLS or not HC_WIDE or not GFX906_DOT:
         print("FAIL no fast path kernels read from %s" % TWIN_CHECKS)
         return 1
-    wave = wave_findings()
+    wave = wave_findings() + seen_findings(open(F32_SRC, encoding="utf-8").read() + open(INT16_SRC, encoding="utf-8").read())
     for why in wave:
         print("FAIL " + why)
     if wave:

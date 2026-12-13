@@ -204,6 +204,7 @@ struct FakeApi {
     static constexpr bool shared_block_cap = false;
     static constexpr bool dot4_everywhere = false;
     static inline bool early_stamps = false;   // set by the check that plays HIP on Windows
+    static constexpr bool seen_args = false;
     static inline const std::string prefix = "fake: ";
     static constexpr const char* arch_option = "FAKE_ARCHS";
     static constexpr const unsigned char f32_image[1] = {1}, int16_image[1] = {2}, tile_image[1] = {3};
@@ -874,6 +875,15 @@ void host_ring_checks(Require& require) {
 
 using namespace backend;
 
+// A call struct holding a device pointer, and one that says it holds none, as TwinMap does.
+struct SeenPtrs {
+    const float* p;
+    unsigned n;
+};
+struct SeenPlain : NoPointers {
+    unsigned n;
+};
+
 int main(int argc, char** argv) {
     int failures = 0;
     auto require = [&](bool ok, const std::string& what) {
@@ -901,6 +911,29 @@ int main(int argc, char** argv) {
         const Args* a0 = new (m0) Args(p, 7, p, 3ull);
         const Args* a1 = new (m1) Args(p, 7, p, 3ull);
         require(a0->size == 32 && a1->size == 32 && std::memcmp(a0->bytes, a1->bytes, a0->size) == 0, "a launch's arguments are the same bytes wherever they were made, the gap after an int before a pointer zeroed");
+    }
+    // The spans a launch names in its seen slots: each allocation an argument word falls in once, by its base, a view inside another by its own base, nothing for other words, and a refusal past the slots (docs/TESTS.md).
+    {
+        Allocations seen;
+        alignas(8) static unsigned char mem[4096];
+        seen.add(mem, 1024);
+        seen.add(mem + 1024, 1024);
+        seen.add(mem + 1536, 256);
+        const uint64_t words[6] = {(uint64_t)(uintptr_t)(mem + 8), (uint64_t)(uintptr_t)(mem + 1023), 7, (uint64_t)(uintptr_t)(mem + 1600), (uint64_t)(uintptr_t)(mem + 1100), (uint64_t)(uintptr_t)(mem + 3000)};
+        void* out[4];
+        seen.name((const uint8_t*)words, sizeof words, out, 4);
+        require(out[0] == mem && out[1] == mem + 1536 && out[2] == mem + 1024 && !out[3], "a launch names each allocation its argument words fall in once, a view by its own base, and nothing for other words");
+        seen.drop(mem + 1536);
+        seen.name((const uint8_t*)words, sizeof words, out, 4);
+        require(out[0] == mem && out[1] == mem + 1024 && !out[2], "a dropped span is no longer named");
+        bool refused = false;
+        try { seen.name((const uint8_t*)words, sizeof words, out, 1); } catch (const std::logic_error&) { refused = true; }
+        require(refused, "arguments naming more allocations than the slots are refused");
+    }
+    // Only a call with a struct holding device pointers takes the seen slots: scalars, pointers and a struct saying it holds none do not.
+    {
+        const float* x = nullptr;
+        require(!Args(1u, x, 2.0f).named && !Args(SeenPlain{{}, 3}, x).named && Args(x, SeenPtrs{x, 4}).named && Args(SeenPlain{{}, 3}, SeenPtrs{x, 4}).named, "the seen slots go only to calls passing a struct of device pointers");
     }
     {
         auto core_p = make_core();

@@ -2081,7 +2081,7 @@ void skew_q8_down(Backend& g) {
 }
 
 // Products into a fresh output, each written with y0 first and read back, 400 times on each arm: every call equals the arm's first, and the arms agree.
-// On Windows HIP about 1 call in 300 read back y0, or W x on a zero output, while the same calls into one kept output never failed (docs/STATUS.md).
+// On Windows HIP about 1 call in 300 read back y0, or W x on a zero output, until every kernel named its structs' allocations (docs/src/backends-gpu.md, Seen allocations).
 void write_order(Backend& g) {
     struct Cell { size_t nout, nin, rows; bool add; };
     const Cell cells[] = {{512, 2048, 17, false}, {77, 256, 8, true}};

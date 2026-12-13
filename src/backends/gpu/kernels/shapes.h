@@ -55,5 +55,10 @@ constexpr unsigned kHcQ8NormBlocks = 28;
 constexpr unsigned kHcQ8Low = 256;
 // The columns at most of one llmx_hc_mix_q8c launch, whose stream roles loop over the blocks past the down blocks (kernels/int16.gpu, hc_mix_q8c).
 constexpr unsigned kHcQ8Rows = 128, kHcQ8WideFrom = 16;
+// The trailing pointers a Windows HIP kernel taking a struct of device pointers has (kernels/port.h, LLMX_SEEN), which the host fills with the allocations its arguments name.
+constexpr unsigned kSeenSlots = 24;
+#if defined(LLMX_SEEN_COUNT)
+static_assert(kSeenSlots == LLMX_SEEN_COUNT, "kernels/port.h spells out the slots");
+#endif
 
 }  // namespace gpu_shape

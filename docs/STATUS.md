@@ -1,17 +1,26 @@
 # llmx - Development Status
 
-## Expert cache refused at load (2026-12-13, branch fix/expert-cache-at-load on land/stack189-c 81662b9ae; landed with land-20261213b by fast-forward)
-## Hosted CTest four at a time (2026-12-13, branch ci/macos-time on land/stack189 a78edf3e4)
+## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward; landed with land-20261213c by fast-forward)
 
-- Goal: shorter hosted runs, the macOS and Windows jobs first, with every check kept.
-- Done: CTest runs four tests at a time on the hosted jobs that run it whole, and the macOS job and the Windows job's `build.bat` pass leave out `docs`, `dead-code` and `reference-generator`, which read the tree or test Python tools and run on the other jobs (`run_tests.py --skip`).
-  Nine tests got a longer time limit, each at least three times its longest time in the trial (docs/CI.md, Time limits of single tests).
-- Measured on hosted run 49072200535, all jobs passing: CTest 13.7 to 3.7 minutes on Linux, 23.3 to 7.8 on Windows, 24.4 to 11.1 on macOS, 16.2 to 7.1 under UBSan and 13.8 to 3.8 on the Vulkan job; the macOS job 95.2 to 83.1.
-  The trial ran on 4b202e673 with longer limits for three tests than this commit has, and every test ended within a third of the limits here.
-- Left: the stack's own gates. No product code changes.
+- **Goal:** cache-scenario's two conversations under one system prompt fail only where a job is dropped. On a loaded Windows PC the case failed 42 of 240 runs, with 1 job waiting against 2.
+- **Cause:** the test, not the cache. The case gave both jobs at the second request's first pass, which the measured reply share can hold back until the first request has replied, so a seat was free and a job ran, as it should.
+- **Done:** the jobs are given as the first request's first pass retires, with both requests submitted, and counted while that request reads the rest of its prompt, so both seats are held whatever a pass takes.
+- **Checked:** Windows, CPU, 4 processes at once: 0 of 240 runs fail, and 240 of 240 fail with a planted `Cache::stale` that drops a job sharing 256 ids.
+- **Left:** nothing.
 
-## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187; landed with land-20261213 by fast-forward)
-## Stream split of `llmx_hc_mix_q8c` (2026-12-12, branch perf/hc-stream-split on land/stack189-c 314a5dd80)
+## Qwen4-35B-A3B 16k depth limits (2026-12-13, branch test/qwen4-16k-gate; landed with land-20261213c by fast-forward)
+
+- **Goal:** the frozen 16k limits of the released Q8_0 and Q4_K_M files against file-exact HF, with their derivation and a check anyone can run.
+- **Done:** docs/PRECISION.md (Qwen4-35B-A3B 16k depth limits) gives the rules, the arms, the limits and main's scores; `docs/benchmarks/qwen4-35b-a3b-16k-depth-20261211/` keeps the inputs, the HF arms and the scripts that rounded them.
+  `tools/depth_gate.py` scores a run against the limits its `matrix-paths` line chooses, and `reference-consumer` derives the limits again from the recorded arms.
+  On the default path the mean is judged over all 16,383 targets of four inputs, with a limit from HF's rounded arm fixed before llmx ran on three of them; the limits on misses and RMS(e) over the last 512 rows are unchanged.
+- **Measured:** main ba0aaef70 on MI50s with its defaults is within every limit on ROCm and Vulkan: the mean over every target in all 16 cells (two files, four inputs, two backends), at most 0.48 of its limit, and misses and RMS(e) over the last 512 rows of `raw` in all four (docs/PRECISION.md has the tables).
+- **Left:** the all-F32 Q8_0 cell is over its limits (RMS(e) 0.0451 on ROCm, 0.0499 on Vulkan and 0.0504 on the CPU against 0.0401, with no miss); with HF's indexer picks and expert sets forced RMS(e) is 0.00001 on ROCm and on the CPU, so near ties taken the other way make that gap and no limit changes.
+  A sampled chat-template input is still to be made.
+- **Gotchas:** main's default-path scores of 2026-12-10 were known before the 512-row limits' rule was fixed, and its Q8_0 means on `raw` before the rule on the mean was, so `raw` is blind to neither.
+  The rows of a logits run are about 2 GB, which the tool reads a line at a time; a perplexity run prints the mean alone.
+
+## Stream split of `llmx_hc_mix_q8c` (2026-12-12, branch perf/hc-stream-split on land/stack189 766384041; landed with land-20261213c by fast-forward)
 
 - **Goal:** take the stream phase of `llmx_hc_mix_q8c`, one block an inject output that norms and twins a whole stream, off the critical path of a launch that mixes the hyper-connection columns of parallel requests, with the same bits.
 - **Done:** layer backends, owner `GpuBackend::hyper_mix` and its kernel `hc_mix_q8c` (`src/backends/gpu/kernels/int16.gpu`), no second path.
@@ -24,10 +33,112 @@
   Every reply has the same md5 in all three arms, and 4 requests decode at 2.47 times one against 2.37 and 2.41.
   `hc_grids` fails on the test commit alone (a grid of 124 run where 80 was passed over) and passes on the change: 4 launches on 4 blocks an output, 26 on 2, 26 looped, bits equal to the chain.
   The binaries are 601adf863 on a1d1684b0; this head is the same change rebased over the stack, which since changed other kernels of `int16.gpu` and other calls of `backend_core.hpp`, so the model figures are the branch own and the landing gates rerun at the head.
-- **Left:** landing gates at the head that lands.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
 - **Gotchas:** the two-blocks-a-unit bound was measured on gfx906 alone.
   Moving the down dots' loads ahead of their products takes the resident room the split needs and is not landed (same section of `docs/DEVICE-TUNING.md`).
-## The server component's real-model checks side by side (2026-12-13, branch test/suite-lanes on land/stack189 4b202e673)
+
+## The MTP block's input projection in the fit's scratch (2026-12-12, branch fix/mtp-projection-scratch on land/stack187; landed with land-20261213c by fast-forward)
+
+- **Goal:** a fit that fills the devices with expert slots leaves the room an MTP prompt pass takes.
+- **Cause:** the Qwen4Exp MTP block projects its input in one product over a row for every residual stream (`Qwen4Exp::draft_input`), 8192 rows for a prompt pass of 2048, and the fit priced products at the pass's rows alone.
+  The product splits at the pass's own rows (its runs' extents), so its partials are priced as that split's times the streams, and its twin at all its rows.
+  On Qwen3.8-Flash-Next Q8_0 over four MI50s, `--cpu-moe` with a routing profile and the MTP drafter made a twin of 52454400 bytes and then split partials of 167772160 bytes during the prompt, and the second allocation failed.
+- **Done:** `PassWidths::draft_products`, `draft_in` and `draft_out` carry that product, set by `Qwen4Exp::plan_drafter` and dropped off the head's device by `pass_widths`; the ROCm, CUDA and Vulkan `scratch_sizes` price its twin and its partials.
+- **Checked:** CTest `gpu-core` runs the projection at 256 and 2048 prompt rows with one half of the input and with both: the test commit fails at both sizes for both halves and at 256 rows for one half, and the change passes all four.
+- **Measured:** Qwen4-35B-A3B Q8_0 at int8 with its MTP drafter over two MI50s at `--tensor-width 2`, whose prompt passes keep 2048 rows under the larger scratch: a 17858-token prompt and 256 generated tokens, medians of nine rotated rounds against land/stack187, prompt 2710.9 to 2709.5 tok/s (-0.05%) and decode 137.9 to 140.2 (+1.7%, a second build of the base 139.5), the same ids.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
+
+## A tensor group's load gathers column shards on the device (2026-12-12, branch perf/load-upload on land/stack187 c6da7104f; landed with land-20261213c by fast-forward)
+
+- **Goal:** load a split model as fast as its file is read.
+  One host thread uploads to every device, and a profile of Qwen4-35B-A3B Q8_0 at `--tensor-width 2` on two MI50s at main ba0aaef70 gave it 14 to 15 s of CPU time a load, about 55% of it packing the rows of column shards, while the readers waited for free slots.
+- **Done:** `shard::whole_rows` gives a column shard's whole rows in a read as one strided block, and the stream (`src/inference/load.hpp`) hands the block to `Backend::copy_rows` out of the wrapped slot, so the device gathers the rows and no host thread packs them.
+  `copy_rows` of the GPU core reads wrapped host memory at its device address and counts the rows as writes, so a weight marked for a repack is still packed behind its last bytes, and Vulkan's imported host buffers may be read by kernels.
+  Cut rows at a read's ends, shards of several spans, rows off whole floats and backends that do not wrap the slots take the packed runs as before.
+  No flag, no new memory.
+- **Measured** on MI50s at int8, whole `generate` runs of 16 tokens, main against this change in 3 rotated rounds (8 for Qwen3-8B), medians with ranges, at a host load of 35 to 60 from other work on 16 threads.
+  Both arms stood on main ba0aaef70, or on land/stack187 a1d1684b0 in the last three rows; the loader is the same on both.
+  The ids equal main's in every run and the peak host memory is level.
+
+  | Model and layout | Wall, main (s) | Wall, change (s) | Upload thread CPU, main (s) | Upload thread CPU, change (s) |
+  |---|---|---|---|---|
+  | Qwen4-35B-A3B Q8_0, two files, ROCm, two cards, width 2 | 126.1 (110.0-126.6) | 71.5 (55.5-106.6) | 14.0 | 6.2 |
+  | the same model as a weights file and a table file | 122.1 (112.0-139.7) | 98.9 (95.4-110.1) | 14.1 | 8.2 |
+  | Qwen4-35B-A3B Q8_0, two files, Vulkan, two cards, width 2 | 47.5 (26.8-53.9) | 31.4 (25.7-41.2) | 7.3 | 1.3 |
+  | Qwen3-8B Q8_0 held in memory, ROCm, two cards, width 2 | 14.0 (10.4-17.0), again 13.7 | 11.2 (9.1-13.2) | 4.6 | 3.7 |
+  | Qwen4-35B-A3B Q4_K_M, ROCm, two cards, width 2 | 266.9 (266.6-381.1) | 269.8 (241.1-295.0) | 9.2 | 7.2 |
+  | Qwen4-35B-A3B Q4_K_M, ROCm, layer split over two cards | 199.1 (171.9-233.4) | 179.1 (153.0-218.9) | 7.1 (3.8-7.2) | 6.4 (3.8-10.0) |
+  | Qwen4-35B-A3B Q4_K_M, ROCm, one card | 111.3 (107.1-189.3) | 137.1 (102.3-142.2) | 2.9 (2.4-3.0) | 2.6 (2.5-6.2) |
+  | Qwen4-35B-A3B Q4_K_M, Vulkan, one card | 107.4 (99.0-108.6) | 101.3 (97.0-105.3) | 1.9 | 1.7 |
+
+  The Q4_K_M rows wait on the disk for 77 to 93% of the load, and the layer split and one card have no column shards and so never take the new path, so their differences are the disk's and the host's noise.
+  The Qwen4 files are larger than the file cache, so those loads read the disk.
+  A CPU-only load of Qwen3.5-9B Q4_K_M gives main's ids.
+- **What is left of a load, not done here:**
+  1. The Q4_K_M file lies on 4 KiB file system records, and its 20 GiB of weights take medians of 94 to 244 s to read where the Q8_0's 35 GiB on 1 MiB records take 8 to 41 s; a file whose weights lie on large records and whose lookup table alone lies on small ones needs no code.
+  2. On ROCm the upload still takes 23 to 53 s of wall time where Vulkan takes 7.5 s on the same model, and the hot loop left in the thread is the timed spin of the HSA runtime's signal wait.
+  3. The host lookup table is read beside the weights and ends after them: 14 to 42 s of a ROCm load lie outside construct, upload and the waits for reads, startup included.
+- **Checked:** `backend-rocm` on two MI50s and `backend-vulkan` pass with their new cases, `load-progress` fails on the test commit alone, and the CUDA build passes with `gpu-core` and `cuda-sass`.
+  With perf/load-fast-reads and perf/lookup-rows-along on top (bf0e3892f): CTest 99 of 99, the CPU suite, the suite at tensor width 2 over two MI50s and the suite on one MI50 pass.
+  The `server` component timed out in `check_paused_prefill` where three other parts of the suite ran on the same card, and passes there alone; main hangs in that check under such a load too.
+  A Radeon VII on Windows passes `backend-vulkan`, `load-progress`, `shard`, `weight-rows` and `file-reader`, with the ids of Qwen3-0.6B and Qwen3-8B Q8_0 equal to the base's.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
+
+## Loads read ZFS records of a few KiB around the file cache (2026-12-13, branch perf/load-fast-reads on perf/load-upload; landed with land-20261213c by fast-forward)
+
+- **Goal:** a model whose lookup table is held in host memory loads as fast as its files are read, from the user's file as it is.
+- **Done:** `format::quicker_around` names the loads quicker around the file cache, files in ZFS records of 8 KiB or less in a load larger than the most ZFS caches, and `detail::open_reader` goes by it for the weights' stream and the host lookup tables in `auto`.
+  The load's timing has a second line with the lookup tables read into host memory and their seconds.
+- **Measured** on one MI50, ROCm, int8, Qwen4-35B-A3B Q4_K_M as a 20.3 GiB lookup table on 4 KiB records and 20 GiB of weights on 1 MiB records, `generate` of 16 tokens, seconds from start to the first ids, at a host load of 20 to 50 from other work on 16 threads that also read the same disks.
+  Both arms run `auto`, perf/load-upload 8a753c80c against this change in rotated rounds; the ids are equal in every run.
+
+  | Files | Rounds | Before, median (range) | After, median (range) |
+  |---|---|---|---|
+  | 40 GiB, more than the 16 GiB ZFS caches | 13 | 67.9 (46.0-94.8) | 57.8 (34.0-73.5) |
+  | A 4.7 GiB model on 4 KiB records, held in the cache | 4 | 6.3 (5.5-7.4) | 5.9 (5.2-6.2) |
+
+  The change is quicker in 9 of the 13 cold rounds; in an earlier quieter run of 3 rounds `--load-mode direct`, the path `auto` now takes, took 31.6 to 34.5 s against 43.2 to 48.0.
+  Two more rounds are left out, since the host had no room to cache the files and the base read around the cache as well.
+  The table's read ends last in every run: the weights alone are read in 10 to 33 s.
+  Reads alone by record size are in docs/src/format-file_reader.md; a dataset of 1 MiB records reads such a table about six times faster than one of 4 KiB, which no read pattern makes up.
+- **Rejected:** choosing the way from the reads' own times, since trials under load did not tell the ways apart, and reading around the cache on Windows NVMe drives, which gains nothing cold and loses 1.3 s of 2.9 on a cached 19.7 GiB model on Windows 11.
+- **Checked:** `file-reader` and `load-progress` do not build on the test commit alone and pass on Linux and Windows.
+  With perf/lookup-rows-along on top (bf0e3892f): CTest 99 of 99, the CPU suite, the suites on one MI50 and at tensor width 2 over two, and the Radeon VII check on Windows (perf/load-upload's block).
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
+
+## A chunk beside replies on one pass in flight is priced by the whole pass (2026-12-12, branch fix/serve-host-stage-chunks; landed with land-20261213c by fast-forward)
+
+- **Goal:** on a split with one pass in flight, such as experts on the CPU beside several devices, a prompt read beside replies takes the step gap `kMaxStepGapMs` allows, so requests that arrive together start sooner.
+- **Cause:** a chunk was bounded by the gap over the stages less the slowest stage, as on several passes in flight, so with one slow stage it used 258 of the 500 ms.
+- **Layer and owner:** `src/server/`: `Scheduler::pass_price` adds the stages' times on one pass in flight, `pipeline_layout` gives a riding chunk what the replies' pass leaves of the gap, and `ServiceRecord::to_end` measures a stage of a split that is not pipelined to its device's end.
+- **Tests:** `server-spec` expects the widest pass beside a reply between 0.8 and 1.05 of the gap on such a split, which fails without the change; `sampler`'s `stage_to_end` holds the measure.
+- **Measured:** Qwen3.8-Flash-Next Q8_0, int8, four MI50s at 135 W on a Linux host, `serve --max-seqs 4 --n-cpu-moe 2`, the base being fix/reply-share-debt with the same source otherwise, two interleaved rounds, every text equal.
+
+  | Cell | base | this |
+  |---|---|---|
+  | four 574-token prompts at once, the last first token, s | 9.61, 9.83 | 7.04, 7.19 |
+  | the same, decode of all, tok/s | 84.4, 79.1 | 86.8, 84.3 |
+  | three 574-token prompts with a 17k one behind them, the last short first token, s | 6.96, 6.35 | 5.18, 5.19 |
+  | decode of each beside the 17k prompt, tok/s | 14.08, 13.72 | 12.92, 12.65 |
+  | the pause between tokens there, p95 and longest, ms | 283 and 385, 365 and 476 | 481 and 544, 483 and 610 |
+  | a 17k prompt alone, tok/s | 1206 to 1213, 1203 to 1210 | 1215 to 1220, 1217 |
+  | one request's decode after 574 tokens, tok/s | 43.6, 42.7 | 43.4, 42.1 |
+
+  Replies beside a prompt decode 8% slower, the price of chunks that now take the gap they are allowed.
+- **Checked:** CTest and the CPU suite on Linux; `server-resume`'s stall beside a prompt now prices the replies' pass past the step gap's cap, since a pass of 150 ms leaves a chunk room.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
+
+## backend-vulkan --isa reads the AMD Windows driver's builds (2026-12-13, branch fix/vulkan-isa-amd-driver on land/stack189 4b202e673; landed with land-20261213c by fast-forward)
+
+- **Goal:** `llmx-backend-vulkan-test --isa DIR` holds each build's float operations on an R9700 under AMD's own Windows driver, where main ends with 28 failed checks although no build contracts another way.
+- **Cause:** that compiler writes a product as `v_fma_mix_f32 a, b, neg(0)`, which the count took for a fused multiply-add, adds a reduction's last two levels plain and keeps its loop rolled, and copies each column loop another number of times.
+- **Done:** a product with a -0 addend counts as a multiply in any dump, and a dump that carries AMD's header is held to ranges where its unrolling leaves no whole copies (docs/TESTS.md, backend-vulkan).
+  Every other dump keeps the exact counts. Planted faults, an extra fused operation, a product or an add too few or too many, fail in both kinds. No shader and no runtime code changes.
+- **Tests:** `--device 2 --isa` passes on an R9700 under Windows, AMD driver 26.11.2, where main fails 28 checks: of the 29 fused routed kernels with their components dispatched, 14 hold whole copies and 15 hold copies and what the other build folds.
+  It passes on one MI50 under RADV, where all 29 hold whole copies and 59 fused builds are written, as on main.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
+
+## The server component's real-model checks side by side (2026-12-13, branch test/suite-lanes on land/stack189 4b202e673; landed with land-20261213c by fast-forward)
 
 - **Goal:** the CPU suite of a landing ends sooner: its length is that of the `server` component, whose 17 checks on Qwen3-0.6B Q8_0 ran one after another, each on servers of its own.
 - **Done:** `server.real_model` runs them four at a time, the longest first, on the CPU where the machine has at least four times the CPUs llmx takes workers by itself (`server.lanes`), and one by one elsewhere and on a device.
@@ -42,8 +153,27 @@
 
   Every component passes in this branch's run, and all but `server` in the other; `docs` ran there without a git history, so its result on the head is the one that counts.
   With a planted fault in one check the component fails in 496 s and names it.
-- **Left:** it lands with the landing stack it is picked into; a change of tests alone, it needs `reference-consumer`, `server`, `docs` and `dead-code`.
-## gfx12 matrix tile for dense Q4_K prompt rows (2026-12-13, branch perf/rocm-gfx12-matrix-tile-s189c on land/stack189 4b202e673)
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
+
+## Hosted CTest four at a time (2026-12-13, branch ci/macos-time on land/stack189 a78edf3e4; landed with land-20261213c by fast-forward)
+
+- Goal: shorter hosted runs, the macOS and Windows jobs first, with every check kept.
+- Done: CTest runs four tests at a time on the hosted jobs that run it whole, and the macOS job and the Windows job's `build.bat` pass leave out `docs`, `dead-code` and `reference-generator`, which read the tree or test Python tools and run on the other jobs (`run_tests.py --skip`).
+  Nine tests got a longer time limit, each at least three times its longest time in the trial (docs/CI.md, Time limits of single tests).
+- Measured on hosted run 49072200535, all jobs passing: CTest 13.7 to 3.7 minutes on Linux, 23.3 to 7.8 on Windows, 24.4 to 11.1 on macOS, 16.2 to 7.1 under UBSan and 13.8 to 3.8 on the Vulkan job; the macOS job 95.2 to 83.1.
+  The trial ran on 4b202e673 with longer limits for three tests than this commit has, and every test ended within a third of the limits here.
+- Left: the stack's own gates. No product code changes.
+
+## Expert homes read once at the load (2026-12-13, branch perf/homes-read-once on land/stack189 4b202e673; landed with land-20261213c by fast-forward)
+
+- **Goal:** a load that puts experts in device slots reads each of them once, in file order and in large reads, where it read them a page a fault out of the mapping: 155 and 158 s cold for Qwen4-35B-A3B Q8_0 on one MI50 at db69aa50f, with about 80 GiB read for 26.7 GiB of experts, 20.3 GiB of lookup table and 2.9 GiB of other weights.
+- **Layer and owner:** the loader's stream (`src/inference/load.hpp`) reads and sends them; the model (`src/model/runtime.hpp`) names the runs (`home_stacks`) and writes the layers' state (`fill_homes`). No flag, no kernel, no second reader.
+- **Done:** `load-progress`'s `experts_checks` fails on the base, where the load leaves every stack to be read from the file, and passes with the change; `home_checks` puts scattered experts through reads that cross them.
+- **Measured (2026-12-13, `docs/DEVICE-TUNING.md`):** a cold load takes 36.6 s where it took 206.7 s, medians of three rounds on one MI50 with Qwen4-35B-A3B Q8_0 at int8 under a 34 GiB cap, with equal token ids; the `moe` component passes on ROCm and Vulkan.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
+- **Gotchas:** `mapped` still copies them out of the mapping, as it copies every weight. The experts no slot holds stay in the file until they are picked, so a first prompt still reads them from a cold disk.
+
+## gfx12 matrix tile for dense Q4_K prompt rows (2026-12-13, branch perf/rocm-gfx12-matrix-tile-s189c on land/stack189 4b202e673; landed with land-20261213c by fast-forward)
 
 - **Goal:** ROCm prompts on an R9700 (gfx1201) at least as fast as llmx's Vulkan on the same card; this step is the dense Q4_K prompt tile.
 - **Done:** `llmx_q4_k_tile16_mat` (`kernels/int16.gpu`, gfx1200 and gfx1201 alone) runs `llmx_q4_k_tile16`'s grid, parts and bits on the matrix unit, picked by the plan row `mat_tile` in `kSetTileRows`, default on those devices and off under `--kernels generic` (`docs/DEVICE-TUNING.md`, gfx12 matrix tile; `docs/src/backends-gpu.md`).
@@ -54,10 +184,10 @@
 - **Gates run at 40e7175e0:** backend-rocm whole on one MI50 (the plan twin 34 of 35 rows, `prompt_tile:6` not asked of a wave64 device); backend-rocm `mat` on the R9700, 215 matrix tile calls, 124 of them split; `rocm-isa` and `rocm-isa-loops` on gfx906 and gfx1201, and on the 13 default Linux targets at 996c47920 with the same kernel text; `docs` and `dead-code` at the head.
   The MI50 timing round is not run: no kernel a gfx906 device loads changes, as the equal preprocessed text shows, and the plan's mask change selects the same rows there.
 - **Hand check:** no hosted runner has a gfx12 card, so backend-rocm `mat` on an R9700 covers the launch and the twin, and `rocm-isa` holds the compiled kernel in the hosted ROCm build.
-- **Left:** the routed expert tiles (57% of a prompt pass's device time), Q6_K, Q8_0 and the attention tile on the matrix unit; the default prompt pass of 512 rows on this device (2048 measured 6% faster); it lands with the landing stack it is picked into.
+- **Left:** the routed expert tiles (57% of a prompt pass's device time), Q6_K, Q8_0 and the attention tile on the matrix unit; the default prompt pass of 512 rows on this device (2048 measured 6% faster); the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
 - **Gotchas:** the R9700 box is shared and its timed runs wait for builds; a wave32 row is never live on gfx906, so the plan twin there leaves it out by its `needs`, not by a list.
 
-## Expert cache refused at load (2026-12-13, branch fix/expert-cache-at-load on land/stack189-c 81662b9ae)
+## Expert cache refused at load (2026-12-13, branch fix/expert-cache-at-load on land/stack189-c 81662b9ae; landed with land-20261213b by fast-forward)
 
 - **Goal:** a Vulkan device whose running shaders see no host write, as a Radeon VII under Windows, refuses `--expert-cache` and `--expert-profile` at load instead of at each request.
 - **Done:** `caches_experts()` runs the hold's probe (`hold_reads`) after its other conditions, once a device and only where a load asks for the cache; `take_route_profile` refuses a named profile on a device without the cache and passes the model's own `.routes` over with its line, the experts staying on the CPU.
@@ -347,104 +477,8 @@
   Cells with CPU layers swing with the host's other work on their cores: in three earlier rounds of 256 tokens on a busier host two cards at `--n-cpu-moe 2` decoded at 73.8, 69.3 and 70.7 for the base, 32.9, 69.7 and 51.6 for the change and 69.7, 69.1 and 73.6 for the control, and in the four rounds above the slowest of each arm, 62.3, 47.8 and 68.2, is a run whose cores others used for 25 to 56 s.
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213).
 - **Gotchas:** a branch that computes experts without a home on the CPU beside the slots (perf/moe-fixed-homes) has to add their picks to `expert_work_.on_cpu` and take them from `on_device`.
-## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward)
-
-## Loads read ZFS records of a few KiB around the file cache (2026-12-13, branch perf/load-fast-reads on perf/load-upload)
-
-- **Goal:** a model whose lookup table is held in host memory loads as fast as its files are read, from the user's file as it is.
-- **Done:** `format::quicker_around` names the loads quicker around the file cache, files in ZFS records of 8 KiB or less in a load larger than the most ZFS caches, and `detail::open_reader` goes by it for the weights' stream and the host lookup tables in `auto`.
-  The load's timing has a second line with the lookup tables read into host memory and their seconds.
-- **Measured** on one MI50, ROCm, int8, Qwen4-35B-A3B Q4_K_M as a 20.3 GiB lookup table on 4 KiB records and 20 GiB of weights on 1 MiB records, `generate` of 16 tokens, seconds from start to the first ids, at a host load of 20 to 50 from other work on 16 threads that also read the same disks.
-  Both arms run `auto`, perf/load-upload 8a753c80c against this change in rotated rounds; the ids are equal in every run.
-
-  | Files | Rounds | Before, median (range) | After, median (range) |
-  |---|---|---|---|
-  | 40 GiB, more than the 16 GiB ZFS caches | 13 | 67.9 (46.0-94.8) | 57.8 (34.0-73.5) |
-  | A 4.7 GiB model on 4 KiB records, held in the cache | 4 | 6.3 (5.5-7.4) | 5.9 (5.2-6.2) |
-
-  The change is quicker in 9 of the 13 cold rounds; in an earlier quieter run of 3 rounds `--load-mode direct`, the path `auto` now takes, took 31.6 to 34.5 s against 43.2 to 48.0.
-  Two more rounds are left out, since the host had no room to cache the files and the base read around the cache as well.
-  The table's read ends last in every run: the weights alone are read in 10 to 33 s.
-  Reads alone by record size are in docs/src/format-file_reader.md; a dataset of 1 MiB records reads such a table about six times faster than one of 4 KiB, which no read pattern makes up.
-- **Rejected:** choosing the way from the reads' own times, since trials under load did not tell the ways apart, and reading around the cache on Windows NVMe drives, which gains nothing cold and loses 1.3 s of 2.9 on a cached 19.7 GiB model on Windows 11.
-- **Checked:** `file-reader` and `load-progress` do not build on the test commit alone and pass on Linux and Windows.
-  With perf/lookup-rows-along on top (bf0e3892f): CTest 99 of 99, the CPU suite, the suites on one MI50 and at tensor width 2 over two, and the Radeon VII check on Windows (perf/load-upload's block).
-- **Left:** the landing checks at the head that lands.
-
-## A tensor group's load gathers column shards on the device (2026-12-12, branch perf/load-upload on land/stack187 c6da7104f)
-
-- **Goal:** load a split model as fast as its file is read.
-  One host thread uploads to every device, and a profile of Qwen4-35B-A3B Q8_0 at `--tensor-width 2` on two MI50s at main ba0aaef70 gave it 14 to 15 s of CPU time a load, about 55% of it packing the rows of column shards, while the readers waited for free slots.
-- **Done:** `shard::whole_rows` gives a column shard's whole rows in a read as one strided block, and the stream (`src/inference/load.hpp`) hands the block to `Backend::copy_rows` out of the wrapped slot, so the device gathers the rows and no host thread packs them.
-  `copy_rows` of the GPU core reads wrapped host memory at its device address and counts the rows as writes, so a weight marked for a repack is still packed behind its last bytes, and Vulkan's imported host buffers may be read by kernels.
-  Cut rows at a read's ends, shards of several spans, rows off whole floats and backends that do not wrap the slots take the packed runs as before.
-  No flag, no new memory.
-- **Measured** on MI50s at int8, whole `generate` runs of 16 tokens, main against this change in 3 rotated rounds (8 for Qwen3-8B), medians with ranges, at a host load of 35 to 60 from other work on 16 threads.
-  Both arms stood on main ba0aaef70, or on land/stack187 a1d1684b0 in the last three rows; the loader is the same on both.
-  The ids equal main's in every run and the peak host memory is level.
-
-  | Model and layout | Wall, main (s) | Wall, change (s) | Upload thread CPU, main (s) | Upload thread CPU, change (s) |
-  |---|---|---|---|---|
-  | Qwen4-35B-A3B Q8_0, two files, ROCm, two cards, width 2 | 126.1 (110.0-126.6) | 71.5 (55.5-106.6) | 14.0 | 6.2 |
-  | the same model as a weights file and a table file | 122.1 (112.0-139.7) | 98.9 (95.4-110.1) | 14.1 | 8.2 |
-  | Qwen4-35B-A3B Q8_0, two files, Vulkan, two cards, width 2 | 47.5 (26.8-53.9) | 31.4 (25.7-41.2) | 7.3 | 1.3 |
-  | Qwen3-8B Q8_0 held in memory, ROCm, two cards, width 2 | 14.0 (10.4-17.0), again 13.7 | 11.2 (9.1-13.2) | 4.6 | 3.7 |
-  | Qwen4-35B-A3B Q4_K_M, ROCm, two cards, width 2 | 266.9 (266.6-381.1) | 269.8 (241.1-295.0) | 9.2 | 7.2 |
-  | Qwen4-35B-A3B Q4_K_M, ROCm, layer split over two cards | 199.1 (171.9-233.4) | 179.1 (153.0-218.9) | 7.1 (3.8-7.2) | 6.4 (3.8-10.0) |
-  | Qwen4-35B-A3B Q4_K_M, ROCm, one card | 111.3 (107.1-189.3) | 137.1 (102.3-142.2) | 2.9 (2.4-3.0) | 2.6 (2.5-6.2) |
-  | Qwen4-35B-A3B Q4_K_M, Vulkan, one card | 107.4 (99.0-108.6) | 101.3 (97.0-105.3) | 1.9 | 1.7 |
-
-  The Q4_K_M rows wait on the disk for 77 to 93% of the load, and the layer split and one card have no column shards and so never take the new path, so their differences are the disk's and the host's noise.
-  The Qwen4 files are larger than the file cache, so those loads read the disk.
-  A CPU-only load of Qwen3.5-9B Q4_K_M gives main's ids.
-- **What is left of a load, not done here:**
-  1. The Q4_K_M file lies on 4 KiB file system records, and its 20 GiB of weights take medians of 94 to 244 s to read where the Q8_0's 35 GiB on 1 MiB records take 8 to 41 s; a file whose weights lie on large records and whose lookup table alone lies on small ones needs no code.
-  2. On ROCm the upload still takes 23 to 53 s of wall time where Vulkan takes 7.5 s on the same model, and the hot loop left in the thread is the timed spin of the HSA runtime's signal wait.
-  3. The host lookup table is read beside the weights and ends after them: 14 to 42 s of a ROCm load lie outside construct, upload and the waits for reads, startup included.
-- **Checked:** `backend-rocm` on two MI50s and `backend-vulkan` pass with their new cases, `load-progress` fails on the test commit alone, and the CUDA build passes with `gpu-core` and `cuda-sass`.
-  With perf/load-fast-reads and perf/lookup-rows-along on top (bf0e3892f): CTest 99 of 99, the CPU suite, the suite at tensor width 2 over two MI50s and the suite on one MI50 pass.
-  The `server` component timed out in `check_paused_prefill` where three other parts of the suite ran on the same card, and passes there alone; main hangs in that check under such a load too.
-  A Radeon VII on Windows passes `backend-vulkan`, `load-progress`, `shard`, `weight-rows` and `file-reader`, with the ids of Qwen3-0.6B and Qwen3-8B Q8_0 equal to the base's.
-- **Left:** the landing checks at the head that lands.
-
-- **Goal:** cache-scenario's two conversations under one system prompt fail only where a job is dropped. On a loaded Windows PC the case failed 42 of 240 runs, with 1 job waiting against 2.
-- **Cause:** the test, not the cache. The case gave both jobs at the second request's first pass, which the measured reply share can hold back until the first request has replied, so a seat was free and a job ran, as it should.
-- **Done:** the jobs are given as the first request's first pass retires, with both requests submitted, and counted while that request reads the rest of its prompt, so both seats are held whatever a pass takes.
-- **Checked:** Windows, CPU, 4 processes at once: 0 of 240 runs fail, and 240 of 240 fail with a planted `Cache::stale` that drops a job sharing 256 ids.
-- **Left:** nothing.
 
 ## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, what the other branches of its stack do not have; landed with land-20261212c by fast-forward)
-## backend-vulkan --isa reads the AMD Windows driver's builds (2026-12-13, branch fix/vulkan-isa-amd-driver on land/stack189 4b202e673)
-
-- **Goal:** `llmx-backend-vulkan-test --isa DIR` holds each build's float operations on an R9700 under AMD's own Windows driver, where main ends with 28 failed checks although no build contracts another way.
-- **Cause:** that compiler writes a product as `v_fma_mix_f32 a, b, neg(0)`, which the count took for a fused multiply-add, adds a reduction's last two levels plain and keeps its loop rolled, and copies each column loop another number of times.
-- **Done:** a product with a -0 addend counts as a multiply in any dump, and a dump that carries AMD's header is held to ranges where its unrolling leaves no whole copies (docs/TESTS.md, backend-vulkan).
-  Every other dump keeps the exact counts. Planted faults, an extra fused operation, a product or an add too few or too many, fail in both kinds. No shader and no runtime code changes.
-- **Tests:** `--device 2 --isa` passes on an R9700 under Windows, AMD driver 26.11.2, where main fails 28 checks: of the 29 fused routed kernels with their components dispatched, 14 hold whole copies and 15 hold copies and what the other build folds.
-  It passes on one MI50 under RADV, where all 29 hold whole copies and 59 fused builds are written, as on main.
-- **Left:** the gates of the stack it lands with.
-
-## Disk cache entries kept apart by numerics mode and expert cache (2026-12-13, branch fix/relaxed-cache-identity on main 6d61e15ac)
-
-- **Goal:** a server never adopts disk cache entries whose bits its own settings would not give.
-- **Found by reading:** an entry's identity holds the model, the build, each device's `identity()` and the placement, and two settings that change the bits were in none of them.
-  `--numerics relaxed` sums in another order on ROCm and CUDA, and `--expert-cache` or a routing profile runs on the device the experts that `--cpu-moe` alone runs on the host, so a server with `--disk-cache-keep` took over what one with the other setting had written.
-- **Done:** `GpuBackend::identity()` names the relaxed mode, and `Model::host_identity` names the layers whose experts run in device slots; entries written without either keep their identity.
-- **Read and left as they are:** the cache types, each device's effective dtype, kind and driver, the tensor width, the layers a device holds, `--moe-stream-from`, the rope and the row classes are in the identity; `--kernels`, `--threads`, `--load-mode`, `--lookup-storage` and product copies that do not fit change no bit; an image is told apart by its own digest, which covers the encoder's file.
-- **Checked:** `gpu-core` and `kv-cache` fail on the test commit and pass with the change; the rest is in the branch's PR.
-- **Left:** the landing gates.
-## The MTP block's input projection in the fit's scratch (2026-12-12, branch fix/mtp-projection-scratch on land/stack187)
-
-- **Goal:** a fit that fills the devices with expert slots leaves the room an MTP prompt pass takes.
-- **Cause:** the Qwen4Exp MTP block projects its input in one product over a row for every residual stream (`Qwen4Exp::draft_input`), 8192 rows for a prompt pass of 2048, and the fit priced products at the pass's rows alone.
-  The product splits at the pass's own rows (its runs' extents), so its partials are priced as that split's times the streams, and its twin at all its rows.
-  On Qwen3.8-Flash-Next Q8_0 over four MI50s, `--cpu-moe` with a routing profile and the MTP drafter made a twin of 52454400 bytes and then split partials of 167772160 bytes during the prompt, and the second allocation failed.
-- **Done:** `PassWidths::draft_products`, `draft_in` and `draft_out` carry that product, set by `Qwen4Exp::plan_drafter` and dropped off the head's device by `pass_widths`; the ROCm, CUDA and Vulkan `scratch_sizes` price its twin and its partials.
-- **Checked:** CTest `gpu-core` runs the projection at 256 and 2048 prompt rows with one half of the input and with both: the test commit fails at both sizes for both halves and at 256 rows for one half, and the change passes all four.
-- **Measured:** Qwen4-35B-A3B Q8_0 at int8 with its MTP drafter over two MI50s at `--tensor-width 2`, whose prompt passes keep 2048 rows under the larger scratch: a 17858-token prompt and 256 generated tokens, medians of nine rotated rounds against land/stack187, prompt 2710.9 to 2709.5 tok/s (-0.05%) and decode 137.9 to 140.2 (+1.7%, a second build of the base 139.5), the same ids.
-- **Left:** the stack's gates.
-
-## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, its remainder on land/stack187)
 
 - **Goal:** fewer and fuller launches a parallel decode pass of Qwen4 on ROCm and CUDA.
 - **Done:** `GpuBackend::pool_views` pools the groups every view's rows complete in one `llmx_kv_index_pool` launch, a block a group, where `pool_view` made one a view.
@@ -559,15 +593,6 @@
   | `Qwen3-8B-Q8_0` `serve c1` `--drafter lookup` (paying) | 132.97 / 128.79 / 128.79 | -3.14% | 0.00% | 0 / 0 / 30..45 |
 
 ## Expert homes under a direct load (2026-12-12, branch fix/homes-direct-load on main ba0aaef70; landed with land-20261213 by fast-forward)
-## Expert homes read once at the load (2026-12-13, branch perf/homes-read-once on land/stack189 4b202e673)
-
-- **Goal:** a load that puts experts in device slots reads each of them once, in file order and in large reads, where it read them a page a fault out of the mapping: 155 and 158 s cold for Qwen4-35B-A3B Q8_0 on one MI50 at db69aa50f, with about 80 GiB read for 26.7 GiB of experts, 20.3 GiB of lookup table and 2.9 GiB of other weights.
-- **Layer and owner:** the loader's stream (`src/inference/load.hpp`) reads and sends them; the model (`src/model/runtime.hpp`) names the runs (`home_stacks`) and writes the layers' state (`fill_homes`). No flag, no kernel, no second reader.
-- **Done:** `load-progress`'s `experts_checks` fails on the base, where the load leaves every stack to be read from the file, and passes with the change; `home_checks` puts scattered experts through reads that cross them.
-- **Measured (2026-12-13, `docs/DEVICE-TUNING.md`):** a cold load takes 36.6 s where it took 206.7 s, medians of three rounds on one MI50 with Qwen4-35B-A3B Q8_0 at int8 under a 34 GiB cap, with equal token ids; the `moe` component passes on ROCm and Vulkan.
-- **Left:** the landing gates.
-- **Gotchas:** `mapped` still copies them out of the mapping, as it copies every weight. The experts no slot holds stay in the file until they are picked, so a first prompt still reads them from a cold disk.
-## Expert homes under a direct load (2026-12-12, branch fix/homes-direct-load on main ba0aaef70)
 
 - **Goal:** `--expert-profile` works with `--load-mode direct`, where the load crashed: the slots were filled as the model was built, before a direct load had read the host's copy of the experts.
 - **Layer and owner:** `Model::fill_homes` (`model/runtime.hpp`) owns the fill, and the loader calls it after its reads in every mode; no kernel, placement or flag changes.
@@ -592,28 +617,6 @@
   `--ubatch 512` (8880 slots), `--n-cpu-moe 16` and the `moe` component pass on the card.
 - **Test:** `placement`'s `cached_slots_beside_lookup` fails on main, whose slots take more than the device has beside its split.
 - **Gotchas:** without a lookup table nothing changes, and neither does `--n-cpu-moe` without a profile or `--expert-cache`.
-
-## A chunk beside replies on one pass in flight is priced by the whole pass (2026-12-12, branch fix/serve-host-stage-chunks)
-
-- **Goal:** on a split with one pass in flight, such as experts on the CPU beside several devices, a prompt read beside replies takes the step gap `kMaxStepGapMs` allows, so requests that arrive together start sooner.
-- **Cause:** a chunk was bounded by the gap over the stages less the slowest stage, as on several passes in flight, so with one slow stage it used 258 of the 500 ms.
-- **Layer and owner:** `src/server/`: `Scheduler::pass_price` adds the stages' times on one pass in flight, `pipeline_layout` gives a riding chunk what the replies' pass leaves of the gap, and `ServiceRecord::to_end` measures a stage of a split that is not pipelined to its device's end.
-- **Tests:** `server-spec` expects the widest pass beside a reply between 0.8 and 1.05 of the gap on such a split, which fails without the change; `sampler`'s `stage_to_end` holds the measure.
-- **Measured:** Qwen3.8-Flash-Next Q8_0, int8, four MI50s at 135 W on a Linux host, `serve --max-seqs 4 --n-cpu-moe 2`, the base being fix/reply-share-debt with the same source otherwise, two interleaved rounds, every text equal.
-
-  | Cell | base | this |
-  |---|---|---|
-  | four 574-token prompts at once, the last first token, s | 9.61, 9.83 | 7.04, 7.19 |
-  | the same, decode of all, tok/s | 84.4, 79.1 | 86.8, 84.3 |
-  | three 574-token prompts with a 17k one behind them, the last short first token, s | 6.96, 6.35 | 5.18, 5.19 |
-  | decode of each beside the 17k prompt, tok/s | 14.08, 13.72 | 12.92, 12.65 |
-  | the pause between tokens there, p95 and longest, ms | 283 and 385, 365 and 476 | 481 and 544, 483 and 610 |
-  | a 17k prompt alone, tok/s | 1206 to 1213, 1203 to 1210 | 1215 to 1220, 1217 |
-  | one request's decode after 574 tokens, tok/s | 43.6, 42.7 | 43.4, 42.1 |
-
-  Replies beside a prompt decode 8% slower, the price of chunks that now take the gap they are allowed.
-- **Checked:** CTest and the CPU suite on Linux; `server-resume`'s stall beside a prompt now prices the replies' pass past the step gap's cap, since a pass of 150 ms leaves a chunk room.
-- **Left:** the stack's gates.
 
 ## Routing profile and expert homes at load (2026-12-12, branch perf/moe-expert-homes on main eaef5ee04; landed with land-20261212b by fast-forward)
 
@@ -782,17 +785,6 @@ An F32 router of 512 experts is 0.7% slower a launch (0.18 us), which no named u
 - **Done:** the standalone dashboard and Chat's embedded Monitor read the optional `experts` object from the existing health stream. The browser computes interval rates and per-card capacity. Older servers and models that keep every expert on the cards show no panel.
 - **Left:** nothing; the server change it reads landed with it, and the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213).
 - **Gotchas:** one transfer can serve several picks. Prompt copy avoidance and the decode hit estimate describe different workloads. Missing counters do not imply zero activity.
-## Qwen4-35B-A3B 16k depth limits (2026-12-13, branch test/qwen4-16k-gate)
-
-- **Goal:** the frozen 16k limits of the released Q8_0 and Q4_K_M files against file-exact HF, with their derivation and a check anyone can run.
-- **Done:** docs/PRECISION.md (Qwen4-35B-A3B 16k depth limits) gives the rules, the arms, the limits and main's scores; `docs/benchmarks/qwen4-35b-a3b-16k-depth-20261211/` keeps the inputs, the HF arms and the scripts that rounded them.
-  `tools/depth_gate.py` scores a run against the limits its `matrix-paths` line chooses, and `reference-consumer` derives the limits again from the recorded arms.
-  On the default path the mean is judged over all 16,383 targets of four inputs, with a limit from HF's rounded arm fixed before llmx ran on three of them; the limits on misses and RMS(e) over the last 512 rows are unchanged.
-- **Measured:** main ba0aaef70 on MI50s with its defaults is within every limit on ROCm and Vulkan: the mean over every target in all 16 cells (two files, four inputs, two backends), at most 0.48 of its limit, and misses and RMS(e) over the last 512 rows of `raw` in all four (docs/PRECISION.md has the tables).
-- **Left:** the all-F32 Q8_0 cell is over its limits (RMS(e) 0.0451 on ROCm, 0.0499 on Vulkan and 0.0504 on the CPU against 0.0401, with no miss); with HF's indexer picks and expert sets forced RMS(e) is 0.00001 on ROCm and on the CPU, so near ties taken the other way make that gap and no limit changes.
-  A sampled chat-template input is still to be made.
-- **Gotchas:** main's default-path scores of 2026-12-10 were known before the 512-row limits' rule was fixed, and its Q8_0 means on `raw` before the rule on the mean was, so `raw` is blind to neither.
-  The rows of a logits run are about 2 GB, which the tool reads a line at a time; a perplexity run prints the mean alone.
 
 ## R9700 prompt passes of 2048 rows on Vulkan (2026-12-11, branch perf/r9700-prompt-rows on main 2383d111d; landed with land-20261212 by fast-forward)
 
@@ -2334,6 +2326,54 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261213c (2026-12-13, 21 commits on main 55eb078ff, lands by fast-forward)
+
+**What lands.** In order, each in its block above: cache-scenario's waiting jobs no longer depend on timing (PR 1057); the 16k depth limits of the released Qwen4-35B-A3B Q8_0 and Q4_K_M files (PR 1026); the stream split of `llmx_hc_mix_q8c` (PR 1044); the MTP block's input projection in the fit's scratch (PR 1036); a tensor group's load gathers column shards on the device (PR 1038); loads read ZFS records of a few KiB around the file cache (PR 1062); a chunk beside replies on one pass in flight is priced by the whole pass (PR 1047); `backend-vulkan --isa` reads the AMD Windows driver's builds (PR 1061); the server component's real-model checks side by side (PR 1063); hosted CTest four at a time (PR 1066); expert homes read once at the load (PR 1058); and the gfx12 matrix tile for dense Q4_K prompt rows (PR 1068).
+This record is a 22nd commit of Markdown only.
+
+**Builds.** The code head is 30d6e627b, which differs from 10b56c448 only in the labels three of PR 1026's benchmark scripts print, so every check of 10b56c448 below holds for it. The device gates and the timing ran on ea796bd75 (`llmx 0.3.0+gea796bd75136`, numerics 50be6397dcb3cca2), from which it differs in one function and its callers: the hosted run of ea796bd75 failed only on `dead-code --linked`, which found `Model::fill_homes()` kept by tests alone once PR 1058's loader passed the homes itself, so the overload is gone and `tests/placement.cpp` passes `home_stacks()`.
+The removed overload was an inline function no product path called, so what ran on ea796bd75 carries; CTest on ROCm, Vulkan and the CPU and the CPU suite ran again at 10b56c448, as Gates lists.
+The arm is main's source as cdccebfc7, which main 55eb078ff records with Markdown alone.
+
+**Gates.** Greedy ids are identical to main in every cell run:
+
+| model | devices | cells |
+|---|---|---|
+| Qwen3-0.6B Q8_0, Qwen3-8B Q8_0, Qwen3.5-9B Q4_K_M | one MI50, ROCm | int8, the first two also f16; prompts to 16k |
+| Qwen3-0.6B Q8_0, Qwen3-8B Q8_0 | one MI50, Vulkan | the default type |
+| Qwen4-35B-A3B Q8_0 and Q4_K_M | two MI50s, tensor width 2 | int8 with prompts to 16k |
+| Qwen4-35B-A3B Q8_0 | two MI50s, layer split | int8, `--n-cpu-moe 2` with and without `--expert-cache 4G`, prompts to 16k |
+| Qwen4-35B-A3B Q8_0 | two MI50s, layer split | expert homes from a routing profile in each load mode |
+
+CTest at 10b56c448 passes 113 of 113 on ROCm, 128 of 128 on Vulkan and 99 of 99 in the CPU build, and the CPU suite passes its 57 components; at ea796bd75 CTest on ROCm and Vulkan passed too.
+The suite on ROCm passes as four parts on a card each, every skip listed; `moe` and `server` pass on two MI50s, and `server` on `vulkan:0`.
+`backend-rocm plan` runs 34 of 35 exact rows, 36 kernels over 51 calls, with the generic path's bits; `prompt_tile:6`, the gfx12 matrix tile, is not asked of a wave64 device.
+The hosted run of ea796bd75, 49084625837, failed only on `dead-code --linked`, the finding the code head removes; the hosted run of this record's commit is the landing gate.
+
+**Windows and Radeon VII.** CTest of the Windows Vulkan build at 10b56c448 passes 126 of 126 run three at a time, and `server-spec-vulkan`, `vulkan-quantization` and `backend-vulkan`, run alone, pass. On the Radeon VII the suite's `moe`, `server`, `baseline` and `f32` pass on `vulkan:0`.
+
+**Timing** (MI50s, ROCm, `--dtype int8`, main / stack rotated on one timing lane with other cards' work going on beside them, tok/s, medians; ids equal across the arms).
+
+| model and cell | devices | rounds an arm | pp main / stack | tg main / stack |
+|---|---|---|---|---|
+| Qwen4-35B-A3B Q8_0, `generate`, 269-token prompt | two, tensor width 2 | 3 | 2049.3 / 2122.9 (+3.6%) | 148.2 / 148.8 (+0.4%) |
+| the same, 17449-token prompt | two, tensor width 2 | 2 | 2746.6 / 2813.4 (+2.4%) | 135.2 / 137.1 (+1.4%) |
+| Qwen3-8B Q8_0, `bench`, 512 and 128 tokens | one | 3 | 1350.4 / 1353.3 (+0.2%) | 88.4 / 88.5 (+0.0%) |
+| Qwen3.8-27B Q8_0, `bench`, 512 and 128 tokens | two, tensor width 2 | 2 | 770.8 / 770.8 (+0.0%) | 49.3 / 49.2 (-0.3%) |
+
+The first main round of the 269-token cell ran three hours before the others, as the lane gave that cell back once, so its prompt figure spreads from 2047 to 2175 on main and 2017 to 2171 on the stack; no arm has a gain there beyond that spread.
+
+**Serving** Qwen4-35B-A3B Q8_0 at int8 on two MI50s at tensor width 2, `serve` with 512-token prompts and 256-token replies, 3 rotated rounds of 2 repeats, tok/s, medians of each repeat over the rounds; every reply has the same md5 in both arms.
+
+| cell | prompt main / stack | decode a request main / stack | all tokens main / stack |
+|---|---|---|---|
+| 1 request, first repeat | 2146.3 / 2150.0 | 146.3 / 145.8 (-0.3%) | 126.8 / 126.4 |
+| 1 request, second repeat | 1447.9 / 1446.5 | 146.7 / 146.6 (-0.1%) | 119.4 / 119.4 |
+| 4 requests, first repeat | 782.8 / 784.5 | 81.2 / 83.6 (+3.0%) | 228.5 / 234.6 (+2.7%) |
+| 4 requests, second repeat | 585.9 / 585.3 | 81.7 / 83.1 (+1.7%) | 219.4 / 223.0 (+1.6%) |
+
+The 4-request gain is the stream split's (PR 1044), whose branch measured +7.5% and +3.9% over a layout control on 2 requests; main's first round started cold and is in the medians.
 
 ## Landing stack land-20261213b (2026-12-13, 26 commits on main 5bd2f49d9, lands by fast-forward)
 

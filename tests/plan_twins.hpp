@@ -25,7 +25,9 @@
 namespace plan_twins {
 using backend::Backend;
 using backend::BufferPtr;
+using backend::CSlice;
 using backend::Dtype;
+using backend::GateMixItem;
 using backend::KVType;
 using backend::KVView;
 using backend::ModelFormat;
@@ -448,6 +450,39 @@ inline Floats mixes(Backend& g, size_t rows, size_t dim, size_t n) {
     g.query_mix({backend::QueryMixRows{{out.get(), 0}, {src.get(), 0}, {q.get(), 0}, n, nq}}, rows, dim, n * dim, 1e-6f);
     return read(g, *out, rows * nq * dim);
 }
+// Gate mix items with their down steps at one row, n items of width E at rank 64, one mixed in place and more normed into one out, after a product at f16 and at int8 sets the twin class: low rows, outs and the outs' products.
+inline Floats gates(Backend& g, size_t n, size_t E) {
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0, f32 = quant::GGML_TYPE_F32;
+    const size_t R = 64, nout = 64;
+    const bool normed = n > 1;
+    const RowRun run[1] = {{1, 1}};
+    const BufferPtr m = held(g, row_classes::values(n * E, 631)), down = held(g, row_classes::values(n * 2 * E * R, 632, 0.01f)), fw = held(g, row_classes::values(n * E * R, 633, 0.1f));
+    const BufferPtr gw = held(g, row_classes::values(n * E * R, 634, 0.1f)), norm = held(g, row_classes::values(n * E, 635)), ones = held(g, Floats(2 * E, 1.0f)), w = held(g, matrix(q8, E, nout, 636));
+    const BufferPtr scratch = g.alloc(2 * E * 4), low = g.alloc(n * R * 4), fg = g.alloc(2 * n * E * 4), out = g.alloc(n * E * 4), p = g.alloc(n * nout * 4);
+    Floats all;
+    for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
+        const BufferPtr h = held(g, row_classes::values(n * E, 630));
+        g.matmul({q8, {w.get(), 0}}, {m.get(), 0}, {p.get(), 0}, E, nout, 1, {run, 1}, dt);
+        std::vector<GateMixItem> its;
+        for (size_t i = 0; i < n; ++i) {
+            const Slice o = normed ? Slice{out.get(), i * E} : Slice{h.get(), i * E};
+            const CSlice hs = normed ? CSlice{h.get(), i * E} : CSlice(o);
+            GateMixItem it{o, hs, {m.get(), i * E}, {fg.get(), 2 * i * E}, {fg.get(), (2 * i + 1) * E}, normed ? CSlice{norm.get(), i * E} : CSlice{}};
+            it.forget = Projection{{f32, {fw.get(), i * E * R}}, {fg.get(), 2 * i * E}, E}, it.forget.in = {low.get(), i * R};
+            it.gain = Projection{{f32, {gw.get(), i * E * R}}, {fg.get(), (2 * i + 1) * E}, E}, it.gain.in = {low.get(), i * R};
+            it.rank = R, it.dtype = dt;
+            it.down = backend::NormRows{{scratch.get(), 0}, hs, {{m.get(), i * E}, 1, E, E}, {{f32, {down.get(), i * 2 * E * R}}, {low.get(), i * R}, R, dt}};
+            it.down_w = {ones.get(), 0};
+            its.push_back(it);
+        }
+        if (normed) g.tanh_gate_mix({its[0], its[1], its[2]}, 1, E, E, E, E, {run, 1}, 1e-6f);
+        else g.tanh_gate_mix({its[0]}, 1, E, E, E, E, {run, 1}, 1e-6f);
+        for (size_t i = 0; normed && i < n; ++i) g.matmul({q8, {w.get(), 0}}, {out.get(), i * E}, {p.get(), i * nout}, E, nout, 1, {run, 1}, dt);
+        append(all, read(g, *low, n * R)), append(all, read(g, normed ? *out : *h, n * E));
+        if (normed) append(all, read(g, *p, n * nout));
+    }
+    return all;
+}
 // The gated delta rule over `views` views of nq rows each at 8 V heads of dv values over 4 K heads of 128, from a held state: the outputs, then the state.
 inline Floats rules(Backend& g, size_t views, size_t nq, size_t dv) {
     const StateShape sh{4, 8, 128, dv};
@@ -576,6 +611,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::moe_combine: return experts_sum(g, quant::GGML_TYPE_Q4_K, 256, nout, rows);
         // The entry's rows mix after a held inject: one row folds it, several issue it first, and the twin issues it alone and mixes a row at a time.
         case Op::hyper_entry: return hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, true);
+        // Three items lie one after another for their norms; one mixes in place.
+        case Op::gate_mix: return rows == 1 || rows == 3 ? gates(g, rows, nin) : Floats{};
         case Op::delta_rule: return rules(g, rows, nout, nin);
         // A step that fills the device by its V split (kFills) runs one view at a quarter of the compute units' V heads, whose whole heads fill less than half of them; any other runs 16 heads a view.
         case Op::delta_step: return c.flags & gpu_plan::kFills ? deltas(g, 1, c.cols, 1, std::max<size_t>(1, (compute_units + 3) / 4), nin, nout) : deltas(g, std::max<size_t>(1, rows / 16), c.cols, 16, 16, nin, nout);
@@ -583,8 +620,8 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
     }
 }
 
-// The rows whose call launches one of their own kernels in place of each, by the call's outputs or rows or by the twin the next product reads: dense_columns' chunked builds, the exact column builds, and the held norm's twin builds.
-inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0"};
+// The rows whose call launches one of their own kernels in place of each, by outputs, rows or the twin the next product reads: dense_columns' chunked builds, the exact column builds, and the held norm's and gate mix's twin builds.
+inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3", "norm_rows:0", "gate_mix:0"};
 
 // Each row the record counts as having taken a call launched one of its kernels under its rule id, and at least as often as it counts, so a choice asked as a probe and left, or asked twice for one launch, is never counted.
 // A row of kOneKernelACall is held to its kernels' launches together, any other to its most-launched kernel with that kernel's _terms build, since each of its calls launches every kernel it takes, with a term or without.

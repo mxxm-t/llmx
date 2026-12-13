@@ -1879,7 +1879,7 @@ public:
     };
     static_assert(sizeof(GateStep) == 112 && sizeof(GateSteps) == 376 && offsetof(GateSteps, normed) == 368, "GateSteps is the kernel's layout");
     static constexpr size_t kGateRank = 64, kGateCols = 144;   // kernels/f32.gpu, kGateRank and 16 groups of kGatePasses
-    // Items with down steps at one generated row as one launch of llmx_normed_gate_mix (kernels/f32.gpu): F32 down, forget and gain weights of rank kGateRank and widths of 256 to 2304 in steps of 256.
+    // Items with down steps at one generated row as one launch of llmx_normed_gate_mix (kernels/f32.gpu) under gate_mix:0: F32 down, forget and gain weights of rank kGateRank and widths of 256 to 2304 in steps of 256.
     // Blocks of an item meet at grid barriers, so the grid is as many blocks as the compute units hold at one each; with norms the outputs lie one after another and keep one twin (docs/src/backends-gpu.md).
     bool gate_steps(std::initializer_list<GateMixItem> items, size_t rows, size_t width, RowRuns runs, float eps) {
         const size_t n = items.size(), packed = width;
@@ -1888,6 +1888,8 @@ public:
         if (rows != 1 || !generated_rows(rows, runs) || !n || n > 3 || dev_.caps.subgroup_size != 64 || width % kThreads || width / kThreads > kNormHeldSteps || width / 16 > kGateCols || B * n > cu ||
             !std::isfinite(eps) || eps <= 0.0f)
             return false;
+        const Ruled rule = ask(gpu_plan::Op::gate_mix, kGateMixPlan, {{(int)it[0].down.into.weight.type, kAnyT, kAnyT}, n, width, kGateRank, 1});
+        if (rule.pick != gpu_plan::Pick::gate_steps) return false;
         const bool normed = it[0].norm.buffer != nullptr;
         NormPlan p[3];
         uintptr_t bits = 0;
@@ -1954,7 +1956,7 @@ public:
         a.down_w = f32(it[0].down_w), a.bar = step_counter() + 16, a.width = unsigned(width), a.cols = unsigned(width / B), a.split = p[0].split, a.eps = eps, a.normed = normed;
         const Kernel k = !t.q ? kNormedGateMix : t.int8 ? kNormedGateMixTwin8 : kNormedGateMixTwin16;
         const Args args(a);
-        launch_writing({{a.it[0].out, normed ? n * packed : 0}, {a.it[0].mix, packed}, {a.it[0].low, kGateRank}, {a.it[1].mix, n > 1 ? packed : 0}, {a.it[1].low, n > 1 ? kGateRank : 0},
+        launch_writing(took(rule), {{a.it[0].out, normed ? n * packed : 0}, {a.it[0].mix, packed}, {a.it[0].low, kGateRank}, {a.it[1].mix, n > 1 ? packed : 0}, {a.it[1].low, n > 1 ? kGateRank : 0},
                         {a.it[2].mix, n > 2 ? packed : 0}, {a.it[2].low, n > 2 ? kGateRank : 0}},
                        k, unsigned(B), unsigned(n), args);
         if (t.q) keep_twin({a.it[0].out, size_mul(n, packed), t.int8, t.map, t.slot, t.s != nullptr, true});
@@ -7603,6 +7605,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         {gpu_plan::Pick::hc_entry, {kQ8T, kAnyT, kAnyT}, {kHcEntry + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {1, 1}},
         {gpu_plan::Pick::hc_entry_rows, {kQ8T, kAnyT, kAnyT}, {kHcEntryRows + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {2, kEntryColumns}},
     };
+    // Gate mix items with their down steps at one row, one launch over the downs, the gate products and the mix with the bits of each apart, a build for a plain out and each twin class.
+    static constexpr gpu_plan::Row kGateMixPlan[] = {
+        {gpu_plan::Pick::gate_steps, {kF32T, kAnyT, kAnyT}, {kNormedGateMix + 1, kNormedGateMixTwin16 + 1, kNormedGateMixTwin8 + 1}, gpu_plan::kWave64, 0, 0, {1, 3}, {}, {kGateRank, kGateRank}, {1, 1}},
+    };
     // The selection's scores of a view's rows by their count and head width: the tile of 32 rows by 32 groups from kScoreTileRows rows of heads up to 128 wide, with the row kernel's bits.
     static constexpr gpu_plan::Row kKvScoreRows[] = {
         {gpu_plan::Pick::kv_scores_tile, {kAnyT, kAnyT, kAnyT}, {kKvIndexScoresTile + 1}, 0, 0, 0, {kScoreTileRows, ~0ull}, {1, 128}},
@@ -7673,7 +7679,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kConvRows>(gpu_plan::Op::conv_rows, f), table<kGluRows>(gpu_plan::Op::routed_glu, f), table<kRouteStepRows>(gpu_plan::Op::route_step, f), table<kSlotRows>(gpu_plan::Op::expert_slots, f);
         table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
         table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
-        table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f);
+        table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {

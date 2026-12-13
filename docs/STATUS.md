@@ -1,5 +1,13 @@
 # llmx - Development Status
 
+## Kernel plan row for the gate mix with its down steps (2026-12-14, branch kplan/gate-mix on kplan/hc-entry 9db961d70)
+
+- **Goal:** F7d step 4 (#32): `llmx_normed_gate_mix` and its twin builds are chosen by a row of a new op `gate_mix`, so `--kernels generic` runs the downs, the gate products and the mix apart, and the record of the paths names the row.
+- **Done:** row `gate_mix:0` (pick `gate_steps`) for 1 to 3 items of F32 down weights at rank 64, one generated row, on a 64-lane wave; it launches `llmx_normed_gate_mix`, `_twin16` and `_twin8`, and `gate_steps`' fit (widths, B * n within the compute units, no overlaps) is unchanged. The fused launch has the bits of `group_rms_norm`, `matmul_group` and `tanh_gate_mix` apart, which backend-rocm's `normed_gate_mix_steps` already held, so the row is of the family's bits with that chain as its twin. fast_paths has its line and plan_twins runs one item in place and three normed items after f16 and int8 products. tests/data/kernel_ops.txt names the op and its pick, the form line keeps only `llmx_query_mix_norm` (step 5), and docs/KERNELS.md is regenerated. No kernel source changes. Checked: gpu-core 522 passes and 0 fails on the PC (4 fails at the test commit).
+- **Left:** nothing.
+- **Checked:** measured, the step's source built as llmx 0.3.0+g844d64a9f108 against step 3's: greedy ids on Inkling-2-Mini Q8_0 at int8 over two MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at kplan/norm-hc and at kplan/normed-product with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: pp512 +0.02%, tg128 +2.17%, tg-forced128 +0.22%, and at depth 15872 pp512 -0.02%, tg64 +0.01%, tg-forced64 +0.67%.
+- **Gotchas:** a normed item's twin class follows the last product read, so a check of the twin builds runs a product first.
+
 ## Kernel plan rows for the hyper-connection entry's fusions (2026-12-14, branch kplan/hc-entry on kplan/hc-join-q4k 5466c3f1b)
 
 - **Goal:** F7d step 3 (#31): the fusions of the entry rule are chosen by rows of a new op `hyper_entry`, so `--kernels generic` issues the held inject and take alone and mixes a row a launch, and the record of the paths names each row.

@@ -35,6 +35,7 @@ op | delta_rule | Gated delta rule of linear attention | rows=views, nin=V head 
 op | delta_step | The whole linear-attention step in one launch | rows=views times K heads, nin=K head width, nout=V head width, cols=most rows a view holds
 op | moe_combine | Adding the picked experts' results to each row | rows=picked entries, nout=output width, outputs=entries times outputs
 op | hyper_entry | Hyper-connection mix under the entry rule, a width of whole 1280-wide groups | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
+op | gate_mix | Gate mix items with their down steps at one generated row | rows=items, nin=width, nout=down rank, cols=1
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -92,6 +93,7 @@ pick | delta_split | several rows of few views, each V head in blocks of 32 colu
 pick | combine4 | four outputs a thread with 16-byte loads and stores
 pick | hc_entry | the mix of one row with the held inject, and a tensor group's sum where one is held, in one launch
 pick | hc_entry_rows | one launch for the mix of 2 to 8 rows
+pick | gate_steps | the downs, the gate products and the mix of 1 to 3 items in one launch, a build for a plain out and each twin class
 pick | select_wide | five passes over slices of a long history
 pick | kv_scores_tile | scores 32 rows by 32 key groups a block
 pick | tile_halves | stages an f16 cache's keys and values as halves
@@ -191,7 +193,7 @@ base | Adding, copying and scaling values | adds one buffer to another, copies b
 base | Activation functions and gates | SiLU product, GELU, sigmoid product, scaled SiLU, soft cap and tanh gates | llmx_silu_mul llmx_gelu llmx_sigmoid_mul llmx_silu_scaled llmx_softcap llmx_tanh_gate_mix llmx_tanh_gate_add llmx_sigmoid_gate_rows
 base | Norms | RMS norm, layer norm, unit length and norm clipping, for any width | llmx_rms_norm_rows llmx_layer_norm_rows llmx_unit_rows llmx_l2_clip llmx_group_rms_norm llmx_gated_rms_norm
 shape | Norms | widths of 16 or 32 values a thread | llmx_rms_norm_{16,32} llmx_tanh_norm_16
-form | Norms | the norm also mixes or gates its input, in one launch | llmx_normed_gate_mix{,_twin16,_twin8} llmx_query_mix_norm
+form | Norms | the norm also mixes its input, in one launch | llmx_query_mix_norm
 base | Rounding activations to integer blocks | a row's values to 16-bit or 8-bit blocks (its twin), which the quantized products read; _major writes them in the prompt tile's order | llmx_twin{16,8}{,_major}
 base | Rounding activations to integer blocks | a row's values to BF16 for the CUDA tensor cores | llmx_twin_bf16
 shape | Rounding activations to integer blocks | the op's own build; it also writes the rounded copy the next product reads, with the bits of `llmx_twin` | llmx_silu_mul_twin{16,8}{,_major} llmx_rms_norm_{16,32}_twin{16,8}{,_major} llmx_tanh_norm_16_twin{16,8}

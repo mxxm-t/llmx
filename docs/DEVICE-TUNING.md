@@ -2394,3 +2394,31 @@ Three arms followed from that reading, in us a launch at the median:
   With f it equals f alone.
 
 None of the three is a change, and what is left untried is the up weights touched after the first barrier, while VRAM is idle in the down phase, worth at most 1.3 us a launch.
+
+## Grouped expert step on rows with different experts on one MI50 (2026-12-13, a78edf3e4)
+
+Qwen4-35B-A3B Q8_0 at int8 on one card of a tensor group of two: 256 experts, 8 picks a row, width 2048 and 256 of the 512 expert rows.
+A harness launches `llmx_moe_step_up_q8_0_g` and `llmx_moe_step_down_q8_0_g` 40 times a graph on their production grids, each launch on its own picks, with tables built as `llmx_moe_step_route_g` builds them.
+Measured on an MI50 at host load 34 to 44, microseconds a launch at the median of 30 rounds; the megabytes are the weight rows a launch reads, the shared expert included.
+
+| rows | picks | up us | up MB | up GB/s | down us | down MB | down GB/s |
+|---|---|---|---|---|---|---|---|
+| 1 | 8 experts | 16.98 | 10.0 | 591 | 10.58 | 5.0 | 474 |
+| 2 | 16 experts | 30.08 | 18.9 | 630 | 17.10 | 9.5 | 554 |
+| 4 | 32 experts | 54.64 | 36.8 | 673 | 29.59 | 18.4 | 621 |
+| 4 | 16 experts, each of two rows | 33.40 | 18.9 | 567 | 19.35 | 9.5 | 489 |
+| 2 | 8 experts, each of both rows | 20.26 | 10.0 | 495 | 12.05 | 5.0 | 416 |
+| 4 | 8 experts, each of all rows | 24.79 | 10.0 | 404 | 14.89 | 5.0 | 336 |
+
+- A row whose experts no other row picked adds 12.5 us to the up launch and 6.3 us to the down launch, its own 8.9 and 4.5 MB at about 710 GB/s, which is 0.75 ms a pass a row over 40 layers.
+  A row on experts another row picked adds 2.6 us and 1.4 us, so the grouping by expert already shares what can be shared.
+- At 4 rows of different experts the two launches read at 673 and 621 GB/s, the rate of the dense Q8_0 products in production (gate and up 723, down 671; Device limits, above) and 70 to 76% of the 889 GB/s read ceiling.
+  At the ceiling's floor fit, 3.3 us and the bytes at 889 GB/s, the pair would take 68.7 us in place of 84.2, which bounds any kernel change at 0.62 ms of a 4-row pass.
+- The down launch with its dot products removed, loads, reductions and stores kept, takes 29.04 us against 29.60 at 4 rows of different experts and 10.28 against 10.60 at one: it is bound by the weight read, not by arithmetic.
+- Up with both output rows' weight words loaded before the first row's dot products and stores, in place of a load, a dot and a store a row: 53.96 us against 54.50 at 4 rows of different experts, 29.86 against 30.05 at 2 and 17.36 against 16.96 at one, with equal bits.
+  It holds 63 VGPRs in place of 47, and loses where rows share experts (29.39 against 24.80 at 4 rows on 8 experts). Not a change.
+- `llmx_moe_step_up_q8_0_g2`, 32 output rows a block in place of 8, on the same tables: 68.30 us against 54.44 at 4 rows of different experts and 41.34 against 24.78 on 8 shared experts. The 8-row blocks stay.
+- A read arm with no arithmetic at all, 16-byte loads of the same bytes on the same grid at 7 VGPRs, takes 79.9 us where the up launch takes 54.6 and 15.7 where it takes 17.0: with every block resident at once it reads slower, so it is not a ceiling and is not quoted as one.
+
+So what a row with its own experts adds to the expert step is its weight bytes at the card's product read rate, and no order of loads or block size tried here moves it.
+What is left untried is a layout that holds an expert's gate and up rows of a block side by side, one region a block in place of two.

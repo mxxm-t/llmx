@@ -1798,7 +1798,7 @@ int main(int argc, char** argv) {
         takes("a combine of 2 entries of 64 outputs", combine, "moe_combine:0", "llmx_moe_combine4", "llmx_moe_combine");
     }
     {
-        // The hyper-connection mix's generic builds are rows of the kernel plan on a 64-lane wave at int8: a launch records its row, and --kernels generic runs the chain they replace and no row.
+        // The hyper-connection mix's generic builds and the Q4_K join are rows of the kernel plan on a 64-lane wave at int8: a launch records its row, and --kernels generic runs the chain they replace and no row.
         fake.wave = 64, fake.units = 64;
         auto core_p = make_core();
         fake.wave = 32, fake.units = 4;
@@ -1807,7 +1807,7 @@ int main(int argc, char** argv) {
         const size_t streams = 4, dim = 512, low = 256, width = streams * dim, cols = 4;
         const auto buf = [&](size_t bytes) { return b.alloc(bytes, Memory::device); };
         BufferPtr x = buf(cols * width * 4), out = buf(cols * dim * 4), norm = buf(width * 4), normed = buf(cols * width * 4), lowb = buf(cols * low * 4), gates = buf(cols * width * 4);
-        const auto ran = [&](bool generic, uint32_t type, size_t rows) {
+        const auto ran = [&](bool generic, uint32_t type, size_t rows, bool join) {
             BufferPtr down = buf(quant::row_bytes(type, width, low)), up = buf(quant::row_bytes(type, low, width));
             const Backend::HyperMix m{{norm.get(), 0}, {type, {down.get(), 0}}, {type, {up.get(), 0}}, {}, {normed.get(), 0}, {lowb.get(), 0}, {gates.get(), 0}, {}};
             const RowRun run{rows, 1};
@@ -1816,6 +1816,7 @@ int main(int argc, char** argv) {
             (void)core.take_kernel_paths().launches;
             fake.watched.clear();
             fake.watching = true;
+            if (join) b.inject_streams({x.get(), 0}, {lowb.get(), 0}, {gates.get(), 0}, 1, streams, dim);
             b.hyper_mix({out.get(), 0}, {x.get(), 0}, m, rows, streams, dim, low, 1e-6f, {&run, 1}, Dtype::int8);
             b.wait(b.submit());
             fake.watching = false;
@@ -1824,8 +1825,8 @@ int main(int argc, char** argv) {
             for (const auto& [p, n] : core.take_kernel_paths().launches) got += "[" + p + "] ";
             return got;
         };
-        const auto takes = [&](const std::string& what, uint32_t type, size_t rows, const std::string& row, const std::string& fast) {
-            const std::string f = ran(false, type, rows), g = ran(true, type, rows);
+        const auto takes = [&](const std::string& what, uint32_t type, size_t rows, const std::string& row, const std::string& fast, bool join = false) {
+            const std::string f = ran(false, type, rows, join), g = ran(true, type, rows, join);
             require(f.find("[" + row + " " + fast + "]") != std::string::npos, what + " takes " + fast + " under " + row + ": " + f);
             require(!g.empty() && g.find("llmx_hc_") == std::string::npos && g.find('[') == std::string::npos, what + " under --kernels generic runs the chain and no row: " + g);
         };
@@ -1833,6 +1834,8 @@ int main(int argc, char** argv) {
         takes("a Q8_0 mix of 4 rows without inject gates", quant::GGML_TYPE_Q8_0, cols, "hyper_mix:4", "llmx_hc_mix8");
         takes("a Q4_K mix of one row", quant::GGML_TYPE_Q4_K, 1, "hyper_mix:5", "llmx_hc_mix_q4_k");
         takes("a Q4_K mix of 4 rows", quant::GGML_TYPE_Q4_K, cols, "hyper_mix:6", "llmx_hc_mix8_q4_k");
+        // A generated row's inject held as the pending join, then a Q4_K mix of one row at a dim the mix before it set, is one join launch.
+        takes("a held inject and a Q4_K mix of one row", quant::GGML_TYPE_Q4_K, 1, "hyper_join:1", "llmx_hc_join_q4_k", true);
     }
     // A Qwen4Exp MTP block's projection runs a row for every residual stream at the extent of the pass's own rows (Qwen4Exp::draft_input); a device of 60 compute units splits it.
     fake.units = 60;

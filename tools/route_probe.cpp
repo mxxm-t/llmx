@@ -31,9 +31,10 @@ static int probe(int all_argc, const char* const* all_argv) {
     std::vector<const char*> positional;
     std::string mmproj, image_list;
     size_t kv_tokens = 0;
+    infer::LookupStorage lookup_storage = infer::LookupStorage::automatic;
     for (int i = 0; i < all_argc; ++i) {
         const std::string a(all_argv[i]);
-        const bool option = a == "--mmproj" || a == "--image" || a == "--kv-tokens";
+        const bool option = a == "--mmproj" || a == "--image" || a == "--kv-tokens" || a == "--lookup-storage";
         if (!option) {
             positional.push_back(all_argv[i]);
             continue;
@@ -45,12 +46,20 @@ static int probe(int all_argc, const char* const* all_argv) {
         const char* value = all_argv[++i];
         if (a == "--mmproj") mmproj = value;
         else if (a == "--image") image_list = value;
-        else kv_tokens = count(value, "--kv-tokens");
+        else if (a == "--kv-tokens") kv_tokens = count(value, "--kv-tokens");
+        else {
+            try {
+                lookup_storage = infer::lookup_storage_of(value);
+            } catch (const std::exception& e) {
+                std::fprintf(stderr, "llmx-route-probe: %s\n", e.what());
+                return 2;
+            }
+        }
     }
     const int argc = (int)positional.size();
     const char* const* argv = positional.data();
     if (argc < 6 || argc > 9 || mmproj.empty() != image_list.empty()) {
-        std::fprintf(stderr, "usage: llmx-route-probe MODEL IDS OUTPUT_PREFIX LAST UBATCH [DEVICES [TENSOR_WIDTH [STREAM_LAYERS]]] [--mmproj PATH --image FILES] [--kv-tokens N]\n"
+        std::fprintf(stderr, "usage: llmx-route-probe MODEL IDS OUTPUT_PREFIX LAST UBATCH [DEVICES [TENSOR_WIDTH [STREAM_LAYERS]]] [--mmproj PATH --image FILES] [--kv-tokens N] [--lookup-storage S]\n"
                              "  writes OUTPUT_PREFIX.txt, the logits rows of the last LAST positions, and OUTPUT_PREFIX.routes, every routed step's picks and router scores\n"
                              "  with STREAM_LAYERS, layers separated by commas, OUTPUT_PREFIX.streams, the residual entering each of those layers\n"
                              "  with --mmproj and --image, the comma-separated images encoded at f32 into the runs of pad ids IDS marks one id each\n");
@@ -65,6 +74,7 @@ static int probe(int all_argc, const char* const* all_argv) {
         // On a tensor group the routes are its first member's, whose router every member runs whole.
         request.width = argc > 7 ? count(argv[7], "TENSOR_WIDTH") : 1;
         request.logit_rows = (size_t)request.ubatch;
+        request.lookup_storage = lookup_storage;
         request.dtype = backend::Dtype::f32;
         std::ifstream input(std::filesystem::u8path(argv[2]));
         if (!input) throw std::runtime_error("cannot read token IDs");

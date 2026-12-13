@@ -225,6 +225,18 @@
   The loader's skip lines and rocm-isa's list of kernels a build may lack (review section 2) still name family kernels that no row holds (the expert step's family, the index integer tile); deriving them from the tables needs one owner of each kernel's module and targets, shared with `tools/kernel_guide.py`'s cards, which goes with F6.
   CTest and the timing round against main are owed to the landing of the stack.
 
+## Kernel plan F5: room for 16 rows a table (2026-12-13, branch kplan/f5 on refactor/plan-boxes-one-place 16e9e4e03)
+
+- **Goal:** every plan table has room for the rows F7 moves into it, and the plan's dead or misnamed parts go (review of the kernel plan, F5, L7 and L8); host code and tests only, no kernel, grid, launch order or bit changes.
+- **Done:** layer backends, owner the kernel plan (`src/backends/gpu/kernel_plan.hpp` and its tables in `backend_core.hpp`).
+  `kRuleRows` is 16, and a launch records its rule id in 16 bits (`gpu_plan::RuleId`, in `Ruled`, `Held::rule`, `rule_of`, `pending_rule` and `Proj::tile8_rule`), since 18 ops of 16 rows pass 255; a static_assert holds every op's ids inside it.
+  `tables` lists each table through `table`, which asserts it sound, so a table added there is checked, and the hand list of `sound` asserts is gone.
+  `Tier::precision`, which no row had, and `TypeKernels::staged`, which named the staged builds a second time beside `kStagedRows`, are gone; `rows_launch` launches the row's kernel.
+  `gpu_shape::kHcQ8Cols`, which no kernel read, and the static_assert whose message no longer held are gone, and `kHcColumns` says what it is.
+  The fallback of a hyper-connection mix whose grid is not resident is `hc_resident`, the predicate that finds it, where `hc_grid` was also a row rule's name; `fell_back` takes the line as a callable and builds it only the first time a backend meets the kind.
+- **Checked:** ROCm builds for gfx906 and gfx1201 of the test commit and the change and a CUDA build for sm_86 of the change, rc 0 on the build host, and the GPU code objects of the test commit and the change are the same (`llmx 0.3.0+g5bd2f49d9410.dirty`, the build host's copy of the tree with F5 applied, and `llmx 0.3.0+g16e9e4e037c3` for the base 16e9e4e03). On one MI50, on the test commit `gpu-core` fails only the 16-row sound check and `backend-rocm-test twins` fails only the `hc_resident` fallback name, with `plan` and `types` passing; on the change `gpu-core`, `twins`, `plan` and `types` all pass. Qwen3-0.6B Q8_0 generates 256 greedy tokens at int8 and at f16 with text identical to the base's, the two outputs differing only in their pp: and tg: timing lines. The builds are of the commits before the rebase onto 810e1ed15, which differ from the pushed commits only in plan_twins.hpp skip wording, tests/kernel_tables.py and docs, so the results carry over. The suite's `docs` and `dead-code` pass on the PC. CTest and a timing round against main are owed at the stack-2 landing.
+- **Left:** CTest and the timing round against main are owed to the landing of the stack.
+
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward; landed with land-20261213c by fast-forward)
 
 - **Goal:** cache-scenario's two conversations under one system prompt fail only where a job is dropped. On a loaded Windows PC the case failed 42 of 240 runs, with 1 job waiting against 2.

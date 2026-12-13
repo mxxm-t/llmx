@@ -120,7 +120,7 @@ class Tables:
     def read_rows(self):
         """Each table's rows as {op, at, pick, fields}, in the order of `tables`."""
         out = []
-        for op, table in re.findall(r"f\(gpu_plan::Op::(\w+), (k\w+)\)", block(self.raw, "static void tables(F&& f) ")[0]):
+        for table, op in re.findall(r"table<(k\w+)>\(gpu_plan::Op::(\w+), f\)", block(self.raw, "static void tables(F&& f) ")[0]):
             body = block(self.raw, "gpu_plan::Row %s[] = " % table)[0]
             at = n = 0
             while "{" in body[at:]:
@@ -156,9 +156,7 @@ class Tables:
         at = 0
         while "{" in types[at:]:
             fields, at = call_args(types, types.index("{", at))
-            for part, f in zip(("type", "name", "exact", "rows", "embed", "routed", "twin", "cols", "half", "scaled", "outputs", "wide", "brain", "step_route", "staged"), fields):
-                if part == "staged":   # chosen by the plan's rows_staged rows
-                    continue
+            for part, f in zip(("type", "name", "exact", "rows", "embed", "routed", "twin", "cols", "half", "scaled", "outputs", "wide", "brain", "step_route"), fields):
                 for k in self.kernel_ids(f):
                     add(k, (fields[1].strip('"'), part))
                     if part == "cols":

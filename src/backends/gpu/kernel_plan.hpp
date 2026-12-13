@@ -20,7 +20,10 @@ enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_rout
 constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows"};
 static_assert(sizeof(kOpNames) / sizeof(*kOpNames) == (size_t)Op::kOps);
 // The most rows a table holds, which bounds a rule id: an op's name and the row's place in its table, as hyper_mix:1.
-constexpr size_t kRuleRows = 8;
+constexpr size_t kRuleRows = 16;
+// A rule id as a launch records it, the op times kRuleRows plus the row's place plus one, 0 the family.
+using RuleId = uint16_t;
+static_assert((size_t)Op::kOps * kRuleRows < (size_t(1) << 8 * sizeof(RuleId)), "every op's rows have a rule id");
 // What a row gives in place of the op's type family; `family` is no row, the generic kernel.
 enum class Pick : uint8_t {
     family,
@@ -53,8 +56,8 @@ enum class Pick : uint8_t {
     wide_stand_in,
     q8_routed_short,
 };
-// A row's numerics against the family's: the same bits, another order of sums, or another precision (docs/PRECISION.md).
-enum class Tier : uint8_t { bits, order, precision };
+// A row's numerics against the family's: the same bits or another order of sums (docs/PRECISION.md).
+enum class Tier : uint8_t { bits, order };
 // The budget a row of another order is held to (docs/PRECISION.md, 9b): none for a twin, the wide prompt tile's frozen HF budget, or a measurement by hand against HF with no frozen budget.
 enum class Budget : uint8_t { twin, wide_tile, by_hand };
 // What a row needs of the backend, constant once it is built; kCoopSelect is a device profile that runs the shared selection (select_coop_from) with two of its blocks resident.

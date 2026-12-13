@@ -51,8 +51,8 @@ constexpr unsigned terms_keys(unsigned n, unsigned parts, unsigned groups) {
 constexpr unsigned terms_parts(unsigned n, unsigned parts, unsigned groups) { return n ? (n + terms_keys(n, parts, groups) - 1) / terms_keys(n, parts, groups) : 1; }
 // The norm blocks llmx_hc_mix_q8 adds after its four stream blocks (kernels/int16.gpu, hc_mix_q8): the host launches its grid that many blocks wider and checks residency at that grid.
 constexpr unsigned kHcQ8NormBlocks = 28;
-// The columns and the low rank at most of llmx_hc_mix_q8c, hc_mix_q8c (kernels/int16.gpu), which the host's hc_q8_fits and column count hold to.
-constexpr unsigned kHcQ8Cols = 8, kHcQ8Low = 256;
+// The low rank at most of llmx_hc_mix_q8c, hc_mix_q8c (kernels/int16.gpu), which the hyper-connection rows of the host's plan hold a call to.
+constexpr unsigned kHcQ8Low = 256;
 // The columns at most of one llmx_hc_mix_q8c launch, whose stream roles loop over the blocks past the down blocks (kernels/int16.gpu, hc_mix_q8c).
 constexpr unsigned kHcQ8Rows = 128, kHcQ8WideFrom = 16;
 

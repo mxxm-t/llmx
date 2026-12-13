@@ -20,6 +20,16 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 namespace backend {
 namespace {
 
@@ -750,6 +760,31 @@ void host_ring_checks(Require& require) {
             require(passed && save_open && got == a && std::memcmp(ha->host_ptr(), src.data(), small) == 0,
                     "a main stream copy from a plain buffer finishes within 300 ms while a save beside it into another waits on its held word");
         }
+#if defined(_WIN32)
+        // The ring's threads see a word the device writes late within a millisecond or so, not a timer tick of 15.6 ms: 20 saves whose words come 1 ms after the host looks for them.
+        // The process runs at high priority meanwhile, or a machine busy with a build delays every thread by more than a tick.
+        {
+            const DWORD priority = GetPriorityClass(GetCurrentProcess());
+            SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
+            BufferPtr hl = b.alloc(4096, Memory::host);
+            std::vector<double> late;
+            for (int i = 0; i < 20; ++i) {
+                fake.hold_words = true;
+                b.begin_beside();
+                b.copy(*hl, 0, *d, 0, 4096);
+                const Ticket tb = b.submit_beside();
+                const auto from = std::chrono::steady_clock::now();
+                while (std::chrono::steady_clock::now() < from + std::chrono::milliseconds(1) || !held_word_count()) std::this_thread::yield();
+                const auto at = std::chrono::steady_clock::now();
+                release_words();
+                while (!b.done(tb)) std::this_thread::yield();
+                late.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - at).count());
+            }
+            SetPriorityClass(GetCurrentProcess(), priority);
+            std::sort(late.begin(), late.end());
+            require(late[10] < 6.0, "the host ring sees a late device word within 6 ms at the median of 20, " + std::to_string(late[10]) + " ms");
+        }
+#endif
         // A main stream copy from the plain buffer a save beside it fills, after wait_device on the save, reads the saved bytes.
         {
             BufferPtr hc = b.alloc(small, Memory::host), d3 = b.alloc(small, Memory::device);

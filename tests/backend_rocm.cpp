@@ -2553,6 +2553,22 @@ void ops(Backend& g, Backend& c) {
         close(prod[0], prod[1], "a Q8_0 matmul against the CPU");
         require(same(emb[0], emb[1]), "a Q8_0 embedding gives the CPU's rows, bit for bit");
     }
+    // An embedding of 65536 ids, the most rows HIP takes in one launch, and of 131077, the 16 lookup rows a token of 8192 prompt rows of Qwen4-35B-A3B and 5 more.
+    for (size_t count : {size_t(65536), size_t(131077)}) {
+        const size_t nin = 64, nout = 37;
+        const std::vector<uint8_t> w = q8_matrix(nin, nout, 23);
+        std::vector<uint32_t> ids(count);
+        for (size_t i = 0; i < count; ++i) ids[i] = uint32_t((i * 7 + i / nout) % nout);
+        std::vector<std::vector<float>> emb(2);
+        Backend* bs[2] = {&g, &c};
+        for (int k = 0; k < 2; ++k) {
+            Backend& b = *bs[k];
+            auto wb = b.adopt(w.data(), w.size()), eb = b.alloc(count * nin * 4);
+            b.embed({eb.get(), 0}, {quant::GGML_TYPE_Q8_0, {wb.get(), 0}}, nin, nout, ids.data(), count);
+            emb[k] = read(b, *eb, count * nin);
+        }
+        require(same(emb[0], emb[1]), "a Q8_0 embedding of " + std::to_string(count) + " ids gives the CPU's rows, bit for bit");
+    }
     // Products: odd widths, several rows, and each row of a call equal to the row alone, bit for bit.
     for (size_t nin : {size_t(1000), size_t(4096)}) {
         const size_t nout = 37, rows = 5;

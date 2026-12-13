@@ -43,6 +43,19 @@
   Every component passes in this branch's run, and all but `server` in the other; `docs` ran there without a git history, so its result on the head is the one that counts.
   With a planted fault in one check the component fails in 496 s and names it.
 - **Left:** it lands with the landing stack it is picked into; a change of tests alone, it needs `reference-consumer`, `server`, `docs` and `dead-code`.
+## gfx12 matrix tile for dense Q4_K prompt rows (2026-12-13, branch perf/rocm-gfx12-matrix-tile-s189c on land/stack189 4b202e673)
+
+- **Goal:** ROCm prompts on an R9700 (gfx1201) at least as fast as llmx's Vulkan on the same card; this step is the dense Q4_K prompt tile.
+- **Done:** `llmx_q4_k_tile16_mat` (`kernels/int16.gpu`, gfx1200 and gfx1201 alone) runs `llmx_q4_k_tile16`'s grid, parts and bits on the matrix unit, picked by the plan row `mat_tile` in `kSetTileRows`, default on those devices and off under `--kernels generic` (`docs/DEVICE-TUNING.md`, gfx12 matrix tile; `docs/src/backends-gpu.md`).
+  The row needs a wave of 32 lanes (`kWave32`), and the gfx906 set rows beside it now carry `kInt8` in their mask and value, so a 16-bit call reaches the new row and an 8-bit call the set rows as before.
+- **Measured:** Qwen4-35B-A3B Q4_K_M, f16, one R9700 under Windows, base 4b202e673 against 40e7175e0, medians of three rotated rounds: a 269-token prompt 882.6 to 1665.5 tok/s, 2048 tokens 1006.6 to 1830.9, 16384 tokens 955.6 to 1673.9 (one round), a 16323-token real text 927.4 to 1589.1; decode level (117.7 and 118.0 tok/s at 2048).
+  `--kernels generic` reads at the base's rate (1008.7 at 2048), and Vulkan of main ba0aaef70 on the same card reads 1324.5, 2256.8, 1899.3 and 1775.9.
+  Greedy text after the 2790 and 16323-token prompts is equal in the base, the change and `--kernels generic`.
+- **Gates run at 40e7175e0:** backend-rocm whole on one MI50 (the plan twin 34 of 35 rows, `prompt_tile:6` not asked of a wave64 device); backend-rocm `mat` on the R9700, 215 matrix tile calls, 124 of them split; `rocm-isa` and `rocm-isa-loops` on gfx906 and gfx1201, and on the 13 default Linux targets at 996c47920 with the same kernel text; `docs` and `dead-code` at the head.
+  The MI50 timing round is not run: no kernel a gfx906 device loads changes, as the equal preprocessed text shows, and the plan's mask change selects the same rows there.
+- **Hand check:** no hosted runner has a gfx12 card, so backend-rocm `mat` on an R9700 covers the launch and the twin, and `rocm-isa` holds the compiled kernel in the hosted ROCm build.
+- **Left:** the routed expert tiles (57% of a prompt pass's device time), Q6_K, Q8_0 and the attention tile on the matrix unit; the default prompt pass of 512 rows on this device (2048 measured 6% faster); it lands with the landing stack it is picked into.
+- **Gotchas:** the R9700 box is shared and its timed runs wait for builds; a wave32 row is never live on gfx906, so the plan twin there leaves it out by its `needs`, not by a list.
 
 ## Expert cache refused at load (2026-12-13, branch fix/expert-cache-at-load on land/stack189-c 81662b9ae)
 

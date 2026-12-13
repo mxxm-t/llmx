@@ -1738,6 +1738,7 @@ A boundary is a constant of the code; nothing is timed at load, and no row names
 | `q8_walk1` (`llmx_q8_0_rows16_1_walk1`) and `q8_row_wave` (`llmx_q8_0_rows16_1_single`) | one column, 16-bit activations: width at most 512 and at four outputs a wave `row_walk_waves_per_cu` waves a compute unit or more (7680 outputs on 60 units); width at least 4096 and at most 8 outputs a compute unit | `llmx_q8_0_rows16_1` | gfx906: Qwen3.8-Flash-Next Q4_K_XL at f16, both kernels on every card, decode 39.80 to 41.39 tok/s on four MI50s and 38.06 to 39.39 on six (`docs/benchmarks/mi50-q8-stream-rows-20261203.json`, `docs/benchmarks/mi50-q8-rows-six-20261203.json`) |
 | `staged_f32` (`llmx_matmul_rows_staged_f32`) | width 2048, F32: at most 512 rows and at most 3072 outputs times rows; or at most 256 outputs and at least 65536 outputs times rows; or at least 257 outputs and at least 81920 outputs times rows | `llmx_matmul_rows_f32` | gfx906: 256x12 21.37 to 20.69 us and 256x13 21.87 to 21.96 us, 16x192 21.76 to 21.65 us and 16x224 23.79 to 24.39 us, 256x224 132.16 to 132.47 us and 256x256 147.47 to 145.19 us, 512x128 155.60 to 156.67 us and 512x160 188.57 to 183.85 us; Qwen4-35B-A3B Q8_0, two MI50s, tw2, int8, F32 rows+staged profile drops on both cards at P=128 (9.10 to 8.87 ms), P=269 (18.72 to 18.28 ms), P=512 (25.11 to 24.83 ms) and P=2048 (66.38 to 65.71 ms), generate pp269 1680.44 to 1691.45 tok/s median (+0.66%, 1679.12 to 1689.03 mean, control 1686.83) and pp1499 2945.24 to 2947.68 median (control 2942.74), bench pp512 2256.50 to 2256.31 median (2254.83 to 2256.57 mean, control 2252.93), greedy ids identical (`docs/STATUS.md`, staged F32 regime bounds) |
 | `staged_bf16` (`llmx_matmul_rows_staged_bf16`) | BF16 rows past the column builds: width at least 256 and at least 12 outputs; or width 2048 and fewer outputs | `llmx_matmul_rows_bf16` | gfx906: SenseNova-Loop-9B BF16, one MI50, f16, a 524-token prompt 116.02 to 138.55 tok/s (control 115.86), greedy ids identical (`docs/STATUS.md`, the 12x8 BF16 block); the box below 12 outputs was not timed alone |
+| `mat_tile` (`llmx_q4_k_tile16_mat`) | gfx1200 and gfx1201 (a wave of 32 lanes), Q4_K at 16-bit activations: every call the 16-bit tile takes, a group and a split call included | `llmx_q4_k_tile16` | gfx1201: `attn_output` 2048 x 4096 5225 to 824 us a call, the `qkv` group 12047 to 1952; Qwen4-35B-A3B Q4_K_M, one R9700, f16, a 2048-token prompt 1006.6 to 1830.9 tok/s and a 16323-token text 927.4 to 1589.1 (gfx12 matrix tile, below) |
 
 
 ## BF16 wide tile, BF16 prompt products on one MI50 (2026-11-27, INKVIS25, inkvis25/bf16-wide-tile on 3291c4ef)
@@ -2310,3 +2311,50 @@ The whole load, `generate --cpu-moe --expert-profile` at int8 on one MI50 in a c
 | run again without dropping, one run | 77.4 s | 35.7 s | 46.7 GiB | 31.8 GiB | 3593716 | 71 |
 
 The token ids are equal in every cell.
+
+## gfx12 matrix tile: dense Q4_K prompt products on the R9700's matrix unit (2026-12-13, perf/rocm-gfx12-matrix-tile)
+
+ROCm's 16-bit Q4_K prompt tile, `llmx_q4_k_tile16`, ran on gfx1201 with one lane a row and no matrix instruction, and dense prompt products there were the largest cost of a pass: the tile took 1122 ms of a 2048-row pass of Qwen4-35B-A3B Q4_K_M, about 5 T ops/s, where the card's 8-bit matrix product peaks at 351 T/s (Radeon AI PRO R9700, above) and Vulkan's tile on the same card took 154 ms.
+`llmx_q4_k_tile16_mat` is the same tile on the matrix unit, built for gfx1200 and gfx1201 alone, with the generic tile's grid, call, parts and bits.
+
+**Why the bits are the generic tile's.** The 16-bit class gives each sub-block of 16 values an exact 32-bit integer sum of a 4-bit code times a 16-bit activation code, then one multiply-add in F32.
+The kernel splits each activation code into a signed high byte and an unsigned low byte, x = 256 * hi + lo, and takes the sub-block's sum as two `v_wmma_i32_16x16x16_iu8` products, the high plane first and its sums shifted left by 8 before the low plane is added.
+The sum wraps in 32 bits exactly where the generic tile's does, and the F32 steps after it are the generic tile's in its order, so no numerics change and no budget is touched: the twin test asks for equal bytes.
+
+**Layout.** The weights' nibbles are operand A, a register half an output, and the activation codes operand B, a lane a row, so the twin's scale and sum are a lane's own and the weights' scale and min come from a table in the wave's shared memory, which its first 16 lanes write; the kernel has no barrier.
+A wave takes 16 outputs by 32 rows as two row groups whose chains interleave, and 8 waves fill the generic tile's 64 by 64, so the host's grid, `TileCall` and the twin are unchanged and a split call or a group of projections runs it as it runs the generic tile.
+
+**Compiled code** (gfx1201, ROCm 7.2.1 `hipcc`, read): a step of two sub-blocks has 16 `v_wmma_i32_16x16x16_iu8`, 8 of them with a signed second operand, 32 `v_perm_b32`, 36 conversions, 8 `ds_load_b128` and 8 `global_load_b128`, with no spilled register, no scratch and no private segment; that is 16 matrix products for a wave's 16384 multiply-adds.
+`rocm-isa` holds the product count, the signed operand and the absence of spills on both targets, and the kernel's absence from every other target's code object.
+The preprocessed text of `int16.gpu` is equal before and after on gfx906, gfx908, gfx90a, gfx942, gfx950, gfx1030, gfx1100, gfx1101, gfx1102, gfx1150 and gfx1151, with and without the dot module's flag.
+
+**Kernel, real shapes.** `llmx-shape-bench` on the model's Q4_K_M shapes at 2048 rows, one R9700 under Windows (driver HIP runtime 7.2), wall us a call without device timestamps, the default against `--kernels generic` in one binary (one clean pair, the matrix arm repeated within 1.5%; main ba0aaef70 with the kernel):
+
+| call | generic tile | matrix tile | ratio |
+|---|---|---|---|
+| `ssm_out` 2048 x 4096 | 5042 | 809 | 6.2 |
+| `attn_output` 2048 x 4096 | 5225 | 824 | 6.3 |
+| `qkv` group, 8192 + 512 + 512 outputs of 2048 | 12047 | 1952 | 6.2 |
+| `delta_step` 8192 x 2048, which holds one Q4_K tile | 17573 | 4260 | 4.1 |
+
+The dense tile reaches about 42 T ops/s on 2048 x 4096, 24% of the 176 T/s the two-plane split can reach at the unit's measured 8-bit rate, and above the Vulkan tile's 37 T/s.
+The whole pass of the shape bench falls from 1722 to 995 ms, and what is left is the routed expert step (about 696 ms), `delta_step` (128) and attention (97): the routed step, which this kernel does not serve, is the next cost.
+
+**Model.** Qwen4-35B-A3B Q4_K_M at f16 on one R9700 under Windows (card 0300 as `rocm:2` and `vulkan:2`), tok/s, prompt / decode: the base `land/stack189` 4b202e673, this change at 40e7175e0, the same binary under `--kernels generic`, and llmx Vulkan of main ba0aaef70 on the same card.
+`bench --p N --n 64 --r 3` is the median of three rotated rounds of three runs, 16384 one round of two runs, and the real text is `generate --temp 0 -n 64 --kv-tokens 20480` on a 16323-token file, three rotated rounds, and on a 2790-token file once.
+
+| cell | base | matrix tile | `--kernels generic` | Vulkan |
+|---|---|---|---|---|
+| bench 269 | 882.6 / 117.5 | 1665.5 / 117.2 | 882.9 / 115.8 | 1324.5 / 140.7 |
+| bench 2048 | 1006.6 / 117.7 | 1830.9 / 118.0 | 1008.7 / 117.1 | 2256.8 / 123.0 |
+| bench 16384 | 955.6 / 104.4 | 1673.9 / 109.3 | 954.5 / 112.5 | 1899.3 / 119.5 |
+| real text, 16323 tokens | 927.4 / 108.6 | 1589.1 / 109.0 | 925.4 / 108.6 | 1775.9 / 117.0 |
+| real text, 2790 tokens | 898.8 / 115.6 | 1638.8 / 93.1 | 943.5 / 108.1 | not run |
+
+Prompts read 71 to 89% faster and decode, which reads no tile, is level; a 269-token prompt now reads faster than under Vulkan, and Vulkan stays 12 to 23% ahead from 2048 tokens up.
+The 64 greedy tokens after both real texts are equal in the base, the change and `--kernels generic`, and the 16323-token text's are equal again in a second run of each; Vulkan gives its own text, as its sums differ.
+The box is shared: the timed runs waited for builds to end (`R97_QUIET`), yet other processes took up to 51% of the machine's CPU in some cells, and every sample is kept; the slowest is one 269-token round of the tile at 1193 tok/s beside such a process, and the 2790-token runs of the tile and of the generic arm had a build beside them (the low decode figure is that run's).
+
+**What is left of a pass** (`bench --p 2048 --profile --ubatch 2048`, one whole pass, device time 1042 ms; read from one run): `llmx_q4_k_routed_tile16` 459 ms, `llmx_q4_k_tile16_mat` 167, `llmx_q6_k_routed_tile16` 109, `llmx_attention_tile256` 66, `llmx_gated_delta_rule` 29, `llmx_q4_k_routed_mid16` 25.
+Vulkan's pass on the same card takes 947 ms, so the routed expert tiles, 57% of the ROCm pass and still a lane a row, are the gap.
+A pass of 2048 rows in place of the default 512 reads the 2048-token prompt at 1941 and 1931 tok/s against 1819 and 1819 (two rotated rounds, `--ubatch`), and 1024 rows at 1894 and 1884; the device profile's default is not changed here.

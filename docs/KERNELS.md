@@ -86,8 +86,9 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_q4_k_tile8_gfx906` | handwritten gfx906 assembly for Q4_K prompts | Q4_K weights, input rows from 64, input width up to 2048, output width from 4096, matrices in the call 1<br>or Q4_K weights, input rows from 128, input width up to 2048, output width 1024 to 4095, matrices in the call 1<br>or Q4_K weights, input rows 128 to 1023, input width up to 2048, output width up to 1023, matrices in the call 1<br>or Q4_K weights, input rows up to 1024, input width 2049 to 5120, output width from 4096, matrices in the call 1, matrix values up to 33554432 | exact | gfx906 |
-| `llmx_q4_kt_tile8_gfx906` | handwritten gfx906 assembly for Q4_K prompts | Q4_K weights, input rows up to 512, input width up to 2048, matrices in the call 1, weights in the lt8 layout<br>or Q4_K weights, input width up to 2048, output width from 1024, matrices in the call 1, outputs times rows up to 8388607, weights in the lt8 layout | exact | gfx906 |
+| `llmx_q4_k_tile8_gfx906` | handwritten gfx906 assembly for Q4_K prompts | Q4_K weights, at --dtype int8, input rows from 64, input width up to 2048, output width from 4096, matrices in the call 1<br>or Q4_K weights, at --dtype int8, input rows from 128, input width up to 2048, output width 1024 to 4095, matrices in the call 1<br>or Q4_K weights, at --dtype int8, input rows 128 to 1023, input width up to 2048, output width up to 1023, matrices in the call 1<br>or Q4_K weights, at --dtype int8, input rows up to 1024, input width 2049 to 5120, output width from 4096, matrices in the call 1, matrix values up to 33554432 | exact | gfx906 |
+| `llmx_q4_kt_tile8_gfx906` | handwritten gfx906 assembly for Q4_K prompts | Q4_K weights, at --dtype int8, input rows up to 512, input width up to 2048, matrices in the call 1, weights in the lt8 layout<br>or Q4_K weights, at --dtype int8, input width up to 2048, output width from 1024, matrices in the call 1, outputs times rows up to 8388607, weights in the lt8 layout | exact | gfx906 |
+| `llmx_q4_k_tile16_mat` | the 16-bit Q4_K prompt tile on the matrix unit of gfx1200 and gfx1201 | Q4_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
 
 ### Rewriting a matrix when the model loads (`repack`)
 

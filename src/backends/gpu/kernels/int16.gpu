@@ -7793,4 +7793,109 @@ LLMX_KROWS(llmx_q4_kt_rows8_4, rq::Q4_K, 4, signed char, 4, K4T8Lane)
 LLMX_KROWS(llmx_q4_kt_rows8_8, rq::Q4_K, 8, signed char, 4, K4T8Lane)
 LLMX_KROWS(llmx_q4_kt_rows8_16, rq::Q4_K, 16, signed char, 4, K4T8Lane)
 #endif
+#if defined(__gfx1200__) || defined(__gfx1201__)
+// The gfx12 matrix unit's 8-bit integer product, 16 by 16 over 16 values added to c (v_wmma_i32_16x16x16_iu8): lane 16 * (k / 8) + i holds a's row i, or b's column i, at byte k % 8 of its two words.
+// c[v] at lane 16 * h + j is the sum of a's row v + 8 * h and b's column j; the sums wrap in 32 bits, so they are exact wherever the dot builds' are.
+typedef int mat_i2 __attribute__((ext_vector_type(2)));
+typedef int mat_i8 __attribute__((ext_vector_type(8)));
+template <bool A_SIGNED, bool B_SIGNED> __device__ __forceinline__ mat_i8 mat_iu8(mat_i2 a, mat_i2 b, mat_i8 c) { return __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32_gfx12(A_SIGNED, a, B_SIGNED, b, c, false); }
+// Q4_K's 16-bit prompt tile on the matrix unit, llmx_q4_k_tile16's grid and bits: a wave takes 16 outputs by 32 rows, the twin's values as a signed high and an unsigned low byte plane, so each sub-block's integer sum is exact.
+// A lane is a row and a register half an output, so the twin's scale and sum are a lane's own and the weights' scale and min come from the wave's shared memory, which its first 16 lanes write.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_q4_k_tile16_mat(LLMX_GRID_CONST TileCall c, const short* q, const float* dx) {
+    constexpr int OUTS = kTileOut, ROWS = kTileRows, G = 2;   // a wave's row groups of 16
+    static_assert(kThreads == 256 && OUTS == 64 && ROWS == 64, "eight waves of 16 outputs by 32 rows fill the tile");
+    const unsigned pi = tile_proj(c, blockIdx.x);
+    const unsigned long long nout = c.nout[pi], nrows = c.nrows, nin = c.nin, blocks = nin / 32, row_bytes = nin / 256 * 144;
+    const int t = threadIdx.x, wave = t / 32, col = t % 16, half = t % 32 / 16;
+    const unsigned long long o0 = (unsigned long long)(blockIdx.x - c.start[pi]) * OUTS + 16 * (wave % 4), b0 = (unsigned long long)blockIdx.y * ROWS;
+    const unsigned long long kbeg = (unsigned long long)blockIdx.z * c.kper;
+    const unsigned long long kend = kbeg + c.kper < blocks ? kbeg + c.kper : blocks;
+    __shared__ float2 scale[kThreads / 32][2][16];
+    const unsigned long long o = o0 + col;
+    const unsigned char* wrow = c.w[pi] + (o < nout ? o : 0) * row_bytes;
+    const short* qt = q + b0 * c.xrow * 32;
+    const float* dxt = dx + b0 * c.xrow;
+    const unsigned char* sxt = (const unsigned char*)c.xs + b0 * c.xrow * 8;
+    unsigned xr[G];
+    mat_i8 acc[G];
+#pragma unroll
+    for (int g = 0; g < G; ++g) {
+        const unsigned r = 32 * (wave / 4) + 16 * g + col;
+        xr[g] = b0 + r < nrows ? r * c.xrow : 0u;
+        acc[g] = (mat_i8)0;
+    }
+    // A part starts and ends at an even sub-block, so a step is the two sub-blocks of one 32-byte run of nibbles.
+    for (unsigned long long k0 = kbeg; k0 < kend; k0 += 2) {
+        const unsigned char* blk = wrow + k0 / 8 * 144;
+        const unsigned sub = (unsigned)(k0 % 8);
+        const QWords<4> hd = *(const QWords<4>*)blk;
+        const QWords<2> w0 = *(const QWords<2>*)(blk + 16 + 16 * (sub >> 1) * 2 + 8 * half), w1 = *(const QWords<2>*)(blk + 32 + 16 * (sub >> 1) * 2 + 8 * half);
+        if (half == 0) {
+            const unsigned sc[3] = {hd.y, hd.z, hd.w};
+            const float d = __half2float(__ushort_as_half((unsigned short)(hd.x & 0xffff))), dmin = __half2float(__ushort_as_half((unsigned short)(hd.x >> 16)));
+#pragma unroll
+            for (int s = 0; s < 2; ++s) {
+                unsigned sv, mv;
+                k45_scale_min(sc, sub + s, sv, mv);
+                scale[wave][s][col] = make_float2(d * (float)sv, dmin * (float)mv);
+            }
+        }
+#pragma unroll
+        for (int s = 0; s < 2; ++s) {
+            const mat_i2 a0 = {(int)((w0.x >> (4 * s)) & 0x0F0F0F0Fu), (int)((w0.y >> (4 * s)) & 0x0F0F0F0Fu)}, a1 = {(int)((w1.x >> (4 * s)) & 0x0F0F0F0Fu), (int)((w1.y >> (4 * s)) & 0x0F0F0F0Fu)};
+            mat_i2 hi[G][2], lo[G][2];
+            float xd[G], xsum[G];
+#pragma unroll
+            for (int g = 0; g < G; ++g) {
+                const unsigned xb = xr[g] + (unsigned)(k0 + s) * c.xblock;
+#pragma unroll
+                for (int e = 0; e < 2; ++e) {
+                    const int4 v = at<int4>(qt, xb * 64u + 32u * e + 16u * half);
+                    lo[g][e] = (mat_i2){(int)byte_perm((unsigned)v.y, (unsigned)v.x, 0x06040200u), (int)byte_perm((unsigned)v.w, (unsigned)v.z, 0x06040200u)};
+                    hi[g][e] = (mat_i2){(int)byte_perm((unsigned)v.y, (unsigned)v.x, 0x07050301u), (int)byte_perm((unsigned)v.w, (unsigned)v.z, 0x07050301u)};
+                }
+                xd[g] = at<float>(dxt, xb * 4u);
+                xsum[g] = (float)(at<int>(sxt, xb * 8u) + at<int>(sxt, xb * 8u + 4u));
+            }
+            // The two row groups in turn at each step, so a group's next product does not wait on its last.
+            mat_i8 is[G];
+#pragma unroll
+            for (int g = 0; g < G; ++g) is[g] = mat_iu8<false, true>(a0, hi[g][0], (mat_i8)0);
+#pragma unroll
+            for (int g = 0; g < G; ++g) is[g] = mat_iu8<false, true>(a1, hi[g][1], is[g]);
+#pragma unroll
+            for (int g = 0; g < G; ++g) is[g] = mat_iu8<false, false>(a0, lo[g][0], is[g] << 8);
+#pragma unroll
+            for (int g = 0; g < G; ++g) is[g] = mat_iu8<false, false>(a1, lo[g][1], is[g]);
+#pragma unroll
+            for (int v = 0; v < 8; ++v) {
+                const float2 ws = scale[wave][s][v + 8 * half];
+#pragma unroll
+                for (int g = 0; g < G; ++g) {
+                    const float term = fmaf(ws.x, (float)is[g][v], -(ws.y * xsum[g]));
+                    acc[g][v] = __float_as_int(fmaf(xd[g], term, __int_as_float(acc[g][v])));
+                }
+            }
+        }
+    }
+    unsigned long long before = 0;
+    for (unsigned p = 0; p < pi; ++p) before += c.nout[p];
+#pragma unroll
+    for (int g = 0; g < G; ++g) {
+        const unsigned long long bb = b0 + 32 * (wave / 4) + 16 * g + col;
+#pragma unroll
+        for (int v = 0; v < 8; ++v) {
+            const unsigned long long oo = o0 + v + 8 * half;
+            if (oo >= nout || bb >= nrows) continue;
+            const float sum = __int_as_float(acc[g][v]);
+            if (c.parts > 1) {
+                c.partials[c.parts * nrows * before + blockIdx.z * nrows * nout + bb * nout + oo] = sum;
+            } else {
+                float* y = c.y[pi] + bb * nout + oo;
+                *y = c.add ? *y + sum : sum;
+            }
+        }
+    }
+}
+#endif
 extern "C" __global__ void __launch_bounds__(kThreads) llmx_bf16_tile_wide(LLMX_GRID_CONST TileCall c, const float* X) { f32_tile<false, true>(c, X); }

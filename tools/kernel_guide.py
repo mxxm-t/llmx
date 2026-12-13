@@ -22,6 +22,7 @@ CARDS = {
     "defined LLMX_DOT16": "gfx906",
     "defined(__gfx906__) && defined(LLMX_DOT16)": "gfx906",
     "GPU_WAVE == 64": "AMD gfx9",
+    "defined(__gfx1200__) || defined(__gfx1201__)": "gfx1200, gfx1201",
     "GPU_DOT4": "AMD gfx9, NVIDIA",
     "GPU_IMMA8": "NVIDIA",
     "GPU_FLOAT_MMA": "NVIDIA from sm_80",
@@ -92,7 +93,7 @@ class Guide:
         """The narrowest set of cards among the kernels a row needs and its backend properties."""
         t = self.kernels.tables
         have = {self.cards([t.name[k]]) for k in row["needs"]} | ({"gfx906"} if re.search(r"k(Dot|Tile|Set)Module", row["properties"]) else set())
-        return next(c for c in ("gfx906", "NVIDIA from sm_80", "NVIDIA", "AMD gfx9", "AMD gfx9, NVIDIA", "all") if c in have)
+        return next(c for c in ("gfx906", "gfx1200, gfx1201", "NVIDIA from sm_80", "NVIDIA", "AMD gfx9", "AMD gfx9, NVIDIA", "all") if c in have)
 
     def types_of(self, names):
         every = self.kernels.types

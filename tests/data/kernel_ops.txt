@@ -33,6 +33,7 @@ pick | q8_row_wave | a whole wave for each output row
 pick | staged_f32 | loads the weights through shared memory in stages
 pick | staged_bf16 | 12 outputs by 8 input rows a block, without waiting between its threads
 pick | set_tile | handwritten gfx906 assembly for Q4_K prompts
+pick | mat_tile | the 16-bit Q4_K prompt tile on the matrix unit of gfx1200 and gfx1201
 pick | lt8_repack | rewrites Q4_K into the lt8 layout, 8 rows a record, with the kernels that read it
 pick | bf16_copy | keeps an exact BF16 copy beside F32 router weights
 pick | route_bf16 | reads the router's exact BF16 copies

@@ -155,6 +155,15 @@
   With a planted fault in one check the component fails in 496 s and names it.
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
 
+## Experts in slots run before the host's read (2026-12-13, branch perf/expert-residents-first on perf/homes-read-once 016055ab8)
+
+- **Goal:** a prompt step of a cached MoE layer whose slots a routing profile filled runs the picks they hold while the host reads the others, where its first products waited for the first read: on Qwen4-35B-A3B Q8_0 at int8 on one MI50, 97.5% of a 17,858-token prompt's picks are in slots, the host reads 1.7 to 2.2 s of the 12.7 s, and a layer runs about 50 waves a slice for 7 to 8 experts outside its slots.
+- **Layer and owner:** `ExpertRing::plan` and `run` (`src/backends/expert_ring.hpp`), which ROCm, CUDA and Vulkan record; `Model::fill_homes` marks the slots full. No kernel, no flag.
+- **Done:** the order, `placement`'s `expert_schedule`, and the wave count in `moe`'s homes check, which fails without the change.
+- **Measured (`docs/DEVICE-TUNING.md`):** Qwen4-35B-A3B Q8_0 at int8 on one MI50 under a 34 GiB cap, medians of three alternated rounds against 016055ab8: a 17858-token prompt reads at 1263 tok/s against 1035 and a 269-token one at 390 against 281, decode is level, the waves fall from 18.8k to 2.3k and the token ids are equal. `moe`'s homes check fails on the base and passes with the change on one MI50 on ROCm and on Vulkan.
+- **Left:** the landing gates at the stack head (device suite, hosted run).
+- **Gotchas:** a fault empties the slots, after which the ring keeps the order of slots that start empty; one-row steps and steps of one round are unchanged.
+
 ## Hosted CTest four at a time (2026-12-13, branch ci/macos-time on land/stack189 a78edf3e4; landed with land-20261213c by fast-forward)
 
 - Goal: shorter hosted runs, the macOS and Windows jobs first, with every check kept.

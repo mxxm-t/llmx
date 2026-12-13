@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numeric>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -4946,6 +4947,59 @@ void shared_tensors_fit() {
     checked += 3;
 }
 
+// An expert cache's schedule (ExpertRing::plan and run) over random picks and slots: every picked expert runs in one round from a slot, a wave brings at most its experts and evicts none a round still needs.
+// Slots full from the load give a step of several rounds their own picks first, before any pull, in as many rounds as without and in waves for the experts outside them alone.
+void expert_schedule() {
+    using Ring = backend::ExpertRing;
+    const size_t half = Ring::kHalf;
+    std::mt19937 rng(20261213);
+    for (int trial = 0; trial < 4000; ++trial) {
+        const size_t experts = 2 + rng() % 300, slots = 1 + rng() % (experts - 1), entries = 1 + rng() % (3 * experts);
+        const bool full = trial % 2 == 0;
+        std::vector<char> picked(experts, 0), done(experts, 0);
+        for (size_t i = 0; i < entries; ++i) picked[rng() % experts] = 1;
+        std::vector<size_t> order(experts), slot(slots, experts);
+        std::iota(order.begin(), order.end(), size_t(0));
+        std::shuffle(order.begin(), order.end(), rng);
+        for (size_t s = 0; s < (full ? slots : rng() % slots); ++s) slot[s] = order[s];
+        const auto in_slot = [&](size_t e) { return std::find(slot.begin(), slot.end(), e) != slot.end(); };
+        const auto wanted = [&](size_t e) { return picked[e] && !done[e]; };
+        const Ring::Plan p = Ring::plan(entries, experts, slots, half, full), other = Ring::plan(entries, experts, slots, half, false);
+        size_t rounds = 0, waves = 0, pulls = 0, first_products = SIZE_MAX, ran = 0;
+        std::vector<size_t> bring;
+        Ring::run(
+            p,
+            [&] {
+                // llmx_expert_wave's choice: the wanted experts outside the slots in id order, each over a slot whose expert no round still needs.
+                size_t brought = 0;
+                for (size_t e = 0; e < experts && brought < half; ++e) {
+                    if (!wanted(e) || in_slot(e)) continue;
+                    const auto s = std::find_if(slot.begin(), slot.end(), [&](size_t held) { return held == experts || !wanted(held); });
+                    if (s == slot.end()) break;
+                    *s = e, ++brought;
+                }
+                bring.push_back(brought);
+                return uint64_t(++waves);
+            },
+            [&](uint64_t seq) {
+                require(seq == ++pulls && seq <= waves, "expert schedule: a pull out of its wave's order");
+            },
+            [&](size_t, bool) {
+                ++rounds;
+                for (size_t e = 0; e < experts; ++e)
+                    if (wanted(e) && in_slot(e)) done[e] = 1, ++ran;
+            },
+            [&] {
+                if (first_products == SIZE_MAX) first_products = pulls;
+            });
+        require(pulls == waves && ran == (size_t)std::count(picked.begin(), picked.end(), char(1)), "expert schedule: a picked expert outside every round, or a wave without its pull");
+        require(rounds == p.rounds + p.held && rounds <= other.rounds && waves == p.rounds * p.waves && waves <= other.rounds * other.waves, "expert schedule: more rounds or waves than without full slots");
+        require(p.held == (first_products == 0), "expert schedule: the held picks' products wait for a pull");
+        if (full && entries >= experts) require(p.held == (slots < experts) && p.rounds == (experts - slots + slots - 1) / slots, "expert schedule: full slots do not run first");
+        require(full || !p.held, "expert schedule: slots that started empty ran first");
+    }
+}
+
 int main() {
     try {
         // A fit short of its devices' free memory waits five seconds for it to settle (model/place.hpp, settle), so the cases that make such fits run on threads of their own beside the rest.
@@ -4953,6 +5007,7 @@ int main() {
         for (void (*settling)() : {kv_fitted, preferred_chunk_fitted, group_chunk_fitted, widest_chunk_fitted, cached_chunk_fitted, kv_refused, kv_auto_fitted, kv_auto_leaves_hot_experts, kv_auto_overstated, kv_auto_allocation_limit, encoder_charged, fit_cut_first_pass, fit_cut_server_passes, experts_beside_split, replies_arena_fitted, lookup_storage_planned, lookup_storage_auto_host, lookup_storage_auto_driver_kept, lookup_keeps_pace, product_copies_fitted, repacked_matrices_priced, layer_split_fits, rounded_buffers_fit})
             waiting.push_back(std::async(std::launch::async, settling));
         tensor_widths();
+        expert_schedule();
         routed_cut_floor();
         pass_values_once_a_stage();
         unsplit_layers_refused();

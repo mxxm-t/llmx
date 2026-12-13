@@ -2457,3 +2457,20 @@ Measured on an MI50 at host load 34 to 44, microseconds a launch at the median o
 
 So what a row with its own experts adds to the expert step is its weight bytes at the card's product read rate, and no order of loads or block size tried here moves it.
 What is left untried is a layout that holds an expert's gate and up rows of a block side by side, one region a block in place of two.
+
+## Experts in slots run before the host's read (2026-12-13, perf/expert-residents-first on 016055ab8)
+
+A prompt step of a cached MoE layer waited for the host's first read before its first products, and brought a wave for every round, though a routing profile leaves 97.5% of a 17858-token prompt's picks in the slots from the load.
+`ExpertRing::plan` now gives such a step a first round without a wave over the experts the slots hold, and the rounds after it cover the others alone, so the first read overlaps those products.
+Qwen4-35B-A3B Q8_0 at int8 on one MI50, `generate --cpu-moe --expert-profile` in a container capped at 34 GiB, the files in the page cache, 128 tokens out, three rounds with the arms alternated, base 016055ab8:
+
+| Prompt | prompt tok/s, base | change | decode tok/s, base | change | waves, base | change |
+|---|---|---|---|---|---|---|
+| 17858 tokens, median | 1035 | 1263 (+22%) | 102.9 | 103.2 | 18577 to 18879 | 2228 to 2260 |
+| 269 tokens, median | 281 | 390 (+39%) | 89.3 | 90.7 | 2112 to 2199 | 308 to 311 |
+
+The rounds are 490, 1035 and 1055 against 1012, 1299 and 1263 at 17858 tokens, and 289, 281 and 263 against 284, 390 and 443 at 269.
+The first round of each arm read up to 26.7 s from the disk at a machine load above 40, and the 269-token cell reads 0.8 GiB of experts in under a second, so it follows the disk: the gain there is measured but not settled.
+The time waiting for waves falls from 9.8 to 7.9 s at 17858 tokens, and the pulls and the token ids are equal in every cell (2760 and 2791 pulls, the order of the rounds differing).
+The gain at 17858 tokens is far outside the code layout band, so no layout control was run.
+What is left of the prompt is the host's read of the experts outside the slots, 5.9 to 9.7 s for 8.7 GiB.

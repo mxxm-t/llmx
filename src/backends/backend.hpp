@@ -307,6 +307,7 @@ struct ExpertSlots {
     Slice state;
     std::weak_ptr<Buffer> state_owner;  // the state's buffer, at offset 0, which the ring zeroes on a fault while it lives
     size_t slots = 0, n_expert = 0;
+    bool full = false;  // every slot holds an expert from the load, so at most n_expert - slots are outside them until a fault empties the slots
     // The share of the layer's picks its slots are expected to hold: a routing profile's picks of the experts in slots from the load, else the slots of the experts.
     double cover = 0;
     // The state's words, its one layout: the step clock, map[n_expert] (slot + 1, 0 none), owner[slots] (expert + 1, 0 none), age[slots], the counts, then flags[n_expert].

@@ -78,6 +78,7 @@ public:
         if (!ring || !ring->faulted()) return;
         b.sync();
         ring->reset();
+        ring->emptied_ = true;
         for (const auto& [owner, n] : ring->states_) {
             const BufferPtr s = owner.lock();
             if (!s) continue;
@@ -100,6 +101,7 @@ public:
         if (!fits) {
             size_t entry[3];
             std::vector<std::pair<std::weak_ptr<Buffer>, size_t>> states;
+            const bool emptied = ring && ring->emptied_;
             for (int i = 0; i < 3; ++i) entry[i] = std::max(ring ? ring->entry_[i] : 0, c.stack[i].stride);
             if (ring) {
                 b.sync();
@@ -108,6 +110,7 @@ public:
             ring.reset();
             ring = std::make_unique<ExpertRing>(b, kHalf, entry);
             ring->states_ = std::move(states);
+            ring->emptied_ = emptied;
         }
         auto& st = ring->states_;
         st.erase(std::remove_if(st.begin(), st.end(), [](const auto& s) { return s.first.expired(); }), st.end());
@@ -125,18 +128,28 @@ public:
     size_t half_at(uint64_t seq) const { return kAlign + (seq & 1) * half_words(half_); }
 
     // A step's rounds and a round's waves, fixed by the host: rounds of the slots cover every picked expert, and a round's waves every slot it can fill.
+    // Where the slots are full from the load, a step of several rounds runs the picks they hold first, with no wave, and its other rounds cover the experts outside them.
     struct Plan {
-        size_t rounds, waves;
+        size_t rounds, waves;   // the rounds with waves before them, and each one's waves
+        bool held = false;      // a round without waves comes first
     };
-    Plan plan(size_t entries, size_t n_expert, size_t slots) const {
-        const size_t needed = std::min(entries, n_expert);
-        return {(needed + slots - 1) / slots, (std::min(slots, needed) + half_ - 1) / half_};
+    static Plan plan(size_t entries, size_t n_expert, size_t slots, size_t half, bool full) {
+        const auto over = [](size_t n, size_t by) { return (n + by - 1) / by; };
+        const size_t needed = std::min(entries, n_expert), rounds = over(needed, slots);
+        if (full && rounds > 1) {
+            const size_t outside = std::min(entries, n_expert - slots);
+            if (over(outside, slots) < rounds) return {over(outside, slots), over(std::min(slots, outside), half), true};
+        }
+        return {rounds, over(std::min(slots, needed), half)};
     }
+    Plan plan(size_t entries, const ExpertSlots& c) const { return plan(entries, c.n_expert, c.slots, half_, c.full && !emptied_); }
     // A cached step's order, the one every backend records: wave g + 1 before pull g, and round r + 1's first wave after round r's ids and before its products, so the reader's copies overlap device work.
     // wave() records a wave and hands it to request, returning its seq; pull(seq) waits on the ticket and copies; round(r, last) runs llmx_expert_round's ids; products() the round's experts.
     template <class Wave, class Pull, class Round, class Products>
     static void run(const Plan& p, Wave&& wave, Pull&& pull, Round&& round, Products&& products) {
+        if (p.held) round(size_t(0), false);
         uint64_t cur = wave();
+        if (p.held) products();
         for (size_t r = 0; r < p.rounds; ++r) {
             for (size_t w = 0; w < p.waves; ++w) {
                 const uint64_t next = w + 1 < p.waves ? wave() : 0;
@@ -258,6 +271,7 @@ private:
     uint8_t* ring_[3];
     std::vector<std::pair<std::weak_ptr<Buffer>, size_t>> states_;  // the layers' states the ring served and their words, zeroed on a fault while they live
     uint64_t seq_ = 0;
+    bool emptied_ = false;  // a fault has emptied the slots of the layers served, so none counts as full from the load again
     core::JobThreads pool_;
     std::mutex m_;
     std::condition_variable cv_, idle_;

@@ -1114,6 +1114,7 @@ public:
             c.filled = c.whole;
             const std::vector<uint32_t> homes = homes_of(l);
             if (homes.empty()) continue;
+            c.slots.full = homes.size() == c.slots.slots;
             std::vector<uint32_t> words(c.slots.words(), 0);
             for (size_t s = 0; s < homes.size(); ++s) {
                 words[1 + homes[s]] = (uint32_t)s + 1;

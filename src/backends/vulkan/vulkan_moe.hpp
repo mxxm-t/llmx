@@ -196,7 +196,7 @@ inline void VulkanBackend::cached_step(const MoeStep& m, Slice h, Slice y, size_
         silu_mul(m.act, m.gate.out, m.up.out, entries * ff, m.glu, {entry_runs.data(), entry_runs.size()});
         routed_parts(m.down, m.act, ff, nin, rows, routing, runs, dtype);
     };
-    ExpertRing::run(ring.plan(entries, n_expert, c.slots), wave, pull, round, products);
+    ExpertRing::run(ring.plan(entries, c), wave, pull, round, products);
     combine_parts(y, nin, rows, Routing{m.ids, m.weights, k, n_expert});
     moe_shared(m, h, y, nin, rows, runs, dtype);
 }

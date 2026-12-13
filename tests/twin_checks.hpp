@@ -112,6 +112,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::hyper_mix, 5, {c(Q4K, A, A, 4, 2048, 256, 1, I8), c(Q4K, A, A, 4, 2048, 256, 1, IJ | I8)}, {c(Q4K, A, A, 4, 2048, 256, 2, I8), c(Q4K, A, A, 4, 2048, 256, 1)}, "", ""},
         {Op::hyper_mix, 6, {c(Q4K, A, A, 4, 2048, 256, 2, I8), c(Q4K, A, A, 4, 2048, 256, 8, IJ | I8)}, {c(Q4K, A, A, 4, 2048, 256, 9, I8), c(Q4K, A, A, 4, 2048, 256, 2)}, "", ""},
         {Op::hyper_join, 0, {c(Q8, A, A, 4, 2048, 256, 1, IJ | I8)}, {c(Q8, A, A, 4, 1824, 256, 1, IJ | I8), c(Q8, A, A, 4, 2048, 256, 2, IJ | I8), c(Q8, A, A, 4, 2048, 256, 1, IJ)}, "llmx_hc_join_q8", "prefetch-stop no-spill"},
+        {Op::hyper_join, 1, {c(Q4K, A, A, 4, 2048, 256, 1, I8)}, {c(Q4K, A, A, 4, 2304, 256, 1, I8), c(Q4K, A, A, 4, 2048, 256, 2, I8), c(Q4K, A, A, 4, 2048, 256, 1), c(Q4K, A, A, 2, 2048, 256, 1, I8)}, "", ""},
         {Op::select_kv, 0, {c(A, A, A, 16, 1028, 1, 1, FI), c(A, A, A, 16, 5120, 1, 1, FI | LG)}, {c(A, A, A, 16, 1028, 1), c(A, A, A, 16, 5120, 1, 1, LG), c(A, A, A, 16, 256, 1, 1, FI)}, "", ""},
         {Op::select_kv, 1, {c(A, A, A, 16, 5120, 1, 1, FI | LG)}, {c(A, A, A, 16, 5120, 1)}, "", ""},
         {Op::index_scores, 0, {c(A, A, A, 1, 128, 1, 1, FP4 | FI)}, {c(A, A, A, 1, 64, 1, 1, FP4 | FI), c(A, A, A, 1, 128, 1, 1, FI), c(A, A, A, 1, 128, 1, 1, FP4)}, "", ""},

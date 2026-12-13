@@ -527,7 +527,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         }
         case Op::attention_tile: return attention(g, nin);
         case Op::hyper_mix: return nout % 32 ? Floats{} : hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, false);
-        case Op::hyper_join: return hyper(g, t, rows, nin, nout, c.cols, true, true);
+        case Op::hyper_join: return hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, true);
         case Op::select_kv: return select(g, rows, 128, nin);
         case Op::kv_scores: return select(g, rows, nin, 1028);
         case Op::sparse_rows:

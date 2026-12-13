@@ -4281,13 +4281,14 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             if (fuses) require(launches == wanted && mid == mid_chunks && wp == wide_chunks && wi == wide_chunks && wd == wide_chunks && wu == wide_chunks && (rows > 1 || fused.count(one)), "the hyper mix is launches of " + std::to_string(per) + " columns at most of " + eight + " / llmx_hc_wide_* and " + one + " for one, " + at);
             for (const auto& [k, v] : fused) require(!fuses || k.rfind("llmx_hc_mix", 0) == 0 || k.rfind("llmx_hc_wide_", 0) == 0, "the fused hyper mix launches " + k + ", " + at);
             require(!fuses || (alone.size() == 1 && alone.count(one) && alone.at(one) == rows), "a column alone is one llmx_hc_mix launch, " + at);
-            // The record names every launch of a hyper-connection row's kernel under the row that took the call (Backend::take_kernel_paths): hyper_mix:0 to 6 and hyper_join:0.
+            // The record names every launch of a hyper-connection row's kernel under the row that took the call (Backend::take_kernel_paths): hyper_mix:0 to 6 and hyper_join:0 and 1.
             // A mix the family takes records none, though it may launch a row's kernel, and a chain's products record their own rows, which other checks hold.
             const auto recorded = [&](const std::map<std::string, size_t>& ran, const std::map<std::string, size_t>& rules) {
                 std::map<std::string, size_t> want;
                 for (const auto& [id, k] : {std::pair<const char*, const char*>{"hyper_mix:0", "llmx_hc_wide_prep"}, {"hyper_mix:0", "llmx_hc_wide_injg"}, {"hyper_mix:0", "llmx_hc_wide_down"},
                                             {"hyper_mix:0", "llmx_hc_wide_up_mix"}, {"hyper_mix:1", "llmx_hc_mix_q8c"}, {"hyper_mix:2", "llmx_hc_mix_q8"}, {"hyper_mix:3", "llmx_hc_mix"},
-                                            {"hyper_mix:4", "llmx_hc_mix8"}, {"hyper_mix:5", "llmx_hc_mix_q4_k"}, {"hyper_mix:6", "llmx_hc_mix8_q4_k"}, {"hyper_join:0", "llmx_hc_join_q8"}})
+                                            {"hyper_mix:4", "llmx_hc_mix8"}, {"hyper_mix:5", "llmx_hc_mix_q4_k"}, {"hyper_mix:6", "llmx_hc_mix8_q4_k"}, {"hyper_join:0", "llmx_hc_join_q8"},
+                                            {"hyper_join:1", "llmx_hc_join_q4_k"}})
                     if (rules.count(id) && ran.count(k)) want[std::string(id) + " " + k] = ran.at(k);
                 return want;
             };

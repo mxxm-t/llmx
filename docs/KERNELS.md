@@ -151,6 +151,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_hc_join_q8` | the mix with the pending add in its first blocks | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 1, a low rank in whole blocks of 32, the width's up blocks fit the grid of one column and the width is a multiple of 256 | exact | AMD gfx9 |
+| `llmx_hc_join_q4_k` | the mix with the pending add, and a pair's sum where one is pending, in its first blocks, Q4_K matrices | Q4_K weights, at --dtype int8, streams 4, input rows in one launch 1, a width of whole blocks of 256 threads, at most 8 values a thread | exact | AMD gfx9 |
 
 ### Picking the best-scored key blocks for indexed attention (`select_kv`)
 
@@ -550,7 +551,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_mix_streams`<br>`llmx_inject_streams`<br>`llmx_hc_coeffs_collapse`<br>`llmx_hc_expand` | own | the streams' sum, inject, expand and coefficient steps on their own | all |
-| `llmx_hc_join_q4_k` | build | the mix with the pending add in its first blocks, Q4_K matrices | all |
 | `llmx_hc_entry{,_rows,_row}` | build | the mix that also takes a tensor group's sum: any rows, several rows, one row | all |
 
 ### Mixing rows by weights

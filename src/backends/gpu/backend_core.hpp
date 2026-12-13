@@ -2787,9 +2787,10 @@ public:
         // The shape llmx_hc_join takes (kernels/int16.gpu, hc_mix_fused): one row whose pending join, the inject and a pair's take, it runs before its norm with their bits.
         // A Q8_0 column llmx_hc_mix_q8 takes joins in its stream blocks (llmx_hc_join_q8), a stream's values a thread's kHcJoinA.
         const Kernel jk = q8 ? kHcJoinQ8 : kHcJoinQ4K;
-        const Ruled join_rule = q8 ? ask(gpu_plan::Op::hyper_join, kHcJoinRows, {{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, 1, hc_flags}) : Ruled{};
-        const bool joins = q8 ? join_rule.pick == gpu_plan::Pick::hc_join_q8 && hc_resident(jk, bgrid(1)) : streams == 4 && dcl == 32 && ucl == 8 && low_rank / type_kernels(m.up.type)->twin->block_values * type_kernels(m.up.type)->twin->row_lanes <= 8 &&
-                           dim % kThreads == 0 && dim <= 8 * kThreads && grid(1) >= 4 && kernels_[jk] && hc_resident(jk, grid(1));
+        const Ruled join_rule = ask(gpu_plan::Op::hyper_join, kHcJoinRows, {{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, 1, hc_flags});
+        const bool joins = q8 ? join_rule.pick == gpu_plan::Pick::hc_join_q8 && hc_resident(jk, bgrid(1))
+                              : join_rule.pick == gpu_plan::Pick::hc_join_q4k && dcl == 32 && ucl == 8 && low_rank / type_kernels(m.up.type)->twin->block_values * type_kernels(m.up.type)->twin->row_lanes <= 8 &&
+                                    grid(1) >= 4 && hc_resident(jk, grid(1));
         if (joins) { if (!q8) entry_mixes_ = true; join_dim_ = dim; }
         std::optional<Pending> jp;
         if (joins && rows == 1 && pending_ && pending_->inject && pending_->dst == f32(x) && pending_->streams == streams && pending_->dim == dim && (!pending_->take || (!q8 && pending_->take->members == 2))) {
@@ -2838,7 +2839,7 @@ public:
             } else if (jp) {
                 const TakeDesc* k = jp->take ? &*jp->take : nullptr;
                 const HcJoin j{a, k ? k->own : jp->block, jp->gate, jp->dst, k ? k->peers : nullptr, k ? k->half_at : 0, k ? k->cap : 0, k ? k->timeout : 0, k ? k->tick : 0, k ? 2u : 1u, k ? (unsigned)k->rank : 0u};
-                launch(jk, grid(n), 1, Args(j));
+                launch(took(join_rule), jk, grid(n), 1, Args(j));
                 if (k) take_status_ = k->status;
             } else {
                 launch(mixed, build(n), bgrid(n), 1, Args(a));
@@ -7519,9 +7520,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         {gpu_plan::Pick::hc_mix_q4k, {kQ4KT, kAnyT, kAnyT}, {kHcMixQ4K + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {1, 1}},
         {gpu_plan::Pick::hc_mix8_q4k, {kQ4KT, kAnyT, kAnyT}, {kHcMix8Q4K + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {2, kHcColumns}},
     };
-    // The join a one-column Q8_0 mix runs in its stream blocks.
+    // The join a one-column Q8_0 mix runs in its stream blocks, and the Q4_K join of 4 streams, which also takes a pair's sum.
     static constexpr gpu_plan::Row kHcJoinRows[] = {
         {gpu_plan::Pick::hc_join_q8, {kQ8T, kAnyT, kAnyT}, {kHcJoinQ8 + 1, kHcMixQ8 + 1, kHcMixQ8C + 1}, gpu_plan::kWave64, gpu_plan::kInject | gpu_plan::kInt8, gpu_plan::kInject | gpu_plan::kInt8, {4, 4}, {0, 2048}, {0, gpu_shape::kHcQ8Low}, {1, 1}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_join_grid, 0, gpu_plan::Budget::twin, 1},
+        {gpu_plan::Pick::hc_join_q4k, {kQ4KT, kAnyT, kAnyT}, {kHcJoinQ4K + 1, kHcMixQ4K + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {4, 4}, {}, {}, {1, 1}, {}, {}, gpu_plan::Tier::bits, gpu_plan::hc_join_threads, 0, gpu_plan::Budget::twin, 1},
     };
     // A selection's rows by its count, its width: the shared selection where its slices fill the device from select_coop_from key groups (kFills), at least two slices of 256.
     // Then the wide selection from select_wide_from key groups (kLong).

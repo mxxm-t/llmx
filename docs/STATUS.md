@@ -1,5 +1,13 @@
 # llmx - Development Status
 
+## Kernel plan row for the Q4_K hyper-connection join (2026-12-14, branch kplan/hc-join-q4k on kplan/hc-mix-rows f5b9b0bc8)
+
+- **Goal:** F7d step 2 (#30): `llmx_hc_join_q4_k` is chosen by a row of the kernel plan, so `--kernels generic` issues the held inject and runs the chain in its place, and the record of the paths names the row.
+- **Done:** row `hyper_join:1` (pick `hc_join_q4k`, rule `gpu_plan::hc_join_threads`: a width of whole blocks of 256 up to 2048) for 4 Q4_K streams at int8 on a 64-lane wave, one column; the join launches under it. The clusters, the low rank's lanes and the resident grid stay the call's fit. Its `fast_paths` line, `plan_twins`' join with or without inject gates, backend-rocm's record check, the `kernel_ops.txt` pick and rule in place of the `form` line, and docs/KERNELS.md. No kernel source changes.
+- **Left:** nothing.
+- **Checked:** measured, the step's source built as llmx 0.3.0+gf23bdc1a3579 against step 1's: greedy ids on Qwen4-35B-A3B Q8_0 and Q4_K_M at int8 over two MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at kplan/norm-hc and at kplan/normed-product with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: within 1.7% on every cell, Q8_0 tg-forced128 -1.69% from one slow head round, and over 5 more rounds Q8_0 pp512 +0.02%, tg128 +0.23%, tg-forced128 +0.06%.
+- **Gotchas:** a join needs the dim the mix before it set (`join_dim_`), so a check of it runs a mix at that dim first.
+
 ## Kernel plan rows for the hyper-connection mix's generic builds (2026-12-14, branch kplan/hc-mix-rows on kplan/norm-hc d9161bb9d)
 
 - **Goal:** F7d step 1 (#29): `llmx_hc_mix`, `llmx_hc_mix8`, `llmx_hc_mix_q4_k` and `llmx_hc_mix8_q4_k` are chosen by rows of the kernel plan, so `--kernels generic` runs the chain of ops they replace and the record of the paths names the rows.

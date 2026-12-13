@@ -53,6 +53,7 @@ enum class Pick : uint8_t {
     hc_mix8,
     hc_mix_q4k,
     hc_mix8_q4k,
+    hc_join_q4k,
     select_coop,
     index_tile,
     index_int_tile,
@@ -171,6 +172,8 @@ struct Choice {
 // A hyper-connection call, its rows the streams, its width the dim and its outputs the low rank: a low rank of whole blocks of 32 whose up blocks of the width fit the grid of one column, and a join's streams are whole blocks of 256.
 constexpr bool hc_grid(const Call& c) { return c.nout % 32 == 0 && c.nin / 32 <= (c.nout + 3) / 4 + c.rows; }
 constexpr bool hc_join_grid(const Call& c) { return hc_grid(c) && c.nin % 256 == 0; }
+// A Q4_K join's streams are whole blocks of 256 threads, at most 8 a thread.
+constexpr bool hc_join_threads(const Call& c) { return c.nin % 256 == 0 && c.nin <= 8 * 256; }
 // The matrices a load repacks: lt8 takes whole 8-row tiles of whole 1024-value spans, and the BF16 copy a router of the route_bf16 box's experts or its one-row gate.
 constexpr bool lt8_whole(const Call& c) { return c.rows && c.rows % 8 == 0 && c.nin && c.nin % 1024 == 0; }
 constexpr bool route_copy_rows(const Call& c) { return c.rows == 1 || c.rows == kRouteBF16Experts; }

@@ -1383,7 +1383,10 @@ In decode the logits `readback` reads 0.7-1.8 ms a token on the 0.6B against a 4
 That wait is there in untimed runs too (in the trace, 0.6 ms or more for one token in eight) and grows with host load.
 The 4096 timed ops cover about 14 of the 0.6B's decode tokens and 6 of the 35B's.
 Rank kernels by `--profile`, reading small decode kernels as a few microseconds high; the Vulkan profile, which times inside the command buffer, has no such cost and no cap.
-These figures are ROCm's; CUDA times its ops the same way and has not been measured against a trace.
+These figures are ROCm's on Linux; CUDA times its ops the same way and has not been measured against a trace.
+On Windows HIP's events misplace a few microseconds: against the device's own clock on an R9700, kernels of 0.3 ms in flushes of six read within 4% at the median, but a kernel of 6 us read 2 us and fills of 64 MiB read 5 us in place of 43, the rest going to idle.
+`--profile` says so there, so do not rank fills or small decode kernels by it on Windows; the Vulkan profile of the same card has no such limit.
+There each flush also waits for the one before it, which shows as idle and slows the profiled run, never a run without `--profile`.
 The driver's statistics after the sections are Vulkan's alone.
 The decode section then gives the time a pass held the host in the backends, summed over the devices: waiting on tickets, for a free command slot and for staging, and writing uploads (`profile tg: host held per pass`).
 Each stage then gets a line of its recordings in the run (`profile pp, stage 1`): how often one started, how many received the residual behind a device-side wait with no host wait or write (MULTI-DEVICE.md, Execution structure), and the host's time in each, apart its wait for the residual's sending stage, its write of the residual into its device and the rest, recording and submitting, with when the residual reached it after the pass's first stage began.

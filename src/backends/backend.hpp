@@ -1060,6 +1060,7 @@ public:
         size_t dispatches = 0;
         std::vector<double> gaps;
         size_t unresolved = 0;  // timed ops whose events gave no time, left out of kernels so a short reading is not taken for a short interval
+        bool coarse = false;   // the device's events misplace a few microseconds, so fills and kernels that short are not measured
         size_t ops = 0, untimed = 0;   // the ops timed, and those past a backend's cap on the ops a reading times, which it counts but does not time
     };
     virtual KernelTimes kernel_times() { return {}; }

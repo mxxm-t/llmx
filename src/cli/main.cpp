@@ -1609,6 +1609,9 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
                 std::cout << "profile " << what << (devices.size() > 1 ? ", device " + names[i] : std::string()) << ": the first " << read.ops << " of " << read.ops + read.untimed
                           << " ops timed, " << read.untimed << " past the cap untimed, about " << (double)tokens * read.ops / (double)(read.ops + read.untimed) << " of " << tokens
                           << " tokens\n";
+            if (read.coarse)
+                std::cout << "profile " << what << (devices.size() > 1 ? ", device " + names[i] : std::string())
+                          << ": HIP on Windows does not measure fills, nor kernels of a few microseconds, which read low with the rest as idle\n";
             for (const auto& t : times)
                 std::cout << "profile:   " << t.first << " " << t.second << " ms (" << (total > 0.0 ? 100.0 * t.second / total : 0.0) << "%)\n";
             // The device's idle time between its timed ops, and of it the gaps of a millisecond or more, where it waited for work.

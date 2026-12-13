@@ -1030,7 +1030,7 @@ int main(int argc, char** argv) {
             fake.waits_behind = 0;
             for (int k = 0; k < 8; ++k) b.add({buf.get(), 0}, {buf.get(), 0}, 1024);
             behind[early] = fake.waits_behind;
-            (void)b.kernel_times();
+            require(b.kernel_times().coarse == early, "a reading says its short ops are not measured where events are stamped early, and only there");
             fake.deferred = false;
         }
         FakeApi::early_stamps = false;

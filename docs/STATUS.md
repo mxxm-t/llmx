@@ -427,6 +427,29 @@
   Seen beside it and not part of it: 2 of 16 server starts, one an arm, ended with `cannot read file` while loading the 20 GiB model; the message hides the Windows error code.
 
 ## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187; landed with land-20261213 by fast-forward)
+## Windows ROCm op times without the host's stalls (2026-12-13, branch fix/windows-timed-start on land/stack189 4b202e673, which holds the timing gate change)
+
+- **Goal:** `bench --profile` on Windows ROCm charges no op with time the host spent before launching it, and says what it cannot measure.
+- **Cause (measured, R9700, HIP on Windows):** an event recorded while earlier work runs may carry a time before the gate behind it opens, so an op's time held the host's stall.
+- **Done:** where `Api::early_stamps` holds (ROCm on Windows alone) a gated flush first waits for the last timed event.
+  A reading there sets `KernelTimes::coarse`, and `bench --profile` prints that fills and kernels of a few microseconds are not measured.
+  A backend that times nothing takes neither path, so decode and prompt speed without `--profile` are unaffected, and no other system changes.
+- **Measured (2026-12-13, R9700, a microbenchmark over HIP, 5 ms host stall an op, medians):** the right column is the device's own clock, written by a one-item kernel after each op.
+
+  | Op | flushes of | gate alone | gate and host wait | device clock |
+  |---|---|---|---|---|
+  | kernel of 0.3 ms | 1 op | 5.003 ms | 0.467 ms | 0.657 ms |
+  | kernel of 0.3 ms | 6 ops | 0.322 ms, a tenth of them 0.002 or less | 0.305 ms | 0.317 ms |
+  | kernel of 6 us by the host's clock | 6 ops | 2.4 us | 2.4 us | 25 us with the events' own cost |
+  | 64 MiB fill | 6 ops | 5 us | 5 us | 43 us |
+
+- **Checked:** `bench --profile` on Qwen4-35B-A3B Q4_K_M ends normally on one R9700 and, three times of three, on a layer split over two; ROCm on Windows refuses tensor groups, so no width above 1 can take this path.
+  `gpu-core` fails its new check without the change and passes with it; `backend-rocm timing` passes on the R9700 with and without it, so `gpu-core` is the failing test.
+- **Left:** fills and kernels of a few microseconds stay unmeasured there; a kernel that writes the device's clock timed both right in the microbenchmark and is the way to close it.
+- **Gotchas:** the wait shows as idle: 30 flushes of one op took 9.0 ms against 6.8 without it.
+  `busy_ms` on a backend that times no ops also records a start behind other work, so on a Windows split it may be early too; this was not measured.
+
+## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187)
 
 - **Goal:** `serve` with experts on the CPU, a routing profile and no `--kv-tokens` keeps the profile's hot experts in device slots, as `generate` does, instead of giving every free byte to the KV pool ([MOE-OFFLOAD](MOE-OFFLOAD.md), Expert homes).
 - **The defect:** Qwen3.8-Flash-Next Q8_0 on four MI50s with `--cpu-moe --expert-profile`: the automatic pool took about 28 GiB a card, 3.6M tokens, which left 354 expert slots, a 6.3% hit rate and 1 to 3 tok/s; `generate` on the same files, whose pool holds one request, keeps 20,976 slots at a 96.4% hit rate. The footprint the automatic budget fitted held one slot a cached layer, so the pool asked first and took the rest.

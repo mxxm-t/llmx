@@ -178,6 +178,12 @@ def check_usage_errors():
     # Each line is checked by its reason, so a usage error for another cause does not pass for it.
     # --per-token scores on --threads, a window of one token scores nothing, an empty value would read as the flag not given, a second value would overwrite the first, and --cpu-moe is --n-cpu-moe for every routed layer.
     for args, page, reason in ((["--version", "extra"], "<command>", "--version takes nothing after it"),
+                               (["-V", "extra"], "<command>", "-V takes nothing after it"),
+                               (["generate", model, "a", "-tw", "-1"], "generate", "-tw: '-1' is not a whole number"),
+                               (["bench", "-n", "1", "--n", "2"], "bench", "-n and --n set the same thing"),
+                               (["bench", "-tw", "1"], "bench", "-tw takes --model"),
+                               (["bench", "-r", "1"], "bench", "-r takes --model"),
+                               (["bench", "-m", model, "-sz", "32"], "bench", "-sz is for the synthetic bench"),
                                (["perplexity", model, "a", "--per-token", "-tb", "2"], "perplexity", "-tb sets the workers of batched passes"),
                                (["perplexity", model, "a", "--threads-batch", "0", "--per-token"], "perplexity", "--threads-batch sets the workers of batched passes"),
                                (["perplexity", model, "a", "-c", "1"], "perplexity", "-c: '1' is not a whole number of at least 2"),
@@ -305,21 +311,62 @@ def help_page(command, directory):
 
 
 def flag_lines(page):
-    """The option lines of a page, each the list of its flag's spellings, each spelling with its value's placeholder or None.
-    An option line is two spaces, the flag's spellings separated by ', ', each with its placeholder, then two or more spaces and the description."""
+    """Read each option's aligned help row as its canonical, short and legacy spellings, and its shared placeholder."""
     lines = []
+    columns = set()
     for line in page.splitlines():
-        m = re.match(r"  (-\S.*?)(?:  +|$)", line)
+        m = re.match(r"  (-\S.*?)  +(\S)", line)
         if m:
             spellings = m.group(1).split(", ")
-            value = next((s.split(" ", 1)[1] for s in spellings if " " in s), None)
-            lines.append([(s.split(" ", 1)[0], value) for s in spellings])
+            assert len(spellings) in (2, 3), line
+            short, canonical, *legacy = spellings
+            flag, _, value = canonical.partition(" ")
+            assert re.fullmatch(r"-[A-Za-z]+", short) and flag.startswith("--"), line
+            assert not legacy or re.fullmatch(r"--[\w-]+", legacy[0]), line
+            columns.add(m.start(2))
+            lines.append(([flag, short] + legacy, value or None))
+    assert len(columns) <= 1, page
     return lines
 
 
-def listed_flags(page):
-    """The flags a page lists, each spelling with its value's placeholder or None."""
-    return {flag: value for spellings in flag_lines(page) for flag, value in spellings}
+def check_option_inventory(options):
+    expected = {command: set() for command in options}
+
+    def add(commands, flags):
+        for command in commands.split():
+            expected[command].update("--" + flag for flag in flags.split())
+
+    add("generate chat serve logits perplexity route-profile bench",
+        "device dtype yarn yarn-original-ctx layer-shares tensor-width threads ubatch kv-tokens cache-type-k cache-type-v "
+        "n-cpu-moe cpu-moe moe-stream-from expert-cache expert-profile lookup-storage load-mode kernels numerics")
+    add("generate chat perplexity route-profile", "threads-batch")
+    add("generate chat", "max-tokens stop ignore-eos temp top-k top-p penalty presence-penalty frequency-penalty min-p seed")
+    add("chat", "system")
+    add("generate logits", "chat image")
+    add("generate logits serve", "mmproj image-max-tokens")
+    add("generate chat logits serve", "chat-template-file")
+    add("generate logits perplexity route-profile pull bench", "file")
+    add("generate chat logits perplexity route-profile bench", "verbose")
+    add("generate chat serve bench", "drafter draft-max")
+    add("perplexity route-profile serve", "ctx-size")
+    add("perplexity logits", "per-token")
+    add("perplexity", "chunks")
+    add("logits", "top then-ids last")
+    add("route-profile", "out")
+    add("pull", "revision cache-dir parallel")
+    add("serve", "host port api-key-file no-auth timing max-seqs max-queue passes host-cache-bytes disk-cache-bytes disk-cache-dir "
+        "disk-cache-floor disk-cache-keep disk-cache-max-age disk-cache-adopt context-overflow state-checkpoints")
+    add("bench", "prompt-tokens decode-tokens size iters model repeats seqs depth profile")
+    names = {"--tensor-width": ["-tw"], "--n-cpu-moe": ["-ncm"], "--max-tokens": ["-n"], "--ctx-size": ["-c"],
+             "--threads-batch": ["-tb"], "--cache-type-k": ["-ctk"], "--cache-type-v": ["-ctv"], "--file": ["-f"],
+             "--top-k": ["-tk", "--topk"], "--top-p": ["-tp", "--topp"], "--prompt-tokens": ["-p", "--p"],
+             "--decode-tokens": ["-n", "--n"], "--repeats": ["-r", "--r"], "--presence-penalty": ["-pres"]}
+    for command, groups in options.items():
+        actual = {flags[0] for flags, _ in groups}
+        assert actual == expected[command], (command, expected[command] - actual, actual - expected[command])
+        for flags, _ in groups:
+            flag, *aliases = flags
+            assert aliases == names.setdefault(flag, aliases), (command, flag, aliases)
 
 
 # What each placeholder stands for in a line that takes the flag, a value every command listing that flag accepts.
@@ -333,7 +380,7 @@ REPEATED = ("--stop",)
 
 def check_help():
     """Every page needs no model, every flag a command's page lists is accepted by that command, and a flag its page does not list is refused.
-    A second value for a flag the page lists is refused, in one spelling and in each pair of the spellings its line lists, but for a flag that adds a value, and a switch given twice is taken, since the second changes nothing.
+    A second value is refused in one spelling and in each pair of spellings, except for repeatable options. A repeated switch is accepted in the same spelling.
     A flag is tried on a line that the command reads in full and then fails on as it opens an input file that does not exist, the model or a file a flag names, so no file or network is reached; pull fails on an empty quant the same way.
     The devices are made before the model is opened, so the one line naming a Vulkan device, --profile's, ends at that device's refusal on a build or a machine without it."""
     model = "missing.gguf"
@@ -341,7 +388,7 @@ def check_help():
              "logits": ["logits", model, "a"], "perplexity": ["perplexity", model, "a"], "bench": ["bench", "--model", model],
              "pull": ["pull", "owner/repo:"], "info": ["info", model], "tokenize": ["tokenize", model, "a"],
              "detokenize": ["detokenize", model, "1"], "dequantize": ["dequantize", model, "out.json", "out.bin"],
-             "quantize": ["quantize", "missing.json", "missing.bin", "out.gguf"]}
+             "quantize": ["quantize", "missing.json", "missing.bin", "out.gguf"], "route-profile": ["route-profile", model, "a"]}
     # bench's --size and --iters are the synthetic bench's, which runs in full on a short line giving the other of the two once; --profile times one Vulkan device, and --moe-stream-from and --expert-cache take the experts on the CPU.
     synthetic = ["bench", "--p", "1", "--n", "1"]
     # The image flags are taken together and with --chat, but serve's, which take an encoder alone and size its images with it; --draft-max is taken with a drafter.
@@ -353,23 +400,24 @@ def check_help():
     serve_company.update({flag: ["--disk-cache-bytes", "4gb"] for flag in ("--disk-cache-dir", "--disk-cache-floor", "--disk-cache-keep", "--disk-cache-max-age", "--disk-cache-adopt")})
     serve_company["--draft-max"] = ["--drafter", "lookup"]
     # Values a placeholder's would not give: --size is a multiple of 32, a perplexity window holds two tokens at least, --drafter names a drafter and --yarn scales by more than 1.
-    values = {"--size": "32", "--ctx-size": "2", "-c": "2", "--drafter": "off", "--yarn": "4"}
+    values = {"--size": "32", "--ctx-size": "2", "--drafter": "off", "--yarn": "4"}
 
-    def given(flag, value):
-        return [flag] + ([values.get(flag, PLACEHOLDERS[value])] if value else [])
+    def given(spelling, value, flag):
+        return [spelling] + ([values.get(flag, PLACEHOLDERS[value])] if value else [])
 
-    def line(command, flag, value):
-        args = given(flag, value)
+    def line(command, spelling, value, flag):
+        args = given(spelling, value, flag)
         # serve needs --api-key-file or --no-auth to start, so its base carries --no-auth, which the two flags themselves are tried without.
         if command == "serve" and flag in ("--api-key-file", "--no-auth"):
             return bases[command][:2] + args
         if command == "bench" and flag in ("--size", "--iters"):
-            return synthetic + given("--iters" if flag == "--size" else "--size", "N") + args
+            other = "--iters" if flag == "--size" else "--size"
+            return synthetic + given(other, "N", other) + args
         # bench's base line names the model with --model, so the flag's own line is the command and the flag alone.
         if command == "bench" and flag == "--model":
             return ["bench"] + args
         # A text file stands in place of the text, right after the model.
-        if command in ("generate", "logits", "perplexity") and flag in ("--file", "-f"):
+        if command in ("generate", "logits", "perplexity", "route-profile") and flag == "--file":
             return bases[command][:2] + args
         # generate and logits render a template only with --chat.
         if command in ("generate", "logits") and flag == "--chat-template-file":
@@ -387,26 +435,51 @@ def check_help():
 
     with tempfile.TemporaryDirectory(prefix="llmx_help_") as directory:
         overview = help_page(None, directory)
-        commands = re.findall(r"^  ([a-z]+) ", overview, re.M)
+        rows = list(re.finditer(r"^  ([a-z-]+)(?: [^\n]*?)?  +(\S)", overview, re.M))
+        commands = [row.group(1) for row in rows]
         assert sorted(commands) == sorted(bases), commands
+        assert len({row.start(2) - row.start() for row in rows}) == 1, overview
         pages = {c: help_page(c, directory) for c in commands}
         assert all("Usage: llmx " + c in pages[c] for c in commands), commands
-        listed = {c: listed_flags(pages[c]) for c in commands}
+        version = [subprocess.run([common.exe_path(), spelling], capture_output=True, cwd=directory, timeout=10) for spelling in ("--version", "-V")]
+        assert all(p.returncode == 0 and not p.stderr and p.stdout.startswith(b"llmx ") for p in version), version
+        assert version[0].stdout == version[1].stdout, version
+        options = {c: flag_lines(pages[c]) for c in commands}
+        check_option_inventory(options)
+        for command in ("generate", "chat"):
+            usage_error([*bases[command], "-pp", "0.5"], command)
+        listed = {c: {spelling: value for flags, value in options[c] for spelling in flags} for c in commands}
+        assert all(len(listed[c]) == sum(len(flags) for flags, _ in options[c]) for c in commands), options
         every = {"--frobnicate": None}
         for flags in listed.values():
             every.update(flags)
-        take = [bases[c] for c in commands] + [line(c, f, v) for c in commands for f, v in listed[c].items()]
+        take = [bases[c] for c in commands] + [line(c, spelling, value, flags[0]) for c in commands for flags, value in options[c] for spelling in flags]
         refuse = [bases[c] + [f] + ([PLACEHOLDERS[v]] if v else []) for c in commands for f, v in every.items() if f not in listed[c]]
-        again = [(f, v, line(c, f, v) + given(g, v)) for c in commands for spellings in flag_lines(pages[c]) for f, v in spellings for g, _ in spellings]
-        switches = [args for f, v, args in again if not v]
-        added = [args for f, v, args in again if v and f in REPEATED]
-        twice = [args for f, v, args in again if v and f not in REPEATED]
+        again = [(flags[0], left, right, value, line(c, left, value, flags[0]) + given(right, value, flags[0]))
+                 for c in commands for flags, value in options[c] for left in flags for right in flags]
+        switches = [args for _, left, right, value, args in again if not value and left == right]
+        added = [args for flag, _, _, _, args in again if flag in REPEATED]
+        twice = [args for flag, left, right, value, args in again if flag not in REPEATED and (value or left != right)]
         with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
             jobs = [pool.submit(accepted, args, directory) for args in take + switches + added]
             jobs += [pool.submit(usage_error, args, args[0]) for args in refuse + twice]
             for job in jobs:
                 job.result()
     return len(take) + len(switches) + len(added), len(switches), len(refuse), len(twice)
+
+
+def check_alias_values(directory, model):
+    """The logits command reads a flag-shaped prompt and a file named like a flag as literal text and path respectively."""
+    with open(os.path.join(directory, "-tw"), "wb") as f:
+        f.write(b"-t")
+    args = [common.exe_path(), "logits", model]
+    long_flags = ["--threads", "1", "--tensor-width", "1", "--top", "2"]
+    short_flags = ["-t", "1", "-tw", "1", "-top", "2"]
+    runs = [subprocess.run(args + text + flags, capture_output=True, cwd=directory, timeout=30)
+            for text, flags in ((["-t"], long_flags), (["-f", "-tw"], short_flags), (["--threads"], long_flags))]
+    assert all(p.returncode == 0 for p in runs), runs
+    assert runs[0].stdout == runs[1].stdout and runs[0].stdout.splitlines()[0] == b"tokens: 2", runs
+    assert runs[2].stdout.splitlines()[0] == b"tokens: 9", runs
 
 
 def check_dtype(model):
@@ -599,6 +672,7 @@ def run():
         noted = check_threads_note(directory, model)
         check_info(directory)
         check_known_storage(directory)
+        check_alias_values(directory, model)
         budget = check_generate_budget(directory)
         check_console(model)
     check_usage_errors()
@@ -607,7 +681,7 @@ def run():
           "on %d device(s) by the flag's name, CPU thread counts %s on a placement without the CPU, info's architecture, layers and tensors, known unsupported storage metadata and execution refusals, "
           "generate's KV budget of its prompt and reply (%d and %d bytes for -n 1 and 200), "
           "usage errors exiting 2 with the command's page, and every help page shown without a model, "
-          "with %d lines of the flags it lists taken, %d of them giving a switch twice, %d of the flags it does not list refused and %d giving a listed flag a second value refused  [ok]"
+          "with %d lines of the flags it lists taken, %d of them giving a switch twice, %d of the flags it does not list refused and %d repeated settings refused  [ok]"
           % (devices, "noted" if noted else "not reached", budget[0], budget[1], taken, switches, refused, twice))
     return True
 

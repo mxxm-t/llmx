@@ -1,4 +1,4 @@
-#include "hub/pull.hpp"
+#include "cli/progress.hpp"
 #include <atomic>
 #include <condition_variable>
 #include <iostream>
@@ -66,7 +66,7 @@ static void directory_pull(const std::filesystem::path& root) {
 static void printer_lines() {
     for (const bool terminal : {false, true}) {
         std::ostringstream out;
-        hub::PullPrinter printer(out, terminal);
+        cli::PullPrinter printer(out, terminal ? 100 : 0);
         printer("Downloading model.gguf (2 streams)", nullptr);
         hub::PullStatus status{"model.gguf", 0, 2000000000, 500000000, 2, 2};
         for (int second = 1; second <= 25; ++second) {
@@ -78,6 +78,10 @@ static void printer_lines() {
         const std::string text = out.str();
         require((text.find('\r') != std::string::npos) == terminal, terminal ? "a terminal status line was not rewritten in place" : "a status line off a terminal held a carriage return");
         require(text.find("Downloaded model.gguf: 2.00 GB in 0:30") != std::string::npos && text.find("0.50 GB resumed\n") != std::string::npos, "the final totals line is missing");
+        if (terminal) {
+            require(text.find("Download") != std::string::npos && text.find("50.0 MB/s") != std::string::npos &&
+                    text.find("ETA 0:") != std::string::npos && text.find("2/2 streams") != std::string::npos, "missing transfer details");
+        }
         if (!terminal) {
             size_t lines = 0;
             for (size_t at = text.find("of 2 streams"); at != std::string::npos; at = text.find("of 2 streams", at + 1)) ++lines;

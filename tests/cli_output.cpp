@@ -62,7 +62,7 @@ bool cache_types() {
     auto read = [](std::string flag, std::string value, ExecOptions& exec) {
         char* argv[] = {flag.data(), value.data()};
         int i = 0;
-        return exec_flag(2, argv, i, exec, false) && i == 1;
+        return exec_flag(2, argv, i, flag, long_spelling(flag), exec, false) && i == 1;
     };
     auto refused = [&](const std::string& flag, const std::string& value) {
         ExecOptions exec;
@@ -81,7 +81,7 @@ bool load_modes() {
         std::string flag = "--load-mode";
         char* argv[] = {flag.data(), value.data()};
         int i = 0;
-        return exec_flag(2, argv, i, exec, false) && i == 1;
+        return exec_flag(2, argv, i, flag, long_spelling(flag), exec, false) && i == 1;
     };
     auto refused = [&](const std::string& value) {
         ExecOptions exec;
@@ -100,7 +100,7 @@ bool lookup_storage_modes() {
         std::string flag = "--lookup-storage";
         char* argv[] = {flag.data(), value.data()};
         int i = 0;
-        return exec_flag(2, argv, i, exec, false) && i == 1;
+        return exec_flag(2, argv, i, flag, long_spelling(flag), exec, false) && i == 1;
     };
     auto refused = [&](const std::string& value) {
         ExecOptions exec;
@@ -126,7 +126,7 @@ bool empty_layer_shares() {
     char* argv[] = {flag.data(), empty.data()};
     ExecOptions exec;
     int i = 0;
-    try { exec_flag(2, argv, i, exec, false); } catch (const UsageError&) { return true; }
+    try { exec_flag(2, argv, i, flag, long_spelling(flag), exec, false); } catch (const UsageError&) { return true; }
     return false;
 }
 
@@ -137,14 +137,14 @@ bool given_flags() {
     auto refused = [](const std::vector<std::pair<std::string, bool>>& line) {
         GivenFlags given;
         try {
-            for (const auto& [a, took_value] : line) given.take(a, took_value);
+            for (const auto& [a, took_value] : line) given.take(a, long_spelling(a), took_value);
         } catch (const UsageError&) {
             return true;
         }
         return false;
     };
     GivenFlags given;
-    for (const char* a : {"-tb", "text", "text", "--threads"}) given.take(a, a[0] == '-');
+    for (const char* a : {"-tb", "text", "text", "--threads"}) given.take(a, long_spelling(a), a[0] == '-');
     return refused({{"--temp", true}, {"--temp", true}}) && refused({{"-n", true}, {"--max-tokens", true}}) &&
            refused({{"--threads-batch", true}, {"-tb", true}}) && refused({{"-c", true}, {"--ctx-size", true}}) &&
            refused({{"-ctk", true}, {"--cache-type-k", true}}) && refused({{"--cache-type-v", true}, {"-ctv", true}}) &&
@@ -155,7 +155,8 @@ bool given_flags() {
            given.spelling("--threads-batch") == "-tb" && given.spelling("--threads") == "--threads" && given.spelling("--max-tokens").empty() &&
            long_spelling("-n") == "--max-tokens" && long_spelling("-tb") == "--threads-batch" && long_spelling("-c") == "--ctx-size" &&
            long_spelling("-ctk") == "--cache-type-k" && long_spelling("-ctv") == "--cache-type-v" && long_spelling("--n") == "--n" &&
-           long_spelling("text") == "text";
+           long_spelling("-n", FlagScope::bench) == "--decode-tokens" && long_spelling("--n", FlagScope::bench) == "--decode-tokens" &&
+           long_spelling("-tw") == "--tensor-width" && long_spelling("--topk") == "--top-k" && long_spelling("text") == "text";
 }
 
 // pull's page prints --cache-dir's default from hub, where the cache root inside the home directory is kept.
@@ -170,7 +171,7 @@ bool batch_threads() {
         std::string value = "3";
         char* argv[] = {flag.data(), value.data()};
         int i = 0;
-        return exec_flag(2, argv, i, exec, batch_threads) && i == 1;
+        return exec_flag(2, argv, i, flag, long_spelling(flag), exec, batch_threads) && i == 1;
     };
     ExecOptions taken, left;
     return read("-tb", true, taken) && taken.threads_batch == 3 && read("--threads-batch", true, taken) &&
@@ -372,7 +373,7 @@ bool logits_kv_fits_prompt() {
     bool ok = false;
     try {
         const ExecOptions exec;
-        const LogitsRun run = open_logits(path, "abc", false, exec, ids_path, {});
+        const LogitsRun run = open_logits(path, "abc", false, exec, ids_path, {}, false);
         const auto whole = open_model(path, exec, false, 0, 0);
         const size_t tokens_read = run.turn.ids.size(), budget = run.loaded->model->kv_tokens_total(), context = whole->model->kv_tokens_total();
         const size_t held = run.loaded->model->kv_allocated_bytes(), full = whole->model->kv_allocated_bytes();
@@ -387,7 +388,39 @@ bool logits_kv_fits_prompt() {
     return ok;
 }
 
+// Check redraws without depending on the speed of the disk or a particular terminal.
+bool progress_lines() {
+    for (int columns : {20, 40, 60, 80, 100}) {
+        std::ostringstream out;
+        {
+            cli::TransferLine live(out, columns);
+            live.show("Weights", 1000000000, 2000000000, 50000000);
+            const auto first = out.str();
+            if (first.empty() || first.front() != '\r' || first.size() > size_t(columns) || first.find("50%") == std::string::npos) return false;
+            if (columns >= 80 && (first.find("1.00 / 2.00 GB") == std::string::npos || first.find("ETA 0:20") == std::string::npos)) return false;
+            live.weights(2000000000, 2000000000);
+            const auto done = out.str();
+            live.weights(2000000000, 2000000000);
+            if (done != out.str() || done.find("100%") == std::string::npos || done.find("Preparing model") == std::string::npos ||
+                done.find('\n') != std::string::npos) return false;
+            live.finish_weights();
+            if (out.str().find("Weights ready") == std::string::npos || out.str().find("2.00 GB") == std::string::npos) return false;
+        }
+        if (out.str().back() != '\n') return false;
+    }
+    std::ostringstream stopped;
+    {
+        cli::TransferLine line(stopped, 80);
+        line.weights(0, 100);
+    }
+    return stopped.str().back() == '\r';
+}
+
 int main() {
+    if (!progress_lines()) {
+        std::cerr << "terminal progress row lost width, completion or cleanup\n";
+        return 1;
+    }
     OutputBuffer output;
     auto* saved = std::cout.rdbuf(&output);
     emit_text("A\xc3");

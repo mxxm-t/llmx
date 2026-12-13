@@ -36,8 +36,9 @@
 #include "backends/vulkan/vulkan_backend.hpp"
 #endif
 #include "core/list.hpp"
+#include "cli/console.hpp"
 #include "backends/devices.hpp"
-#include "hub/pull.hpp"
+#include "cli/progress.hpp"
 #include "format/file_digest.hpp"
 #include "format/gguf.hpp"
 #include "format/raw_convert.hpp"
@@ -120,15 +121,111 @@ std::string nonempty_value(int argc, char** argv, int& i, const std::string& fla
     return value;
 }
 
-// Each short spelling with the long one it stands for; the parsers compare long_spelling(arg), so a pair is written only here.
-constexpr std::pair<std::string_view, std::string_view> kShortForms[] = {
-    {"-n", "--max-tokens"}, {"-tb", "--threads-batch"}, {"-c", "--ctx-size"}, {"-ctk", "--cache-type-k"}, {"-ctv", "--cache-type-v"}};
+enum class FlagScope { any, bench, non_bench };
 
-// The long spelling of the flag `arg` gives: the one a short form stands for, or `arg` itself.
-std::string_view long_spelling(std::string_view arg) {
-    for (const auto& [short_form, long_form] : kShortForms)
-        if (arg == short_form) return long_form;
-    return arg;
+struct OptionSpelling {
+    std::string_view long_form;
+    std::string_view short_form;
+    std::string_view legacy = {};
+    FlagScope scope = FlagScope::any;
+};
+
+// Parsing and help use the same spellings; only the token limit's -n depends on the command.
+constexpr OptionSpelling kOptionSpellings[] = {
+    {"--help", "-h"},
+    {"--version", "-V"},
+    {"--device", "-d"},
+    {"--dtype", "-dt"},
+    {"--yarn", "-y"},
+    {"--yarn-original-ctx", "-yoc"},
+    {"--layer-shares", "-ls"},
+    {"--tensor-width", "-tw"},
+    {"--threads", "-t"},
+    {"--threads-batch", "-tb"},
+    {"--ubatch", "-ub"},
+    {"--kv-tokens", "-kv"},
+    {"--cache-type-k", "-ctk"},
+    {"--cache-type-v", "-ctv"},
+    {"--n-cpu-moe", "-ncm"},
+    {"--cpu-moe", "-cm"},
+    {"--moe-stream-from", "-msf"},
+    {"--expert-cache", "-ec"},
+    {"--expert-profile", "-ep"},
+    {"--lookup-storage", "-lks"},
+    {"--load-mode", "-lm"},
+    {"--kernels", "-k"},
+    {"--numerics", "-num"},
+    {"--file", "-f"},
+    {"--chat", "-ch"},
+    {"--chat-template-file", "-ctf"},
+    {"--mmproj", "-mm"},
+    {"--image", "-im"},
+    {"--image-max-tokens", "-imt"},
+    {"--max-tokens", "-n", {}, FlagScope::non_bench},
+    {"--stop", "-st"},
+    {"--ignore-eos", "-ie"},
+    {"--system", "-sys"},
+    {"--verbose", "-v"},
+    {"--temp", "-te"},
+    {"--top-k", "-tk", "--topk"},
+    {"--top-p", "-tp", "--topp"},
+    {"--penalty", "-rp"},
+    {"--presence-penalty", "-pres"},
+    {"--frequency-penalty", "-fp"},
+    {"--min-p", "-mp"},
+    {"--seed", "-s"},
+    {"--drafter", "-dr"},
+    {"--draft-max", "-dm"},
+    {"--host", "-ho"},
+    {"--port", "-po"},
+    {"--api-key-file", "-akf"},
+    {"--no-auth", "-na"},
+    {"--ctx-size", "-c"},
+    {"--timing", "-tim"},
+    {"--max-seqs", "-ms"},
+    {"--max-queue", "-mq"},
+    {"--passes", "-pa"},
+    {"--host-cache-bytes", "-hcb"},
+    {"--disk-cache-bytes", "-dcb"},
+    {"--disk-cache-dir", "-dcd"},
+    {"--disk-cache-floor", "-dcf"},
+    {"--disk-cache-keep", "-dck"},
+    {"--disk-cache-max-age", "-dcma"},
+    {"--disk-cache-adopt", "-dca"},
+    {"--context-overflow", "-co"},
+    {"--state-checkpoints", "-sc"},
+    {"--revision", "-rev"},
+    {"--cache-dir", "-cd"},
+    {"--parallel", "-par"},
+    {"--chunks", "-ck"},
+    {"--per-token", "-pt"},
+    {"--top", "-top"},
+    {"--then-ids", "-ti"},
+    {"--last", "-l"},
+    {"--out", "-o"},
+    {"--prompt-tokens", "-p", "--p"},
+    {"--decode-tokens", "-n", "--n", FlagScope::bench},
+    {"--size", "-sz"},
+    {"--iters", "-i"},
+    {"--model", "-m"},
+    {"--repeats", "-r", "--r"},
+    {"--seqs", "-sq"},
+    {"--depth", "-dep"},
+    {"--profile", "-prof"},
+};
+
+const OptionSpelling* option_spelling(std::string_view arg, FlagScope scope = FlagScope::non_bench) {
+    for (const auto& option : kOptionSpellings) {
+        if (option.scope != FlagScope::any && option.scope != scope) continue;
+        if (arg == option.long_form || arg == option.short_form || (!option.legacy.empty() && arg == option.legacy))
+            return &option;
+    }
+    return nullptr;
+}
+
+std::string_view long_spelling(std::string_view arg, FlagScope scope = FlagScope::non_bench) {
+    const auto* option = option_spelling(arg, scope);
+    return option ? option->long_form : arg;
 }
 
 // The flags one command line gives, so a second value for a setting, in one spelling or two, is refused rather than overwriting the first.
@@ -136,9 +233,9 @@ class GivenFlags {
 public:
     // Records `arg` once its branch has read it, `took_value` when the branch read a value after it; an argument without a dash is no flag.
     // A setting the line gave before is a usage error, unless this is the same switch again, which changes nothing, or --stop, each of which adds a stop text.
-    void take(const std::string& arg, bool took_value) {
+    void take(const std::string& arg, std::string_view flag, bool took_value) {
         if (arg.empty() || arg[0] != '-') return;
-        const std::string_view name = setting(arg);
+        const std::string_view name = setting(flag);
         if (std::find(std::begin(kRepeated), std::end(kRepeated), name) != std::end(kRepeated)) return;
         for (const auto& [earlier_name, earlier] : given_) {
             if (earlier_name != name) continue;
@@ -158,8 +255,7 @@ private:
     // The flags each of which adds a value rather than setting one.
     static constexpr std::string_view kRepeated[] = {"--stop"};
     // --cpu-moe is --n-cpu-moe for every routed layer, so the two set one setting.
-    static std::string_view setting(std::string_view arg) {
-        const std::string_view flag = long_spelling(arg);
+    static std::string_view setting(std::string_view flag) {
         return flag == "--cpu-moe" ? "--n-cpu-moe" : flag;
     }
     std::vector<std::pair<std::string, std::string>> given_;   // each setting's flag and the spelling that gave it
@@ -335,25 +431,15 @@ std::string read_text_file(const std::string& path, const std::string& command) 
 int text_arg(int argc, char** argv) {
     if (argc < 4) throw UsageError("missing the model or the text");
     const std::string a = argv[3];
-    if (a != "--file" && a != "-f") return 4;
+    if (long_spelling(a) != "--file") return 4;
     if (argc < 5) throw UsageError(a + " needs a path");
     return 5;
 }
 
 // A file among the flags comes after the text, so it would be a second one.
-void no_second_text(const std::string& a) {
-    if (a == "--file" || a == "-f") throw UsageError(a + " goes right after the model, in place of the text");
+void no_second_text(const std::string& a, std::string_view flag) {
+    if (flag == "--file") throw UsageError(a + " goes right after the model, in place of the text");
 }
-
-bool stderr_terminal() {
-#if defined(_WIN32)
-    return _isatty(_fileno(stderr));
-#else
-    return isatty(fileno(stderr));
-#endif
-}
-
-bool show_progress(const ExecOptions& exec) { return exec.verbose || stderr_terminal(); }
 
 infer::ModelOptions model_options(const ExecOptions& exec) {
     infer::ModelOptions o;
@@ -390,27 +476,38 @@ void emit_text(const std::string& text) {
 // commands
 // ---------------------------------------------------------------------------
 
+// File type names come from storage metadata, including types whose kernels are not implemented.
+const char* type_name(uint32_t t) {
+    const quant::StorageType* qt = quant::storage_type(t);
+    return qt ? qt->name : "?";
+}
+
 // An unknown type name is a usage error, refused before any file is opened.
 int cmd_quantize(const std::string& json_path, const std::string& bin_path,
                  const std::string& out_path, const std::string& type_arg) {
     const std::optional<uint32_t> type = format::quant_type_of(type_arg);
     if (!type) throw UsageError("unknown quant type: " + type_arg + " (expected q8_0 or q4_0)");
     const size_t tensors = format::quantize_raw(json_path, bin_path, out_path, *type);
-    std::cout << "wrote " << out_path << " (" << tensors << " tensors, " << type_arg << ")\n";
+    cli::Console out(std::cout, cli::terminal_columns(stdout));
+    if (out) {
+        out.title("quantize");
+        out.field("Output", out_path);
+        out.field("Tensors", tensors);
+        out.field("Quantization", type_name(*type));
+    } else std::cout << "wrote " << out_path << " (" << tensors << " tensors, " << type_arg << ")\n";
     return 0;
 }
 
 int cmd_dequantize(const std::string& in_path, const std::string& out_json,
                    const std::string& out_bin) {
     format::dequantize_to_raw(in_path, out_json, out_bin);
-    std::cout << "wrote " << out_json << " and " << out_bin << "\n";
+    cli::Console out(std::cout, cli::terminal_columns(stdout));
+    if (out) {
+        out.title("dequantize");
+        out.field("Metadata", out_json);
+        out.field("Tensor data", out_bin);
+    } else std::cout << "wrote " << out_json << " and " << out_bin << "\n";
     return 0;
-}
-
-// File type names come from storage metadata, including types whose kernels are not implemented.
-const char* type_name(uint32_t t) {
-    const quant::StorageType* qt = quant::storage_type(t);
-    return qt ? qt->name : "?";
 }
 
 void dump_value(const gguf::MetaValue& v) {
@@ -441,15 +538,27 @@ void dump_value(const gguf::MetaValue& v) {
 
 int cmd_info(const std::string& in_path) {
     gguf::GGUFModel m = infer::read_model(in_path);
-    std::cout << "File: " << in_path << "\n";
-    std::cout << "Tensors: " << m.tensors.size() << "\n";
-    std::cout << "Metadata: " << m.kv.size() << " entries\n";
+    cli::Console out(std::cout, cli::terminal_columns(stdout));
+    if (out) {
+        out.title("info");
+        out.field("File", in_path);
+        out.field("Tensors", m.tensors.size());
+        out.section("Metadata (" + std::to_string(m.kv.size()) + " entries)");
+    } else {
+        std::cout << "File: " << in_path << "\n";
+        std::cout << "Tensors: " << m.tensors.size() << "\n";
+        std::cout << "Metadata: " << m.kv.size() << " entries\n";
+    }
     for (const auto& kv : m.kv) {
         std::cout << "  " << kv.first << " = ";
-        dump_value(kv.second);
+        const auto& v = kv.second;
+        if (out && v.vtype == gguf::V_ARRAY && v.arr.size() > 8) std::cout << "[" << v.arr.size() << " items]";
+        else if (out && v.vtype == gguf::V_STRING && (v.s.size() > 100 || v.s.find('\n') != std::string::npos)) std::cout << "[" << v.s.size() << " bytes of text]";
+        else dump_value(v);
         std::cout << "\n";
     }
-    std::cout << "Tensor list:\n";
+    if (out) out.section("Tensor list");
+    else std::cout << "Tensor list:\n";
     for (const auto& t : m.tensors) {
         std::cout << "  " << type_name(t.type) << " " << t.name << " shape=[";
         for (size_t d = 0; d < t.ne.size(); d++) {
@@ -548,10 +657,8 @@ infer::LookupStorage lookup_storage_arg(int argc, char** argv, int& i, const std
 }
 
 // The execution flags every model command takes, the "Execution options" of its help: reads argv[i] (and its value) into `exec` and returns true when it is one of them.
-// `batch_threads` adds --threads-batch (-tb), which only generate, chat and perplexity read.
-bool exec_flag(int argc, char** argv, int& i, ExecOptions& exec, bool batch_threads) {
-    const std::string a = argv[i];
-    const std::string_view f = long_spelling(a);
+// `batch_threads` adds --threads-batch for generate, chat, perplexity and route-profile.
+bool exec_flag(int argc, char** argv, int& i, const std::string& a, std::string_view f, ExecOptions& exec, bool batch_threads) {
     if (f == "--device") exec.device = flag_value(argc, argv, i, a);
     else if (f == "--layer-shares") { exec.layer_shares = nonempty_value(argc, argv, i, a, "a share for each device"); layer_shares(exec.layer_shares); }
     else if (f == "--tensor-width") exec.tensor_width = int_arg(argc, argv, i, a, 1);
@@ -707,9 +814,23 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
         request.fit_marks = decode_rows > 0;
     }
     infer::LoadReport shown;
+    const int columns = progress ? cli::terminal_columns(stderr) : 0;
+    cli::Console console(std::cerr, columns);
+    cli::TransferLine line(std::cerr, columns);
     if (progress) {
-        std::cerr << "Reading model metadata...\n";
-        shown = progress_bar();
+        if (console) {
+            console.field(shared.empty() ? "Model" : "Draft model", std::filesystem::u8path(path).filename().u8string());
+            shown = [&](const infer::LoadStep& step) {
+                const std::string_view phase = step.phase;
+                if (phase == "metadata") line.stage("Reading model metadata");
+                else if (phase == "fit") line.stage("Fitting model");
+                else if (phase == "allocate") line.stage("Allocating model");
+                else if (phase == "weights") line.weights(step.completed, step.total);
+            };
+        } else {
+            std::cerr << "Reading model metadata...\n";
+            shown = progress_bar();
+        }
     }
     // The bar and the caller's watch, where it has one, see each step.
     const infer::LoadReport report = !watch ? shown : [&](const infer::LoadStep& step) {
@@ -717,11 +838,36 @@ std::unique_ptr<infer::LoadedModel> open_model(const std::string& path, const Ex
         watch(step);
     };
     auto loaded = infer::load_model(path, std::move(backends), request, options, report, exec.load_mode, drafter_file, history);
-    std::cerr << loaded->dtype.describe() << loaded->model->rope_policy().describe() << loaded->model->stream_note();
+    if (console) {
+        line.finish_weights();
+        const auto& dtype = loaded->dtype;
+        const bool native = std::all_of(dtype.devices.begin(), dtype.devices.end(), [](const auto& device) { return device.how == "native"; });
+        console.field("Precision", std::string(dtype.requested_name()) + " -> " + backend::dtype_name(dtype.effective) +
+                                  " (model " + backend::dtype_name(dtype.declared) + ")");
+        for (const auto& device : dtype.devices) {
+            if (!native) {
+                std::string detail = device.name + " " + device.how + " (" + backend::dtype_name(device.effective) + ")";
+                if (!exec.verbose) detail += ": " + device.paths;
+                console.field(device.how == "native" ? "Precision" : "Precision warning", detail);
+            }
+            if (exec.verbose) console.field("Kernels", device.name + ": " + device.paths);
+        }
+    } else std::cerr << loaded->dtype.describe();
+    std::cerr << loaded->model->rope_policy().describe() << loaded->model->stream_note();
     if (loaded->replaced_template) std::cerr << "chat template: " << exec.chat_template_file << " replaces the template the model carries\n";
-    if (show_plan) std::cerr << loaded->plan << load_timing(loaded->times);
+    if (show_plan) {
+        std::cerr << loaded->plan;
+        if (!console || exec.verbose) std::cerr << load_timing(loaded->times);
+    }
     if (threads > 0) loaded->model->set_threads(threads);
-    if (shared.empty()) note_unused_threads(threads, exec.threads_batch, loaded->model->threads_available());
+    const int workers = loaded->model->threads_available();
+    // The server reports these in its startup summary. Batched bench also uses slots.
+    if (console && !exec.verbose && !watch) {
+        console.field("Device", exec.device);
+        if (workers) console.field("CPU workers", workers);
+        console.field("Load mode", infer::load_mode_name(loaded->times.mode));
+    }
+    if (shared.empty()) note_unused_threads(threads, exec.threads_batch, workers);
     return loaded;
 }
 
@@ -731,7 +877,9 @@ std::vector<float> prefill_turn(infer::Model& model, const ExecOptions& exec, co
                                 const std::function<void(double)>& prefilled = {}, size_t keep_at = 0, const std::vector<infer::MediaRun>& media = {}) {
     model.set_threads(exec.threads_batch > 0 ? exec.threads_batch : decode_threads);
     if (exec.verbose) std::cerr << "threads: prefill " << model.threads_available() << "\n";
-    if (progress) std::cerr << "Processing " << ids.size() << " prompt tokens...\n";
+    cli::Console console(std::cerr, progress ? cli::terminal_columns(stderr) : 0);
+    if (console) console.field("Prompt", std::to_string(ids.size()) + " tokens");
+    else if (progress) std::cerr << "Processing " << ids.size() << " prompt tokens...\n";
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<float> logits = model.prefill(ids, keep_at, media);
     model.set_threads(decode_threads);
@@ -739,7 +887,8 @@ std::vector<float> prefill_turn(infer::Model& model, const ExecOptions& exec, co
     if (prefilled) prefilled(ms);
     if (exec.verbose) std::cerr << "prefill: " << model.prefill_slices() << " slices\n";
     if (exec.verbose) std::cerr << "threads: decode " << model.threads_available() << "\n";
-    if (progress) std::cerr << "Generating...\n";
+    if (console) console.field("Decoding", "streaming reply");
+    else if (progress) std::cerr << "Generating...\n";
     return logits;
 }
 
@@ -976,7 +1125,10 @@ void show_reply(const infer::Model& model, const std::vector<uint32_t>& gen, con
 int cmd_generate(const std::string& model_path, const std::string& prompt, bool as_chat, const infer::Sampling& gp, const ExecOptions& exec,
                  Drafts& drafts, const Images& images = {}) {
     const std::vector<std::string> image_bytes = images.read("generate");
-    const bool progress = show_progress(exec);
+    cli::Console out(std::cout, cli::terminal_columns(stdout));
+    cli::Console status(std::cerr, cli::terminal_columns(stderr));
+    if (status) status.title("generate");
+    const bool progress = exec.verbose || bool(status);
     std::vector<uint32_t> text_ids;
     const auto history = prompt_history(prompt, as_chat, !image_bytes.empty(), (size_t)gp.max_tokens, text_ids);
     const auto loaded = open_model(model_path, exec, progress, exec.threads, drafts.logit_rows(), 0, exec.verbose, nullptr, 0, 0, false, 0, drafts.mark_rows(), drafts.embedded, drafts.file, {},
@@ -995,19 +1147,29 @@ int cmd_generate(const std::string& model_path, const std::string& prompt, bool 
     const std::vector<uint32_t>& ids = turn.ids;
     if (ids.empty()) throw std::runtime_error("generate: empty prompt");
 
-    const std::vector<float> logits = prefill_turn(model, exec, ids, decode_threads, progress, [&](double pp_ms) {
+    double pp_ms = 0;
+    const std::vector<float> logits = prefill_turn(model, exec, ids, decode_threads, progress, [&](double ms) {
+        pp_ms = ms;
+        if (status && ms > 0) status.field("Prompt rate", cli::decimal(1e3 * ids.size() / ms, 2) + " tok/s");
+        if (out) return;
         if (exec.verbose) std::cout << "prompt tokens: " << ids.size() << "\n";
         // Preserve fractional throughput for slow models.
         printf("pp: %zu tok, %.0f ms, %.2f tok/s\n", ids.size(), pp_ms, (double)ids.size() / (pp_ms / 1e3));
     }, 0, turn.runs);
+    if (out && status) std::cout << '\n';
     const auto t0 = std::chrono::steady_clock::now();
     const auto drafting = drafts.drafting(ids);
     if (drafting) drafting->images = model.image_rows();
     std::vector<uint32_t> gen = infer::generate(model, tok, gp, rng, logits, emit_text, drafting.get());
     std::cout << "\n";
     double tg_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-    printf("tg: %zu tok, %.0f ms, %.2f tok/s\n", gen.size(), tg_ms,
-           (double)gen.size() / (tg_ms / 1e3));
+    if (out) {
+        out.section("Timing");
+        out.table({"Phase", "Tokens", "Time (ms)", "Rate (tok/s)"},
+                  {{"Prompt", std::to_string(ids.size()), cli::decimal(pp_ms, 0), cli::decimal(1e3 * ids.size() / pp_ms, 2)},
+                   {"Generation", std::to_string(gen.size()), cli::decimal(tg_ms, 0), cli::decimal(1e3 * gen.size() / tg_ms, 2)}});
+    } else
+        printf("tg: %zu tok, %.0f ms, %.2f tok/s\n", gen.size(), tg_ms, (double)gen.size() / (tg_ms / 1e3));
     if (exec.verbose) {
         show_reply(model, gen, drafting.get());
         matrix_record(*loaded);
@@ -1027,12 +1189,12 @@ struct LogitsRun {
     infer::ImagePrompt turn;
 };
 // The --then-ids file is read and its ids counted before the load, which budgets them, and checked against the model's vocabulary after it.
-LogitsRun open_logits(const std::string& model_path, const std::string& text, bool as_chat, const ExecOptions& exec, const std::string& then_ids, const Images& images) {
+LogitsRun open_logits(const std::string& model_path, const std::string& text, bool as_chat, const ExecOptions& exec, const std::string& then_ids, const Images& images, bool progress) {
     const std::vector<std::string> image_bytes = images.read("logits");
     const std::string then_text = then_ids.empty() ? std::string() : read_text_file(then_ids, "logits");
     LogitsRun run;
     const auto history = prompt_history(text, as_chat, !image_bytes.empty(), token_ids(then_text, size_t(1) << 32).size(), run.turn.ids);
-    run.loaded = open_model(model_path, exec, false, exec.threads, 0, 0, exec.verbose, nullptr, 0, 0, false, 0, 0, false, {}, {}, std::nullopt, {},
+    run.loaded = open_model(model_path, exec, progress, exec.threads, 0, 0, exec.verbose, nullptr, 0, 0, false, 0, 0, false, {}, {}, std::nullopt, {},
                             false, history, image_bytes.empty() ? std::string() : images.mmproj, images.max_tokens);
     const infer::LoadedModel& loaded = *run.loaded;
     loaded.chat.refuse_image_text(text);
@@ -1046,7 +1208,9 @@ LogitsRun open_logits(const std::string& model_path, const std::string& text, bo
 // These logits support the external correctness gate in docs/ROADMAP.md #8.
 int cmd_logits(const std::string& model_path, const std::string& text, bool as_chat,
                int topn, const ExecOptions& exec, const std::string& then_ids = "", size_t last = 0, bool per_token = false, const Images& images = {}) {
-    const LogitsRun opened = open_logits(model_path, text, as_chat, exec, then_ids, images);
+    cli::Console status(std::cerr, cli::terminal_columns(stderr));
+    if (status) status.title("logits");
+    const LogitsRun opened = open_logits(model_path, text, as_chat, exec, then_ids, images, bool(status));
     infer::LoadedModel& loaded = *opened.loaded;
     infer::Model& model = *loaded.model;
     const infer::ImagePrompt& turn = opened.turn;
@@ -1080,14 +1244,17 @@ int cmd_logits(const std::string& model_path, const std::string& text, bool as_c
     }
     if (!last)
         for (const auto& t : top(lp)) printf("%u %.6f\n", t.id, lp[t.id]);
-    matrix_record(loaded);
+    if (!status || exec.verbose) matrix_record(loaded);
     return 0;
 }
 
 int cmd_perplexity(const std::string& model_path, const std::string& text,
                    const ExecOptions& exec, int context_size, int chunks, bool per_token) {
+    cli::Console out(std::cout, cli::terminal_columns(stdout));
+    cli::Console status(std::cerr, cli::terminal_columns(stderr));
+    if (status) status.title("perplexity");
     const int threads = exec.threads_batch > 0 ? exec.threads_batch : exec.threads;   // main refuses --threads-batch with --per-token
-    const auto loaded = open_model(model_path, exec, false, threads, 0, 0, exec.verbose);
+    const auto loaded = open_model(model_path, exec, bool(status), threads, 0, 0, exec.verbose);
     bpe::Tokenizer& tok = *loaded->tok;
     infer::Model& model = *loaded->model;
     show_pass_threads(exec, per_token, model);
@@ -1095,19 +1262,29 @@ int cmd_perplexity(const std::string& model_path, const std::string& text,
     loaded->chat.refuse_image_text(text);
     std::vector<uint32_t> ids = tok.encode(text);
     const auto result = infer::perplexity(model, ids, context_size, chunks, per_token);
+    if (out && exec.verbose) out.section("Scoring windows");
     if (exec.verbose)
         for (size_t w = 0; w < result.windows.size(); ++w)
             printf("chunk %zu: scored %zu, mean NLL %.9f\n", w + 1, result.windows[w].scored, result.windows[w].nll / (double)result.windows[w].scored);
     double mean_nll = result.mean_nll();
     double ppl = std::exp(mean_nll);
-    std::cout << "tokens: " << ids.size() << "\n";
-    std::cout << "used tokens: " << result.used_tokens << "\n";
-    std::cout << "scored tokens: " << result.scored_tokens << "\n";
-    std::cout << "chunks: " << result.windows.size() << "\n";
-    std::cout << "context size: " << result.context << "\n";
-    printf("mean NLL: %.9f\n", mean_nll);
-    std::cout << "perplexity: " << ppl << "\n";
-    matrix_record(*loaded);
+    if (out) {
+        out.section("Perplexity result");
+        out.field("Perplexity", ppl);
+        out.field("Mean NLL", cli::decimal(mean_nll, 9));
+        out.field("Tokens", std::to_string(result.scored_tokens) + " scored, " + std::to_string(result.used_tokens) + " used, " + std::to_string(ids.size()) + " input");
+        out.field("Windows", result.windows.size());
+        out.field("Window size", std::to_string(result.context) + " tokens");
+    } else {
+        std::cout << "tokens: " << ids.size() << "\n";
+        std::cout << "used tokens: " << result.used_tokens << "\n";
+        std::cout << "scored tokens: " << result.scored_tokens << "\n";
+        std::cout << "chunks: " << result.windows.size() << "\n";
+        std::cout << "context size: " << result.context << "\n";
+        printf("mean NLL: %.9f\n", mean_nll);
+        std::cout << "perplexity: " << ppl << "\n";
+    }
+    if (!status || exec.verbose) matrix_record(*loaded);
     return 0;
 }
 
@@ -1115,7 +1292,10 @@ int cmd_perplexity(const std::string& model_path, const std::string& text,
 int cmd_route_profile(const std::string& model_path, const std::string& text, ExecOptions exec, int context_size, const std::string& out) {
     infer::RouteCounter counter;
     exec.routes = counter.hook();
-    const auto loaded = open_model(model_path, exec, false, exec.threads_batch > 0 ? exec.threads_batch : exec.threads, 0, 0, exec.verbose);
+    cli::Console console(std::cout, cli::terminal_columns(stdout));
+    cli::Console status(std::cerr, cli::terminal_columns(stderr));
+    if (status) status.title("route-profile");
+    const auto loaded = open_model(model_path, exec, bool(status), exec.threads_batch > 0 ? exec.threads_batch : exec.threads, 0, 0, exec.verbose);
     const std::vector<uint32_t> ids = loaded->tok->encode(text);
     if (ids.empty()) throw std::runtime_error("route-profile: the text has no tokens");
     const size_t window = std::min<size_t>(context_size > 0 ? (size_t)context_size : infer::kRouteWindow, (size_t)loaded->model->context_length());
@@ -1125,17 +1305,31 @@ int cmd_route_profile(const std::string& model_path, const std::string& text, Ex
     const infer::RouteProfile profile = counter.profile(loaded->routes, digest.hex());
     const std::string path = out.empty() ? model_path + ".routes" : out;
     infer::write_route_profile(path, profile);
-    std::cout << "routed layers: " << profile.counts.size() << "\n";
-    std::cout << "experts a layer: " << profile.experts << "\n";
-    std::cout << "picks a token: " << profile.picks << "\n";
-    std::cout << "tokens: " << profile.tokens << "\n";
-    std::cout << "routers: " << profile.routers << "\n";
-    std::cout << "profile: " << path << "\n";
+    if (console) {
+        console.section("Routing profile");
+        console.field("Output", path);
+        console.field("Tokens", profile.tokens);
+        console.field("Routed layers", profile.counts.size());
+        console.field("Experts/layer", profile.experts);
+        console.field("Picks / token", profile.picks);
+        console.field("Routers", profile.routers);
+    } else {
+        std::cout << "routed layers: " << profile.counts.size() << "\n";
+        std::cout << "experts a layer: " << profile.experts << "\n";
+        std::cout << "picks a token: " << profile.picks << "\n";
+        std::cout << "tokens: " << profile.tokens << "\n";
+        std::cout << "routers: " << profile.routers << "\n";
+        std::cout << "profile: " << path << "\n";
+    }
     return 0;
 }
 
 int cmd_chat(const std::string& model_path, const std::string& system, const infer::Sampling& gp, const ExecOptions& exec, Drafts& drafts) {
-    const bool progress = show_progress(exec);
+    cli::Console status(std::cerr, cli::terminal_columns(stderr));
+    cli::Console out(std::cout, cli::terminal_columns(stdout));
+    const bool interactive = out && cli::terminal_columns(stdin) > 0;
+    if (status) status.title("chat");
+    const bool progress = exec.verbose || bool(status);
     // A model that keeps a state keeps it where the next turn will begin, and two slots let a turn's checkpoint take over from the last one's.
     const auto loaded = open_model(model_path, exec, progress, exec.threads, drafts.logit_rows(), 0, exec.verbose, nullptr, 0, 0, false, 2, drafts.mark_rows(), drafts.embedded, drafts.file, {},
                                    std::nullopt, {}, true);
@@ -1153,9 +1347,12 @@ int cmd_chat(const std::string& model_path, const std::string& system, const inf
     std::vector<uint32_t> cached_ids;
     size_t kept_extent = 0;   // the length of the prompt whose rows the model's checkpoint holds
 
-    std::cout << "Chat ready (type your message; Ctrl+C to quit)\n" << std::flush;
+    if (interactive) out.section("Chat ready. Enter a message, or press Ctrl+C to quit.");
+    else std::cout << "Chat ready (type your message; Ctrl+C to quit)\n" << std::flush;
     std::string line;
-    while (std::getline(std::cin, line)) {
+    for (;;) {
+        if (interactive) std::cout << "\nYou> " << std::flush;
+        if (!std::getline(std::cin, line)) break;
         messages.push_back({ "user", line, std::nullopt });
 
         std::string gen = format.render(messages, true);
@@ -1181,10 +1378,13 @@ int cmd_chat(const std::string& model_path, const std::string& system, const inf
             if (keep_at <= cached_ids.size()) keep_at = 0;
             else kept_extent = gen_ids.size();
         }
+        if (interactive && status && !exec.verbose)
+            status.field("Processing", std::to_string(gen_ids.size() - cached_ids.size()) + " new prompt tokens");
         const std::vector<float> logits = prefill_turn(model, exec, std::vector<uint32_t>(gen_ids.begin() + cached_ids.size(), gen_ids.end()),
-                                                       decode_threads, progress, {}, keep_at);
+                                                       decode_threads, progress && (!interactive || exec.verbose), {}, keep_at);
         cached_ids = std::move(gen_ids);
         const auto drafting = drafts.drafting(cached_ids);
+        if (interactive) std::cout << "Assistant> " << std::flush;
         std::vector<uint32_t> reply = infer::generate(model, tok, gp, rng, logits, emit_text, drafting.get());
         std::cout << "\n" << std::flush;
         // The token a reply ends on, a stop match's or the limit's, is returned without being fed.
@@ -1224,10 +1424,17 @@ StepTimes time_steps(infer::Model& model, int prefill, int decode, int vocab, co
 int cmd_bench(int size, int iters, int threads, int prefill, int decode,
               const std::string& device) {
     // The hot paths are one backend's; with several devices listed, the first one's.
-    auto b = backend::make_backend(backend::device_specs(device).front());
+    const std::string spec = backend::device_specs(device).front();
+    auto b = backend::make_backend(spec);
     if (threads > 0) b->set_threads(threads);
     note_unused_threads(threads, 0, b->threads_available());
-    std::cout << "bench: threads " << b->threads_available() << "\n";
+    cli::Console out(std::cout, cli::terminal_columns(stdout));
+    if (out) {
+        out.title("bench");
+        out.field("Device", spec);
+        if (b->threads_available()) out.field("CPU workers", b->threads_available());
+        out.field("Kernel repeats", iters);
+    } else std::cout << "bench: threads " << b->threads_available() << "\n";
 
     // Square matmul: mat is [nin, nout] = [size, size], x the input of length nin and out the result of length nout, nout rows of nin/32 blocks.
     const size_t nblocks = (size_t)size / quant::Q8_0_BLOCK;
@@ -1273,9 +1480,17 @@ int cmd_bench(int size, int iters, int threads, int prefill, int decode,
     double rp_ms = std::chrono::duration<double, std::milli>(clock::now() - t0).count() / iters;
 
     double mm_gflops = 2.0 * (double)size * (double)size / (mm_ms * 1e6);
-    printf("bench: matmul %dx%d  %8.3f ms  %8.2f GFLOPS\n", size, size, mm_ms, mm_gflops);
-    printf("bench: rms_norm n=%d  %8.3f ms\n", size, rn_ms);
-    printf("bench: norm_rope n=%d  %8.3f ms\n", size, rp_ms);
+    if (out) {
+        const auto n = std::to_string(size);
+        out.section("Synthetic kernels");
+        out.table({"Kernel", "Size", "Time (ms)", "GFLOPS"},
+                  {{"Matmul (Q8_0)", n + "x" + n, cli::decimal(mm_ms, 3), cli::decimal(mm_gflops, 2)},
+                   {"RMSNorm", n, cli::decimal(rn_ms, 3), "-"}, {"Norm + RoPE", n, cli::decimal(rp_ms, 3), "-"}});
+    } else {
+        printf("bench: matmul %dx%d  %8.3f ms  %8.2f GFLOPS\n", size, size, mm_ms, mm_gflops);
+        printf("bench: rms_norm n=%d  %8.3f ms\n", size, rn_ms);
+        printf("bench: norm_rope n=%d  %8.3f ms\n", size, rp_ms);
+    }
 
     // End-to-end TPS on a small synthetic model (2 layers, 256 embd).
     {
@@ -1288,8 +1503,15 @@ int cmd_bench(int size, int iters, int threads, int prefill, int decode,
         const double pre_ms = st.prefill_ms, dec_ms = st.decode_ms;
         const double pre_tps = (double)P / (pre_ms / 1e3), dec_tps = (double)G / (dec_ms / 1e3);
 
-        printf("bench: prefill %3d tok  %8.3f ms  %8.1f tok/s\n", P, pre_ms, pre_tps);
-        printf("bench: decode  %3d tok  %8.3f ms  %8.1f tok/s\n", G, dec_ms, dec_tps);
+        if (out) {
+            out.section("Synthetic model (one token per step)");
+            out.table({"Phase", "Tokens", "Time (ms)", "Rate (tok/s)"},
+                      {{"Prompt", std::to_string(P), cli::decimal(pre_ms, 3), cli::decimal(pre_tps, 1)},
+                       {"Decode", std::to_string(G), cli::decimal(dec_ms, 3), cli::decimal(dec_tps, 1)}});
+        } else {
+            printf("bench: prefill %3d tok  %8.3f ms  %8.1f tok/s\n", P, pre_ms, pre_tps);
+            printf("bench: decode  %3d tok  %8.3f ms  %8.1f tok/s\n", G, dec_ms, dec_tps);
+        }
     }
     return 0;
 }
@@ -1324,6 +1546,16 @@ double batched_tg(infer::Model& model, const std::vector<uint32_t>& prompt, cons
 // `text` is a file whose tokens give the depth's history and then the prompt, the next `P` or with `P` 0 the rest, and the kernel views after the reply run fixed ids (pp-synthetic, tg-forced, rollback, draft-phase).
 int cmd_bench_model(const std::string& path, const std::string& text, const ExecOptions& exec, int P, int G, int R, bool profile, int seqs, int D, Drafts& drafts) {
     const bool from_text = !text.empty();
+    cli::Console out(std::cout, cli::terminal_columns(stdout));
+    cli::Console status(std::cerr, cli::terminal_columns(stderr));
+    if (out) {
+        out.title("bench");
+        if (!status) out.field("Model", std::filesystem::u8path(path).filename().u8string());
+        if (!status || exec.verbose) out.field("Device", exec.device);
+        out.field("Input", from_text ? text : "fixed token IDs");
+        if (seqs > 1) out.field("Sequences", seqs);
+        std::cout << std::flush;
+    }
     std::vector<uint32_t> ids;   // the text's tokens
     auto take_text = [&](const infer::LoadedModel& l) {
         ids = l.tok->encode(read_text_file(text, "bench"));
@@ -1351,11 +1583,11 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
         const size_t slots = n_devices > 1 ? n_devices + 1 : 1;
         const size_t kept = slots == 1 ? 2 : slots;
         const size_t logit_rows = server::logit_rows(kept, server::Scheduler::logits_a_pass((size_t)seqs, drafts.mark_rows() ? drafts.mark_rows() - 1 : 0)).size;
-        loaded = open_model(path, exec, false, exec.threads, logit_rows, (size_t)seqs, true, profile ? &devices : nullptr, 0, slots, false, 0,
+        loaded = open_model(path, exec, bool(status), exec.threads, logit_rows, (size_t)seqs, true, profile ? &devices : nullptr, 0, slots, false, 0,
                             drafts.mark_rows(), drafts.embedded, drafts.file, {}, std::nullopt, {}, true, history_budget);
     } else {
         // Opened as generate opens it, its history the depth, the prompt and the reply.
-        loaded = open_model(path, exec, false, exec.threads, drafts.logit_rows(), 0, true, profile ? &devices : nullptr, 0, 0, false, 0, drafts.mark_rows(), drafts.embedded, drafts.file, {},
+        loaded = open_model(path, exec, bool(status), exec.threads, drafts.logit_rows(), 0, true, profile ? &devices : nullptr, 0, 0, false, 0, drafts.mark_rows(), drafts.embedded, drafts.file, {},
                             std::nullopt, {}, true, history_budget);
     }
     if (from_text && ids.empty()) take_text(*loaded);
@@ -1400,7 +1632,10 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
         const infer::Model::Ahead ahead = model.ahead_passes();
         if (seqs > 1) {
             model.reset();
-            server::Scheduler sched(model, tok, (size_t)seqs, (size_t)seqs, 0, false, 0, drafts.proposer.get(), drafts.draft_max);
+            // The benchmark reports the batch. Keep individual request records for verbose and redirected logs.
+            const auto quiet_batch = +[](const server::Scheduler::Completion&) noexcept {};
+            server::Scheduler sched(model, tok, (size_t)seqs, (size_t)seqs, 0, false, 0, drafts.proposer.get(), drafts.draft_max,
+                                    true, {}, 0, {}, status && !exec.verbose ? quiet_batch : nullptr);
             struct Stop {
                 server::Scheduler& s;
                 std::thread t;
@@ -1481,14 +1716,19 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
         }
         return batched_tg(model, prompt, gen, seqs, start);
     };
-    auto report = [&](const std::string& what, int n, const std::vector<double>& v, int depth) {
+    std::vector<cli::Console::Row> results;
+    auto report = [&](const std::string& what, const char* label, int n, const std::vector<double>& v, int depth) {
         double mean = 0, var = 0;
         for (double x : v) mean += x;
         mean /= (double)v.size();
         for (double x : v) var += (x - mean) * (x - mean);
         const double sd = v.size() > 1 ? std::sqrt(var / (double)(v.size() - 1)) : 0.0;
-        const std::string at = depth > 0 ? " @ d" + std::to_string(depth) : "";
-        printf("bench: %s%d%s  %8.2f +- %.2f tok/s  (%zu runs)\n", what.c_str(), n, at.c_str(), mean, sd, v.size());
+        if (out) {
+            results.push_back({label, std::to_string(n), std::to_string(depth), std::to_string(v.size()), cli::decimal(mean, 2), cli::decimal(sd, 2)});
+        } else {
+            const std::string at = depth > 0 ? " @ d" + std::to_string(depth) : "";
+            printf("bench: %s%d%s  %8.2f +- %.2f tok/s  (%zu runs)\n", what.c_str(), n, at.c_str(), mean, sd, v.size());
+        }
     };
     auto quantile = [](std::vector<double> v, double q) {
         std::sort(v.begin(), v.end());
@@ -1521,22 +1761,25 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
         slices += (r ? ", " : "") + std::to_string(model.prefill_slices()) + rate;
     }
     for (int r = 0; replies && r < R; r++) {
+        if (out && exec.verbose && r + 1 == R) out.section("Reply diagnostics");
         tgv.push_back(reply(exec.verbose && r + 1 == R));
         runs(tg_runs);
     }
     const std::string pp_what = from_text ? "pp" : "pp-synthetic";
-    report(pp_what, P, ppv, D);
-    printf("bench: %s%d slices %s\n", pp_what.c_str(), P, slices.c_str());
-    if (exec.verbose) printf("bench: %s%d runs launched/built %s\n", pp_what.c_str(), P, pp_runs.c_str());
+    report(pp_what, from_text ? "Prompt" : "Prompt (fixed IDs)", P, ppv, D);
+    if (!out) {
+        printf("bench: %s%d slices %s\n", pp_what.c_str(), P, slices.c_str());
+        if (exec.verbose) printf("bench: %s%d runs launched/built %s\n", pp_what.c_str(), P, pp_runs.c_str());
+    }
     const std::string tg_what = seqs > 1 ? "x" + std::to_string(seqs) + " tg" : "tg";
     if (replies) {
-        report(tg_what, G, tgv, D + P);
-        if (exec.verbose) printf("bench: %s%d runs launched/built %s\n", tg_what.c_str(), G, tg_runs.c_str());
-    } else
+        report(tg_what, seqs > 1 ? "Batched generation" : "Generation", G, tgv, D + P);
+        if (!out && exec.verbose) printf("bench: %s%d runs launched/built %s\n", tg_what.c_str(), G, tg_runs.c_str());
+    } else if (!out)
         printf("bench: %s skipped: the depth, the prompt and %d generated tokens reach %d tokens, past the context of %d\n", tg_what.c_str(), G, D + P + G, model.context_length());
-    show_lookup_storage(model, "bench: ");
-    matrix_record(*loaded);
-    printf("bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed\n");
+    if (!out || exec.verbose) show_lookup_storage(model, "bench: ");
+    if (!status || exec.verbose) matrix_record(*loaded);
+    if (!out) printf("bench: pp-synthetic, tg-forced and draft-phase run fixed ids, not a text: kernel views, not a model speed\n");
     tg_forced({});
     runs(untimed);
     for (int r = 0; r < R; r++) {
@@ -1544,10 +1787,25 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
         runs(forced_runs);
     }
     const std::string forced_what = seqs > 1 ? "x" + std::to_string(seqs) + " tg-forced-batched" : "tg-forced";
-    report(forced_what, G, forced, seqs > 1 ? 0 : D);
-    if (exec.verbose) printf("bench: %s%d runs launched/built %s\n", forced_what.c_str(), G, forced_runs.c_str());
+    report(forced_what, seqs > 1 ? "Batched decode (fixed IDs)" : "Decode (fixed IDs)", G, forced, seqs > 1 ? (out ? P : 0) : D);
+    if (out) {
+        out.section("Throughput");
+        out.table({"Phase", "Tokens", "History", "Runs", "Mean (tok/s)", "Std dev"}, results);
+        out.field("Fixed IDs", "Measure kernel throughput with a fixed token sequence");
+        if (seqs > 1) out.field("Batched decode", "Tokens per sequence, rate across all sequences");
+        if (!replies) out.field("Generation", "Skipped: " + std::to_string(D + P + G) + " tokens exceed the context of " + std::to_string(model.context_length()));
+        out.section("Prompt repetitions");
+        out.field("Slices, tok/s", slices);
+        if (exec.verbose) {
+            out.section("Graph runs launched/built");
+            out.field("Prompt", pp_runs);
+            if (replies) out.field("Generation", tg_runs);
+            out.field("Fixed decode", forced_runs);
+        }
+    } else if (exec.verbose) printf("bench: %s%d runs launched/built %s\n", forced_what.c_str(), G, forced_runs.c_str());
     // The rollback and the draft phases time a drafter's rows in the model's own passes, which lookup and a draft model do not run.
     const bool embedded = drafts.embedded && seqs <= 1;
+    if (out && (embedded || (drafts.proposer && seqs <= 1))) out.section("Draft timings");
     if (drafts.proposer && !embedded && seqs <= 1)
         printf("bench: rollback and draft-phase skipped: they time an embedded drafter's or MTP blocks' rows in the model's passes, not lookup or a draft model\n");
     // With the drafter, a round's rollback (docs/SPECULATIVE.md, section 7): after a mark and a verify of `rows` tokens, each retract keeping some rows and the decode step after it are timed up to the step's logits.
@@ -1671,6 +1929,7 @@ int cmd_bench_model(const std::string& path, const std::string& text, const Exec
         }
     }
     if (profile) {
+        if (out) out.section("Prompt and decode device profile");
         // Each stage's recordings over a run: how often one started, and the host's time in each, its wait for the residual's sender and its write into the stage's device apart (Model::StageTime).
         auto print_stages = [&](const std::string& what) {
             const auto times = model.stage_times();
@@ -1759,7 +2018,13 @@ int cmd_serve(const std::string& model_path, const server::Config& cfg, const Ex
     if (!std::filesystem::exists(std::filesystem::u8path(model_path))) throw std::runtime_error("cannot open file: " + model_path);
     // The server listens before it loads, so /v1/health tells how its start goes (docs/SERVER.md, Startup).
     http::Listener listener(cfg.host, cfg.port);
-    if (auth.open()) std::cerr << "server: no authentication: every client that reaches " << cfg.host << ":" << listener.port() << " may use it\n";
+    cli::Console status(std::cerr, cli::terminal_columns(stderr));
+    if (status) {
+        status.title("serve");
+        status.field("Listening", "http://" + cfg.host + ":" + std::to_string(listener.port()));
+        if (auth.open()) status.field("Warning", "No authentication. Any connected client may use the server.");
+        else status.field("Authentication", "API key required");
+    } else if (auth.open()) std::cerr << "server: no authentication: every client that reaches " << cfg.host << ":" << listener.port() << " may use it\n";
     server::Startup startup(std::filesystem::u8path(model_path).filename().u8string());
     server::Front front(listener, startup, server::connection_limit(cfg), auth);
     try {
@@ -1822,7 +2087,32 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
     startup.begin("ready");
     // A split's plan, what each device was given, so a lopsided placement shows in the log.
     std::cerr << loaded->plan;
-    std::cerr << "serving " << c.model_name << " on http://" << c.host << ":" << front.listener().port()
+    const auto [kv_k, kv_v] = model.cache_types();
+    const std::string cache_types = std::string(backend::kv_type_name(kv_k)) + "/" + backend::kv_type_name(kv_v);
+    const int threads = model.threads_available();
+    cli::Console status(std::cerr, cli::terminal_columns(stderr));
+    if (status) {
+        status.section("Server configuration");
+        status.field("Device", exec.device);
+        if (threads) status.field("CPU workers", threads);
+        status.field("Load mode", c.load_mode);
+        status.field("Context", std::to_string(limit) + " tokens per request");
+        status.field("KV cache", std::to_string(model.kv_tokens_total()) + " tokens shared, " + cache_types);
+        status.field("KV sizing", exec.kv_tokens > 0 ? "Requested with --kv-tokens" :
+                     !loaded->kv_kept_context.empty() ? "Model context default" : "Fits available device memory");
+        status.field("Active limit", std::to_string(c.max_seqs) + (c.max_seqs == 1 ? " sequence" : " sequences"));
+        status.field("Queue limit", std::to_string(c.max_queue) + (c.max_queue == 1 ? " request" : " requests"));
+        status.field("Host cache", std::to_string(*c.host_cache_bytes >> 20) + " MiB for evicted prefixes");
+        if (rows) status.field("Lookup tables", std::to_string(rows >> 20) + " MiB of hot rows in host memory");
+        if (model.keeps_state()) {
+            std::string checkpoints = std::to_string(model.checkpoint_slots());
+            if (loaded->checkpoint_kv_tokens) checkpoints += " using " + std::to_string(loaded->checkpoint_kv_tokens) + " KV tokens";
+            status.field("Checkpoints", checkpoints);
+        }
+        if (!drafts.sources.empty()) status.field("Drafting", join_sources(drafts.sources));
+        if (vision) status.field("Image limit", std::to_string(vision->encoder->architecture().max_tokens(vision->params)) + " tokens");
+    } else {
+        std::cerr << "serving " << c.model_name << " on http://" << c.host << ":" << front.listener().port()
               << " (device " << exec.device << ", up to " << c.max_seqs << " sequences over "
               << model.kv_tokens_total() << " KV tokens, a request holding up to " << limit << " tokens"
               << (model.keeps_state() ? ", " + std::to_string(model.checkpoint_slots()) + " state checkpoints" : std::string())
@@ -1832,18 +2122,70 @@ void serve_loaded(const std::string& model_path, const server::Config& cfg, cons
               << ", " << (*c.host_cache_bytes >> 20) << " MiB of host memory for evicted prefixes"
               << (rows ? " and " + std::to_string(rows >> 20) + " MiB for the lookup tables' hot rows" : std::string())
               << ", queue of " << c.max_queue << ")\n";
-    // The settings that leave no other trace in a reply: the cache types, the CPU's workers and how the weights were read, as /v1/health's server object gives them.
-    const auto [kv_k, kv_v] = model.cache_types();
-    const int threads = model.threads_available();
-    std::cerr << "server: KV cache " << backend::kv_type_name(kv_k) << "/" << backend::kv_type_name(kv_v) << ", "
-              << (threads ? std::to_string(threads) + " CPU threads" : std::string("no layer on the CPU")) << ", load mode " << c.load_mode << "\n";
-    if (!loaded->kv_kept_context.empty()) std::cerr << "server: the KV pool is the model's context, without --kv-tokens: " << loaded->kv_kept_context << "\n";
-    if (limit < (c.ctx_size ? c.ctx_size : (size_t)model.context_length()))
-        std::cerr << "server: a request holds at most the pool's " << limit << " tokens, fewer than the " << (c.ctx_size ? "--ctx-size" : "model's context") << " of "
-                  << (c.ctx_size ? c.ctx_size : (size_t)model.context_length()) << "\n";
-    if (const std::string why = server::no_turns(model, *c.host_cache_bytes, host_given, limit); !why.empty())
-        std::cerr << "server: " << why << "\n";
-    server::serve(model, tok, loaded->chat, c, front);
+        std::cerr << "server: KV cache " << cache_types << ", "
+                  << (threads ? std::to_string(threads) + " CPU threads" : std::string("no layer on the CPU")) << ", load mode " << c.load_mode << "\n";
+    }
+    const size_t requested_context = c.ctx_size ? c.ctx_size : (size_t)model.context_length();
+    if (!status && !loaded->kv_kept_context.empty())
+        std::cerr << "server: the KV pool is the model's context, without --kv-tokens: " << loaded->kv_kept_context << "\n";
+    if (limit < requested_context) {
+        if (status) status.field("Context limit", "The KV pool caps requests below " + std::to_string(requested_context) + " tokens");
+        else std::cerr << "server: a request holds at most the pool's " << limit << " tokens, fewer than the " << (c.ctx_size ? "--ctx-size" : "model's context") << " of "
+                       << requested_context << "\n";
+    }
+    if (const std::string why = server::no_turns(model, *c.host_cache_bytes, host_given, limit); !why.empty()) {
+        if (status) status.field("Cache warning", why);
+        else std::cerr << "server: " << why << "\n";
+    }
+    auto ready = +[](size_t passes, size_t stages, size_t samplers) noexcept {
+        std::fprintf(stderr, "  Pass limit      %zu over %zu stage%s\n  Sampling        %zu worker thread%s\n\nReady for requests\n",
+                     passes, stages, stages == 1 ? "" : "s", samplers, samplers == 1 ? "" : "s");
+    };
+    auto completed = +[](const server::Scheduler::Completion& request) noexcept {
+        char first[48] = "no first token", rate[40] = "";
+        if (request.first_token) std::snprintf(first, sizeof first, "%.0f ms to first token", request.timing.first_token_ms());
+        if (request.generated > 1 && request.timing.predicted_ms > 0)
+            std::snprintf(rate, sizeof rate, "\n  %.1f tok/s decode", request.timing.predicted_per_second(request.generated));
+        char error[512];
+        size_t length = 0;
+        while (length < sizeof(error) - 4 && request.error[length]) {
+            const auto c = static_cast<unsigned char>(request.error[length]);
+            error[length++] = c < 32 || c == 127 ? ' ' : static_cast<char>(c);
+        }
+        if (request.error[length]) std::memcpy(error + length, "...", 4);
+        else error[length] = '\0';
+        const auto passes = request.details.passes();
+        const auto restore = request.details.restore();
+        const auto& timing = request.timing;
+        char drafts[112] = "", stalled[64] = "", paused[144] = "", late[72] = "", costs[640] = "";
+        if (passes.drafted || passes.verifies)
+            std::snprintf(drafts, sizeof drafts, "  %llu drafted, %llu kept, %llu verification%s\n",
+                          (unsigned long long)passes.drafted, (unsigned long long)passes.kept, (unsigned long long)passes.verifies, passes.verifies == 1 ? "" : "s");
+        if (request.stalls)
+            std::snprintf(stalled, sizeof stalled, "  Missed passes: %zu\n", request.stalls);
+        if (request.pauses)
+            std::snprintf(paused, sizeof paused, "  Pauses: %zu, %zu taken back, %zu tokens recomputed\n",
+                          request.pauses, request.taken_back, request.recomputed);
+        if (const size_t tokens = request.details.restore_late())
+            std::snprintf(late, sizeof late, "  Late read: %zu tokens\n", tokens);
+        if (restore.restores || restore.waits)
+            std::snprintf(costs, sizeof costs,
+                          "  Cache: %zu tokens restored from %s (%.1f MiB)\n"
+                          "  Restores %zu, waits %zu, timeouts %zu, failures %zu\n"
+                          "  Queue (ms): %.0f wait, %.0f hold, %.0f enqueue, %.0f other\n"
+                          "  Prompt (ms): %.0f first pass, %.0f other\n"
+                          "  Overlap (ms): %.0f read, %.0f slabs, %.0f copies\n"
+                          "  After first token: %.0f ms\n",
+                          restore.tokens, restore.kind, (double)restore.bytes / (1 << 20), restore.restores, restore.waits, restore.timeouts, restore.failed,
+                          restore.wait_ms, restore.hold_ms, restore.enqueue_ms, timing.queued_ms - restore.wait_ms - restore.hold_ms - restore.enqueue_ms,
+                          restore.first_pass_ms, timing.prompt_ms - restore.first_pass_ms, restore.read_ms, restore.slabs_ms, restore.copies_ms, restore.after_first_ms);
+        std::fprintf(stderr, "\nRequest #%llu (%s)\n  %zu prompt, %zu reused, %zu generated\n  %.0f ms queued, %s%s\n"
+                     "  %.0f ms preparing, %llu step%s, %.2f ms per pass\n%s%s%s%s%s%s%s%s",
+                     (unsigned long long)request.id, request.reason, request.prompt, request.reused, request.generated,
+                     timing.queued_ms, first, rate, timing.prepared_ms, (unsigned long long)passes.steps, passes.steps == 1 ? "" : "s", passes.mean_ms(timing),
+                     drafts, stalled, paused, late, costs, *error ? "  Error: " : "", error, *error ? "\n" : "");
+    };
+    server::serve(model, tok, loaded->chat, c, front, status ? ready : nullptr, status ? completed : nullptr);
 }
 
 // Writes the overview, or `command`'s page, to `out`; false when there is no such command.
@@ -1853,20 +2195,54 @@ bool print_usage(const std::string& command, std::ostream& out) {
         command != "quantize" && command != "dequantize" && command != "tokenize" &&
         command != "detokenize" && command != "logits" && command != "perplexity" && command != "route-profile" &&
         command != "bench") return false;
+    const FlagScope scope = command == "bench" ? FlagScope::bench : FlagScope::non_bench;
+    const auto option_label = [scope](std::string_view flag, std::string_view value = {}) {
+        const auto* option = option_spelling(flag, scope);
+        std::string label;
+        if (option) {
+            label = option->short_form;
+            label += ", ";
+        }
+        label += flag;
+        label += value;
+        if (option && !option->legacy.empty()) {
+            label += ", ";
+            label += option->legacy;
+        }
+        return label;
+    };
     std::ostringstream page;
     auto write_page = [&] {
         std::istringstream input(page.str());
         std::vector<std::string> lines;
         std::string line;
-        while (std::getline(input, line)) lines.push_back(std::move(line));
+        std::size_t description_column = 0;
+        while (std::getline(input, line)) {
+            const bool option = line.rfind("  --", 0) == 0;
+            const bool synopsis = command.empty() && line.rfind("  ", 0) == 0;
+            const std::size_t separator = option || synopsis ? line.find("  ", 2) : std::string::npos;
+            if (separator != std::string::npos) {
+                const std::string_view name(line.data() + 2, separator - 2);
+                std::size_t width = name.size();
+                if (option) {
+                    const std::size_t space = name.find(' ');
+                    const auto value = space == std::string_view::npos ? std::string_view{} : name.substr(space);
+                    const std::string label = option_label(name.substr(0, space), value);
+                    line.replace(2, width, label);
+                    width = label.size();
+                }
+                description_column = std::max(description_column, width + 4);
+            }
+            lines.push_back(std::move(line));
+        }
         bool first = true;
         const auto emit_line = [&](const std::string& prefix, const std::string& body) {
             if (!first) out << '\n';
             first = false;
             out << prefix << body;
         };
-        const auto emit_wrapped = [&](std::string prefix, std::string body) {
-            const std::string continuation(29, ' ');
+        const auto emit_wrapped = [&](std::string prefix, std::string body, std::size_t continuation_width) {
+            const std::string continuation(continuation_width, ' ');
             if (prefix.size() >= 80) {
                 emit_line(prefix, body);
                 return;
@@ -1887,13 +2263,12 @@ bool print_usage(const std::string& command, std::ostream& out) {
             while (indent < line.size() && line[indent] == ' ') ++indent;
             std::string prefix = line.substr(0, indent);
             std::string body = line.substr(indent);
-            const bool option = indent == 2 && !body.empty() && body[0] == '-';
-            if (option) {
+            const bool listed = indent == 2 && !body.empty() && (body[0] == '-' || command.empty());
+            if (listed) {
                 const std::size_t separator = body.find("  ");
                 if (separator != std::string::npos) {
                     prefix = "  " + body.substr(0, separator);
-                    const std::size_t padding = prefix.size() < 29 ? 29 - prefix.size() : 2;
-                    prefix.append(padding, ' ');
+                    prefix.append(description_column - prefix.size(), ' ');
                     body = body.substr(separator);
                     while (!body.empty() && body[0] == ' ') body.erase(body.begin());
                 }
@@ -1904,12 +2279,12 @@ bool print_usage(const std::string& command, std::ostream& out) {
                     body += " " + next.substr(next_indent);
                     ++i;
                 }
-                emit_wrapped(prefix, std::move(body));
+                emit_wrapped(prefix, std::move(body), description_column);
                 continue;
             }
             if (indent >= 20 && !body.empty()) prefix.assign(29, ' ');
             if (body.empty()) emit_line({}, {});
-            else emit_wrapped(std::move(prefix), std::move(body));
+            else emit_wrapped(std::move(prefix), std::move(body), indent == 0 ? 0 : 29);
         }
         out << '\n';
     };
@@ -1918,25 +2293,25 @@ bool print_usage(const std::string& command, std::ostream& out) {
         page
             << "Usage: llmx <command> [arguments] [options]\n\n"
             << "Run a model:\n"
-            << "  chat        <model>                  Interactive chat with follow-up turns\n"
-            << "  generate    <model> \"<prompt>\"       Generate from a raw text prompt\n"
-            << "  serve       <model>                  Start the HTTP inference server\n\n"
+            << "  chat <model>  Interactive chat with follow-up turns\n"
+            << "  generate <model> \"<prompt>\"  Generate from a raw text prompt\n"
+            << "  serve <model>  Start the HTTP inference server\n\n"
             << "Manage models:\n"
-            << "  pull        <owner/repo>[:<quant>]   Download a GGUF or a safetensors directory from Hugging Face\n"
-            << "  info        <model>                  Show metadata and tensor layouts\n"
-            << "  quantize    <json> <bin> <out.gguf>   Convert F32 tensors to Q8_0/Q4_0\n"
-            << "  dequantize  <gguf> <json> <bin>       Export tensors as F32\n\n"
+            << "  pull <owner/repo>[:<quant>]  Download a GGUF or a safetensors directory from Hugging Face\n"
+            << "  info <model>  Show metadata and tensor layouts\n"
+            << "  quantize <json> <bin> <out.gguf>  Convert F32 tensors to Q8_0/Q4_0\n"
+            << "  dequantize <gguf> <json> <bin>  Export tensors as F32\n\n"
             << "Inspect and measure:\n"
-            << "  tokenize    <model> \"<text>\"         Encode text to token IDs\n"
-            << "  detokenize  <model> <ids>            Decode comma/whitespace-separated IDs\n"
-            << "  logits      <model> \"<text>\"         Inspect next-token scores\n"
-            << "  perplexity  <model> \"<text>\"         Score text or a file\n"
+            << "  tokenize <model> \"<text>\"  Encode text to token IDs\n"
+            << "  detokenize <model> <ids>  Decode comma/whitespace-separated IDs\n"
+            << "  logits <model> \"<text>\"  Inspect next-token scores\n"
+            << "  perplexity <model> \"<text>\"  Score text or a file\n"
             << "  route-profile <model> --file <path>  Count each expert's picks over a text, for --expert-profile\n"
-            << "  bench                               Measure kernels or a real model\n\n"
+            << "  bench  Measure kernels or a real model\n\n"
             << "A model is a GGUF file, the first shard of a GGUF set, or a Hugging Face model directory.\n"
             << "Downloads require curl 8.4+. No Python runtime is needed.\n\n"
-            << "Help:     llmx <command> --help  (or -h)\n"
-            << "Version:  llmx --version\n"
+            << "Help:     llmx <command> " << option_label("--help") << "\n"
+            << "Version:  llmx " << option_label("--version") << "\n"
             << "Example:  llmx chat model.gguf --threads 6 --temp 0 -n 256\n";
         write_page();
         return true;
@@ -1973,14 +2348,14 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          and the CPUs the affinity and the CPU quota allow,\n"
             << "                          at most 64 (default: " << defaults.threads << ")\n";
         if (batch_threads) page
-            << "  --threads-batch N, -tb  CPU prefill workers. Default follows --threads\n";
+            << "  --threads-batch N       CPU prefill workers. Default follows --threads\n";
         page
             << "  --ubatch N              Prompt tokens read in one pass. A longer prompt is read in slices (default: the widest the devices read faster, where memory allows, else " << infer::kDefaultUbatch << ", " << infer::kCachedUbatch << " or the widest that fits with --expert-cache)\n"
             << "  --kv-tokens N           Tokens of conversation memory (KV cache), in whole blocks, backed at load.\n"
             << "                          A server's requests share them (default: the model context; for serve,\n"
             << "                          what the devices' free memory holds)\n"
-            << "  --cache-type-k T, -ctk  Key cache: " << cache_types(caches.kv_k) << "\n"
-            << "  --cache-type-v T, -ctv  Value cache: " << cache_types(caches.kv_v) << "\n"
+            << "  --cache-type-k T        Key cache: " << cache_types(caches.kv_k) << "\n"
+            << "  --cache-type-v T        Value cache: " << cache_types(caches.kv_v) << "\n"
             << "  --n-cpu-moe N           Keep the experts of the first N mixture-of-experts layers on the CPU (default: " << defaults.cpu_moe << ")\n"
             << "  --cpu-moe               Keep the experts of all mixture-of-experts layers on the CPU\n"
             << "  --moe-stream-from N     Copy those experts to the device for a prompt of\n"
@@ -1996,9 +2371,10 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          (default: the model's own .routes file beside it, if any).\n"
             << "  --lookup-storage S      Bounded lookup tables: auto, device, file or host (default: " << infer::lookup_storage_name(defaults.lookup_storage) << ")\n"
             << "                          Device keeps the whole table on the devices, giving up KV room if it must.\n"
-            << "                          File reads the rows from the model file. Auto takes device where it fits\n"
-            << "                          beside the fitted KV budget, else file. Independent of --load-mode.\n"
+            << "                          File reads each pass's rows from the model file.\n"
             << "                          Host holds the whole table in host memory and copies each pass's rows from it.\n"
+            << "                          Auto tries host memory, then device memory, then the file. If all devices use host\n"
+            << "                          memory in place, auto tries device first. Independent of --load-mode.\n"
             << "  --load-mode M           How weights are read: auto, mapped or direct (default: " << infer::load_mode_name(defaults.load_mode) << ")\n"
             << "  --kernels K             default or generic: generic runs the generic kernels on every device in place\n"
             << "                          of its kernel set, the reference; both give the same bits (default: default)\n"
@@ -2015,13 +2391,13 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << (chat ? " [options]\n" : " \"<prompt>\" [options]\n       llmx generate <model.gguf> --file <path> [options]\n")
             << "\nGeneration options:\n";
         if (!chat) page
-            << "  --file PATH, -f         UTF-8 prompt file, immediately after the model\n"
+            << "  --file PATH             UTF-8 prompt file, immediately after the model\n"
             << "  --chat                  Send the prompt as one user message through the model's chat template\n";
         page
             << "  --chat-template-file PATH  Chat template file that replaces the model's own" << (chat ? "" : ", with --chat") << "\n";
         if (!chat) image_options();
         page
-            << "  -n N, --max-tokens N    Maximum generated tokens per turn (default: " << sampling.max_tokens << ")\n"
+            << "  --max-tokens N          Maximum generated tokens per turn (default: " << sampling.max_tokens << ")\n"
             << "  --stop TEXT             Stop when generated text contains TEXT. Repeat for more texts\n"
             << "  --ignore-eos            Never end at the end-of-text token. Run to -n or --stop\n";
         if (chat) page
@@ -2030,12 +2406,12 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "  --verbose               Show the prompt token count, its slices, progress and execution details" << (chat ? "" : ", and the generated ids") << "\n"
             << "\nSampling options:\n"
             << "  --temp F                Temperature. 0 is greedy (default: " << sampling.temp << ")\n"
-            << "  --topk N                Top-k sampling (default: " << sampling.top_k << ")\n"
-            << "  --topp F                Nucleus sampling (default: " << sampling.top_p << ")\n"
+            << "  --top-k N                Top-k sampling (default: " << sampling.top_k << ")\n"
+            << "  --top-p F                Nucleus sampling (default: " << sampling.top_p << ")\n"
             << "  --penalty F             Repetition penalty (default: " << sampling.penalty << ")\n"
             << "  --presence-penalty F    Subtracted from the score of every token already generated, -2 to 2 (default: " << sampling.presence_penalty << ")\n"
             << "  --frequency-penalty F   Subtracted from a generated token's score once for each time, -2 to 2 (default: " << sampling.frequency_penalty << ")\n"
-            << "  --min-p F               Drop tokens less likely than F times the likeliest, after --topk and --topp (default: " << sampling.min_p << ")\n"
+            << "  --min-p F               Drop tokens less likely than F times the likeliest, after --top-k and --top-p (default: " << sampling.min_p << ")\n"
             << "  --seed N                RNG seed. 0 keeps the fixed default state\n"
             << "\nSpeculative decoding (the output is the same either way):\n"
             << "  --drafter D             Propose several tokens and check them in one pass: off, or sources\n"
@@ -2061,7 +2437,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "                          line of at least " << server::kMinKeyChars << " characters, blank lines and # comments skipped\n"
             << "  --no-auth               Serve every client, with a warning; bodies must then be application/json.\n"
             << "                          One of the two is required; /v1/live needs no key either way\n"
-            << "  --ctx-size N, -c        Tokens one request may hold, prompt and reply, at most the\n"
+            << "  --ctx-size N            Tokens one request may hold, prompt and reply, at most the\n"
             << "                          model's context (default: model context)\n"
             << "  --timing                Time the rounds and each device's work for /v1/health. This slows serving\n"
             << "\nLimits:\n"
@@ -2146,9 +2522,9 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "Usage: llmx " << command << " <model.gguf> \"<text>\" [options]\n"
             << "       llmx " << command << " <model.gguf> --file <path> [options]\n"
             << (ppl ? "\nScoring options:\n" : "\nOptions:\n")
-            << "  --file PATH, -f         UTF-8 input file, immediately after the model\n";
+            << "  --file PATH             UTF-8 input file, immediately after the model\n";
         if (ppl) page
-            << "  --ctx-size N, -c        Window tokens (default: model context)\n"
+            << "  --ctx-size N            Window tokens (default: model context)\n"
             << "  --chunks N              Maximum windows (default: all)\n"
             << "  --per-token             Score through decode. Default uses batched passes\n"
             << "  --verbose               Show scoring phase, actual worker count and each window's NLL\n";
@@ -2170,7 +2546,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "Usage: llmx route-profile <model.gguf> \"<text>\" [options]\n"
             << "       llmx route-profile <model.gguf> --file <path> [options]\n"
             << "\nOptions:\n"
-            << "  --file PATH, -f         UTF-8 input file, immediately after the model\n"
+            << "  --file PATH             UTF-8 input file, immediately after the model\n"
             << "  --out PATH              The profile's file (default: the model's path with .routes)\n"
             << "  --ctx-size N            Tokens a window, each read from an empty history (default: " << infer::kRouteWindow << ")\n"
             << "  --verbose               Show the worker count and a split's plan\n";
@@ -2182,25 +2558,25 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "Usage: llmx bench [options]\n"
             << "       llmx bench --model <model.gguf> [options]\n\n"
             << "Benchmark options:\n"
-            << "  --p N                   Prompt tokens (default: " << bench.prompt << ")\n"
-            << "  --n N                   Decode tokens (default: " << bench.decode << ")\n"
+            << "  --prompt-tokens N                   Prompt tokens (default: " << bench.prompt << ")\n"
+            << "  --decode-tokens N                   Decode tokens (default: " << bench.decode << ")\n"
             << "  --size N                Synthetic matrix width, multiple of 32 (default: " << bench.size << ")\n"
             << "  --iters N               Synthetic kernel repetitions (default: " << bench.iters << ")\n"
             << "  --model PATH            Benchmark this model instead of synthetic weights\n"
-            << "  --r N                   Real-model repetitions (default: " << bench.repeats << ")\n"
-            << "  --seqs N                Sequences decoding together, a pass one token of each (default: " << bench.seqs << ")\n"
+            << "  --repeats N                   Real-model repetitions (default: " << bench.repeats << ")\n"
+            << "  --seqs N                Concurrent replies for batched decode (default: " << bench.seqs << ")\n"
             << "  --depth N               History of N tokens, filled untimed, that each test runs after (default: " << bench.depth << ")\n"
             << "                          It counts toward --moe-stream-from's prompt length.\n"
             << "  --profile               Real-model kernel timing on Vulkan, ROCm and CUDA devices, and statistics on Vulkan\n"
             << "  --file PATH             Prompt text: its first --depth tokens are the history, then\n"
-            << "                          the next --p tokens, or the rest, are the prompt\n"
+            << "                          the next --prompt-tokens tokens, or the rest, are the prompt\n"
             << "  --drafter D             Draft the tg reply as generate drafts (default: off); with\n"
             << "                          embedded or MTP blocks, also time a rollback and a draft's phases\n"
             << "  --draft-max N           Most drafts per verify, 1 to " << infer::spec::kMaxDrafts << " (default: " << Drafts{}.draft_max << ")\n"
             << "  --verbose               Each timed repetition's graph runs launched and built\n";
         model_options(false);
         page << "\nExecution options other than --device and --threads apply only with --model.\n"
-            << "Example: llmx bench --model model.gguf --p 512 --n 128 --r 3\n";
+            << "Example: llmx bench --model model.gguf --prompt-tokens 512 --decode-tokens 128 --repeats 3\n";
     } else if (command == "quantize") {
         page << "Convert raw F32 tensors into a quantized GGUF file.\n\n"
             << "Usage: llmx quantize <model.json> <model.bin> <out.gguf> [q8_0|q4_0]\n\n"
@@ -2225,7 +2601,7 @@ bool print_usage(const std::string& command, std::ostream& out) {
             << "Usage: llmx detokenize <model.gguf> <ids>\n\n"
             << "Example: llmx detokenize model.gguf \"1,2,3\"\n";
     }
-    page << "\n-h, --help shows this page. Full reference: docs/USAGE.md\n";
+    page << '\n' << option_label("--help") << " shows this page. Full reference: docs/USAGE.md\n";
     write_page();
     return true;
 }
@@ -2267,13 +2643,13 @@ int main(int argc, char** argv) {
     const std::string cmd = argc > 1 ? argv[1] : "";
     try {
         if (argc < 2) { print_usage({}, std::cout); return 1; }
-        if (cmd == "--help" || cmd == "-h") {
+        if (long_spelling(cmd) == "--help") {
             if (argc == 2) { print_usage({}, std::cout); return 0; }
             throw UsageError(cmd + " takes nothing after it; a command's page is llmx <command> --help");
         }
-        if (argc == 3 && (std::string(argv[2]) == "--help" || std::string(argv[2]) == "-h") && print_usage(cmd, std::cout)) return 0;
-        if (cmd == "--version") {
-            if (argc > 2) throw UsageError("--version takes nothing after it");
+        if (argc == 3 && long_spelling(argv[2]) == "--help" && print_usage(cmd, std::cout)) return 0;
+        if (long_spelling(cmd) == "--version") {
+            if (argc > 2) throw UsageError(cmd + " takes nothing after it");
             std::cout << "llmx " << LLMX_VERSION_STRING << " numerics " << std::string(LLMX_NUMERICS).substr(0, 16) << "\n";
             return 0;
         }
@@ -2304,11 +2680,14 @@ int main(int argc, char** argv) {
                 else if (f == "--cache-dir") options.cache = std::filesystem::u8path(nonempty_value(argc, argv, i, flag, "a path"));
                 else if (f == "--parallel") options.parallel = int_arg(argc, argv, i, flag, 1u, hub::max_parallel_streams);
                 else throw UsageError("unknown flag: " + flag);
-                given.take(flag, i > at);
+                given.take(flag, f, i > at);
             }
             // A colon asks for a GGUF quant, which an empty one does not name.
             if (colon != std::string::npos) hub::validate_quant(options.quant);
-            const auto path = hub::pull(options, hub::PullPrinter(std::cerr, stderr_terminal()));
+            const int columns = cli::terminal_columns(stderr);
+            if (columns) cli::Console(std::cerr, columns).title("pull");
+            cli::PullPrinter printer(std::cerr, columns);
+            const auto path = hub::pull(options, std::ref(printer));
             std::cout << path.u8string() << '\n';
             return 0;
         }
@@ -2327,17 +2706,17 @@ int main(int argc, char** argv) {
             Images images;
             // generate takes its prompt from the file `--file` or `-f` names right after the model, as logits and perplexity take their text, for a prompt longer than a command line holds.
             const std::string third = argc > 3 ? argv[3] : "";
-            const int first = !chat && (third == "--file" || third == "-f") ? text_arg(argc, argv) : 3;
+            const int first = !chat && long_spelling(third) == "--file" ? text_arg(argc, argv) : 3;
             have_prompt = first == 5;
             for (int i = first; i < argc; i++) {
                 const int at = i;
                 const std::string a = argv[i];
                 const std::string_view f = long_spelling(a);
-                if (!chat) no_second_text(a);
+                if (!chat) no_second_text(a, f);
                 if (f == "--max-tokens") gp.max_tokens = count_arg(argc, argv, i, a, 1);
                 else if (f == "--temp") gp.temp = float_arg(argc, argv, i, a, infer::Sampling::temp_range.lo, infer::Sampling::temp_range.hi);
-                else if (f == "--topk") gp.top_k = int_arg(argc, argv, i, a, infer::Sampling::top_k_range.lo, infer::Sampling::top_k_range.hi);
-                else if (f == "--topp") gp.top_p = float_arg(argc, argv, i, a, infer::Sampling::top_p_range.lo, infer::Sampling::top_p_range.hi);
+                else if (f == "--top-k") gp.top_k = int_arg(argc, argv, i, a, infer::Sampling::top_k_range.lo, infer::Sampling::top_k_range.hi);
+                else if (f == "--top-p") gp.top_p = float_arg(argc, argv, i, a, infer::Sampling::top_p_range.lo, infer::Sampling::top_p_range.hi);
                 else if (f == "--penalty") gp.penalty = float_arg(argc, argv, i, a, infer::Sampling::penalty_range.lo, infer::Sampling::penalty_range.hi);
                 else if (f == "--presence-penalty") gp.presence_penalty = float_arg(argc, argv, i, a, infer::Sampling::presence_penalty_range.lo, infer::Sampling::presence_penalty_range.hi);
                 else if (f == "--frequency-penalty") gp.frequency_penalty = float_arg(argc, argv, i, a, infer::Sampling::frequency_penalty_range.lo, infer::Sampling::frequency_penalty_range.hi);
@@ -2348,7 +2727,7 @@ int main(int argc, char** argv) {
                 }
                 else if (f == "--ignore-eos") gp.ignore_eos = true;
                 else if (drafts_flag(argc, argv, i, a, f, drafts)) {}
-                else if (exec_flag(argc, argv, i, exec, true)) {}
+                else if (exec_flag(argc, argv, i, a, f, exec, true)) {}
                 else if (f == "--system" && chat) system = flag_value(argc, argv, i, a);
                 else if (f == "--chat" && !chat) as_chat = true;
                 else if (f == "--chat-template-file") exec.chat_template_file = nonempty_value(argc, argv, i, a, "a path");
@@ -2358,7 +2737,7 @@ int main(int argc, char** argv) {
                 else if (chat) throw UsageError("chat reads its messages from standard input, not '" + a + "'");
                 else if (have_prompt) throw UsageError("a second prompt, '" + a + "'; quote the prompt to keep its spaces");
                 else { prompt = a; have_prompt = true; }
-                given.take(a, i > at);
+                given.take(a, f, i > at);
             }
             drafts.check(given);
             if (chat) return cmd_chat(argv[2], system, gp, exec, drafts);
@@ -2378,13 +2757,13 @@ int main(int argc, char** argv) {
                 const int at = i;
                 const std::string a = argv[i];
                 const std::string_view f = long_spelling(a);
-                no_second_text(a);
+                no_second_text(a, f);
                 if (f == "--ctx-size") context_size = count_arg(argc, argv, i, a, 1);
                 else if (f == "--out") out = nonempty_value(argc, argv, i, a, "a path");
                 else if (f == "--verbose") exec.verbose = true;
-                else if (exec_flag(argc, argv, i, exec, true)) {}
+                else if (exec_flag(argc, argv, i, a, f, exec, true)) {}
                 else throw UsageError("unknown flag: " + a);
-                given.take(a, i > at);
+                given.take(a, f, i > at);
             }
             return cmd_route_profile(argv[2], first == 5 ? read_text_file(argv[4], cmd) : argv[3], exec, context_size, out);
         }
@@ -2399,14 +2778,14 @@ int main(int argc, char** argv) {
                 const int at = i;
                 const std::string a = argv[i];
                 const std::string_view f = long_spelling(a);
-                no_second_text(a);
+                no_second_text(a, f);
                 if (f == "--ctx-size") context_size = count_arg(argc, argv, i, a, infer::kMinPerplexityWindow);
                 else if (f == "--chunks") chunks = int_arg(argc, argv, i, a, 1);
                 else if (f == "--per-token") per_token = true;
                 else if (f == "--verbose") exec.verbose = true;
-                else if (exec_flag(argc, argv, i, exec, true)) {}
+                else if (exec_flag(argc, argv, i, a, f, exec, true)) {}
                 else throw UsageError("unknown flag: " + a);
-                given.take(a, i > at);
+                given.take(a, f, i > at);
             }
             if (const std::string batch = given.spelling("--threads-batch"); per_token && !batch.empty())
                 throw UsageError(batch + " sets the workers of batched passes, which --per-token does not run");
@@ -2428,7 +2807,7 @@ int main(int argc, char** argv) {
                 const int at = i;
                 const std::string a = argv[i];
                 const std::string_view f = long_spelling(a);
-                no_second_text(a);
+                no_second_text(a, f);
                 if (f == "--top") topn = int_arg(argc, argv, i, a, 1);
                 else if (f == "--then-ids") then_ids = nonempty_value(argc, argv, i, a, "a path");
                 else if (f == "--last") last = (size_t)count_arg(argc, argv, i, a, 1);
@@ -2437,9 +2816,9 @@ int main(int argc, char** argv) {
                 else if (f == "--chat") as_chat = true;
                 else if (f == "--chat-template-file") exec.chat_template_file = nonempty_value(argc, argv, i, a, "a path");
                 else if (images_flag(argc, argv, i, a, f, images)) {}
-                else if (exec_flag(argc, argv, i, exec, false)) {}
+                else if (exec_flag(argc, argv, i, a, f, exec, false)) {}
                 else throw UsageError("unknown flag: " + a);
-                given.take(a, i > at);
+                given.take(a, f, i > at);
             }
             images.check(as_chat);
             if (!as_chat && !exec.chat_template_file.empty()) throw UsageError("--chat-template-file renders the one user message --chat sends");
@@ -2510,9 +2889,9 @@ int main(int argc, char** argv) {
                 else if (f == "--image-max-tokens") images.max_tokens = count_arg<uint64_t>(argc, argv, i, a, 1);
                 else if (f == "--chat-template-file") exec.chat_template_file = nonempty_value(argc, argv, i, a, "a path");
                 else if (drafts_flag(argc, argv, i, a, f, drafts)) {}
-                else if (exec_flag(argc, argv, i, exec, false)) {}
+                else if (exec_flag(argc, argv, i, a, f, exec, false)) {}
                 else throw UsageError("unknown flag: " + a);
-                given.take(a, i > at);
+                given.take(a, f, i > at);
             }
             if (host_bytes) cfg.host_cache_bytes = (size_t)*host_bytes;
             if (cfg.disk.adopt_proved && !cfg.disk.keep) throw UsageError("--disk-cache-adopt proved adopts what --disk-cache-keep left and leaves; give --disk-cache-keep");
@@ -2534,22 +2913,22 @@ int main(int argc, char** argv) {
             for (int i = 2; i < argc; i++) {
                 const int at = i;
                 const std::string a = argv[i];
-                const std::string_view f = long_spelling(a);
+                const std::string_view f = long_spelling(a, FlagScope::bench);
                 if (f == "--size") { n.size = int_arg(argc, argv, i, a, 32); if (synthetic_only.empty()) synthetic_only = a; }
                 else if (f == "--iters") { n.iters = int_arg(argc, argv, i, a, 1); if (synthetic_only.empty()) synthetic_only = a; }
-                else if (f == "--p") { n.prompt = count_arg(argc, argv, i, a, 1); p_given = true; }
+                else if (f == "--prompt-tokens") { n.prompt = count_arg(argc, argv, i, a, 1); p_given = true; }
                 else if (f == "--file") { text = nonempty_value(argc, argv, i, a, "a path"); if (model_only.empty()) model_only = a; }
-                else if (f == "--n") n.decode = count_arg(argc, argv, i, a, 1);
+                else if (f == "--decode-tokens") n.decode = count_arg(argc, argv, i, a, 1);
                 else if (f == "--model") model_path = nonempty_value(argc, argv, i, a, "a path");
-                else if (exec_flag(argc, argv, i, exec, false)) { if (f != "--device" && f != "--threads" && model_only.empty()) model_only = a; }
-                else if (f == "--r") { n.repeats = int_arg(argc, argv, i, a, 1); if (model_only.empty()) model_only = a; }
+                else if (exec_flag(argc, argv, i, a, f, exec, false)) { if (f != "--device" && f != "--threads" && model_only.empty()) model_only = a; }
+                else if (f == "--repeats") { n.repeats = int_arg(argc, argv, i, a, 1); if (model_only.empty()) model_only = a; }
                 else if (f == "--seqs") { n.seqs = int_arg(argc, argv, i, a, 1); if (model_only.empty()) model_only = a; }
                 else if (f == "--depth") { n.depth = count_arg(argc, argv, i, a, 0); if (model_only.empty()) model_only = a; }
                 else if (f == "--profile") { profile = true; if (model_only.empty()) model_only = a; }
                 else if (drafts_flag(argc, argv, i, a, f, drafts)) { if (model_only.empty()) model_only = a; }
                 else if (f == "--verbose") { exec.verbose = true; if (model_only.empty()) model_only = a; }
                 else throw UsageError("unknown flag: " + a);
-                given.take(a, i > at);
+                given.take(a, f, i > at);
             }
             // The synthetic bench times one backend's kernels and reads only --device, --threads, --size, --iters, --p and --n; a model run reads neither --size nor --iters.
             if (model_path.empty() && !model_only.empty()) throw UsageError(model_only + " takes --model");

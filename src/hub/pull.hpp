@@ -5,7 +5,6 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <deque>
 #include <functional>
 #include <future>
 #include <map>
@@ -51,66 +50,7 @@ inline std::string size_text(uint64_t value, uint64_t total) {
     else std::snprintf(text, sizeof(text), "%.1f MB", double(value) / 1e6);
     return text;
 }
-inline std::string rate_text(double per_second) {
-    char text[32];
-    std::snprintf(text, sizeof(text), "%.1f MB/s", per_second / 1e6);
-    return text;
-}
-inline std::string clock_text(double seconds) {
-    const uint64_t s = uint64_t(seconds + 0.5);
-    char text[32];
-    if (s >= 3600) std::snprintf(text, sizeof(text), "%llu:%02llu:%02llu", (unsigned long long)(s / 3600), (unsigned long long)(s / 60 % 60), (unsigned long long)(s % 60));
-    else std::snprintf(text, sizeof(text), "%llu:%02llu", (unsigned long long)(s / 60), (unsigned long long)(s % 60));
-    return text;
-}
-// Prints pull's progress: a file's counts as one status line, rewritten in place about once a second on a terminal and printed plainly every 10 seconds elsewhere.
-class PullPrinter {
-public:
-    PullPrinter(std::ostream& out, bool terminal) : out_(out), terminal_(terminal) {}
-    void operator()(const std::string& line, const PullStatus* status) {
-        if (!status) { clear(); out_ << line << '\n' << std::flush; return; }
-        if (status->file != file_ || status->done < (window_.empty() ? 0 : window_.back().second)) {
-            file_ = status->file; window_.clear(); printed_ = 0;
-        }
-        window_.emplace_back(status->seconds, status->done);
-        while (window_.size() > 2 && window_.front().first < status->seconds - speed_window) window_.pop_front();
-        if (status->finished) {
-            const double fetched = double(status->done - status->resumed), seconds = std::max(status->seconds, 1e-3);
-            std::string text = "Downloaded " + status->file + ": " + size_text(status->done, status->total) + " in " + clock_text(status->seconds) +
-                               ", " + rate_text(fetched / seconds) + " average";
-            if (status->resumed) text += ", " + size_text(status->resumed, status->total) + " resumed";
-            clear(); out_ << text << '\n' << std::flush;
-            return;
-        }
-        if (!terminal_ && status->seconds < printed_ + plain_interval) return;
-        printed_ = status->seconds;
-        const double span = window_.back().first - window_.front().first;
-        const double speed = span > 0 ? double(window_.back().second - window_.front().second) / span : 0;
-        char percent[16];
-        std::snprintf(percent, sizeof(percent), "%.1f%%", status->total ? 100.0 * double(status->done) / double(status->total) : 100.0);
-        std::string text = status->file + " " + size_text(status->done, status->total) + " of " + size_text(status->total, status->total) + " (" + percent + "), " +
-                           rate_text(speed) + ", ETA " + (speed > 0 ? clock_text(double(status->total - status->done) / speed) : std::string("--")) + ", " +
-                           std::to_string(status->active) + " of " + std::to_string(status->streams) + " streams";
-        if (status->resumed) text += ", " + size_text(status->resumed, status->total) + " resumed";
-        if (!terminal_) { out_ << text << '\n' << std::flush; return; }
-        out_ << '\r' << text;
-        if (text.size() < shown_) out_ << std::string(shown_ - text.size(), ' ');
-        out_ << std::flush;
-        shown_ = text.size();
-    }
-private:
-    static constexpr double speed_window = 5, plain_interval = 10;
-    void clear() {
-        if (shown_) out_ << '\r' << std::string(shown_, ' ') << '\r';
-        shown_ = 0;
-    }
-    std::ostream& out_;
-    bool terminal_;
-    std::string file_;
-    std::deque<std::pair<double, uint64_t>> window_;
-    double printed_ = 0;
-    size_t shown_ = 0;
-};
+
 
 // The home directory's llmx cache, under which pull keeps models and the server its disk cache; without a home directory the error names `flag`, which sets the path instead.
 inline std::filesystem::path default_cache(const std::string& flag) {

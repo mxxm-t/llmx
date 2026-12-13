@@ -46,7 +46,7 @@ The hash check also runs on cache hits. Git files include Git's blob header in
 their SHA1 input. Completion returns the first shard after every file is ready, or for a directory the snapshot directory that holds its files.
 Progress callbacks run on the caller: a line per phase, and while a file downloads a `PullStatus` about once a second with the bytes done, resumed and total, the busy streams and the seconds since it started, then once more when it is published.
 Bytes present from an earlier run count once, in `resumed`, and `done` reaches the file size exactly.
-`PullPrinter` turns them into the CLI's output: on a terminal one status line rewritten in place with a carriage return, with size, percent, speed over the last 5 seconds, time left and streams; elsewhere the same line plainly every 10 seconds; and a closing line with the size, time, average speed of the bytes fetched and what was resumed.
+The [CLI progress printer](cli-progress.md) displays the events. The Hub reports progress independently of the output stream.
 `max_parallel_streams` (16) is the most streams a file takes, the top of `PullOptions::parallel`'s range, which `pull` checks and the CLI reads `--parallel` against.
 `cache_in_home` (`.cache/llmx`) is the cache root inside the home directory, `USERPROFILE` on Windows and `HOME` elsewhere, which `default_cache(flag)` gives, its error naming the flag that sets the path instead; `pull` takes it when `PullOptions::cache` is empty, the server's disk cache lives under it in `kv` unless `--disk-cache-dir` says otherwise, and the CLI's help prints both defaults.
 

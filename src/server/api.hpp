@@ -2026,19 +2026,21 @@ private:
 
 // Serve the routes on `front` until its listener is closed, or a signal stops it (detail::StopOnSignal): the scheduler on its own thread.
 inline void serve(infer::Model& model, const bpe::Tokenizer& tok, const chat::ChatFormat& format,
-                  const Config& cfg, Front& front) {
+                  const Config& cfg, Front& front, void (*ready)(size_t, size_t, size_t) noexcept = nullptr, Scheduler::CompletionReport completion = nullptr) {
     Scheduler sched(model, tok, cfg.max_seqs, cfg.max_queue, cfg.passes, cfg.timing,
                     cfg.host_cache_bytes.value_or(default_host_cache(model, cfg.max_seqs, Scheduler::request_limit(model, cfg.ctx_size))), cfg.proposer, cfg.draft_max, true, cfg.disk,
-                    cfg.ctx_size);
+                    cfg.ctx_size, {}, completion);
     const Scheduler::Stats started = sched.stats();
-    std::fprintf(stderr, "server: up to %zu pass%s in flight over %zu stage%s, %zu sampling thread%s beside the scheduler's\n", started.passes,
-                 started.passes == 1 ? "" : "es", model.stage_count(), model.stage_count() == 1 ? "" : "s", started.samplers,
-                 started.samplers == 1 ? "" : "s");
+    if (!ready)
+        std::fprintf(stderr, "server: up to %zu pass%s in flight over %zu stage%s, %zu sampling thread%s beside the scheduler's\n", started.passes,
+                     started.passes == 1 ? "" : "es", model.stage_count(), model.stage_count() == 1 ? "" : "s", started.samplers,
+                     started.samplers == 1 ? "" : "s");
     Api api(model, tok, format, sched, cfg, &front.startup(), &front.unauthorized());
     std::thread runner([&] { sched.run(); });
     const detail::StopOnSignal stop_on_signal(front.listener());
     front.startup().ready();
     front.publish(&api);
+    if (ready) ready(started.passes, model.stage_count(), started.samplers);
     front.wait();
     sched.stop();
     runner.join();

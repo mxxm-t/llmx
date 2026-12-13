@@ -358,11 +358,25 @@ namespace server {
 class Scheduler {
 public:
     using Moved = Cache::Moved;
+    struct Completion {
+        uint64_t id;
+        size_t prompt, reused, generated;
+        Request::Timings timing;
+        bool first_token;
+        const char* reason;
+        const char* error;
+        // The callback is synchronous. Read pass and restore counters only if it displays them.
+        const Request& details;
+        size_t stalls, pauses, taken_back, recomputed;
+    };
+    using CompletionReport = void (*)(const Completion&) noexcept;
+
     // The model's context is reserved here for `passes` passes in flight (Model::default_passes when none is given; passes that do not fit run fewer, and stderr says so).
     Scheduler(infer::Model& model, const bpe::Tokenizer& tok, size_t max_seqs, size_t max_queue, size_t passes = 0, bool timed = false,
               size_t host_bytes = 0, infer::spec::Proposer* proposer = nullptr, size_t draft_max = 0, bool priced = true, const DiskOptions& disk = {},
-              size_t ctx_size = 0, infer::spec::DraftPolicy::Clock draft_clock = {})
+              size_t ctx_size = 0, infer::spec::DraftPolicy::Clock draft_clock = {}, CompletionReport completion = nullptr)
         : model_(model), tok_(tok), max_seqs_(max_seqs), ubatch_(model.prefill_batch()), max_queue_(max_queue), limit_(request_limit(model, ctx_size)), timed_(timed), host_cap_(host_bytes),
+          completion_(completion),
           wait_bound_(std::chrono::duration_cast<Clock::duration>(disk.wait ? *disk.wait : std::chrono::milliseconds(kWaitBound))), read_wait_(disk.read_wait), recompute_row_ms_(disk.recompute_row_ms),
           proposer_(draft_max ? proposer : nullptr), draft_max_(proposer ? draft_max : 0), pass_drafts_(std::min(draft_max_, (model.mark_rows() ? model.mark_rows() : infer::spec::kVerifyRows) - 1)), draft_rows_(draft_rows(max_seqs, pass_drafts_)), priced_(priced), policy_(priced, std::move(draft_clock)), pools_(pools_of(model)),
           samplers_(std::min<size_t>(kSamplers, (size_t)core::automatic_threads() - 1)) {
@@ -2962,18 +2976,24 @@ private:
         prompt_total_ += r->prompt_tokens();
         generated_total_ += r->gen_.size();
         const Request::Timings t = r->timings();
-        char paused[128] = "", stalled[48] = "", late[64] = "";
-        if (r->pauses_)
-            std::snprintf(paused, sizeof paused, ", paused %zu time%s, %zu taken back, %zu tokens recomputed", r->pauses_, r->pauses_ == 1 ? "" : "s",
-                          r->taken_back_, r->recomputed_);
-        if (r->stalls_) std::snprintf(stalled, sizeof stalled, ", sat out %zu pass%s", r->stalls_, r->stalls_ == 1 ? "" : "es");
-        if (r->restore_late()) std::snprintf(late, sizeof late, ", a read of %zu tokens past its bound", r->restore_late());
-        const Request::Passes p = r->passes();
-        std::fprintf(stderr, "request: %zu prompt tokens (%zu reused), %zu generated, %.0f ms preparing, %.0f ms queued, %.0f ms to first token, %.1f tok/s, "
-                     "%llu steps, %llu verifies, %llu drafted, %llu kept, %.2f ms a pass, %s%s%s%s%s\n",
-                     r->prompt_tokens(), r->reused(), r->gen_.size(), t.prepared_ms, t.queued_ms, t.first_token_ms(), t.predicted_per_second(r->gen_.size()),
-                     (unsigned long long)p.steps, (unsigned long long)p.verifies, (unsigned long long)p.drafted, (unsigned long long)p.kept, p.mean_ms(t),
-                     (err.empty() ? why : why + " (" + err + ")").c_str(), paused, stalled, late, restore_line(r->restore(), t).c_str());
+        if (completion_) {
+            completion_({r->id(), r->prompt_tokens(), r->reused(), r->gen_.size(), t,
+                         r->first_at_ != Clock::time_point{}, why.c_str(), err.c_str(),
+                         *r, r->stalls_, r->pauses_, r->taken_back_, r->recomputed_});
+        } else {
+            char paused[128] = "", stalled[48] = "", late[64] = "";
+            if (r->pauses_)
+                std::snprintf(paused, sizeof paused, ", paused %zu time%s, %zu taken back, %zu tokens recomputed", r->pauses_, r->pauses_ == 1 ? "" : "s",
+                              r->taken_back_, r->recomputed_);
+            if (r->stalls_) std::snprintf(stalled, sizeof stalled, ", sat out %zu pass%s", r->stalls_, r->stalls_ == 1 ? "" : "es");
+            if (r->restore_late()) std::snprintf(late, sizeof late, ", a read of %zu tokens past its bound", r->restore_late());
+            const Request::Passes p = r->passes();
+            std::fprintf(stderr, "request: %zu prompt tokens (%zu reused), %zu generated, %.0f ms preparing, %.0f ms queued, %.0f ms to first token, %.1f tok/s, "
+                         "%llu steps, %llu verifies, %llu drafted, %llu kept, %.2f ms a pass, %s%s%s%s%s\n",
+                         r->prompt_tokens(), r->reused(), r->gen_.size(), t.prepared_ms, t.queued_ms, t.first_token_ms(), t.predicted_per_second(r->gen_.size()),
+                         (unsigned long long)p.steps, (unsigned long long)p.verifies, (unsigned long long)p.drafted, (unsigned long long)p.kept, p.mean_ms(t),
+                         (err.empty() ? why : why + " (" + err + ")").c_str(), paused, stalled, late, restore_line(r->restore(), t).c_str());
+        }
         r->end(why, err);
     }
 
@@ -3048,6 +3068,7 @@ private:
     size_t passes_ = 1;                   // the passes in flight the round plans for; slots_ holds one more for a fed decode pass on one stage that feeds
     const bool timed_;
     const size_t host_cap_;               // the host tier's bytes at most
+    const CompletionReport completion_;
     const Clock::duration wait_bound_;    // the bound of a wait for a restore or a save while nothing better is measured: kWaitBound, or DiskOptions::wait in tests
     const std::optional<std::chrono::milliseconds> read_wait_;   // DiskOptions::read_wait
     const std::optional<double> recompute_row_ms_;   // DiskOptions::recompute_row_ms

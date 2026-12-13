@@ -1,5 +1,31 @@
 # llmx - Development Status
 
+## Short and long CLI options (2026-12-13, branch feat/xdev-cli-landing189-dec13 on main 55eb078ff)
+
+- **Goal:** Give every public option a short and a descriptive long spelling, including `-tw` for `--tensor-width` and `-pres` for `--presence-penalty`, and publish the complete list by command.
+- **Done:** One CLI spelling table drives parsing and help for 80 option settings. The command scope and benchmark mode restrictions are covered by the CLI suite. Help aligns descriptions to their labels and reflects the loader's actual lookup storage policy.
+- **Done:** The focused Windows CLI suite on the earlier ba0aaef70 base passed on the MSVC `build.bat` binary (`llmx 0.3.0+gba0aaef70e06.dirty`, SHA-256 `0d762c03707a4c518e12df74b4097f5112d00e3d6a498f10b2f5e2df9ef23935`). It exercised 13 command pages, 554 accepted command lines, 1606 out-of-scope spellings and 941 rejected repeats.
+- **Done:** Integrated with the terminal work on 6d61e15ac. The combined Windows CLI suite passed 554 accepted lines, 1606 out-of-scope spellings and 941 duplicate settings. All 80 settings match the preview inventory. The Linux native CLI test passed.
+- **Review:** The flags suite now uses the CLI test reader for each command, including legacy names and the two meanings of -n. All 495 flag cases passed over 10 fixtures on the Windows CPU build of d760e0a61.
+- **Left:** Record the applicable host landing checks.
+- **Gotchas:** The earlier benchmark `--p`, `--n` and `--r` and the sampling `--topk` and `--topp` remain accepted. `-n` means decode tokens on `bench` and the generation limit on `generate` and `chat`.
+
+## Interactive console output (2026-12-13, branch feat/xdev-cli-landing189-dec13 on main 55eb078ff)
+
+- **Goal.** Make command progress, results and server startup easy to scan in an interactive terminal while preserving scripts' redirected streams.
+- **Done.** Added terminal model progress, generation timing, chat prompts, benchmark tables, server readiness and request summaries. The POSIX CLI check exercises wide and narrow terminals, redirected records and a served request.
+- **Done.** With the CLI option changes on ba0aaef70, the Linux terminal checks passed, including a live request, server readiness and redirected output. The Windows preview (SHA-256 194623d633479fa650bd000b7ee5917bedbc7200f43e6cd4f23850c9340e4d6d) passed nine 100-column captures and four at 40 columns.
+- **Done.** On 6d61e15ac the combined Windows preview (SHA-256 6a27f57b0fc29ce1fe2c141f50eb5f401ac7db347f3a033f03ded08554195792) and Linux terminal checks distinguish batched generation from fixed-token decode. Linux also passed the redirected two-sequence benchmark and the native CLI test.
+- **Done.** The two-sequence terminal capture exposed six request lines from the benchmark's internal scheduler. The benchmark now leaves those details to verbose or redirected stderr. The CLI test covers both streams.
+- **Review.** Restored preparation, prompt counts, prompt rate, batch device details, the meaning of fixed IDs and per-request costs. The original build failed the new preparation check. The revised Linux CPU build passed the terminal checks including interactive chat and redirected vocabulary output. Five Windows CPU requests on Qwen3-0.6B Q8_0 matched the health totals (45 drafted, 9 kept, 3 host promotions) before singular labels were corrected.
+- **Done.** One terminal row shows weight reads or the current Hub download. The Windows CLI and offline Hub tests passed, including narrow screens, completion, cancellation, resumption and redirected logs. A real Windows terminal capture of tiny.gguf reached 100% before preparation.
+- **Done.** Finished the terminal review with one model-loading row from metadata through preparation, complete kernel path details under `--verbose`, short KV sizing labels, and the ready notice as the final startup line.
+- **Verification.** The new PTY test failed on the separate loading lines in `c006c817a`. On the WSL CPU development build, `cli` and the native `cli-output` check passed, including the 40-column kernel paths, redirected progress, live health and a served request after readiness.
+- **Verification.** Windows build c8a4f0149 passed the CLI checks, including 554 accepted flag lines, 1606 refused out-of-scope spellings and 941 refused repeated settings. The flags suite passed 495 cases on ten fixtures. Dead-code passed. The docs check flagged a long release note and passed after the edit in 84e8623fb.
+- **Verification.** On WSL with GCC 13, the new terminal test failed at ce4d6dce9 on the old timing layout. The same test passed on 84e8623fb, including redirected streams and live readiness. The native CLI output and offline Hub tests passed. The landing pair changes only documentation relative to 84e8623fb.
+- **Left.** Complete the host and server landing gates for the final revision.
+- **Gotchas.** The server must publish its routes before announcing readiness. Redirected streams keep their existing records, and generation still streams text on stdout.
+
 ## Q6_K prompts on the R9700's matrix unit (2026-12-13, branch perf/r9700-routed-q6k-relaxed on perf/r9700-routed-q4k-relaxed 12e431c23, main 55eb078ff)
 
 - **Goal:** under `--numerics relaxed` the Q6_K products of a prompt pass, dense and routed, take the cooperative-matrix tile on an R9700 under the AMD Vulkan driver, as Q4_K's do, in place of the float tile.

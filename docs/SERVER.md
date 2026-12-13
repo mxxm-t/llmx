@@ -619,6 +619,7 @@ None: forks across row classes, the last, closed with `Model::row_class` ([SPECU
 ## Startup
 
 `serve` listens before it loads its model, so a monitor sees how the start goes (`server::Startup`, `server::Front`).
+On a terminal it shows what sets the shared KV pool budget and ends the startup summary with `Ready for requests`, after publishing the inference routes.
 While it starts, `GET /v1/health` answers 503, so a readiness check on 200 keeps its meaning, with `"status": "starting"`, the `server` and `requests` objects in their shapes and a `startup` object; `GET /v1/live` answers 200, the process and its listener being up, and every other route answers 503 in its clients' shape.
 `startup` gives `started_unix`, `elapsed_s` (the start's seconds so far, fixed once it is ready or has failed), the `phase` it is in and `phases`, each phase reached so far in order with its `state` (`running`, `done` or `failed`) and its `seconds`; a phase that reads also gives `bytes_done` of `bytes_total`, `bytes_per_s` over the phase so far, and `files`, each file read with its `bytes_done` of `bytes_total`.
 The phases are `devices` (the backends made), `metadata` (the files' headers, the tokenizer and the chat format), `fit` (the KV budget and the split), `allocate` (the model built, every weight's storage allocated), `weights` (the weights read and uploaded; a mapped load warms them before `allocate`, and before `fit` too for a model without lookup tables, which are fitted first), `vision` with `--mmproj`, and `ready` (the scheduler and its disk tier made); the loader reports its phases through its one progress callback (`infer::LoadStep`), and the server only renders them.
@@ -700,7 +701,13 @@ The disk tier's outcomes are taken where the scheduler takes in the tier's compl
 
 ## The request line
 
-Each finished request says on stderr what it read, what it gave and what explains its rate (`Scheduler::finish`), before it ends, so its reply and a `/v1/health` read after its end come after its line:
+`Scheduler::finish` writes the request summary to stderr before the reply ends.
+On a terminal, each summary starts with a request ID and the reason it ended.
+The next lines give the token counts, queue and first-token times, decode rate
+when measured, preparation time, steps and mean time per pass. Additional lines
+show drafting, missed passes, pauses, late reads and restores when they occur.
+
+Redirect stderr to keep one line per request. A typical record looks like this.
 
 ```
 request: 297844 prompt tokens (297600 reused), 812 generated, 3 ms preparing, 0 ms queued, 1840 ms to first token, 64.8 tok/s, 120 steps, 210 verifies, 830 drafted, 482 kept, 38.03 ms a pass, length, sat out 3 passes
@@ -715,7 +722,10 @@ request: 297844 prompt tokens (297600 reused), 812 generated, 3 ms preparing, 0 
 
 ## What a restore cost
 
-A request that waits for a read from disk, or takes a copy back from host memory (`promote`), keeps what that cost on itself (`Request::Restore`, filled where each part happens, in `server/cache.hpp`) and says it at the end of its line.
+A request that waits for a read from disk, or takes a copy back from host memory (`promote`), keeps what that cost on itself (`Request::Restore`, filled where each part happens, in `server/cache.hpp`) and reports the cost at the end of the redirected line. On a terminal the same
+breakdown appears under the request, with the queue, prompt and overlapping
+work on separate lines. The times overlap and should not be added together.
+
 - Its completed restores, with the tokens and bytes they gave it and the last one's kind, `host` or `disk` (a host copy read back from disk).
 - Its waits for reads, with those that reached their bound (`timeouts`) and those whose read failed. A wait that reaches its bound or a read that fails completes no restore: no tokens, no bytes, no promotion.
 - A request that waits or restores more than once sums its parts.

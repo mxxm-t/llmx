@@ -1,6 +1,6 @@
 # `src/cli/main.cpp` - CLI dispatcher
 
-`open_model` writes the resolved dtype record once to stderr, and serving passes that same record to its configuration for health reporting. Selection stays in placement. Shared execution options parse `--dtype auto|f16|bf16|f32|int8` once for all model commands and pass it to placement. Missing, invalid and repeated values are usage errors. Auto selects the preferred common native policy, F16 on the current CPU, Vulkan and ROCm backends. Explicit BF16 uses emulation where supported and reports F32 fallback on a device that cannot emulate it; the CLI does not implement either conversion or fallback.
+`open_model` writes the resolved dtype to stderr, and serving passes that same record to its configuration for health reporting. Interactive verbose output shows each device's kernel paths in a `Kernels` field. Selection stays in placement. Shared execution options parse `--dtype auto|f16|bf16|f32|int8` once for all model commands and pass it to placement. Missing, invalid and repeated values are usage errors. Auto selects the preferred common native policy, F16 on the current CPU, Vulkan and ROCm backends. Explicit BF16 uses emulation where supported and reports F32 fallback on a device that cannot emulate it; the CLI does not implement either conversion or fallback.
 `--yarn F` and `--yarn-original-ctx N` are read the same way into `ExecOptions::yarn` and `yarn_original`, a factor not above 1 and a length of 0 refused as usage errors and the length without the factor refused by `exec_specs`; `open_model` passes them as `PlacementRequest::rope` ([rope](model-rope.md)), to every model it opens, a draft model included, and prints the policy's `rope:` line after the dtype record where YaRN is on.
 
 `matrix_record` writes a completed execution witness once for `logits`, `perplexity` and a `bench` that loads a model, with the effective dtype and the model's dispatched matrix paths per device. It drains the existing counters after work completes; no new profiler or tuning flag is involved.
@@ -8,6 +8,20 @@
 Thin command-line entry point. Only argument parsing and glue live here; format
 logic is in `format/`, quantization in `quant/`, inference in `inference/`, and
 the model in `model/`.
+
+Interactive presentation uses [the console formatter](cli-console.md) per
+output stream. `open_model` updates one live loading row from the same
+callback as the redirected progress records and leaves a weight transfer
+summary when the load succeeds. `generate` streams its text as
+before and displays its timings together on terminal stdout. On terminal
+stderr the prompt rate appears as soon as prefill finishes. Model and
+synthetic benchmarks format their existing measurements as terminal tables.
+A batched benchmark consumes the scheduler's completion event silently on a
+terminal unless verbose output is requested. Redirected stderr keeps each
+request record. Request errors still reach the caller through the request.
+The server uses the same completion callback to print preparation time, pass
+counts and any draft, pause or restore details. It reads the request counters
+synchronously before the callback returns.
 
 Commands and their entry points:
 
@@ -21,11 +35,11 @@ Commands and their entry points:
   within 80 ASCII columns.
   Each default it prints comes from its owner: the sampling settings from `infer::Sampling{}`, the execution flags from `ExecOptions{}`, `--ubatch` from `infer::kDefaultUbatch` and `infer::kCachedUbatch`, the cache types from `infer::ModelOptions{}`, the server's from `server::Config{}`, and `pull`'s from `hub::PullOptions{}`, `hub::max_parallel_streams` and `hub::cache_in_home`.
   The defaults only the CLI has are named once, beside the readers, and the parsers start from them too: `kLogitsTop` for `logits --top`, `kChatSystem` for `chat --system`, `kQuantType` for `quantize` without a type, and `BenchNumbers` for `bench`'s sizes, counts and repeats.
-- `--version`: release version plus the build revision, without loading a model; anything after it is a usage error.
+- `--version` / `-V` prints the release version and build revision without loading a model. Extra arguments are a usage error.
 - Usage errors: a command line a command cannot take throws `UsageError`, and `main` prints that command's page on stderr (the overview for `--help` or `--version` followed by anything), then `error:` and the reason, and returns 2.
   This covers a missing or extra argument, an unknown flag, a flag without its value, a number out of form or range and the refusals below, for every command, `serve` and `pull` included.
   An unknown command prints `unknown command:` and returns 2, bare `llmx` prints the overview on stdout and returns 1, and any other error prints `error:` and returns 1.
-- `long_spelling`: the flag a short form stands for (`kShortForms`: `-n`, `-tb`, `-c`, `-ctk` and `-ctv`), or the argument itself; every command's loop and `exec_flag` compare it, so a pair is written once, and keep the spelling given for their messages.
+- `long_spelling` and `print_usage` share `kOptionSpellings`. The table lists each option's long and short forms, legacy spellings and command scope. For example, `-n` means `--decode-tokens` on `bench` and `--max-tokens` on `generate` and `chat`. The parser keeps the user's spelling for diagnostics. See the [complete list](../USAGE.md#option-reference).
 - `GivenFlags`: the flags one command line gives, recorded by each command's loop once the flag's branch has read it (`take`), with whether the branch read a value, so a second value for a flag, in the same spelling or its other one, is a usage error rather than overwriting the first.
   A switch given again changes nothing and is taken, and `--cpu-moe` and `--n-cpu-moe` are refused together, since `--cpu-moe` is `--n-cpu-moe` for every routed layer.
   `spelling` gives the spelling a line used for a flag, empty when it gave none, which is how `perplexity` refuses `--threads-batch` with `--per-token`.
@@ -74,7 +88,7 @@ Commands and their entry points:
   `--stop`, read for `generate` and `chat`, may be given up to `Sampling::stop_texts` times, each adding one text to `Sampling::stop` (`with_stop`); `GivenFlags` lets it repeat.
   `--drafter` and `--draft-max`, read for `generate`, `chat` and `serve` into `Drafts` (`drafts_flag`; `serve` takes at most a pass's 63 drafts, the others 1023; `Drafts::check` refuses `--draft-max` without a drafter, as `bench` does through `Drafts::check_draft_max`), give `infer::generate` a request's drafting (`Drafts::drafting`, over the prompt or the conversation the turn continues) with the lookup proposer or, for `embedded`, the model's own drafter (`drafter_sources` reads the value as a list of sources in the order tried, refusing each rule of it where the line is read, and `Drafts::lookup_first` says whether lookup stands ahead of a model drafter), which `open_model` loads (`PlacementRequest::drafter`) and `Drafts::attach` wraps once the model is open, and `open_model` a mark of `--draft-max` + 1 rows for it (`Drafts::mark_rows`); `off` gives neither ([spec](inference-spec.md)). `serve` gives the scheduler the proposer and `--draft-max` (`server::Config::proposer`, `draft_max`), `/v1/health` the sources (`drafter_sources`) and its start line, after the checkpoints, their spelling, and `open_model` marks for as many of its `--max-seqs` requests as can draft in one pass (`server::draft_marks`), past the first fitted only into the room the budget and the checkpoints leave (`infer::PlacementRequest::fit_marks`). `generate --verbose` prints the drafts kept and fed at each draft position after the ids, and for a proposer that feeds its verify on the device the verifies it fed so (`verifies fed on the device:`). `bench --model --drafter embedded` loads the drafter and runs its rows in every pass, drafting nothing.
   `serve` refuses its disk flags while `--disk-cache-bytes` is 0, and `serve_loaded` a `--state-checkpoints` above 0 on a model that keeps no state, before the drafter attaches.
-  `serve_loaded` prints the cache types, the CPU threads and the load mode on a line after the start line, as `/v1/health` gives them; `Drafts::attach` opens a draft model with the automatic lookup storage, since its tables are not the model's.
+  `serve_loaded` reports the cache types, CPU threads and load mode, as `/v1/health` gives them. On a terminal the server prints the listening address before loading and announces readiness from the callback after the server publishes its routes. `Drafts::attach` opens a draft model with automatic lookup storage.
   `--drafter PATH` names a drafter file beside the model (`Drafts::file`), which `open_model` hands the loader (`infer::load_model`'s `drafter_file`): MTP blocks it holds draft as the embedded drafter does, in every command that takes one, `bench` included (`bench_drafter`); a draft model is opened by `Drafts::attach` on the same devices once the model has taken its room, with one checkpoint slot for a model that keeps a state, and drafts in `generate` and `chat` (`infer::spec::DraftModel`), while `serve` and `bench` refuse it by name.
 - `chat`: `cmd_chat` (interactive loop using the opened model's chat format, whose refusal it raises before the first turn, each turn a `prefill_turn` of what the cache does not hold, then `infer::generate`, the reply recorded through `chat::ChatFormat::assistant`).
   On a model that keeps a recurrent state it opens two checkpoint slots, keeps each turn's state at the last whole block of the conversation rendered without the generation prompt, and where the next prompt does not continue the history retracts to that checkpoint (`Model::retract`) when its rows took the class the new prompt computes them in, resetting otherwise.
@@ -127,9 +141,9 @@ Commands and their entry points:
 `--verbose` reports each phase's actual worker count on stderr.
 `bench` retains the backend's automatic count for zero or omitted threads, and without `--model` prints that resolved count on stdout.
 
-Generate/chat render the loading progress on stderr when attached to a terminal or when verbose, and `serve` always does (`progress_bar`).
+Generate/chat render the loading progress on stderr when attached to a terminal or when verbose, and `serve` always does. Terminals use `cli::TransferLine` and redirected logs use `progress_bar`.
 `serve` listens before it opens the model (`cmd_serve`), its startup record (`server::Startup`) fed by `open_model`'s watch and a failed load recorded before the error goes on, and the rest of it, from the model to the routes, runs in `serve_loaded` ([SERVER](../SERVER.md), Startup).
-"Reading model metadata..." comes before the file is read, the bar counts the payload read in, and "Preparing model..." follows it once, when the payload is complete, while the rest of the load runs: in `mapped`, which reads before it builds, the uploads and the placement; in `auto` and `direct`, which place the model before they read, only the loader's last steps.
+The progress counts the weight payload. In `mapped`, the transfer precedes allocation, and in `auto` and `direct`, placement and allocation come before the transfer. Redirected progress starts with `Reading model metadata...` and prints `Preparing model...` once the transfer completes.
 They show processing before prefill and generating before sampling.
 `emit_text` writes and flushes inference text chunks to stdout; the caller appends a newline per reply.
 

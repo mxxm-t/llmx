@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.request
 
+import cli
 import common
 import threads
 
@@ -222,34 +223,23 @@ CPU_COUNT = re.compile(r"(^threads: (?:prefill|decode) (?=\d+$)|, (?=\d+ CPU thr
 SAMPLING_COUNT = re.compile(r"(, (?=\d+ sampling thread beside)|^passes\.sampling_threads=(?=\d+$))(\d+)")
 
 
-def flags_of(text):
-    """The long spellings of the flags a help page lists as options."""
-    return set(re.findall(r"^\s+(?:-[a-z]+(?: \S+)?, )?(--[a-z][a-z0-9-]*)", text, re.M)) | set(re.findall(r"^\s+(-[a-z]+)\b", text, re.M))
-
-
-def short_forms():
-    """kShortForms of src/cli/main.cpp: each short spelling with the long one it stands for."""
-    with open(os.path.join(common.ROOT, "src", "cli", "main.cpp"), encoding="utf-8") as f:
-        source = f.read()
-    table = re.search(r"kShortForms\[\] = \{(.*?)\};", source, re.S)[1]
-    return dict(re.findall(r'\{"(-[a-z]+)", "(--[a-z-]+)"\}', table)), source
-
-
 def completeness():
     """Each flag a model command's help lists has a row of that command, or is one exec_flag parses for every model command and has a row of some command; each flag the parser reads is on a help page; each row's flag is on its command's page."""
-    shorts, source = short_forms()
-    longs = lambda flags: {shorts.get(f, f) for f in flags}
-    pages = {}
+    with open(os.path.join(common.ROOT, "src", "cli", "main.cpp"), encoding="utf-8") as f:
+        source = f.read()
+    pages, spellings = {}, {}
     for command in COMMANDS:
         p = subprocess.run([common.exe_path(), command, "--help"], capture_output=True, encoding="utf-8", errors="replace")
         assert p.returncode == 0, "flags: %s --help failed" % command
-        pages[command] = longs(flags_of(p.stdout)) - {"--help", "-h"}
+        # The same short name can mean different things on different commands.
+        spellings[command] = {name: names[0] for names, _ in cli.flag_lines(p.stdout) for name in names}
+        pages[command] = set(spellings[command].values()) - {"--help"}
     # The flags one parser reads for every command that calls it: exec_flag's and images_flag's.
     parsers = "".join(re.search(r"bool %s\(.*?\n}\n" % name, source, re.S)[0] for name in ("exec_flag", "images_flag"))
-    shared = longs(re.findall(r'f == "(--[a-z-]+)"', parsers))
+    shared = set(re.findall(r'f == "(--[a-z-]+)"', parsers))
     rowed = {c: set() for c in COMMANDS}
     for name, command, args, outcome, _, _ in ROWS:
-        named = longs(a for a in args if a.startswith("-") and not re.match(r"-\d", a))
+        named = {spellings[command].get(a, a) for a in args if a.startswith("-") and not re.match(r"-\d", a)}
         if isinstance(outcome, tuple) and outcome[0] == "elsewhere":
             named.add(outcome[2] if outcome[2].startswith("-") else "")
         rowed[command] |= named - {""}
@@ -264,7 +254,7 @@ def completeness():
                 problems.append("%s %s has no row" % (command, flag))
         for flag in sorted(rowed[command] - pages[command]):
             problems.append("a row of %s names %s, which its help does not list" % (command, flag))
-    parsed = longs(re.findall(r'f == "(--?[a-z][a-z-]*)"', source))
+    parsed = set(re.findall(r'f == "(--?[a-z][a-z-]*)"', source))
     other = {"--revision", "--cache-dir", "--parallel", "--out"}  # pull's, which reads no model, and route-profile's output file
     for flag in sorted(parsed - set().union(*pages.values()) - other):
         problems.append("the parser reads %s, which no model command's help lists" % flag)

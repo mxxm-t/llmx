@@ -168,8 +168,9 @@ do not want while measuring.
   `LLMX_DFLY2_PAIR` names the real DeepSeek-V4.1-Flash first shard and its DFly2 sidecar as `TARGET,SIDECAR`, which the `deepseek4` component pairs from their headers alone, skipping when it is unset or a file is absent.
   That is test configuration, not runtime configuration, and it reaches the binary only as the flags.
 
-If you add a flag, add it to `docs/USAGE.md` and to `print_usage` in the same
-change, or it does not exist as far as a user is concerned.
+Give each new option a short and a long spelling in `kOptionSpellings`.
+Update `print_usage`, `docs/USAGE.md` and the option inventory in `tests/cli.py`
+in the same change.
 
 ## Verify
 

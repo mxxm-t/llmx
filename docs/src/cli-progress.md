@@ -1,0 +1,17 @@
+# `src/cli/progress.hpp` - Transfer progress
+
+`TransferLine` draws a single row on stderr for model weights and Hub downloads.
+The bar keeps its width during the transfer. Optional fields fit the remaining
+columns, leaving the last column free to avoid wrapping. A shorter update
+overwrites the previous text. An interrupted transfer clears the row.
+
+`open_model` shows loader stages in that same row and forwards weight byte
+counts to `weights`. The first and last transfer updates are immediate.
+Intermediate transfer updates are at least 200 ms apart. The rate covers
+the weight phase. After the load succeeds, `finish_weights` replaces
+the live row with the weight payload size and transfer duration.
+
+`PullPrinter` receives the [Hub events](hub.md) on the caller's thread.
+It estimates the rate over the last five seconds and reports new and resumed
+bytes separately on completion. Redirected stderr keeps the plain records
+at ten-second intervals. Only the downloaded path goes to stdout.

@@ -11,6 +11,141 @@ example. `-h` is equivalent. Help needs no model, device or network connection.
 .\llmx.exe serve --help
 ```
 
+## Option reference
+
+This is the complete command-line option list. Each row gives the short and
+long spelling, the value where required, and the commands that accept it.
+Here, model commands are `generate`, `chat`, `logits`, `perplexity`,
+`route-profile`, `serve` and `bench --model`.
+Spelling pairs are interchangeable. The older `--p`, `--n` and `--r` spellings
+remain accepted by `bench` for prompt tokens, decode tokens and repeats; the
+preferred spellings are `-p`/`--prompt-tokens`, `-n`/`--decode-tokens` and
+`-r`/`--repeats`. The former sampler spellings `--topk` and `--topp` also
+remain accepted as aliases for `--top-k` and `--top-p`.
+
+### Global
+
+| Short | Long | Value | Applies to |
+|---|---|---|---|
+| `-h` | `--help` | | All commands and the overview |
+| `-V` | `--version` | | Overview (`llmx --version`) |
+
+### Model execution and placement
+
+| Short | Long | Value | Applies to |
+|---|---|---|---|
+| `-d` | `--device` | `LIST` | Model commands; synthetic `bench` |
+| `-dt` | `--dtype` | `TYPE` | Model commands |
+| `-y` | `--yarn` | `F` | Model commands |
+| `-yoc` | `--yarn-original-ctx` | `N` | Model commands |
+| `-ls` | `--layer-shares` | `LIST` | Model commands |
+| `-tw` | `--tensor-width` | `N` | Model commands |
+| `-t` | `--threads` | `N` | Model commands; synthetic `bench` |
+| `-tb` | `--threads-batch` | `N` | `generate`, `chat`, `perplexity`, `route-profile` |
+| `-ub` | `--ubatch` | `N` | Model commands |
+| `-kv` | `--kv-tokens` | `N` | Model commands |
+| `-ctk` | `--cache-type-k` | `TYPE` | Model commands |
+| `-ctv` | `--cache-type-v` | `TYPE` | Model commands |
+| `-ncm` | `--n-cpu-moe` | `N` | Model commands |
+| `-cm` | `--cpu-moe` | | Model commands |
+| `-msf` | `--moe-stream-from` | `N` | Model commands |
+| `-ec` | `--expert-cache` | `SIZE` | Model commands |
+| `-ep` | `--expert-profile` | `PATH` | Model commands |
+| `-lks` | `--lookup-storage` | `MODE` | Model commands |
+| `-lm` | `--load-mode` | `MODE` | Model commands |
+| `-k` | `--kernels` | `MODE` | Model commands |
+| `-num` | `--numerics` | `MODE` | Model commands |
+| `-c` | `--ctx-size` | `N` | `serve`, `perplexity`, `route-profile` |
+
+### Input, templates and images
+
+| Short | Long | Value | Applies to |
+|---|---|---|---|
+| `-f` | `--file` | `PATH` | `pull`, `bench --model`, `generate`, `logits`, `perplexity`, `route-profile`, with positional input after the model on the last four |
+| `-ch` | `--chat` | | `generate`, `logits` |
+| `-ctf` | `--chat-template-file` | `PATH` | `generate`, `chat`, `logits`, `serve` |
+| `-mm` | `--mmproj` | `PATH` | `generate`, `logits`, `serve` |
+| `-im` | `--image` | `PATH` | `generate`, `logits` |
+| `-imt` | `--image-max-tokens` | `N` | `generate`, `logits`, `serve` |
+
+### Generation and sampling
+
+| Short | Long | Value | Applies to |
+|---|---|---|---|
+| `-n` | `--max-tokens` | `N` | `generate`, `chat` |
+| `-st` | `--stop` | `TEXT` | `generate`, `chat` |
+| `-ie` | `--ignore-eos` | | `generate`, `chat` |
+| `-te` | `--temp` | `F` | `generate`, `chat` |
+| `-tk` | `--top-k` (also `--topk`) | `N` | `generate`, `chat` |
+| `-tp` | `--top-p` (also `--topp`) | `F` | `generate`, `chat` |
+| `-rp` | `--penalty` | `F` | `generate`, `chat` |
+| `-pres` | `--presence-penalty` | `F` | `generate`, `chat` |
+| `-fp` | `--frequency-penalty` | `F` | `generate`, `chat` |
+| `-mp` | `--min-p` | `F` | `generate`, `chat` |
+| `-s` | `--seed` | `N` | `generate`, `chat` |
+| `-sys` | `--system` | `TEXT` | `chat` |
+| `-dr` | `--drafter` | `VALUE` | `generate`, `chat`, `serve`, `bench --model` |
+| `-dm` | `--draft-max` | `N` | `generate`, `chat`, `serve`, `bench --model` |
+
+### Diagnostics and analysis
+
+| Short | Long | Value | Applies to |
+|---|---|---|---|
+| `-v` | `--verbose` | | `generate`, `chat`, `logits`, `perplexity`, `route-profile`, `bench --model` |
+| `-ck` | `--chunks` | `N` | `perplexity` |
+| `-pt` | `--per-token` | | `logits`, `perplexity` |
+| `-top` | `--top` | `N` | `logits` |
+| `-ti` | `--then-ids` | `PATH` | `logits` |
+| `-l` | `--last` | `N` | `logits` |
+| `-o` | `--out` | `PATH` | `route-profile` |
+
+### Server
+
+| Short | Long | Value | Applies to |
+|---|---|---|---|
+| `-ho` | `--host` | `HOST` | `serve` |
+| `-po` | `--port` | `N` | `serve` |
+| `-akf` | `--api-key-file` | `PATH` | `serve` |
+| `-na` | `--no-auth` | | `serve` |
+| `-tim` | `--timing` | | `serve` |
+| `-ms` | `--max-seqs` | `N` | `serve` |
+| `-mq` | `--max-queue` | `N` | `serve` |
+| `-pa` | `--passes` | `N` | `serve` |
+| `-hcb` | `--host-cache-bytes` | `SIZE` | `serve` |
+| `-dcb` | `--disk-cache-bytes` | `SIZE` | `serve` |
+| `-dcd` | `--disk-cache-dir` | `PATH` | `serve` |
+| `-dcf` | `--disk-cache-floor` | `SIZE` | `serve` |
+| `-dck` | `--disk-cache-keep` | | `serve` |
+| `-dcma` | `--disk-cache-max-age` | `TIME` | `serve` |
+| `-dca` | `--disk-cache-adopt` | `MODE` | `serve` |
+| `-co` | `--context-overflow` | `MODE` | `serve` |
+| `-sc` | `--state-checkpoints` | `N` | `serve` |
+
+### Hugging Face download
+
+| Short | Long | Value | Applies to |
+|---|---|---|---|
+| `-rev` | `--revision` | `REF` | `pull` |
+| `-cd` | `--cache-dir` | `PATH` | `pull` |
+| `-par` | `--parallel` | `N` | `pull` |
+
+### Benchmark
+
+| Short | Long | Value | Applies to |
+|---|---|---|---|
+| `-p` | `--prompt-tokens` (also `--p`) | `N` | `bench`; synthetic and `--model` |
+| `-n` | `--decode-tokens` (also `--n`) | `N` | `bench`; synthetic and `--model` |
+| `-sz` | `--size` | `N` | Synthetic `bench` |
+| `-i` | `--iters` | `N` | Synthetic `bench` |
+| `-m` | `--model` | `FILE` | `bench` |
+| `-r` | `--repeats` (also `--r`) | `N` | `bench --model` |
+| `-sq` | `--seqs` | `N` | `bench --model` |
+| `-dep` | `--depth` | `N` | `bench --model` |
+| `-prof` | `--profile` | | `bench --model` |
+
+The detailed sections below explain option values, defaults, constraints and
+behavior for each command.
+
 Explicit help exits successfully and prints to stdout. Running without arguments
 prints the overview and exits with status 1. Help is recognized immediately
 after the command, without other arguments. Positional text remains text in
@@ -19,11 +154,49 @@ unrecognized arguments beginning with a dash.
 
 A usage error prints the command's page on stderr, or the overview for `--help` or `--version` followed by anything, then `error:` and the reason, and exits with status 2.
 That is a missing or extra argument, an unknown flag, a flag without its value, a number out of its form or range, or a flag or argument the command would ignore or overwrite, and it includes `serve` and `pull` without arguments.
-A flag that takes a value is given once: given again, in the same spelling or its other one (`-n` and `--max-tokens`), it is refused, and so are `--cpu-moe` and `--n-cpu-moe` together; a switch given again changes nothing.
+A flag that takes a value is given once: a repeat in either spelling is refused. A switch may repeat in the same spelling, but mixing its short and long spelling is refused. So are `--cpu-moe` and `--n-cpu-moe` together.
 An empty value that would read as the flag not given is refused as well: `--stop`, `--then-ids`, `--layer-shares`, `bench --model`, `pull --file` and `pull --cache-dir`.
 Numbers are decimal and within the flag's range, and a whole number is digits only, with no sign, space, base prefix or fraction.
 An unknown command prints `unknown command:` and exits with status 2.
 Any other failure, such as a file that cannot be read, prints `error:` and exits with status 1.
+
+## Interactive console output
+
+Each output stream selects its layout independently. On a terminal, `generate`
+streams the reply on stdout and follows it with prompt and generation timing.
+`chat` shows a prompt when reading from a terminal and labels each reply.
+Loading and generation progress go to stderr. One live row follows metadata,
+placement, weight transfer and preparation in the order they run. The transfer
+shows the percentage, bytes read and total size up to five times per second.
+Longer reads also show the average rate and estimated time remaining when space
+permits. A successful load leaves a summary of the weight payload and transfer
+time. On an interactive terminal, `--verbose` shows the resolved kernel paths
+for every device, including native precision paths. Chat shows how many new
+prompt tokens it is processing. Generation shows the prompt rate before the
+first reply token.
+`bench` shows tables with units
+and labels fixed-token measurements. Narrow terminals show the table values
+under each row's label. For `bench --seqs`, use `--verbose` or redirect stderr
+to see individual request records alongside the batch summary.
+`info` summarizes large metadata arrays and long text
+values on a terminal. For example, the vocabulary appears as a count.
+Use `llmx info model.gguf > info.txt` to save the complete list.
+
+`serve` reports its listening address on stderr as soon as the socket opens.
+The startup summary shows the device, cache and request limits, how the shared
+KV pool budget was chosen, the pass limit and sampling workers. It ends with
+`Ready for requests` after the inference routes are published. Completed requests show prompt,
+reused and generated token counts, queue time, first-token latency, decode rate
+and the finish reason. They also show preparation time, steps and mean time
+per pass. Draft counts, pauses and cache restore costs appear when applicable.
+As a client, use `/v1/health` to check readiness.
+
+Redirected streams keep their existing records, including the `pp:` and `tg:`
+lines around a generated reply and the `bench:` measurement lines. Token IDs,
+logits and the path printed by `pull` keep the same stdout format in both modes.
+Use `logits --verbose` to see the matrix paths in a terminal.
+`--verbose` adds diagnostic details on commands that accept it. Warnings and
+errors remain on stderr.
 
 ## `llmx --version`
 
@@ -61,7 +234,7 @@ After 16384 tokens of context Qwen3.5-9B Q4_K_M chose another token than the HF 
 | `bf16` | inputs rounded to BF16, widened to F32 | rounded to BF16 | F32 | outside `--dtype` |
 | `int8` | blocks of 32 scaled to 8-bit integers; MXFP4 on Vulkan, which has no 8-bit build of it, as `f16` | as `f16` | F32 | outside `--dtype` |
 
-`logits`, `perplexity` and model `bench` also write one `matrix-paths:` JSON record to stderr after computation, containing the effective `dtype` and a `devices` list of the matrix paths actually dispatched. The correctness tools use it to select their precision bound; the startup capability description is not execution evidence. Numerical stdout is unchanged.
+`logits`, `perplexity` and model `bench` write one `matrix-paths:` JSON record after computation when stderr is redirected or `--verbose` is set. This record contains the effective `dtype` and a `devices` list of the matrix paths actually dispatched. The correctness tools use it to select their precision bound; the startup capability description is not execution evidence. Numerical stdout is unchanged.
 
 ## Rope scaling
 
@@ -152,11 +325,14 @@ The joined file is checked against the published SHA256 before it is published; 
 The folder is removed when its file is published.
 Two pulls of the same file at once share that folder; do not run them.
 
-While a file downloads, a terminal shows one status line rewritten in place about once a second:
-`<file> 1.23 GB of 4.56 GB (27.0%), 85.3 MB/s, ETA 0:39, 4 of 4 streams, 0.50 GB resumed`, the speed taken over the last 5 seconds.
-When standard error is not a terminal, as in a log file, the same line is printed on its own line every 10 seconds.
+While a file downloads, the terminal updates one line about once a second.
+It shows the percentage and, as space allows, the bytes received, total size,
+speed over the last five seconds, estimated time left and active streams.
+Resumed bytes count toward completion. Only newly received bytes contribute to speed.
+Redirecting stderr writes a plain record every 10 seconds, including the file
+name, stream counts and any resumed bytes.
 A finished file prints `Downloaded <file>: <size> in m:ss, <rate> average`, the average counting only the bytes fetched by this run, and the bytes resumed where there were any.
-Progress goes to standard error; standard output holds only the downloaded path.
+Progress goes to standard error. Standard output holds only the downloaded path.
 
 The pieces are joined and hashed in bounded memory before atomic per-file publication, each piece removed once joined, so disk use stays near the file's size plus one piece.
 Temporary metadata and small files are removed on ordinary failure.
@@ -724,9 +900,9 @@ Prints `pp:` (prompt-processing) and `tg:` (text-generation) timing lines:
 | Flag                    | Meaning                                              | Default |
 |-------------------------|------------------------------------------------------|---------|
 | `-n`, `--max-tokens N`  | max tokens to generate                               | 64      |
-| `--temp F`              | sampling temperature (0 = argmax/greedy)             | 0.8     |
-| `--topk N`              | top-k truncation (0 = off)                           | 40      |
-| `--topp F`              | top-p nucleus truncation (1.0 = off)                 | 0.95    |
+| `-te`, `--temp F`       | sampling temperature (0 = argmax/greedy)             | 0.8     |
+| `-tk`, `--top-k N`      | top-k truncation (0 = off; `--topk` remains accepted) | 40      |
+| `-tp`, `--top-p F`      | top-p nucleus truncation (1.0 = off; `--topp` remains accepted) | 0.95 |
 | `--penalty F`           | repetition penalty (>= 1)                            | 1.0     |
 | `--presence-penalty F`  | subtracted from the score of every token already generated, -2 to 2 | 0 |
 | `--frequency-penalty F` | subtracted from a generated token's score once for each time, -2 to 2 | 0 |
@@ -766,13 +942,13 @@ Prints `pp:` (prompt-processing) and `tg:` (text-generation) timing lines:
 | `--verbose`             | print prompt-token/thread counts, KV allocated/peak/used bytes (a tensor group's over all its members) and, for a model that keeps one, its recurrent state bytes, all F32, as `recurrent state N bytes f32`, lookup layers' row reads kept, restarted and late (`lookup reads:`, where a table is read from the file) and loading/processing status, and after `tg:` the generated token ids as `ids: a,b,...`, which `logits --then-ids` reads back, and with a drafter the drafts kept by position, as `drafts kept:` and, for drafts the history gave ahead of a drafter, `own drafts kept:`, and for a Vulkan tensor group its sums by route, as `group sums: tagged N, fenced M`, with `, no gate` where its receivers do not run in the members' streams | off   |
 
 `--seed` is a decimal whole number up to 2^64 - 1, so a leading zero does not make it octal and a `0x` prefix is refused.
-`--temp` and `--topk` are at least 0, `--topp` is 0 to 1, `--penalty` is at least 1, `--presence-penalty` and `--frequency-penalty` are -2 to 2 and `--min-p` is 0 to 1, the ranges the server takes for the same settings.
+`--temp` and `--top-k` are at least 0, `--top-p` is 0 to 1, `--penalty` is at least 1, `--presence-penalty` and `--frequency-penalty` are -2 to 2 and `--min-p` is 0 to 1, the ranges the server takes for the same settings.
 The penalties act on a token's score before the temperature, in this order: `--penalty` divides a generated token's positive score or multiplies a negative one, once however often it was generated; `--presence-penalty` then subtracts its value once for a generated token, and `--frequency-penalty` its value once for each time the token was generated, as the compatible APIs define them.
 A negative value favors repeats.
-`--min-p` is applied last: of the tokens `--topk` and then `--topp` keep, those whose probability at the temperature is less than F times the likeliest token's are dropped, so a flat distribution keeps many tokens and a peaked one few.
+`--min-p` is applied last: of the tokens `--top-k` and then `--top-p` keep, those whose probability at the temperature is less than F times the likeliest token's are dropped, so a flat distribution keeps many tokens and a peaked one few.
 At 0, 0 and 0 the three change nothing, and a run is byte-identical to one without them.
-A sampled token is drawn from the tokens `--topk` and `--topp` keep, ranked by score with a tie going to the lower id, so a `--seed` gives the same tokens on every run and through the server with the same settings.
-`--topk 0` ranks only the best tokens, 64 at first and more as the `--topp` nucleus needs them, and with `--topp 1` ranks none: the draw walks every token in id order.
+A sampled token is drawn from the tokens `--top-k` and `--top-p` keep, ranked by score with a tie going to the lower id, so a `--seed` gives the same tokens on every run and through the server with the same settings.
+`--top-k 0` ranks only the best tokens, 64 at first and more as the `--top-p` nucleus needs them, and with `--top-p 1` ranks none: the draw walks every token in id order.
 `--ignore-eos` takes the end-of-text token out of every draw, greedy included, so the reply runs to `-n` unless a `--stop` match ends it first; the server's `ignore_eos` is the same rule, and the two give the same tokens for the same settings.
 The model's context still bounds the reply: a `-n` up to what the prompt leaves of it runs to `-n`, and past that the command stops with the context error, as it does without the option, where the server refuses such a request before it starts.
 `--drafter lookup` drafts the tokens that followed the latest earlier occurrence of the last three tokens, else two, else one, of the prompt and the reply so far, and verifies the last token and up to `--draft-max` drafts in passes of generated tokens of up to 64 rows, a pass taking the rest of a draft only where every draft before it was kept (docs/SPECULATIVE.md, section 3).
@@ -864,8 +1040,8 @@ comparison below for that path.
 | `--size N`      | hot-path vector/matrix size (multiple of 32) | 1024    |
 | `--iters N`     | repetitions for hot-path timing              | 5       |
 | `--threads N`   | CPU worker count (0 = auto)                  | 0       |
-| `--p N`         | tokens to prompt-process for the TPS gate    | 64      |
-| `--n N`         | tokens to decode for the TPS gate            | 64      |
+| `-p`, `--prompt-tokens N` | tokens to prompt-process for the TPS gate    | 64      |
+| `-n`, `--decode-tokens N` | tokens to decode for the TPS gate            | 64      |
 
 ## `llmx serve`
 
@@ -963,7 +1139,7 @@ A `SIZE` is a whole number of bytes, or a number followed by one unit, in powers
 So `4g`, `4gb`, `4GiB`, `4096mb` and `4294967296` are the same size.
 A decimal fraction is read exactly and only after a unit, and the result must be a whole number of bytes: `1.5g` is taken, `0.1g` and a bare `1.5` are refused, as are a sign, a space, a hexadecimal or exponent form, two units and an unknown one, and a size that does not fit 64 bits (`--host-cache-bytes` also refuses one past the machine's address space).
 A `TIME` takes its own units, `s`, `m`, `h` or `d` in lowercase, since `M` and `m` would differ, and no fraction.
-A count of tokens (`-n`, `--ctx-size`, `--kv-tokens`, `--ubatch`, `--moe-stream-from`, `--last`, and `--p`, `--n` and `--depth` of `bench`) is a whole number, or a number followed by `k` (1024) or `m` (1048576) in any case, with a fraction after a suffix only when it comes out whole: `--ctx-size 256k` is 262144 tokens.
+A count of tokens (`-n`, `--ctx-size`, `--kv-tokens`, `--ubatch`, `--moe-stream-from`, `--last`, and `-p`/`--prompt-tokens`, `-n`/`--decode-tokens` and `--depth` of `bench`) is a whole number, or a number followed by `k` (1024) or `m` (1048576) in any case, with a fraction after a suffix only when it comes out whole: `--ctx-size 256k` is 262144 tokens.
 Each flag's own range still holds after the suffix.
 
 | Group | Flag | Default | Scope, range or interaction |
@@ -990,7 +1166,7 @@ A prompt alone or replies alone run as before; several prompts read the least wo
 A model whose layers keep a recurrent state, a `qwen35` file such as Qwen3.5 or Qwen3.6-27B, holds a state for each of the `--max-seqs` requests it runs at once, and keeps a request's state where its prompt's last whole block ends within what a follow-up turn begins with, so a chat's next turn forks that state and reads only the rest (docs/SERVER.md).
 `--state-checkpoints N` is how many such states the server keeps, each the size of one request's state (149.6 MiB on Qwen3.6-27B), by default the fewer of `--max-seqs` and the most that take at most a quarter of the KV budget's room; the oldest finished conversation's goes first, and 0 keeps none, so a follow-up turn recomputes its whole prompt and a paused request resumes from its start.
 The line the server prints as it starts gives the number it took and the KV tokens they took from the budget; a model without recurrent layers keeps no state, so it refuses a count above 0.
-The line after it, `server: KV cache f16/f16, 8 CPU threads, load mode auto`, gives the cache types, the CPU's workers (or `no layer on the CPU`) and the load mode, which leave no other trace in a reply.
+The startup report also gives the cache types, CPU workers and load mode. On redirected stderr these appear as `server: KV cache f16/f16, 8 CPU threads, load mode auto` (or `no layer on the CPU`).
 `--host-cache-bytes SIZE` is how much host memory the server keeps a lookup table's hot rows and the prefixes the devices evict in; the rows take first, at most half of it ([Bounded lookup tables](#bounded-lookup-tables---lookup-storage)), and the start line gives both shares. The prefixes' share is by default what `--max-seqs` histories take at the most one request may hold (the model context or the KV pool, whichever is smaller), within half of the memory the host has free once the model and its caches are loaded, less the rows, and none where every cache sits on the CPU, whose copies would only move host memory into more of it (an explicit value is still taken), 0 keeping none; a copy whose new memory would leave the host less free than the tier's reserve, a twentieth of what the host had free at the start and fixed then, is not kept: a donor the devices evict is copied there, and a request that matches it is given it back, so more conversations than the devices hold resume rather than read their history again; eviction follows the conversation policy described in [SERVER](SERVER.md).
 The server takes that memory while it has nothing to do, four slabs of 64 MiB a step from its start on, or as many as the shortest conversation's copy needs where that is more, so its resident memory reaches the tier's size within seconds of a start whether or not a conversation has yet been evicted, as far as the host's memory allows: the size is a cap, every slab must leave the host a reserve, a twentieth of what it had free at the start and fixed then, and the slabs taken ahead must leave twice that; a copy made later then waits for no allocation.
 Once a second the server looks at the host's free memory, and where that is below the reserve it gives idle slabs back, never one that holds a conversation, and takes none ahead again until the host has twice the reserve free; a copy or a read that would leave less than the reserve is refused, and its request reads its prompt instead. This guards against the server's own growth; it reads a figure that another process can change the next moment and is no guarantee that the host does not run out.
@@ -1332,19 +1508,19 @@ llmx bench --model <in.gguf> [flags...]
 
 | Group | Flags | Reference |
 |---|---|---|
-| Model run | `--model`, `--p`, `--n`, `--r`, `--seqs`, `--depth` | Prompt tokens, decode tokens, repeats, concurrent sequences and optional draft depth |
+| Model run | `-m`/`--model`, `-p`/`--prompt-tokens`, `-n`/`--decode-tokens`, `-r`/`--repeats`, `-sq`/`--seqs`, `-dep`/`--depth` | Prompt tokens, decode tokens, repeats, concurrent sequences and optional draft depth |
 | Device execution | `--threads`, `--ubatch`, `--kv-tokens`, `--device`, `--layer-shares`, `--tensor-width`, `--n-cpu-moe`, `--cpu-moe`, `--moe-stream-from`, `--expert-cache`, `--expert-profile`, `--cache-type-k`, `--cache-type-v`, `--load-mode`, `--lookup-storage`, `--kernels`, `--numerics`, `--dtype` | Shared execution options described above |
 | Measurement and drafts | `--file`, `--profile`, `--drafter`, `--draft-max`, `--verbose` | Time device kernels, measure draft chain and verify work, or print each timed repetition's graph runs |
 
-`bench --model` times the path `generate` runs: a warm-up, then `--r` repeats (default 3) of the prompt of `--p` tokens through generate's prefill (`pp N`, honouring `--threads-batch`) and of a greedy reply of `--n` tokens through generate's own loop after that prompt (`tg N @ dD`, `D` the depth and the prompt), with `--ignore-eos` behaviour and no text output, every repeat from a cleared history.
+`bench --model` times the path `generate` runs: a warm-up, then `-r` repeats (default 3) of the prompt of `-p` tokens through generate's prefill (`pp N`, honouring `--threads-batch`) and of a greedy reply of `-n` tokens through generate's own loop after that prompt (`tg N @ dD`, `D` the depth and the prompt), with `--ignore-eos` behaviour and no text output, every repeat from a cleared history.
 The report is the mean and standard deviation of tokens per second, the protocol reference runtimes' bench tools use for the same `-p N -n N -r R`.
-`--file PATH` reads the prompt from a text file, tokenized as `generate --file` tokenizes it: its first `--depth` tokens are the history, then the next `--p` tokens, or the rest without `--p`, are the prompt; a file too short for them is refused.
+`--file PATH` reads the prompt from a text file, tokenized as `generate --file` tokenizes it: its first `--depth` tokens are the history, then the next `--prompt-tokens` tokens, or the rest without `--prompt-tokens`, are the prompt; a file too short for them is refused.
 Without `--file` the prompt is fixed ids drawn from a fixed seed over the whole vocabulary, reported as `pp-synthetic N`, so a model that reads a table by token reads as many distinct rows as a prompt makes it read.
 With `--verbose`, the last `tg` repeat prints the `generate --verbose` lines for its reply (`prefill: N slices`, `kv:`, `lookup reads:`, `ahead:`, `ids:` and the drafts kept), and `matrix-paths:` names the paths the `pp` and `tg` repeats ran; where the depth, the prompt and the reply reach past the model's context, `bench: tg skipped` gives the reach instead.
-After them, kernel views over fixed ids, which bench marks as not a model speed: `tg-forced N`, `--n` fixed tokens stepped one at a time after the depth, and with `--seqs` the batched decode below.
+After them, kernel views over fixed ids, which bench marks as not a model speed: `tg-forced N`, `--decode-tokens` fixed tokens stepped one at a time after the depth, and with `--seqs` the batched decode below.
 
 `--seqs N` measures batched decode through the server's scheduler without HTTP:
-`N` concurrent greedy replies of `--n` tokens from the `--p` prompt (or `--file` text),
+`N` concurrent greedy replies of `--decode-tokens` tokens from the `--prompt-tokens` prompt (or `--file` text),
 drafting with `--drafter` where given and reported as `xN tg N @ dP` in aggregate tokens
 per second, followed by the fixed-id kernel view `xN tg-forced-batched`.
 The KV pool is what the run's sequences take at once, each in whole KV blocks up to the model context: the `N` sequences' prompts and tokens, or the one sequence's depth, prompt or decode and the drafter's verify rows; it is fitted to what the devices hold and backed whole at load.
@@ -1353,14 +1529,14 @@ The KV pool is what the run's sequences take at once, each in whole KV blocks up
 timer, the history is filled with `N` tokens, and `pp` and `tg` then run on
 top of it, reported as `pp P @ dN` and `tg G @ d(N+P)`, the protocol reference
 bench tools use for the same `-d N`. It takes one sequence.
-With `--moe-stream-from N` the depth counts toward a prompt's length, so `pp` at a depth streams once the depth plus `--p` reaches `N`.
+With `--moe-stream-from N` the depth counts toward a prompt's length, so `pp` at a depth streams once the depth plus `--prompt-tokens` reaches `N`.
 
 `--drafter` and `--draft-max` take the values `generate` takes and draft the `tg` reply as `generate` drafts it; with `--seqs` above 1 a draft model is refused as `serve` refuses it, while `lookup`, `embedded` and sidecar drafters run through the scheduler. The rollback and `draft-phase` views below time an embedded drafter or MTP blocks in the model's own passes, so lookup and a draft model print `bench: rollback and draft-phase skipped`.
 
 `--drafter embedded`, or a file of MTP blocks beside the model, loads the MTP block as `generate` does and runs its cache rows in every pass, and the `tg` reply drafts with it as `generate` does, so `pp` and `tg-forced` show what carrying the block costs prompt and decode; `off`, the default, loads no drafter, and `lookup`, alone or listed, is refused since the run drafts from no history.
-It then times a round's rollback, after a mark and a verify of 3 drafts, the history kept at each of the verify's 4 rows: the retract and the decode step after it as completed work up to the step's logits, each repeat taking every position in turn, and gives the median over the repeats of each position less keeping all 4 in the same repeat, whose retract runs nothing, with the middle half of those differences and the median time of the retract call itself on the host, as `bench: rollback keeping K of 4 rows`, beside the step after keeping all and the mark itself, over `--r` runs after one more that is not counted; it needs `--n` of 5 or more and one sequence, and where the depth, the prompt, the verify's 4 rows and the step after them reach past the model's context it prints `bench: rollback skipped` with that reach instead.
+It then times a round's rollback, after a mark and a verify of 3 drafts, the history kept at each of the verify's 4 rows: the retract and the decode step after it as completed work up to the step's logits, each repeat taking every position in turn, and gives the median over the repeats of each position less keeping all 4 in the same repeat, whose retract runs nothing, with the middle half of those differences and the median time of the retract call itself on the host, as `bench: rollback keeping K of 4 rows`, beside the step after keeping all and the mark itself, over `--repeats` runs after one more that is not counted; it needs `--decode-tokens` of 5 or more and one sequence, and where the depth, the prompt, the verify's 4 rows and the step after them reach past the model's context it prints `bench: rollback skipped` with that reach instead.
 Last it times a draft's two phases at each draft count from 1 to `--draft-max` (3 by default), each as completed work: the chain of that many drafts after the prompt, then, on a mark, the verify of the last pick and that many tokens up to its logits, which are fixed ids and not the chain's drafts, since a row costs the same whatever token it holds.
-A count of 0 is the plain step, each repeat takes every count in turn after the same history, and the medians over `--r` repeats after one more that is not counted are printed as `bench: draft-phase 0  a step`, with the ids the verifies fed, and `bench: draft-phase K  chain X ms, verify Y ms`, with the verify's time over the step; it needs `--n` above `--draft-max` and one sequence, and where the depth, the prompt and the verify's rows reach past the model's context it prints `bench: draft-phase skipped` with that reach instead.
+A count of 0 is the plain step, each repeat takes every count in turn after the same history, and the medians over `--repeats` repeats after one more that is not counted are printed as `bench: draft-phase 0  a step`, with the ids the verifies fed, and `bench: draft-phase K  chain X ms, verify Y ms`, with the verify's time over the step; it needs `--decode-tokens` above `--draft-max` and one sequence, and where the depth, the prompt and the verify's rows reach past the model's context it prints `bench: draft-phase skipped` with that reach instead.
 The mark holds the longer of the rollback's 4 rows and `--draft-max` + 1, so the rollback's figures are those of a mark of that size.
 A model whose rings hold fewer rows of headroom times draft counts up to that headroom less one.
 
@@ -1399,7 +1575,7 @@ With `--verbose`, `bench: ppN runs launched/built` and `bench: tgN runs launched
 `--size` and `--iters` belong to the synthetic bench and are refused with `--model`, as the flags only a model run reads are refused without it.
 
 ```
-llmx bench --model Qwen3-0.6B-Q8_0.gguf --device vulkan:0 --p 247 --n 32 --r 3
+llmx bench --model Qwen3-0.6B-Q8_0.gguf --device vulkan:0 --prompt-tokens 247 --decode-tokens 32 --repeats 3
 ```
 
 For matched CPU measurements against the reference runtime, use

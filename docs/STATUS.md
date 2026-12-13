@@ -187,6 +187,14 @@
 - **Left:** the routed expert tiles (57% of a prompt pass's device time), Q6_K, Q8_0 and the attention tile on the matrix unit; the default prompt pass of 512 rows on this device (2048 measured 6% faster); the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
 - **Gotchas:** the R9700 box is shared and its timed runs wait for builds; a wave32 row is never live on gfx906, so the plan twin there leaves it out by its `needs`, not by a list.
 
+## A gather of more ids than a launch's grid holds (2026-12-13, branch fix/gather-many-rows on main a78edf3e4)
+
+- **Goal:** an embedding of more than 65536 ids in one call runs on ROCm and CUDA. Qwen4-35B-A3B gathers 16 lookup rows a token (`qwen4exp.ple.head_offsets`), so a prompt pass of more than 4096 rows on one card, of 12288 on a tensor group of two (8192 ran) and of 8192 a stage of a layer split failed with `llmx_gather_q8_0 failed with hipErrorInvalidValue`; a user reaches it with `--ubatch 6144` or more.
+- **Cause (read, ROCm 7.2.1 `hipamd/src/hip_module.cpp`):** `hipModuleLaunchKernel` refuses a `gridDimY` over 65536, and `GpuCore::gather` launched one row of blocks an id. It is the launch's grid, not an argument or a staging size: 65536 ids ran and 98304 failed on the base.
+- **Done:** `GpuCore::gather` (`src/backends/gpu/backend_core.hpp`, layer backends, the gather's one owner) issues launches of at most `kGridY` (65535) ids, the bound the routed products already split at, now one constant of the file. Each id's row is computed as in one launch, so the bits are unchanged, and a gather of up to 65535 ids is one launch as before. No kernel changes, so the compiled code is main's.
+- **Test:** `backend-rocm`'s ops check embeds 65536 and 131077 Q8_0 ids against the CPU bit for bit; the second fails on the base (`docs/TESTS.md`). No hosted runner has a ROCm device, so the check runs on an MI50.
+- **Left:** it lands with the landing stack it is picked into.
+
 ## Expert cache refused at load (2026-12-13, branch fix/expert-cache-at-load on land/stack189-c 81662b9ae; landed with land-20261213b by fast-forward)
 
 - **Goal:** a Vulkan device whose running shaders see no host write, as a Radeon VII under Windows, refuses `--expert-cache` and `--expert-profile` at load instead of at each request.

@@ -43,6 +43,7 @@ namespace backend {
 namespace {
 
 constexpr unsigned kThreads = 256;         // the kernels' block size (kernels/f32.gpu)
+constexpr size_t kGridY = 65535;          // a launch's grid height: HIP refuses a gridDimY over 65536 and CUDA one over 65535
 constexpr unsigned kGridTimeoutMs = 30000;  // how long a grid barrier waits before it opens and fails the backend (kernels/port.h, grid_check), the sums' timeout
 constexpr size_t kSparsePhasedFill = 2;   // blocks a compute unit a phased sparse launch keeps before more heads share a block, twice that for 8 (docs/DEVICE-TUNING.md)
 constexpr size_t kBlockTokens = 64;        // tokens a KV block holds
@@ -4003,7 +4004,7 @@ public:
     // A routed down whose product the walk build would take adds its entries' weighted sum in the product's launch, up to kWalkEntries entries a row (kernels/int16.gpu, q8_0_walk_combine).
     // Each entry keeps its one-column bits and the sum moe_combine's order, so the launch gives the two launches' bits; false leaves the call to them.
     bool walk_combine(WeightView weight, CSlice X, Slice Y, size_t nin, size_t nout, size_t nrows, const Routing& routing, RowRuns runs, Dtype dtype, const Buffer* from) {
-        constexpr size_t kWalkEntries = 8, kWalkOut = 8, kGridY = 65535, kGroupExperts = 1024;   // kernels/int16.gpu; HIP's grid height; llmx_moe_group's experts
+        constexpr size_t kWalkEntries = 8, kWalkOut = 8, kGroupExperts = 1024;   // kernels/int16.gpu; llmx_moe_group's experts
         const size_t k = routing.k, entries = size_mul(nrows, k);
         if (k > kWalkEntries || nrows > kGridY || weight.type != quant::GGML_TYPE_Q8_0 || !integer(weight, dtype)) return false;
         const bool int8 = dtype == Dtype::int8;
@@ -4059,7 +4060,7 @@ public:
     // Gate and up products that both take the walk build at eight rows a wave, or in the int8 class the half-block build at most three steps a lane, form their GLU and flat twin in their launch (kernels/int16.gpu, q8_0_walk_glu).
     // Routed, an entry is a row's pick, and dense the one row is the one entry of expert 0; each output keeps the bits of the products and silu_mul, and false leaves the act to them.
     bool walk_glu(const Projection& gate, const Projection& up, Slice act_s, const Glu& glu, CSlice h, size_t nin, size_t nrows, const Routing* routing, RowRuns runs, Dtype dtype) {
-        constexpr size_t kGluOut = 32, kGluWaves = 8, kGluWalk = 8, kGridY = 65535, kGroupExperts = 1024;   // kernels/int16.gpu; HIP's grid height; llmx_moe_group's experts
+        constexpr size_t kGluOut = 32, kGluWaves = 8, kGluWalk = 8, kGroupExperts = 1024;   // kernels/int16.gpu; llmx_moe_group's experts
         const size_t k = routing ? routing->k : 1, n_expert = routing ? routing->n_expert : 1, entries = size_mul(nrows, k), ff = gate.rows;
         const char* what = routing ? "expert matrix" : "matrix";
         const Projection gu[2] = {gate, up};
@@ -6873,7 +6874,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             if (as_gpu<Api>(*proj[p].out.buffer).host_ptr()) throw std::runtime_error(Api::prefix + "a routed product into host memory");
         }
         const unsigned* ids = (const unsigned*)f32(routing.ids);
-        constexpr size_t kGridY = 65535, kGroupExperts = 1024;   // HIP's grid height; the experts llmx_moe_group counts in shared memory
+        constexpr size_t kGroupExperts = 1024;   // the experts llmx_moe_group counts in shared memory
         unsigned long long ni = nin;
         if (integer(proj, nproj, dtype)) {
             const bool int8 = dtype == Dtype::int8;
@@ -7555,9 +7556,13 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         float* d = f32(dst);
         unsigned long long w = width;
         unsigned nr = (unsigned)std::min<size_t>(nrows, UINT32_MAX);
-        Args args(d, table, ids, w, nr);
-        if (kinds) put_scales(args, *kinds, *weight);
-        launch(k, (unsigned)((width + kThreads - 1) / kThreads), (unsigned)count, args);
+        // A launch holds kGridY rows, so more go in several, each row by its own id as in one launch.
+        const unsigned gx = (unsigned)((width + kThreads - 1) / kThreads);
+        for (size_t at = 0; at < count; at += kGridY) {
+            Args args(d + at * width, table, ids + at, w, nr);
+            if (kinds) put_scales(args, *kinds, *weight);
+            launch(k, gx, (unsigned)std::min(kGridY, count - at), args);
+        }
     }
     // Where a producer writes the twin of its output of `values` floats: once a product has read a twin, in that class, for an output of whole blocks in device memory.
     struct TwinOut {

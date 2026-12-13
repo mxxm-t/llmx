@@ -1498,7 +1498,7 @@ int main(int argc, char** argv) {
         auto core_p = make_core();
         GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;
-        constexpr size_t kIds = 65536, kSets = 6;   // 1.5 MiB of ids, past the first block of 1 MiB
+        constexpr size_t kIds = 65535, kSets = 6;   // 1.5 MiB of ids, past the first block of 1 MiB, each gather one launch of kGridY ids
         BufferPtr x = b.alloc(kIds * sizeof(float), Memory::device), y = b.alloc(kIds * sizeof(float), Memory::device);
         b.wait(b.submit());
         std::vector<std::vector<uint32_t>> sets(kSets, std::vector<uint32_t>(kIds));

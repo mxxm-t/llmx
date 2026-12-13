@@ -1788,6 +1788,13 @@ int main(int argc, char** argv) {
             };
         };
         takes("a delta step of one view of 2 rows at one V head of 128", step(2), "delta_step:1", "llmx_delta_step_split", "llmx_delta_step");
+        // A Q4_K routed down at f16, which no walk build takes, joins its 2 entries' parts to the row four outputs a thread.
+        BufferPtr q4 = b.alloc(2 * quant::row_bytes(quant::GGML_TYPE_Q4_K, 256, 64), Memory::device), ids = b.alloc(64, Memory::device);
+        const auto combine = [&] {
+            const RowRun run{1, 1};
+            b.matmul_experts_add({quant::GGML_TYPE_Q4_K, {q4.get(), 0}}, {x.get(), 0}, {y.get(), 0}, 256, 64, 1, {{ids.get(), 0}, {w.get(), 0}, 2, 2}, {&run, 1}, Dtype::f16, nullptr);
+        };
+        takes("a combine of 2 entries of 64 outputs", combine, "moe_combine:0", "llmx_moe_combine4", "llmx_moe_combine");
     }
     // A Qwen4Exp MTP block's projection runs a row for every residual stream at the extent of the pass's own rows (Qwen4Exp::draft_input); a device of 60 compute units splits it.
     fake.units = 60;

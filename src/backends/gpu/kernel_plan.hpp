@@ -15,9 +15,9 @@ constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Expert
 constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2;
 
 // The choices that have rows, each with a table of its own in the backend so a call reads only its rows.
-enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kOps };
+enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, kOps };
 // The ops' names, which a rule id starts with (kRuleRows).
-constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows"};
+constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec"};
 static_assert(sizeof(kOpNames) / sizeof(*kOpNames) == (size_t)Op::kOps);
 // The most rows a table holds, which bounds a rule id: an op's name and the row's place in its table, as hyper_mix:1.
 constexpr size_t kRuleRows = 16;
@@ -55,6 +55,24 @@ enum class Pick : uint8_t {
     rel_lanes_wide,
     wide_stand_in,
     q8_routed_short,
+    select_wide,
+    kv_scores_tile,
+    tile_halves,
+    tile256_halves,
+    sparse_tile32,
+    sparse_few16x2,
+    sparse_few32,
+    sparse_few16,
+    sparse_few8,
+    sparse_few4,
+    values_few16,
+    values_few8,
+    values_few4,
+    vec_g8_phased,
+    vec_g4_phased,
+    vec_g2_phased,
+    vec_phased,
+    vec_g4,
 };
 // A row's numerics against the family's: the same bits or another order of sums (docs/PRECISION.md).
 enum class Tier : uint8_t { bits, order };

@@ -43,7 +43,7 @@ struct Hooks {
     const char* (*kernel)(uint16_t);
     std::map<std::string, size_t> (*launches)(Backend&);
     backend::DeviceCaps caps;
-    backend::DeviceProfile profile;
+    backend::DeviceProfile& profile;   // the backend's own, which a runner may set for its call and restores
 };
 
 inline void append(Floats& to, const Floats& v) { to.insert(to.end(), v.begin(), v.end()); }
@@ -138,6 +138,56 @@ inline Floats select(Backend& g, size_t rows, size_t dim, size_t count) {
     g.pool_kv(0, &before, 1, args, {unit.get(), 0}, {cos.get(), 0}, {sin.get(), 0});
     g.select_kv({q.get(), 0}, 0, &last, 1, {ids.get(), 0}, args, {unit.get(), 0}, {cos.get(), 0}, {sin.get(), 0});
     return read(g, *ids, rows * width);
+}
+// Sparse attention with a sink of the call's rows of `nin` heads `nout` wide over 1024 F32 rows, without and with a place bias, at the first named count of 16 to 1024 for which the backend asks the call's numbers; empty where none does.
+// From 8 rows the tile pair takes any count; below them the scores ask the heads sparse_few_heads gives and the values the least of those and 16, with two columns a lane where sparse_few_two says (backend_core.hpp, kSparseFew*).
+inline Floats sink(Backend& g, const Hooks& h, Op op, const Call& c) {
+    const size_t rows = c.rows, heads = c.nin, dim = c.nout, kv_rows = 1024, wide = 16, most = 16, least = 2, per_unit = 3, wide_rows = 8;
+    size_t k = 0;
+    for (const size_t n : {16, 64, 128, 256, 512, 1024}) {
+        const size_t th = backend::sparse_few_heads(h.caps, rows, heads, n, dim, wide, most, least), want = std::min(th, most);
+        const bool two = backend::sparse_few_two(h.caps, rows, heads, dim, wide, want, most, per_unit);
+        if (rows >= wide_rows ? op == Op::sparse_rows : op == Op::sparse_rows ? th == c.cols : want == c.cols && two == ((c.flags & gpu_plan::kFills) != 0)) {
+            k = n;
+            break;
+        }
+    }
+    if (!k) return {};
+    const BufferPtr kv = held(g, row_classes::values(kv_rows * dim, 581)), q = held(g, row_classes::values(rows * heads * dim, 582)), sk = held(g, row_classes::values(heads, 583));
+    const BufferPtr bias = held(g, row_classes::values(heads * kv_rows, 584)), out = g.alloc(rows * heads * dim * 4);
+    std::vector<uint32_t> ids(rows * k);
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = uint32_t((i % k * 389 + i / k) % kv_rows);
+    Bytes b(ids.size() * 4);
+    std::memcpy(b.data(), ids.data(), b.size());
+    const BufferPtr ib = held(g, b);
+    Floats all;
+    for (const bool terms : {false, true}) {
+        Backend::SinkTerms t{};
+        if (terms) t.place_bias = {bias.get(), 0};
+        g.sparse_attention_sink({out.get(), 0}, {q.get(), 0}, {kv.get(), 0}, {ib.get(), 0}, {sk.get(), 0}, rows, heads, dim, kv_rows, k, 0.125f, 0, nullptr, 0, {}, 0, ModelFormat::f32, ModelFormat::f32, t);
+        append(all, read(g, *out, rows * heads * dim));
+    }
+    return all;
+}
+// Sparse decode attention of `rows` rows of 16 heads over 2 KV heads `dim` wide after 2048 positions of an f16 cache, 256 ids a row, the phased builds on where `phased`.
+inline Floats sparse_vec(Backend& g, size_t rows, size_t dim, bool phased, backend::DeviceProfile& profile) {
+    const size_t heads = 16, kv = 2, length = 2048, stride = 256, total = length + rows, bt = g.kv_layout().block_tokens;
+    std::vector<int32_t> map(backend::blocks_for(total, bt));
+    for (size_t i = 0; i < map.size(); ++i) map[i] = int32_t(i);
+    const auto st = g.kv_alloc(1, kv, dim, map.size() * bt, KVType::f16, KVType::f16);
+    const BufferPtr kb = held(g, row_classes::values(total * kv * dim, 591)), vb = held(g, row_classes::values(total * kv * dim, 592)), q = held(g, row_classes::values(rows * heads * dim, 593));
+    std::vector<uint32_t> ids(rows * stride);
+    for (size_t i = 0; i < ids.size(); ++i) ids[i] = uint32_t(i % stride * 8 + i / stride % 8);
+    Bytes b(ids.size() * 4);
+    std::memcpy(b.data(), ids.data(), b.size());
+    const BufferPtr ib = held(g, b), out = g.alloc(rows * heads * dim * 4);
+    const KVView all{st.get(), map.data(), map.size(), 0, total}, view{st.get(), map.data(), map.size(), length, rows};
+    g.kv_write(0, &all, 1, {kb.get(), 0}, {vb.get(), 0});
+    const bool keep = profile.sparse_phased;
+    profile.sparse_phased = phased;
+    g.sparse_attention({q.get(), 0}, 0, &view, 1, {ib.get(), 0}, stride, {out.get(), 0}, int(heads), int(kv), int(dim));
+    profile.sparse_phased = keep;
+    return read(g, *out, rows * heads * dim);
 }
 // Scores of 640 rows over 2048 pooled keys of `dim` values, F32 or packed in FP4, 4 heads.
 inline Floats scores(Backend& g, size_t dim, bool fp4) {
@@ -237,6 +287,10 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::hyper_mix: return nout % 32 ? Floats{} : hyper(g, rows, nin, nout, c.cols, false);
         case Op::hyper_join: return hyper(g, rows, nin, nout, c.cols, true);
         case Op::select_kv: return select(g, rows, 128, nin);
+        case Op::kv_scores: return select(g, rows, nin, 1028);
+        case Op::sparse_rows:
+        case Op::sparse_values: return sink(g, h, op, c);
+        case Op::sparse_vec: return sparse_vec(g, rows, nin, (c.flags & gpu_plan::kFills) != 0, h.profile);
         case Op::index_scores: return scores(g, nin, (c.flags & gpu_plan::kFp4Keys) != 0);
         // Few outputs take the 16-column build and a call that says it has many outputs the four-row form, so both chunked kernels run over the row's calls.
         case Op::dense_columns: return product(g, quant::GGML_TYPE_Q8_0, 512, c.flags & gpu_plan::kManyOutputs ? 256 * compute_units : 256, c.cols, 1, Dtype::int8, false);
@@ -250,12 +304,19 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
 inline const std::set<std::string> kOneKernelACall = {"dense_columns:0"};
 
 // Each row the record counts as having taken a call launched one of its kernels under its rule id, and at least as often as it counts, so a choice asked as a probe and left, or asked twice for one launch, is never counted.
-// A row of kOneKernelACall is held to its kernels' launches together, any other to its most-launched kernel, since each of its calls launches every kernel it takes.
+// A row of kOneKernelACall is held to its kernels' launches together, any other to its most-launched kernel with that kernel's _terms build, since each of its calls launches every kernel it takes, with a term or without.
 inline void counted_ran(const std::map<std::string, size_t>& rules, const std::map<std::string, size_t>& paths, const twin_checks::Require& require, const std::string& what) {
+    const std::string terms = "_terms";
     for (const auto& [id, n] : rules) {
         const bool one_of = kOneKernelACall.count(id) != 0;
+        std::map<std::string, size_t> forms;   // launches by kernel, a _terms build's beside its kernel's
+        for (auto at = paths.lower_bound(id + " "); at != paths.end() && at->first.rfind(id + " ", 0) == 0; ++at) {
+            std::string k = at->first.substr(id.size() + 1);
+            if (k.size() > terms.size() && k.compare(k.size() - terms.size(), terms.size(), terms) == 0) k.resize(k.size() - terms.size());
+            forms[k] += at->second;
+        }
         size_t most = 0;
-        for (auto at = paths.lower_bound(id + " "); at != paths.end() && at->first.rfind(id + " ", 0) == 0; ++at) most = one_of ? most + at->second : std::max(most, at->second);
+        for (const auto& form : forms) most = one_of ? most + form.second : std::max(most, form.second);
         require(most != 0, what + ": " + id + " counts " + std::to_string(n) + " calls but launched none of its kernels");
         require(n <= most, what + ": " + id + " counts " + std::to_string(n) + " calls but launched " + (one_of ? "its kernels " : "no kernel of its own more than ") + std::to_string(most) + " times");
     }

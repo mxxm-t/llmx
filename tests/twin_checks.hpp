@@ -105,6 +105,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::hyper_mix, 2, {c(Q8, A, A, 4, 2048, 256, 1, IJ | I8)}, {c(Q8, A, A, 4, 2048, 256, 1, I8), c(Q8, A, A, 4, 2048, 257, 1, IJ | I8), c(Q8, A, A, 4, 2049, 256, 1, IJ | I8), c(Q8, A, A, 4, 2048, 256, 1, IJ)}, "llmx_hc_mix_q8", "prefetch-stop no-spill"},
         {Op::hyper_join, 0, {c(Q8, A, A, 4, 2048, 256, 1, IJ | I8)}, {c(Q8, A, A, 4, 1824, 256, 1, IJ | I8), c(Q8, A, A, 4, 2048, 256, 2, IJ | I8), c(Q8, A, A, 4, 2048, 256, 1, IJ)}, "llmx_hc_join_q8", "prefetch-stop no-spill"},
         {Op::select_kv, 0, {c(A, A, A, 16, 1028, 1, 1, FI), c(A, A, A, 16, 5120, 1, 1, FI | LG)}, {c(A, A, A, 16, 1028, 1), c(A, A, A, 16, 5120, 1, 1, LG), c(A, A, A, 16, 256, 1, 1, FI)}, "", ""},
+        {Op::select_kv, 1, {c(A, A, A, 16, 5120, 1, 1, FI | LG)}, {c(A, A, A, 16, 5120, 1)}, "", ""},
         {Op::index_scores, 0, {c(A, A, A, 1, 128, 1, 1, FP4 | FI)}, {c(A, A, A, 1, 64, 1, 1, FP4 | FI), c(A, A, A, 1, 128, 1, 1, FI), c(A, A, A, 1, 128, 1, 1, FP4)}, "", ""},
         {Op::index_scores, 1, {c(A, A, A, 1, 128, 1, 1, FI), c(A, A, A, 1, 64, 1, 1, FP4 | FI)}, {c(A, A, A, 1, 128, 1, 1, FP4 | FI), c(A, A, A, 1, 128, 1)}, "", ""},
         {Op::dense_columns, 0, {c(Q8, A, A, 1, 1, 1, 25), c(Q8, A, A, 1, 1, 1, 48, MO)}, {c(Q8, A, A, 1, 1, 1, 16), c(Q4K, A, A, 1, 1, 1, 25)}, "", ""},
@@ -112,6 +113,23 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::attention_lanes, 0, {c(A, A, A, 1, 1, 1)}, {}, "llmx_attention_rel_lanes_g3_wide llmx_attention_rel_lanes_g4_wide", "prefetch block-512"},
         {Op::prompt_stand_in, 0, {c(A, A, A, 1, 1, 1, 1, SR)}, {c(A, A, A, 1, 1, 1)}, "", ""},
         {Op::routed_rows, 0, {c(Q8, A, A, 8, 256, 2048)}, {c(Q8, A, A, 8, 224, 2048), c(Q8, A, A, 8, 288, 2048), c(Q8, A, A, 8, 256, 2047), c(Q8, A, A, 8, 256, 2049), c(Q4K, A, A, 8, 256, 2048)}, "llmx_q8_0_routed16_short", "no-spill-gfx906-dot"},
+        {Op::kv_scores, 0, {c(A, A, A, 32, 128, 1), c(A, A, A, 32, 64, 1)}, {c(A, A, A, 31, 128, 1), c(A, A, A, 32, 129, 1)}, "", ""},
+        {Op::attention_tile, 1, {c(A, A, A, 1, 128, 1)}, {c(A, A, A, 1, 64, 1), c(A, A, A, 1, 256, 1)}, "", ""},
+        {Op::attention_tile, 2, {c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 512, 1)}, "", ""},
+        {Op::sparse_rows, 0, {c(A, A, A, 8, 32, 128), c(A, A, A, 16, 8, 128)}, {c(A, A, A, 7, 32, 128), c(A, A, A, 8, 33, 128)}, "", ""},
+        {Op::sparse_rows, 1, {c(A, A, A, 1, 64, 128, 32), c(A, A, A, 7, 64, 128, 32)}, {c(A, A, A, 8, 64, 128, 32), c(A, A, A, 1, 64, 128, 64)}, "", ""},
+        {Op::sparse_rows, 2, {c(A, A, A, 2, 64, 128, 16)}, {c(A, A, A, 8, 64, 128, 16), c(A, A, A, 2, 64, 128, 2)}, "", ""},
+        {Op::sparse_rows, 3, {c(A, A, A, 1, 64, 128, 8)}, {c(A, A, A, 1, 64, 128, 2), c(A, A, A, 8, 64, 128, 8)}, "", ""},
+        {Op::sparse_rows, 4, {c(A, A, A, 1, 64, 128, 4)}, {c(A, A, A, 1, 64, 128, 2), c(A, A, A, 8, 64, 128, 4)}, "", ""},
+        {Op::sparse_values, 0, {c(A, A, A, 6, 64, 128, 16, FI)}, {c(A, A, A, 6, 64, 128, 8, FI), c(A, A, A, 8, 64, 128, 16, FI)}, "", ""},
+        {Op::sparse_values, 1, {c(A, A, A, 2, 64, 128, 16)}, {c(A, A, A, 2, 64, 128, 32), c(A, A, A, 8, 64, 128, 16)}, "", ""},
+        {Op::sparse_values, 2, {c(A, A, A, 1, 64, 128, 8)}, {c(A, A, A, 1, 64, 128, 2), c(A, A, A, 8, 64, 128, 8)}, "", ""},
+        {Op::sparse_values, 3, {c(A, A, A, 1, 64, 128, 4)}, {c(A, A, A, 1, 64, 128, 2), c(A, A, A, 8, 64, 128, 4)}, "", ""},
+        {Op::sparse_vec, 0, {c(A, A, A, 128, 256, 256, 8, FI)}, {c(A, A, A, 128, 256, 257, 8, FI), c(A, A, A, 128, 256, 256, 8), c(A, A, A, 128, 128, 256, 8, FI)}, "", ""},
+        {Op::sparse_vec, 1, {c(A, A, A, 32, 256, 256, 4, FI)}, {c(A, A, A, 32, 256, 257, 4, FI), c(A, A, A, 32, 256, 256, 4), c(A, A, A, 32, 256, 256, 8, FI)}, "", ""},
+        {Op::sparse_vec, 2, {c(A, A, A, 16, 256, 256, 2, FI)}, {c(A, A, A, 16, 256, 257, 2, FI), c(A, A, A, 16, 256, 256, 2)}, "", ""},
+        {Op::sparse_vec, 3, {c(A, A, A, 1, 256, 256, 1, FI)}, {c(A, A, A, 1, 256, 257, 1, FI), c(A, A, A, 1, 256, 256, 1), c(A, A, A, 1, 128, 256, 1, FI)}, "", ""},
+        {Op::sparse_vec, 4, {c(A, A, A, 16, 128, 256, 4), c(A, A, A, 16, 256, 256, 4), c(A, A, A, 16, 128, 256, 4, FI)}, {c(A, A, A, 16, 128, 256, 2), c(A, A, A, 16, 64, 256, 4), c(A, A, A, 16, 256, 256, 4, FI)}, "", ""},
     };
     return rows;
 }
@@ -122,7 +140,13 @@ inline size_t plan_edges(gpu_plan::Choice (*row_of)(gpu_plan::Op, const gpu_plan
     for (const FastPath& f : fast_paths()) require(f.rule == listed[(size_t)f.op]++, rule_id(f.op, f.rule) + ": the list holds the op's rows in order from 0");
     for (const FastPath& f : fast_paths()) {
         const std::string id = rule_id(f.op, f.rule);
-        for (const gpu_plan::Call& in : f.inside) require(row_of(f.op, in).rule == f.rule, id + " holds a call inside its box");
+        // A call inside the box that an earlier row needing a module or wave width takes were every row live is this row's where the backend lacks that need, as attention_tile:2's off gfx906.
+        const gpu_plan::Row* own = row_at(f.op, f.rule);
+        for (const gpu_plan::Call& in : f.inside) {
+            const uint8_t rule = row_of(f.op, in).rule;
+            const gpu_plan::Row* earlier = rule < f.rule ? row_at(f.op, rule) : nullptr;
+            require(rule == f.rule || (own && earlier && earlier->needs && gpu_plan::holds(*own, in)), id + " holds a call inside its box");
+        }
         for (const gpu_plan::Call& out : f.outside) {
             const uint8_t rule = row_of(f.op, out).rule;
             require(rule != f.rule && (rule == 0xff || rule < listed[(size_t)f.op]), id + " leaves a call past its edge to a listed row or the family");

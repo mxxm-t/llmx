@@ -90,6 +90,8 @@ struct DeviceProfile {
     size_t prompt_rows_wide = 0;
     // The same on a device that is one stage of a split of several, 0 for the two above; 1024 read 16k prompts 2.5 to 4.2 percent faster than 2048 over two R9700s as a layer split (docs/DEVICE-TUNING.md).
     size_t prompt_rows_staged = 0;
+    // The widest prompt pass that still reads faster on a single stage (Backend::prompt_rows_most), 0 for none above the chunks above; the fit halves from it down to them (docs/DEVICE-TUNING.md, Prompt pass width on the MI50).
+    size_t prompt_rows_most = 0;
     // Batch rows from which a matmul takes the tile kernel rather than the row kernel, for 8-bit and other types, narrow and wide rows; the crossover moves with the row width, and the values are measured (docs/VULKAN.md).
     size_t tile_from_8bit = 32, tile_from_8bit_narrow = 64, tile_from_other = 64;
     size_t tile_from_other_narrow = 64;
@@ -204,6 +206,7 @@ inline const TunedDevice* tuned_devices(size_t& count) {
              p.stand_in_rows_from = 32;
              p.prompt_rows = 2048;
              p.prompt_rows_wide = 2560;
+             p.prompt_rows_most = 8192;
              p.tile_tall_per_cu = 6;
              p.qtile_tall_from = 4096;
              p.qtile_tall_from_8bit = 4096;

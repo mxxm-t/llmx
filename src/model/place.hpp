@@ -876,7 +876,7 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
                               const PlacementRequest& request, ModelOptions options, size_t* given_up = nullptr,
                               std::vector<DeviceBudget>* read = nullptr, std::string* kept_context = nullptr,
                               size_t host_bytes = 0, const ModelWeights* resident = nullptr, std::optional<size_t> host_room = core::host_memory_available(), int* chunk = nullptr,
-                              bool* deferred = nullptr, int narrower = 0) {
+                              bool* deferred = nullptr, const std::vector<int>& narrower = {}) {
     size_t block = 1;
     for (const auto& b : backends) {
         if (!b) throw std::runtime_error("inference: missing backend");
@@ -894,9 +894,11 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
     if (names.empty() && backends.size() == 1) names.push_back("device");
     std::vector<DeviceBudget> budgets = budgets_for(backends, names);
     size_t rows = fitted_rows(request);
-    // A preferred chunk (`chunk`) gives way to `narrower`, a smaller one the backends prefer, and then to the default where the whole request does not fit at it, so the larger chunk never costs KV, checkpoints or marks.
+    // A preferred chunk (`chunk`) gives way to each of `narrower` in falling order, then to the default, where the whole request does not fit at it.
     const size_t chunk_rows = rows, default_rows = chunk && *chunk > kDefaultUbatch ? rows - size_t(*chunk) + kDefaultUbatch : rows;
-    const size_t narrow_rows = chunk && narrower > kDefaultUbatch && narrower < *chunk ? rows - size_t(*chunk) + size_t(narrower) : default_rows;
+    const auto rows_at = [&](int narrow) { return chunk_rows - size_t(*chunk) + size_t(narrow); };
+    const std::vector<int> none;
+    const std::vector<int>& steps = default_rows < chunk_rows ? narrower : none;
     const std::optional<size_t> logits = request.logit_rows ? std::optional<size_t>(request.logit_rows) : std::nullopt;
     std::string why;
     size_t kept = options.checkpoint_slots;
@@ -981,7 +983,10 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
         return ok;
     };
     const auto whole = [&] {
-        return whole_at(chunk_rows) || (narrow_rows < chunk_rows && whole_at(narrow_rows)) || (default_rows < narrow_rows && whole_at(default_rows));
+        if (whole_at(chunk_rows)) return true;
+        for (const int narrow : steps)
+            if (whole_at(rows_at(narrow))) return true;
+        return default_rows < chunk_rows && whole_at(default_rows);
     };
     // With `deferred` the caller checks its split against unbounded memory (place_model), so a reading that holds the whole request at the preferred chunk is taken without the level wait: more memory leaves that budget as it is.
     const bool level = level_first(backends, request), defer = deferred && level && !fills && whole_at(chunk_rows);
@@ -990,9 +995,9 @@ inline ModelOptions fitted_kv(const ModelWeights& weights, const ModelPlan& plan
     // Under an expert cache an automatic budget keeps the widest chunk its least pool fits beside, since each pass copies the picked experts once.
     const bool floor = request.expert_cache != 0;
     if (default_rows < chunk_rows && !whole_at(chunk_rows, floor)) {
-        const bool narrow = default_rows < narrow_rows && whole_at(narrow_rows, floor);
-        rows = narrow ? narrow_rows : default_rows;
-        *chunk = narrow ? narrower : 0;
+        const auto fitting_step = std::find_if(steps.begin(), steps.end(), [&](int narrow) { return whole_at(rows_at(narrow), floor); });
+        rows = fitting_step != steps.end() ? rows_at(*fitting_step) : default_rows;
+        *chunk = fitting_step != steps.end() ? *fitting_step : 0;
     }
     // The automatic budget: searched up to what the settled free memory holds at a token's KV bytes, with the drafter and its first mark in the fit (docs/CACHE-PLAN.md, section 7), so it never leaves the drafter no room.
     if (fills) {
@@ -1215,23 +1220,31 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
     // A width the model's shards cannot take is refused by its name here, before the fit reads a member's shards, and so is a malformed split.
     shard::check_plan(plan, weights.tensors, request.width);
     check_split(backends.size() / request.width, request.shares);
-    // A caller other than a server that names no chunk takes the smallest the backends prefer at the request's width and stage count (Backend::prompt_rows) above the default, kept by fitted_kv only where the whole request fits at it.
-    // Where that is wider than the smallest they prefer alone (`narrower`), the fit tries that one before the default.
-    int preferred = 0, narrower = 0;
+    // A caller other than a server that names no chunk takes the widest pass every backend reads faster (Backend::prompt_rows_most, else Backend::prompt_rows) above the default.
+    // `narrower` holds its halves down to the smallest chunk they prefer, in falling order, and fitted_kv keeps the first at which the whole request fits (docs/src/model-place.md, the prompt chunk).
+    int preferred = 0;
+    std::vector<int> narrower;
     if (request.ubatch <= 0 && !request.slots) {
-        size_t rows = SIZE_MAX, alone = SIZE_MAX;
+        size_t rows = SIZE_MAX, alone = SIZE_MAX, most = SIZE_MAX;
         const size_t stages = std::max<size_t>(1, backends.size() / std::max<size_t>(1, request.width));
         for (const auto& b : backends) {
             rows = std::min(rows, b ? b->prompt_rows(request.width, stages) : 0);
             alone = std::min(alone, b ? b->prompt_rows(1, stages) : 0);
+            most = std::min(most, b ? b->prompt_rows_most(request.width, stages) : 0);
         }
         if (rows > kDefaultUbatch && rows <= size_t(std::numeric_limits<int32_t>::max())) preferred = int(rows);
-        if (preferred && alone > kDefaultUbatch && alone < rows) narrower = int(alone);
+        // Not beside an expert cache, whose slots take what the split leaves a device (cached_slots): a wider pass would take their room.
+        if (preferred && !request.expert_cache && most > rows && most <= size_t(std::numeric_limits<int32_t>::max())) {
+            for (size_t half = most / 2; half > rows; half /= 2) narrower.push_back(int(half));
+            narrower.push_back(preferred);
+            preferred = int(most);
+        }
+        if (preferred && alone > kDefaultUbatch && alone < rows) narrower.push_back(int(alone));
     }
     // An expert cache prefers a wide chunk whatever its devices prefer, a server's included, and tries half of it before the default, so a chunk nobody named never refuses a model.
     if (request.ubatch <= 0 && request.expert_cache) {
         if (!preferred) preferred = kCachedUbatch;
-        if (!narrower && preferred / 2 > kDefaultUbatch) narrower = preferred / 2;
+        if (narrower.empty() && preferred / 2 > kDefaultUbatch) narrower.push_back(preferred / 2);
     }
     const bool prefers = preferred != 0;
     if (prefers) request.ubatch = preferred;
@@ -1551,14 +1564,22 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                     else if (host_first) placed.lookup_why[i] = "host memory does not hold it: " + host_short;
                     continue;
                 }
-                // A preferred chunk gives way to the default before a table goes to its file, since the device read outruns the larger chunk.
+                // A preferred chunk gives way to each narrower one and then the default before a table goes to its file, since the device read outruns the larger chunk.
                 if (prefers && request.ubatch > int(kDefaultUbatch)) {
                     const int preferred_chunk = request.ubatch;
                     const std::string at_preferred = why;
-                    request.ubatch = 0;
-                    if (on_devices(i)) {
-                        placed.ubatch = 0;
-                        placed.lookup_why[i] = not_host + "at the default chunk of " + std::to_string(kDefaultUbatch) + " rows, not " + std::to_string(preferred_chunk) + ": " + at_preferred;
+                    std::vector<int> steps = narrower;
+                    steps.push_back(0);
+                    bool held = false;
+                    for (size_t at = 0; at < steps.size() && !held; ++at) {
+                        if (steps[at] >= preferred_chunk) continue;
+                        request.ubatch = steps[at];
+                        held = on_devices(i);
+                    }
+                    if (held) {
+                        placed.ubatch = request.ubatch;
+                        placed.lookup_why[i] = not_host + (request.ubatch ? "at a chunk of " + std::to_string(request.ubatch) : "at the default chunk of " + std::to_string(kDefaultUbatch)) + " rows, not " +
+                                               std::to_string(preferred_chunk) + ": " + at_preferred;
                         continue;
                     }
                     request.ubatch = preferred_chunk;

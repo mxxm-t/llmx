@@ -820,6 +820,8 @@ public:
         if (stages > 1 && dev_.profile.prompt_rows_staged) return dev_.profile.prompt_rows_staged;
         return width >= 4 && dev_.profile.prompt_rows_wide ? dev_.profile.prompt_rows_wide : dev_.profile.prompt_rows;
     }
+    // A split of several stages cuts its own slices (SlicePeriods), so only a single stage names a wider pass.
+    size_t prompt_rows_most(size_t, size_t stages) const override { return stages > 1 ? 0 : dev_.profile.prompt_rows_most; }
     // The card as the device list names it, for messages.
     std::string ordinal() const { return Api::name + std::string(":") + std::to_string(dev_.index); }
     std::string pci_root() const override { return dev_.pci_root; }

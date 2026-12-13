@@ -1724,6 +1724,41 @@ Qwen3.8-Flash-Next at int8 on two MI50s (tw2, `--lookup-storage device`), bench 
 
 The Q8_0 file launches no Q4_K tile, and the same arms on it stayed within main's spread outside rounds in which every run of a cell stalled under the host's load.
 
+## Prompt pass width on the MI50 (2026-12-13, perf/prompt-slice-auto on a78edf3e4)
+
+A prompt pass of more rows reads faster on MI50s under ROCm up to 8192 rows, most on a MoE model, whose routed experts get more rows each and fill their 64-row tiles.
+With no `--ubatch`, a command other than `serve` therefore takes 8192 rows a pass on one card or a tensor group where the whole request fits at it, then 4096, then 2048 (`DeviceProfile::prompt_rows_most`, `docs/src/model-place.md`, the prompt chunk).
+`generate --chat` on a 16k-token file, 64 greedy tokens, `--kv-tokens 20k`, build 215597d94 with `--ubatch` named, off the timing lanes at a load of 25 to 59, one or two samples a cell, greedy ids equal in every row; prompt tok/s:
+
+| Model, devices | 2048 rows | 4096 | 6144 | 8192 | 8192 against 2048 |
+|---|---|---|---|---|---|
+| Qwen4-35B-A3B Q8_0, int8, two MI50s, tensor width 2, 17690 tokens | 2835.8, 2848.4 | 3062.6 | 3171.3 | 3157.4, 3177.2, 3177.4, 3182.0 | +11.3 to +12.0% |
+| Qwen3.8-27B Q8_0, two MI50s, tensor width 2, 17719 tokens | 471.1 | 476.2 | | 479.8 | +1.8% |
+| Qwen3-14B Q8_0, one MI50, 16885 tokens | 361.6, 360.8 | 361.6 | | 363.0 | +0.4% |
+| Qwen3-14B Q8_0, int8, one MI50 | 471.2, 471.1 | | | 477.6, 425.5 | +1.4%, -9.7% at a load of 55 |
+| Qwen3.5-9B Q4_K_M, one MI50, 17677 tokens | 855.6 | 864.0 | | 865.8 | +1.2% |
+| Qwen3.5-9B Q4_K_M, int8, one MI50 | 1115.3 | | | 1188.7 | +6.6% |
+
+On Qwen4-35B-A3B a member's activations and scratch take 4.47 GiB at 8192 rows, 3.41 at 6144 and 1.27 at 2048, beside 18.55 GiB of weights on a card of 32.
+A profile of the 8192-row pass at a context of 8192 to 16383 tokens has the routed experts' tiles at 41% of the card's 8-bit dot peak against 28% in 2048-row passes, and the dense tiles at 49.5% against 45%.
+A 584-token prompt reads the same with either chunk, since a pass takes the prompt's rows: 2592.6 and 2618.1 tok/s at 2048, 2625.2 at 8192, and one sample of 1278.8 at a load of 50.
+Not taken: more than 8192 rows; 6144 already has the gain, and a wider pass adds memory for none.
+A layer split keeps its own slices (`prompt_rows_staged`, the pipelined split's cuts), and `serve` keeps its chunk until wide passes are measured under it.
+The wider pass takes only memory nothing else asks for: the fit keeps it where the KV budget, the checkpoints, the marks and a drafter still fit whole, a request with an expert cache does not take it, since the cache's slots fill what the split leaves a card, and a lookup table that would leave its card for the file steps the pass down first (`docs/src/model-place.md`, the prompt chunk).
+An R9700 keeps its chunk on both backends: its Vulkan row names 2048 rows and no wider pass, and it has no ROCm row, so the 2048 rows measured 6% over 512 there under ROCm are a `prompt_rows` of a row of its own, which this rule would then serve as it serves the MI50's.
+On a timing lane, Qwen4-35B-A3B Q8_0 at int8 on two MI50s, tensor width 2, `generate` with no `--ubatch`, base a78edf3e4 (B, 2048 rows a pass) against the branch's code at b8cf11c84 on it (S), both built the same way, 3 rounds rotated, greedy ids equal per prompt in every run; median tok/s:
+
+| Prompt tokens | prompt B | prompt S | change | decode B | decode S |
+|---|---|---|---|---|---|
+| 17690 (`--chat`, 256 tokens) | 2792.96 | 3097.04 | +10.9% | 138.49 | 137.82 |
+| 2334 (128 tokens) | 3027.95 | 3316.75 | +9.5% | 138.21 | 138.58 |
+| 584 | 2615.14 | 2606.87 | -0.3% | 147.38 | 148.66 |
+| 252 | 2063.01 | 2048.58 | -0.7% | 148.76 | 148.77 |
+
+Prompts under 2048 tokens take one pass of their own rows either way, so their -0.3 and -0.7% are the layout band.
+`bench` at 16384 prompt tokens on the same two cards off the lane read 3150.43 tok/s in 2 passes against 2808.69 in 8, ids equal; Qwen4-35B-A3B Q4_K_M on one MI50 with no `--ubatch` read 1949.86 against 1860.94 (+4.8%), and 1927.47 at `--ubatch 4096`.
+Four-card groups take the same rule: on four MI50s at tensor width 4, one round off the lane, ids equal, Qwen3.8-27B Q8_0 read 17719 tokens at 914.63 tok/s with 8192 rows against 901.55 and 901.69 at the default and 903.04 at 4096 (+1.4%), and Qwen4-35B-A3B Q8_0 at 3984.84 with 8192 rows against 3639.41 at 2048 (+9.5%).
+
 ## Regime table
 
 The kernel plan's tables in `src/backends/gpu/backend_core.hpp` (docs/src/backends-gpu.md, Kernel selection) are the one place that says where a kernel runs in place of the generic kernel that gives the same bits: `kPlaceRows` for one decode row, `kStagedRows` for the staged rows of F32 and BF16 and `kSetTileRows` for the gfx906 set's Q4_K tile, whose rows also name the layout they read and take one projection.

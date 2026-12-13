@@ -375,7 +375,7 @@ Flags:
 | `--yarn-original-ctx N` | the trained length `--yarn` scales from (Rope scaling, above) |
 | `--threads N`   | worker thread count (0 = auto)                 |
 | `-tb`, `--threads-batch N` | threads for batched passes (omitted or 0: `--threads`); refused with `--per-token`, which scores on `--threads` |
-| `--ubatch N`    | tokens per batched pass (default: the device's where memory allows, else 512, with `--expert-cache` 2048, 1024 or 512, the widest that fits; Physical batch, below) |
+| `--ubatch N`    | tokens per batched pass (default: the widest the devices read faster where memory allows, else 512, with `--expert-cache` 2048, 1024 or 512, the widest that fits; Physical batch, below) |
 | `--kv-tokens N` | KV cache tokens, in whole blocks, backed at load (default the model context; fitted as `llmx serve`, below, gives) |
 | `-ctk`, `--cache-type-k T` / `-ctv`, `--cache-type-v T` | KV cache storage per side, `f16` (default) or `f32`, or `native` where the model declares a format (its default there) |
 | `--device D`    | backend: `cpu`, or `vulkan:N`, `rocm:N` or `cuda:N` in a build with it |
@@ -661,8 +661,10 @@ in the CLI there is one sequence and no queue, so the prompt is the batch.
 `--ubatch` budgets prompt and replay work beside the selected decode rows,
 so a pass can hold up to `--ubatch` plus `--max-seqs` rows (`docs/SERVER.md`).
 
-Without `--ubatch`, a command other than `serve` takes the chunk its devices prefer where the whole request still fits at it, and 512 otherwise: 2048 on an MI50 under ROCm, where it read Inkling-2-Mini's prompts 14 to 19 percent faster than 512, and 512 on the CPU, Vulkan and other devices.
-The larger chunk never costs KV tokens, checkpoints or marks; where memory is short of the whole request at it, the command keeps 512.
+Without `--ubatch`, a command other than `serve` takes the widest chunk its devices read faster at which the whole request still fits, and 512 otherwise.
+On MI50s under ROCm, one card or a tensor group, that is 8192 rows, then 4096, then 2048 (`docs/DEVICE-TUNING.md`, Prompt pass width on the MI50); a layer split and an R9700 keep their own chunk, and the CPU and other devices 512.
+A larger chunk never costs KV tokens, checkpoints, marks, a drafter or a lookup table's place on the devices, and a prompt shorter than the chunk is read in one pass of its own length.
+With `--expert-cache` the chunk follows the rule above, 2048, 1024 or 512 rows, so the cache keeps the slots it has without the wider pass.
 `serve` keeps 512 unless `--ubatch` is given.
 
 For a CLI prompt, scratch grows to the smaller of `--ubatch` and that prompt.

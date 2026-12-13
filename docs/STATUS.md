@@ -1,5 +1,13 @@
 # llmx - Development Status
 
+## Kernel plan row for the grouped norm into an F32 product (2026-12-14, branch kplan/normed-product on kplan/query-norm 11f4dc050)
+
+- **Goal:** F7d step 6 (#34): `llmx_matmul_normed_f32` is chosen by a row of a new op `normed_product`, so `--kernels generic` runs the grouped norm and then the product, and the record of the paths names the row.
+- **Done:** row `normed_product:0` (pick `norm_in_product`) for 1 to 3 items of grouped norms of 1 to 8 rows (`kGroupRows`) and at most 8192 values (`kNormWidth`) into F32 products, any wave size, the held form on 64-lane waves a shape of it; `norm_inside`'s fit (rows that `f32_rows_exact` holds, one nout and split, no overlaps) is unchanged. The fused launch has the bits of the norm and then the product, which inkling2_checks holds against the CPU, so the row is of the family's bits with that chain as its twin. fast_paths has its line and plan_twins runs one, two and three items at 1, 2 and 8 prompt rows. tests/data/kernel_ops.txt names the op and its pick, the form line and its known_findings line go, and docs/KERNELS.md is regenerated. No kernel source changes. Checked: gpu-core on the PC (2 fails at the test commit).
+- **Left:** nothing.
+- **Checked:** measured, the step's source built as llmx 0.3.0+g60d6f47f218d against step 5's: greedy ids on Inkling-2-Mini Q8_0 at int8 over two MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at kplan/norm-hc and at kplan/normed-product with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: pp512 +0.01%, tg128 +0.53%, tg-forced128 -0.30%, and at depth 15872 pp512 +0.02%, tg64 -3.78% from one slow head round, then over 5 more rounds +0.07%, and tg-forced64 +0.19%.
+- **Gotchas:** the fused launch leaves the norm's dst unwritten, so a twin check compares the products only.
+
 ## Kernel plan row for the normed query mix (2026-12-14, branch kplan/query-norm on kplan/gate-mix 0889e8511)
 
 - **Goal:** F7d step 5 (#33): `llmx_query_mix_norm` is chosen by a row of a new op `query_norm`, so `--kernels generic` runs the mix and then `rms_norm_rows` a query, and the record of the paths names the row.

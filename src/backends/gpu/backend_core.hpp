@@ -2557,7 +2557,7 @@ public:
         return {{kAnyT, kAnyT, kAnyT}, size_mul(n_views, sh.k_heads), sh.k_dim, sh.v_dim, most, uint16_t(fills ? gpu_plan::kFills : 0)};
     }
     // The Flash-Next stream ops (kernels/f32.gpu), plain F32 outputs whose products make their own twins; every refusal comes before any launch.
-    // Items whose products all run the norm inside them go three a launch of llmx_matmul_normed_f32; the rest run as single calls, in order.
+    // Items whose products all run the norm inside them go three a launch of llmx_matmul_normed_f32 under normed_product:0; the rest run as single calls, in order.
     void group_rms_norm_items(const NormRows* items, size_t n, CSlice w, size_t rows, size_t groups, size_t dim, float eps, RowRuns runs) override {
         if (!groups || !dim || !std::isfinite(eps) || eps <= 0.0f) throw std::runtime_error(Api::prefix + "invalid grouped norm dimensions or epsilon");
         if (!rows) return;
@@ -2567,8 +2567,9 @@ public:
             for (size_t j = 0; j < k; ++j) p[j] = norm_plan(items[i + j], w, rows, groups, dim);
             size_t m = 0;
             while (m < k && norm_inside(items + i, p, m, w, rows, groups * dim, runs)) ++m;
-            if (m) {
-                normed_products(items + i, p, m, w, rows, groups, dim, eps);
+            const Ruled rule = m ? ask(gpu_plan::Op::normed_product, kNormedProductPlan, {{kF32T, kAnyT, kAnyT}, rows, groups * dim, items[i].into.nout, m}) : Ruled{};
+            if (rule.pick == gpu_plan::Pick::norm_in_product) {
+                normed_products(rule, items + i, p, m, w, rows, groups, dim, eps);
             } else {
                 norm_rows(items[i], p[0], w, rows, groups, dim, eps, runs);
                 m = 1;
@@ -2629,7 +2630,7 @@ public:
         return true;
     }
     // Up to three items' products in one launch of llmx_matmul_normed_f32, blockIdx.y the item and blockIdx.z the row: every block forms its item's normed row in shared memory and leaves dst unwritten (kernels/f32.gpu).
-    void normed_products(const NormRows* items, const NormPlan* p, size_t n, CSlice w, size_t rows, size_t groups, size_t dim, float eps) {
+    void normed_products(const Ruled& rule, const NormRows* items, const NormPlan* p, size_t n, CSlice w, size_t rows, size_t groups, size_t dim, float eps) {
         const size_t width = groups * dim, nout = items[0].into.nout;
         for (size_t i = 0; i < n; ++i) {
             check_weight(items[i].into.weight, width, "matrix", 1);
@@ -2653,7 +2654,7 @@ public:
         const bool held = dev_.caps.subgroup_size == 64 && groups <= 2 && dim % kThreads == 0 && dim / kThreads <= kNormHeldSteps && bits % 16 == 0;
         const size_t waves = held ? 2 : kThreads / dev_.caps.subgroup_size;
         const size_t yn = size_mul(rows, nout);
-        launch_writing({{a.Y[0], yn}, {a.Y[1], n > 1 ? yn : 0}, {a.Y[2], n > 2 ? yn : 0}}, kMatmulNormedF32, (unsigned)((nout + waves - 1) / waves), unsigned(n), args, unsigned(rows),
+        launch_writing(took(rule), {{a.Y[0], yn}, {a.Y[1], n > 1 ? yn : 0}, {a.Y[2], n > 2 ? yn : 0}}, kMatmulNormedF32, (unsigned)((nout + waves - 1) / waves), unsigned(n), args, unsigned(rows),
                        held ? unsigned(2 * 64) : kThreads, held ? 0u : u32(size_mul(width, sizeof(float))));
         for (size_t i = 0; i < n; ++i) record_matrix_path(MatrixPath::f32);
     }
@@ -7614,6 +7615,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kQueryNormPlan[] = {
         {gpu_plan::Pick::mix_norm, {kAnyT, kAnyT, kAnyT}, {kQueryMixNorm + 1}, 0, 0, 0, {}, {1, kQueryMixHeld}, {1, kQueryMixNormItems}},
     };
+    // Up to three grouped norms of up to kGroupRows rows, each into an F32 product, in one launch with the bits of the norm and then the product.
+    static constexpr gpu_plan::Row kNormedProductPlan[] = {
+        {gpu_plan::Pick::norm_in_product, {kF32T, kAnyT, kAnyT}, {kMatmulNormedF32 + 1}, 0, 0, 0, {1, kGroupRows}, {1, kNormWidth}, {}, {1, 3}},
+    };
     // The selection's scores of a view's rows by their count and head width: the tile of 32 rows by 32 groups from kScoreTileRows rows of heads up to 128 wide, with the row kernel's bits.
     static constexpr gpu_plan::Row kKvScoreRows[] = {
         {gpu_plan::Pick::kv_scores_tile, {kAnyT, kAnyT, kAnyT}, {kKvIndexScoresTile + 1}, 0, 0, 0, {kScoreTileRows, ~0ull}, {1, 128}},
@@ -7684,7 +7689,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kConvRows>(gpu_plan::Op::conv_rows, f), table<kGluRows>(gpu_plan::Op::routed_glu, f), table<kRouteStepRows>(gpu_plan::Op::route_step, f), table<kSlotRows>(gpu_plan::Op::expert_slots, f);
         table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
         table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
-        table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f);
+        table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f), table<kNormedProductPlan>(gpu_plan::Op::normed_product, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {

@@ -37,6 +37,7 @@ op | moe_combine | Adding the picked experts' results to each row | rows=picked 
 op | hyper_entry | Hyper-connection mix under the entry rule, a width of whole 1280-wide groups | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
 op | gate_mix | Gate mix items with their down steps at one generated row | rows=items, nin=width, nout=down rank, cols=1
 op | query_norm | A normed query mix of one held row | rows=rows, nin=width, nout=the item's held rows, cols=queries
+op | normed_product | Grouped norms each into an F32 product | rows=rows, nin=width, nout=outputs, cols=items in one launch
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -96,6 +97,7 @@ pick | hc_entry | the mix of one row with the held inject, and a tensor group's 
 pick | hc_entry_rows | one launch for the mix of 2 to 8 rows
 pick | gate_steps | the downs, the gate products and the mix of 1 to 3 items in one launch, a build for a plain out and each twin class
 pick | mix_norm | the mix and a norm a query in one launch, a block a part of a query's row, writing the twin a product reads next
+pick | norm_in_product | up to three items' norms and products in one launch, every block forming its item's normed row in shared memory
 pick | select_wide | five passes over slices of a long history
 pick | kv_scores_tile | scores 32 rows by 32 key groups a block
 pick | tile_halves | stages an f16 cache's keys and values as halves
@@ -202,7 +204,6 @@ shape | Rounding activations to integer blocks | the norm_row64 row's build wher
 base | Matrix products | adds the parts of a prompt product that was split along its width | llmx_tile_reduce
 base | Matrix products | scores given token ids against the output matrix | llmx_matmul_at_ids
 form | Matrix products | up to three F32 matrices that read one row | llmx_matmul_group_f32
-form | Matrix products | an F32 matrix of a normed row, norm and product in one launch | llmx_matmul_normed_f32
 form | Matrix products | F32 prompt rows whose input is a gated mix, formed as it is loaded | llmx_f32_tile_mix
 form | Matrix products | BF16 rows at --dtype bf16 on the tensor cores, by input rows | llmx_bf16_cols1{,_half} llmx_bf16_cols{2,4}{,_wide}
 form | Matrix products | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}

@@ -469,6 +469,15 @@ inline Floats normed_mixes(Backend& g, size_t rows, size_t dim, size_t n, size_t
     }
     return all;
 }
+// Grouped norms of `rows` prompt rows of two groups of nin / 2 values into F32 products of nout outputs, `items` of them in one list call: the products.
+inline Floats norm_products(Backend& g, size_t rows, size_t nin, size_t nout, size_t items) {
+    const BufferPtr x = held(g, row_classes::values(items * rows * nin, 641)), w = held(g, row_classes::values(nin * nout, 642)), nw = held(g, row_classes::values(nin, 643));
+    const BufferPtr d = g.alloc(items * rows * nin * 4), y = g.alloc(items * rows * nout * 4);
+    std::vector<backend::NormRows> its;
+    for (size_t i = 0; i < items; ++i) its.push_back(backend::NormRows{{d.get(), i * rows * nin}, {x.get(), i * rows * nin}, {}, {{quant::GGML_TYPE_F32, {w.get(), 0}}, {y.get(), i * rows * nout}, nout, Dtype::f16}});
+    g.group_rms_norm(its.data(), items, {nw.get(), 0}, rows, 2, nin / 2, 1e-6f);
+    return read(g, *y, items * rows * nout);
+}
 // Gate mix items with their down steps at one row, n items of width E at rank 64, one mixed in place and more normed into one out, after a product at f16 and at int8 sets the twin class: low rows, outs and the outs' products.
 inline Floats gates(Backend& g, size_t n, size_t E) {
     const uint32_t q8 = quant::GGML_TYPE_Q8_0, f32 = quant::GGML_TYPE_F32;
@@ -633,6 +642,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         // Three items lie one after another for their norms; one mixes in place.
         case Op::gate_mix: return rows == 1 || rows == 3 ? gates(g, rows, nin) : Floats{};
         case Op::query_norm: return normed_mixes(g, rows, nin, nout, c.cols);
+        case Op::normed_product: return norm_products(g, rows, nin, nout, c.cols);
         case Op::delta_rule: return rules(g, rows, nout, nin);
         // A step that fills the device by its V split (kFills) runs one view at a quarter of the compute units' V heads, whose whole heads fill less than half of them; any other runs 16 heads a view.
         case Op::delta_step: return c.flags & gpu_plan::kFills ? deltas(g, 1, c.cols, 1, std::max<size_t>(1, (compute_units + 3) / 4), nin, nout) : deltas(g, std::max<size_t>(1, rows / 16), c.cols, 16, 16, nin, nout);

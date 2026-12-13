@@ -371,6 +371,12 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_query_mix_norm` | the mix and a norm a query in one launch, a block a part of a query's row, writing the twin a product reads next | width 1 to 2304, the item's held rows 1 to 6 | exact | all |
 
+### Grouped norms each into an F32 product (`normed_product`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_matmul_normed_f32` | up to three items' norms and products in one launch, every block forming its item's normed row in shared memory | F32 weights, rows 1 to 8, width 1 to 8192, items in one launch 1 to 3 | exact | all |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -482,7 +488,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_tile_reduce` | own | adds the parts of a prompt product that was split along its width | all |
 | `llmx_matmul_at_ids` | own | scores given token ids against the output matrix | all |
 | `llmx_matmul_group_f32` | build | up to three F32 matrices that read one row | all |
-| `llmx_matmul_normed_f32` | build | an F32 matrix of a normed row, norm and product in one launch | all |
 | `llmx_f32_tile_mix` | build | F32 prompt rows whose input is a gated mix, formed as it is loaded | all |
 | `llmx_bf16_cols1{,_half}`<br>`llmx_bf16_cols{2,4}{,_wide}` | build | BF16 rows at --dtype bf16 on the tensor cores, by input rows | NVIDIA from sm_80 |
 | `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}` | build | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | all |

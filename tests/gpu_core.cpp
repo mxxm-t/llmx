@@ -1850,6 +1850,54 @@ int main(int argc, char** argv) {
         const std::string alone = ran(false, quant::GGML_TYPE_Q8_0, 1, false, wide);
         require(alone == "llmx_hc_entry_row " && ran(true, quant::GGML_TYPE_Q8_0, 1, false, wide) == alone, "a Q8_0 entry mix of one row runs llmx_hc_entry_row with no row in both modes: " + alone);
     }
+    {
+        // Gate mix items with their down steps at one row are a row of the kernel plan on a 64-lane wave: a launch records it, and --kernels generic runs the downs, products and mix apart.
+        fake.wave = 64, fake.units = 64;
+        auto core_p = make_core();
+        fake.wave = 32, fake.units = 4;
+        GpuBackend<FakeApi>& core = *core_p;
+        Backend& b = core;
+        const size_t E = 256, R = 64;
+        const auto buf = [&](size_t bytes) { return b.alloc(bytes, Memory::device); };
+        BufferPtr h = buf(3 * E * 4), m = buf(3 * E * 4), down = buf(3 * 2 * E * R * 4), fw = buf(3 * E * R * 4), gw = buf(3 * E * R * 4), norm = buf(3 * E * 4), ones = buf(2 * E * 4);
+        BufferPtr scratch = buf(2 * E * 4), low = buf(3 * R * 4), fg = buf(6 * E * 4), out = buf(3 * E * 4), q8 = buf(quant::row_bytes(quant::GGML_TYPE_Q8_0, E, 64)), y = buf(64 * 4);
+        const auto item = [&](size_t i, bool normed) {
+            const Slice o = normed ? Slice{out.get(), i * E} : Slice{h.get(), i * E};
+            const CSlice hs = normed ? CSlice{h.get(), i * E} : CSlice(o);
+            GateMixItem it{o, hs, {m.get(), i * E}, {fg.get(), 2 * i * E}, {fg.get(), (2 * i + 1) * E}, normed ? CSlice{norm.get(), i * E} : CSlice{}};
+            it.forget = Projection{{quant::GGML_TYPE_F32, {fw.get(), i * E * R}}, {fg.get(), 2 * i * E}, E}, it.forget.in = {low.get(), i * R};
+            it.gain = Projection{{quant::GGML_TYPE_F32, {gw.get(), i * E * R}}, {fg.get(), (2 * i + 1) * E}, E}, it.gain.in = {low.get(), i * R};
+            it.rank = R, it.dtype = Dtype::int8;
+            it.down = NormRows{{scratch.get(), 0}, hs, {{m.get(), i * E}, 1, E, E}, {{quant::GGML_TYPE_F32, {down.get(), i * 2 * E * R}}, {low.get(), i * R}, R, Dtype::int8}};
+            it.down_w = {ones.get(), 0};
+            return it;
+        };
+        const RowRun run{1, 1};
+        const auto ran = [&](bool generic, size_t n) {
+            b.generic_kernels(generic);
+            // A product that read an int8 twin makes a normed out write one.
+            b.matmul(WeightView{quant::GGML_TYPE_Q8_0, {q8.get(), 0}}, CSlice{out.get(), 0}, Slice{y.get(), 0}, E, 64, 1, {&run, 1}, Dtype::int8);
+            b.wait(b.submit());
+            (void)core.take_kernel_paths().launches;
+            fake.watched.clear();
+            fake.watching = true;
+            if (n == 1) b.tanh_gate_mix({item(0, false)}, 1, E, E, E, E, {&run, 1}, 1e-6f);
+            else b.tanh_gate_mix({item(0, true), item(1, true), item(2, true)}, 1, E, E, E, E, {&run, 1}, 1e-6f);
+            b.wait(b.submit());
+            fake.watching = false;
+            std::string got;
+            for (const GroupLaunch& l : fake.watched) got += l.name + " ";
+            for (const auto& [p, c] : core.take_kernel_paths().launches) got += "[" + p + "] ";
+            return got;
+        };
+        const auto takes = [&](const std::string& what, size_t n, const std::string& fast) {
+            const std::string f = ran(false, n), g = ran(true, n);
+            require(f.find("[gate_mix:0 " + fast + "]") != std::string::npos, what + " takes " + fast + " under gate_mix:0: " + f);
+            require(!g.empty() && g.find("llmx_normed_gate_mix") == std::string::npos && g.find('[') == std::string::npos, what + " under --kernels generic runs the chain and no row: " + g);
+        };
+        takes("a gate mix item with its down step mixed in place", 1, "llmx_normed_gate_mix");
+        takes("three normed gate mix items with their down steps after an int8 product", 3, "llmx_normed_gate_mix_twin8");
+    }
     // A Qwen4Exp MTP block's projection runs a row for every residual stream at the extent of the pass's own rows (Qwen4Exp::draft_input); a device of 60 compute units splits it.
     fake.units = 60;
     for (const auto& [split, rows] : std::vector<std::pair<bool, size_t>>{{false, 256}, {false, 2048}, {true, 256}, {true, 2048}}) {

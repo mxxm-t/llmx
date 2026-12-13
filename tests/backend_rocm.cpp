@@ -1555,12 +1555,14 @@ void normed_gate_mix_steps(Backend& g) {
         for (const Dtype dt : {Dtype::f16, Dtype::int8})
             for (const size_t n : {size_t(1), size_t(3)}) {
                 const bool normed = n == 3;
-                BufferPtr h[2][3], m[3], down[3], fw[3], gw[3], norm[3], low[2] = {g.alloc(3 * R * 4), g.alloc(3 * R * 4)}, fg[2] = {g.alloc(6 * E * 4), g.alloc(6 * E * 4)},
-                                                                                out[2] = {g.alloc(3 * E * 4), g.alloc(3 * E * 4)}, y[2][3];
+                // Arm 0 runs the chain apart, arm 1 the call with its down steps, and arm 2 that call under --kernels generic.
+                BufferPtr h[3][3], m[3], down[3], fw[3], gw[3], norm[3], low[3], fg[3], out[3], y[3][3];
+                for (size_t k = 0; k < 3; ++k) low[k] = g.alloc(3 * R * 4), fg[k] = g.alloc(6 * E * 4), out[k] = g.alloc(3 * E * 4);
                 for (size_t i = 0; i < n; ++i) {
-                    h[0][i] = adopt(E, uint32_t(300 + 10 * i), 1.0f), h[1][i] = adopt(E, uint32_t(300 + 10 * i), 1.0f), m[i] = adopt(E, uint32_t(301 + 10 * i), 1.0f);
+                    for (size_t k = 0; k < 3; ++k) h[k][i] = adopt(E, uint32_t(300 + 10 * i), 1.0f), y[k][i] = g.alloc(nout * 4);
+                    m[i] = adopt(E, uint32_t(301 + 10 * i), 1.0f);
                     down[i] = adopt(2 * E * R, uint32_t(302 + 10 * i), 0.01f), fw[i] = adopt(E * R, uint32_t(303 + 10 * i), 0.1f), gw[i] = adopt(E * R, uint32_t(304 + 10 * i), 0.1f);
-                    norm[i] = adopt(E, uint32_t(305 + 10 * i), 1.0f), y[0][i] = g.alloc(nout * 4), y[1][i] = g.alloc(nout * 4);
+                    norm[i] = adopt(E, uint32_t(305 + 10 * i), 1.0f);
                 }
                 const auto item = [&](size_t k, size_t i) {
                     const Slice o = normed ? Slice{out[k].get(), i * E} : Slice{h[k][i].get(), 0};
@@ -1573,7 +1575,8 @@ void normed_gate_mix_steps(Backend& g) {
                     it.down_w = {ones.get(), 0};
                     return it;
                 };
-                const backend::GateMixItem a[3] = {item(0, 0), item(0, n > 1 ? 1 : 0), item(0, n > 2 ? 2 : 0)}, b[3] = {item(1, 0), item(1, n > 1 ? 1 : 0), item(1, n > 2 ? 2 : 0)};
+                const backend::GateMixItem a[3] = {item(0, 0), item(0, n > 1 ? 1 : 0), item(0, n > 2 ? 2 : 0)}, b[3] = {item(1, 0), item(1, n > 1 ? 1 : 0), item(1, n > 2 ? 2 : 0)},
+                                           c[3] = {item(2, 0), item(2, n > 1 ? 1 : 0), item(2, n > 2 ? 2 : 0)};
                 // Apart: the downs as one grouped norm, then the mix of items without them.
                 backend::GateMixItem plain[3] = {a[0], a[1], a[2]};
                 for (backend::GateMixItem& it : plain) it.down = {}, it.down_w = {};
@@ -1598,15 +1601,29 @@ void normed_gate_mix_steps(Backend& g) {
                 const std::string k = !normed ? "llmx_normed_gate_mix" : dt == Dtype::int8 ? "llmx_normed_gate_mix_twin8" : "llmx_normed_gate_mix_twin16";
                 require(total == 1 && count(mixed, k) == 1, "gate mix items with down steps at one row are one " + k + " launch" + at);
                 require(!count(products, "llmx_twin16") && !count(products, "llmx_twin8"), "products of the normed outs read the kept twin" + at);
-                bool same = std::memcmp(read(g, *low[0], n * R).data(), read(g, *low[1], n * R).data(), n * R * 4) == 0;
-                for (size_t i = 0; i < n; ++i) {
-                    const Buffer& o0 = normed ? *out[0] : *h[0][i];
-                    const Buffer& o1 = normed ? *out[1] : *h[1][i];
-                    const size_t off = normed ? i * E : 0;
-                    same = same && std::memcmp(read(g, o0, off + E).data() + off, read(g, o1, off + E).data() + off, E * 4) == 0;
-                    if (normed) same = same && std::memcmp(read(g, *y[0][i], nout).data(), read(g, *y[1][i], nout).data(), nout * 4) == 0;
-                }
-                require(same, "one launch of a gate mix with its down steps keeps each low row's, out's and product's bits" + at);
+                // gate_mix:0's twin under --kernels generic is the chain apart, with the same bits.
+                g.generic_kernels(true);
+                if (normed) g.tanh_gate_mix({c[0], c[1], c[2]}, 1, E, E, E, E, {run, 1}, 1e-6f);
+                else g.tanh_gate_mix({c[0]}, 1, E, E, E, E, {run, 1}, 1e-6f);
+                const std::map<std::string, size_t> chain = rocm_take_launches(g);
+                for (size_t i = 0; normed && i < n; ++i) g.matmul(wv, {out[2].get(), i * E}, {y[2][i].get(), 0}, E, nout, 1, {run, 1}, dt);
+                (void)rocm_take_launches(g);
+                g.generic_kernels(false);
+                require(!count(chain, "llmx_normed_gate_mix") && !count(chain, "llmx_normed_gate_mix_twin16") && !count(chain, "llmx_normed_gate_mix_twin8"),
+                        "under --kernels generic gate mix items with down steps run the chain apart" + at);
+                const auto same_as = [&](size_t k) {
+                    bool same = std::memcmp(read(g, *low[0], n * R).data(), read(g, *low[k], n * R).data(), n * R * 4) == 0;
+                    for (size_t i = 0; i < n; ++i) {
+                        const Buffer& o0 = normed ? *out[0] : *h[0][i];
+                        const Buffer& o1 = normed ? *out[k] : *h[k][i];
+                        const size_t off = normed ? i * E : 0;
+                        same = same && std::memcmp(read(g, o0, off + E).data() + off, read(g, o1, off + E).data() + off, E * 4) == 0;
+                        if (normed) same = same && std::memcmp(read(g, *y[0][i], nout).data(), read(g, *y[k][i], nout).data(), nout * 4) == 0;
+                    }
+                    return same;
+                };
+                require(same_as(1), "one launch of a gate mix with its down steps keeps each low row's, out's and product's bits" + at);
+                require(same_as(2), "under --kernels generic a gate mix with its down steps keeps each low row's, out's and product's bits" + at);
             }
         // A prompt's one-row tail is a prompt row: with wide F32 forget and gain it takes the launches its run takes in a wider call, with that row's bits, never the one-row launch.
         // Extents 2, 8 and 9 sit on both sides of the row builds' edge (DeviceProfile::prompt_rows_below), where mix_tile and the twins' layout switch.

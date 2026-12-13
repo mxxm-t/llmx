@@ -9126,6 +9126,82 @@ void striped_rates(size_t W, size_t width) {
     profile = saved;
 }
 
+// More kernels than HIP's packet ring holds, issued in runs behind a wait the test ends once the host stops issuing, must all run: the host stops well short of the ring's 16384 packets and goes on when the wait ends.
+// Without the bound the host fills the ring, where a card shared with other processes can stop for good under HIP 7.2's graph launch, which the limit below ends.
+hipStream_t ring_stream = nullptr;   // the backend's stream, noted from its first launches
+hipError_t ring_launch_noted(hipFunction_t k, unsigned gx, unsigned gy, unsigned gz, unsigned tx, unsigned ty, unsigned tz, unsigned shared, hipStream_t s, void** args, void** extra) {
+    ring_stream = s;
+    return real_launch(k, gx, gy, gz, tx, ty, tz, shared, s, args, extra);
+}
+void ring_room() {
+    using clock = std::chrono::steady_clock;
+    HipFn& f = hip();
+    BackendPtr g = rocm_backend(0);
+    const size_t n = 512, adds = 32, steps = 4736, ring = 16384;
+    const std::vector<float> q = row_classes::values(n, 131);
+    auto qb = g->adopt(q.data(), n * 4), ob = g->alloc(n * 4);
+    auto step = [&] {
+        for (size_t k = 0; k < adds; ++k) g->add({ob.get(), 0}, {qb.get(), 0}, n);
+        (void)g->submit();
+    };
+    real_launch = f.hipModuleLaunchKernel;
+    f.hipModuleLaunchKernel = ring_launch_noted;
+    const size_t warm = 4;
+    for (size_t i = 0; i < warm; ++i) step();
+    g->sync();
+    f.hipModuleLaunchKernel = real_launch;
+    (void)g->take_runs();
+    require(ring_stream != nullptr, "ring: no launch of the backend was seen");
+    if (!ring_stream) return;
+    uint64_t* gate = nullptr;
+    void* gate_device = nullptr;
+    hip_check(f.hipSetDevice(used[0]), "hipSetDevice");
+    hip_check(f.hipHostMalloc((void**)&gate, sizeof(uint64_t), hipHostMallocCoherent), "hipHostMalloc");
+    hip_check(f.hipHostGetDevicePointer(&gate_device, gate, 0), "hipHostGetDevicePointer");
+    host_store(gate, uint64_t(0));
+    hip_check(f.hipStreamWaitValue64(ring_stream, gate_device, 1, hipStreamWaitValueGte, ~0ull), "hipStreamWaitValue64");
+    std::atomic<size_t> issued{0};
+    std::atomic<bool> finished{false};
+    size_t stopped_at = steps;
+    // The gate opens once the host has issued nothing for half a second, and a host still not through 30 s later is held for good.
+    std::thread opener([&] {
+        size_t last = issued.load();
+        clock::time_point since = clock::now();
+        while (!finished.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            const size_t now = issued.load();
+            if (now != last) last = now, since = clock::now();
+            else if (clock::now() - since > std::chrono::milliseconds(500)) break;
+        }
+        stopped_at = last;
+        host_store(gate, uint64_t(1));
+        const clock::time_point until = clock::now() + std::chrono::seconds(30);
+        while (!finished.load() && clock::now() < until) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        if (finished.load()) return;
+        std::printf("FAIL: ring: the host stopped after %zu of %zu kernels behind a waiting stream and did not go on within 30 s of the wait's end\nbackend-rocm ring: FAIL\n", last * adds, steps * adds);
+        std::fflush(stdout);
+        std::_Exit(1);
+    });
+    for (size_t i = 0; i < steps; ++i) {
+        step();
+        issued.store(i + 1);
+    }
+    g->sync();
+    finished.store(true);
+    opener.join();
+    const auto runs = g->take_runs();
+    std::printf("  ring: the host stopped %zu kernels ahead of a waiting stream, %zu runs launched over %zu steps\n", stopped_at * adds, runs.first, steps);
+    require(runs.first >= steps, "ring: the steps' kernels launch in runs");
+    require(stopped_at < steps, "ring: the host stops issuing behind a stream that waits");
+    require(stopped_at * adds <= ring * 3 / 4, "ring: the host stops issuing at most three quarters of HIP's packet ring ahead of its device");
+    std::vector<float> want(n, 0.0f), got(n);
+    for (size_t i = 0; i < (warm + steps) * adds; ++i)
+        for (size_t j = 0; j < n; ++j) want[j] += q[j];
+    g->read(*ob, 0, got.data(), n * 4);
+    require(std::memcmp(got.data(), want.data(), n * 4) == 0, "ring: every kernel issued past the bound ran once, in order");
+    (void)f.hipHostFree(gate);
+}
+
 int main(int argc, char** argv) {
     // `sixteen` runs groups of up to 16 ranks on one device, which with the backend's own stream need more hardware queues than HIP's default of 4; a real group runs one rank per device and needs none.
     const bool sixteen = argc > 1 && std::string(argv[1]) == "sixteen";
@@ -9229,6 +9305,12 @@ int main(int argc, char** argv) {
             twin_checks::host_stall(*rocm_backend(0, true), rocm_profile, rocm_delay_launches, require);
             twin_checks::gated_drop(*rocm_backend(0, true), *g, rocm_delay_launches, require);
             std::cout << (failures ? "backend-rocm timing: FAIL\n" : "backend-rocm timing: PASS\n");
+            return failures ? 1 : 0;
+        }
+        // `ring` runs only the check of launches past HIP's packet ring.
+        if (argc > 1 && std::string(argv[1]) == "ring") {
+            ring_room();
+            std::cout << (failures ? "backend-rocm ring: FAIL\n" : "backend-rocm ring: PASS\n");
             return failures ? 1 : 0;
         }
         if (queues_only) {

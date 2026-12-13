@@ -64,6 +64,8 @@ struct FakeState {
     std::vector<GroupLaunch> groups;   // the group sums launched while recording
     std::vector<GroupLaunch> watched;  // every launch while watching
     std::vector<std::string> issued;   // each kernel as the stream would run it, eager or in a run: its name and argument bytes
+    bool held = false;       // deferred events are not reached until some thread synchronises on one
+    size_t held_at = 0;      // issued's size at that synchronise
     std::atomic<long> pinned_calls{0};   // every host_malloc, host_free, host_register and host_unregister call
     std::atomic<long> foreign{0};   // copies and copy kernels handed memory the Api neither allocated nor registered (plain host memory)
     std::mutex ranges_m;
@@ -400,6 +402,7 @@ struct FakeApi {
         if (fake.deferred) {
             const uint64_t r = ++e->recordings;
             enqueue(s, [=] {
+                if (fake.held) return false;
                 if (e->reached.load() < r) e->reached = r;
                 return true;
             });
@@ -421,6 +424,7 @@ struct FakeApi {
     static Error event_sync(Event e) {
         ++fake.event_syncs;
         if (e->stream && e->stream == fake.dead) return kRefused;
+        if (fake.held) fake.held_at = fake.issued.size(), fake.held = false;
         if (fake.deferred && !pump_until([&] { return e->done(); })) return kRefused;
         return kSuccess;
     }
@@ -481,6 +485,7 @@ struct FakeApi {
     }
     // Runs as the core builds them: each exec keeps its kernels' names and argument bytes, as a graph keeps its nodes.
     static constexpr bool kRunGraphs = true;
+    static constexpr size_t kStreamPackets = 16384;
     struct RunNode {
         Function f;
         unsigned gx, gy, gz, threads, shared;
@@ -1787,6 +1792,30 @@ int main(int argc, char** argv) {
         require(fake.event_syncs.load() == 0 && fake.event_queries.load() == 4,
                 "wait with an active expert ring polls event_query until ready");
         fake.not_ready_left = 0;
+    }
+    // Packets in flight: behind a stream that reaches nothing the host issues at most half the runtime's ring and then waits on its oldest mark, with thousands of kernels queued, and issues the rest once the stream moves.
+    {
+        const size_t steps = 640, adds = 32, half = FakeApi::kStreamPackets / 2;
+        fake.deferred = true;
+        auto core_p = make_core();
+        Backend& b = *core_p;
+        BufferPtr x = b.alloc(64 * sizeof(float), Memory::device);
+        b.sync();
+        const size_t before = fake.issued.size();
+        fake.held_at = 0;
+        fake.held = true;
+        for (size_t i = 0; i < steps; ++i) {
+            for (size_t k = 0; k < adds; ++k) b.add({x.get(), 0}, {x.get(), 0}, 64);
+            (void)b.submit();
+        }
+        b.sync();
+        const size_t ahead = fake.held_at - before;
+        std::printf("  packets in flight: the host waited %zu kernels ahead\n", fake.held_at ? ahead : 0);
+        require(fake.held_at && ahead <= half && ahead >= half * 3 / 4, "a host " + std::to_string(steps * adds) + " kernels ahead of a stream that reaches nothing waits between three eighths and half of the ring ahead");
+        require(fake.issued.size() - before == steps * adds, "every kernel is issued once the stream moves");
+        core_p.reset();
+        fake.held = false;
+        fake.deferred = false;
     }
     return failures ? 1 : 0;
 }

@@ -4,6 +4,8 @@
 #include <cstddef>
 #include <cstdint>
 
+#include "backends/gpu/kernels/shapes.h"
+
 namespace gpu_plan {
 
 // An inclusive span of one of a call's numbers; the default holds every value.
@@ -15,9 +17,9 @@ constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Expert
 constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2;
 
 // The choices that have rows, each with a table of its own in the backend so a call reads only its rows.
-enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, kOps };
+enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, kOps };
 // The ops' names, which a rule id starts with (kRuleRows).
-constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec"};
+constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns"};
 static_assert(sizeof(kOpNames) / sizeof(*kOpNames) == (size_t)Op::kOps);
 // The most rows a table holds, which bounds a rule id: an op's name and the row's place in its table, as hyper_mix:1.
 constexpr size_t kRuleRows = 16;
@@ -73,6 +75,17 @@ enum class Pick : uint8_t {
     vec_g2_phased,
     vec_phased,
     vec_g4,
+    q8_walk,
+    q8_held,
+    q8_paired,
+    q8_two_step1,
+    q8_two_step4,
+    q8_two_rows,
+    q8_step1,
+    q8_half_wide,
+    q8_four_rows,
+    mxfp4_quad,
+    column_builds,
 };
 // A row's numerics against the family's: the same bits or another order of sums (docs/PRECISION.md).
 enum class Tier : uint8_t { bits, order };
@@ -85,6 +98,12 @@ enum : uint8_t { kWave64 = 1, kDotModule = 2, kTileModule = 4, kSetModule = 8, k
 enum : uint16_t { kInt8 = 1, kTypedShared = 2, kInject = 4, kFp4Keys = 8, kManyOutputs = 16, kFewOutputs = 32, kFills = 64, kLong = 128 };
 // A prompt reaches the device profile's stand_in_rows_from.
 enum : uint16_t { kStandInReach = 1024 };
+// A one-column int8 Q8_0 half-block row's outputs reach two rows a wave from the profile's q8_decode_two_rows_from, and it is a four-step row from its q8_decode_four_steps_from blocks.
+enum : uint16_t { kTwoRowOutputs = 256, kFourStepRow = 512 };
+// A Q8_0 call of 2 to 16 columns whose outputs at four rows a wave give each compute unit the profile's row_four_waves_per_cu waves, or row_four_waves_narrow at 2 to 4 int8 half-block columns (rows_a_cluster).
+enum : uint16_t { kFourRowOutputs = 2048 };
+// An exact call of 2 to the profile's exact_cols_upto input rows, which the column builds take (DeviceProfile::exact_on_columns).
+enum : uint16_t { kColumnsUpto = 4096 };
 // A type a row does not read, and the type of a call's weights that differ among themselves.
 constexpr int kAnyType = -1, kMixedTypes = -2;
 
@@ -131,6 +150,13 @@ constexpr bool lt8_whole(const Call& c) { return c.rows && c.rows % 8 == 0 && c.
 constexpr bool route_copy_rows(const Call& c) { return c.rows == 1 || c.rows == kRouteBF16Experts; }
 // The step's one-block down rows write blocks of 64 outputs, a call's outputs being the step's width.
 constexpr bool down_blocks(const Call& c) { return c.nout % 64 == 0; }
+// A 16-bit Q8_0 row of a width the walk builds hold, whose passes are 2, 3 or 5 (gpu_shape::walk_passes).
+constexpr bool q8_walk_width(const Call& c) { return gpu_shape::walk_passes(64, c.nin) != 0; }
+// An int8 Q8_0 row of an even count of blocks takes the half-block builds, one of an odd count the 8-bit ones.
+constexpr bool q8_half_blocks(const Call& c) { return c.nin % 64 == 0; }
+constexpr bool q8_odd_blocks(const Call& c) { return c.nin % 64 == 32; }
+// A one-column 8-bit MXFP4 row the quad rows hold at a 64-lane wave's 32-lane cluster (gpu_shape::quad_rows).
+constexpr bool mxfp4_quad_width(const Call& c) { return gpu_shape::quad_rows(32, c.nin / 32); }
 
 constexpr bool holds(const Row& r, const Call& c) {
     for (int i = 0; i < 3; ++i)

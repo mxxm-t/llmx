@@ -74,6 +74,9 @@ inline const std::vector<FastPath>& fast_paths() {
     const auto c = [](int t0, int t1, int t2, unsigned long long rows, unsigned long long nin, unsigned long long nout, unsigned long long cols = 1, uint16_t flags = 0, uint8_t layout = 0) {
         return gpu_plan::Call{{t0, t1, t2}, rows, nin, nout, cols, flags, layout};
     };
+    constexpr uint16_t TR = gpu_plan::kTwoRowOutputs, FS = gpu_plan::kFourStepRow, FR = gpu_plan::kFourRowOutputs;
+    constexpr int MX = (int)quant::GGML_TYPE_MXFP4, F16 = (int)quant::GGML_TYPE_F16, F8 = (int)quant::GGML_TYPE_F8_E4M3;
+    constexpr uint16_t CU = gpu_plan::kColumnsUpto;
     static const std::vector<FastPath> rows = {
         {Op::rows_place, 0, {c(Q4K, A, A, 1, 4096, 4096), c(Q4K, A, A, 1, 4096, 12288)}, {c(Q4K, A, A, 1, 4096, 12289), c(Q8, A, A, 1, 4096, 4096)}, "", ""},
         {Op::rows_place, 1, {c(Q8, A, A, 1, 512, 7680, 1, MO)}, {c(Q8, A, A, 1, 544, 7680, 1, MO), c(Q8, A, A, 1, 512, 7680), c(Q8, A, A, 1, 512, 7680, 1, MO | I8)}, "", ""},
@@ -130,6 +133,43 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::sparse_vec, 2, {c(A, A, A, 16, 256, 256, 2, FI)}, {c(A, A, A, 16, 256, 257, 2, FI), c(A, A, A, 16, 256, 256, 2)}, "", ""},
         {Op::sparse_vec, 3, {c(A, A, A, 1, 256, 256, 1, FI)}, {c(A, A, A, 1, 256, 257, 1, FI), c(A, A, A, 1, 256, 256, 1), c(A, A, A, 1, 128, 256, 1, FI)}, "", ""},
         {Op::sparse_vec, 4, {c(A, A, A, 16, 128, 256, 4), c(A, A, A, 16, 256, 256, 4), c(A, A, A, 16, 128, 256, 4, FI)}, {c(A, A, A, 16, 128, 256, 2), c(A, A, A, 16, 64, 256, 4), c(A, A, A, 16, 256, 256, 4, FI)}, "", ""},
+        {Op::rows_place, 3, {c(Q8, A, A, 1, 544, 7680, 1, MO), c(Q8, A, A, 1, 1024, 15360, 1, MO), c(Q8, A, A, 1, 1536, 7680, 1, MO), c(Q8, A, A, 1, 2080, 7680, 1, MO), c(Q8, A, A, 1, 2560, 7680, 1, MO)},
+         {c(Q8, A, A, 1, 1568, 7680, 1, MO), c(Q8, A, A, 1, 2592, 7680, 1, MO), c(Q8, A, A, 1, 1024, 7680), c(Q8, A, A, 1, 1024, 7680, 1, MO | I8), c(Q8, A, A, 1, 512, 7680, 1, MO)}, "", ""},
+        {Op::rows_half, 0, {c(Q8, A, A, 1, 1088, 256, 1, I8), c(Q8, A, A, 1, 3072, 256, 1, I8), c(Q8, A, A, 1, 4096, 256, 1, I8), c(Q8, A, A, 1, 5120, 256, 1, I8), c(Q8, A, A, 1, 6144, 256, 1, I8), c(Q8, A, A, 1, 7168, 256, 1, I8), c(Q8, A, A, 1, 8192, 4096, 1, I8 | TR | FS), c(Q8, A, A, 1, 9216, 256, 1, I8 | FS)},
+         {c(Q8, A, A, 1, 1024, 256, 1, I8), c(Q8, A, A, 1, 9280, 256, 1, I8 | FS), c(Q8, A, A, 1, 4096, 256)}, "", ""},
+        {Op::rows_half, 1, {c(Q8, A, A, 1, 576, 256, 1, I8), c(Q8, A, A, 1, 1024, 256, 1, I8)}, {c(Q8, A, A, 1, 512, 256, 1, I8), c(Q8, A, A, 1, 2624, 256, 1, I8)}, "", ""},
+        {Op::rows_half, 2, {c(Q8, A, A, 1, 64, 256, 1, I8), c(Q8, A, A, 1, 512, 4096, 1, I8 | TR)}, {c(Q8, A, A, 1, 576, 256, 1, I8), c(Q8, A, A, 1, 512, 256)}, "", ""},
+        {Op::rows_steps, 0, {c(Q8, A, A, 1, 64, 4096, 1, I8 | TR), c(Q8, A, A, 1, 512, 4096, 1, I8 | TR)}, {c(Q8, A, A, 1, 1024, 4096, 1, I8 | TR), c(Q8, A, A, 1, 512, 2048, 1, I8)}, "", ""},
+        {Op::rows_steps, 1, {c(Q8, A, A, 1, 1024, 4096, 1, I8 | TR)}, {c(Q8, A, A, 1, 2048, 4096, 1, I8 | TR), c(Q8, A, A, 1, 1024, 2048, 1, I8)}, "", ""},
+        {Op::rows_steps, 2, {c(Q8, A, A, 1, 9280, 4096, 1, I8 | TR | FS), c(Q8, A, A, 1, 10240, 4096, 1, I8 | TR | FS)}, {c(Q8, A, A, 1, 10240, 4096, 1, I8 | TR), c(Q8, A, A, 1, 10240, 2048, 1, I8 | FS)}, "", ""},
+        {Op::rows_steps, 3, {c(Q8, A, A, 1, 4096, 4096, 1, I8 | TR)}, {c(Q8, A, A, 1, 4096, 2048, 1, I8), c(Q8, A, A, 1, 4096, 4096, 1, TR)}, "", ""},
+        {Op::rows_steps, 4, {c(Q8, A, A, 1, 512, 256, 1, I8)}, {c(Q8, A, A, 1, 1024, 256, 1, I8), c(Q8, A, A, 1, 512, 256)}, "", ""},
+        {Op::rows_steps, 5, {c(Q8, A, A, 1, 1024, 256, 1, I8), c(Q8, A, A, 1, 1024, 2048, 1, I8)}, {c(Q8, A, A, 1, 2048, 256, 1, I8), c(Q8, A, A, 1, 1024, 4096, 1, I8 | TR)}, "", ""},
+        {Op::rows_place, 4, {c(MX, A, A, 1, 512, 4096, 1, I8), c(MX, A, A, 1, 2048, 4096, 1, I8), c(MX, A, A, 1, 8192, 4096, 1, I8)},
+         {c(MX, A, A, 1, 384, 4096, 1, I8), c(MX, A, A, 1, 576, 4096, 1, I8), c(MX, A, A, 1, 8320, 4096, 1, I8), c(MX, A, A, 1, 2048, 4096)}, "", ""},
+        {Op::routed_rows, 1, {c(MX, A, A, 8, 512, 512, 1, I8), c(MX, A, A, 8, 2048, 512, 1, I8)}, {c(MX, A, A, 8, 576, 512, 1, I8), c(MX, A, A, 8, 8320, 512, 1, I8), c(MX, A, A, 8, 2048, 512)}, "", ""},
+        {Op::rows_columns, 0, {c(Q8, A, A, 1, 1024, 256, 9, I8), c(Q8, A, A, 1, 1024, 256, 12, I8), c(Q8, A, A, 1, 1024, 256, 13, I8), c(Q8, A, A, 1, 1024, 256, 14, I8), c(Q8, A, A, 1, 1024, 16384, 15, I8 | FR)},
+         {c(Q8, A, A, 1, 1024, 256, 8, I8), c(Q8, A, A, 1, 1024, 256, 16, I8), c(Q8, A, A, 1, 1056, 256, 9, I8), c(Q8, A, A, 1, 1024, 256, 9)}, "", ""},
+        {Op::rows_columns, 1, {c(Q8, A, A, 1, 1024, 16384, 2, I8 | FR), c(Q8, A, A, 1, 1024, 16384, 4, I8 | FR), c(Q8, A, A, 1, 1024, 16384, 8, I8 | FR), c(Q8, A, A, 1, 1024, 16384, 16, I8 | FR)},
+         {c(Q8, A, A, 1, 1024, 16384, 1, I8 | FR), c(Q8, A, A, 1, 1024, 16384, 4, I8), c(Q8, A, A, 1, 1056, 16384, 16, I8 | FR)}, "", ""},
+        {Op::rows_columns, 2, {c(Q8, A, A, 1, 1056, 16384, 2, I8 | FR), c(Q8, A, A, 1, 1056, 16384, 4, I8 | FR), c(Q8, A, A, 1, 1056, 16384, 8, I8 | FR)},
+         {c(Q8, A, A, 1, 1056, 16384, 9, I8 | FR), c(Q8, A, A, 1, 1056, 16384, 4, I8), c(Q8, A, A, 1, 1024, 16384, 2, I8 | FR)}, "", ""},
+        {Op::rows_columns, 3, {c(Q8, A, A, 1, 1024, 16384, 2, FR), c(Q8, A, A, 1, 1024, 16384, 4, FR), c(Q8, A, A, 1, 1056, 16384, 8, FR)},
+         {c(Q8, A, A, 1, 1024, 16384, 9, FR), c(Q8, A, A, 1, 1024, 16384, 4), c(Q4K, A, A, 1, 1024, 16384, 4, FR)}, "", ""},
+        {Op::exact_columns, 0, {c(F32, A, A, 2, 2560, 512, 1, CU), c(F32, A, A, 4, 2560, 512, 1, CU), c(F32, A, A, 33, 2560, 512, 1, CU)},
+         {c(F32, A, A, 1, 2560, 512, 1, CU), c(F32, A, A, 2, 2560, 512), c(F32, A, A, 2, 1ull << 31, 512, 1, CU), c(Q8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
+        {Op::exact_columns, 1, {c(BF16, A, A, 2, 2560, 512, 1, CU), c(BF16, A, A, 4, 2560, 512, 1, CU), c(BF16, A, A, 33, 2560, 512, 1, CU)},
+         {c(BF16, A, A, 1, 2560, 512, 1, CU), c(BF16, A, A, 2, 2560, 512), c(BF16, A, A, 2, 1ull << 31, 512, 1, CU), c(Q8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
+        {Op::exact_columns, 2, {c(F16, A, A, 2, 2560, 512, 1, CU), c(F16, A, A, 4, 2560, 512, 1, CU), c(F16, A, A, 33, 2560, 512, 1, CU)},
+         {c(F16, A, A, 1, 2560, 512, 1, CU), c(F16, A, A, 2, 2560, 512), c(F16, A, A, 2, 1ull << 31, 512, 1, CU), c(Q8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
+        {Op::exact_columns, 3, {c(F8, A, A, 2, 2560, 512, 1, CU), c(F8, A, A, 4, 2560, 512, 1, CU), c(F8, A, A, 33, 2560, 512, 1, CU)},
+         {c(F8, A, A, 1, 2560, 512, 1, CU), c(F8, A, A, 2, 2560, 512), c(F8, A, A, 2, 1ull << 31, 512, 1, CU), c(Q8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
+        {Op::dense_group, 1, {c(F32, A, A, 2, 2560, 512, 1, CU), c(F32, A, A, 4, 2560, 512, 1, CU), c(F32, A, A, 33, 2560, 512, 1, CU)},
+         {c(F32, A, A, 1, 2560, 512, 1, CU), c(F32, A, A, 2, 2560, 512), c(F32, A, A, 2, 1ull << 31, 512, 1, CU), c(F8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
+        {Op::dense_group, 2, {c(BF16, A, A, 2, 2560, 512, 1, CU), c(BF16, A, A, 4, 2560, 512, 1, CU), c(BF16, A, A, 33, 2560, 512, 1, CU)},
+         {c(BF16, A, A, 1, 2560, 512, 1, CU), c(BF16, A, A, 2, 2560, 512), c(BF16, A, A, 2, 1ull << 31, 512, 1, CU), c(F8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
+        {Op::dense_group, 3, {c(F16, A, A, 2, 2560, 512, 1, CU), c(F16, A, A, 4, 2560, 512, 1, CU), c(F16, A, A, 33, 2560, 512, 1, CU)},
+         {c(F16, A, A, 1, 2560, 512, 1, CU), c(F16, A, A, 2, 2560, 512), c(F16, A, A, 2, 1ull << 31, 512, 1, CU), c(F8, A, A, 2, 2560, 512, 1, CU)}, "", ""},
     };
     return rows;
 }

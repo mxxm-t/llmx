@@ -5,6 +5,7 @@
 #include "backends/backend.hpp"
 #include "backends/gpu/kernel_plan.hpp"
 #include "core/bf16.hpp"
+#include "format/weight_scales.hpp"
 #include "model/kv_cache.hpp"
 #include "quant/types.hpp"
 #include "row_classes.hpp"
@@ -210,13 +211,31 @@ inline Floats scores(Backend& g, size_t dim, bool fp4) {
     g.indexer_scores({o.get(), 0}, {q.get(), 0}, 0, &last, 1, {w.get(), 0}, 0.375f, heads, dim, format, n);
     return read(g, *o, rows * n);
 }
-// Two bf16 projections of one decode row, the call's outputs and 128.
-inline Floats group(Backend& g, uint32_t type, size_t nin, size_t nout) {
-    const BufferPtr a = held(g, matrix(type, nin, nout, 551)), b = held(g, matrix(type, nin, 128, 552)), x = held(g, row_classes::values(nin, 553)), ya = g.alloc(nout * 4), yb = g.alloc(128 * 4);
-    g.matmul_group({{{type, {a.get(), 0}}, {ya.get(), 0}, nout}, {{type, {b.get(), 0}}, {yb.get(), 0}, 128}}, {x.get(), 0}, nin, 1, {}, Dtype::int8);
-    Floats all = read(g, *ya, nout);
-    append(all, read(g, *yb, 128));
+// Two projections of `rows` input rows at `dt`, the call's outputs and 128, in one group.
+inline Floats group(Backend& g, uint32_t type, size_t nin, size_t nout, size_t rows, Dtype dt) {
+    const BufferPtr a = held(g, matrix(type, nin, nout, 551)), b = held(g, matrix(type, nin, 128, 552)), x = held(g, row_classes::values(nin * rows, 553)), ya = g.alloc(nout * rows * 4), yb = g.alloc(128 * rows * 4);
+    g.matmul_group({{{type, {a.get(), 0}}, {ya.get(), 0}, nout}, {{type, {b.get(), 0}}, {yb.get(), 0}, 128}}, {x.get(), 0}, nin, rows, {}, dt);
+    Floats all = read(g, *ya, nout * rows);
+    append(all, read(g, *yb, 128 * rows));
     return all;
+}
+// The exact product of `rows` input rows of F8_E4M3 codes without NaN under a grid of row shift 0.
+inline Floats f8_product(Backend& g, size_t nin, size_t nout, size_t rows) {
+    Bytes w = twin_checks::typed_matrix(quant::GGML_TYPE_F8_E4M3, nin, nout, 521);
+    for (uint8_t& b : w) b = (b & 0x7F) == 0x7F ? 0x3F : b;
+    const size_t scales = gguf::fp8_grid_count(nin, nout, 0, 1);
+    const BufferPtr wb = held(g, w), s = held(g, row_classes::values(scales, 522, 0.02f)), x = held(g, row_classes::values(nin * rows, 523)), y = g.alloc(nout * rows * 4);
+    g.matmul({quant::GGML_TYPE_F8_E4M3, {wb.get(), 0}, {s.get(), 0}, scales, 0}, {x.get(), 0}, {y.get(), 0}, nin, nout, rows, {}, Dtype::f32);
+    return read(g, *y, nout * rows);
+}
+// A column row's call, its rows inside the profile's exact_cols_upto where it states kColumnsUpto: the bound rises to the call's rows for it, as exact_rows raises it, so the many-row build runs on a profile that stops at 4.
+template <class F>
+Floats within_columns(const Hooks& h, const Call& c, F&& f) {
+    const size_t keep = h.profile.exact_cols_upto;
+    if (c.flags & gpu_plan::kColumnsUpto) h.profile.exact_cols_upto = std::max<size_t>(keep, c.rows);
+    Floats v = f();
+    h.profile.exact_cols_upto = keep;
+    return v;
 }
 // Four projections of one decode row, each a quarter of `nout` rows, in one group.
 inline Floats quarters(Backend& g, uint32_t type, size_t nin, size_t nout) {
@@ -230,15 +249,16 @@ inline Floats quarters(Backend& g, uint32_t type, size_t nin, size_t nout) {
     for (const BufferPtr& b : y) append(all, read(g, *b, q));
     return all;
 }
-// The weighted sum of one row's product through each of `k` experts, added to a row of values.
-inline Floats experts_sum(Backend& g, uint32_t type, size_t nin, size_t nout, size_t k) {
+// The weighted sum of one row's product through `k` experts of `ne` (k where 0) at `dt`, added to a row of values.
+inline Floats experts_sum(Backend& g, uint32_t type, size_t nin, size_t nout, size_t k, size_t ne = 0, Dtype dt = Dtype::f16) {
+    if (!ne) ne = k;
     std::vector<uint32_t> picks(k);
     for (size_t i = 0; i < k; ++i) picks[i] = uint32_t(k - 1 - i);
-    const BufferPtr w = held(g, matrix(type, nin, nout * k, 571)), x = held(g, row_classes::values(nin * k, 572)), by = held(g, row_classes::values(k, 573)), z = held(g, row_classes::values(nout, 574));
+    const BufferPtr w = held(g, matrix(type, nin, nout * ne, 571)), x = held(g, row_classes::values(nin * k, 572)), by = held(g, row_classes::values(k, 573)), z = held(g, row_classes::values(nout, 574));
     const BufferPtr ids = g.alloc(k * 4), y = g.alloc(nout * 4);
     g.write(*ids, 0, picks.data(), k * 4);
     const RowRun run[1] = {{1, 1}};
-    g.matmul_experts_add({type, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, 1, {{ids.get(), 0}, {by.get(), 0}, k, k}, {run, 1}, Dtype::f16, z.get());
+    g.matmul_experts_add({type, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, 1, {{ids.get(), 0}, {by.get(), 0}, k, ne}, {run, 1}, dt, z.get());
     return read(g, *y, nout);
 }
 // Eight query heads over two kv heads of `dim` values, 300 prompt rows after 200 tokens of an f16 cache.
@@ -255,7 +275,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
     const auto splits = [&] { return backend::split_blocks(h.profile, h.caps, (nout + 63) / 64 * ((std::min<size_t>(rows, 512) + 63) / 64), nin / 32) < nin / 32; };
     switch (op) {
         case Op::rows_place: {
-            const size_t outs = c.flags ? nout * compute_units / 60 : nout;
+            const size_t outs = c.flags & (gpu_plan::kManyOutputs | gpu_plan::kFewOutputs) ? nout * compute_units / 60 : nout;
             Floats all = product(g, t, nin, outs, 1, 1, t == quant::GGML_TYPE_Q8_0 ? Dtype::f16 : Dtype::int8, false);
             // Q4_K's rows also as four projections, whose pair build is asked before their two launches (rows_pair).
             if (t == quant::GGML_TYPE_Q4_K) append(all, quarters(g, t, nin, outs));
@@ -294,14 +314,22 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::index_scores: return scores(g, nin, (c.flags & gpu_plan::kFp4Keys) != 0);
         // Few outputs take the 16-column build and a call that says it has many outputs the four-row form, so both chunked kernels run over the row's calls.
         case Op::dense_columns: return product(g, quant::GGML_TYPE_Q8_0, 512, c.flags & gpu_plan::kManyOutputs ? 256 * compute_units : 256, c.cols, 1, Dtype::int8, false);
-        case Op::dense_group: return group(g, t, nin, nout);
-        case Op::routed_rows: return experts_sum(g, t, nin, nout, rows);
+        // Past one row, a group of exact projections at f32 that the column rows take in one launch.
+        case Op::dense_group: return rows == 1 ? group(g, t, nin, nout, 1, Dtype::int8) : within_columns(h, c, [&] { return group(g, t, nin, nout, rows, Dtype::f32); });
+        case Op::exact_columns:
+            return within_columns(h, c, [&] { return t == quant::GGML_TYPE_F8_E4M3 ? f8_product(g, nin, nout, rows) : product(g, t, nin, nout, rows, 1, Dtype::f32, false); });
+        // An int8 row's experts are 8 of 64, which the grouped builds leave to a launch an entry.
+        case Op::routed_rows: return c.flags & gpu_plan::kInt8 ? experts_sum(g, t, nin, nout, rows, 64, Dtype::int8) : experts_sum(g, t, nin, nout, rows);
+        // A one-column int8 half-block row wants whole pairs of blocks.
+        case Op::rows_half:
+        case Op::rows_steps: return nin % 64 ? Floats{} : product(g, t, nin, nout, 1, 1, Dtype::int8, false);
+        case Op::rows_columns: return product(g, t, nin, nout, c.cols, 1, c.flags & gpu_plan::kInt8 ? Dtype::int8 : Dtype::f16, false);
         default: return {};
     }
 }
 
-// The rows whose call launches one of their own kernels, a form by the call's outputs, in place of each: dense_columns' 16-column and four-row chunked builds.
-inline const std::set<std::string> kOneKernelACall = {"dense_columns:0"};
+// The rows whose call launches one of their own kernels, a form by the call's outputs or rows, in place of each: dense_columns' 16-column and four-row chunked builds, and the exact column builds' few- and many-row builds.
+inline const std::set<std::string> kOneKernelACall = {"dense_columns:0", "exact_columns:0", "exact_columns:1", "exact_columns:2", "exact_columns:3", "dense_group:1", "dense_group:2", "dense_group:3"};
 
 // Each row the record counts as having taken a call launched one of its kernels under its rule id, and at least as often as it counts, so a choice asked as a probe and left, or asked twice for one launch, is never counted.
 // A row of kOneKernelACall is held to its kernels' launches together, any other to its most-launched kernel with that kernel's _terms build, since each of its calls launches every kernel it takes, with a term or without.

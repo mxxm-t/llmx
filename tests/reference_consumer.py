@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -84,6 +85,118 @@ class LongContextConsumer(unittest.TestCase):
                     else:
                         self.assertEqual(stop.call_count, 2)
                         generate.assert_not_called()
+
+
+class DepthGateConsumer(unittest.TestCase):
+    """tools/depth_gate.py on the committed 16k records, whose limits it derives again, and on a tiny record of four rows over a vocabulary of three."""
+
+    RECORDS = ("qwen4-35b-a3b-16k-depth-20261211",)
+
+    def setUp(self):
+        with patch.object(sys, "path", [str(Path(common.ROOT) / "tools"), *sys.path]):
+            import depth_gate
+        self.tool = depth_gate
+        self.directory = tempfile.TemporaryDirectory(prefix="llmx_depth_")
+        self.addCleanup(self.directory.cleanup)
+
+    def test_committed_limits_follow_their_arms(self):
+        for name in self.RECORDS:
+            base = Path(common.ROOT) / "docs/benchmarks" / name
+            record = json.loads((base / "record.json").read_text(encoding="utf-8"))
+            for entry in record["inputs"].values():
+                ids = [int(i) for i in (base / entry["file"]).read_text(encoding="utf-8").split()]
+                self.assertEqual((hashlib.sha256(json.dumps(ids).encode()).hexdigest(), len(ids)), (entry["sha256"], entry["tokens"]))
+            first = next(iter(record["inputs"]))
+            means = json.loads((base / record["mean_arms"]).read_text(encoding="utf-8"))
+            for file, entry in record["files"].items():
+                arms = json.loads((base / entry["arms"]).read_text(encoding="utf-8"))
+                reference = arms["canonical"]
+                self.assertEqual(reference["first_row"] + len(reference["top_ids"]), len(ids))
+                for path in entry["paths"].values():
+                    self.assertEqual(self.tool.limits(reference, [arms[a] for a in path["arms"]]), {**path["limits"], **path.get("superseded", {})})
+                # The mean over every target is judged on the default path alone, and on the first input never above the limit it replaces.
+                path = entry["paths"]["default"]
+                self.assertEqual(list(path["mean"]), list(record["inputs"]))
+                for name, held in path["mean"].items():
+                    derived = self.tool.mean_limit(means[file][name], record["inputs"][name]["tokens"] - 1)["limit"]
+                    self.assertEqual(min(derived, path["superseded"]["abs_mean_e"]) if name == first else derived, held["limit"])
+
+    def write(self, name, value):
+        path = Path(self.directory.name) / name
+        path.write_text(value if isinstance(value, str) else json.dumps(value), encoding="utf-8")
+        return str(path)
+
+    def gate(self, logits, devices=(("f32", "block-int16"),), positions=range(3, 8)):
+        """The tool's status and report for one run over ids 0 to 2 whose prediction rows 3 to 7 hold `logits` per position."""
+        ids = [0, 1, 2, 0, 1, 2, 0, 1]
+        canonical = {"first_row": 4, "vocab": 3, "top_ids": [[0, 1]] * 4, "top_logits": [[2.0, 1.95], [2.0, 1.0], [2.0, 1.0], [2.0, 1.0]],
+                     "nll": [1.0986122886681098] * 4}
+        limits = {"misses": 1, "rms_e": 0.5, "abs_mean_e": 0.25}
+        self.write("ids.txt", " ".join(map(str, ids)))
+        self.write("arms.json", {"canonical": canonical})
+        record = self.write("record.json", {"inputs": {"ids": {"file": "ids.txt", "sha256": hashlib.sha256(json.dumps(ids).encode()).hexdigest(), "tokens": 8}},
+                                            "files": {"tiny": {"arms": "arms.json", "paths": {"default": {"witness": ["f32", "block-int16"], "limits": limits}}}}})
+        rows = "tokens: 8\n" + "".join("%d %s\n" % (p, " ".join("%d %.6f" % pair for pair in logits.get(p, [(0, 0.0), (1, 0.0), (2, 0.0)]))) for p in positions)
+        log = 'matrix-paths: {"dtype":"f16","devices":%s}\n' % json.dumps([list(d) for d in devices])
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = self.tool.main(["--record", record, "--file", "tiny", "--rows", self.write("rows.txt", rows), "--log", self.write("run.err", log)])
+        return status, json.loads(out.getvalue())
+
+    def test_run_is_held_to_every_metric(self):
+        status, report = self.gate({})
+        self.assertEqual((status, report["over"], report["path"], report["run"]["misses"]), (0, [], "default", 0))
+        self.assertAlmostEqual(report["run"]["rms_e"], 0.0)
+        # Row 4's second choice is an accepted tie, row 5's a miss, and two misses pass the limit of one.
+        second = [(1, 0.0), (0, 0.0), (2, 0.0)]
+        status, report = self.gate({4: second, 5: second})
+        self.assertEqual((status, report["run"]["accepted_ties"], report["run"]["misses"]), (0, 1, 1))
+        status, report = self.gate({5: second, 6: second})
+        self.assertEqual((status, report["over"]), (1, ["misses"]))
+        # The target after row 3 is id 1: every target less likely by the same amount moves the mean and leaves the top-1.
+        status, report = self.gate({3: [(0, 2.0), (2, 2.0), (1, 0.0)], 4: [(0, 2.0), (1, 2.0), (2, 0.0)]})
+        self.assertEqual((status, report["over"]), (1, ["rms_e", "abs_mean_e"]))
+        self.assertGreater(report["run"]["mean_e"], 0.25)
+
+    def test_mean_limit_is_the_arm_and_three_standard_errors(self):
+        # Two whole blocks of mean 0.5 and 1.5 and a half block: the half counts in the mean and not in the standard error, which is 0.5.
+        found = self.tool.mean_limit([64.0, 192.0, 64.0], 320)
+        self.assertEqual(found, {"mean_e": 1.0, "standard_error": 0.5, "limit": 2.5})
+        with self.assertRaisesRegex(ValueError, "do not cover"):
+            self.tool.mean_limit([64.0, 192.0], 320)
+
+    def test_mean_run_is_held_to_its_input(self):
+        held = {"a": {"canonical_mean_nll": 2.0, "limit": 0.25}, "b": {"canonical_mean_nll": 3.0, "limit": 0.5}}
+        record = self.write("record.json", {"inputs": {"a": {"tokens": 8}, "b": {"tokens": 8}}, "files": {"tiny": {"paths": {
+            "default": {"witness": ["f32", "block-int16"], "mean": held}, "f32": {"witness": ["f32"]}}}}})
+
+        def gate(mean, name=None, devices='[["f32","block-int16"]]', scored=7):
+            nll = self.write("nll.txt", "tokens: 8\nused tokens: 8\nscored tokens: %d\nchunks: 1\nmean NLL: %.9f\nperplexity: 1\n" % (scored, mean))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                status = self.tool.main(["--record", record, "--file", "tiny", "--nll", nll, "--log", self.write("run.err", 'matrix-paths: {"dtype":"f16","devices":%s}\n' % devices),
+                                         *(["--input", name] if name else [])])
+            return status, json.loads(out.getvalue())["over"]
+
+        self.assertEqual(gate(2.25), (0, []))
+        self.assertEqual(gate(1.7), (1, ["abs_mean_e"]))
+        self.assertEqual(gate(2.5, "b"), (0, []))
+        self.assertEqual(gate(2.25, "b"), (1, ["abs_mean_e"]))
+        with self.assertRaisesRegex(ValueError, "one window of 7 targets"):
+            gate(2.0, scored=6)
+        with self.assertRaisesRegex(SystemExit, "no limit on the mean"):
+            gate(2.0, devices='[["f32"]]')
+        with self.assertRaisesRegex(SystemExit, "--nll for a, b"):
+            gate(2.0, "c")
+
+    def test_refuses_other_paths_and_rows(self):
+        for devices in ((("f32",),), (("f32", "block-int16"), ("f32",)), ()):
+            with self.assertRaisesRegex(SystemExit, "no limits hold"):
+                self.gate({}, devices)
+        with self.assertRaisesRegex(ValueError, "prediction rows 3 to 7"):
+            self.gate({}, positions=range(4, 8))
+        with self.assertRaisesRegex(ValueError, "whole vocabulary"):
+            self.gate({6: [(0, 0.0), (1, 0.0)]})
 
 
 class IndexerProbeConsumer(unittest.TestCase):

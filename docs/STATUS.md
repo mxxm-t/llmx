@@ -605,6 +605,17 @@ An F32 router of 512 experts is 0.7% slower a launch (0.18 us), which no named u
 - **Done:** the standalone dashboard and Chat's embedded Monitor read the optional `experts` object from the existing health stream. The browser computes interval rates and per-card capacity. Older servers and models that keep every expert on the cards show no panel.
 - **Left:** nothing; the server change it reads landed with it, and the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213).
 - **Gotchas:** one transfer can serve several picks. Prompt copy avoidance and the decode hit estimate describe different workloads. Missing counters do not imply zero activity.
+## Qwen4-35B-A3B 16k depth limits (2026-12-13, branch test/qwen4-16k-gate)
+
+- **Goal:** the frozen 16k limits of the released Q8_0 and Q4_K_M files against file-exact HF, with their derivation and a check anyone can run.
+- **Done:** docs/PRECISION.md (Qwen4-35B-A3B 16k depth limits) gives the rules, the arms, the limits and main's scores; `docs/benchmarks/qwen4-35b-a3b-16k-depth-20261211/` keeps the inputs, the HF arms and the scripts that rounded them.
+  `tools/depth_gate.py` scores a run against the limits its `matrix-paths` line chooses, and `reference-consumer` derives the limits again from the recorded arms.
+  On the default path the mean is judged over all 16,383 targets of four inputs, with a limit from HF's rounded arm fixed before llmx ran on three of them; the limits on misses and RMS(e) over the last 512 rows are unchanged.
+- **Measured:** main ba0aaef70 on MI50s with its defaults is within every limit on ROCm and Vulkan: the mean over every target in all 16 cells (two files, four inputs, two backends), at most 0.48 of its limit, and misses and RMS(e) over the last 512 rows of `raw` in all four (docs/PRECISION.md has the tables).
+- **Left:** the all-F32 Q8_0 cell is over its limits (RMS(e) 0.0451 on ROCm, 0.0499 on Vulkan and 0.0504 on the CPU against 0.0401, with no miss); a run with HF's indexer picks and expert sets forced, which shows whether near ties alone make that gap, is still to be scored.
+  A sampled chat-template input is still to be made.
+- **Gotchas:** main's default-path scores of 2026-12-10 were known before the 512-row limits' rule was fixed, and its Q8_0 means on `raw` before the rule on the mean was, so `raw` is blind to neither.
+  The rows of a logits run are about 2 GB, which the tool reads a line at a time; a perplexity run prints the mean alone.
 
 ## R9700 prompt passes of 2048 rows on Vulkan (2026-12-11, branch perf/r9700-prompt-rows on main 2383d111d; landed with land-20261212 by fast-forward)
 

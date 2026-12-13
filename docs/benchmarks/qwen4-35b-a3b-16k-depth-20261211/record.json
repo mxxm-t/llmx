@@ -1,0 +1,184 @@
+{
+ "model": "Qwen4-35B-A3B (qwen4exp, routed), released Q8_0 and Q4_K_M files",
+ "rule_fixed": "2026-12-11T07:34:06Z, before the rounded arms ran",
+ "scores_known_before_rule": "main ec49c9239's four default-path runs of 2026-12-10 were scored before this rule was written",
+ "rule": "each limit is twice the larger arm's value against the canonical arm, with no floor, no row left out and no other factor",
+ "reference": {
+  "transformers_release_commit": "e5f7ee364564d7ab48ae13507bbbb7bd4326fbda",
+  "torch_version": "2.11.0+cpu",
+  "config_sha256": "14f1a7430d1af641c545ad54bff3c0541994dc5a8061cd58245ff6f484a0b1ba",
+  "threads": 6,
+  "dtype": "float32",
+  "attention": "eager, 1024 query rows at a time",
+  "indexer_ties": "record"
+ },
+ "inputs": {
+  "raw": {
+   "file": "raw.ids",
+   "sha256": "3acc6c21ae7dbb27aba3fda809e72f2292b8c8ec5881811341599aa2f56f5b37",
+   "tokens": 16384,
+   "fraction": 0.8
+  },
+  "raw15": {
+   "file": "raw15.ids",
+   "sha256": "00fb4e1c3a9ff1a921775835d2b00855363edb65c29a67e930240cd9d9f1d936",
+   "tokens": 16384,
+   "fraction": 0.15
+  },
+  "raw35": {
+   "file": "raw35.ids",
+   "sha256": "d479cffe65b95f63a809e6ef9e2bed9e351acc9f2b38d8bf67cf6fe4320c2dc9",
+   "tokens": 16384,
+   "fraction": 0.35
+  },
+  "raw90": {
+   "file": "raw90.ids",
+   "sha256": "c9eb418c7efb73b98fcd86e09b024264d8c4bf29a4e7eb0c7d963e958fa1e177",
+   "tokens": 16384,
+   "fraction": 0.9
+  }
+ },
+ "mean_arms": "mean.json",
+ "files": {
+  "q8_0": {
+   "weights": [
+    {
+     "file": "Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+     "bytes": 44942940960,
+     "sha256": "40181d692173c1a66a6cd4339c409fffd3445bc55a2f194e94f517d0a0adfde4"
+    },
+    {
+     "file": "Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+     "bytes": 14154445184,
+     "sha256": "594b103c7c297679461e7df01d2978a58bd791b719f024d74795bb8e8e3b77e1"
+    }
+   ],
+   "arms": "q8_0.json",
+   "paths": {
+    "default": {
+     "witness": [
+      "f32",
+      "block-int16"
+     ],
+     "cache": "f16",
+     "arms": [
+      "rounded canonical",
+      "rounded sequential"
+     ],
+     "limits": {
+      "misses": 10,
+      "rms_e": 0.2772621172087117
+     },
+     "superseded": {
+      "abs_mean_e": 0.004730602107548526
+     },
+     "mean": {
+      "raw": {
+       "canonical_mean_nll": 1.764069033703516,
+       "limit": 0.003327241864591177
+      },
+      "raw15": {
+       "canonical_mean_nll": 1.8133250185422114,
+       "limit": 0.00408409313335668
+      },
+      "raw35": {
+       "canonical_mean_nll": 1.4383345286392302,
+       "limit": 0.0035106257256217
+      },
+      "raw90": {
+       "canonical_mean_nll": 1.7503862788572293,
+       "limit": 0.003682755615913103
+      }
+     }
+    },
+    "f32": {
+     "witness": [
+      "f32"
+     ],
+     "cache": "f32",
+     "arms": [
+      "sequential"
+     ],
+     "limits": {
+      "misses": 0,
+      "rms_e": 0.04009967892108566,
+      "abs_mean_e": 0.0007900708496757641
+     }
+    }
+   },
+   "binary16_companion": {
+    "misses": 8,
+    "rms_e": 0.2857134869015891,
+    "abs_mean_e": 0.010122055634067678
+   }
+  },
+  "q4_k_m": {
+   "weights": [
+    {
+     "file": "Qwen4-35B-A3B-Q4_K_M.gguf",
+     "bytes": 43272629216,
+     "sha256": "ccd161755fe7b7b998e51600da830688469d1f0e0592c25f22ac5c8e93dfe2b3"
+    }
+   ],
+   "arms": "q4_k_m.json",
+   "paths": {
+    "default": {
+     "witness": [
+      "f32",
+      "block-int16"
+     ],
+     "cache": "f16",
+     "arms": [
+      "rounded canonical",
+      "rounded sequential"
+     ],
+     "limits": {
+      "misses": 16,
+      "rms_e": 0.22518184353366588
+     },
+     "superseded": {
+      "abs_mean_e": 0.015267558606563397
+     },
+     "mean": {
+      "raw": {
+       "canonical_mean_nll": 1.7908712992869567,
+       "limit": 0.0028596709792223863
+      },
+      "raw15": {
+       "canonical_mean_nll": 1.8610938377242288,
+       "limit": 0.003610438258948558
+      },
+      "raw35": {
+       "canonical_mean_nll": 1.4859076211007778,
+       "limit": 0.0035358365472917086
+      },
+      "raw90": {
+       "canonical_mean_nll": 1.8054337379559429,
+       "limit": 0.006182661921806055
+      }
+     }
+    },
+    "f32": {
+     "witness": [
+      "f32"
+     ],
+     "cache": "f32",
+     "arms": [
+      "sequential"
+     ],
+     "limits": {
+      "misses": 22,
+      "rms_e": 0.16087818835964499,
+      "abs_mean_e": 0.008126493671188034
+     }
+    }
+   },
+   "binary16_companion": {
+    "misses": 22,
+    "rms_e": 0.2584232474805451,
+    "abs_mean_e": 0.01224771030067439
+   }
+  }
+ },
+ "mean_rule": "fixed 2026-12-12T14:07Z, before llmx ran on the three fresh inputs: over every target, |mean NLL - canonical mean NLL| is within |m| + 3 s, m the mean of the rounded canonical arm's NLL less the canonical arm's and s its standard error over whole blocks of 128 targets"
+}

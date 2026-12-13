@@ -103,6 +103,8 @@ That file marks token ids 248060 to 248065 control where llmx's conversion marks
 The recommended setting is the default, `--draft-max 3`, under which each request's draft length already follows its own acceptance by position and the pass cost (docs/SPECULATIVE.md, section 3).
 For information, on two MI50s at tensor width 2 and `--dtype int8`, greedy over 384 tokens, plain decode reads about 119 tok/s and drafting with this file reads 178.9 tok/s on code at depth 3, 143.6 on chat at depth 2 and 131.4 at depth 3, and 127.2 on prose at depth 2 and 118.7 at depth 3, one prompt each (docs/STATUS.md, Qwen4 MTP update).
 
+The released Qwen4-35B-A3B Q8_0 and Q4_K_M files have 16k depth limits of their own against file-exact HF, checked by `tools/depth_gate.py` ([PRECISION](PRECISION.md), Qwen4-35B-A3B 16k depth limits); Qwen3.8-Flash-Next keeps the contract of section 6.
+
 Names and stored shapes below use GGUF order (input dimensions first).
 The standard embedding, output, attention, GDN and MoE weights use the existing Qwen mappings.
 Architecture-specific tensors are:

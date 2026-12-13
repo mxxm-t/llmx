@@ -223,6 +223,83 @@ The IQ1_S raw reciprocal controls support this diagnosis: Vulkan-only F32 KV giv
 
 **TQ existing-main baseline exception (2026-10-25, user approved).** The user explicitly approved "Approve scoped baseline exception (Recommended)". For only the two released file hashes pinned in [the decision](benchmarks/tq-existing-main-exception-proposal-20261025.md), the current frozen default Vulkan chat captures may record position 16479 separately as one baseline exception: chosen token 21360 matches the exact-decoded Q4_0 control on main `eaea90857`, while HF first/second tokens remain 104223/21360 with gap 0.1220388412475586. Preserve the original 506 exact / 5 accepted ties / 1 miss result; the exception is neither exact nor an accepted tie. All other 511 positions must meet the existing rule, with no additional miss. The generic 0.1 margin and reference are unchanged. This approval applies only to these pinned files and frozen captures, with no automatic inheritance by later revisions, files or failures. Raw, CPU, F32, tiny/short rankings and NLL, split, range, identity and performance gates remain unchanged. The existing-main control supports this scoped disposition without proving every numerical cause. Approval does not itself merge the feature.
 
+### Qwen4-35B-A3B 16k depth limits (frozen 2026-12-11 and 2026-12-12)
+
+The released Q8_0 and Q4_K_M files each have limits of their own for raw 16,384-token inputs, held by `tools/depth_gate.py` on the record [qwen4-35b-a3b-16k-depth-20261211](benchmarks/qwen4-35b-a3b-16k-depth-20261211/record.json), which keeps the input ids, both files' hashes, the HF arms' rows and the limits.
+They are released-file limits: they hold for no other file, length or input, and `tests/data/dtype_budget.json` and every other bound in this page are unchanged.
+
+**Why not the 512 of 512 rule.** The indexer keeps the best scored blocks at each query, and about 1,100 of its cuts in this input sit within 2e-5 of a tie, so HF's own two orders of the same F32 sums part: on Q4_K_M they differ on 11 of 512 top-1 rows.
+The form is the one Qwen3.8-Flash-Next's contract uses (docs/QWEN38-FLASH.md, Released-file contract, items 3 and 4): HF against itself gives the spread, and llmx may be twice as far from HF.
+
+**Reference and metrics.** The canonical arm is file-exact HF in F32 with the chunk-64 recurrence, at the revision the record names.
+Misses are `hf_depth_top1`'s at tie 0.1 over the 512 prediction rows 15872 to 16383; e is an arm's NLL less the canonical arm's over the 512 targets 15872 to 16383, and RMS(e) and the absolute mean of e are the other two metrics.
+
+**Arms.** The F32 path (`--dtype f32`, F32 K and V) is measured by HF's sequential recurrence in place of the chunked one.
+The default path (F16 K and V, block-int16 products) is measured by HF rounded as the cards round, in both orders: the input of every product of a quantized weight, the output head included, per block of 32 at 32767 levels, half away from zero, and K and V to binary16 where attention reads them.
+Products of the weights a file stores in F32 or BF16, the routers and every sum stay F32, and the weights are the file's exact decoded values.
+
+**Limits on the last 512 rows.** Twice the larger arm per metric, with no floor, no row left out and no other factor.
+They hold the input `raw` alone.
+On the default path the mean is judged over every target instead (below), so its 512-row limit is printed here as history and judges nothing.
+
+| file | path | misses | RMS(e) | abs mean(e), 512 rows | arms (misses / RMS / mean) |
+|---|---|---|---|---|---|
+| Q8_0 | default | 10 | 0.277262 | (0.004731) | canonical 5 / 0.0891 / +0.0004, sequential 4 / 0.1386 / +0.0024 |
+| Q4_K_M | default | 16 | 0.225182 | (0.015268) | canonical 8 / 0.1126 / +0.0076, sequential 5 / 0.1035 / +0.0066 |
+| Q8_0 | F32 | 0 | 0.040100 | 0.000790 | sequential 0 / 0.0200 / -0.0004 |
+| Q4_K_M | F32 | 22 | 0.160878 | 0.008126 | sequential 11 / 0.0804 / +0.0041 |
+
+**What was known beforehand.** The rule and the limits' form were fixed before the rounded arms ran, but main's four default-path scores of 2026-12-10 were already known when they were fixed, so the default limits are not blind to them.
+An earlier form rounded the inputs to binary16 rather than as the cards do; its limits (Q8_0 8 / 0.285713 / 0.010122, Q4_K_M 22 / 0.258423 / 0.012248) stay in the record as a companion and gate nothing.
+
+**Scope of the default limits.** They hold a run only where its `matrix-paths` line gives exactly `f32` and `block-int16` on every device, which `tools/depth_gate.py` requires: ROCm, and Vulkan where the device prefers the integer dot.
+The CPU rounds ties to even, CUDA from sm_80 reads the BF16 indexer projections' prompts in binary16, and a Vulkan device without the integer dot takes another path, so those need arms of their own.
+The limits are measured from the unrounded canonical arm, unlike the operation-matched gate above, because the rounded orders part from each other at the near-tied cuts as far as from it.
+A sampled chat-template input is still to be added; a greedy reply as the chat input was rejected, since HF's mean NLL on its scored rows is 0.12 and 0.18 against 2.41 and 2.43 on the raw input.
+
+**Limit on the mean over every target (default path).** A shift of the loss is judged over all 16,383 targets of an input:
+
+- e is the NLL of HF's rounded canonical arm less that of its canonical arm at each target, on the same file and input.
+- m is the mean of e, and s its standard error, the sample deviation of the means of the 127 whole blocks of 128 targets over the square root of 127.
+- The limit is |m| + 3 s, and a run passes when its mean NLL is within it of the canonical arm's mean NLL.
+- On `raw` the limit is also never above the 512-row limit it replaces, so no limit was widened.
+
+The margin is three standard errors: a run with no shift of its own fails about 0.3% of cells, and a shift of the limit plus 1.64 s is caught 95% of the time.
+512 rows cannot judge a shift of this size: HF's own rounded arm is over 0.004731 in 12 of the 31 earlier windows of 512 targets of `raw`.
+One rounded arm is enough for s: on Q8_0 `raw` the RMS of e is 0.121 for the rounded canonical arm and 0.123 for the rounded sequential one, and blocks of 128 and 512 targets give s as 0.00081 and 0.00084.
+
+The rule was fixed on 2026-12-12, before the HF arms of the inputs `raw15`, `raw35` and `raw90` existed and before llmx ran on them.
+Those are the 16,384-token prefixes of the WikiText-2 test text from the first top-level heading at or after 0.15, 0.35 and 0.90 of it, as `raw` is at 0.80, and they share no text with an earlier 16k input.
+Main's means on Q8_0 `raw` were known when the rule was fixed, and so was that they pass it, so `raw` is no test of the rule; the three fresh inputs are.
+
+Limits and main's scores (llmx ba0aaef70, two MI50s for Q8_0 and one for Q4_K_M, defaults, mean e over 16,383 targets):
+
+| file | input | canonical mean NLL | m | s | limit | ROCm | Vulkan | result |
+|---|---|---|---|---|---|---|---|---|
+| Q8_0 | `raw` | 1.764069 | +0.00091 | 0.00081 | 0.00333 | +0.00160 | +0.00161 | within |
+| Q8_0 | `raw15` | 1.813325 | -0.00113 | 0.00099 | 0.00408 | -0.00056 | -0.00087 | within |
+| Q8_0 | `raw35` | 1.438335 | +0.00033 | 0.00106 | 0.00351 | -0.00163 | +0.00021 | within |
+| Q8_0 | `raw90` | 1.750386 | -0.00072 | 0.00099 | 0.00368 | -0.00047 | -0.00022 | within |
+| Q4_K_M | `raw` | 1.790871 | -0.00012 | 0.00091 | 0.00286 | -0.00023 | -0.00062 | within |
+| Q4_K_M | `raw15` | 1.861094 | -0.00090 | 0.00090 | 0.00361 | +0.00105 | +0.00016 | within |
+| Q4_K_M | `raw35` | 1.485908 | +0.00041 | 0.00104 | 0.00354 | -0.00069 | +0.00039 | within |
+| Q4_K_M | `raw90` | 1.805434 | -0.00212 | 0.00135 | 0.00618 | +0.00196 | +0.00040 | within |
+
+All 16 cells are within their limits, the 12 on the fresh inputs among them.
+The largest share of a limit is 0.48, on Q8_0 `raw`, and 0.46 on the fresh inputs, Q8_0 `raw35` on ROCm.
+
+**Scores on the last 512 rows** (llmx ba0aaef70, two MI50s for Q8_0 and one for Q4_K_M, defaults, `raw`):
+
+| file | backend | misses | RMS(e) | mean(e), not judged | result |
+|---|---|---|---|---|---|
+| Q8_0 | ROCm | 3 of 10 | 0.0945 | +0.00188 | within |
+| Q8_0 | Vulkan | 4 of 10 | 0.0938 | +0.00531 | within |
+| Q4_K_M | ROCm | 9 of 16 | 0.1194 | +0.00864 | within |
+| Q4_K_M | Vulkan | 9 of 16 | 0.1091 | +0.00219 | within |
+
+**The mean that was over.** Under the rule of 2026-12-11 Q8_0 on Vulkan was over the 512-row limit on the mean, +0.00531 against 0.00473, and the cell was recorded as not qualified.
+It was no fault of Vulkan's: over all 16,383 targets of `raw` Vulkan less ROCm is +0.00001 with a standard error of 0.00095, and over five inputs -0.0006 with a standard error of 0.0004.
+
 ## 5. The dtype flag
 
 `--dtype auto|f16|bf16|f32|int8` on every model command and `serve`, `auto` by default. Synthetic `bench` without a model refuses the flag.

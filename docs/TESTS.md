@@ -1834,6 +1834,7 @@ With the Q8_0 fixture on a pool of 2048 tokens, so that a kept window is past th
   `--dtype auto|f16|bf16|f32|int8` applies the same request to prompt sizing, both fresh generations and both backends' scoring passes; `reference-consumer` checks its forwarding through the CLI and server routes. This backend comparison retains its own margin and is not the independent HF gate.
   Independent HF depth uses `common.hf_depth_top1` and its separate `HF_DEPTH_TOP1_MARGIN`, as agreed in `docs/PRECISION.md`: exact, accepted-tie and miss counts stay separate, with every position and HF gap retained. `reference-consumer` holds the boundary, top-two membership and malformed-row refusals; short-fixture and NLL bounds stay unchanged.
   `reference-consumer`'s `IndexerProbeConsumer` holds `tools/indexer_probe.py` (docs/ASSETS.md) to a tiny record with one cut within the floor at position 12: an llmx miss before it is unexplained and one after it explained, a second HF arm that kept the same block there explains no miss and one that kept the other explains a miss and an NLL difference over `--nll-limit`, a cut only that arm lists is `open`, and a reference not in record mode, a record without query positions, other input ids, a missing row and a row without its target under `--nll-limit` are refused.
+  `reference-consumer`'s `DepthGateConsumer` derives the committed 16k limits again from their recorded HF arms, the limits on the mean over every target included, and holds `tools/depth_gate.py` on tiny records to its three metrics, accepted ties, a run on other matrix paths, a missing prediction row, a row without the whole vocabulary, and a mean over every target held to its own input's limit, with a run of another target count or path refused.
   `PinnedHFQwen4`'s record-mode test, run by hand in the Qwen4 reference environment, requires each recorded cut to name its query's position and two distinct blocks, at every query with more complete blocks than the budget keeps.
   `--cli` sends the message through two fresh `llmx generate --chat --file`
   runs instead, whose `--verbose` output gives the prompt's token count and
@@ -2076,6 +2077,27 @@ These prospective Q8 bounds were frozen before the 8B comparison.
 Since 2026-09-25 the overlap, here and in `tests/baseline.py`, counts a swap at the 5th place as agreement when the reference puts both tokens within 0.1 logits of its 5th value (`common.top5_overlap`): such near ties reorder with any summation order.
 It also counts the reference's 5th and 6th trading places when llmx's own logits for the two are within 0.1, a tie the quantized weights can create where the reference has none: on an MI50 and CPU split, 0.6B Q8_0 puts " black" and " orange" 0.076 apart for "The three primary colors are red," against the reference's 0.203.
 See `docs/ASSETS.md` for provenance and scope: short rankings/excerpts do not establish full-corpus or deep-context correctness, and the exact original GGUF conversion revision is undocumented.
+
+Qwen4-35B-A3B's released Q8_0 and Q4_K_M files are held at 16k to their limits against file-exact HF ([PRECISION](PRECISION.md), Qwen4-35B-A3B 16k depth limits), on ROCm and Vulkan:
+
+```
+R=docs/benchmarks/qwen4-35b-a3b-16k-depth-20261211
+M=path/to/Qwen4-35B-A3B-Q4_K_M.gguf
+F="--device vulkan:0 --lookup-storage file --kv-tokens 16896"
+: > empty.txt
+build/llmx logits $M --file empty.txt --then-ids $R/raw.ids --last 513 --top 248320 $F > rows.txt 2> rows.err
+python -X utf8 tools/depth_gate.py --record $R/record.json --file q4_k_m --rows rows.txt --log rows.err
+for i in raw raw15 raw35 raw90; do
+  build/llmx detokenize $M "$(cat $R/$i.ids)" > $i.line
+  head -c -1 $i.line > $i.txt
+  build/llmx perplexity $M --file $i.txt --ctx-size 16384 --chunks 1 $F > $i.out 2> $i.err
+  python -X utf8 tools/depth_gate.py --record $R/record.json --file q4_k_m --input $i --nll $i.out --log $i.err
+done
+```
+
+The first run is held to the limits on misses and RMS(e) over the last 512 rows of `raw`, and its rows take about 2 GB; the four others to each input's limit on the mean over all 16,383 targets.
+A run's `matrix-paths` line chooses the limits, those of the default path or of `--dtype f32 --cache-type-k f32 --cache-type-v f32`, and a run on any other path is refused, as is the mean over every target on the F32 path, which has no such limit; the exit status is 1 when a metric is over its limit.
+`python -X utf8 tools/indexer_probe.py` then says which rows an indexer cut can explain (docs/ASSETS.md).
 
 A Hugging Face directory of the reference itself, Qwen/Qwen3-0.6B at the goldens' revision c1899de, is held to the pinned goldens of `tests/baseline.py` at the file-exact bounds, as a file-exact file is, its `model.safetensors` named by its SHA-256 (`REFERENCE_DIRECTORY`):
 

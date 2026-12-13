@@ -3349,7 +3349,7 @@ private:
     std::shared_ptr<VulkanBuffer> moe_count_; // the fused routed step's finished workgroups, zero between calls (shaders/moe_step_route.comp)
     std::shared_ptr<VulkanBuffer> expert_ids_;  // a cached step's round: each entry's slot, or none
     // The device's expert ring (cached_step, ExpertRing::of) and a pull's hold in device clock ticks.
-    bool relaxed_ = false;   // --numerics relaxed: routed Q4_K prompts may take the cooperative-matrix tile
+    bool relaxed_ = false;   // --numerics relaxed: routed Q4_K prompts and Q6_K prompts may take the cooperative-matrix tile
     std::unique_ptr<ExpertRing> expert_ring_;
     static constexpr int kRingWaitMs = 2000;   // the longest a pull's hold waits for the reader, below the kernel driver's job timeout
     // The scratch buffers in one order, what passes of widths `w` grow each to, and the bytes the device takes for a buffer at the units probe_memory read.

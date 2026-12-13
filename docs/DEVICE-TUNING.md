@@ -339,6 +339,26 @@ Other runs went on the second card during the rounds and builds between cells, n
 In an earlier profile a 2048-row pass took 855 ms of device time against 1095; the routed Q4_K products are 124 ms of it, and 104 ms of float tile is left, the Q6_K downs.
 The driver reports 155 VGPRs, 26112 bytes of shared memory and no scratch for the routed build, against 162, 26112 and none for the dense one.
 
+### Q6_K tile on the R9700, measured 2026-12-13
+
+The Q6_K products of Qwen4-35B-A3B Q4_K_M, dense (`matmul_tile_m6`) and routed (`matmul_tile_m6_routed`), on the cooperative-matrix tile against PR 1074's head 12e431c23, where they take the float tile, one R9700, Vulkan, AMD driver 26.11.2, f16, tok/s, medians of 4 rotated rounds; `bench --r 5` for the synthetic prompts, `generate` with 64 greedy tokens for the text.
+The variant is one program on that head, by default and with `--numerics relaxed`, which alone runs the Q6_K tile; the timed build lacks only the usage text, docs and a shader comment of the branch.
+
+| Cell, tokens | base, relaxed [range] | layout control, relaxed [range] | change | variant, relaxed [range] | change | base, default [range] | variant, default [range] | change |
+|---|---|---|---|---|---|---|---|---|
+| synthetic 64 | 923 [914-929] | 921 [917-936] | -0.2% | 1199 [1197-1202] | +30.0% | 530 [528-539] | 529 [525-534] | -0.2% |
+| synthetic 512 | 2848 [2842-2862] | 2844 [2833-2898] | -0.1% | 3374 [3372-3381] | +18.5% | 1809 [1802-1835] | 1810 [1796-1825] | +0.0% |
+| synthetic 2048 | 2913 [2903-2923] | 2908 [2899-2956] | -0.1% | 3190 [3183-3193] | +9.5% | 2214 [2203-2239] | 2212 [2196-2227] | -0.1% |
+| text, 2005 | 2805 [2232-2843] | 2802 [2797-2860] | -0.1% | 3090 [3055-3093] | +10.2% | 2100 [1957-2124] | 2096 [1927-2119] | -0.2% |
+| text, 16323 | 2285 [2256-2319] | 2281 [2267-2286] | -0.2% | 2467 [2463-2471] | +7.9% | 1800 [1787-1811] | 1791 [1785-1804] | -0.5% |
+| decode after text, 2005 | 124.7 [124.5-125.6] | 124.8 [124.1-125.2] | +0.1% | 125.1 [124.1-125.4] | +0.3% | 124.6 [123.4-125.4] | 125.1 [124.8-125.9] | +0.4% |
+| decode after text, 16323 | 115.4 [90.6-115.7] | 113.2 [101.3-116.2] | -2.0% | 111.8 [107.9-115.8] | -3.1% | 108.2 [100.3-116.2] | 109.9 [102.9-116.0] | +1.6% |
+
+The layout control is the base with a branch that is never taken, so its column is the noise of the method.
+Another job's llmx ran on the second card through every cell, using a median of 2.6% of the CPU in other processes per cell and at most 19.4%, more in rounds 2 and 3; every arm's decode after 16323 tokens has samples from 90 to 108 tok/s in those rounds, and a decode step runs no tile, so the decode medians are noise.
+Greedy ids are the base's by default; under the flag they equal the base's at 16323 tokens and differ at 2005, as a change of rounding may.
+The driver reports 121 VGPRs for `matmul_tile_m6` and 113 for the routed build, 23552 bytes of shared memory and no scratch; it writes no instruction text for them on Windows, so the hot loop was not read.
+
 ### Tile crossover on the R9700, measured 2026-11-29
 
 Two sweeps forced each kernel (`tile_from_*` patched to SIZE_MAX and to 1, not committed) and swept llmx-shape-bench at the prompt extent on the R9700 under the AMD Vulkan driver, two interleaved repeats, on Qwen3-0.6B (every product under 4096 inputs, narrow), Qwen3-8B and Qwen3.6-27B (wide).

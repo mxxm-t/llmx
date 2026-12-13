@@ -829,6 +829,9 @@ From the comment at line 2:
 - The `LLMX_ROUTED` build (`matmul_tile_m4_routed`) takes a chunk of up to 128 entries of one expert (`shaders/moe_group.comp`) in place of 128 columns, its rows the expert's and its outputs the entries', with the same sums a column, so an entry's bits do not depend on its chunk.
   A chunk's 16-column blocks go to the two column halves in turn, so a short chunk keeps both busy, and a block past the chunk's entries is not computed.
   The macros that name the two builds' columns, rows and loop order keep the dense build's module what it is without the routed one.
+- The `LLMX_Q6K` builds (`matmul_tile_m6`, and `matmul_tile_m6_routed` with `LLMX_ROUTED`) take Q6_K: half a superblock (128 codes) is staged a barrier, each code less 32 as an exact f16 and each sub-block's d times its scale as an F32, and a 16-wide sub-block's matrix product from zero is multiplied by that F32 and added to the sum (docs/PRECISION.md, Q4_K superblocks of the Vulkan matrix tile).
+  A thread stages two sub-blocks of a half of its row and holds the next half's 13 words a half ahead; blocks are 210 bytes, so every other one starts at the upper half of a word.
+  `VulkanBackend::matrix_tile` takes them only under `relaxed_numerics`, so by default Q6_K keeps the float tile.
 
 ### `src/backends/vulkan/shaders/x_half.comp`
 

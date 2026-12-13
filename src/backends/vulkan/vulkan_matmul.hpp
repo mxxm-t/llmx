@@ -280,8 +280,8 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
             const VkDescriptorBufferInfo xt = matrix ? bind(X) : tile_twin(X, nbatch * nin, nin, i8, xpad);
             // From kMatrixHalfFrom inputs its whole column tiles load B straight from an f16 copy of X, made once for the group (shaders/x_half.comp).
             VkDescriptorBufferInfo xh = xt;
-            const bool m4x = matrix && weight_kernels(group[0]->weight.type)->matrix_tile == K_MATMUL_TILE_M4;
-            const bool halfx = matrix && (m4x || (nbatch >= 128 && nin >= kMatrixHalfFrom));
+            const bool blocks = matrix && weight_kernels(group[0]->weight.type)->matrix_tall_tile == weight_kernels(group[0]->weight.type)->matrix_tile;
+            const bool halfx = matrix && (blocks || (nbatch >= 128 && nin >= kMatrixHalfFrom));
             if (halfx) {
                 const size_t n = nbatch * nin, padded = (nbatch + 127) / 128 * 128 * nin;
                 if (!xhalf_ || xhalf_->size() < padded * 2) grow(xhalf_, padded * 2);
@@ -290,9 +290,9 @@ inline void VulkanBackend::matmul_group_impl(const Projection* projections, size
                 dispatch(K_X_HALF, {xt, xh}, hp, sizeof(hp), groups(n / 4, 256));
             }
             const QTile t = qtile(group, cg, nin, i8, false, matrix);
-            // The Q4_K matrix tile splits by whole superblocks of 8 blocks.
+            // The K family's matrix tiles split by whole superblocks of 8 blocks.
             size_t kper = own ? split_of({group[0]}) : split_of(group);
-            if (m4x) kper = (kper + 7) / 8 * 8;
+            if (blocks) kper = (kper + 7) / 8 * 8;
             const size_t parts = (nblk + kper - 1) / kper;
             const uint32_t pc[16] = {u32(nin), u32(nbatch), group[0]->weight.type, accumulate && parts == 1 ? 1u : 0u, u32(kper),
                                      u32(group.size()), t.nout[0], t.start[0], t.nout[1], t.start[1], t.nout[2], t.start[2], halfx ? 1u : 0u, 0, u32(nbatch), xpad};
@@ -841,7 +841,8 @@ inline bool VulkanBackend::integer_dot_tile(uint32_t type) const {
 
 // Whether a type's wide f16 matmul goes through the cooperative-matrix tile; profile_for prefers it only where the device has the matrix product.
 inline bool VulkanBackend::matrix_tile(uint32_t type, Dtype dtype) const {
-    return dtype == Dtype::f16 && dev_->profile.prefer_matrix && weight_kernels(type)->matrix_tile != K_COUNT;
+    // Main reads Q6_K prompts on the float tile with F32 inputs, so its matrix tile, which rounds them to binary16, is relaxed numerics.
+    return dtype == Dtype::f16 && dev_->profile.prefer_matrix && weight_kernels(type)->matrix_tile != K_COUNT && (type != quant::GGML_TYPE_Q6_K || relaxed_);
 }
 
 inline VulkanBackend::QTile VulkanBackend::qtile(const std::vector<const Projection*>& ps, size_t column_groups, size_t nin, bool i8, bool narrow, bool matrix) const {
@@ -851,7 +852,7 @@ inline VulkanBackend::QTile VulkanBackend::qtile(const std::vector<const Project
                                                       i8 ? dev_->profile.qtile_tall_from_8bit : dev_->profile.qtile_tall_from, i8);
     const WeightKernels& format = *weight_kernels(ps[0]->weight.type);
     // The cooperative-matrix tile has no small height: its subgroups each take 16-row matrices of half the tile.
-    if (matrix && (t.height == kTileRowsSmall || format.matrix_tile == K_MATMUL_TILE_M4)) t.height = kTileRowsShort;
+    if (matrix && (t.height == kTileRowsSmall || format.matrix_tile == format.matrix_tall_tile)) t.height = kTileRowsShort;
     const KernelId tile = matrix ? format.matrix_tile : i8 ? format.int8_tile : format.integer_tile,
                    tall = matrix ? format.matrix_tall_tile : i8 ? format.int8_tall_tile : format.integer_tall_tile;
     // Types with one integer module keep the short height to bound live half sums.

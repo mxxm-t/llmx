@@ -1,5 +1,26 @@
 # llmx - Development Status
 
+## Q6_K prompts on the R9700's matrix unit (2026-12-13, branch perf/r9700-routed-q6k-relaxed on perf/r9700-routed-q4k-relaxed 12e431c23, main 55eb078ff)
+
+- **Goal:** under `--numerics relaxed` the Q6_K products of a prompt pass, dense and routed, take the cooperative-matrix tile on an R9700 under the AMD Vulkan driver, as Q4_K's do, in place of the float tile.
+- **Done:** the `LLMX_Q6K` builds of `shaders/matmul_tile_m4.comp`, `matmul_tile_m6` and `matmul_tile_m6_routed` (backends layer, one owner: `VulkanBackend::matrix_tile` and the Q4_K branch of `routed_call`): each code less 32 as an exact f16 times binary16 activations, each 16-wide sub-block summed from zero in F32 on the matrix unit, times the F32 product of d and the sub-block's scale, added in sub-block order (docs/PRECISION.md).
+  Both run under `--numerics relaxed` alone; by default every Q6_K product keeps the float tile and its bits.
+- **Tests:** `backend-vulkan` holds both builds to sums exact in F32 bit for bit (`check_matrix_tile_k`, `check_matrix_tile_k_routed`) and witnesses the paths by kernel name under both modes; `k-tile` holds Q6_K MoE prompts of 63 to 200 rows to file-exact HF in both modes; the class record `f16-mma-q6k`, frozen before any output of the tile was compared, gives 0.0441 logit and 0.00714 NLL at most, inside the `q6-k` F16 budget of 0.0761 and 0.0116.
+- **Checked** (one R9700, measured): whole `backend-vulkan` passes with 290553 Q6_K tile outputs and 828536 routed ones exact; `k-tile` Q6_K prompts err 0.000735 logit by default and 0.008049 relaxed, against 0.0761.
+  The last 512 of 16384 tokens of Qwen4-35B-A3B Q4_K_M under `--numerics relaxed`, f16, against file-exact HF at PR 1028's frozen limits, beside main ba0aaef70 and the Q4_K tile:
+
+  | Input | Arm | Top-1 misses / limit | NLL error RMS / limit | Mean NLL error / limit |
+  |---|---|---|---|---|
+  | raw | main | 11 / 22 | 0.1229 / 0.2584 | +0.0080 / 0.0122 |
+  | raw | Q6_K tile | 11 / 22 | 0.1196 / 0.2584 | +0.0088 / 0.0122 |
+  | fresh | main | 9 / 14 | 0.1563 / 0.2504 | +0.0096 / 0.0101 |
+  | fresh | Q6_K tile | 7 / 14 | 0.1273 / 0.2504 | +0.0022 / 0.0101 |
+  | chat | main | 6 / 20 | 0.0609 / 0.1499 | +0.0037 / 0.0137 |
+  | chat | Q6_K tile | 2 / 20 | 0.0617 / 0.1499 | +0.0016 / 0.0137 |
+- **Measured:** docs/DEVICE-TUNING.md (Q6_K tile on the R9700): under the flag real Q4_K_M prompts of 2005 and 16323 tokens read 10.2% and 7.9% faster than PR 1074's relaxed path on one card, synthetic prompts 9.5 to 30.0%, medians of 4 rounds; the default path is level with the base (-0.5 to +0.4%), and decode runs no tile.
+- **Hand check:** no hosted runner has an R9700; `backend-vulkan` and `k-tile` on one cover it.
+- **Left:** the driver writes no instruction text on Windows, so the hot loop was read from its statistics alone (121 and 113 VGPRs, 23552 bytes of shared memory, no scratch).
+
 ## Routed Q4_K prompts on the R9700's matrix unit (2026-12-13, branch perf/r9700-routed-q4k-relaxed on fix/vulkan-isa-amd-driver, main 55eb078ff)
 
 - **Goal:** the routed expert products of a Q4_K prompt pass take the cooperative-matrix tile on an R9700 under the AMD Vulkan driver, as the dense Q4_K products do, in place of the float tile.

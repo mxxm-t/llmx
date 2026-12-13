@@ -1,5 +1,5 @@
 #version 450
-// Y[b*nout + o] = dot(row o, X column b) for wide batches of Q4_K rows through the 16x16x16 cooperative matrix product, each superblock summed from zero into F32 (docs/src/backends-vulkan.md).
+// Y[b*nout + o] = dot(row o, X column b) for wide batches of Q4_K rows, or Q6_K rows in the LLMX_Q6K build, through the 16x16x16 cooperative matrix product with F32 sums (docs/src/backends-vulkan.md).
 // It takes matmul_tile_m.comp's bindings and push constants, loads B straight from the f16 copy of X, and always runs 64 rows.
 #extension GL_KHR_cooperative_matrix : require
 #extension GL_KHR_memory_scope_semantics : require
@@ -27,20 +27,37 @@ layout(set = 0, binding = 2) readonly buffer X4 { vec4 x4[]; };
 layout(set = 0, binding = 4) readonly buffer XH { float16_t xh[]; };
 layout(set = 0, binding = 4) readonly buffer XH4 { f16vec4 xh4[]; };
 
+#ifdef LLMX_Q6K
+const uint KS = 128u, LD = KS + 8u;  // half a superblock staged per barrier, and the padded row stride
+#else
 const uint KS = 64u, LD = KS + 8u;   // a quarter superblock staged per barrier, and the padded row stride
+#endif
 const uint WM = ROWS / 2u, WN = COLS / 2u, TM = WM / 16u, TN = WN / 16u;
+#ifdef LLMX_Q6K
+shared uint wsh[ROWS * LD / 2u];     // two f16 codes q - 32 a word
+shared float dsh[(KS / 16u) * ROWS]; // d * sc of each staged sub-block, a row after another
+#else
 shared uint wsh[ROWS * LD / 2u];     // two f16 products sc*q a word
 shared float16_t msh[ROWS * 32u];    // row r: its eight mins at j, 8+j and 16+j, zero from 24
 shared float16_t ssh[COLS * 32u];    // column c: its eight sub-block sums over 32 as hi, mid and lo f16 parts at j, 8+j and 16+j, zero from 24
 shared float dsh[ROWS], msc[ROWS];   // d and 32*dmin a row
+#endif
 shared float outs[4u * 256u];
 
 #define ACC coopmat<float, gl_ScopeSubgroup, 16, 16, gl_MatrixUseAccumulator>
+#ifndef LLMX_Q6K
 uint sbyte(uvec3 s, uint i) { return (s[i >> 2u] >> (8u * (i & 3u))) & 255u; }
 uint scale_of(uvec3 s, uint j) { return j < 4u ? sbyte(s, j) & 63u : (sbyte(s, j + 4u) & 15u) | ((sbyte(s, j - 4u) >> 6u) << 4u); }
 uint min_of(uvec3 s, uint j) { return j < 4u ? sbyte(s, j + 4u) & 63u : (sbyte(s, j + 4u) >> 4u) | ((sbyte(s, j) >> 6u) << 4u); }
 // Two values below 1024 held in the low bits of each half, as two exact f16.
 uint ints2(uint v) { return packFloat2x16(unpackFloat2x16(v | 0x64006400u) - f16vec2(float16_t(1024.0))); }
+#else
+// Four codes of six bits, a byte each, less 32 as exact f16.
+uvec2 codes4(uint v) {
+    const uvec2 h = uvec2((v & 0xFFu) | ((v & 0xFF00u) << 8u), ((v >> 16u) & 0xFFu) | ((v >> 8u) & 0xFF0000u)) | 0x64006400u;
+    return uvec2(packFloat2x16(unpackFloat2x16(h.x) - f16vec2(float16_t(1056.0))), packFloat2x16(unpackFloat2x16(h.y) - f16vec2(float16_t(1056.0))));
+}
+#endif
 
 void main() {
     const uint tid = gl_LocalInvocationID.x, sg = gl_SubgroupID, lane = gl_SubgroupInvocationID;
@@ -78,13 +95,58 @@ void main() {
     const uint yo = parts > 1u ? p.nbatch * (parts * before + part * nout) : 0u;
     const uint sm = (sg & 1u) * WM, sn = (sg >> 1u) * WN;
 
-    ACC acc[TM][TN], pr[TM][TN];
+    ACC acc[TM][TN];
+#ifndef LLMX_Q6K
+    ACC pr[TM][TN];
+#endif
     [[unroll]] for (uint i = 0u; i < TM; ++i) [[unroll]] for (uint j = 0u; j < TN; ++j) acc[i][j] = ACC(0.0);
     const ACC zero = ACC(float(p.nin >> 31u));
 
-    // Thread tid stages row tid / 4: 8 bytes of codes a quarter, so 16 products, and a quarter of its mins; it holds the next superblock a superblock ahead.
     const uint wr = tid >> 2u, wq = tid & 3u;
     const bool wrow = row_base + wr < nout;
+#ifdef LLMX_Q6K
+    // Thread tid stages sub-blocks wq and 4 + wq of each half superblock of row tid / 4: 16 bytes of low nibbles, 16 of high bits, two scales and d; it holds the next half a half ahead.
+    // Blocks are 210 bytes, so every other one starts at the upper half of a word.
+    uint cur[13], nxt[13];
+    #define FETCH(dst, hb) { const bool ok = wrow && (hb) < 2u * kend; const uint h = (hb) & 1u, o = ok ? ((WEIGHT_ROW + wr) * nsb + ((hb) >> 1u)) * 210u : 0u; \
+        const uint lo = (o + 64u * h + 16u * wq) >> 2u, hi = (o + 128u + 32u * h + 16u * (wq & 1u)) >> 2u, sc = (o + 192u + 8u * h) >> 2u; \
+        [[unroll]] for (uint i = 0u; i < 5u; ++i) { dst[i] = ok ? ws[pi].w[lo + i] : 0u; dst[5u + i] = ok ? ws[pi].w[hi + i] : 0u; } \
+        [[unroll]] for (uint i = 0u; i < 2u; ++i) dst[10u + i] = ok ? ws[pi].w[sc + i + ((((o >> 1u) & 1u) * 2u + wq) >> 2u)] : 0u; \
+        dst[12] = ok ? ws[pi].w[(o + 208u) >> 2u] : 0u; }
+    FETCH(cur, 2u * kbeg);
+    for (uint hb = 2u * kbeg; hb < 2u * kend; ++hb) {
+        const uint odd = ((WEIGHT_ROW + wr) * nsb + (hb >> 1u)) & 1u, sh = 8u * ((2u * odd + wq) & 3u);
+        const float d = unpackHalf2x16(cur[12] >> (16u * odd)).x;
+        [[unroll]] for (uint t = 0u; t < 2u; ++t) {
+            const uint at = 64u * t + 16u * wq, hs = 4u * t + (wq & 2u);
+            [[unroll]] for (uint i = 0u; i < 4u; ++i) {
+                const uint l = odd != 0u ? (cur[i] >> 16u) | (cur[i + 1u] << 16u) : cur[i];
+                const uint g = odd != 0u ? (cur[5u + i] >> 16u) | (cur[6u + i] << 16u) : cur[5u + i];
+                const uvec2 v = codes4(((l >> (4u * t)) & 0x0F0F0F0Fu) | (((g >> hs) & 0x03030303u) << 4u));
+                wsh[(wr * LD + at + 4u * i) / 2u] = v.x;
+                wsh[(wr * LD + at + 4u * i) / 2u + 1u] = v.y;
+            }
+            dsh[(4u * t + wq) * ROWS + wr] = d * float(bitfieldExtract(int(cur[10u + t]), int(sh), 8));
+        }
+        barrier();
+        if (hb + 1u < 2u * kend) FETCH(nxt, hb + 1u);
+        [[unroll]] for (uint st = 0u; st < KS / 16u; ++st) {
+            coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseA> a[TM];
+            coopmat<float16_t, gl_ScopeSubgroup, 16, 16, gl_MatrixUseB> b[TN];
+            ACC dv[TM];
+            [[unroll]] for (uint i = 0u; i < TM; ++i) {
+                coopMatLoad(a[i], wsh, ((sm + i * 16u) * LD + st * 16u) / 2u, LD / 2u, gl_CooperativeMatrixLayoutRowMajor);
+                coopMatLoad(dv[i], dsh, st * ROWS + sm + i * 16u, 0, gl_CooperativeMatrixLayoutColumnMajor);
+            }
+            [[unroll]] for (uint j = 0u; j < TN; ++j) LIVE(j)
+                coopMatLoad(b[j], xh, (col_base + BLOCK(j)) * p.nin + hb * KS + st * 16u, p.nin, gl_CooperativeMatrixLayoutColumnMajor);
+            TILES acc[i][j] += coopMatMulAdd(a[i], b[j], zero) * dv[i];
+        }
+        barrier();
+        [[unroll]] for (uint i = 0u; i < 13u; ++i) cur[i] = nxt[i];
+    }
+#else
+    // Thread tid stages row tid / 4: 8 bytes of codes a quarter, so 16 products, and a quarter of its mins; it holds the next superblock a superblock ahead.
     uint cur[6], nxt[6];
     #define FETCH(dst, kb) { const bool ok = wrow && (kb) < kend; const uint base = ok ? ((WEIGHT_ROW + wr) * nsb + (kb)) * 36u : 0u; \
         [[unroll]] for (uint i = 0u; i < 4u; ++i) dst[i] = ok ? ws[pi].w[base + i] : 0u; \
@@ -164,6 +226,7 @@ void main() {
         }
         [[unroll]] for (uint i = 0u; i < 6u; ++i) cur[i] = nxt[i];
     }
+#endif
 
 #ifdef LLMX_ROUTED
     const bool whole = false;

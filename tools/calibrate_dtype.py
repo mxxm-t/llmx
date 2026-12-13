@@ -65,9 +65,9 @@ BF16_MODELS = ("1:rz:rz:inputs", "1:rz:rz:inputs:k4", "1:rz:rz:inputs:k8") + ENV
 # Each model's scale product is rounded apart from its add, or fused into it with the :fma suffix.
 Q8_MODELS = tuple(m + f for m in ("1:rz:rz:inputs:k16", "seq", "seqc", "tree") + ENVELOPE for f in ("", ":fma"))
 # The tile's 16-product sums have no probe either: sequential with the running sum first or last, pairwise, and three aligned sums of the 16 products and the running sum.
-# A suffix names the fused products: Q4_K's d (d) or mins (m) product of each superblock, Q6_K's sub-block (s) or superblock (d) scale product.
+# A suffix names the fused products: Q4_K's d (d) or mins (m) product of each superblock, Q6_K's sub-block (s) scale product, which d is already in.
 K_MODELS = {"f16-mma-q4k": tuple(m + f for m in ("seq", "seqc", "tree") for f in ("", ":d", ":m")) + ("1:rz:rz:norm", "0:rz:rz:norm", "0:floor:rne:norm"),
-            "f16-mma-q6k": tuple(m + f for m in ("seq", "seqc", "tree") for f in ("", ":s", ":d", ":sd")) + ("1:rz:rz:norm", "0:rz:rz:norm", "0:floor:rne:norm")}
+            "f16-mma-q6k": tuple(m + f for m in ("seq", "seqc", "tree") for f in ("", ":s")) + ("1:rz:rz:norm", "0:rz:rz:norm", "0:floor:rne:norm")}
 CANCEL = 8.0              # a Q4_K superblock cancels when its two products' magnitudes are this many times their difference
 CANCEL_FLOOR = 0.01       # the least share of a run's superblock sums that must cancel, fixed before any run
 CANCELLED = [0, 0]        # superblock sums seen to cancel and all superblock sums, so a record shows the mins term was reached
@@ -209,7 +209,7 @@ def k_blocks(model, weights, packed, cls, torch):
 
 
 def k_linear(x, k, torch, spec, cls):
-    """Binary16 `x` times the superblocks `k` as matmul_tile_m4.comp sums them: 16 exact products a step by sum model `spec`, Q4_K's steps chained over the superblock and less its mins' product with three binary16 parts of X's sub-block sums, Q6_K's steps each from zero and scaled."""
+    """Binary16 `x` times the superblocks `k` as matmul_tile_m4.comp sums them: 16 exact products a step by sum model `spec`, Q4_K's steps chained over the superblock and less its mins' product with three binary16 parts of X's sub-block sums, Q6_K's steps each from zero, times the F32 product of d and the sub-block's scale and added to the one running sum."""
     base, _, fused = (spec, "", "") if spec[0] in "0123456789" else spec.partition(":")
     f32, f64 = torch.float32, torch.float64
     shape, nsb = x.shape[:-1], x.shape[-1] // 256
@@ -261,13 +261,12 @@ def k_linear(x, k, torch, spec, cls):
         for s in range(nsb):
             acc = acc + block[..., s]
     else:
-        sb = zero
-        for j in range(16):
-            v, scale = step(code[..., 16 * j:16 * j + 16], x[..., 16 * j:16 * j + 16], zero), k["scale"][None, ..., j]
-            sb = v * scale if j == 0 else fma(v, scale, sb) if "s" in fused else sb + v * scale
-        acc = torch.zeros(sb.shape[:2], dtype=f32)
+        steps = [step(code[..., at:at + 16], x[..., at:at + 16], zero) for at in range(0, 256, 16)]
+        acc, scale = torch.zeros(zero.shape[:2], dtype=f32), d[..., None] * k["scale"][None]
         for s in range(nsb):
-            acc = fma(sb[..., s], d[..., s], acc) if "d" in fused else acc + sb[..., s] * d[..., s]
+            for j in range(16):
+                v, ds = steps[j][..., s], scale[..., s, j]
+                acc = fma(v, ds, acc) if fused == "s" else acc + v * ds
     assert torch.isfinite(acc).all(), "non-finite superblock sum"
     return acc.reshape(*shape, -1)
 

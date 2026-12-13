@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## Fast prompt KV index selection (2026-12-13, branch perf/kv-index-select-prompt on main 858d19dc2)
+
+- **Goal.** Eliminate prompt KV index-selection overhead on sparse-attention Qwen4-35B-A3B prompts without changing selection order or spilling registers.
+- **Done.** Replaced `scan2`'s 16-barrier sweep with a 2-barrier wave scan, switched the LDS radix histogram to 3-pass 11-11-10 (2048 bins, 0B spill, `vgpr=36`) with register caching for `count <= 1024` and `uint4` output writes, skipped redundant sentinel zeroing in `f32.gpu`, and dispatched non-wide prompt chunks (`prows > kSelectRows`) in one launch in `backend_core.hpp` while leaving decode `coop` unchanged.
+- **Done.** Profiled `llmx_kv_index_select_coop` at `22.6x` faster (`27.87 -> 1.23 ms` at 4k; `55.57 -> ~2.4 ms` at 16k). Three rotated rounds of matched M/C/B on two MI50s (`tw2 --dtype int8 --ubatch 8192`, `M` base vs same-file `f32.gpu` control `C` vs candidate `B`) were 9/9 bit-exact (`fad9f8811129`): `pp8k` `3127.15 / 3121.60 -> 3153.41 tok/s` (`+0.84%` vs M, `+1.02%` vs C; won all 3 rounds), `b_pp512` `2400.90 / 2667.47 -> 2673.09 tok/s`, `b_tg64` `152.73 / 152.38 -> 153.49 tok/s` (`+0.50%` / `+0.73%`), `tg8k` `133.14 / 132.79 -> 128.36 tok/s` (32-token generate jitter; decode `b_tg64` won all 3 rounds).
+- **Verification.** 12-arch `ctest` (`gpu-core`, `gpu-core-host-ring`, `rocm-isa`, `rocm-isa-loops`), `dead-code`, `docs` (0 findings) and MI50 `llmx-kv-selection-test --device rocm:0` (`2,230,964` checks) passed.
+- **Left.** Ready for landing.
 ## Vectorized gated_delta_rule LDS and fused op/np loop (2026-12-13, branch perf/gated-delta-rule-ilp on main 858d19dc2)
 
 - **Goal.** Cut `llmx_gated_delta_rule` prompt time on Qwen3.5 and Qwen4-35B-A3B hybrid layers without changing floating-point order or spilling registers.

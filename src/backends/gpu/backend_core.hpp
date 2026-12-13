@@ -4791,12 +4791,18 @@ public:
                     const Args sargs(qp, aux, sc, blocks, phist, groups, heads, dim, compression, bt, block_floats, rows_floats, scale, skip, no_desc);
                     launch(kKvIndexScores, u32((count + 7) / 8), u32(prows), sargs);
                 }
+                const bool use_coop = count >= dev_.profile.select_coop_from && coop_ok && prows <= kSelectRows && prows * 2 <= coop_res && (count + 255) / 256 >= 2;
+                if (!use_coop && !wide) {
+                    const Args args(sc, out + (c.row0[vi] + part) * stride, phist, groups, compression, budget, ostride, skip, no_desc);
+                    launch(kKvIndexSelect, u32(prows), 1, args);
+                    continue;
+                }
                 for (size_t row = part; row < part + prows; row += kSelectRows) {
                     const size_t rows = std::min<size_t>(kSelectRows, part + prows - row);
                     const float* srow = sc + (row - part) * count;
                     unsigned* o = out + (c.row0[vi] + row) * stride;
                     unsigned hist = u32(v.length + row);
-                    if (count >= dev_.profile.select_coop_from && coop_ok) {
+                    if (use_coop) {
                         const size_t max_s = std::min<size_t>(kSelectCoopMaxSlices, coop_res / rows);
                         const size_t cs = std::min(max_s, (count + 255) / 256);
                         if (cs >= 2) {

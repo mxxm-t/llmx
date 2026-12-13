@@ -6759,26 +6759,36 @@ extern "C" __global__ void __launch_bounds__(kThreads) llmx_kv_index_scores_tile
     }
 }
 
-// The inclusive prefix sums of each thread's two counts over the block, Hillis and Steele's steps.
+// The inclusive prefix sums of each thread's two counts over the block, wave-scanned then merged across waves; leaves block totals in sa[kThreads - 1] and sb[kThreads - 1].
 __device__ void scan2(unsigned& a, unsigned& b, unsigned* sa, unsigned* sb) {
-    sa[threadIdx.x] = a;
-    sb[threadIdx.x] = b;
-    __syncthreads();
-    for (unsigned step = 1; step < kThreads; step <<= 1) {
-        const unsigned x = threadIdx.x >= step ? sa[threadIdx.x - step] : 0u, y = threadIdx.x >= step ? sb[threadIdx.x - step] : 0u;
-        __syncthreads();
-        sa[threadIdx.x] += x;
-        sb[threadIdx.x] += y;
-        __syncthreads();
+    const unsigned lid = threadIdx.x, lane = lid & (GPU_WAVE - 1u), wave = lid / GPU_WAVE;
+    constexpr unsigned kWaves = kThreads / GPU_WAVE;
+#pragma unroll
+    for (unsigned d = 1u; d < GPU_WAVE; d <<= 1) {
+        const unsigned pa = shuffle_up(a, (int)d, GPU_WAVE), pb = shuffle_up(b, (int)d, GPU_WAVE);
+        if (lane >= d) { a += pa; b += pb; }
     }
-    a = sa[threadIdx.x];
-    b = sb[threadIdx.x];
+    if (lane == GPU_WAVE - 1u) { sa[wave] = a; sb[wave] = b; }
+    __syncthreads();
+    if (wave == 0u) {
+        unsigned wa = lid < kWaves ? sa[lid] : 0u, wb = lid < kWaves ? sb[lid] : 0u;
+#pragma unroll
+        for (unsigned d = 1u; d < kWaves; d <<= 1) {
+            const unsigned pa = shuffle_up(wa, (int)d, GPU_WAVE), pb = shuffle_up(wb, (int)d, GPU_WAVE);
+            if (lid >= d) { wa += pa; wb += pb; }
+        }
+        if (lid < kWaves) { sa[lid] = wa; sb[lid] = wb; }
+        if (lid == kWaves - 1u) { sa[kThreads - 1u] = wa; sb[kThreads - 1u] = wb; }
+    }
+    __syncthreads();
+    if (wave) { a += sa[wave - 1u]; b += sb[wave - 1u]; }
 }
 
 // Groups [first, end) of a row's scores in chronological order, those above `pre` and the earliest equal ones, `left + 1` in all, emitted after `emitted` groups with `equals` equal ones seen before.
 // Scores order by their raw F32 bits, and with `all` every group is taken; group i's ids start at skip + i * compression.
 __device__ void emit_groups(const float* sc, unsigned* out, unsigned first, unsigned end, unsigned pre, unsigned left, bool all, unsigned compression, unsigned skip, unsigned& emitted,
                             unsigned& equals, unsigned* sa, unsigned* sb) {
+    const bool vec4 = compression == 4u && (((unsigned long long)out & 15ull) == 0ull);
     for (unsigned start = first; start < end; start += kThreads) {
         const unsigned i = start + threadIdx.x, bits = i < end ? __float_as_uint(sc[i]) : 0u;
         unsigned a = i < end && (all || bits > pre) ? 1u : 0u, b = i < end && !all && bits == pre ? 1u : 0u;
@@ -6786,7 +6796,12 @@ __device__ void emit_groups(const float* sc, unsigned* out, unsigned first, unsi
         const unsigned room = left + 1u - min(equals, left + 1u), allowed = min(b, room);
         if (i < end && (all || bits > pre || (bits == pre && equals + b <= left + 1u))) {
             const unsigned slot = emitted + a + allowed - 1u;
-            for (unsigned t = 0; t < compression; ++t) out[slot * compression + t] = skip + i * compression + t;
+            if (vec4) {
+                const unsigned base = skip + i * 4u;
+                ((uint4*)out)[slot] = make_uint4(base, base + 1u, base + 2u, base + 3u);
+            } else {
+                for (unsigned t = 0; t < compression; ++t) out[slot * compression + t] = skip + i * compression + t;
+            }
         }
         emitted += sa[kThreads - 1] + min(sb[kThreads - 1], room);
         equals += sb[kThreads - 1];
@@ -6794,51 +6809,116 @@ __device__ void emit_groups(const float* sc, unsigned* out, unsigned first, unsi
     }
 }
 
-// A block a row: eight 4-bit radix passes find the take-th largest score's bits, then the groups go out in order, the causal tail after them and UINT32_MAX to `stride`.
-extern "C" __global__ void llmx_kv_index_select(const float* scores, unsigned* ids, unsigned hist, unsigned groups, unsigned compression, unsigned budget, unsigned stride,
+// A block a row: three 11-11-10 radix passes in LDS find the take-th largest score's bits, then the groups go out in order, the causal tail after them and UINT32_MAX to `stride`.
+extern "C" __global__ void __launch_bounds__(kThreads) llmx_kv_index_select(const float* scores, unsigned* ids, unsigned hist, unsigned groups, unsigned compression, unsigned budget, unsigned stride,
                                                 unsigned skip, const unsigned* desc) {
-    __shared__ unsigned bins[16], sa[kThreads], sb[kThreads];
-    __shared__ unsigned prefix, mask, rank;
+    __shared__ __attribute__((aligned(16))) unsigned bins[2048];
+    __shared__ unsigned sa[kThreads], sb[kThreads];
+    __shared__ unsigned found_prefix, found_mask, found_rank;
     const unsigned r = blockIdx.x, lid = threadIdx.x;
     const unsigned out_row = desc ? desc[6u * r + 1u] : r;
     const unsigned visible = desc ? desc[6u * r + 3u] : hist + r + 1u;
     const unsigned sk = desc ? desc[6u * r + 4u] : skip;
     const unsigned count = visible > sk ? (visible - sk) / compression : 0u, take = min(count, budget / compression);
-    const unsigned from = sk + count * compression;
+    const unsigned from = sk + count * compression, tail = visible > from ? visible - from : 0u;
     const float* sc = scores + (desc ? (unsigned long long)desc[6u * r + 5u] : (unsigned long long)r * groups);
     unsigned* out = ids + (unsigned long long)out_row * stride;
-    for (unsigned i = lid; i < stride; i += kThreads) out[i] = 0xffffffffu;
-    if (lid == 0) {
-        prefix = 0u;
-        mask = 0u;
-        rank = take ? take - 1u : 0u;
-    }
-    __syncthreads();
-    if (count > take) {
-        for (int shift = 28; shift >= 0; shift -= 4) {
-            if (lid < 16) bins[lid] = 0u;
-            __syncthreads();
-            for (unsigned i = lid; i < count; i += kThreads) {
-                const unsigned bits = __float_as_uint(sc[i]);
-                if ((bits & mask) == prefix) atomicAdd(&bins[(bits >> shift) & 15u], 1u);
-            }
-            __syncthreads();
-            if (lid == 0) {
-                for (int digit = 15; digit >= 0; --digit) {
-                    if (rank < bins[digit]) {
-                        prefix |= (unsigned)digit << shift;
-                        break;
-                    }
-                    rank -= bins[digit];
-                }
-                mask |= 15u << shift;
-            }
-            __syncthreads();
+    for (unsigned i = take * compression + lid; i < stride; i += kThreads)
+        out[i] = i < take * compression + tail ? from + (i - take * compression) : 0xffffffffu;
+    unsigned prefix = 0u, mask = 0u, rank = take ? take - 1u : 0u;
+    const bool all = count == take;
+    // Cache up to 4 scores/thread in registers when count <= 1024 (4k context at compression 4) so radix and emission read HBM once.
+    unsigned reg_bits[4];
+    const bool hold = (count <= 1024u);
+    if (hold) {
+#pragma unroll
+        for (unsigned p = 0u; p < 4u; ++p) {
+            const unsigned i = p * kThreads + lid;
+            reg_bits[p] = i < count ? __float_as_uint(sc[i]) : 0u;
         }
     }
-    unsigned emitted = 0, equals = 0;
-    emit_groups(sc, out, 0, count, prefix, rank, count == take, compression, sk, emitted, equals, sa, sb);
-    for (unsigned t = lid; from + t < visible; t += kThreads) out[take * compression + t] = from + t;
+    if (!all) {
+        constexpr unsigned kSh[3] = {21u, 10u, 0u}, kW[3] = {2048u, 2048u, 1024u};
+        for (unsigned stage = 0u; stage < 3u; ++stage) {
+            const unsigned shift = kSh[stage], n = kW[stage], per = n / kThreads;
+            for (unsigned i = lid; i < n; i += kThreads) bins[i] = 0u;
+            __syncthreads();
+            if (hold) {
+                const unsigned passes = (count + kThreads - 1u) / kThreads;
+                for (unsigned p = 0u; p < passes; ++p) {
+                    const unsigned i = p * kThreads + lid;
+                    if (i < count && (reg_bits[p] & mask) == prefix) atomicAdd(&bins[(reg_bits[p] >> shift) & (n - 1u)], 1u);
+                }
+            } else {
+                for (unsigned i = lid; i < count; i += kThreads) {
+                    const unsigned bits = __float_as_uint(sc[i]);
+                    if ((bits & mask) == prefix) atomicAdd(&bins[(bits >> shift) & (n - 1u)], 1u);
+                }
+            }
+            __syncthreads();
+            if (lid == 0u) { found_prefix = prefix; found_mask = mask; found_rank = rank; }
+            const unsigned base_bin = n - (lid + 1u) * per;
+            unsigned h0[8], sum = 0u;
+            if (per == 8u) {
+                uint4 a = ((const uint4*)bins)[base_bin / 4u];
+                uint4 b = ((const uint4*)bins)[base_bin / 4u + 1u];
+                h0[0] = b.w; h0[1] = b.z; h0[2] = b.y; h0[3] = b.x;
+                h0[4] = a.w; h0[5] = a.z; h0[6] = a.y; h0[7] = a.x;
+                sum = a.x + a.y + a.z + a.w + b.x + b.y + b.z + b.w;
+            } else {
+                uint4 a = ((const uint4*)bins)[base_bin / 4u];
+                h0[0] = a.w; h0[1] = a.z; h0[2] = a.y; h0[3] = a.x;
+                sum = a.x + a.y + a.z + a.w;
+            }
+            unsigned upto = sum, unused = 0u;
+            scan2(upto, unused, sa, sb);
+            const unsigned lfrom = upto - sum;
+            unsigned left = rank;
+            if (left >= lfrom && left < upto) {
+                left -= lfrom;
+                const unsigned top = n - 1u - lid * per;
+                for (unsigned j = 0u; j < per; ++j) {
+                    const unsigned h = h0[j];
+                    if (left < h) {
+                        found_prefix = prefix | (top - j) << shift;
+                        found_mask = mask | (n - 1u) << shift;
+                        found_rank = left;
+                        break;
+                    }
+                    left -= h;
+                }
+            }
+            __syncthreads();
+            prefix = found_prefix;
+            mask = found_mask;
+            rank = found_rank;
+        }
+    }
+    unsigned emitted = 0u, equals = 0u;
+    if (hold) {
+        const bool vec4 = compression == 4u && (((unsigned long long)out & 15ull) == 0ull);
+        const unsigned passes = (count + kThreads - 1u) / kThreads;
+        for (unsigned p = 0u; p < passes; ++p) {
+            const unsigned i = p * kThreads + lid, bits = reg_bits[p];
+            unsigned a = i < count && (all || bits > prefix) ? 1u : 0u, b = i < count && !all && bits == prefix ? 1u : 0u;
+            scan2(a, b, sa, sb);
+            const unsigned room = rank + 1u - min(equals, rank + 1u), allowed = min(b, room);
+            if (i < count && (all || bits > prefix || (bits == prefix && equals + b <= rank + 1u))) {
+                const unsigned slot = emitted + a + allowed - 1u;
+                if (vec4) {
+                    const unsigned base = sk + i * 4u;
+                    ((uint4*)out)[slot] = make_uint4(base, base + 1u, base + 2u, base + 3u);
+                } else {
+                    for (unsigned t = 0u; t < compression; ++t) out[slot * compression + t] = sk + i * compression + t;
+                }
+            }
+            emitted += sa[kThreads - 1] + min(sb[kThreads - 1], room);
+            equals += sb[kThreads - 1];
+            __syncthreads();
+        }
+    } else {
+        emit_groups(sc, out, 0, count, prefix, rank, all, compression, sk, emitted, equals, sa, sb);
+    }
 }
 
 // A block a row that takes every group it sees: llmx_kv_index_select's ids for such a row, its visible positions from `skip` in order and UINT32_MAX to `stride`.

@@ -657,7 +657,7 @@ def check_server(model, prompts, n, long_n, chat, texts, prefix=None, flags=()):
             assert device["how"] in ("native", "emulated", "fallback"), device
         models = srv.get("/v1/models")
         assert models["object"] == "list" and models["data"][0]["object"] == "model", models
-        assert models["data"][0]["context_length"] > 0, models
+        assert models["data"][0]["context_length"] == health["server"]["request_tokens"] > 0, (models, health["server"])
         # The model's name is its file name, with each byte that belongs to no UTF-8 character replaced by its own U+FFFD; every reply decodes as UTF-8 only if it is.
         # Python reads such a byte of a file name as a lone surrogate from U+DC80 to U+DCFF.
         name = "".join("\ufffd" if "\udc80" <= ch <= "\udcff" else ch for ch in os.path.basename(model))
@@ -1472,6 +1472,7 @@ def check_context_overflow(model):
     try:
         info = srv.get("/v1/health")["server"]
         assert info["request_tokens"] == 128 and info["kv_tokens"] >= 512 and info["context_tokens"] == 512, info
+        assert srv.get("/v1/models")["data"][0]["context_length"] == 128, srv.get("/v1/models")
         for path, body in (("/v1/generate", {"prompt": text, "max_tokens": 4}), ("/v1/completions", {"prompt": text, "max_tokens": 4}),
                            ("/v1/chat", {"messages": conversation(3), "max_tokens": 16}), ("/v1/chat/completions", {"messages": conversation(3), "max_tokens": 16})):
             status, err = srv.post(path, body)
@@ -1493,6 +1494,10 @@ def check_context_overflow(model):
     edge = near_edge(119)
     srv = Server(model, "--kv-tokens", "128")
     try:
+        # A pool below the model's context bounds a request too, and /v1/models gives that bound, which clients size a conversation by.
+        info = srv.get("/v1/health")["server"]
+        listed = srv.get("/v1/models")["data"][0]["context_length"]
+        assert listed == info["request_tokens"] == 128 and info["context_tokens"] == 512, (listed, info)
         # Without the flag it is refused with its numbers and the way out, where it was answered with a clipped reply; a cap that fits is served as before.
         status, err = srv.post("/v1/chat/completions", {"messages": edge, "temperature": 0})
         message = err["error"]["message"] if isinstance(err.get("error"), dict) else ""

@@ -4593,6 +4593,23 @@ void cached_experts_pipeline() {
                     ("partial-slot cached split cut extra slices (" + std::to_string(placed.model->prefill_slices()) + " vs " + std::to_string(min_slices) + ")").c_str());
         ++checked;
     }
+    // A server's passes in flight when none is asked for: passes evict each other's experts where slots are missing, so an uneven split takes one there, and every other pipelined split one more than its devices.
+    struct Split { std::vector<int> shares; bool partial; size_t passes; };
+    for (const Split& c : {Split{{1, 1}, true, 3}, Split{{1, 3}, true, 1}, Split{{3, 1}, true, 1}, Split{{1, 3}, false, 3}}) {
+        infer::PlacementRequest req;
+        req.names = {"a", "b"};
+        req.shares.assign(c.shares.begin(), c.shares.end());
+        req.ubatch = 5;
+        req.cpu_moe = -1;
+        req.expert_cache = c.partial ? 4 * 2 * expert_bytes : size_t(1) << 24;
+        if (c.partial) req.expert_picks.assign(4, {5, 4, 3, 2});
+        const infer::PlacedModel placed = infer::place_model(infer::gguf_weights(moe), make_devices(), req, options);
+        require(placed.model->pipelined(), "a cached split for the default passes is not pipelined");
+        require(placed.model->default_passes() == c.passes,
+                ("a " + std::to_string(c.shares[0]) + "/" + std::to_string(c.shares[1]) + " split " + (c.partial ? "missing experts" : "holding every expert") + " keeps " +
+                 std::to_string(placed.model->default_passes()) + " passes in flight, not " + std::to_string(c.passes)).c_str());
+        ++checked;
+    }
 }
 
 // Experts on the CPU beside a layer split: the first N routed layers' feed-forward blocks run on a CPU added before the devices, with the logits of the model on one CPU, and the fit leaves their bytes off the devices.

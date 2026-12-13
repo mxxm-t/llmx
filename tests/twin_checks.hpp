@@ -69,8 +69,9 @@ inline std::string rule_id(gpu_plan::Op op, uint8_t rule) { return std::string(g
 inline const std::vector<FastPath>& fast_paths() {
     using gpu_plan::Op;
     constexpr int A = gpu_plan::kAnyType, F32 = (int)quant::GGML_TYPE_F32, BF16 = (int)quant::GGML_TYPE_BF16, Q8 = (int)quant::GGML_TYPE_Q8_0, Q4K = (int)quant::GGML_TYPE_Q4_K, Q6K = (int)quant::GGML_TYPE_Q6_K;
-    constexpr uint8_t I8 = gpu_plan::kInt8, TS = gpu_plan::kTypedShared, IJ = gpu_plan::kInject, FP4 = gpu_plan::kFp4Keys, MO = gpu_plan::kManyOutputs, FO = gpu_plan::kFewOutputs, LT8 = gpu_plan::kLayoutLt8, CB = gpu_plan::kCopyBF16;
-    const auto c = [](int t0, int t1, int t2, unsigned long long rows, unsigned long long nin, unsigned long long nout, unsigned long long cols = 1, uint8_t flags = 0, uint8_t layout = 0) {
+    constexpr uint16_t I8 = gpu_plan::kInt8, TS = gpu_plan::kTypedShared, IJ = gpu_plan::kInject, FP4 = gpu_plan::kFp4Keys, MO = gpu_plan::kManyOutputs, FO = gpu_plan::kFewOutputs, FI = gpu_plan::kFills, LG = gpu_plan::kLong, SR = gpu_plan::kStandInReach;
+    constexpr uint8_t LT8 = gpu_plan::kLayoutLt8, CB = gpu_plan::kCopyBF16;
+    const auto c = [](int t0, int t1, int t2, unsigned long long rows, unsigned long long nin, unsigned long long nout, unsigned long long cols = 1, uint16_t flags = 0, uint8_t layout = 0) {
         return gpu_plan::Call{{t0, t1, t2}, rows, nin, nout, cols, flags, layout};
     };
     static const std::vector<FastPath> rows = {
@@ -85,8 +86,8 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::prompt_tile, 0, {c(Q4K, A, A, 64, 2048, 4096, 1, I8), c(Q4K, A, A, 64, 256, 4096, 1, I8), c(Q4K, A, A, 256, 2048, 4096, 1, I8)}, {c(Q4K, A, A, 63, 2048, 4096, 1, I8), c(Q4K, A, A, 64, 2048, 4096, 2, I8)}, "llmx_q4_k_tile8_gfx906", "assembled"},
         {Op::prompt_tile, 1, {c(Q4K, A, A, 128, 2048, 1024, 1, I8), c(Q4K, A, A, 128, 2048, 4095, 1, I8), c(Q4K, A, A, 128, 256, 1024, 1, I8), c(Q4K, A, A, 512, 2048, 2048, 1, I8)}, {c(Q4K, A, A, 127, 2048, 1024, 1, I8)}, "llmx_q4_k_tile8_gfx906", "assembled"},
         {Op::prompt_tile, 2, {c(Q4K, A, A, 128, 2048, 1023, 1, I8), c(Q4K, A, A, 1023, 2048, 64, 1, I8), c(Q4K, A, A, 128, 256, 1023, 1, I8), c(Q4K, A, A, 1023, 256, 64, 1, I8)}, {c(Q4K, A, A, 127, 2048, 64, 1, I8), c(Q4K, A, A, 1024, 2048, 64, 1, I8)}, "llmx_q4_k_tile8_gfx906", "assembled"},
-        {Op::prompt_tile, 3, {c(Q4K, A, A, 1024, 5120, 4096, 1, I8), c(Q4K, A, A, 1, 2049, 4096, 1, I8), c(Q4K, A, A, 1024, 4096, 8192, 1, I8)}, {c(Q4K, A, A, 1025, 5120, 4096, 1, I8), c(Q4K, A, A, 1024, 5121, 4096, 1, I8), c(Q4K, A, A, 1024, 4096, 8193, 1, I8)}, "llmx_q4_k_tile8_gfx906", "assembled"},
-        {Op::prompt_tile, 4, {c(Q4K, A, A, 512, 2048, 64, 1, I8, LT8), c(Q4K, A, A, 512, 2048, 2048, 1, I8, LT8)}, {c(Q4K, A, A, 513, 2048, 64, 1, I8, LT8), c(Q4K, A, A, 512, 2049, 64, 1, I8, LT8), c(Q4K, A, A, 512, 2048, 64, 1, I8)}, "llmx_q4_kt_tile8_gfx906", "assembled"},
+        {Op::prompt_tile, 3, {c(Q4K, A, A, 1024, 5120, 4096, 1, I8), c(Q4K, A, A, 16, 2049, 4096, 1, I8), c(Q4K, A, A, 1024, 4096, 8192, 1, I8)}, {c(Q4K, A, A, 15, 5120, 4096, 1, I8), c(Q4K, A, A, 1025, 5120, 4096, 1, I8), c(Q4K, A, A, 1024, 5121, 4096, 1, I8), c(Q4K, A, A, 1024, 4096, 8193, 1, I8)}, "llmx_q4_k_tile8_gfx906", "assembled"},
+        {Op::prompt_tile, 4, {c(Q4K, A, A, 512, 2048, 64, 1, I8, LT8), c(Q4K, A, A, 512, 2048, 2048, 1, I8, LT8)}, {c(Q4K, A, A, 15, 2048, 64, 1, I8, LT8), c(Q4K, A, A, 15, 2048, 1024, 1, I8, LT8), c(Q4K, A, A, 513, 2048, 64, 1, I8, LT8), c(Q4K, A, A, 512, 2049, 64, 1, I8, LT8), c(Q4K, A, A, 512, 2048, 64, 1, I8)}, "llmx_q4_kt_tile8_gfx906", "assembled"},
         {Op::prompt_tile, 5, {c(Q4K, A, A, 513, 2048, 1024, 1, I8, LT8), c(Q4K, A, A, 8191, 2048, 1024, 1, I8, LT8), c(Q4K, A, A, 513, 2048, 2048, 1, I8, LT8)}, {c(Q4K, A, A, 8192, 2048, 1024, 1, I8, LT8), c(Q4K, A, A, 513, 2048, 1023, 1, I8, LT8)}, "llmx_q4_kt_tile8_gfx906", "assembled"},
         {Op::prompt_tile, 6, {c(Q4K, A, A, 2048, 2048, 8192), c(Q4K, A, A, 16, 256, 64), c(Q4K, A, A, 1, 256, 64, 3)}, {c(Q4K, A, A, 2048, 2048, 8192, 1, I8), c(Q8, A, A, 2048, 2048, 8192)}, "llmx_q4_k_tile16_mat", ""},
         {Op::repack, 0, {c(Q4K, A, A, 8, 1024, 1, 1, I8, LT8), c(Q4K, A, A, 8, 4096, 1, 1, I8, LT8)}, {c(Q4K, A, A, 8, 1024, 1, 1, 0, LT8), c(Q4K, A, A, 12, 1024, 1, 1, I8, LT8), c(Q4K, A, A, 8, 1536, 1, 1, I8, LT8)}, "", ""},
@@ -94,22 +95,22 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::moe_route, 0, {c(F32, F32, A, 1, 2048, 256, 1, 0, CB)}, {c(F32, F32, A, 1, 2048, 256)}, "", ""},
         {Op::moe_route, 1, {c(F32, F32, A, 1, 2048, 256)}, {c(F32, F32, A, 2, 2048, 256), c(F32, F32, A, 1, 2048, 255), c(BF16, F32, A, 1, 2048, 256)}, "", ""},
         {Op::moe_up, 0, {c(Q8, Q8, Q8, 1, 2048, 512, 1, I8)}, {c(Q8, Q8, Q8, 1, 2048, 512), c(Q8, Q8, Q8, 1, 4096, 512, 1, I8), c(Q8, Q8, Q4K, 1, 2048, 512, 1, I8)}, "", ""},
-        {Op::moe_down, 0, {c(Q4K, A, A, 1, 256, 2048, 8, I8 | TS)}, {c(Q4K, A, A, 1, 256, 2048, 9, I8 | TS), c(Q4K, A, A, 1, 512, 2048, 8, I8 | TS), c(Q4K, A, A, 1, 256, 2048, 8, I8)}, "", ""},
-        {Op::moe_down, 1, {c(Q6K, A, A, 1, 256, 2048, 8, I8 | TS)}, {c(Q6K, A, A, 1, 256, 2048, 9, I8 | TS), c(Q6K, A, A, 1, 256, 2048, 8, I8)}, "", ""},
+        {Op::moe_down, 0, {c(Q4K, A, A, 1, 256, 2048, 8, I8 | TS)}, {c(Q4K, A, A, 1, 256, 2048, 9, I8 | TS), c(Q4K, A, A, 1, 512, 2048, 8, I8 | TS), c(Q4K, A, A, 1, 256, 2048, 8, I8), c(Q4K, A, A, 1, 256, 2016, 8, I8 | TS)}, "", ""},
+        {Op::moe_down, 1, {c(Q6K, A, A, 1, 256, 2048, 8, I8 | TS)}, {c(Q6K, A, A, 1, 256, 2048, 9, I8 | TS), c(Q6K, A, A, 1, 256, 2048, 8, I8), c(Q6K, A, A, 1, 256, 2016, 8, I8 | TS)}, "", ""},
         {Op::moe_down, 2, {c(Q8, A, A, 1, 256, 2048, 8, I8), c(Q8, A, A, 1, 64, 2048, 1, I8)}, {c(Q8, A, A, 1, 256, 2048, 8, I8 | TS), c(Q8, A, A, 1, 256, 2048, 9, I8), c(Q8, A, A, 1, 257, 2048, 8, I8)}, "", ""},
         {Op::moe_grouped, 0, {c(Q8, Q8, F32, 2, 2048, 256, 1, I8), c(Q8, Q8, F32, 65, 2048, 256, 1, I8)}, {c(Q8, Q8, F32, 1, 2048, 256, 1, I8), c(Q8, Q8, F32, 2, 2048, 257, 1, I8), c(Q8, Q8, F32, 2, 2048, 256)}, "", ""},
         {Op::attention_tile, 0, {c(A, A, A, 1, 256, 1)}, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 512, 1)}, "llmx_attention_tile256_gfx906", "assembled"},
-        {Op::hyper_mix, 0, {c(Q8, A, A, 4, 2048, 256, 16, IJ), c(Q8, A, A, 4, 2048, 237, 128, IJ)}, {c(Q8, A, A, 4, 2048, 256, 15, IJ), c(Q8, A, A, 4, 2048, 256, 129, IJ), c(Q8, A, A, 4, 2048, 236, 16, IJ), c(Q8, A, A, 5, 2048, 256, 16, IJ)}, "llmx_hc_wide_prep llmx_hc_wide_injg llmx_hc_wide_down llmx_hc_wide_up_mix", "no-spill"},
-        {Op::hyper_mix, 1, {c(Q8, A, A, 4, 2048, 256, 2, IJ), c(Q8, A, A, 4, 2048, 256, 15, IJ)}, {c(Q8, A, A, 4, 2048, 256, 1, IJ), c(Q8, A, A, 4, 2048, 257, 2, IJ)}, "llmx_hc_mix_q8c", "prefetch-stop no-vector-spill"},
-        {Op::hyper_mix, 2, {c(Q8, A, A, 4, 2048, 256, 1, IJ)}, {c(Q8, A, A, 4, 2048, 256), c(Q8, A, A, 4, 2048, 257, 1, IJ), c(Q8, A, A, 4, 2049, 256, 1, IJ)}, "llmx_hc_mix_q8", "prefetch-stop no-spill"},
-        {Op::hyper_join, 0, {c(Q8, A, A, 4, 2048, 256, 1, IJ)}, {c(Q8, A, A, 4, 1824, 256, 1, IJ), c(Q8, A, A, 4, 2048, 256, 2, IJ)}, "llmx_hc_join_q8", "prefetch-stop no-spill"},
-        {Op::select_kv, 0, {c(A, A, A, 1, 1, 1)}, {}, "", ""},
-        {Op::index_scores, 0, {c(A, A, A, 1, 128, 1, 1, FP4)}, {c(A, A, A, 1, 64, 1, 1, FP4), c(A, A, A, 1, 128, 1)}, "", ""},
-        {Op::index_scores, 1, {c(A, A, A, 1, 128, 1), c(A, A, A, 1, 64, 1, 1, FP4)}, {c(A, A, A, 1, 128, 1, 1, FP4)}, "", ""},
-        {Op::dense_columns, 0, {c(A, A, A, 1, 1, 1, 25), c(A, A, A, 1, 1, 1, 48, MO)}, {c(A, A, A, 1, 1, 1, 16)}, "", ""},
+        {Op::hyper_mix, 0, {c(Q8, A, A, 4, 2048, 256, 16, IJ | I8), c(Q8, A, A, 4, 1664, 192, 128, IJ | I8)}, {c(Q8, A, A, 4, 2048, 256, 15, IJ | I8), c(Q8, A, A, 4, 2048, 256, 129, IJ | I8), c(Q8, A, A, 4, 1696, 192, 16, IJ | I8), c(Q8, A, A, 4, 2048, 240, 16, IJ | I8), c(Q8, A, A, 5, 2048, 256, 16, IJ | I8), c(Q8, A, A, 4, 2048, 256, 16, IJ)}, "llmx_hc_wide_prep llmx_hc_wide_injg llmx_hc_wide_down llmx_hc_wide_up_mix", "no-spill"},
+        {Op::hyper_mix, 1, {c(Q8, A, A, 4, 2048, 256, 2, IJ | I8), c(Q8, A, A, 4, 2048, 256, 15, IJ | I8)}, {c(Q8, A, A, 4, 2048, 256, 1, IJ | I8), c(Q8, A, A, 4, 2048, 257, 2, IJ | I8), c(Q8, A, A, 4, 2048, 256, 2, IJ)}, "llmx_hc_mix_q8c", "prefetch-stop no-vector-spill"},
+        {Op::hyper_mix, 2, {c(Q8, A, A, 4, 2048, 256, 1, IJ | I8)}, {c(Q8, A, A, 4, 2048, 256, 1, I8), c(Q8, A, A, 4, 2048, 257, 1, IJ | I8), c(Q8, A, A, 4, 2049, 256, 1, IJ | I8), c(Q8, A, A, 4, 2048, 256, 1, IJ)}, "llmx_hc_mix_q8", "prefetch-stop no-spill"},
+        {Op::hyper_join, 0, {c(Q8, A, A, 4, 2048, 256, 1, IJ | I8)}, {c(Q8, A, A, 4, 1824, 256, 1, IJ | I8), c(Q8, A, A, 4, 2048, 256, 2, IJ | I8), c(Q8, A, A, 4, 2048, 256, 1, IJ)}, "llmx_hc_join_q8", "prefetch-stop no-spill"},
+        {Op::select_kv, 0, {c(A, A, A, 16, 1028, 1, 1, FI), c(A, A, A, 16, 5120, 1, 1, FI | LG)}, {c(A, A, A, 16, 1028, 1), c(A, A, A, 16, 5120, 1, 1, LG), c(A, A, A, 16, 256, 1, 1, FI)}, "", ""},
+        {Op::index_scores, 0, {c(A, A, A, 1, 128, 1, 1, FP4 | FI)}, {c(A, A, A, 1, 64, 1, 1, FP4 | FI), c(A, A, A, 1, 128, 1, 1, FI), c(A, A, A, 1, 128, 1, 1, FP4)}, "", ""},
+        {Op::index_scores, 1, {c(A, A, A, 1, 128, 1, 1, FI), c(A, A, A, 1, 64, 1, 1, FP4 | FI)}, {c(A, A, A, 1, 128, 1, 1, FP4 | FI), c(A, A, A, 1, 128, 1)}, "", ""},
+        {Op::dense_columns, 0, {c(Q8, A, A, 1, 1, 1, 25), c(Q8, A, A, 1, 1, 1, 48, MO)}, {c(Q8, A, A, 1, 1, 1, 16), c(Q4K, A, A, 1, 1, 1, 25)}, "", ""},
         {Op::dense_group, 0, {c(BF16, A, A, 1, 2048, 2048)}, {c(BF16, A, A, 2, 2048, 2048), c(F32, A, A, 1, 2048, 2048)}, "", ""},
         {Op::attention_lanes, 0, {c(A, A, A, 1, 1, 1)}, {}, "llmx_attention_rel_lanes_g3_wide llmx_attention_rel_lanes_g4_wide", "prefetch block-512"},
-        {Op::prompt_stand_in, 0, {c(A, A, A, 1, 1, 1)}, {}, "", ""},
+        {Op::prompt_stand_in, 0, {c(A, A, A, 1, 1, 1, 1, SR)}, {c(A, A, A, 1, 1, 1)}, "", ""},
         {Op::routed_rows, 0, {c(Q8, A, A, 8, 256, 2048)}, {c(Q8, A, A, 8, 224, 2048), c(Q8, A, A, 8, 288, 2048), c(Q8, A, A, 8, 256, 2047), c(Q8, A, A, 8, 256, 2049), c(Q4K, A, A, 8, 256, 2048)}, "llmx_q8_0_routed16_short", "no-spill-gfx906-dot"},
     };
     return rows;

@@ -59,9 +59,11 @@ enum class Tier : uint8_t { bits, order, precision };
 enum class Budget : uint8_t { twin, wide_tile, by_hand };
 // What a row needs of the backend, constant once it is built.
 enum : uint8_t { kWave64 = 1, kDotModule = 2, kTileModule = 4, kSetModule = 8, kWave32 = 16 };
-// What a call says of itself beyond its spans.
-// A decode row's outputs are many where at four a wave they give each compute unit the profile's row_walk_waves_per_cu waves, and few at 8 a compute unit or less.
-enum : uint8_t { kInt8 = 1, kTypedShared = 2, kInject = 4, kFp4Keys = 8, kManyOutputs = 16, kFewOutputs = 32 };
+// What a call says of itself beyond its spans; a decode row's outputs are many where at four a wave they give each compute unit the profile's row_walk_waves_per_cu waves, and few at 8 a compute unit or less.
+// kFills and kLong are an op's first and second bound in the device profile (docs/src/backends-gpu.md, Kernel selection).
+enum : uint16_t { kInt8 = 1, kTypedShared = 2, kInject = 4, kFp4Keys = 8, kManyOutputs = 16, kFewOutputs = 32, kFills = 64, kLong = 128 };
+// A prompt reaches the device profile's stand_in_rows_from.
+enum : uint16_t { kStandInReach = 1024 };
 // A type a row does not read, and the type of a call's weights that differ among themselves.
 constexpr int kAnyType = -1, kMixedTypes = -2;
 
@@ -69,7 +71,8 @@ constexpr int kAnyType = -1, kMixedTypes = -2;
 struct Call {
     int types[3] = {kAnyType, kAnyType, kAnyType};
     unsigned long long rows = 1, nin = 1, nout = 1, cols = 1;
-    uint8_t flags = 0, layout = 0;
+    uint16_t flags = 0;
+    uint8_t layout = 0;
 };
 // One row: a pick, the types and flags it takes, the kernels (each id plus one, 0 for none) and backend properties it needs, spans of the call's numbers, tier, further rule, layout read and budget.
 // A row of the repack table holds a matrix a load marked, its rows the matrix's, and its layout is the one the load writes.
@@ -77,7 +80,8 @@ struct Row {
     Pick pick;
     int types[3];
     uint16_t need_kernels[8];
-    uint8_t needs, flags_mask, flags_want;
+    uint8_t needs;
+    uint16_t flags_mask, flags_want;
     Span rows, nin, nout, cols, weights, outputs;
     Tier tier = Tier::bits;
     bool (*also)(const Call&) = nullptr;

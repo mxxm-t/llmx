@@ -122,9 +122,9 @@ inline Floats hyper(Backend& g, size_t streams, size_t dim, size_t low, size_t c
     append(all, read(g, *x, cols * width)), append(all, read(g, *normed, cols * width)), append(all, read(g, *lowb, cols * low)), append(all, read(g, *injg, cols * streams));
     return all;
 }
-// The ids select_kv picks for 16 rows after 1024 groups of 4 keys, a budget of 512 positions.
-inline Floats select(Backend& g) {
-    const size_t heads = 4, dim = 128, tokens = 4096, rows = 16, bt = g.kv_layout().block_tokens, blocks = (tokens + rows + bt - 1) / bt;
+// The ids select_kv picks for `rows` rows of 4 heads of `dim` values after `count` groups of 4 keys in all, a budget of 512 positions.
+inline Floats select(Backend& g, size_t rows, size_t dim, size_t count) {
+    const size_t heads = 4, tokens = count * 4 - rows, bt = g.kv_layout().block_tokens, blocks = (tokens + rows + bt - 1) / bt;
     const auto st = g.kv_alloc(1, 1, 4, blocks * bt, KVType::f32, KVType::f32, {dim}, {{4, dim}});
     std::vector<int32_t> map(blocks);
     for (size_t i = 0; i < blocks; ++i) map[i] = int32_t(i);
@@ -236,7 +236,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::attention_tile: return attention(g, nin);
         case Op::hyper_mix: return nout % 32 ? Floats{} : hyper(g, rows, nin, nout, c.cols, false);
         case Op::hyper_join: return hyper(g, rows, nin, nout, c.cols, true);
-        case Op::select_kv: return select(g);
+        case Op::select_kv: return select(g, rows, 128, nin);
         case Op::index_scores: return scores(g, nin, (c.flags & gpu_plan::kFp4Keys) != 0);
         // Few outputs take the 16-column build and a call that says it has many outputs the four-row form, so both chunked kernels run over the row's calls.
         case Op::dense_columns: return product(g, quant::GGML_TYPE_Q8_0, 512, c.flags & gpu_plan::kManyOutputs ? 256 * compute_units : 256, c.cols, 1, Dtype::int8, false);

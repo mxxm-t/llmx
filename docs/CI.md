@@ -45,7 +45,7 @@ The full native run contains nine checks:
 |---|---:|---|
 | CPU (ubuntu-24.04) | 75 | GCC, CMake Release, synthetic tests and benchmark smoke; first, every file in `tests/` and `tools/` byte-compiled and every Python tool's `--help` run, so a tool broken by a change to the CLI or the tests fails here rather than when it is next run by hand |
 | CPU (windows-2022) | 120 | MSVC, CMake Release and `build.bat`, synthetic tests and benchmark smoke on both binaries, and the `build.bat` binary reporting the same version as the CMake one |
-| CPU (macos-15-intel) | 120 | Apple Clang, CMake Release, synthetic tests and benchmark smoke |
+| CPU (macos-15-intel) | 180 | Apple Clang, CMake Release, synthetic tests and benchmark smoke |
 | CPU (Linux UBSan) | 90 | GCC 14 undefined-behavior checks, including mixed-tensor float alignment; GCC 14 is the compiler of `docker/Dockerfile`'s image, beside the runner's default GCC 13 in the ubuntu job |
 | CPU (Linux TSan) | 40 | GCC 14 with ThreadSanitizer, address randomization off as its memory layout needs on the runner's kernel: the `http` test, whose listener is closed from another thread while its accept loop runs, `server-passes-cpu`, the scheduler's passes in flight over CPU stages, and `server-spec --flash-only`, whose disk case fails when two threads record on one device; the three binaries run without CTest, whose timeouts are set for uninstrumented builds, and a report fails the job |
 | Vulkan backend (build, Linux) | 90 | The backend and every shader compiled with `-DLLMX_HAS_BACKEND_VULKAN=ON`, the headers and `glslc` from the LunarG repository, pinned there since the distribution's compiler is older than the shader extensions the kernels use and has not been retried; CTest with `vulkan-float-controls`, which checks float-control metadata without a device, plus `backend-vulkan`, `mxfp4-vulkan`, `q2-k-vulkan`, `q3-k-vulkan`, `vulkan-lifetime` and `vulkan-quantization`, which skip without a device; `vulkan-float-controls-device` also skips without a device and submits each intercepted module's exact words to real `vkCreateShaderModule`, then destroys the created module while retaining fake pipeline/teardown checks; this checks module creation, not pipeline acceptance or numerical execution; `vulkan-buffer`, whose fake device supplies every Vulkan call, needs no loader and runs; then the Python suite with `--require-tools` on the CPU path (`--device cpu`) of the Vulkan-enabled binary, the build Linux GPU users make; then the dead-code check of the linked binaries, `tests/dead_code.py --linked`, on a build of its own at -O0 |
@@ -303,6 +303,7 @@ On GitHub the server URL is `https://github.com`, so every job keeps its previou
 `release.yml` is unchanged: its tags are pushed to GitHub only.
 
 The HF job's limit is 120 minutes: run 46466684373 was ended at 90 in its last step with every step before it passing.
+The macOS job's limit is 180 minutes: run 49036314913 was ended at 120 in the suite's last components with every check before them passing.
 
 ## Known gaps
 

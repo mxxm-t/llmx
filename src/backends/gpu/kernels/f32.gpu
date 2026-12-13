@@ -6544,8 +6544,22 @@ extern "C" __global__ void llmx_moe_group(const unsigned* ids, unsigned* tab, un
     };
     for (unsigned x = t; x < n_expert; x += kThreads) hist[x] = 0;
     __syncthreads();
-    for (unsigned i = t; i < entries; i += kThreads)
-        if (ids[i] < n_expert) atomicAdd(&hist[ids[i]], 1u);
+    if (((unsigned long long)ids & 15ull) == 0) {
+        const unsigned n4 = entries / 4;
+        const uint4* ids4 = (const uint4*)ids;
+        for (unsigned i = t; i < n4; i += kThreads) {
+            const uint4 v = ids4[i];
+            if (v.x < n_expert) atomicAdd(&hist[v.x], 1u);
+            if (v.y < n_expert) atomicAdd(&hist[v.y], 1u);
+            if (v.z < n_expert) atomicAdd(&hist[v.z], 1u);
+            if (v.w < n_expert) atomicAdd(&hist[v.w], 1u);
+        }
+        for (unsigned i = n4 * 4 + t; i < entries; i += kThreads)
+            if (ids[i] < n_expert) atomicAdd(&hist[ids[i]], 1u);
+    } else {
+        for (unsigned i = t; i < entries; i += kThreads)
+            if (ids[i] < n_expert) atomicAdd(&hist[ids[i]], 1u);
+    }
     __syncthreads();
     // This expert's first entry and first group follow the experts below it; expert 0's block also clears the groups past the last one used.
     unsigned f = 0, tl = 0;
@@ -6571,21 +6585,40 @@ extern "C" __global__ void llmx_moe_group(const unsigned* ids, unsigned* tab, un
         tab[4 * y + 2] = min(chunk, count - j);
         tab[4 * y + 3] = 0;
     }
-    // Placement kThreads entries at a time: an entry's slot is the expert's cursor plus the earlier entries of this expert in the step, by a prefix sum.
+    // Placement 4 * kThreads entries at a time via wave ballots and double-buffered wave counts (one barrier per 1024 entries), keeping ascending entry order.
+    constexpr unsigned nwaves = kThreads / GPU_WAVE;
+    const unsigned lane = t % GPU_WAVE, wave = t / GPU_WAVE;
+    const unsigned long long below = (1ull << lane) - 1ull;
     unsigned cursor = first;
-    for (unsigned c0 = 0; c0 < entries; c0 += kThreads) {
-        const unsigned i = c0 + t, m = i < entries && ids[i] == e ? 1u : 0u;
-        sa[t] = m;
-        __syncthreads();
-        for (unsigned off = 1; off < kThreads; off <<= 1) {
-            const unsigned v = t >= off ? sa[t - off] : 0u;
-            __syncthreads();
-            sa[t] += v;
-            __syncthreads();
+    const unsigned end = first + count;
+    unsigned iter = 0;
+    for (unsigned c0 = 0; c0 < entries && cursor < end; c0 += 4 * kThreads, ++iter) {
+        unsigned* const buf = (iter & 1u) ? sb : sa;
+        unsigned long long masks[4];
+        bool match[4];
+#pragma unroll
+        for (unsigned k = 0; k < 4; ++k) {
+            const unsigned i = c0 + k * kThreads + t;
+            match[k] = i < entries && ids[i] == e;
+            masks[k] = wave_ballot(match[k] ? 1 : 0);
+            if (lane == 0) buf[k * nwaves + wave] = (unsigned)__popcll(masks[k]);
         }
-        if (m) tab[4 * max_groups + cursor + sa[t] - 1] = i;
-        cursor += sa[kThreads - 1];
         __syncthreads();
+#pragma unroll
+        for (unsigned k = 0; k < 4; ++k) {
+            unsigned woff = 0, step = 0;
+#pragma unroll
+            for (unsigned w = 0; w < nwaves; ++w) {
+                const unsigned wc = buf[k * nwaves + w];
+                if (w < wave) woff += wc;
+                step += wc;
+            }
+            if (match[k]) {
+                const unsigned rank = (unsigned)__popcll(masks[k] & below);
+                tab[4 * max_groups + cursor + woff + rank] = c0 + k * kThreads + t;
+            }
+            cursor += step;
+        }
     }
 }
 

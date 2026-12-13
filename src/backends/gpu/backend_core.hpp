@@ -780,6 +780,7 @@ public:
         moe_out_ = {};
         step_twin_ = {};
         moe_tab_ = {};
+        moe_group_ = {};
         hc_scratch_ = {};
         twin_ = {};
         staged_ = {};
@@ -5079,6 +5080,7 @@ public:
             if (!moe_tab_ || moe_tab_->size() < tab_bytes) moe_tab_ = alloc(tab_bytes, Memory::device);
             const size_t total_out_bytes = moe_out_bytes(entries + rows, nin);
             if (!moe_out_ || moe_out_->size() < total_out_bytes) moe_out_ = alloc(total_out_bytes, Memory::device);
+            moe_group_ = {};
             unsigned* tab = (unsigned*)as_gpu<Api>(*moe_tab_).data();
             unsigned* order = tab + 4ull * max_groups;
             float* mout = (float*)as_gpu<Api>(*moe_out_).data();
@@ -6899,12 +6901,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             if (tile && routing.n_expert <= kGroupExperts) {
                 // A prompt's entries in groups of up to 64 of one expert, each group a block row of the routed tile over its expert's rows (kernels/int16.gpu, TileGroups); the tile never splits, so each entry's sums are its own.
                 const unsigned chunk = kTileRows, groups = (unsigned)((entries + chunk - 1) / chunk + std::min(routing.n_expert, entries));
-                const size_t tab_bytes = moe_tab_bytes(groups, entries);
-                if (!moe_tab_ || moe_tab_->size() < tab_bytes) moe_tab_ = alloc(tab_bytes, Memory::device);
-                unsigned* tab = (unsigned*)as_gpu<Api>(*moe_tab_).data();
-                unsigned ne = (unsigned)entries, nx = (unsigned)routing.n_expert, ng = groups, ch = chunk;
-                const Args gargs(ids, tab, ne, nx, ng, ch);
-                launch_writing({{tab, tab_bytes / sizeof(float)}}, kMoeGroup, nx, 1, gargs);
+                unsigned* tab = moe_group_tab(ids, (unsigned)entries, (unsigned)routing.n_expert, groups, chunk);
                 const size_t nblk = nin / 32;
                 if (nblk * kTileOut * 34 + 64 > 0xffffffffull || (xrows * nblk) * 32 * (int8 ? 1 : 2) > 0xffffffffull)
                     throw std::runtime_error(Api::prefix + "a routed tile's rows are too wide for its 32-bit offsets");
@@ -6945,12 +6942,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                 const size_t touched = std::min(routing.n_expert, entries), average = (entries + touched - 1) / touched;
                 const int width = average <= 2 ? 0 : average <= 4 ? 1 : 2;
                 unsigned chunk = 2u << width, groups = (unsigned)((entries + chunk - 1) / chunk + touched);
-                const size_t tab_bytes = moe_tab_bytes(groups, entries);
-                if (!moe_tab_ || moe_tab_->size() < tab_bytes) moe_tab_ = alloc(tab_bytes, Memory::device);
-                unsigned* tab = (unsigned*)as_gpu<Api>(*moe_tab_).data();
-                unsigned ne = (unsigned)entries, nx = (unsigned)routing.n_expert;
-                const Args gargs(ids, tab, ne, nx, groups, chunk);
-                launch_writing({{tab, tab_bytes / sizeof(float)}}, kMoeGroup, nx, 1, gargs);
+                unsigned* tab = moe_group_tab(ids, (unsigned)entries, (unsigned)routing.n_expert, groups, chunk);
                 unsigned long long order0 = 4ull * groups;
                 const size_t wave_rows = 2 * rows_per_block_ * clusters;
                 for (size_t first = 0; first < groups; first += kGridY) {
@@ -7694,13 +7686,43 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         return false;
     }
     // The one owner of forgetting kept twins: forget_written drops each whose input the `n` floats written at y meet, keeping the newer first, and forget_twins drops both.
+    // Groups `ids` into `moe_tab_` once per unchanged (ids, entries, n_expert, groups, chunk) key, so consecutive routed calls (e.g. gate+up then down) reuse the table.
+    struct MoeGroupKey {
+        const unsigned* ids = nullptr;
+        unsigned entries = 0, n_expert = 0, groups = 0, chunk = 0;
+        const unsigned* tab = nullptr;
+        size_t tab_floats = 0;
+    };
+    MoeGroupKey moe_group_{};
+    unsigned* moe_group_tab(const unsigned* ids, unsigned entries, unsigned n_expert, unsigned groups, unsigned chunk) {
+        const size_t tab_bytes = moe_tab_bytes(groups, entries), tab_floats = tab_bytes / sizeof(float);
+        if (!moe_tab_ || moe_tab_->size() < tab_bytes) {
+            moe_tab_ = alloc(tab_bytes, Memory::device);
+            moe_group_ = {};
+        }
+        unsigned* tab = (unsigned*)as_gpu<Api>(*moe_tab_).data();
+        if (moe_group_.ids == ids && moe_group_.entries == entries && moe_group_.n_expert == n_expert &&
+            moe_group_.groups == groups && moe_group_.chunk == chunk && moe_group_.tab == tab)
+            return tab;
+        const Args gargs(ids, tab, entries, n_expert, groups, chunk);
+        launch_writing({{tab, tab_floats}}, kMoeGroup, n_expert, 1, gargs);
+        moe_group_ = {ids, entries, n_expert, groups, chunk, tab, tab_floats};
+        return tab;
+    }
     void forget_written(const float* y, size_t n) {
         forget_sole(y, n);
+        if (moe_group_.ids) {
+            const float* idp = (const float*)moe_group_.ids;
+            const float* tbp = (const float*)moe_group_.tab;
+            if ((y < idp + moe_group_.entries && idp < y + n) || (tbp && y < tbp + moe_group_.tab_floats && tbp < y + n))
+                moe_group_ = {};
+        }
         for (Kept& k : kept_)
             if (k.x && y < k.x + k.values && k.x < y + n) k = {};
         if (!kept_[0].x) std::swap(kept_[0], kept_[1]);
     }
     void forget_twins() {
+        moe_group_ = {};
         const Kept h = is_sole(kept_[0]) ? kept_[0] : is_sole(kept_[1]) ? kept_[1] : Kept{};
         kept_ = {h, Kept{}};
     }
@@ -7725,8 +7747,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         if (!twin_[slot] || twin_[slot]->size() < need) {
             // A fresh twin buffer is no kept twin's input, so the twin kept in the other slot stays.
             const auto kept = kept_;
+            const auto mg = moe_group_;
             twin_[slot] = alloc(need, Memory::device);
             kept_ = kept;
+            moe_group_ = mg;
         }
         return slot;
     }
@@ -7743,8 +7767,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     void launch_writing(const Ruled& rule, std::initializer_list<std::pair<const void*, size_t>> writes, Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned gz = 1,
                         unsigned threads = kThreads, unsigned shared = 0) {
         const auto kept = kept_;
+        const auto mg = moe_group_;
         launch(rule, k, gx, gy, args, gz, threads, shared);
         kept_ = kept;
+        moe_group_ = mg;
         for (const auto& [y, n] : writes) forget_written((const float*)y, n);
     }
     void launch(Kernel k, unsigned gx, unsigned gy, const Args& args, unsigned gz = 1, unsigned threads = kThreads, unsigned shared = 0, bool alone = false) {

@@ -1,5 +1,20 @@
 # llmx - Development Status
 
+## Fast `llmx_moe_group` placement and `moe_tab_` reuse across unchanged routing ids (2026-12-13, branch perf/moe-group-fast on main 38342f90c)
+
+- **Goal:** cut `llmx_moe_group` overhead on routed MoE prompts (previously ~51 ms per 8192-row pass on Qwen4-35B-A3B Q8_0 across two MI50s) with identical grouping tables and order.
+- **Done:** added `moe_group_tab()` in `src/backends/gpu/backend_core.hpp` to reuse the grouped `moe_tab_` buffer across consecutive routed calls sharing unchanged `ids` (gate+up and down projections), invalidated alongside `forget_written()`/`forget_twins()` and preserved across `launch_writing()`/`take_twin_slot()`; replaced the 18-barrier per-256-entry placement loop in `src/backends/gpu/kernels/f32.gpu` (`llmx_moe_group`) with an aligned `uint4` histogram and 4-way wave-ballot placement (1 barrier per 1,024 entries), keeping byte-identical `tab` and `order`; added unit test in `tests/gpu_core.cpp` and documented in `docs/src/backends-gpu.md` and `CHANGELOG.md`.
+- **Checked:** Commit 1 red witness (`llmx-gpu-core-test` fails before Commit 2); Commit 2 passes `llmx-gpu-core-test`, `llmx-backend-rocm-test moe` on MI50, `rocm-isa`, `dead-code`, and `docs` (`0` findings) on `38342f90c`.
+- **Timing** (Qwen4-35B-A3B Q8_0, two MI50s `--device rocm:0,rocm:1 --tensor-width 2 --dtype int8`, 3 rotated rounds `M C B / C B M / B M C`, `M` `0.3.0+g55eb078ff152`, same-file `backend_core.hpp` layout control `C` `0.3.0+g973d27d74144`, candidate `B` `0.3.0+g95cec344d656`; greedy output hash `5975a322b0f4` identical across all 9 runs; off-lane `--profile` cuts `llmx_moe_group` from `21.5/23.2 ms` to `4.8/4.9 ms`, 4.5-4.8x faster):
+
+  | cell | 3-round median M / C / B | B vs M / vs C |
+  |---|---|---|
+  | 17,136-token prompt (`--ubatch 8192`) | 3077.10 / 3078.12 / 3117.33 tok/s | +1.31% / +1.27% |
+  | decode after 17k prompt (`tg32`) | 134.16 / 134.03 / 134.08 tok/s | -0.06% / +0.04% |
+  | short prompt (`bench pp512`) | 2585.96 / 2584.63 / 2611.02 tok/s | +0.97% / +1.02% |
+  | decode (`bench tg64`) | 156.86 / 156.92 / 156.37 tok/s | -0.31% / -0.35% |
+
+- **Left:** full CTest, device suites, and hosted CI at landing.
 ## Lookup tables and the Windows commit (2026-12-13, branch fix/lookup-commit-room on main 858d19dc2)
 
 - **Goal:** on Windows `--lookup-storage auto` keeps a lookup table in host memory or on the devices only where the system can commit it beside the device memory the drivers charge to the commit.

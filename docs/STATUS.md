@@ -18,6 +18,23 @@
 - **Left:** landing gates at the head that lands.
 - **Gotchas:** the two-blocks-a-unit bound was measured on gfx906 alone.
   Moving the down dots' loads ahead of their products takes the resident room the split needs and is not landed (same section of `docs/DEVICE-TUNING.md`).
+## The server component's real-model checks side by side (2026-12-13, branch test/suite-lanes on land/stack189 4b202e673)
+
+- **Goal:** the CPU suite of a landing ends sooner: its length is that of the `server` component, whose 17 checks on Qwen3-0.6B Q8_0 ran one after another, each on servers of its own.
+- **Done:** `server.real_model` runs them four at a time, the longest first, on the CPU where the machine has at least four times the CPUs llmx takes workers by itself (`server.lanes`), and one by one elsewhere and on a device.
+  The first check that fails kills the running ones' servers and is the component's failure (`server.side_by_side`, held by `reference-consumer`).
+  `tests/data/component_times.txt` gets the CPU gate's seconds, which `--shards` balances its parts by.
+- **Measured:** the landing's whole CPU suite in six parts on a 44-CPU host whose jobs take four workers a command, the two arms side by side at a load of 35 to 62, binary of 0b83a9823, whose `src` differs from this base in nothing:
+
+| Arm | `server` component | whole suite |
+|---|---|---|
+| before | not ended at 3321 s | not ended at 3321 s |
+| this branch | 1797 s | 1798 s |
+
+  Every component passes in this branch's run, and all but `server` in the other; `docs` ran there without a git history, so its result on the head is the one that counts.
+  With a planted fault in one check the component fails in 496 s and names it.
+- **Left:** it lands with the landing stack it is picked into; a change of tests alone, it needs `reference-consumer`, `server`, `docs` and `dead-code`.
+
 ## Expert cache refused at load (2026-12-13, branch fix/expert-cache-at-load on land/stack189-c 81662b9ae)
 
 - **Goal:** a Vulkan device whose running shaders see no host write, as a Radeon VII under Windows, refuses `--expert-cache` and `--expert-profile` at load instead of at each request.

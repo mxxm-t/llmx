@@ -9,6 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import unittest.mock
 from unittest.mock import patch
@@ -471,6 +472,34 @@ class ReferenceConsumer(unittest.TestCase):
         self.assertLess(out.index("component perplexity: FAIL"), out.index("component f32: START"))
         for line in (r"  version +PASS", r"  perplexity +FAIL", r"  f32 +STOPPED", r"  moe +NOT RUN"):
             self.assertRegex(out, line)
+
+    def test_server_checks_side_by_side_fail_with_the_first_that_fails(self):
+        import server
+        together, ran, killed = threading.Barrier(2, timeout=30), [], threading.Event()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            # Each of the first two waits for the other, so both run at once or the barrier breaks.
+            server.side_by_side([(lambda: together.wait() * 0 + 1, lambda r: "a %d" % r), (lambda: together.wait() * 0 + 2, lambda r: "b %d" % r), (lambda: 3, lambda r: "c %d" % r)], 2)
+        self.assertEqual(sorted(output.getvalue().splitlines()), ["server: a 1", "server: b 2", "server: c 3"])
+
+        class Running:
+            class proc:
+                kill = killed.set
+
+        def fails():
+            together.wait()
+            raise AssertionError("planted")
+
+        # The check beside the failing one ends only when its server is killed, and the third never starts.
+        with patch.object(server.Server, "live", {Running}), contextlib.redirect_stdout(output):
+            with self.assertRaisesRegex(AssertionError, "planted"):
+                server.side_by_side([(fails, str), (lambda: (together.wait(), self.assertTrue(killed.wait(30))), str), (lambda: ran.append("third"), str)], 2)
+        self.assertTrue(killed.is_set())
+        self.assertEqual(ran, [])
+        # Four at once needs the CPUs of four commands, and a device takes its checks one by one.
+        for cpus, automatic, device, count in ((44, 4, "cpu", 4), (16, 4, "cpu", 4), (15, 4, "cpu", 1), (4, 4, "cpu", 1), (44, 44, "cpu", 1), (44, 4, "vulkan:0", 1)):
+            with patch.object(os, "cpu_count", lambda: cpus), patch.object(server.threads, "expected_automatic", lambda: automatic), patch.dict(os.environ, {"LLMX_DEVICE": device}):
+                self.assertEqual(server.lanes(), count, (cpus, automatic, device))
 
     def test_runner_reports_component_exception_location(self):
         import run_tests

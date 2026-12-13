@@ -23,6 +23,7 @@ import moe
 import mxfp4
 import server_mix_tool
 import tensor_split
+import threads
 from tokenizer import build_byte_vocab
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "tools"))
@@ -32,6 +33,9 @@ import server_load  # noqa: E402
 
 
 class Server:
+    # The servers running now, which side_by_side kills when a check fails.
+    live = set()
+
     def __init__(self, model, *extra, automatic=False):
         # The device and cache flags go on the command, not the executable path, which device_args would not recognise; the server then runs where the CLI it is compared with runs.
         # Eight sequences and a pool of the model's context unless the check names its own, since a flag given twice is refused; `automatic` keeps the default pool.
@@ -40,6 +44,7 @@ class Server:
         command = common.device_args(args, "f32")
         self.requested_dtype = command[command.index("--dtype") + 1] if "--dtype" in command else "auto"
         self.proc, self.port, self.log = common.start_server([common.exe_path()] + command)
+        Server.live.add(self)
 
     def get(self, path):
         with urllib.request.urlopen("http://127.0.0.1:%d%s" % (self.port, path), timeout=30) as r:
@@ -160,6 +165,7 @@ class Server:
             time.sleep(0.05)
 
     def close(self):
+        Server.live.discard(self)
         common.stop_server(self.proc, self.log)
 
 
@@ -3297,6 +3303,76 @@ def check_flash_mtp_http(tool=None):
               % (counts[1][0]["kept"], counts[1][0]["drafted"], counts[1][1]["kept"], counts[1][1]["drafted"]))
 
 
+def lanes():
+    """How many of the real model's checks run side by side: four on the CPU where the machine has the CPUs of four commands at their automatic worker count, as a build host that limits it has, else one."""
+    return 4 if os.environ.get("LLMX_DEVICE", "cpu") == "cpu" and (os.cpu_count() or 1) >= 4 * threads.expected_automatic() else 1
+
+
+def side_by_side(checks, count):
+    """Run `checks`, (call, line of its result) each, `count` at a time in their order, printing each one's line as it ends.
+    The first failure, or a signal that stops the run, starts no further check, kills the running ones' servers and is raised."""
+    ended, failures = threading.Event(), []
+
+    def start(call):
+        if ended.is_set():
+            raise concurrent.futures.CancelledError()
+        try:
+            return call()
+        except BaseException as e:
+            failures.append(e)
+            ended.set()
+            raise
+
+    with concurrent.futures.ThreadPoolExecutor(count) as pool:
+        running = {pool.submit(start, call): line for call, line in checks}
+        try:
+            for done in concurrent.futures.as_completed(running):
+                print("server: " + running[done](done.result()), flush=True)
+        except BaseException as e:
+            ended.set()
+            pool.shutdown(wait=False, cancel_futures=True)
+            for srv in list(Server.live):
+                srv.proc.kill()
+            # A check that ended because of the failure may be read before the one that failed.
+            raise failures[0] if failures and isinstance(e, Exception) else e
+
+
+def real_model(real, excerpt, texts):
+    """The checks on the real model, each on servers of its own, so `lanes()` of them run at once, the longest first."""
+    name = os.path.basename(real)
+    prompts = ["The capital of France is", "Once upon a time", "def fib(n):", "The three laws of"]
+    side_by_side([
+        (lambda: check_server(real, prompts, 16, 4000, chat=True, texts=texts, prefix=excerpt), lambda n:
+         "%s, %d prompts greedy-equal to the CLI alone and four at a time, a stream, a seeded repeat, refusals, the tokenize routes, a cancelled stream, a chat turn, the compatible routes, logprobs on every route and a reused prefix  [ok]" % (name, n)),
+        (lambda: check_paused_prefill(real), lambda _: "%s, a prompt paused while prefilling with its values alone  [ok]" % name),
+        (lambda: check_uncapped(real), lambda _: "%s, uncapped requests paused and resumed with their values alone  [ok]" % name),
+        (lambda: check_context_overflow_real(real, excerpt), lambda cuts:
+         "%s, a chat past a 2048-token pool with --context-overflow shift cut by %s messages at turn ends, the turn after a cut reusing it, and a text prompt in the chat format cut at a turn end  [ok]" % (name, cuts)),
+        (lambda: check_conversation(real, excerpt), lambda turns: "%s, a %d-turn conversation past half the pool reusing its history on every follow-up  [ok]" % (name, turns)),
+        (lambda: check_ignore_eos_real(real), lambda r:
+         "ignore_eos on %s, a greedy reply that ends at its end token after %d tokens running to %d through generate, chat "
+         "and the four routes, greedy and seeded, a stop text still ending it, beside requests without it  [ok]" % ((name,) + r)),
+        (lambda: check_long_lookup(real, excerpt), lambda r:
+         "%s, a copying reply with lookup at --draft-max 127 is generate's greedy text with and without drafts, drafts fed to position %d and %d kept  [ok]" % ((name,) + r)),
+        (lambda: check_disk_keep(real), lambda kept:
+         "SKIP the disk tier's keep check - no SIGTERM on Windows" if kept is None else
+         "%s, three conversations written to disk at SIGTERM under --disk-cache-keep, adopted by the next server and read back (%d tokens reused) with the CLI's greedy text, and a server killed during its flush leaving only whole entries  [ok]" % (name, kept)),
+        (lambda: check_host_tier(real), lambda promoted:
+         "%s, two conversations alternating on a pool that holds one, each follow-up promoting its donor from host memory (%d tokens reused) with the CLI's greedy text, none without the host tier  [ok]" % (name, promoted)),
+        (lambda: check_limits(real), lambda _: "%s, the limits  [ok]" % name),
+        (lambda: check_seeded(real), lambda _: "%s, seeded requests equal to the CLI on four sampler paths  [ok]" % name),
+        (lambda: check_tool_calls_real(real), lambda r:
+         "%s, asked for the weather with a weather tool, calls it with %s whole and streamed, finish_reason tool_calls, and answers its result: %r  [ok]" % (name, r[0], r[1][:80])),
+        (lambda: check_reprefill(real), lambda r:
+         "%s, a chat follow-up reusing %d tokens of a %d-token first turn and its reply, read again while idle, with its reply on a fresh server  [ok]" % ((name,) + r)),
+        (lambda: check_reprefill_reasoning(real), lambda r:
+         "%s, a chat follow-up sending the reply's reasoning back under the Qwen 3.8 template reusing %d tokens of a %d-token first turn and its reply  [ok]" % ((name,) + r)),
+        (lambda: check_unrelated_donor(real), lambda _: "%s, a follow-up consuming the turn it repeats while an unrelated donor stays  [ok]" % name),
+        (lambda: check_departed(real), lambda _: "%s, clients leaving a whole reply, a prefill and the queue, and one shutting its sending side  [ok]" % name),
+        (lambda: check_job_wait_said_once(real), lambda _: "%s, a read-ahead job waiting for spare room while its reply grows says so once  [ok]" % name),
+    ], lanes())
+
+
 def run(require=False):
     if not server_mix_tool.run():
         return False
@@ -3407,48 +3483,7 @@ def run(require=False):
         # The tokenizer golden's texts: whitespace, digits, text beyond ASCII, emoji, special tokens and a soft hyphen.
         with open(baseline.GOLDEN, encoding="utf-8") as f:
             texts = [case["text"] for case in json.load(f)["cases"]] + [""]
-        n = check_server(real, ["The capital of France is", "Once upon a time", "def fib(n):", "The three laws of"],
-                         16, 4000, chat=True, texts=texts, prefix=excerpt)
-        check_seeded(real)
-        check_limits(real)
-        arguments, answer = check_tool_calls_real(real)
-        print("server: %s, asked for the weather with a weather tool, calls it with %s whole and streamed, finish_reason tool_calls, and answers its result: %r  [ok]"
-              % (os.path.basename(real), arguments, answer[:80]))
-        cuts = check_context_overflow_real(real, excerpt)
-        print("server: %s, a chat past a 2048-token pool with --context-overflow shift cut by %s messages at turn ends, the turn after a cut reusing it, and a text prompt in the chat format cut at a turn end  [ok]" % (os.path.basename(real), cuts))
-        fed, kept = check_long_lookup(real, excerpt)
-        print("server: %s, a copying reply with lookup at --draft-max 127 is generate's greedy text with and without drafts, drafts fed to position %d and %d kept  [ok]"
-              % (os.path.basename(real), fed, kept))
-        check_uncapped(real)
-        check_paused_prefill(real)
-        turns = check_conversation(real, excerpt)
-        promoted = check_host_tier(real)
-        print("server: %s, two conversations alternating on a pool that holds one, each follow-up promoting its donor from host memory (%d tokens reused) with the CLI's greedy text, none without the host tier  [ok]"
-              % (os.path.basename(real), promoted))
-        kept = check_disk_keep(real)
-        if kept is None:
-            print("server: SKIP the disk tier's keep check - no SIGTERM on Windows")
-        else:
-            print("server: %s, three conversations written to disk at SIGTERM under --disk-cache-keep, adopted by the next server and read back (%d tokens reused) with the CLI's greedy text, and a server killed during its flush leaving only whole entries  [ok]"
-                  % (os.path.basename(real), kept))
-        check_job_wait_said_once(real)
-        print("server: %s, a read-ahead job waiting for spare room while its reply grows says so once  [ok]" % os.path.basename(real))
-        reused, first = check_reprefill(real)
-        print("server: %s, a chat follow-up reusing %d tokens of a %d-token first turn and its reply, read again while idle, with its reply on a fresh server  [ok]"
-              % (os.path.basename(real), reused, first))
-        reused, first = check_reprefill_reasoning(real)
-        print("server: %s, a chat follow-up sending the reply's reasoning back under the Qwen 3.8 template reusing %d tokens of a %d-token first turn and its reply  [ok]"
-              % (os.path.basename(real), reused, first))
-        check_unrelated_donor(real)
-        check_departed(real)
-        k, n = check_ignore_eos_real(real)
-        print("server: %s, %d prompts greedy-equal to the CLI alone and four at a time, a stream, a seeded repeat, "
-              "seeded requests equal to the CLI on four sampler paths, refusals, the tokenize routes, a cancelled stream, a chat turn, the compatible routes, logprobs on every route, a reused prefix, the limits, uncapped requests paused and resumed with their values alone, "
-              "a prompt paused while prefilling with its values alone, a %d-turn conversation past half the pool reusing its history on every follow-up, "
-              "a follow-up consuming the turn it repeats while an unrelated donor stays, clients leaving a whole reply, a prefill and the queue, and one shutting its sending side  [ok]"
-              % (os.path.basename(real), n, turns))
-        print("server: ignore_eos on %s, a greedy reply that ends at its end token after %d tokens running to %d through generate, chat "
-              "and the four routes, greedy and seeded, a stop text still ending it, beside requests without it  [ok]" % (os.path.basename(real), k, n))
+        real_model(real, excerpt, texts)
     else:
         print("server: SKIP real-model pass - fixture model not on disk")
     return True

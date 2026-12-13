@@ -117,10 +117,12 @@ That leaves the shared machine's packages untouched.
   A fast path is a different way a backend runs the same recorded work: a faster kernel for one op where the device and the shape match, or a fused kernel for a launch the backend issues itself and the launch that reads it.
   An op is one Backend call, a composite one included.
   A fusion a caller can ask for is a parameter of an existing op in the generic owner, with the base's composition as its default, and is not a fast path.
+  A kernel that also writes its output rounded as the next product reads it is the op's own kernel and not a fast path: the rounding has one owner, and the tests hold its copy to the one a product makes itself.
   It lives in the backend, as a row of the kernel plan (`docs/src/backends-gpu.md`, Kernel selection); the model layer, the CLI and the server do not change for it.
   No flag selects one fast path: `--kernels generic` turns off every one with its twin's bits, and `--numerics relaxed` admits those that sum in another order.
   It takes its decode, its rounding and its reductions from the same owners as the kernels it replaces.
   Whether it serves a piece of work is decided from what is constant for the loaded model on the device, never from a model's name, a row count, a batch or what ran before, so a row's result does not depend on what else was recorded; nothing is kept per model.
+  A fast path with its twin's bits may also be decided from the call's own shape, since no result then depends on the decision; one that sums in another order may not.
   The named use cases say which paths are measured and gated, not what the code matches.
   The project owner names the use cases.
   A fast path lands and stays only while all of these hold:

@@ -1424,10 +1424,10 @@ public:
     // Two to six F32 projections of up to kGroupRows rows that keep their one-row bits (f32_rows_exact), each of X or its own input, take one launch of the one-row product a row, each output the bits of its own call.
     bool exact_group(Items projections, CSlice X, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) {
         bool exact = projections.size() > 1 && projections.size() <= 6 && nin && nbatch && nbatch <= kGroupRows;
-        // Rows the column builds take stay on them where up to three projections of X share their launch (project_group), which loads each weight once for every row.
+        // Rows the column group's row takes stay on it where up to three projections of X share their launch (project_group), which loads each weight once for every row.
         bool own = false;
         for (const Projection& p : projections) own = own || p.in.buffer;
-        exact = exact && (nbatch == 1 || own || projections.size() > 3 || !on_columns(*type_kernels(quant::GGML_TYPE_F32), nbatch, nin));
+        exact = exact && (nbatch == 1 || own || projections.size() > 3 || !ask(gpu_plan::Op::dense_group, kDenseGroupRows, columns_call(kF32T, nbatch, nin)).id);
         for (const Projection& p : projections)
             exact = exact && p.weight.data.buffer && p.weight.type == quant::GGML_TYPE_F32 && p.rows && !as_gpu<Api>(*p.out.buffer).host_ptr() && input_of(p, X).buffer &&
                     f32_rows_exact(p.weight, nin, nbatch, runs, dtype);
@@ -1480,12 +1480,13 @@ public:
             }
             return;
         }
-        // Up to three exact projections of one type into disjoint device memory take one launch: every row on the column builds, or, at bf16, every row a decode row on the BF16 columns, each output with the bits of its own call.
+        // Up to three exact projections of one type into disjoint device memory take one launch: every row on dense_group's column builds, or, at bf16, every row a decode row on the BF16 columns, each output with the bits of its own call.
+        // The launch counts the dense_group row that takes it (took), so a group that leaves the row counts none.
         const TypeKernels* kinds = projections.size() ? type_kernels(projections.begin()->weight.type) : nullptr;
         const bool group = kinds && projections.size() > 1 && projections.size() <= 3 && nin && nbatch && X.buffer;
-        bool columns = group, brain = group && dtype == Dtype::bf16 && nbatch <= kBF16ColsRows && generated_rows(nbatch, runs) && !as_gpu<Api>(*X.buffer).host_ptr() && kernels_[kBF16Cols1];
-        const Ruled grouped = group ? plan(gpu_plan::Op::dense_group, kDenseGroupRows, {{(int)kinds->type, kAnyT, kAnyT}, nbatch}) : Ruled{};
-        bool group_bf16 = grouped.pick == gpu_plan::Pick::group_bf16;
+        bool brain = group && dtype == Dtype::bf16 && nbatch <= kBF16ColsRows && generated_rows(nbatch, runs) && !as_gpu<Api>(*X.buffer).host_ptr() && kernels_[kBF16Cols1];
+        const Ruled grouped = group ? ask(gpu_plan::Op::dense_group, kDenseGroupRows, columns_call((int)kinds->type, nbatch, nin)) : Ruled{};
+        bool columns = grouped.pick == gpu_plan::Pick::column_builds, group_bf16 = grouped.pick == gpu_plan::Pick::group_bf16;
         for (auto p = projections.begin(); (columns || brain || group_bf16) && p != projections.end(); ++p) {
             const bool fits = p->weight.data.buffer && p->weight.type == projections.begin()->weight.type && !integer(p->weight, dtype) && !p->weight.scales.buffer && p->rows && p->out.buffer &&
                               !as_gpu<Api>(*p->out.buffer).host_ptr() && !overlaps(CSlice(p->out), size_mul(p->rows, nbatch), X, size_mul(nin, nbatch));
@@ -1506,7 +1507,7 @@ public:
                 span(*p.out.buffer, p.out.offset * sizeof(float), size_mul(size_mul(p.rows, nbatch), sizeof(float)));
                 proj[n++] = {bytes(p.weight.data), f32(p.out), p.rows};
             }
-            if (columns) exact_columns(*kinds, proj, n, f32(X), nin, nbatch, 0);
+            if (columns) exact_columns(*kinds, grouped, proj, n, f32(X), nin, nbatch, 0);
             else if (brain) brain_columns(proj, n, f32(X), true, nin, nbatch, 0);
             else {
                 const size_t per = kThreads / dev_.caps.subgroup_size;
@@ -1521,7 +1522,7 @@ public:
                 const Args args(call, f32(X), ni, add);
                 const Proj& p1 = proj[n > 1 ? 1 : 0];
                 const Proj& p2 = proj[n > 2 ? 2 : 0];
-                launch_writing(grouped, {{proj[0].y, proj[0].nout}, {p1.y, p1.nout}, {p2.y, p2.nout}}, kMatmulGroupBF16, call.start[3], 1, args);
+                launch_writing(took(grouped), {{proj[0].y, proj[0].nout}, {p1.y, p1.nout}, {p2.y, p2.nout}}, kMatmulGroupBF16, call.start[3], 1, args);
             }
             record_matrix_path((columns || group_bf16) ? MatrixPath::f32 : MatrixPath::bf16_mma);
             return;
@@ -6243,9 +6244,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         gpu_plan::Choice stood;
         const Kernel tile = prompt_tile(kinds, weight, w, x, nin, nbatch, runs, dtype, &stood);
         if (tile != kKernels) return half_product(kinds, tile, weight, w, x, y, nin, nout, nbatch, add, runs, !as_gpu<Api>(*X.buffer).host_ptr(), took(gpu_plan::Op::prompt_stand_in, stood));
-        if (on_columns(kinds, nbatch, nin)) {
+        if (const Ruled cols = on_columns(kinds, nbatch, nin); cols.id) {
             const Proj one[1] = {{w, y, nout}};
-            exact_columns(kinds, one, 1, x, nin, nbatch, add, &weight);
+            exact_columns(kinds, cols, one, 1, x, nin, nbatch, add, &weight);
         } else if (nbatch > 1) {
             // Several rows take the blocked build, each output the bits of its one-row product (kernels/f32.gpu, exact_rows).
             rows_launch(kinds, weight, w, x, y, ni, no, nbatch, add);
@@ -6293,13 +6294,14 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         const size_t outs = rule.pick == gpu_plan::Pick::staged_bf16 ? kStagedOutBF16 : kRowsOut;
         launch_writing(rule, {{y, size_mul(nout, nrows)}}, rule.id ? (Kernel)(kStagedRows[rule.rule].need_kernels[0] - 1) : kinds.rows, (unsigned)((nout + outs - 1) / outs), (unsigned)((nrows + kRowsIn - 1) / kRowsIn), args);
     }
-    // Whether rows of an exact product take the type's column builds, where the module has them: from two up to the profile's exact_cols_upto, past which a call, a prompt's among them, takes the 8-by-8 row block; both give the same bits.
-    // A row's units stay below 2^31, which the builds count in 32 bits (kernels/f32.gpu, exact_cols).
-    bool on_columns(const TypeKernels& kinds, size_t rows, size_t nin) const { return kinds.cols != kKernels && kernels_[kinds.cols] && dev_.profile.exact_on_columns(rows) && nin < (size_t(1) << 31); }
-    // Whether every row of an exact call takes the column builds, as product and half_product choose: decode columns past any tile but the BF16 tile, whose bits they take, or rows of a call that takes none.
+    // The exact_columns row that takes rows of an exact product on the type's column builds, asked and counted at the launch (exact_columns); past it a call, a prompt's among them, takes the 8-by-8 row block with the same bits.
+    Ruled on_columns(const TypeKernels& kinds, size_t rows, size_t nin) const { return ask(gpu_plan::Op::exact_columns, kExactColRows, columns_call((int)kinds.type, rows, nin)); }
+    // A column row's call: its rows say kColumnsUpto from two up to the profile's exact_cols_upto (DeviceProfile::exact_on_columns), which a row reads with its rows and width.
+    gpu_plan::Call columns_call(int type, size_t rows, size_t nin) const { return {{type, kAnyT, kAnyT}, rows, nin, 1, 1, (uint16_t)(dev_.profile.exact_on_columns(rows) ? gpu_plan::kColumnsUpto : 0)}; }
+    // Whether every row of an exact call the column rows hold reaches the column builds, as product and half_product choose: decode columns past any tile but the BF16 tile, whose bits they take, or rows of a call that takes none.
     bool all_columns(const TypeKernels& kinds, const WeightView& weight, const float* x, size_t nin, size_t nbatch, RowRuns runs, Dtype dtype) const {
         const Kernel tile = prompt_tile(kinds, weight, bytes(weight.data), x, nin, nbatch, runs, dtype);
-        return on_columns(kinds, nbatch, nin) && (tile == kKernels || (generated_rows(nbatch, runs) && !(tile == kBF16TileBF16 && kernels_[kBF16Cols1])));
+        return tile == kKernels || (generated_rows(nbatch, runs) && !(tile == kBF16TileBF16 && kernels_[kBF16Cols1]));
     }
     // A call's prompt runs on the type's half tile, which rounds the activations to binary16 and sums in F32, or its wide tile on F32 inputs, and its decode columns on the exact product, so a column keeps its bits in any call.
     // The wide tile splits the inner dimension by the run's extent, as the twins' tile does (tile), so adjacent runs share a launch only where their splits agree.
@@ -6331,9 +6333,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                 // Columns past the column kernel's rows take the tile, whose bits they have.
                 tile_launch(kinds, tile, weight, w, x + begin * nin, yr, nin, nout, rows, add, keep);
                 tiled = true;
-            } else if (column && on_columns(kinds, rows, nin)) {
+            } else if (const Ruled cols = column ? on_columns(kinds, rows, nin) : Ruled{}; cols.id) {
                 const Proj one[1] = {{w, yr, nout}};
-                exact_columns(kinds, one, 1, x + begin * nin, nin, rows, add, &weight);
+                exact_columns(kinds, cols, one, 1, x + begin * nin, nin, rows, add, &weight);
                 exact = true;
             } else if (column) {
                 rows_launch(kinds, weight, w, x + begin * nin, yr, ni, no, rows, add);
@@ -6516,9 +6518,9 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr ColsShape kColsShapes[2][2] = {{{2, 2, 4, 2}, {4, 2, 8, 3}}, {{2, 4, 4, 2}, {1, 8, 4, 2}}};
     // A grid type's builds (kernels/f32.gpu, f8_cols), which CUDA alone has: every wave of a block takes outputs, and the rows past a wave's take more blocks.
     static constexpr ColsShape kColsGridShapes[2] = {{2, 2, 8, 0}, {1, 4, 8, 0}};
-    // Rows of X on a type's column builds for up to three projections of one input in one launch, each output the bits of its one-row product (kernels/f32.gpu, exact_cols).
+    // Rows of X on a type's column builds for up to three projections of one input in one launch, each output the bits of its one-row product (kernels/f32.gpu, exact_cols), counted under the row that took them.
     // The few-row build takes calls up to its block's rows, the many-row build the rest; a block's waves split the rows by the fewest powers of two that hold them, the others taking more outputs.
-    void exact_columns(const TypeKernels& kinds, const Proj* proj, size_t n, const float* x, size_t nin, size_t nbatch, int add, const WeightView* scaled = nullptr) {
+    void exact_columns(const TypeKernels& kinds, const Ruled& rule, const Proj* proj, size_t n, const float* x, size_t nin, size_t nbatch, int add, const WeightView* scaled = nullptr) {
         const unsigned wave = dev_.caps.subgroup_size;
         const ColsShape* shapes = kinds.scaled == Scaled::grid ? kColsGridShapes : kColsShapes[wave == 32 ? 0 : 1];
         const bool many = nbatch > (size_t(shapes[0].rows) << shapes[0].split);
@@ -6537,7 +6539,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         if (scaled) put_scales(args, kinds, *scaled);
         const Proj& p1 = proj[n > 1 ? 1 : 0];
         const Proj& p2 = proj[n > 2 ? 2 : 0];
-        launch_writing({{proj[0].y, size_mul(proj[0].nout, nbatch)}, {p1.y, size_mul(p1.nout, nbatch)}, {p2.y, size_mul(p2.nout, nbatch)}}, static_cast<Kernel>(kinds.cols + (many ? 1 : 0)),
+        launch_writing(took(rule), {{proj[0].y, size_mul(proj[0].nout, nbatch)}, {p1.y, size_mul(p1.nout, nbatch)}, {p2.y, size_mul(p2.nout, nbatch)}}, static_cast<Kernel>(kinds.cols + (many ? 1 : 0)),
                        call.start[3], (unsigned)((nbatch + block_rows - 1) / block_rows), args, 1, c.waves * wave);
     }
     // The host's copy of a routed tile call's groups (kernels/int16.gpu, TileGroups), field for field.
@@ -6984,9 +6986,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             } else {
                 // Calls below the grouped builds' break-even take the one-column build an entry, as do one_entry's, the half-block build taking the dense one-column build's steps by row width (product_twin).
                 Kernel kernel = rk.routed[form] == kRoutedHalf8 && blocks < sub ? kRoutedHalf8s1 : rk.routed[form];
-                const size_t wave_rows = block_rows(kernel, rk.two_rows[form][0], c.c.cluster, ni, size_mul(c.c.total, entries));
+                Ruled quad;
+                const size_t wave_rows = block_rows(kernel, rk.two_rows[form][0], c.c.cluster, ni, size_mul(c.c.total, entries), &quad);
                 const Ruled rule = kernel == kRouted16 && nproj == 1 && per == 1
-                    ? plan(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total}) : Ruled{};
+                    ? plan(gpu_plan::Op::routed_rows, kRoutedRows, {{(int)type, kAnyT, kAnyT}, entries, nin, c.c.total}) : took(quad);
                 if (rule.pick == gpu_plan::Pick::q8_routed_short) kernel = kRoutedQ8Short;
                 for (size_t first = 0; first < entries; first += kGridY) {
                     c.first = first;
@@ -7170,25 +7173,35 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     // The row build of a call of `rows` columns and `total` output rows, and the rows a block of it takes.
     std::pair<RowBuild, size_t> rows_build(const TwinKernels& rk, int form, size_t nin, size_t rows, size_t total) {
         const int build = rows <= 1 ? 0 : rows <= 2 ? 1 : rows <= 4 ? 2 : rows <= 8 ? 3 : 4;
-        // A one-column half-block row of at most 16 blocks takes a 64-lane wave's halves as two rows, and from q8_decode_two_rows_from output rows the others take two rows a wave.
-        // Every build keeps the one-row build's bits and reads the row width, the output count and the type, never the call's columns (kernels/int16.gpu).
-        const bool half1 = rk.two[form][0] == kHalf8x1 && build == 0;
-        const size_t blocks = nin / 32;
-        // A row under two spans of blocks loads one step at a time, and at two rows a wave a row of q8_decode_four_steps_from blocks four (kernels/int16.gpu, kNarrowSteps).
-        const bool paired = half1 && blocks <= 16 && dev_.caps.subgroup_size == 64, narrow = blocks < dev_.caps.subgroup_size;
-        const bool two = half1 && total >= dev_.profile.q8_decode_two_rows_from;
-        // A row of two to kHeldSpans spans of blocks (kHeldSpans32 on a 32-lane wave) takes one row a wave, all of its steps' loads issued at once (kernels/int16.gpu, q8_0_half_held).
-        const size_t span = dev_.caps.subgroup_size / 2, spans = (blocks + span - 1) / span;
-        const bool held = half1 && !paired && spans >= 2 && spans <= (dev_.caps.subgroup_size == 64 ? kHeldSpans : kHeldSpans32);
-        RowBuild rb = held   ? RowBuild{kHeld[spans - 2], 1}
-                      : paired ? RowBuild{kHalf8x1p, 2}
-                      : two  ? RowBuild{narrow ? kHalf8x1r2s1 : blocks >= dev_.profile.q8_decode_four_steps_from ? kHalf8x1r2s4 : kHalf8x1r2, 2}
-                      : half1 && narrow ? RowBuild{kHalf8x1s1, 1}
-                                        : row_build(rk, form, build, total);
-        // The half form's builds of 11 to 15 columns compute every column they hold at two rows a wave, so a call of 9 to 15 columns takes the narrowest that holds it.
-        // A build of 9 or 10 columns ends on a group of one or two, whose twin loads the compiler issued one at a time, each behind the previous one's wait, so those calls take the 11-column build (docs/STATUS.md, ROCm wide decode columns).
+        // A one-column half-block row takes the build the rows_half and rows_steps rows give, each with the one-row build's bits, and the generic kHalf8x1 where none does (kernels/int16.gpu).
+        RowBuild rb{kKernels, 0};
+        if (rk.two[form][0] == kHalf8x1 && build == 0) {
+            const size_t blocks = nin / 32, span = dev_.caps.subgroup_size / 2;
+            const uint16_t flags = gpu_plan::kInt8 | (total >= dev_.profile.q8_decode_two_rows_from ? gpu_plan::kTwoRowOutputs : 0) | (blocks >= dev_.profile.q8_decode_four_steps_from ? gpu_plan::kFourStepRow : 0);
+            const gpu_plan::Call call{{kQ8T, kAnyT, kAnyT}, 1, nin, total, 1, flags};
+            Ruled r = ask(gpu_plan::Op::rows_half, kHalfRows, call);
+            if (!r.id) r = ask(gpu_plan::Op::rows_steps, kStepRows, call);
+            using gpu_plan::Pick;
+            // A held build is the one of the row's spans of blocks.
+            rb = r.pick == Pick::q8_held       ? RowBuild{kHeld[(blocks + span - 1) / span - 2], 1, r}
+                 : r.pick == Pick::q8_paired    ? RowBuild{kHalf8x1p, 2, r}
+                 : r.pick == Pick::q8_two_step1 ? RowBuild{kHalf8x1r2s1, 2, r}
+                 : r.pick == Pick::q8_two_step4 ? RowBuild{kHalf8x1r2s4, 2, r}
+                 : r.pick == Pick::q8_two_rows  ? RowBuild{kHalf8x1r2, 2, r}
+                 : r.pick == Pick::q8_step1     ? RowBuild{kHalf8x1s1, 1, r}
+                                                : rb;
+        }
+        // A Q8_0 call of two columns or more takes the build the rows_columns rows give, the narrowest half build of 11 to 15 columns that holds it or the four-row build, each with the two-row build's bits.
+        // The four-row build is asked by its waves at four rows a wave: row_four_waves_per_cu a compute unit, or row_four_waves_narrow for 2- to 4-column int8 half-block builds.
         static constexpr Kernel kHalfWide[5] = {kHalf8x11, kHalf8x12, kHalf8x13, kHalf8x14, kHalf8x15};
-        if ((rb.kernel == kHalf8x16 || rb.kernel == kHalf8x16r4) && rows < 16) rb = {kHalfWide[std::max<size_t>(rows, 11) - 11], kQ8Twins.two_rows[2][4]};
+        if (rb.kernel == kKernels && build > 0 && rk.two[0][0] == kRows16x1) {
+            const uint32_t wpc = (form == 2 && build <= 2) ? dev_.profile.row_four_waves_narrow : dev_.profile.row_four_waves_per_cu;
+            const uint16_t flags = (form ? gpu_plan::kInt8 : 0) | (rows_a_cluster(dev_.caps, total, dev_.caps.subgroup_size, 4, wpc) == 4 ? gpu_plan::kFourRowOutputs : 0);
+            const Ruled r = ask(gpu_plan::Op::rows_columns, kColumnBuildRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, total, rows, flags});
+            if (r.pick == gpu_plan::Pick::q8_half_wide) rb = {kHalfWide[std::max<size_t>(rows, 11) - 11], kQ8Twins.two_rows[2][4], r};
+            if (r.pick == gpu_plan::Pick::q8_four_rows) rb = {rk.four[form][build], 4, r};
+        }
+        if (rb.kernel == kKernels) rb = {rk.two[form][build], rk.two_rows[form][build]};
         const size_t per = block_rows(rb.kernel, rb.rows, row_cluster(rk, nin), nin, total, &rb.rule);
         return {rb, per};
     }
@@ -7233,9 +7246,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         } else {
             // At a short input each wave holds its twin in one pass, so it walks four rows; a long input with few outputs gives each row a whole wave.
             if (rb.kernel == kRows16x1) {
-                const size_t units = dev_.caps.compute_units;
-                const uint16_t outputs = (c.total / 4 >= dev_.profile.row_walk_waves_per_cu * units ? gpu_plan::kManyOutputs : 0) | (c.total <= 8 * units ? gpu_plan::kFewOutputs : 0);
-                if (const Ruled r = ask(gpu_plan::Op::rows_place, kPlaceRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, c.total, 1, outputs}); r.id) {
+                if (const Ruled r = ask(gpu_plan::Op::rows_place, kPlaceRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, c.total, 1, outputs(c.total)}); r.id) {
                     const bool walk = r.pick == gpu_plan::Pick::q8_walk1;
                     rb.kernel = walk ? kRows16x1Walk1 : kRows16x1Single, rb.rule = r;
                     per = (walk ? 4 : 1) * rows_per_block_;
@@ -7278,17 +7289,24 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     }
     // The output rows a block of a one-column or dense row launch takes, R rows a cluster, where MXFP4's one-column 8-bit builds become the quad rows' builds and gpu_shape::kQuadLanes lanes a row by gpu_shape::quad_rows.
     size_t block_rows(Kernel& k, size_t R, unsigned cluster, size_t nin, size_t rows, Ruled* rule = nullptr) {
-        if ((k == kRowsMXFP48x1 || k == kRoutedMXFP48) && gpu_shape::quad_rows(cluster, nin / 32)) {
-            k = k == kRowsMXFP48x1 ? kQuadRowsMXFP48x1 : kQuadRoutedMXFP48;
-            return kThreads / gpu_shape::kQuadLanes;
+        // A dense one asks rows_place and a routed one routed_rows, whose mxfp4_quad rows hold the widths quad_rows takes at a 64-lane wave's 32-lane cluster.
+        if (k == kRowsMXFP48x1 || k == kRoutedMXFP48) {
+            const bool dense = k == kRowsMXFP48x1;
+            const gpu_plan::Call call{{kMXFP4T, kAnyT, kAnyT}, 1, nin, rows, 1, gpu_plan::kInt8};
+            if (const Ruled quad = dense ? ask(gpu_plan::Op::rows_place, kPlaceRows, call) : ask(gpu_plan::Op::routed_rows, kRoutedRows, call); quad.pick == gpu_plan::Pick::mxfp4_quad) {
+                k = dense ? kQuadRowsMXFP48x1 : kQuadRoutedMXFP48;
+                if (rule) *rule = quad;
+                return kThreads / gpu_shape::kQuadLanes;
+            }
         }
-        // A one-column 16-bit Q8_0 row of a width a walk build holds takes it at eight or four rows a wave where the call's `rows` still give each compute unit row_walk_waves_per_cu waves (kernels/int16.gpu, q8_0_walk).
-        if (const unsigned h = gpu_shape::walk_passes(dev_.caps.subgroup_size, nin); h && (k == kRows16x1 || k == kRouted16))
-            for (size_t walk = 8; walk >= 4; walk /= 2)
-                if (rows / walk >= size_t(dev_.profile.row_walk_waves_per_cu) * dev_.caps.compute_units) {
-                    k = k == kRows16x1 ? (h == 2 ? kRows16x1Walk2 : h == 3 ? kRows16x1Walk3 : kRows16x1Walk5) : (h == 2 ? kRouted16Walk2 : h == 3 ? kRouted16Walk3 : kRouted16Walk5);
-                    return walk * rows_per_block_;
-                }
+        // A one-column 16-bit Q8_0 row rows_place's q8_walk takes, or a routed one a walk build holds, walks eight rows a wave where `rows` still give each compute unit row_walk_waves_per_cu waves, else four (int16.gpu, q8_0_walk).
+        const size_t waves = size_t(dev_.profile.row_walk_waves_per_cu) * dev_.caps.compute_units;
+        const gpu_plan::Choice walk = k == kRows16x1 ? gpu_plan::plan(kPlaceRows, live_[(size_t)gpu_plan::Op::rows_place], {{kQ8T, kAnyT, kAnyT}, 1, nin, rows, 1, outputs(rows)}) : gpu_plan::Choice{};
+        if (const unsigned h = gpu_shape::walk_passes(dev_.caps.subgroup_size, nin); h && (walk.pick == gpu_plan::Pick::q8_walk || (k == kRouted16 && rows / 4 >= waves))) {
+            if (walk.pick == gpu_plan::Pick::q8_walk && rule) *rule = named(gpu_plan::Op::rows_place, walk);
+            k = k == kRows16x1 ? (h == 2 ? kRows16x1Walk2 : h == 3 ? kRows16x1Walk3 : kRows16x1Walk5) : (h == 2 ? kRouted16Walk2 : h == 3 ? kRouted16Walk3 : kRouted16Walk5);
+            return (rows / 8 >= waves ? 8 : 4) * rows_per_block_;
+        }
         // Q4_K's one-column 8-bit calls the regime table gives the in-place build take it at one row a lane set, kThreads / cluster rows a block (kernels/int16.gpu, k45_rows1).
         if (const Ruled place = k == kRowsQ4K8x1 ? ask(gpu_plan::Op::rows_place, kPlaceRows, {{kQ4KT, kAnyT, kAnyT}, 1, nin, rows}) : Ruled{}; place.pick == gpu_plan::Pick::q4_k_place) {
             k = kPlaceRowsQ4K8x1;
@@ -7297,26 +7315,28 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         }
         return R * rows_per_block_ * (dev_.caps.subgroup_size / cluster);
     }
-    // The build of a form and column count for a call of `total` rows: the four-row build once its waves give each compute unit row_four_waves_per_cu (or row_four_waves_narrow for 2- to 4-column int8 Q8_0 half-block builds), else the two-row one.
-    // A row keeps its lanes and order in every build, so the choice changes no bits; the sweep behind it is in docs/STATUS.md (ROCm many users).
-    RowBuild row_build(const TwinKernels& tk, int form, int build, size_t total) const {
-        const uint32_t wpc = (form == 2 && build <= 2) ? dev_.profile.row_four_waves_narrow : dev_.profile.row_four_waves_per_cu;
-        if (tk.four[form][build] != kKernels && rows_a_cluster(dev_.caps, total, dev_.caps.subgroup_size, 4, wpc) == 4) return {tk.four[form][build], 4};
-        return {tk.two[form][build], tk.two_rows[form][build]};
+    // A decode row's output flags (kernel_plan.hpp): many where at four a wave they give each compute unit row_walk_waves_per_cu waves, few at 8 a compute unit or less.
+    uint16_t outputs(size_t total) const {
+        const size_t units = dev_.caps.compute_units;
+        return (total / 4 >= dev_.profile.row_walk_waves_per_cu * units ? gpu_plan::kManyOutputs : 0) | (total <= 8 * units ? gpu_plan::kFewOutputs : 0);
     }
     void generic_kernels(bool on) override { generic_ = on, plan_rows(); }
     void relaxed_numerics(bool on) override { relaxed_ = on, plan_rows(); }
     // The plan's rows, a table an op (kernel_plan.hpp); a needed kernel is written as its id plus one, and each box's measurement is in docs/DEVICE-TUNING.md (Regime table).
-    static constexpr int kAnyT = gpu_plan::kAnyType, kF32T = (int)quant::GGML_TYPE_F32, kQ8T = (int)quant::GGML_TYPE_Q8_0, kQ4KT = (int)quant::GGML_TYPE_Q4_K, kQ6KT = (int)quant::GGML_TYPE_Q6_K;
-    // At 256 inputs one half-wave holds the down row's eight Q8_0 blocks.
+    static constexpr int kAnyT = gpu_plan::kAnyType, kF32T = (int)quant::GGML_TYPE_F32, kQ8T = (int)quant::GGML_TYPE_Q8_0, kQ4KT = (int)quant::GGML_TYPE_Q4_K, kQ6KT = (int)quant::GGML_TYPE_Q6_K, kMXFP4T = (int)quant::GGML_TYPE_MXFP4;
+    // At 256 inputs one half-wave holds the down row's eight Q8_0 blocks; MXFP4's 8-bit entries take four lanes a row where quad_rows holds their width, with k_rows' bits (kernels/int16.gpu, mxfp4_quad_rows).
     static constexpr gpu_plan::Row kRoutedRows[] = {
         {gpu_plan::Pick::q8_routed_short, {kQ8T, kAnyT, kAnyT}, {kRoutedQ8Short + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule | gpu_plan::kSetModule, 0, 0, {}, {256, 256}, {2048, 2048}},
+        {gpu_plan::Pick::mxfp4_quad, {kMXFP4T, kAnyT, kAnyT}, {kQuadRoutedMXFP48 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {512, 8192}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::mxfp4_quad_width},
     };
-    // One decode row: Q4_K's in-place 8-bit rows by the matrix's weights, then 16-bit Q8_0's walk of four rows a wave at a short input and its wave a row at a long one.
+    // One decode row: Q4_K's in-place 8-bit rows by the matrix's weights, then 16-bit Q8_0's walk of four rows a wave at a short input, its wave a row at a long one, and its walk builds of 2, 3 or 5 passes between.
+    // Last, MXFP4's 8-bit rows at four lanes a row where quad_rows holds their width, with k_rows' bits (kernels/int16.gpu, mxfp4_quad_rows).
     static constexpr gpu_plan::Row kPlaceRows[] = {
         {gpu_plan::Pick::q4_k_place, {kQ4KT, kAnyT, kAnyT}, {kPlaceRowsQ4K8x1 + 1}, 0, 0, 0, {}, {}, {}, {}, {0, gpu_plan::kPlaceValues}},
         {gpu_plan::Pick::q8_walk1, {kQ8T, kAnyT, kAnyT}, {kRows16x1Walk1 + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8 | gpu_plan::kManyOutputs, gpu_plan::kManyOutputs, {}, {0, 512}},
         {gpu_plan::Pick::q8_row_wave, {kQ8T, kAnyT, kAnyT}, {kRows16x1Single + 1}, gpu_plan::kWave64 | gpu_plan::kDotModule, gpu_plan::kInt8 | gpu_plan::kFewOutputs, gpu_plan::kFewOutputs, {}, {4096, ~0ull}},
+        {gpu_plan::Pick::q8_walk, {kQ8T, kAnyT, kAnyT}, {kRows16x1Walk2 + 1, kRows16x1Walk3 + 1, kRows16x1Walk5 + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kManyOutputs, gpu_plan::kManyOutputs, {}, {513, 2560}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_walk_width},
+        {gpu_plan::Pick::mxfp4_quad, {kMXFP4T, kAnyT, kAnyT}, {kQuadRowsMXFP48x1 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {512, 8192}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::mxfp4_quad_width},
     };
     // F32's 2048-wide staged rows in the boxes where they beat exact_rows, the band between them losing up to 24%, then BF16's staged rows from a whole block's outputs, or below it at that width.
     static constexpr gpu_plan::Row kStagedRows[] = {
@@ -7395,9 +7415,20 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kColumnRows[] = {
         {gpu_plan::Pick::columns_wide, {kQ8T, kAnyT, kAnyT}, {kHalf8x16y + 1, kHalf8x16yr4 + 1}, 0, 0, 0, {}, {}, {}, {kColumns + 1, ~0ull}},
     };
-    // One row's BF16 projections of a shared input in one launch (matmul_group).
+    // One row's BF16 projections of a shared input in one launch (matmul_group), then up to three exact projections of F32, BF16 or F16 past one row on the type's column builds, as kExactColRows takes one.
     static constexpr gpu_plan::Row kDenseGroupRows[] = {
         {gpu_plan::Pick::group_bf16, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kMatmulGroupBF16 + 1}, 0, 0, 0, {1, 1}},
+        {gpu_plan::Pick::column_builds, {kF32T, kAnyT, kAnyT}, {kColsF32 + 1, kColsF32Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}},
+        {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kColsBF16 + 1, kColsBF16Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}},
+        {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_F16, kAnyT, kAnyT}, {kColsF16 + 1, kColsF16Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}},
+    };
+    // An exact product's rows on its type's column builds, a row a type: the few- or many-row build by the call's rows (exact_columns), from two rows up to exact_cols_upto, units below 2^31 (kernels/f32.gpu, exact_cols).
+    // F8_E4M3's builds are in CUDA's module alone, and its group never takes them, as a scaled weight stays out of project_group's launch.
+    static constexpr gpu_plan::Row kExactColRows[] = {
+        {gpu_plan::Pick::column_builds, {kF32T, kAnyT, kAnyT}, {kColsF32 + 1, kColsF32Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}},
+        {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_BF16, kAnyT, kAnyT}, {kColsBF16 + 1, kColsBF16Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}},
+        {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_F16, kAnyT, kAnyT}, {kColsF16 + 1, kColsF16Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}},
+        {gpu_plan::Pick::column_builds, {(int)quant::GGML_TYPE_F8_E4M3, kAnyT, kAnyT}, {kColsF8 + 1, kColsF8Many + 1}, 0, gpu_plan::kColumnsUpto, gpu_plan::kColumnsUpto, {2, ~0ull}, {0, (1ull << 31) - 1}},
     };
     // The rows --numerics relaxed adds, each another order of the family's sums held to its budget (docs/PRECISION.md, 9b): attention's lanes in the _wide builds, and the wide prompt tile standing in for a 16-bit tile the module lacks.
     static constexpr gpu_plan::Row kLaneRows[] = {
@@ -7433,6 +7464,30 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         {gpu_plan::Pick::vec_phased, {kAnyT, kAnyT, kAnyT}, {kSparseVec256Phased + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {256, 256}, {1, kThreads}, {1, 1}},
         {gpu_plan::Pick::vec_g4, {kAnyT, kAnyT, kAnyT}, {kSparseVecG4 + 1, kSparseVec256G4 + 1}, 0, 0, 0, {}, {128, 256}, {}, {4, 4}},
     };
+    // A one-column int8 Q8_0 half-block row by its spans of half a wave's blocks: the held builds of 2 to kHeldSpans spans (kHeldSpans32 on a 32-lane wave), then a 64-lane wave's halves as two rows up to 16 blocks.
+    static constexpr gpu_plan::Row kHalfRows[] = {
+        {gpu_plan::Pick::q8_held, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2 + 1, kHalf8x1h3 + 1, kHalf8x1h4 + 1, kHalf8x1h5 + 1, kHalf8x1h6 + 1, kHalf8x1h7 + 1, kHalf8x1h8 + 1, kHalf8x1h9 + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {1025, kHeldSpans * 1024}},
+        {gpu_plan::Pick::q8_held, {kQ8T, kAnyT, kAnyT}, {kHalf8x1h2 + 1, kHalf8x1h3 + 1, kHalf8x1h4 + 1, kHalf8x1h5 + 1}, gpu_plan::kWave32, gpu_plan::kInt8, gpu_plan::kInt8, {}, {513, kHeldSpans32 * 512}},
+        {gpu_plan::Pick::q8_paired, {kQ8T, kAnyT, kAnyT}, {kHalf8x1p + 1}, gpu_plan::kWave64, gpu_plan::kInt8, gpu_plan::kInt8, {}, {0, 512}},
+    };
+    // The same row's stepped builds: two rows a wave from the profile's output count, a step at a time under a wave's blocks and four from q8_decode_four_steps_from blocks, then one row a wave a step at a time.
+    // Two rows a wave of the plain build are reached only on a 32-lane wave, as the held builds take its widths on 64; a 32-lane row comes first, as its widths are the narrower.
+    static constexpr gpu_plan::Row kStepRows[] = {
+        {gpu_plan::Pick::q8_two_step1, {kQ8T, kAnyT, kAnyT}, {kHalf8x1r2s1 + 1}, gpu_plan::kWave32, gpu_plan::kInt8 | gpu_plan::kTwoRowOutputs, gpu_plan::kInt8 | gpu_plan::kTwoRowOutputs, {}, {0, 1023}},
+        {gpu_plan::Pick::q8_two_step1, {kQ8T, kAnyT, kAnyT}, {kHalf8x1r2s1 + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kTwoRowOutputs, gpu_plan::kInt8 | gpu_plan::kTwoRowOutputs, {}, {0, 2047}},
+        {gpu_plan::Pick::q8_two_step4, {kQ8T, kAnyT, kAnyT}, {kHalf8x1r2s4 + 1}, 0, gpu_plan::kInt8 | gpu_plan::kTwoRowOutputs | gpu_plan::kFourStepRow, gpu_plan::kInt8 | gpu_plan::kTwoRowOutputs | gpu_plan::kFourStepRow},
+        {gpu_plan::Pick::q8_two_rows, {kQ8T, kAnyT, kAnyT}, {kHalf8x1r2 + 1}, gpu_plan::kWave32, gpu_plan::kInt8 | gpu_plan::kTwoRowOutputs, gpu_plan::kInt8 | gpu_plan::kTwoRowOutputs},
+        {gpu_plan::Pick::q8_step1, {kQ8T, kAnyT, kAnyT}, {kHalf8x1s1 + 1}, gpu_plan::kWave32, gpu_plan::kInt8 | gpu_plan::kTwoRowOutputs, gpu_plan::kInt8, {}, {0, 1023}},
+        {gpu_plan::Pick::q8_step1, {kQ8T, kAnyT, kAnyT}, {kHalf8x1s1 + 1}, gpu_plan::kWave64, gpu_plan::kInt8 | gpu_plan::kTwoRowOutputs, gpu_plan::kInt8, {}, {0, 2047}},
+    };
+    // A Q8_0 call of 2 to 16 columns, past 16 the chunked build's form: the half form's builds of 11 to 15 columns at 9 to 15, then each form's four-row build where kFourRowOutputs.
+    // A half build of 9 or 10 columns would issue its last group's twin loads one at a time, so those take the 11-column build (docs/src/backends-gpu.md).
+    static constexpr gpu_plan::Row kColumnBuildRows[] = {
+        {gpu_plan::Pick::q8_half_wide, {kQ8T, kAnyT, kAnyT}, {kHalf8x11 + 1, kHalf8x12 + 1, kHalf8x13 + 1, kHalf8x14 + 1, kHalf8x15 + 1}, 0, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {9, 15}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+        {gpu_plan::Pick::q8_four_rows, {kQ8T, kAnyT, kAnyT}, {kHalf8x2r4 + 1, kHalf8x4r4 + 1, kHalf8x8r4 + 1, kHalf8x16r4 + 1}, 0, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, {}, {}, {}, {2, ~0ull}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_half_blocks},
+        {gpu_plan::Pick::q8_four_rows, {kQ8T, kAnyT, kAnyT}, {kRows8x2r4 + 1, kRows8x4r4 + 1, kRows8x8r4 + 1}, 0, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, {}, {}, {}, {2, 8}, {}, {}, gpu_plan::Tier::bits, gpu_plan::q8_odd_blocks},
+        {gpu_plan::Pick::q8_four_rows, {kQ8T, kAnyT, kAnyT}, {kRows16x2r4 + 1, kRows16x4r4 + 1, kRows16x8r4 + 1}, 0, gpu_plan::kInt8 | gpu_plan::kFourRowOutputs, gpu_plan::kFourRowOutputs, {}, {}, {}, {2, 8}},
+    };
     // One table with its op, which a table must be sound to be (gpu_plan::sound).
     template <const auto& Rows, class F>
     static void table(gpu_plan::Op op, F& f) {
@@ -7448,6 +7503,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kIndexScoreRows>(gpu_plan::Op::index_scores, f), table<kColumnRows>(gpu_plan::Op::dense_columns, f), table<kDenseGroupRows>(gpu_plan::Op::dense_group, f), table<kLaneRows>(gpu_plan::Op::attention_lanes, f);
         table<kStandInRows>(gpu_plan::Op::prompt_stand_in, f), table<kRoutedRows>(gpu_plan::Op::routed_rows, f), table<kKvScoreRows>(gpu_plan::Op::kv_scores, f);
         table<kSparseRows>(gpu_plan::Op::sparse_rows, f), table<kSparseValueRows>(gpu_plan::Op::sparse_values, f), table<kSparseVecRows>(gpu_plan::Op::sparse_vec, f);
+        table<kHalfRows>(gpu_plan::Op::rows_half, f), table<kStepRows>(gpu_plan::Op::rows_steps, f), table<kColumnBuildRows>(gpu_plan::Op::rows_columns, f), table<kExactColRows>(gpu_plan::Op::exact_columns, f);
     }
     // Each table's live rows, a bit each, among those whose modules, wave size, profile and kernels this backend has: the rows of the family's bits unless --kernels generic, and the rows of another order under --numerics relaxed.
     // A repack row is live only where a live row of another table reads the layout it writes, so no load writes a layout nothing reads.
@@ -8012,7 +8068,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         // A walk launches its takers before the held build's blocks.
         const Kernel k = t.takes ? push_->walk : push_->kernel;
         if (t.takes) op.gx += t.takers;
-        op.f = kernels_[k];
+        // The pushing build is no row's launch.
+        op.f = kernels_[k], op.rule = 0;
         op.name = kKernelNames[k];
         ++launched_[k];
         push_.reset();

@@ -23,7 +23,7 @@ op | hyper_join | Hyper-connection mix that also adds the block before it | rows
 op | select_kv | Picking the best-scored key blocks for indexed attention | rows=input rows, nin=key groups
 op | index_scores | Scoring cached positions for indexed attention | rows=input rows, nin=key width
 op | dense_columns | Q8_0 matrix product of many input rows | cols=input rows
-op | dense_group | Up to three matrices that read the same input | rows=input rows
+op | dense_group | Up to three matrices that read the same input | rows=input rows, nin=input width
 op | attention_lanes | Decode attention with relative positions |
 op | prompt_stand_in | Prompt rows of BF16 weights |
 op | routed_rows | Expert product of generated rows | rows=picked experts, nin=input width, nout=output width
@@ -31,6 +31,10 @@ op | kv_scores | Scoring key groups for indexed attention's pick | rows=input ro
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_vec | Sparse decode attention, one row a block of heads | rows=input rows, nin=head width, nout=selected tokens a split, cols=heads a block
+op | rows_half | Q8_0 matrix product of one decode row at --dtype int8, builds by the row's spans of blocks | nin=input width, nout=output width
+op | rows_steps | Q8_0 matrix product of one decode row at --dtype int8, builds by their steps | nin=input width, nout=output width
+op | rows_columns | Q8_0 matrix product of 2 to 16 decode rows, builds by the rows and outputs | nin=input width, nout=output width, cols=input rows
+op | exact_columns | Matrix product of exact (unquantized) weights, several rows that skip the prompt tile | rows=input rows, nin=input width
 
 pick | q4_k_place | decodes the file's rows where they lie
 pick | q8_walk1 | four output rows a wave, each read in one pass
@@ -78,12 +82,27 @@ pick | vec_g4_phased | 4 heads a block that share keys, a thread a selected toke
 pick | vec_g2_phased | 2 heads a block that share keys, a thread a selected token
 pick | vec_phased | one head a block, a thread a selected token
 pick | vec_g4 | 4 heads a block that share keys
+pick | q8_walk | four or eight output rows a wave, each read in 2, 3 or 5 passes
+pick | q8_held | one output row a wave, every load of its 2 to 9 spans of blocks issued at once
+pick | q8_paired | the two halves of a 64-lane wave each give one output row
+pick | q8_two_step1 | two output rows a wave, a block at a time
+pick | q8_two_step4 | two output rows a wave, four blocks ahead
+pick | q8_two_rows | two output rows a wave
+pick | q8_step1 | one output row a wave, a block at a time
+pick | q8_half_wide | the narrowest build of 11 to 15 rows that holds the call
+pick | q8_four_rows | four output rows a wave, each twin load serving all four
+pick | mxfp4_quad | four lanes an output row, the input staged in shared memory
+pick | column_builds | each weight read once for every row, the few-row or the many-row build by the rows
 
 rule | hc_grid | a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column |
 rule | hc_join_grid | a low rank in whole blocks of 32, the width's up blocks fit the grid of one column and the width is a multiple of 256 |
 rule | lt8_whole | whole groups of 8 rows and a width that is a multiple of 1024 |
 rule | route_copy_rows | a router of 256 experts or a one-row gate |
 rule | down_blocks | outputs in whole blocks of 64 |
+rule | q8_walk_width | a width the walk builds read in 2, 3 or 5 passes |
+rule | q8_half_blocks | an even count of blocks, which the half-block builds take at --dtype int8 |
+rule | q8_odd_blocks | an odd count of blocks, which the 8-bit builds take at --dtype int8 |
+rule | mxfp4_quad_width | at least 16 blocks, a multiple of four, and at most 8192 values |
 flag | kInt8 | at --dtype int8 |
 flag | kTypedShared | a shared expert of the experts' own type |
 flag | kInject | the mix has an inject matrix |
@@ -93,6 +112,10 @@ flag | kFewOutputs | at most 8 outputs for each of the card's compute units |
 flag | kFills | the op's first bound in the device profile holds: the work fills the card, or sparse_vec's phased builds are on |
 flag | kLong | past the op's second bound in the device profile: at least select_wide_from key groups (5120 on an MI50) |
 flag | kStandInReach | a prompt as long as the card's stand-in tile needs (32 rows on an MI50) |
+flag | kTwoRowOutputs | at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50) |
+flag | kFourStepRow | a row of at least the profile's q8_decode_four_steps_from blocks (256) |
+flag | kColumnsUpto | at most the profile's exact_cols_upto input rows (4 on an MI50) |
+flag | kFourRowOutputs | outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows) |
 
 family | Matrix product, exact | one input row, the weights decoded exactly and summed in F32 | llmx_matmul_<t>
 family | Matrix product, exact | several input rows, the same sums | llmx_matmul_rows_<t>
@@ -138,15 +161,10 @@ form | Matrix products | up to three F32 matrices that read one row | llmx_matmu
 form | Matrix products | an F32 matrix of a normed row, norm and product in one launch | llmx_matmul_normed_f32
 form | Matrix products | F32 prompt rows whose input is a gated mix, formed as it is loaded | llmx_f32_tile_mix
 form | Matrix products | BF16 rows at --dtype bf16 on the tensor cores, by input rows | llmx_bf16_cols1{,_half} llmx_bf16_cols{2,4}{,_wide}
-form | Matrix products | one input row of Q8_0 at --dtype int8, by the matrix's width: narrow rows two a wave (1p), rows under two spans in single steps (s1), many output rows two a wave (r2) | llmx_q8_0_half8_1{p,r2,s1,r2s1,r2s4}
-form | Matrix products | one input row of Q8_0 at --dtype int8, 2 to 9 spans of blocks wide, every load issued at once | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}
 form | Matrix products | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}
 form | Matrix products | the same for two calls, or a list of up to four, in one launch | llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,list}
-form | Matrix products | 9 to 15 input rows of Q8_0 at --dtype int8; 9 and 10 take the 11-row build | llmx_q8_0_half8_{11,12,13,14,15}
-form | Matrix products | one input row of Q8_0 at 16 bits whose width takes 2, 3 or 5 passes, on calls with many output rows | llmx_q8_0_rows16_1_walk{2,3,5}
 form | Matrix products | two calls of one input row of 16-bit Q8_0 in one launch | llmx_q8_0_rows16_1_pair llmx_q8_0_rows16_1_walk{2,3,5}_pair
 form | Matrix products | one input row of Q8_0 whose result also goes through a ring convolution | llmx_q8_0_rows{16,8}_1_conv
-form | Matrix products | one input row of MXFP4, narrow rows four a wave, dense or through experts | llmx_mxfp4_quad_rows8_1 llmx_mxfp4_quad_routed8
 base | Rotary positions | norm and rotary position of heads, with the variants a model's rope needs | llmx_norm_rope llmx_norm_rope_streams llmx_norm_rope_form
 form | Rotary positions | the same with the write into the cache, in one launch | llmx_norm_rope_kv llmx_norm_rope_kv_aux
 base | KV cache | writes keys and values into the cache in its type; pools and packs the index rows beside them | llmx_kv_write llmx_pool_write llmx_compress_pool llmx_model_format_qdq

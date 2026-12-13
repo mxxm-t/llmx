@@ -76,7 +76,7 @@ struct DeviceProfile {
     // Waves per compute unit a decode row call must launch at four rows a cluster before it takes four (rows_a_cluster).
     // ROCm's two- to sixteen-column builds take it as is (with narrow int8 half-block builds taking row_four_waves_narrow), Vulkan's one-column builds times their kernel's class (docs/VULKAN.md, Kernels).
     uint32_t row_four_waves_per_cu = 8;
-    // Waves per compute unit a 2- to 4-column int8 Q8_0 half-block decode call must launch at four rows before row_build takes four (docs/src/backends-device_profile.md).
+    // Waves per compute unit a 2- to 4-column int8 Q8_0 half-block decode call must launch at four rows before the rows_columns rows take four (docs/src/backends-device_profile.md).
     uint32_t row_four_waves_narrow = 8;
     // Waves per compute unit a one-column 16-bit Q8_0 call must keep at eight or four rows a wave before ROCm takes its walk build (kernels/int16.gpu, q8_0_walk); 32 was where the walk stopped winning at Inkling-2-Mini's expert shapes on an MI50.
     uint32_t row_walk_waves_per_cu = 32;
@@ -285,7 +285,7 @@ inline uint32_t tile_rows_for(const DeviceCaps& caps, const DeviceProfile& profi
 }
 
 // Rows a cluster of `lanes` lanes takes in a row call of `rows` output rows: the most of 4, 2 and 1, up to the kernel's `cap`, whose clusters still give each compute unit `waves_per_cu` subgroups.
-// The count divides by the rows first and then scales by the lanes, so a cluster of a whole subgroup at four rows is ROCm's row_build test exactly.
+// The count divides by the rows first and then scales by the lanes, so a cluster of a whole subgroup at four rows is ROCm's four-row test (rows_build, kFourRowOutputs) exactly.
 inline uint32_t rows_a_cluster(const DeviceCaps& caps, size_t rows, uint32_t lanes, uint32_t cap, uint32_t waves_per_cu) {
     for (uint32_t r = 4; r > 1; r /= 2)
         if (r <= cap && rows / r * lanes / std::max(1u, caps.subgroup_size) >= size_t(waves_per_cu) * caps.compute_units) return r;

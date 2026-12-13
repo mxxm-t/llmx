@@ -4518,7 +4518,9 @@ void hc_fallback() {
     for (const auto& [k, n] : record.launches) got += " " + k + " x" + std::to_string(n);
     for (const auto& [k, n] : record.fallbacks) got += " fallback " + k + " x" + std::to_string(n);
     require(!launched.count("llmx_hc_mix_q8c") && !launched.count("llmx_hc_mix8"), "hyper mix fallback: a grid past the resident blocks runs the chain");
-    require(record.launches.empty() && record.fallbacks == std::map<std::string, size_t>{{"hc_resident", 2}}, "hyper mix fallback: the record counts each fallback under its kind and no row, got" + (got.empty() ? std::string(" none") : got));
+    bool hyper_row = false;
+    for (const auto& [k, n] : record.launches) hyper_row |= k.rfind("hyper_", 0) == 0;
+    require(!hyper_row && record.fallbacks == std::map<std::string, size_t>{{"hc_resident", 2}}, "hyper mix fallback: the record counts each fallback under its kind and no hyper row, got" + (got.empty() ? std::string(" none") : got));
     std::cout << "backend-rocm: a hyper mix past the resident blocks runs the chain and the record counts the hc_resident fallback\n";
 }
 

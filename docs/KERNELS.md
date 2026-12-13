@@ -74,6 +74,8 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_q4_k_place8_1` | decodes the file's rows where they lie | Q4_K weights, matrix values up to 50331648 | exact | all |
 | `llmx_q8_0_rows16_1_walk1` | four output rows a wave, each read in one pass | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), input width up to 512 | exact | gfx906 |
 | `llmx_q8_0_rows16_1_single` | a whole wave for each output row | Q8_0 weights, not at --dtype int8, at most 8 outputs for each of the card's compute units, input width from 4096 | exact | gfx906 |
+| `llmx_q8_0_rows16_1_walk2`<br>`llmx_q8_0_rows16_1_walk3`<br>`llmx_q8_0_rows16_1_walk5` | four or eight output rows a wave, each read in 2, 3 or 5 passes | Q8_0 weights, not at --dtype int8, enough outputs to fill the card (7680 on a 60-unit MI50), input width 513 to 2560, a width the walk builds read in 2, 3 or 5 passes | exact | AMD gfx9 |
+| `llmx_mxfp4_quad_rows8_1` | four lanes an output row, the input staged in shared memory | MXFP4 weights, at --dtype int8, input width 512 to 8192, at least 16 blocks, a multiple of four, and at most 8192 values | exact | AMD gfx9 |
 
 ### Matrix product of exact (unquantized) weights, several rows (`rows_staged`)
 
@@ -171,6 +173,9 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_matmul_group_bf16` | all the matrices in one launch | BF16 weights, input rows 1 | exact | all |
+| `llmx_matmul_cols_few_f32`<br>`llmx_matmul_cols_many_f32` | each weight read once for every row, the few-row or the many-row build by the rows | F32 weights, at most the profile's exact_cols_upto input rows (4 on an MI50), input rows from 2, input width up to 2147483647 | exact | all |
+| `llmx_matmul_cols_few_bf16`<br>`llmx_matmul_cols_many_bf16` | each weight read once for every row, the few-row or the many-row build by the rows | BF16 weights, at most the profile's exact_cols_upto input rows (4 on an MI50), input rows from 2, input width up to 2147483647 | exact | all |
+| `llmx_matmul_cols_few_f16`<br>`llmx_matmul_cols_many_f16` | each weight read once for every row, the few-row or the many-row build by the rows | F16 weights, at most the profile's exact_cols_upto input rows (4 on an MI50), input rows from 2, input width up to 2147483647 | exact | all |
 
 ### Decode attention with relative positions (`attention_lanes`)
 
@@ -189,6 +194,42 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_q8_0_routed16_short` | each half of a wave gives one output row | Q8_0 weights, input width 256, output width 2048 | exact | gfx906 |
+| `llmx_mxfp4_quad_routed8` | four lanes an output row, the input staged in shared memory | MXFP4 weights, at --dtype int8, input width 512 to 8192, at least 16 blocks, a multiple of four, and at most 8192 values | exact | AMD gfx9 |
+
+### Q8_0 matrix product of one decode row at --dtype int8, builds by the row's spans of blocks (`rows_half`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_q8_0_half8_1h2`<br>`llmx_q8_0_half8_1h3`<br>`llmx_q8_0_half8_1h4`<br>`llmx_q8_0_half8_1h5`<br>`llmx_q8_0_half8_1h6`<br>`llmx_q8_0_half8_1h7`<br>`llmx_q8_0_half8_1h8`<br>`llmx_q8_0_half8_1h9` | one output row a wave, every load of its 2 to 9 spans of blocks issued at once | Q8_0 weights, at --dtype int8, input width 1025 to 9216 | exact | AMD gfx9 |
+| `llmx_q8_0_half8_1h2`<br>`llmx_q8_0_half8_1h3`<br>`llmx_q8_0_half8_1h4`<br>`llmx_q8_0_half8_1h5` | one output row a wave, every load of its 2 to 9 spans of blocks issued at once | Q8_0 weights, at --dtype int8, input width 513 to 2560 | exact | all |
+| `llmx_q8_0_half8_1p` | the two halves of a 64-lane wave each give one output row | Q8_0 weights, at --dtype int8, input width up to 512 | exact | AMD gfx9 |
+
+### Q8_0 matrix product of one decode row at --dtype int8, builds by their steps (`rows_steps`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_q8_0_half8_1r2s1` | two output rows a wave, a block at a time | Q8_0 weights, at --dtype int8, at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50), input width up to 1023<br>or Q8_0 weights, at --dtype int8, at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50), input width up to 2047 | exact | all |
+| `llmx_q8_0_half8_1r2s4` | two output rows a wave, four blocks ahead | Q8_0 weights, at --dtype int8, at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50), a row of at least the profile's q8_decode_four_steps_from blocks (256) | exact | all |
+| `llmx_q8_0_half8_1r2` | two output rows a wave | Q8_0 weights, at --dtype int8, at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50) | exact | all |
+| `llmx_q8_0_half8_1s1` | one output row a wave, a block at a time | Q8_0 weights, at --dtype int8, not at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50), input width up to 1023<br>or Q8_0 weights, at --dtype int8, not at least the profile's q8_decode_two_rows_from outputs (4096 on an MI50), input width up to 2047 | exact | all |
+
+### Q8_0 matrix product of 2 to 16 decode rows, builds by the rows and outputs (`rows_columns`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_q8_0_half8_11`<br>`llmx_q8_0_half8_12`<br>`llmx_q8_0_half8_13`<br>`llmx_q8_0_half8_14`<br>`llmx_q8_0_half8_15` | the narrowest build of 11 to 15 rows that holds the call | Q8_0 weights, at --dtype int8, input rows 9 to 15, an even count of blocks, which the half-block builds take at --dtype int8 | exact | all |
+| `llmx_q8_0_half8_2_r4`<br>`llmx_q8_0_half8_4_r4`<br>`llmx_q8_0_half8_8_r4`<br>`llmx_q8_0_half8_16_r4` | four output rows a wave, each twin load serving all four | Q8_0 weights, at --dtype int8, outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows), input rows from 2, an even count of blocks, which the half-block builds take at --dtype int8 | exact | all |
+| `llmx_q8_0_rows8_2_r4`<br>`llmx_q8_0_rows8_4_r4`<br>`llmx_q8_0_rows8_8_r4` | four output rows a wave, each twin load serving all four | Q8_0 weights, at --dtype int8, outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows), input rows 2 to 8, an odd count of blocks, which the 8-bit builds take at --dtype int8 | exact | all |
+| `llmx_q8_0_rows16_2_r4`<br>`llmx_q8_0_rows16_4_r4`<br>`llmx_q8_0_rows16_8_r4` | four output rows a wave, each twin load serving all four | Q8_0 weights, not at --dtype int8, outputs that at four a wave give each compute unit the profile's row_four_waves_per_cu waves (row_four_waves_narrow at 2 to 4 half-block rows), input rows 2 to 8 | exact | all |
+
+### Matrix product of exact (unquantized) weights, several rows that skip the prompt tile (`exact_columns`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_matmul_cols_few_f32`<br>`llmx_matmul_cols_many_f32` | each weight read once for every row, the few-row or the many-row build by the rows | F32 weights, at most the profile's exact_cols_upto input rows (4 on an MI50), input rows from 2, input width up to 2147483647 | exact | all |
+| `llmx_matmul_cols_few_bf16`<br>`llmx_matmul_cols_many_bf16` | each weight read once for every row, the few-row or the many-row build by the rows | BF16 weights, at most the profile's exact_cols_upto input rows (4 on an MI50), input rows from 2, input width up to 2147483647 | exact | all |
+| `llmx_matmul_cols_few_f16`<br>`llmx_matmul_cols_many_f16` | each weight read once for every row, the few-row or the many-row build by the rows | F16 weights, at most the profile's exact_cols_upto input rows (4 on an MI50), input rows from 2, input width up to 2147483647 | exact | all |
+| `llmx_matmul_cols_few_f8_e4m3`<br>`llmx_matmul_cols_many_f8_e4m3` | each weight read once for every row, the few-row or the many-row build by the rows | F8_E4M3 weights, at most the profile's exact_cols_upto input rows (4 on an MI50), input rows from 2, input width up to 2147483647 | exact | NVIDIA |
 
 ### Scoring key groups for indexed attention's pick (`kv_scores`)
 
@@ -341,15 +382,10 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_matmul_normed_f32` | build | an F32 matrix of a normed row, norm and product in one launch | all |
 | `llmx_f32_tile_mix` | build | F32 prompt rows whose input is a gated mix, formed as it is loaded | all |
 | `llmx_bf16_cols1{,_half}`<br>`llmx_bf16_cols{2,4}{,_wide}` | build | BF16 rows at --dtype bf16 on the tensor cores, by input rows | NVIDIA from sm_80 |
-| `llmx_q8_0_half8_1{p,r2,s1,r2s1,r2s4}` | build | one input row of Q8_0 at --dtype int8, by the matrix's width: narrow rows two a wave (1p), rows under two spans in single steps (s1), many output rows two a wave (r2) | all |
-| `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}` | build | one input row of Q8_0 at --dtype int8, 2 to 9 spans of blocks wide, every load issued at once | all |
 | `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}{p,w}` | build | the same, sending the result to the other cards of a tensor group (p) or taking their sum as well (w) | all |
 | `llmx_q8_0_half8_1h{2,3,4,5,6,7,8,9}_{pair,list}` | build | the same for two calls, or a list of up to four, in one launch | all |
-| `llmx_q8_0_half8_{11,12,13,14,15}` | build | 9 to 15 input rows of Q8_0 at --dtype int8; 9 and 10 take the 11-row build | all |
-| `llmx_q8_0_rows16_1_walk{2,3,5}` | build | one input row of Q8_0 at 16 bits whose width takes 2, 3 or 5 passes, on calls with many output rows | all |
 | `llmx_q8_0_rows16_1_pair`<br>`llmx_q8_0_rows16_1_walk{2,3,5}_pair` | build | two calls of one input row of 16-bit Q8_0 in one launch | all |
 | `llmx_q8_0_rows{16,8}_1_conv` | build | one input row of Q8_0 whose result also goes through a ring convolution | all |
-| `llmx_mxfp4_quad_rows8_1`<br>`llmx_mxfp4_quad_routed8` | build | one input row of MXFP4, narrow rows four a wave, dense or through experts | all |
 
 ### Rotary positions
 

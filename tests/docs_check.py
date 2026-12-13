@@ -30,7 +30,7 @@ import kernel_guide
 import release_notes
 import speed_matrix
 
-CHECKS = ("link", "path", "line-pin", "name", "command", "usage", "test-name", "src-page", "section", "comment", "readme", "changelog", "matrix", "private", "kernel-guide")
+CHECKS = ("link", "path", "line-pin", "name", "command", "usage", "test-name", "src-page", "section", "comment", "readme", "changelog", "matrix", "private", "kernel-guide", "paragraph")
 CHANGELOG = "CHANGELOG.md"
 
 
@@ -1104,6 +1104,7 @@ def all_findings(tree, digests):
     found = {}
     for check in (reference_findings, usage_findings, test_name_findings, src_page_findings, readme_findings, changelog_findings, matrix_findings, private_findings, kernel_guide_findings):
         found.update(check(tree))
+    found.update(paragraph_findings(tree))
     found.update(comment_findings(tree, digests))
     return found
 
@@ -1214,6 +1215,35 @@ def comment_allowance(text):
 
 
 # ----------------------------------------------------------------------------------------------------------------------
+# Paragraphs: the guide and the references are read in short paragraphs; what a paragraph loses goes to the doc that owns the topic.
+
+PARAGRAPH_DOCS = ("docs/USAGE.md", "docs/CLI.md", "docs/API.md")
+PARAGRAPH_SENTENCES = 6
+PARAGRAPH_LINE = 400
+PARAGRAPH_PLANT = "\n## Planted wall\n\nOne. Two. Three. Four. Five. Six. Seven.\n\n## Planted line\n\n" + "word " * 90 + "ends.\n\n## Planted short\n\nOne. Two. Three. Four. Five. Six.\n"
+
+
+def paragraph_findings(tree):
+    """Each paragraph or list item of PARAGRAPH_DOCS of more than PARAGRAPH_SENTENCES sentences or with a line longer than PARAGRAPH_LINE, named by its heading; tables and code are not read."""
+    found = Findings()
+    for doc in PARAGRAPH_DOCS:
+        head, lines, heads = "top", [], {}
+        for n, line, _, fence in doc_lines(doc, tree.texts.get(doc, "")):
+            m = re.match(r"#{1,6}\s+(.*?)\s*$", line)
+            head = m.group(1) if m and not fence else head
+            heads[n] = head
+            if not fence:
+                lines.append((n, line))
+        for n, (text, off) in sorted(blocks(lines).items()):
+            if off or text.lstrip().startswith(("|", "#")):
+                continue
+            k, longest = sentences(text.split("\n")), max(map(len, text.split("\n")))
+            if k > PARAGRAPH_SENTENCES or longest > PARAGRAPH_LINE:
+                found.add("paragraph", doc, heads[n], n, "%d sentences, longest line %d characters; keep a short paragraph and move the rest to the doc that owns it" % (k, longest))
+    return found
+
+
+# ----------------------------------------------------------------------------------------------------------------------
 # Planted faults, then the tree.
 
 def plant_texts(texts, plants):
@@ -1317,12 +1347,15 @@ def self_test(tree, found, listed):
             ("a comment naming a doc that does not exist", ("path", "src/core/utf8.hpp", "docs/PLANTED.md")),
             ("a qualified name whose member only a string holds", ("name", "docs/ARCHITECTURE.md", "PlantedHolder::planted_member"))]),
         (usage_findings, planted(tree, [(USAGE, "`--seed` is a decimal", "| Flag | Meaning | Default |\n|---|---|---|\n| `--planted-flag N` | a flag generate does not take | 1 |\n\n"),
-                                        (USAGE, "| `--iters N`     |", "| `--size N` | matrix width | 2048 |\n")]), [
+                                        (USAGE, "This is the command `tests/perf.py` uses", "| Flag | Meaning | Default |\n|---|---|---|\n| `--size N` | matrix width | 2048 |\n\n")]), [
             ("a wrong flag in CLI.md", ("usage", USAGE, "generate --planted-flag")),
             ("a wrong default in CLI.md", ("usage", USAGE, "bench --size default"))]),
         (src_page_findings, planted(tree, [("docs/src/core-planted.md", None, "# `src/core/planted.hpp` - nothing\n")]), [
             ("a page for a file that does not exist", ("src-page", "docs/src/core-planted.md", "src/core/planted.hpp"))]),
         (comment_findings, walls, [("a comment of four sentences", ("comment", "src/core/utf8.hpp", "wall"))]),
+        (paragraph_findings, planted(tree, [("docs/API.md", None, PARAGRAPH_PLANT)]), [
+            ("a paragraph of seven sentences", ("paragraph", "docs/API.md", "Planted wall")),
+            ("a line over 400 characters", ("paragraph", "docs/API.md", "Planted line"))]),
         (test_name_findings, removed, [
             ("a removed CTest docs/TESTS.md opens a line with", ("test-name", TESTS_DOC, "sampler")),
             ("a removed CTest docs/TESTS.md names after CTest", ("test-name", TESTS_DOC, "kv-cache"))]),
@@ -1378,6 +1411,10 @@ def self_test(tree, found, listed):
             if wrong:
                 print("  self-test: a correct pinned line reference was reported: %s" % "; ".join(" | ".join(k) for k in wrong))
                 ok = False
+    count += 1
+    if ("paragraph", "docs/API.md", "Planted short") in paragraph_findings(planted(tree, [("docs/API.md", None, PARAGRAPH_PLANT)])):
+        print("  self-test: a paragraph of six sentences was reported")
+        ok = False
     count += 1
     if private_findings(planted(tree, [("docs/BUILD.md", None, "\nThe Windows SDK 10.0.26100.0 and a script's $DEV are no private data.\n")])).keys() != private_findings(tree).keys():
         print("  self-test: a Windows SDK version or a bare DEV was reported as private data")

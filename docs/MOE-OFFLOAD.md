@@ -122,6 +122,23 @@ To choose the split yourself, pass the tokens your requests hold at once, as `se
 A load whose slots hold less than half of the profile's picks prints a warning, and a smaller `--kv-tokens` leaves the slots more memory; `/v1/health` gives the hit counts under `experts`.
 `--expert-profile` is refused without experts on the CPU, with `--moe-stream-from` and with a tensor width.
 
+## Streaming experts for long prompts (`--moe-stream-from`)
+
+`--n-cpu-moe` and `--cpu-moe` run the routed layers they name on the CPU ([CLI](CLI.md), Expert offload).
+A long prompt makes those layers the bottleneck: its tokens between them use nearly every expert, and the work grows with the prompt.
+The CPU meets a prompt's rows with each expert's weights unpacked once for all of them, which is usually fast enough.
+`--moe-stream-from N` (default 0, never) runs such a layer on the device instead for a prompt of at least `N` tokens, its experts copied there once per pass of up to `--ubatch` tokens ([CLI](CLI.md), Physical batch).
+A layer whose streamed weights include a type or an op the device cannot execute stays on the CPU, and the load says so on stderr, as `streamed experts: the device lacks X, so these layers run their experts on the host: L, ...`; eligible layers still stream, and `--expert-cache` keeps such a layer home the same way.
+The copy is a fixed cost per pass, about 0.9 s for twelve Q8_0 layers over the MI50's link and 3 s for thirty over the Radeon VII's, so it pays only for long prompts: on the MI50 with twelve Q8_0 layers on the CPU, 512 tokens prefill at 411 tok/s streamed against 311 on the CPU, while at 247 the CPU is ahead (268 against 223); on the Radeon VII the two meet at about 512.
+`512` suits a machine that mostly reads long documents.
+The count is the whole prompt's length, a reused conversation prefix included, so every row a prompt computes takes the same path in every slice, alone or beside other requests, and whether or not a server had part of it cached.
+A server forks a cached prefix only where it took the path the new prompt takes, so the reply equals `generate`'s.
+A short follow-up in a long chat therefore streams too and pays the copy, and `serve` makes that copy inside the pass that carries every other request's next token, so it delays every request sharing that pass, not only the follow-up.
+With `bench --depth` the depth counts toward the length as well.
+Generated tokens never stream, and neither does a one-token prompt, so `1` streams the prompts `2` does.
+The device holds one layer's experts for this (about 640 MB for Qwen3-30B-A3B Q8_0).
+Without `--n-cpu-moe` or `--cpu-moe` there are no experts on the CPU to stream, so a nonzero `--moe-stream-from` is refused, as it is beside `--expert-cache`, whose slots already run a prompt's experts on the device.
+
 ## Planned: fixed homes and the host tier
 
 Expert homes, above, fill the cache's slots; what follows is the rest of the plan, homes that are fixed for the run on a slot map without the cache's clock and handshake.

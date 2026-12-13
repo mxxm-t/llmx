@@ -681,6 +681,23 @@ Donors give their blocks up, oldest first, when a request needs them, except tha
 A follow-up turn or a resumed request, which shares every full block of its donor, consumes that donor before any other gives its blocks up.
 Only rows computed as the new prompt computes them are shared: a follow-up turn shares the previous turn's prompt and computes the previous reply again as rows of its own prompt, so every reply equals `generate`'s for the same prompt.
 
+### Context overflow (`--context-overflow`)
+
+`--context-overflow HOW` says what a prompt gets that does not fit what one request may hold, the smaller of the model's context and the KV budget, beside its reply.
+With an explicit `max_tokens`, the prompt must leave room for that many reply tokens.
+On the compatible routes, omitting the cap requires the prompt to leave at least one eighth of the request limit free.
+The reply can use all the remaining room.
+`refuse`, the default, answers 413 on every route with the prompt's tokens, the limit and this flag's name; that includes a prompt without `max_tokens` that fits but leaves less than the eighth.
+`shift` cuts the prompt on every route and serves it: use it for chat front ends that do not manage their own context.
+A chat route drops the oldest messages after the system message, whole messages only, the kept window starting at a user message so a tool call stays with its results; where the newest turn alone does not fit, as an agent's turn of many tool calls can, it drops that turn's oldest tool exchanges too, each an assistant message with all its results, keeping the system message and the newest user message, and refuses only where those and the newest exchange do not fit; a text route keeps its leading block, up to the first end token, and drops whole turns after it, or rows where the prompt has no end token.
+A cut drops in steps of half the limit, counted from the prompt's start, so a conversation that goes on is cut at the same message turn after turn: the turn that cuts reads its kept window again, once, since no saved state or cache row of the longer prompt serves the shorter one on any model, and the turns after it reuse it until the next step.
+So with the eighth a chat without `max_tokens` is cut when it passes seven eighths of the limit, the kept window is then about three eighths, and the next cut is half the limit of new rows away; the turn that cuts reads those three eighths again, about 98000 tokens at a limit of 262144.
+A reply says what was cut in its `context` object, beside `usage` on the compatible routes: `tokens`, the rows the request holds, `limit`, and after a cut `dropped_messages` (chat routes), `dropped_tokens` and `at_marker`, false where a text prompt had no turn end to cut at.
+A reply without `max_tokens` that reaches the limit while it is written goes on under `shift`: the history it holds, its prompt and the reply so far, is cut by the same rule, the reply the newest turn's tail, and the reply continues on what is kept, one reply to the client, ending only at the end of text, a stop text or a cancel (A reply that reaches the context, above).
+Where no message cut leaves the reply room, the system message and the newest user message stay and the reply's oldest rows go in whole steps, so its newest rows stay.
+Each part is the reply a client gets for the kept history with the same settings and seed, the penalties reading the tokens written since the shift; `context` then also gives `reply_shifts`, and its drops are every cut's.
+Under `refuse` such a reply ends with `length` at the limit.
+
 ## Startup
 
 `serve` listens before it loads its model, so a monitor sees how the start goes (`server::Startup`, `server::Front`).

@@ -255,6 +255,25 @@ A file changed or truncated is refused where the readers can detect it; a mappin
 The server's host and disk tiers hold conversation histories, not table rows: model code does not depend on them, and table rows never enter donor ranking or persisted cache files.
 A table read from its file keeps its hot rows across passes in a store of host memory, its share of the one host budget (`--host-cache-bytes`), at most the rows of 1.5M tokens, about 2.4 GiB for this table; a row found there is copied from memory and never read from the file (docs/CACHE-PLAN.md, section 9). Lookup storage reads no further ahead than a stage (section 5).
 
+### Lookup storage on the command line
+
+`--lookup-storage` takes `auto`, `device`, `file` or `host` ([CLI](CLI.md), Bounded lookup tables); this is how they place a table and what each costs.
+Lookup reads do not use a mapping or keep the whole table in host memory.
+The tenth is for what the process and the system take while the model runs; without it a table that just fit could end the process for lack of memory.
+With experts in device slots (`--expert-cache`, `--expert-profile`) a table on the devices takes slots from them, so `auto` reads it from its file instead where its rows are fewer bytes a generated token than the experts that would lose their slots, by the routing profile's picks or, without a profile, by the share of experts with a slot; the load line gives both counts.
+Host memory comes first because a table there leaves the devices their memory for layers and KV, so the layer split stays as even as without the table and the KV budget whole; its rows cost a copy to the devices each pass, which on Qwen4-35B-A3B Q8_0 over two MI50s left decode level and read prompts about 0.6% slower than a copy on the devices.
+Where every device's memory is the host's (the CPU, or a device that reads host memory in place), a table on the devices is already in host memory and read in place, so `auto` tries the devices first there, since holding it in host memory as `host` does would only add a copy each pass.
+Each llmx process holds its own whole table, counted against the free memory at its load, so a second process loading the same model sees that much less and may keep its table on the devices or read it from the file.
+Host memory for a whole table is counted against the memory the host can still take at load (inside a container, what its memory limit leaves), not against `--host-cache-bytes`, whose rule of at most half for hot rows applies only to a table read from its file; `auto` leaves the `--host-cache-bytes` given for evicted prefixes beside the table, and `host` does not read it at all.
+The memory is never registered with a device, so the kernel can move its pages without stopping the devices.
+On ZFS a table held in host memory loads several times faster from a dataset with `recordsize=1M` than from one with 4 KiB records, which only a table read row by row from its file (`file`) has a use for.
+On a tensor group (`--tensor-width` above 1) a table kept on the devices is a whole copy on each member where that fits and is otherwise split by rows, each member holding a share, so `auto` keeps a table on the group that no single member holds; the load prints each table's storage (`lookup table NAME: file`, `host`, `device` or `device, rows split over the tensor group`), `generate --verbose` and `bench --model` print `lookup storage: layer L=STORAGE` from the model's topology, and `serve` reports the same `device`, `host` or `file` storage in `/v1/health` under `topology.lookups`.
+Before `auto` reads a table from its file it tries the devices again at the default prompt chunk where the backends prefer a larger one, and the load line then gives the reason in parentheses, as it does for every table `auto` places: why host memory did or did not hold it, and for a table read from its file the KV budget the devices were short of.
+File-backed lookup reads run asynchronously within each stage.
+A table read from its file keeps its hot rows in host memory, a row found there copied from memory and never read from the file: its share of the one host budget (`--host-cache-bytes`, or half the free host memory without it), at most half of it, by the bytes a token each table reads, and at most the rows of 1.5M tokens (about 2.4 GiB for Qwen3.8-Flash-Next) and every row the table has; CLOCK replacement gives up unreferenced rows first.
+`0` keeps none.
+A table on the devices keeps none.
+
 ## 4. Expert placement and sequence state
 
 The routed expert stacks are declared as whole-stack windows (`Stream::window`) and the router, shared expert and its gate as copies (`Stream::copy`), so the existing expert placement applies unchanged.

@@ -214,3 +214,13 @@ Its reference is transformers' `Inkling2VisionModel` and `Inkling2ImageProcessor
   No HF safetensors were on disk, so the patch kernel's layout is held only by the converter's convention and this comparison.
 - **The text model:** the rows take text positions at `<|unused_200054|>`, the id `inkling2_loop` declares as `text_position_images`, and replace bundle row 0 of the normed embedding with the other five rows zero (`ModelPlan::embed_width`), as `Inkling2LoopModel` scatters `pooler_output` into its normed embeddings; the template renders an image part as `<|content_image|>`, the token and `<|end_message|>`.
   `tools/inkling2_file_reference.py image-rows` renders chat rows holding images with HF's processor and keeps the tower's float32 rows on the mmproj's weights; `run` and `greedy` scatter them into HF's text model on the GGUF's weights for the logits and greedy tokens llmx is held to.
+
+## 13. Images on the command line
+
+`--image-max-tokens N` bounds the tokens a resized image takes, by default at the encoder's bound; it is a count of tokens, so it takes the suffixes `--ctx-size` takes (4k is 4096), and each encoder turns it into its own resize bound, an encoder whose images always take more being refused at start.
+For an `inkling2v` encoder N bounds an image's 40 px tokens, 4096 by default and at most, and an image past it is refused, since Inkling-2's processor never resizes (section 12).
+For a `deepseek41v` encoder N bounds an image's whole block, its markers included (h * (w + 1) + 2 rows, 1024 by default, 4 to 4096), and an image the bound leaves thinner than 3 patches a side is padded to whole tokens, as the official processor pads it (section 11).
+The three flags go together and with `--chat`; an image file whose name holds a comma cannot be named, as a `--device` entry cannot.
+A model whose architecture places no image rows, an encoder whose rows are not the embedding's width, a vocabulary without the token the encoder's template marks an image with, and a text whose own image tokens make the prompt mark more images than were given are refused by name.
+The encoder runs on the device of the model's embedding, the CPU or a Vulkan device.
+With `--drafter` the lookup drafts from the prompt's text and never from an image's rows, and the embedded drafter places its rows after an image as the model does, so the output is the same either way (section 5).

@@ -1,5 +1,15 @@
 # llmx - Development Status
 
+## CLI reference trim (2026-12-13, branch docs/cli-trim on docs/usage-restructure 8d3e98b07)
+
+- **Goal:** docs/CLI.md reads as a reference: conventions, the option reference, the commands, then the topics, with design text in its owner docs and one table per fact.
+- **Done:** CLI.md is ordered that way and its above and below pointers follow the order; the image bounds move to VISION.md (13), the drafting rules to SPECULATIVE.md (13), the KV budget's fit to KV-CACHE.md (The KV budget), context overflow to SERVER.md, streaming experts for long prompts to MOE-OFFLOAD.md, and lookup storage's reasons to QWEN38-FLASH.md (3), each leaving a few lines and a link.
+  The serve and bench flag tables that repeated the option reference are gone, and so are two history sentences.
+  The docs component's `paragraph` check holds USAGE.md, CLI.md and API.md to paragraphs of at most 6 sentences and lines of at most 400 characters, with a planted fault.
+- **Left:** the 26 sections `tests/data/known_findings.txt` lists for the `paragraph` check, split into short paragraphs or moved to their owners.
+- **Gotchas:** the moved text was moved, not rewritten; a lead sentence opens each moved section where it began mid-context.
+- **Gates:** docs and tests only: the `docs` and `dead-code` components; lands by fast-forward after PR 1099.
+
 ## Usage guide and CLI reference (2026-12-13, branch docs/usage-restructure on land/stack191 858d19dc2)
 
 - **Goal:** `docs/USAGE.md` was 1594 lines of flag detail and design; it becomes a task guide, with every command and flag in `docs/CLI.md` and the design in its owner docs.
@@ -8,7 +18,7 @@
   The `usage` check of the docs component reads CLI.md and also holds its option reference to the help pages; links to USAGE.md's sections point at their new homes, and `llmx --help` names docs/CLI.md.
   The branch carries PR 1083's docs/API.md as its first commit, with its line endings made LF.
   After the docs review, the help pages give `--disk-cache-adopt`'s default as `exact` and end the `--lookup-storage` and `bench --depth` sentences, so the option reference has them, and USAGE.md says which archive runs a GPU, when to take a device list or `--tensor-width`, how `vulkan:N` counts, and when and how far to offload experts.
-- **Left:** a reader's pass over the moved serve paragraphs in SERVER.md and API.md for statements their pages already made in other words; the review's CLI.md trim (order, long blocks to their owners, one table per fact, a paragraph cap in the docs check) is branch docs/cli-trim.
+- **Left:** a reader's pass over the moved serve paragraphs in SERVER.md and API.md for statements their pages already made in other words.
 - **Gotchas:** every sentence of the old page was checked present in the new pages by a script; the route table and the per-command flag tables were dropped for API.md's routes and the generated option reference, and one stale sentence (`--threads` has no short form; it has `-t`) was corrected.
 - **Gates:** docs only, plus help-page strings and comments: the `docs` and `dead-code` components on a fresh build of this tree; lands by fast-forward.
 

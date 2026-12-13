@@ -223,6 +223,26 @@ all token ids up to and including this block, adapter state), and a hash
 hit would still be a candidate, not a match: the actual token prefix and
 the identity fields are compared before two sequences alias a block.
 
+## The KV budget (`--kv-tokens`)
+
+`--kv-tokens` is the KV pool's total token budget, shared by every request of a server, rounded up to whole KV blocks (128 tokens on the CPU, 64 on a Vulkan device).
+Without it a server's pool is every whole block the devices' free memory holds beside the weights, a pass's activations, a recurrent state for each of the `--max-seqs` requests, the state checkpoints and an embedded drafter with its first mark; on the CPU, or over devices among which one's free memory is the host's or unknown, it is the model's context, and the start line says why.
+Beside experts on the CPU with a routing profile or `--expert-cache`, the pool first leaves the experts their slots: those that hold 99% of the profile's picks, at most the SIZE, as far as they fit beside a pool of 8192 tokens for each of the `--max-seqs` requests (the model's context where that is fewer) and at least 32768 in all; the pool then takes the rest.
+A server whose prompts are longer than that names its pool with `--kv-tokens`.
+A model with lookup tables places them first, under `auto` or `device` storage: each table goes to the devices where it fits beside a pool of the model's context or 8192 tokens, whichever is fewer, else to its file, and the pool then takes what the tables leave; the `lookup table` load line names that floor.
+Under `auto` a table on the devices then moves to host memory where the host holds it and keeping it on the devices would leave the layer split uneven, as above, and the pool fills again; the load line gives both splits, as `device` does when it keeps a table there.
+Either budget is also held so that no one KV buffer passes the largest allocation a device states, such as a Vulkan driver's `maxMemoryAllocationSize`.
+The default follows the free memory at start, so a server beside other work on its devices gets another pool at each start; `--kv-tokens` fixes it.
+It also waits at start, about 5 s, for that memory to stay level, which a server given `--kv-tokens` the devices hold does not.
+The server fits the budget as it loads: where the devices cannot hold a given `--kv-tokens` beside all that, it takes the most whole blocks they hold, and it backs the whole budget at load, so no request grows the cache; a model that leaves no room for one block is refused before the server serves.
+Every other model command takes `--kv-tokens` with the same meaning and fits its budget the same way, by default the model's context, the sequences `bench --model` holds or the prompt and `-n` tokens of `generate` without an image, and backs it whole at load, so no pass grows the cache past what the devices hold.
+A budget given below those sequences or that prompt and reply grows to hold them, and where the devices hold fewer tokens than they take, the command is refused with both counts rather than run on a smaller cache.
+A drafter fits beside the budget and never changes it (docs/SPECULATIVE.md), so where the devices hold a model's whole context and no drafter beside it, a command with a drafter runs with a smaller `--kv-tokens`.
+A `generate` with an image, `chat`, `logits` or `perplexity` run given a budget below its prompt plus `-n` ends at the pass that runs out, with `KV cache: block budget exhausted; the run needs more tokens than --kv-tokens gives`.
+A budget the devices hold is taken at once; one the fit cuts first waits for their free memory to settle, about 5 s on a device and up to 30 s on the CPU, whose free memory moves between reads.
+On the CPU the backed cache is the operating system's zero pages, so it takes memory only as passes fill it.
+Over several devices the server first prints what each device was given, as `bench --model` does, and the fit reads the devices' free memory only once it has risen no further for five seconds, or after thirty, so a server restarted on cards its predecessor held places its layers as on idle cards; a command placing a split by free memory, without `--layer-shares`, waits the same only where its first reading does not hold the whole request or gives another split than idle cards would, so on idle cards it starts at once (`docs/src/model-place.md`).
+
 ## Cache types (`--cache-type-k`, `--cache-type-v`)
 
 Each side of the KV cache is stored as `f16`, the default, or `f32`, chosen separately because keys feed every attention score while values are averaged under the softmax, so values tolerate less precision first.

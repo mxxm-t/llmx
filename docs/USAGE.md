@@ -95,6 +95,7 @@ curl -N -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","con
 `--max-seqs` sets how many requests decode at once (default 16).
 `--ctx-size` sets the most tokens one request may hold.
 `/v1/health` shows the server's state and counters.
+
 Routes and fields: [API](API.md).
 Flags: [CLI](CLI.md), `llmx serve`.
 How the server schedules requests: [SERVER](SERVER.md).

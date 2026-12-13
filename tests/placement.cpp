@@ -1570,6 +1570,17 @@ void lookup_storage_planned() {
             "lookup planning allocated model buffers, mutated its input or failed to preserve device residency");
     const int reads = device->rise_after;
     require(reads == -1, "lookup candidates did not share one device budget reading");
+    // Where the system states a commit room (Windows), a device's allocations take it as host memory does, so `auto` keeps a table in host memory or on the devices only where the room holds the split with it.
+    {
+        const size_t roomy = size_t(1) << 30, table_bytes = weights.tensors[tensor].bytes;
+        const auto with = [&](std::optional<size_t> commit) { return infer::plan_placement(weights, {device}, request, options, candidates, false, roomy, commit); };
+        require(with(std::nullopt).lookups[0] == infer::LookupStorage::host && with(roomy).lookups[0] == infer::LookupStorage::host,
+                "a host with room and commit for a lookup table did not hold it");
+        const auto short_commit = with(table_bytes);
+        require(short_commit.lookups[0] == infer::LookupStorage::file && short_commit.lookup_why[0].find("commit") != std::string::npos,
+                ("a lookup table took host or device memory the system cannot commit beside the devices' allocations: " +
+                 std::string(infer::lookup_storage_name(short_commit.lookups[0])) + ", " + (short_commit.lookup_why.empty() ? "" : short_commit.lookup_why[0])).c_str());
+    }
 
     device->room = size_t(8) << 20;
     const auto hosted = infer::plan_placement(weights, {device}, request, options, candidates, false, kShortHost);

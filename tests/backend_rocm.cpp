@@ -675,6 +675,7 @@ void normed_product_launches(Backend& g) {
     const size_t dim = 2304, width = 2 * dim, nout = 64;
     const std::vector<float> x = row_classes::values(9 * width, 91), w = row_classes::values(width * nout, 92), ones(width, 1.0f);
     auto xb = g.adopt(x.data(), x.size() * 4), wb = g.adopt(w.data(), w.size() * 4), nb = g.adopt(ones.data(), ones.size() * 4), normed = g.alloc(9 * width * 4), yb = g.alloc(9 * nout * 4);
+    auto yg = g.alloc(9 * nout * 4);
     const RowRun gen[9] = {{1, 1}, {2, 1}, {3, 1}, {4, 1}, {5, 1}, {6, 1}, {7, 1}, {8, 1}, {9, 1}};
     struct Case { size_t rows; bool generated, wide; };
     for (const Case c : {Case{1, false, false}, {2, false, false}, {8, false, false}, {2, false, true}, {2, true, false}, {8, true, false}, {9, true, false}}) {
@@ -686,9 +687,16 @@ void normed_product_launches(Backend& g) {
                          {weight, {yb.get(), 0}, nout, Dtype::f16});
         const std::map<std::string, size_t> l = rocm_take_launches(g);
         const std::string what = std::to_string(rows) + (c.generated ? " generated" : "") + (rows == 1 ? " row" : " rows") + (c.wide ? " of a wide weight" : "");
-        if (rows == 1 || (rows <= 8 && (c.generated || !c.wide)))
+        if (rows == 1 || (rows <= 8 && (c.generated || !c.wide))) {
             require(l.size() == 1 && l.count("llmx_matmul_normed_f32") && l.at("llmx_matmul_normed_f32") == 1, "a grouped norm of " + what + " into an F32 product takes one launch");
-        else require(l.count("llmx_group_rms_norm") && !l.count("llmx_matmul_normed_f32"), "a grouped norm of " + what + " into a product takes the norm and then the product");
+            // normed_product:0's twin under --kernels generic is the norm and then the product, with the same bits.
+            g.generic_kernels(true);
+            g.group_rms_norm({normed.get(), 0}, {xb.get(), 0}, {nb.get(), 0}, rows, 2, dim, 1e-6f, c.generated ? RowRuns{gen, rows} : RowRuns{}, {}, {weight, {yg.get(), 0}, nout, Dtype::f16});
+            const std::map<std::string, size_t> chain = rocm_take_launches(g);
+            g.generic_kernels(false);
+            require(chain.count("llmx_group_rms_norm") && !chain.count("llmx_matmul_normed_f32"), "under --kernels generic a grouped norm of " + what + " into an F32 product takes the norm and then the product");
+            require(same(read(g, *yb, rows * nout), read(g, *yg, rows * nout)), "under --kernels generic a grouped norm of " + what + " into an F32 product keeps the product's bits");
+        } else require(l.count("llmx_group_rms_norm") && !l.count("llmx_matmul_normed_f32"), "a grouped norm of " + what + " into a product takes the norm and then the product");
     }
     // Three such norms of one list call take one launch.
     auto y3 = g.alloc(3 * nout * 4);

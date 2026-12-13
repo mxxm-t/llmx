@@ -1774,6 +1774,12 @@ int main(int argc, char** argv) {
             b.query_mix({m}, 1, 256, 3 * 256, 1e-6f);
         };
         takes("a normed query mix of 3 items by 3 queries over one row", normed, "query_norm:0", "llmx_query_mix_norm", "llmx_query_mix");
+        // A grouped norm of one row into an F32 product is one launch, and --kernels generic runs the norm and then the product.
+        BufferPtr fw = b.alloc(512 * 64 * sizeof(float), Memory::device), fy = b.alloc(64 * sizeof(float), Memory::device);
+        const auto normed_product = [&b, &x, &y, &w, &fw, &fy] {
+            b.group_rms_norm({y.get(), 0}, {x.get(), 0}, {w.get(), 0}, 1, 2, 256, 1e-6f, {}, {}, {WeightView{quant::GGML_TYPE_F32, {fw.get(), 0}}, {fy.get(), 0}, 64, Dtype::f16});
+        };
+        takes("a grouped norm of one row into an F32 product", normed_product, "normed_product:0", "llmx_matmul_normed_f32", "llmx_group_rms_norm");
         // A delta rule of one view of 4 rows takes the short build, and a fused step of one view of 2 rows at one V head of 128, whose whole head gives too few blocks, the V split.
         const StateShape sh{1, 1, 128, 128};
         const size_t E = 256, C = sh.channels(), V = sh.v_heads * sh.v_dim;

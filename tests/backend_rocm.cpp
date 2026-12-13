@@ -1528,6 +1528,23 @@ void query_mix_norm_planes(Backend& g) {
             else if (items <= 6) require(lists == 0, "a group of three inputs in f16 has no list build, " + at);
             require(same(read(g, *plane[0], 3 * E), read(g, *plane[1], 3 * E)), "the three planes are the mix's and the norms', " + at);
             for (size_t i = 0; i < 5; ++i) require(same(read(g, *ya[i], rows3[i]), read(g, *yb[i], rows3[i])), "product " + std::to_string(i) + " of the group is its own matmul's, " + at);
+            // query_norm:0's twin under --kernels generic is the mix and a norm a query, with the same planes and products.
+            const BufferPtr twin = g.alloc(3 * E * 4);
+            std::vector<BufferPtr> yc;
+            for (size_t i = 0; i < 5; ++i) yc.push_back(g.alloc(rows3[i] * 4));
+            g.generic_kernels(true);
+            g.matmul({quant::GGML_TYPE_Q8_0, {ws[3].get(), 0}}, {twin.get(), 0}, {yc[3].get(), 0}, E, rows3[3], 1, {}, dtype);
+            rocm_take_launches(g);
+            backend::QueryMixRows m2 = m;
+            m2.out = {twin.get(), 0};
+            g.query_mix({m2}, 1, E, items * E, 1e-6f);
+            const auto chain = rocm_take_launches(g);
+            for (size_t i = 0; i < 5; ++i) g.matmul({quant::GGML_TYPE_Q8_0, {ws[i].get(), 0}}, {twin.get(), plane_of[i] * E}, {yc[i].get(), 0}, E, rows3[i], 1, {}, dtype);
+            rocm_take_launches(g);
+            g.generic_kernels(false);
+            require(!count(chain, "llmx_query_mix_norm"), "under --kernels generic a normed mix runs the mix and the norms apart, " + at);
+            require(same(read(g, *plane[0], 3 * E), read(g, *twin, 3 * E)), "under --kernels generic the three planes keep their bits, " + at);
+            for (size_t i = 0; i < 5; ++i) require(same(read(g, *ya[i], rows3[i]), read(g, *yc[i], rows3[i])), "under --kernels generic product " + std::to_string(i) + " keeps its bits, " + at);
         }
 }
 // Message-gate items with their down steps at one row, as Inkling-2's loop controllers run them: one llmx_normed_gate_mix launch in place of the down, product and mix launches.

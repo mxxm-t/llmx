@@ -1766,6 +1766,14 @@ int main(int argc, char** argv) {
         const auto mix = [&](size_t rows) { return [&b, &x, &y, &w, rows] { b.query_mix({QueryMixRows{{y.get(), 0}, {x.get(), 0}, {w.get(), 0}, 3, 1}}, rows, 256, 3 * 256, 1e-6f); }; };
         takes("a query mix of 3 items over a row a compute unit", mix(cu), "query_mix_rows:0", "llmx_query_mix_rows3", "llmx_query_mix");
         takes("a query mix of 3 items over one row", mix(1), "query_mix_few:0", "llmx_query_mix4", "llmx_query_mix");
+        // A normed mix of one held row is one launch, and --kernels generic runs the mix and then a norm a query.
+        const auto normed = [&b, &x, &y, &w] {
+            QueryMixRows m{{y.get(), 0}, {x.get(), 0}, {w.get(), 0}, 3, 3};
+            for (size_t q = 0; q < 3; ++q) m.norm[q] = {w.get(), 0};
+            m.norm_eps = 1e-5f;
+            b.query_mix({m}, 1, 256, 3 * 256, 1e-6f);
+        };
+        takes("a normed query mix of 3 items by 3 queries over one row", normed, "query_norm:0", "llmx_query_mix_norm", "llmx_query_mix");
         // A delta rule of one view of 4 rows takes the short build, and a fused step of one view of 2 rows at one V head of 128, whose whole head gives too few blocks, the V split.
         const StateShape sh{1, 1, 128, 128};
         const size_t E = 256, C = sh.channels(), V = sh.v_heads * sh.v_dim;

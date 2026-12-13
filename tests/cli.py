@@ -4,6 +4,7 @@ import os
 import re
 import subprocess
 import tempfile
+import time
 
 import common
 import f32
@@ -439,6 +440,156 @@ def check_generate_budget(directory):
     return allocated
 
 
+def check_console(model):
+    if os.name == "nt":
+        print("cli console: POSIX pseudo-terminal unavailable [skip]")
+        return
+    import errno
+    import fcntl
+    import pty
+    import select
+    import struct
+    import termios
+    import urllib.request
+
+    def terminal(args, width, status=False, ready=None, conversation=False):
+        read, write = pty.openpty()
+        try:
+            fcntl.ioctl(write, termios.TIOCSWINSZ, struct.pack("4H", 24, width, 0, 0))
+            with subprocess.Popen([common.exe_path()] + args, stdin=write if conversation else subprocess.DEVNULL,
+                                  stdout=subprocess.PIPE if status and not conversation else write,
+                                  stderr=write if status else subprocess.PIPE) as p:
+                os.close(write)
+                write = None
+                data = bytearray()
+                deadline = time.monotonic() + 30
+                try:
+                    while True:
+                        assert select.select([read], [], [], max(0, deadline - time.monotonic()))[0], (args, data)
+                        try:
+                            chunk = os.read(read, 4096)
+                        except OSError as err:
+                            if err.errno != errno.EIO:
+                                raise
+                            break
+                        if not chunk:
+                            break
+                        data.extend(chunk)
+                        if conversation and b"You> " in data:
+                            os.write(read, b"abc\n\x04")
+                            conversation = False
+                        if ready is not None and b"Ready for requests" in data:
+                            with urllib.request.urlopen(ready + "/v1/health", timeout=5) as response:
+                                assert response.status == 200 and b'"status":"ok"' in response.read()
+                            request = urllib.request.Request(ready + "/v1/generate", data=b'{"prompt":"abc","max_tokens":2,"temperature":0}',
+                                                             headers={"Content-Type": "application/json"})
+                            with urllib.request.urlopen(request, timeout=5) as response:
+                                assert response.status == 200
+                                response.read()
+                            p.terminate()
+                            ready = None
+                    piped, err = p.communicate(timeout=10)
+                    assert p.returncode == 0, (args, data, piped, err)
+                    return bytes(data).replace(b"\r\n", b"\n"), piped or err or b""
+                finally:
+                    if p.poll() is None:
+                        p.kill()
+        finally:
+            if write is not None:
+                os.close(write)
+            os.close(read)
+
+    args = ["generate", model, "abc", "--temp", "0", "-n", "2", "--threads", "1"]
+    piped = subprocess.run([common.exe_path()] + args, capture_output=True, timeout=30)
+    assert piped.returncode == 0, piped.stderr
+    text = common.generate_text(piped.stdout)
+    wide, err = terminal(args, 80)
+    assert wide.startswith(text + b"\n\nTiming\n") and b"Rate (tok/s)" in wide and b"Generation" in wide, wide
+    assert b"llmx generate" not in err and b"dtype:" in err, err
+    narrow, _ = terminal(args, 30)
+    assert narrow.startswith(text + b"\n\nTiming\n  Prompt\n") and b"\n  Generation\n" in narrow, narrow
+    load, redirected = terminal(args, 80, status=True)
+    assert all(fragment in load for fragment in (b"llmx generate", b"model metadata", b"100%", b"Preparing model", b"streaming reply")), load
+    assert load.index(b"model metadata") < load.index(b"100%") < load.index(b"Preparing model"), load
+    # Each live update starts with CR. Only the completed transfer stays on screen.
+    live = next(line for line in load.split(b"\n") if b"model metadata" in line)
+    assert b"100%" in live and b"Preparing model" in live and re.search(rb"Weights ready +\d+ B in \d+\.\d+ s", live), load
+    assert b"Prompt rate" in load and load.index(b"Prompt rate") < load.index(b"streaming reply"), load
+    assert common.generate_text(redirected) == text, redirected
+
+    verbose_args = args + ["--verbose", "--device", "cpu", "--dtype", "f16"]
+    verbose, _ = terminal(verbose_args, 40, status=True)
+    kernels = re.search(rb"^  Kernels[^\n]*\n(?:    [^\n]*\n)*", verbose, re.M)
+    expected = b"cpu: " + common.CPU_DTYPE_PATHS["f16"].encode()
+    assert kernels and b" ".join(kernels[0].split())[len(b"Kernels "):] == expected, verbose
+    plain = subprocess.run([common.exe_path()] + verbose_args, capture_output=True, check=True, timeout=30)
+    assert b"Reading model metadata...\n\rLoading tensor data: " in plain.stderr, plain.stderr
+    assert b"%\nPreparing model...\ndtype: f16 -> f16" in plain.stderr and b"Kernels" not in plain.stderr, plain.stderr
+
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as template:
+        # Keep the rendered message within the tiny fixture's 16-token context.
+        template.write("{{ messages[-1]['content'] }}")
+        template.flush()
+        args = ["chat", model, "--chat-template-file", template.name, "--temp", "0", "-n", "2", "--threads", "1"]
+        exchange, _ = terminal(args, 80, status=True, conversation=True)
+    assert exchange.index(b"You>") < exchange.index(b"Processing") < exchange.index(b"Assistant>"), exchange
+    assert b"new prompt tokens" in exchange and b"streaming reply" not in exchange, exchange
+
+    info, _ = terminal(["info", model], 80)
+    full = subprocess.run([common.exe_path(), "info", model], capture_output=True, check=True, timeout=30).stdout
+    assert re.search(rb"tokenizer.ggml.tokens = \[\d+ items\]", info), info
+    assert b'tokenizer.ggml.tokens = ["' in full, full[:256]
+
+    args = ["bench", "--model", model, "--threads", "1", "--p", "4", "--n", "2", "--r", "2"]
+    wide, _ = terminal(args, 80)
+    assert all(fragment in wide for fragment in (b"Throughput", b"Mean (tok/s)", b"Prompt (fixed IDs)", b"Decode (fixed IDs)")), wide
+    assert b"kernel throughput" in wide, wide
+    assert b"bench:" not in wide and max(map(len, wide.splitlines())) < 80, wide
+    piped = subprocess.run([common.exe_path()] + args, capture_output=True, timeout=30)
+    assert piped.returncode == 0 and b"bench: pp-synthetic4" in piped.stdout and b"bench: tg-forced2" in piped.stdout, piped
+
+    batched = args + ["--seqs", "2"]
+    load, records = terminal(batched, 96, status=True)
+    assert all(field in load for field in (b"Device", b"CPU workers", b"Load mode")), load
+    assert b"request: " not in load and b"bench: x2 tg2" in records, (load, records)
+    verbose, _ = terminal(batched + ["--verbose"], 96, status=True)
+    assert b"request: " in verbose, verbose
+    wide, log = terminal(batched, 96)
+    assert b"request: " in log, log
+    assert b"Batched generation" in wide and b"Batched decode (fixed IDs)" in wide and b"Tokens per sequence" in wide, wide
+    piped = subprocess.run([common.exe_path()] + batched, capture_output=True, timeout=30, check=True)
+    assert b"bench: x2 tg2" in piped.stdout and b"bench: x2 tg-forced-batched2" in piped.stdout, piped
+
+    args = ["logits", model, "abc", "--top", "3", "--threads", "1"]
+    load, values = terminal(args, 80, status=True)
+    piped = subprocess.run([common.exe_path()] + args, capture_output=True, timeout=30, check=True)
+    assert b"llmx logits" in load and b"Precision" in load and b"matrix-paths:" not in load, load
+    assert values == piped.stdout and b"matrix-paths:" in piped.stderr, piped
+
+    def serve_console(pool):
+        port = str(common.free_port())
+        url = "http://127.0.0.1:" + port
+        args = ["serve", model, "--device", "cpu", "--threads", "1", "--host", "127.0.0.1", "--port", port, "--no-auth"] + pool
+        startup, stdout = terminal(args, 80, status=True, ready=url)
+        assert url.encode() in startup, startup
+        return startup, stdout
+
+    startup, stdout = serve_console([])
+    assert not stdout and b"No authentication" in startup, startup
+    assert startup.index(b"Listening") < startup.index(b"Loading") < startup.index(b"Pass limit") < startup.index(b"Sampling"), startup
+    assert startup.count(b"Ready for requests") == 1, startup
+    assert startup.split(b"\nRequest #", 1)[0].strip().endswith(b"\nReady for requests"), startup
+    assert b"tokens per request" in startup and b"f16/f16" in startup, startup
+    assert re.search(rb"^  KV sizing +Model context default$", startup, re.M), startup
+    explicit, _ = serve_console(common.pool_args(model))
+    assert re.search(rb"^  KV sizing +Requested with --kv-tokens$", explicit, re.M), explicit
+    assert re.search(rb"Request #\d+ \(\w+\)\n  \d+ prompt, \d+ reused, \d+ generated\n  \d+ ms queued, ", startup), startup
+    assert b"ms preparing" in startup and b" step" in startup and b"ms per pass" in startup, startup
+    assert b"drafted" not in startup and b"restored" not in startup, startup
+    assert b"request:" not in startup, startup
+    print("cli console: wide and narrow terminals, redirected records and server readiness [ok]")
+
+
 def run():
     with tempfile.TemporaryDirectory(prefix="llmx_cli_") as directory:
         model = f32.write_model(os.path.join(directory, "tiny-f32.gguf"), f32.tensors(False))
@@ -449,6 +600,7 @@ def run():
         check_info(directory)
         check_known_storage(directory)
         budget = check_generate_budget(directory)
+        check_console(model)
     check_usage_errors()
     taken, switches, refused, twice = check_help()
     print("cli: a Vulkan and a ROCm device refused without the backend or without the device, experts on the CPU refused on a model without routed layers "

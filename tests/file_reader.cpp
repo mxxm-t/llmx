@@ -1,5 +1,5 @@
 // format::FileReader and core::HostPages: reads at any offset and length give the file's bytes and a read past the end is short by what the file lacks.
-// Also held are empty and tiny files, several threads on one reader, direct reads where the file system takes them, reserved pages committed and decommitted by range, and a size no whole number of pages holds refused.
+// Also held are empty and tiny files, several threads on one reader, refused reads and their retry, direct reads, pages committed and decommitted by range, and a size no whole number of pages holds refused.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -151,6 +151,60 @@ int main(int argc, char** argv) {
             }
             for (auto& th : threads) th.join();
             for (int good : ok) require(good == 16, "a concurrent read differs from the file");
+            // Memory reserved without pages makes the system refuse the read.
+            const core::HostPages none = core::HostPages::reserved(4096);
+#if defined(_WIN32)
+            const std::string code = "(error " + std::to_string(ERROR_NOACCESS) + ")";
+#else
+            const std::string code = "(error " + std::to_string(EFAULT) + ")";
+#endif
+            std::string said;
+            try { r.read(4096, none.data(), 4096); } catch (const std::runtime_error& e) { said = e.what(); }
+            require(said.find(path.u8string() + ": 4096 bytes at offset 4096: ") != std::string::npos && said.find(code) != std::string::npos,
+                    "a refused read does not name its file, offset, length and system error: " + said);
+        }
+        // The retry rule, through the reader's test hook: errors injected before each system read, whose offsets and lengths it records.
+        {
+            format::FileReader r(path.u8string());
+            const size_t g = r.granule();
+            core::HostPages buf(64 * g);
+            std::vector<size_t> lengths;
+            const auto refused = [&](unsigned long code) {
+                std::string said;
+                try { r.read(g, buf.data(), 64 * g); } catch (const std::runtime_error& e) { said = e.what(); }
+                require(said.find(path.u8string() + ": ") != std::string::npos && said.find(" at offset " + std::to_string(g) + ": ") != std::string::npos &&
+                            said.find("(error " + std::to_string(code) + ")") != std::string::npos,
+                        "a refused read does not name its file, offset and code " + std::to_string(code) + ": " + said);
+            };
+#if defined(_WIN32)
+            // Lacking resources for more than 4 granules, a read halves its length on the granule until one goes through, and the bytes are the file's.
+            for (const unsigned long code : {(unsigned long)ERROR_NO_SYSTEM_RESOURCES, (unsigned long)ERROR_WORKING_SET_QUOTA}) {
+                lengths.clear();
+                r.fault = [&](uint64_t, size_t bytes) { lengths.push_back(bytes); return bytes > 4 * g ? code : 0ul; };
+                require(r.read(g, buf.data(), 64 * g) == 64 * g && std::memcmp(buf.data(), big.data() + g, 64 * g) == 0,
+                        "a read retried shorter after error " + std::to_string(code) + " differs from the file");
+                require(lengths.size() >= 5 && lengths[0] == 64 * g && lengths[1] == 32 * g && lengths[2] == 16 * g && lengths[3] == 8 * g && lengths[4] == 4 * g,
+                        "a read refused for lack of resources did not halve its length on the granule");
+            }
+            // At one granule it waits for the resources a bounded number of times, then succeeds or names the error.
+            int left = 3;
+            r.fault = [&](uint64_t, size_t) { return left-- > 0 ? (unsigned long)ERROR_NO_SYSTEM_RESOURCES : 0ul; };
+            require(r.read(g, buf.data(), g) == g && std::memcmp(buf.data(), big.data() + g, g) == 0, "a read that waited for resources differs from the file");
+            lengths.clear();
+            r.fault = [&](uint64_t, size_t bytes) { lengths.push_back(bytes); return (unsigned long)ERROR_NO_SYSTEM_RESOURCES; };
+            refused(ERROR_NO_SYSTEM_RESOURCES);
+            require(lengths.size() == 7 + format::FileReader::kResourceWaits && lengths.back() == g, "a read lacking resources was not retried a bounded number of times");
+            // Any other error fails at once.
+            lengths.clear();
+            r.fault = [&](uint64_t, size_t bytes) { lengths.push_back(bytes); return (unsigned long)ERROR_CRC; };
+            refused(ERROR_CRC);
+            require(lengths.size() == 1, "a read was retried after an error that is not a lack of resources");
+#else
+            lengths.clear();
+            r.fault = [&](uint64_t, size_t bytes) { lengths.push_back(bytes); return (unsigned long)EIO; };
+            refused(EIO);
+            require(lengths.size() == 1, "a read was retried after an error");
+#endif
         }
         // Tiny and empty files.
         for (size_t bytes : {size_t(0), size_t(1), size_t(7)}) {

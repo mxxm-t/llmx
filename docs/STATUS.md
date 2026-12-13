@@ -1,16 +1,16 @@
 # llmx - Development Status
 
-## Short and long CLI options (2026-12-13, branch feat/xdev-cli-landing189-dec13 on main 55eb078ff)
+## Short and long CLI options (2026-12-13, branch feat/xdev-cli-landing189-dec13 on main 55eb078ff; landed with land-20261213d by fast-forward)
 
 - **Goal:** Give every public option a short and a descriptive long spelling, including `-tw` for `--tensor-width` and `-pres` for `--presence-penalty`, and publish the complete list by command.
 - **Done:** One CLI spelling table drives parsing and help for 80 option settings. The command scope and benchmark mode restrictions are covered by the CLI suite. Help aligns descriptions to their labels and reflects the loader's actual lookup storage policy.
 - **Done:** The focused Windows CLI suite on the earlier ba0aaef70 base passed on the MSVC `build.bat` binary (`llmx 0.3.0+gba0aaef70e06.dirty`, SHA-256 `0d762c03707a4c518e12df74b4097f5112d00e3d6a498f10b2f5e2df9ef23935`). It exercised 13 command pages, 554 accepted command lines, 1606 out-of-scope spellings and 941 rejected repeats.
 - **Done:** Integrated with the terminal work on 6d61e15ac. The combined Windows CLI suite passed 554 accepted lines, 1606 out-of-scope spellings and 941 duplicate settings. All 80 settings match the preview inventory. The Linux native CLI test passed.
 - **Review:** The flags suite now uses the CLI test reader for each command, including legacy names and the two meanings of -n. All 495 flag cases passed over 10 fixtures on the Windows CPU build of d760e0a61.
-- **Left:** Record the applicable host landing checks.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
 - **Gotchas:** The earlier benchmark `--p`, `--n` and `--r` and the sampling `--topk` and `--topp` remain accepted. `-n` means decode tokens on `bench` and the generation limit on `generate` and `chat`.
 
-## Interactive console output (2026-12-13, branch feat/xdev-cli-landing189-dec13 on main 55eb078ff)
+## Interactive console output (2026-12-13, branch feat/xdev-cli-landing189-dec13 on main 55eb078ff; landed with land-20261213d by fast-forward)
 
 - **Goal.** Make command progress, results and server startup easy to scan in an interactive terminal while preserving scripts' redirected streams.
 - **Done.** Added terminal model progress, generation timing, chat prompts, benchmark tables, server readiness and request summaries. The POSIX CLI check exercises wide and narrow terminals, redirected records and a served request.
@@ -23,10 +23,10 @@
 - **Verification.** The new PTY test failed on the separate loading lines in `c006c817a`. On the WSL CPU development build, `cli` and the native `cli-output` check passed, including the 40-column kernel paths, redirected progress, live health and a served request after readiness.
 - **Verification.** Windows build c8a4f0149 passed the CLI checks, including 554 accepted flag lines, 1606 refused out-of-scope spellings and 941 refused repeated settings. The flags suite passed 495 cases on ten fixtures. Dead-code passed. The docs check flagged a long release note and passed after the edit in 84e8623fb.
 - **Verification.** On WSL with GCC 13, the new terminal test failed at ce4d6dce9 on the old timing layout. The same test passed on 84e8623fb, including redirected streams and live readiness. The native CLI output and offline Hub tests passed. The landing pair changes only documentation relative to 84e8623fb.
-- **Left.** Complete the host and server landing gates for the final revision.
+- **Left.** Nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
 - **Gotchas.** The server must publish its routes before announcing readiness. Redirected streams keep their existing records, and generation still streams text on stdout.
 
-## Q6_K prompts on the R9700's matrix unit (2026-12-13, branch perf/r9700-routed-q6k-relaxed on perf/r9700-routed-q4k-relaxed 12e431c23, main 55eb078ff)
+## Q6_K prompts on the R9700's matrix unit (2026-12-13, branch perf/r9700-routed-q6k-relaxed on perf/r9700-routed-q4k-relaxed 12e431c23, main 55eb078ff; landed with land-20261213d by fast-forward)
 
 - **Goal:** under `--numerics relaxed` the Q6_K products of a prompt pass, dense and routed, take the cooperative-matrix tile on an R9700 under the AMD Vulkan driver, as Q4_K's do, in place of the float tile.
 - **Done:** the `LLMX_Q6K` builds of `shaders/matmul_tile_m4.comp`, `matmul_tile_m6` and `matmul_tile_m6_routed` (backends layer, one owner: `VulkanBackend::matrix_tile` and the Q4_K branch of `routed_call`): each code less 32 as an exact f16 times binary16 activations, each 16-wide sub-block summed from zero in F32 on the matrix unit, times the F32 product of d and the sub-block's scale, added in sub-block order (docs/PRECISION.md).
@@ -45,9 +45,9 @@
   | chat | Q6_K tile | 2 / 20 | 0.0617 / 0.1499 | +0.0016 / 0.0137 |
 - **Measured:** docs/DEVICE-TUNING.md (Q6_K tile on the R9700): under the flag real Q4_K_M prompts of 2005 and 16323 tokens read 10.2% and 7.9% faster than PR 1074's relaxed path on one card, synthetic prompts 9.5 to 30.0%, medians of 4 rounds; the default path is level with the base (-0.5 to +0.4%), and decode runs no tile.
 - **Hand check:** no hosted runner has an R9700; `backend-vulkan` and `k-tile` on one cover it.
-- **Left:** the driver writes no instruction text on Windows, so the hot loop was read from its statistics alone (121 and 113 VGPRs, 23552 bytes of shared memory, no scratch).
+- **Left:** the driver writes no instruction text on Windows, so the hot loop was read from its statistics alone (121 and 113 VGPRs, 23552 bytes of shared memory, no scratch). The gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
 
-## Routed Q4_K prompts on the R9700's matrix unit (2026-12-13, branch perf/r9700-routed-q4k-relaxed on fix/vulkan-isa-amd-driver, main 55eb078ff)
+## Routed Q4_K prompts on the R9700's matrix unit (2026-12-13, branch perf/r9700-routed-q4k-relaxed on fix/vulkan-isa-amd-driver, main 55eb078ff; landed with land-20261213d by fast-forward)
 
 - **Goal:** the routed expert products of a Q4_K prompt pass take the cooperative-matrix tile on an R9700 under the AMD Vulkan driver, as the dense Q4_K products do, in place of the float tile.
 - **Done:** `matmul_tile_m4_routed`, the `LLMX_ROUTED` build of `shaders/matmul_tile_m4.comp`, with its f16 input copy `shaders/x_half_at.comp` (backends layer, one owner: `VulkanBackend::routed_call`); the f16 copy priced in `scratch_sizes`; `check_matrix_tile_q4k_routed` in `backend-vulkan`; and Q4_K MoE prompts of 63 to 200 rows against HF in `k-tile`, with the routed tile witnessed by `bench --profile`.
@@ -69,11 +69,11 @@
   The limits were frozen before these runs were scored.
 - **Checked (2026-12-13):** on one R9700 under Windows and AMD driver 26.11.2, with the build of 53d1414ea, this change before its rebase onto main 55eb078ff, the whole `backend-vulkan` passes, 828536 routed tile outputs equal to the exact sums among its checks, and `k-tile`'s Q4_K MoE prompts of 63 to 200 rows pass against HF by default and under `--numerics relaxed`, 56 full-logit cases with a largest error of 0.000230 and the routed tile witnessed from 64 rows under `--numerics relaxed` alone.
   By default the 64 greedy tokens after the 2005- and the 16323-token text are main's, and under `--numerics relaxed` they are those of 70a4cff8a, the build with the tile always on that the 16k table measured.
-- **Left:** the gates of the stack it lands with: the Radeon VII check and the suites.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
 - **Gotchas:** the routed tile starts at 64 rows (`moe_tile_from_q4k`), so a prompt below that says nothing about it, and `matrix-paths` cannot tell the routed build from the dense one; only a kernel name does.
   No other device in the test pool reaches it: the profile row is the R9700's, and the tile needs 16x16x16 f16 subgroup matrices and 64-lane subgroups.
 
-## Windows reads refused near the commit limit (2026-12-13, branch fix/windows-file-read-error on main 55eb078ff)
+## Windows reads refused near the commit limit (2026-12-13, branch fix/windows-file-read-error on main 55eb078ff; landed with land-20261213d by fast-forward)
 
 - **Goal:** a load on Windows close to the system commit limit does not fail on a weight read the system refuses for lack of resources.
 - **Cause:** `ReadFile` locks the buffer's pages for the transfer, and near the commit limit it refuses with `ERROR_NO_SYSTEM_RESOURCES` (1450), which `FileReader` threw at once with the file's name alone.
@@ -86,9 +86,9 @@
   In 19 of them (8 `auto`, 5 `direct`, 6 `mapped`) a second llmx of the fixed build held the same model, 21.4 GB, while benching on another card, and 23 loads came within 600 MiB of the commit limit; the second llmx finished all 6 of its runs with exit 0.
   The retry is silent, so how many reads it shortened is not recorded.
 - **Hand check:** no hosted runner reproduces 1450, which needs a Windows host at its commit limit; the hosted CTest's `file-reader` holds the retry rule through the hook.
-- **Left:** follow-up, not this fix: a ROCm load of the 20.02 GiB file raises system commit by about 44 GB (95.6 to 139.5 GB) while available memory falls about 21 GB, where a Vulkan llmx commits 23 GB for the same model; the ROCm process's own commit per load stage is to be measured.
+- **Left:** follow-up, not this fix: a ROCm load of the 20.02 GiB file raises system commit by about 44 GB (95.6 to 139.5 GB) while available memory falls about 21 GB, where a Vulkan llmx commits 23 GB for the same model; the ROCm process's own commit per load stage is to be measured. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
 
-## Poll `event_query` with backoff in `GpuBackend::wait` while `ExpertRing` is active (2026-12-13, branch perf/expert-ring-wait-backoff on main 55eb078ff)
+## Poll `event_query` with backoff in `GpuBackend::wait` while `ExpertRing` is active (2026-12-13, branch perf/expert-ring-wait-backoff on main 55eb078ff; landed with land-20261213d by fast-forward)
 
 - **Goal:** eliminate host CPU busy-spin inside `hipEventSynchronize` (`event_sync`) on GPU devices running an active `ExpertRing` (`--expert-cache` with `--cpu-moe` / `--n-cpu-moe`), freeing host cores for the ring's copy threads while leaving non-cached devices untouched.
 - **Done:** added `std::atomic<bool> has_ring_{false}` set once `ExpertRing::of` starts `ring_` in `src/backends/gpu/backend_core.hpp`; when `has_ring_` is true, `GpuBackend::wait` polls `Api::event_query` (200 us `std::this_thread::yield()`, then 50 us `sleep_for`) instead of `Api::event_sync`; added unit test in `tests/gpu_core.cpp` verifying direct `event_sync` without a ring and `event_query` polling once `cached_step` starts one; updated `docs/src/backends-gpu.md` and `CHANGELOG.md`.
@@ -103,7 +103,7 @@
   | `--n-cpu-moe 2 --expert-cache 12G` decode (`tg64`) | 80.91 / 74.98 / 101.65 tok/s | +25.6% / +35.6% |
   | non-cached `tw2` control (`bench tg64`, `has_ring_ == false`) | 156.81 / 156.71 / 156.52 tok/s | -0.18% / -0.12% |
 
-- **Left:** full CPU suite and hosted CI at landing.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
 
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward; landed with land-20261213c by fast-forward)
 
@@ -260,22 +260,22 @@
   With a planted fault in one check the component fails in 496 s and names it.
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
 
-## Experts without a slot kept in host memory from the load (2026-12-13, branch perf/experts-kept-at-load, measured on perf/cached-decode-runs 7b49f5a6e and picked onto perf/expert-residents-first)
+## Experts without a slot kept in host memory from the load (2026-12-13, branch perf/experts-kept-at-load, measured on perf/cached-decode-runs 7b49f5a6e and picked onto perf/expert-residents-first; landed with land-20261213d by fast-forward)
 
 - **Goal:** a cold first prompt of a cached MoE layer whose slots a routing profile filled reads the experts outside the slots from memory rather than from the file one wave at a time.
 - **Layer and owner:** `keeps_experts` (`src/model/place.hpp`) sizes it, `Model::keep_experts` and `home_stacks` (`src/model/runtime.hpp`) give the loader's stream the runs, and `ExpertRing::source` (`src/backends/expert_ring.hpp`) copies a pull from them. No kernel, no flag.
 - **Done:** the load reads those experts into host memory in the slots' reads where they fit in half of the host's room beside the split and the host budget; `load-progress` and `moe`'s homes check fail on the base and pass with the change; CTest and the CPU suite pass on the change's source.
 - **Measured (`docs/DEVICE-TUNING.md`):** Qwen4-35B-A3B Q8_0 at int8 on one MI50 under a 34 GiB cap, ids equal: with the files dropped a 269-token prompt reads at 1062 tok/s against 423 and a 17858-token one at 1140 against 445; with every load reading from disk, 1038 against 431 short and 1132 against 967 long, inside the noise; serve at 4 users 119.0 against 110.4 tok/s; 5.3 GiB more host memory.
-- **Left:** the landing gates at the stack head.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
 - **Gotchas:** an expert with a home that a pull pushed out of its slot is still read from the file; a server's host cache takes half of what is free after the load, which is why the keep takes at most the other half.
 
-## Experts in slots run before the host's read (2026-12-13, branch perf/expert-residents-first on perf/homes-read-once 016055ab8)
+## Experts in slots run before the host's read (2026-12-13, branch perf/expert-residents-first on perf/homes-read-once 016055ab8; landed with land-20261213d by fast-forward)
 
 - **Goal:** a prompt step of a cached MoE layer whose slots a routing profile filled runs the picks they hold while the host reads the others, where its first products waited for the first read: on Qwen4-35B-A3B Q8_0 at int8 on one MI50, 97.5% of a 17,858-token prompt's picks are in slots, the host reads 1.7 to 2.2 s of the 12.7 s, and a layer runs about 50 waves a slice for 7 to 8 experts outside its slots.
 - **Layer and owner:** `ExpertRing::plan` and `run` (`src/backends/expert_ring.hpp`), which ROCm, CUDA and Vulkan record; `Model::fill_homes` marks the slots full. No kernel, no flag.
 - **Done:** the order, `placement`'s `expert_schedule`, and the wave count in `moe`'s homes check, which fails without the change.
 - **Measured (`docs/DEVICE-TUNING.md`):** Qwen4-35B-A3B Q8_0 at int8 on one MI50 under a 34 GiB cap, medians of three alternated rounds against 016055ab8: a 17858-token prompt reads at 1263 tok/s against 1035 and a 269-token one at 390 against 281, decode is level, the waves fall from 18.8k to 2.3k and the token ids are equal. `moe`'s homes check fails on the base and passes with the change on one MI50 on ROCm and on Vulkan.
-- **Left:** the landing gates at the stack head (device suite, hosted run).
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
 - **Gotchas:** a fault empties the slots, after which the ring keeps the order of slots that start empty; one-row steps and steps of one round are unchanged.
 
 ## Hosted CTest four at a time (2026-12-13, branch ci/macos-time on land/stack189 a78edf3e4; landed with land-20261213c by fast-forward)
@@ -285,7 +285,7 @@
   Nine tests got a longer time limit, each at least three times its longest time in the trial (docs/CI.md, Time limits of single tests).
 - Measured on hosted run 49072200535, all jobs passing: CTest 13.7 to 3.7 minutes on Linux, 23.3 to 7.8 on Windows, 24.4 to 11.1 on macOS, 16.2 to 7.1 under UBSan and 13.8 to 3.8 on the Vulkan job; the macOS job 95.2 to 83.1.
   The trial ran on 4b202e673 with longer limits for three tests than this commit has, and every test ended within a third of the limits here.
-- Left: the stack's own gates. No product code changes.
+- Left: nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
 
 ## Expert homes read once at the load (2026-12-13, branch perf/homes-read-once on land/stack189 4b202e673; landed with land-20261213c by fast-forward)
 
@@ -310,22 +310,22 @@
 - **Left:** the routed expert tiles (57% of a prompt pass's device time), Q6_K, Q8_0 and the attention tile on the matrix unit; the default prompt pass of 512 rows on this device (2048 measured 6% faster); the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213c).
 - **Gotchas:** the R9700 box is shared and its timed runs wait for builds; a wave32 row is never live on gfx906, so the plan twin there leaves it out by its `needs`, not by a list.
 
-## The widest prompt pass that fits (2026-12-13, branch perf/prompt-slice-auto on fix/gather-many-rows, which it needs: 8192 rows on one card pass the gather's old limit)
+## The widest prompt pass that fits (2026-12-13, branch perf/prompt-slice-auto on fix/gather-many-rows, which it needs: 8192 rows on one card pass the gather's old limit; landed with land-20261213d by fast-forward)
 
 - **Goal:** without `--ubatch`, `generate`, `bench` and the other commands that are not `serve` read a prompt on MI50s under ROCm in the widest pass that pays and fits, 8192 rows, then 4096, then 2048, then 512; the Qwen4-35B-A3B gate command runs with no `--ubatch`.
 - **Done:** `Backend::prompt_rows_most` (layer backends; `DeviceProfile::prompt_rows_most`, 8192 on the MI50 HIP row, answered by the GPU core where the split has one stage) and `plan_placement` (layer model, the chunk's one owner), which prefers the smallest of its backends' answers and gives `fitted_kv` its halves down to `Backend::prompt_rows` as `narrower`, now a list; the fit keeps the first chunk at which the whole request fits.
 - **Memory:** a wider pass never costs what main gives. The fit keeps it only where the KV budget, the checkpoints, the marks and a drafter fit whole; a request with an expert cache takes none, since its slots fill what the split leaves a card; a lookup table that would leave its device steps the chunk down first; a server keeps its chunk. An R9700 is unchanged on Vulkan (its row names 2048 and no wider pass) and on ROCm (no row, 512), where the 2048 rows measured faster are a row for that stream to add.
 - **Measured:** Qwen4-35B-A3B Q8_0 at int8 on two MI50s, tensor width 2, no `--ubatch`, 3 rounds on a timing lane against a78edf3e4 (2048 rows), ids equal: a 17690-token prompt reads 3097.04 tok/s against 2792.96 (+10.9%), 2334 tokens 3316.75 against 3027.95 (+9.5%), and 584 and 252 tokens -0.3 and -0.7%, one pass either way, inside the layout band; decode is level. Four MI50s at tensor width 4 read Qwen4-35B-A3B 9.5% and Qwen3.8-27B 1.4% faster with 8192 rows than at their old chunk; one card of Q4_K_M 4.8% (`docs/DEVICE-TUNING.md`, Prompt pass width on the MI50). The timing ran the branch's code on a78edf3e4; main's change since (server passes on an uneven layer split, `runtime.hpp`, `scheduler.hpp`, `main.cpp`) does not reach `generate` on a tensor group.
 - **Tests:** `placement`'s `widest_chunk_fitted` (`docs/TESTS.md`), 1359 checks on Linux and Windows; the test commit does not build on the base.
-- **Left:** it lands with the landing stack it is picked into, after fix/gather-many-rows. `serve` stays at its chunk until wide passes are measured under it; four-card groups take 8192 rows, measured faster there.
+- **Left:** `serve` stays at its chunk until wide passes are measured under it; four-card groups take 8192 rows, measured faster there. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
 
-## A gather of more ids than a launch's grid holds (2026-12-13, branch fix/gather-many-rows on main a78edf3e4)
+## A gather of more ids than a launch's grid holds (2026-12-13, branch fix/gather-many-rows on main a78edf3e4; landed with land-20261213d by fast-forward)
 
 - **Goal:** an embedding of more than 65536 ids in one call runs on ROCm and CUDA. Qwen4-35B-A3B gathers 16 lookup rows a token (`qwen4exp.ple.head_offsets`), so a prompt pass of more than 4096 rows on one card, of 12288 on a tensor group of two (8192 ran) and of 8192 a stage of a layer split failed with `llmx_gather_q8_0 failed with hipErrorInvalidValue`; a user reaches it with `--ubatch 6144` or more.
 - **Cause (read, ROCm 7.2.1 `hipamd/src/hip_module.cpp`):** `hipModuleLaunchKernel` refuses a `gridDimY` over 65536, and `GpuCore::gather` launched one row of blocks an id. It is the launch's grid, not an argument or a staging size: 65536 ids ran and 98304 failed on the base.
 - **Done:** `GpuCore::gather` (`src/backends/gpu/backend_core.hpp`, layer backends, the gather's one owner) issues launches of at most `kGridY` (65535) ids, the bound the routed products already split at, now one constant of the file. Each id's row is computed as in one launch, so the bits are unchanged, and a gather of up to 65535 ids is one launch as before. No kernel changes, so the compiled code is main's.
-- **Test:** `backend-rocm`'s ops check embeds 65536 and 131077 Q8_0 ids against the CPU bit for bit; the second fails on the base (`docs/TESTS.md`). No hosted runner has a ROCm device, so the check runs on an MI50.
-- **Left:** it lands with the landing stack it is picked into.
+- **Test:** `backend-rocm`'s ops check embeds 65536 and 131077 Q8_0 ids against the CPU bit for bit; the second fails on the base (`docs/TESTS.md`). No hosted runner has a ROCm device, so the check runs on an MI50. `gpu-core`'s check of pass values past the first block gathers 65535 ids a set, so each gather stays one launch.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
 
 ## Expert cache refused at load (2026-12-13, branch fix/expert-cache-at-load on land/stack189-c 81662b9ae; landed with land-20261213b by fast-forward)
 
@@ -533,7 +533,7 @@
 - **Checked** (one R9700, one run each, at the head before this rebase): the shape bench command above completes its 19 cells with exit 0 on the fix and hangs on main (killed after 120 s); `llmx-backend-rocm-test timing 2` hangs in `timed_first_launch` on the base, at f16 too, where `llmx_q4_k_routed_tile16` with 192 bytes is the first scratch kernel, and returns on the fix. On this base `gpu-core` fails on the test commit and passes on the fix, and on one MI50 `backend-rocm` passes whole and its `timing` twice, with 0.049 to 0.051 ms of op time in `host_stall`. CTest passes on the CPU on Windows, where `placement` needs 144 to 220 s on the fix and 158 s on the base and so was run without its 120 s limit. Not run here: the CUDA build and the suites.
 - **Left:** (1) on that card a timing backend's `read` right after a routed prompt returned before the routed kernels' writes, sentinel or zeros in place of the plain backend's bits, on gated flushes too, and a `sync` before the read gave equal bits; the check syncs, and the cause is open. (2) `twin_checks::host_stall` fails there at a chunk of 1 in some runs, on main too: 1.07, 47.4 and 31.8 ms of op time over 6 ops on main, 16.7, 31.6 and 0.47 ms with the fix (three rounds in turn, limit 3 ms), so op times at a chunk of 1 are not to be trusted on that card; at the profile's chunk they stay under the limit. Both this and (1) would follow from a stream wait that its driver does not hold in order, which is a guess. (3) `llmx_q4_k_routed_stream8` spills 103 vector registers on gfx1201, a speed matter for wave32 prompts.
 - **Gotchas:** a timing backend's first chunk for a kernel is ungated, so a host behind its device shows inside that chunk's op times once; the bench's warm-up calls absorb it.
-## /v1/models gives what a request may hold (2026-12-13, branch fix/models-context on main 5bd2f49d9)
+## /v1/models gives what a request may hold (2026-12-13, branch fix/models-context on main 5bd2f49d9; landed with land-20261213d by fast-forward)
 
 - **Goal:** clients that size a conversation by `context_length` from `/v1/models` read what one request may hold on this server, so they shorten it before the server refuses or cuts it.
 - **The defect:** the route gave the model file's context, so a server with a smaller `--ctx-size` or KV pool reported more than it takes.
@@ -541,8 +541,8 @@
 - **The limit in each setup:** the pool's part is the least of the pools of every device (`Model::positions`), so it holds for a layer split and a tensor group; `--max-seqs` requests share the pool and wait for room, which does not lower what one may hold; a drafter fits beside the pool.
 - **Readers:** the chat companion's Settings showed the value as the model's context and now takes that from `server.context_tokens` of the monitor stream, beside the request limit; its `/api/config` no longer forwards `context_length`, which nothing else read. `tools/server_load.py` reads the id alone, and the dashboard reads `/v1/health`.
 - **Done:** the server component checks `--ctx-size 128` and `--kv-tokens 128` on a context of 512 and fails on the base; USAGE's line on `tool_calls` said the calls are not rendered, which they are.
-- **Left:** the landing gates, with the server component on a device.
-## Host copies without a Windows timer tick (2026-12-13, branch fix/windows-ring-nap on main 5bd2f49d9)
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
+## Host copies without a Windows timer tick (2026-12-13, branch fix/windows-ring-nap on main 5bd2f49d9; landed with land-20261213d by fast-forward)
 
 - **Goal:** a thread of the ROCm host ring that waits for its device on Windows wakes when the device is done, not at the next timer tick of 15.6 ms.
 - **Cause:** `HostRing::await` sleeps 1 to 100 us between looks at a device word, and Windows rounds such a sleep up to its tick.
@@ -563,11 +563,10 @@
 - **Checked:** CTest on Linux with ROCm (100 pass, 13 skip without a device) and on Windows (98 of 100 beside a build, and `load-progress`, which timed out, and `cache-scenario`, which failed, pass when run again); `docs` and `dead-code`.
   In the Linux ROCm build one of 5265 functions of `llmx` differs, the ring's own wait loop, and a CPU build includes no changed file.
 - **Gotchas:** the check in `gpu-core` runs at high process priority, since under a build that took every processor the change itself measured 24 and 63 ms.
-- **Left:** nothing.
+- **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
   Seen beside it and not part of it: 2 of 16 server starts, one an arm, ended with `cannot read file` while loading the 20 GiB model; the message hides the Windows error code.
 
-## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187; landed with land-20261213 by fast-forward)
-## Windows ROCm op times without the host's stalls (2026-12-13, branch fix/windows-timed-start on land/stack189 4b202e673, which holds the timing gate change)
+## Windows ROCm op times without the host's stalls (2026-12-13, branch fix/windows-timed-start on land/stack189 4b202e673, which holds the timing gate change; landed with land-20261213d by fast-forward)
 
 - **Goal:** `bench --profile` on Windows ROCm charges no op with time the host spent before launching it, and says what it cannot measure.
 - **Cause (measured, R9700, HIP on Windows):** an event recorded while earlier work runs may carry a time before the gate behind it opens, so an op's time held the host's stall.
@@ -585,11 +584,11 @@
 
 - **Checked:** `bench --profile` on Qwen4-35B-A3B Q4_K_M ends normally on one R9700 and, three times of three, on a layer split over two; ROCm on Windows refuses tensor groups, so no width above 1 can take this path.
   `gpu-core` fails its new check without the change and passes with it; `backend-rocm timing` passes on the R9700 with and without it, so `gpu-core` is the failing test.
-- **Left:** fills and kernels of a few microseconds stay unmeasured there; a kernel that writes the device's clock timed both right in the microbenchmark and is the way to close it.
+- **Left:** fills and kernels of a few microseconds stay unmeasured there; a kernel that writes the device's clock timed both right in the microbenchmark and is the way to close it. The gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
 - **Gotchas:** the wait shows as idle: 30 flushes of one op took 9.0 ms against 6.8 without it.
   `busy_ms` on a backend that times no ops also records a start behind other work, so on a Windows split it may be early too; this was not measured.
 
-## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187)
+## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187; landed with land-20261213 by fast-forward)
 
 - **Goal:** `serve` with experts on the CPU, a routing profile and no `--kv-tokens` keeps the profile's hot experts in device slots, as `generate` does, instead of giving every free byte to the KV pool ([MOE-OFFLOAD](MOE-OFFLOAD.md), Expert homes).
 - **The defect:** Qwen3.8-Flash-Next Q8_0 on four MI50s with `--cpu-moe --expert-profile`: the automatic pool took about 28 GiB a card, 3.6M tokens, which left 354 expert slots, a 6.3% hit rate and 1 to 3 tok/s; `generate` on the same files, whose pool holds one request, keeps 20,976 slots at a 96.4% hit rate. The footprint the automatic budget fitted held one slot a cached layer, so the pool asked first and took the rest.
@@ -2521,6 +2520,50 @@ The usage and placement guides distinguish listed devices from the groups ROCm a
 - **Landed** with the stack whose gates the Q4_K one-column block records (below), by fast-forward onto main 1b89a616f.
 - **Left:** none; it lands by fast-forward. The speed coverage matrix's Q8_0 decode families are rerun at the next table regeneration. No hosted runner has a device, so the MI50 runs above are the hand check.
 - **Gotchas:** the f16 class takes other Q8_0 builds, so its rate does not move; a placement control matters on this kernel, since unrelated code changes moved `half8_1p` by up to 23% in profiles.
+
+## Landing stack land-20261213d (2026-12-13, 26 commits on main 38342f90c, lands by fast-forward)
+
+**What lands.** In order, each in its block above or in `docs/DEVICE-TUNING.md`: where a `llmx_hc_mix_q8c` launch spends its time (PR 1064) and what a row with its own experts adds to the grouped expert step (PR 1071), both records of `docs/DEVICE-TUNING.md`; /v1/models gives what a request may hold (PR 1073); host copies without a Windows timer tick (PR 1069); Windows ROCm op times without the host's stalls (PR 1059); a gather of more ids than a launch's grid holds (PR 1072); the widest prompt pass that fits (PR 1075); experts in slots run before the host's read (PR 1070); experts without a slot kept in host memory from the load (PR 1079); `GpuBackend::wait` polls with backoff while an `ExpertRing` is active (PR 1077); Windows reads refused near the commit limit (PR 1078); routed Q4_K prompts on the R9700's matrix unit (PR 1074); Q6_K prompts on the R9700's matrix unit (PR 1080); and short and long CLI options with interactive console output.
+This record is a 27th commit of Markdown only.
+
+**Builds.** The code head is 383b3cd1c, which differs from c4fbdd36e in `load-progress`'s expert homes check and two lines of docs: the check expects no experts kept in host memory on a host that states no free memory, as macOS, where hosted run 49134818792 failed it, and is c4fbdd36e's on a host that states its memory, where it passes on Windows at 383b3cd1c, so the gates at c4fbdd36e carry.
+The device gates and the timing ran on 223883f8e (`llmx 0.3.0+g223883f8e0b6`, numerics 1ef753e0b3de2b12), from which c4fbdd36e differs in one line of `tests/gpu_core.cpp`: its check of pass values past the first block gathered 65536 ids a set, which PR 1072 now issues as two launches, so the check, which reads one launch a set, failed on every build of 223883f8e; it gathers 65535 ids, one launch, as on main. The split itself is held by `backend-rocm`'s ops check, which embeds 65536 and 131077 Q8_0 ids against the CPU bit for bit and passes.
+CTest on ROCm, Vulkan, the CPU and Windows, the CPU suite and the CUDA build's tests ran again at c4fbdd36e, as Gates lists.
+The arm is main's build at 10b56c448, from which main 38342f90c differs in the labels three benchmark scripts print and in Markdown.
+
+**Gates.** Greedy ids are identical to main in every cell run:
+
+| model | devices | cells |
+|---|---|---|
+| Qwen3-0.6B Q8_0, Qwen3-8B Q8_0, Qwen3.5-9B Q4_K_M | one MI50, ROCm | int8, the first two also f16; prompts to 16k |
+| Qwen3-0.6B Q8_0 | CPU | f16 and f32 |
+| Qwen3-0.6B Q8_0, Qwen3-8B Q8_0 | one MI50, Vulkan | the default type |
+| Qwen4-35B-A3B Q8_0 and Q4_K_M | two MI50s, tensor width 2 | int8 with prompts to 16k |
+| Qwen4-35B-A3B Q8_0 | two MI50s, layer split | int8, `--n-cpu-moe 2` with and without `--expert-cache 4G`, prompts to 16k |
+| Qwen4-35B-A3B Q8_0 | two MI50s, layer split | expert homes from a routing profile, `--n-cpu-moe 2` and `--cpu-moe`, short and 16k prompts |
+
+CTest at c4fbdd36e passes 113 of 113 on ROCm, 128 of 128 on Vulkan and 99 of 99 in the CPU build, and the CPU suite passes its 57 components.
+The suite on ROCm passes as four parts on a card each at 223883f8e, every skip listed; `moe` and `server` pass on two MI50s, and `server` on `vulkan:0`.
+`backend-rocm plan` runs 34 of 35 exact rows, 36 kernels over 51 calls, with the generic path's bits; `prompt_tile:6`, the gfx12 matrix tile, is not asked of a wave64 device.
+The CUDA build at c4fbdd36e passes `gpu-core`, `gpu-core-host-ring` and `cuda-driver`; `cuda-sass` fails on main 38342f90c's build with the same lines, kernels spilling outside the listed families, and is main's to fix.
+The hosted run of this record's commit is the landing gate.
+
+**Windows and Radeon VII.** CTest of the Windows Vulkan build at 223883f8e passes 125 of 126 run three at a time, the one failure `gpu-core`'s check above, and `server-spec-vulkan`, `vulkan-quantization` and `backend-vulkan`, run alone, pass; at c4fbdd36e `gpu-core` and `gpu-core-host-ring` pass. On the Radeon VII the suite's `moe`, `server`, `baseline` and `f32` pass on `vulkan:0`.
+The CPU suite of the Windows build at 223883f8e passes 55 of its 57 components; `reference-generator` fails there with the same two errors on main 38342f90c (`HF indexer top-k no longer scores one query after its visible keys`, under that machine's transformers 5.4.0) and passes in the rig's CPU suite, and `docs` failed only on the build directory left inside that copy of the tree, while `docs` on the landing tree passes.
+
+**Timing** (MI50s, ROCm, `--dtype int8`, main / stack rotated on one timing lane with other cards' work going on beside them, tok/s, medians; ids equal across the arms).
+
+| model and cell | devices | rounds an arm | pp main / stack | tg main / stack |
+|---|---|---|---|---|
+| Qwen4-35B-A3B Q8_0, `generate`, 269-token prompt | two, tensor width 2 | 3 | 2135.8 / 2134.1 (-0.1%) | 149.2 / 147.8 (-1.0%) |
+| the same, 17449-token prompt | two, tensor width 2 | 2 | 2803.7 / 3005.6 (+7.2%) | 137.7 / 137.3 (-0.2%) |
+| Qwen3-8B Q8_0, `bench`, 512 and 128 tokens | one | 3 | 1320.3 / 1319.5 (-0.1%) | 87.9 / 87.9 (+0.0%) |
+| Qwen3.8-27B Q8_0, `bench`, 512 and 128 tokens | two, tensor width 2 | 2 | 770.8 / 770.5 (-0.0%) | 49.4 / 49.4 (+0.1%) |
+| Qwen4-35B-A3B Q8_0, `generate`, 7966-token prompt, `--cpu-moe --expert-cache 12G` on 4 logical CPUs | one | 2 | 105.8 / 104.1 (-1.5%) | 4.8 / 6.8 |
+
+The 17449-token prompt reads 7.2% faster in the widest pass that fits (PR 1075), 8192 rows where main reads 2048; its two rounds an arm spread by 0.1% on main and 0.0% on the stack.
+The 269-token decode spreads from 148.6 to 149.4 on main and 146.5 to 149.5 on the stack, and one stack round of the Qwen3-8B cell read 1178.3 and 72.4 beside other work and is in the medians.
+In the cell with experts on the host, which ran after its first try gave the cards back to a busy lane, main's first round decoded at 2.72 tok/s and the other three rounds at 6.74 to 6.93, and the prompt rounds spread from 95.6 to 112.7, so neither difference there is the stack's.
 
 ## Landing stack land-20261213c (2026-12-13, 21 commits on main 55eb078ff, lands by fast-forward)
 

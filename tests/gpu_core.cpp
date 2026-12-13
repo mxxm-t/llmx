@@ -1765,6 +1765,29 @@ int main(int argc, char** argv) {
         const auto mix = [&](size_t rows) { return [&b, &x, &y, &w, rows] { b.query_mix({QueryMixRows{{y.get(), 0}, {x.get(), 0}, {w.get(), 0}, 3, 1}}, rows, 256, 3 * 256, 1e-6f); }; };
         takes("a query mix of 3 items over a row a compute unit", mix(cu), "query_mix_rows:0", "llmx_query_mix_rows3", "llmx_query_mix");
         takes("a query mix of 3 items over one row", mix(1), "query_mix_few:0", "llmx_query_mix4", "llmx_query_mix");
+        // A delta rule of one view of 4 rows takes the short build, and a fused step of one view of 2 rows at one V head of 128, whose whole head gives too few blocks, the V split.
+        const StateShape sh{1, 1, 128, 128};
+        const size_t E = 256, C = sh.channels(), V = sh.v_heads * sh.v_dim;
+        auto st = b.state_alloc(1, 2, sh);
+        BufferPtr wqkv = b.alloc(quant::row_bytes(quant::GGML_TYPE_Q8_0, E, C), Memory::device), wgate = b.alloc(quant::row_bytes(quant::GGML_TYPE_Q8_0, E, V), Memory::device);
+        const auto rule = [&](size_t nq) {
+            return [&, nq] {
+                const StateView view{st.get(), 0, 0, 5, nq};
+                b.gated_delta_rule({y.get(), 0}, {x.get(), 0}, {w.get(), 0}, {w.get(), 64}, {w.get(), 128}, {w.get(), 192}, 0, &view, 1);
+            };
+        };
+        takes("a delta rule of one view of 4 rows", rule(4), "delta_rule:0", "llmx_gated_delta_rule_short", "llmx_gated_delta_rule");
+        const auto step = [&](size_t nq) {
+            return [&, nq] {
+                const DeltaStep d{Projection{{quant::GGML_TYPE_Q8_0, {wqkv.get(), 0}}, {y.get(), 0}, C}, Projection{{quant::GGML_TYPE_Q8_0, {wgate.get(), 0}}, {y.get(), 8 * C}, V},
+                                  Projection{{quant::GGML_TYPE_F32, {w.get(), 0}}, {y.get(), 8 * (C + V)}, 1}, Projection{{quant::GGML_TYPE_F32, {w.get(), E}}, {y.get(), 8 * (C + V) + 8}, 1},
+                                  {w.get(), 2 * E}, {w.get(), 4 * E}, {w.get(), 4 * E + 1}, {w.get(), 4 * E + 2}, {y.get(), 16 * (C + V)}, {y.get(), 24 * (C + V)}, 1e-6f, NormGate::silu};
+                const StateView view{st.get(), 0, 1, 3, nq};
+                const RowRun run{nq, 3 + nq};
+                b.delta_step(d, {x.get(), 0}, E, nq, 0, &view, 1, RowRuns{&run, 1}, Dtype::int8);
+            };
+        };
+        takes("a delta step of one view of 2 rows at one V head of 128", step(2), "delta_step:1", "llmx_delta_step_split", "llmx_delta_step");
     }
     // A Qwen4Exp MTP block's projection runs a row for every residual stream at the extent of the pass's own rows (Qwen4Exp::draft_input); a device of 60 compute units splits it.
     fake.units = 60;

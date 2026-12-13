@@ -312,6 +312,11 @@ def check_expert_homes(directory, devices):
                 assert placed[0].endswith("100.0% of the routing profile's picks") and total == [WHOLE_LAYERS], "expert homes: every expert has a home, yet the layers ran through the cache (%s)" % total
             else:
                 assert int(total[0].split(", ")[1].split()[0]), "expert homes: no pick found its expert in a slot (%s)" % total[0]
+                if args[0] == "logits":
+                    # The prompt picks every expert, and those in slots run first without a wave, so a layer's waves, of up to eight experts, bring only the others, a round of its slots at a time.
+                    held = [int(line.split(": ")[1].split()[0]) for line in lines(homed, "expert cache layer ")]
+                    waves = int(next(part for part in total[0].split(", ") if part.endswith(" waves")).split()[0])
+                    assert len(held) == 2 and waves == sum(-(-(n - s) // s) for s in held), "expert homes: %d waves for %s slots of %d experts a layer" % (waves, held, n)
                 if devices == 1:
                     # One device ranks both layers' experts together: each layer's first, then the most picked of the rest, a tie to the earlier layer and expert.
                     ranked = sorted(((c, l, e) for l, layer in enumerate(counts) for e, c in enumerate(layer)), key=lambda x: -x[0])

@@ -2358,3 +2358,39 @@ The box is shared: the timed runs waited for builds to end (`R97_QUIET`), yet ot
 **What is left of a pass** (`bench --p 2048 --profile --ubatch 2048`, one whole pass, device time 1042 ms; read from one run): `llmx_q4_k_routed_tile16` 459 ms, `llmx_q4_k_tile16_mat` 167, `llmx_q6_k_routed_tile16` 109, `llmx_attention_tile256` 66, `llmx_gated_delta_rule` 29, `llmx_q4_k_routed_mid16` 25.
 Vulkan's pass on the same card takes 947 ms, so the routed expert tiles, 57% of the ROCm pass and still a lane a row, are the gap.
 A pass of 2048 rows in place of the default 512 reads the 2048-token prompt at 1941 and 1931 tok/s against 1819 and 1819 (two rotated rounds, `--ubatch`), and 1024 rows at 1894 and 1884; the device profile's default is not changed here.
+
+## Where a `llmx_hc_mix_q8c` launch spends its time on one MI50, and three null arms (2026-12-13, perf/hc-stream-split-189d on d1f55133d)
+
+Every figure here is measured on one MI50 with the kernel of the stream split above at Qwen4-35B-A3B's shape (Q8_0, low rank 256), in a harness that launches the mix alone, 30 rounds of 40 launches, with the outputs' bits equal to the base over 40 sets in every arm.
+Thread 0 of every block stored `s_memrealtime` (25 MHz, read in steps of 0.16 us) at 16 points of the kernel, which costs 0.75 us a launch, and the table gives the last block to pass each point, in us from the first block's entry.
+
+| point | join, 1 column | 2 columns | 4 columns |
+|---|---|---|---|
+| norm blocks done | 3.5 | 6.1 | 6.4 |
+| first barrier released | 5.3 | 6.9 | 7.2 |
+| down dots done | 8.0 | 11.2 | 13.9 |
+| low rows stored | 10.9 | 12.5 | 14.4 |
+| up weights loaded | 12.6 | 15.8 | 17.8 |
+| twin done | 14.2 | 17.8 | 20.8 |
+| up dots done | 16.8 | 21.3 | 26.4 |
+| end | 17.9 | 22.6 | 27.5 |
+
+The next launch's first block enters 1.9 to 2.1 us after the last block's end, and the down weights, 2.2 MB, are loaded 3.2 to 4.8 us after entry, about 0.6 TB/s.
+The launch is bound by memory traffic and not by arithmetic: the 4M multiply-adds of a column are under 0.1 us of lane time, while a launch reads 4.4 MB of weights from VRAM and every wave of the down phase loads the whole twinned column pair, 4.6 MB a pair.
+
+Three arms followed from that reading, in us a launch at the median:
+
+| columns | base | f: stream blocks dispatched first | p: up weight lines touched before the first barrier | w: column pair staged in LDS in the down phase | f and w |
+|---|---|---|---|---|---|
+| 2 | 21.46 | 21.00 | 22.97 | 21.21 | 20.81 |
+| 3 | 25.90 | 25.21 | 27.30 | 25.93 to 28.33 | 25.21 |
+| 4 | 28.83 | 28.36 | 30.30 | 28.84 | 28.31 |
+| 8 | 45.82 | 46.27 | 47.78 | 47.95 | 47.12 |
+
+- f was predicted to give 1.7 us, the stream blocks' norm ending as early as the join's, and gives 0.5 to 0.7 at 2 to 4 columns and loses 0.45 at 8: too small to land.
+- p was predicted to give 2 us and loses 1.5: the touches fill 2.2 MB from VRAM while the down weights load, so those arrive 3.7 us later and the first barrier releases 2.1 us later, and the up weights then load in 2.1 us in place of 3.4.
+  Loads at entry are bound by VRAM traffic and not by latency, so reading ahead what the same phase competes for moves the time and does not remove it.
+- w was predicted to give 2 us a column pair, as `llmx_hc_wide_down` stages its rows, and gives 0.25 at 2 columns, nothing at 4 and loses 2.1 at 8, and its 22 KB of LDS a block leaves 2 blocks a compute unit resident in place of 3 (120 on an MI50 in place of 180).
+  With f it equals f alone.
+
+None of the three is a change, and what is left untried is the up weights touched after the first barrier, while VRAM is idle in the down phase, worth at most 1.3 us a launch.

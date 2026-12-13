@@ -278,6 +278,7 @@ The flush issues each run of held kernels as a graph exec, found again by its ke
 Token positions, KV block lists and the other host values kernels read sit in device memory at the same places every pass (`pass_arg`), copied there on the stream, so a decode pass repeats its runs' arguments.
 The key is the whole argument bytes, not pointer reuse, so a run over other buffers, another row count or another history split builds its own exec; the execs are bounded in number and go through the graves once evicted.
 A run gives the eager issue's kernels and arguments in the same order on the same stream, so both give the same bits.
+The core keeps at most half of a stream's packet ring in flight ([backends-gpu](src/backends-gpu.md), Packets in flight): with HIP 7.1 to 7.2.1 a stream whose ring fills while it launches graphs on a card shared with other processes can stop for good, and the bound keeps the ring from filling without letting the device run dry.
 
 This follows the never-wait rule of [AGENTS](../AGENTS.md), Principles.
 The host queues work ahead as asynchronous submissions with device-side dependencies.

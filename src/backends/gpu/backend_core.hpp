@@ -806,6 +806,7 @@ public:
         if (set_module_) (void)Api::module_unload(set_module_);
         for (auto e : events_) if (e) (void)Api::event_destroy(e);
         for (auto e : starts_) if (e) (void)Api::event_destroy(e);
+        for (auto e : marks_) if (e) (void)Api::event_destroy(e);
         for (auto e : timed_events_) (void)Api::event_destroy(e);
         if (host_stream_) (void)Api::stream_destroy(host_stream_);
         if (fork_) (void)Api::event_destroy(fork_);
@@ -1082,6 +1083,7 @@ public:
         }
         if (!started_) start();
         Api::check(Api::event_record(events_[i], stream_), "event_record");
+        packets_ += 2;   // with its start
         beside_slot_[i] = false;
         ring_seq_[i].store(host_ring_->last, std::memory_order_relaxed);
         slot_ticket_[i].store(t, std::memory_order_release);
@@ -8163,12 +8165,15 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             // HIP finds a module's function through the calling thread's device, which another backend's call may have changed; a refusal settles the ring words like a refused launch.
             Api::check(Api::set_device(dev_.index), "set_device");
             follow_share();
+            if constexpr (Api::kStreamPackets) pace(true);
             if (gate) {
                 if (!started_ && !beside_open_) waited_ = true;
                 Api::check(Api::wait_word(stream_, as_gpu<Api>(*gate_).device_ptr(), ++gated_), "wait_word");
             }
             for (; i < ops.size(); ++i) {
                 const Held& op = ops[i];
+                // A gated stream runs nothing until the chunk is out, so no wait for it comes inside one.
+                if constexpr (Api::kStreamPackets) pace(!gate);
                 // A submission's busy time starts at its first operation after its waits on other devices (busy_ms).
                 if (!started_ && !beside_open_ && op.kind == Held::wait_word) waited_ = true;
                 if (!started_ && !beside_open_ && op.kind != Held::wait_word && op.kind != Held::wait_event) {
@@ -8181,6 +8186,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                         size_t end = i + 1;
                         while (end < ops.size() && ops[end].kind == Held::kernel && !ops[end].alone) ++end;
                         if (end - i >= kMinRun) {
+                            packets_ += end - i;
                             run(ops, i, end, bytes);
                             i = end - 1;
                             continue;
@@ -8191,6 +8197,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                 if (timing_ && !beside_open_ && op.kind <= Held::fill && !timed) ++untimed_;
                 if (timed) Api::check(Api::event_record(timed_event(2 * timed_.size()), stream_), "event_record");
                 if (timed && delay_.count()) std::this_thread::sleep_for(delay_);
+                packets_ += (op.kind == Held::kernel ? 1 : kOpPackets) + (timed ? 2 : 0);
                 if (op.kind == Held::kernel) {
                     launch_one(op, bytes);
                 } else if (op.kind == Held::copy) {
@@ -8227,6 +8234,26 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         bytes.clear();
         ops_.swap(ops);
         bytes.swap(op_bytes_);
+    }
+    // Packets in flight (docs/src/backends-gpu.md, Packets in flight): the stream's packets are counted as issued, and every kMarkEvery of them an event marks how far the device has come.
+    // A kernel is one packet and an event one; a copy, a fill or a word counts as kOpPackets, since the runtime may take several for it.
+    static constexpr size_t kMarkEvery = 1024, kMarks = 16, kOpPackets = 4;
+    std::array<typename Api::Event, kMarks> marks_{};
+    std::array<uint64_t, kMarks> mark_at_{};   // packets_ when each mark was recorded
+    uint64_t packets_ = 0, packets_done_ = 0, packets_marked_ = 0;   // issued, known done by a mark, and at the last mark
+    size_t mark_first_ = 0, mark_next_ = 0;   // the oldest mark not known done and the next to record
+    // Records a due mark, and with `wait` holds the host while more than half the runtime's ring is in flight, until the oldest marks are done; the device keeps thousands of packets queued throughout.
+    void pace(bool wait) {
+        if (packets_ - packets_marked_ >= kMarkEvery && mark_next_ - mark_first_ < kMarks) {
+            typename Api::Event& e = marks_[mark_next_ % kMarks];
+            if (!e) Api::check(Api::event_create(&e, false), "event_create");
+            Api::check(Api::event_record(e, stream_), "event_record");
+            mark_at_[mark_next_++ % kMarks] = packets_marked_ = ++packets_;
+        }
+        while (wait && packets_ - packets_done_ > Api::kStreamPackets / 2 && mark_first_ != mark_next_) {
+            Api::check(Api::event_sync(marks_[mark_first_ % kMarks]), "event_sync");
+            packets_done_ = mark_at_[mark_first_++ % kMarks];
+        }
     }
     // A timing backend's i-th timing event of the reading interval, made the first time an interval reaches it and kept for the next.
     typename Api::Event timed_event(size_t i) {

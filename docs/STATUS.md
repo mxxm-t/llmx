@@ -709,6 +709,22 @@
   Cells with CPU layers swing with the host's other work on their cores: in three earlier rounds of 256 tokens on a busier host two cards at `--n-cpu-moe 2` decoded at 73.8, 69.3 and 70.7 for the base, 32.9, 69.7 and 51.6 for the change and 69.7, 69.1 and 73.6 for the control, and in the four rounds above the slowest of each arm, 62.3, 47.8 and 68.2, is a run whose cores others used for 25 to 56 s.
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213).
 - **Gotchas:** a branch that computes experts without a home on the CPU beside the slots (perf/moe-fixed-homes) has to add their picks to `expert_work_.on_cpu` and take them from `on_device`.
+## A bound on packets in flight ends the ROCm hang at a full HIP ring (2026-12-13, branch fix/rocm-ring-full, measured on main 6d61e15ac)
+
+- **Goal:** llmx on ROCm never stops for good with the card at 100% and the host spinning in HIP.
+- **Done:** `GpuBackend::flush_own` counts the packets it issues and `pace` marks every 1024 with an event; before an op it waits on the oldest marks while more than half of `Api::kStreamPackets` is in flight (HIP 16384, CUDA 0, which compiles the bound away).
+  The owner is the GPU core (`src/backends/gpu/backend_core.hpp`); no flag, no second path.
+  CTest `backend-rocm-ring` and a `gpu-core` check hold it, and both fail on main by their own verdict within seconds (docs/TESTS.md).
+- **Measured** (docs/DEVICE-TUNING.md, Packets in flight on HIP): on one MI50 with three suite parts beside the case, `server`'s paused-prompt check stops main in 4 of 4 runs and the fix in 0 of 6, and the ring test stops main's source in 7 of 9 runs, main with HIP's graph packet capture off in 0 of 8 and the fix in 0 of 9.
+  A card alone does not stop, with a full ring or without.
+  Cost: base 6d61e15ac, fix 1d057e786 and a control that marks and never waits are level inside the layout band on Qwen4-35B-A3B Q8_0 int8 over two MI50s at tensor width 2 (512-token and 16k prompts, decode, `serve` with 1 and 4 requests) and on Qwen3-0.6B Q8_0 at `--ubatch 1` and 512.
+  At the bound the card stays 100% busy with 7392 to 8423 packets queued.
+  Greedy ids: equal to the base in every `serve` request and in 14 of 14 repeated 512-token `generate` runs on two MI50s; one of the 3 timed fix runs of that cell gave other ids from the third token and did not repeat.
+- **Cause:** read from HIP's source and not proven: the graph launch of HIP 7.1 to 7.2.1 waits for ring room one slot looser than the single launch and reuses the slot the device released last.
+  The measured dependence on graph launches and on other processes on the card fits it.
+- **Left:** the landing gates of the stack it lands with: CTest and the suite on a device, byte identity on the CPU and a device, the hosted run.
+- **Gotchas:** a chunk behind a gate is issued without a wait inside it, so a single gated chunk of more than 8192 packets is not bounded.
+  The built code of the timed fix differs from the landing commit in comments, tests and docs only.
 
 ## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, what the other branches of its stack do not have; landed with land-20261212c by fast-forward)
 

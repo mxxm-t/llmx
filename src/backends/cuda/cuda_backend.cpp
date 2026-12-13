@@ -67,6 +67,7 @@ struct CudaApi {
     static constexpr bool early_stamps = false;
     // A launch passes its parameters through the command stream, which the device loads before the kernel starts, so held kernels launch one at a time (docs/src/backends-gpu.md, runs).
     static constexpr bool kRunGraphs = false;
+    static constexpr size_t kStreamPackets = 0;   // the driver's command stream takes any number of launches, so the core bounds none (docs/src/backends-gpu.md, Packets in flight)
     static inline const std::string prefix = "cuda: ";
     static constexpr const char* arch_option = "LLMX_CUDA_ARCHS";
     static constexpr const unsigned char* f32_module = kF32Module;

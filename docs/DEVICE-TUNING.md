@@ -2537,3 +2537,38 @@ The first round of each arm read up to 26.7 s from the disk at a machine load ab
 The time waiting for waves falls from 9.8 to 7.9 s at 17858 tokens, and the pulls and the token ids are equal in every cell (2760 and 2791 pulls, the order of the rounds differing).
 The gain at 17858 tokens is far outside the code layout band, so no layout control was run.
 What is left of the prompt is the host's read of the experts outside the slots, 5.9 to 9.7 s for 8.7 GiB.
+## Packets in flight on HIP: a full ring on a shared MI50 stops the stream (2026-12-13, fix/rocm-ring-full on 6d61e15ac)
+
+With HIP 7.2.1 (libamdhip64 7.2.70201) a stream whose 16384-packet ring is full can stop for good on an MI50 that other processes use too: the read index stays, write minus read is 16385, the slot after the read index holds an invalid header on a newly written kernel body, and the host spins in HIP waiting for room.
+All of this is measured on one MI50 with three suite parts of main running beside the case, arms in turn.
+
+| Case | main | main, `DEBUG_CLR_GRAPH_PACKET_CAPTURE=0` | bound of 8192 in flight |
+|---|---|---|---|
+| `backend-rocm-ring`, 151552 kernels in graph runs of 32, loaded card | stops 7 of 9 | 0 of 8 | 0 of 9 |
+| the same, card alone | 0 of 2 | 0 of 1 | 0 of 3 |
+| `server`'s paused-prompt check, Qwen3-0.6B Q8_0, `--ubatch 1`, loaded card | stops 4 of 4 (240 s limit) | 0 of 4 | 0 of 6 (24 to 30 s) |
+| `generate`, Qwen3-0.6B Q8_0, 16k prompt at `--ubatch 1`, card alone, 400 s | 0 of 2, ring full throughout | - | 0 of 2 |
+
+What it takes: graph launches, a host a whole ring ahead, and other processes on the card; a full ring alone ran 3.4 million packets without a stop.
+Read from HIP's source, not proven: its graph launch waits for room with a bound one slot looser than its single launch, so it reuses the slot the device released last, whose header the runtime may still invalidate.
+HIP 7.1.0 to 7.2.1 have that launch; 7.0.0 and 6.4.0 do not.
+
+The bound costs nothing measurable.
+In the 16k `--ubatch 1` case the fix kept 7392 to 8423 packets queued over 270 readings, the card read 100% busy in every one, and after 386 to 389 s the device had run 3.43 and 3.43 million packets with the bound against 3.44 and 3.43 without.
+Timing, base 6d61e15ac against the fix 1d057e786 and a control that records the marks and never waits (646264bb3), rotated rounds, medians, tok/s:
+
+| Cell | base | fix | control |
+|---|---|---|---|
+| Qwen4-35B-A3B Q8_0 int8, two MI50s, tensor width 2, 512-token prompt: prompt | 2550.51 | 2547.72 (-0.11%) | 2547.34 |
+| the same: decode of 256 | 147.27 | 146.88 (-0.26%) | 146.35 |
+| the same, 16k prompt (2 rounds, mean): prompt | 2754.38 | 2758.92 (+0.16%) | 2771.56 |
+| the same: decode of 256 | 133.23 | 132.47 (-0.57%) | 134.07 |
+| the same, `serve`, 1 request, 512 + 128 tokens: output tok/s in all | 103.0 | 104.7 (+1.7%) | 105.2 |
+| the same, 4 requests | 142.7 | 145.6 (+2.0%) | 146.6 |
+| Qwen3-0.6B Q8_0, one MI50, 506-token prompt at `--ubatch 1`: prompt | 145.07 | 144.99 (-0.06%) | 141.17 |
+| the same: decode of 256 | 441.00 | 440.59 (-0.09%) | 436.08 |
+| the same at `--ubatch 512`: prompt | 14829.92 | 14779.75 (-0.34%) | 14198.28 |
+| the same: decode of 256 | 429.36 | 432.07 (+0.63%) | 434.38 |
+
+The control, whose executed code differs from the fix by one constant, moves a cell by up to 4.3%, so every difference is inside the layout band.
+Other llmx jobs held the other cards throughout; the load average was 17 to 25.

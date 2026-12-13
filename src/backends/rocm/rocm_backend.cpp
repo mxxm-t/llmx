@@ -120,6 +120,8 @@ struct HipApi {
     }
     // A run of held kernels as a graph exec, a chain in issue order, whose arguments HIP keeps in device memory where an eager launch keeps them in host memory (docs/src/backends-gpu.md, runs).
     static constexpr bool kRunGraphs = true;
+    // A stream's ring at HIP's default, of which the core lets half be in flight: on a shared card a full ring can stop the stream for good (docs/src/backends-gpu.md, Packets in flight).
+    static constexpr size_t kStreamPackets = 16384;
     struct RunNode {
         Function f;
         unsigned gx, gy, gz, threads, shared;

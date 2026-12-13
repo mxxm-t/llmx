@@ -56,8 +56,6 @@ kernel | tests/data/kernel_ops.txt | llmx_q8_0_rows16_1_pair | 1 | kernel plan f
 kernel | tests/data/kernel_ops.txt | llmx_norm_rope_kv | 1 | kernel plan follow-ups, F7d (item 38): the norm and rotary position with the cache write in one launch
 kernel | tests/data/kernel_ops.txt | llmx_attention_gated_shared256 | 1 | kernel plan follow-ups, F7c-2 (item 21): the gated decode row that reads keys once for several heads, which only a wave of 64 builds
 kernel | tests/data/kernel_ops.txt | llmx_attention_rel_tile_g3 | 1 | kernel plan follow-ups, F7c-1: the relative-position prompt tile of three query heads a key head, whose sums differ from rel_tile's, so it waits for a row of another order
-kernel | tests/data/kernel_ops.txt | llmx_gated_delta_rule_short | 1 | kernel plan follow-ups, F7c-2 (item 19): the delta rule for calls of a few rows
-kernel | tests/data/kernel_ops.txt | llmx_delta_step{_split,_row} | 1 | kernel plan follow-ups, F7c-2 (item 20): the delta step split for one sequence's rows, or a row each, which only a wave of 64 builds
 kernel | tests/data/kernel_ops.txt | llmx_conv_ring_parts | 1 | kernel plan follow-ups, F7d (item 39): the ring split by rows, or joined with the sum or the mix
 kernel | tests/data/kernel_ops.txt | llmx_moe_combine4 | 1 | kernel plan follow-ups, F7b (items 26, 27): the combine four values a thread and the router with its norm in one launch
 kernel | tests/data/kernel_ops.txt | llmx_hc_mix{,8}{,_q4_k,_q4_k16} | 1 | kernel plan follow-ups, F7d (item 29): the whole hyper-connection mix in one launch

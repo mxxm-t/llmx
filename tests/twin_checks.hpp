@@ -197,6 +197,9 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::query_mix_rows, 0, {c(A, A, A, 1, 2304, 1, 1, FI), c(A, A, A, 1, 256, 2, 1, FI), c(A, A, A, 1, 1024, 3, 1, FI), c(A, A, A, 1, 2304, 4, 1, FI), c(A, A, A, 1, 64, 5, 1, FI)},
          {c(A, A, A, 1, 2304, 6, 1, FI), c(A, A, A, 1, 2336, 3, 1, FI), c(A, A, A, 1, 2304, 3)}, "", ""},
         {Op::query_mix_few, 0, {c(A, A, A, 1, 2304, 4), c(A, A, A, 1, 64, 1)}, {c(A, A, A, 1, 2304, 5)}, "", ""},
+        {Op::delta_rule, 0, {c(A, A, A, 1, 128, 1), c(A, A, A, 2, 128, 8)}, {c(A, A, A, 1, 128, 9)}, "", ""},
+        {Op::delta_step, 0, {c(A, A, A, 32, 128, 128), c(A, A, A, 1024, 128, 128)}, {c(A, A, A, 2049, 128, 128), c(A, A, A, 32, 64, 128), c(A, A, A, 32, 128, 64), c(A, A, A, 32, 128, 128, 2)}, "", ""},
+        {Op::delta_step, 1, {c(A, A, A, 1, 128, 128, 2, FI), c(A, A, A, 1, 128, 64, 8, FI)}, {c(A, A, A, 1, 128, 128, 2), c(A, A, A, 1, 128, 80, 2, FI), c(A, A, A, 1, 128, 32, 2, FI), c(A, A, A, 1, 128, 128, 9, FI)}, "", ""},
     };
     return rows;
 }

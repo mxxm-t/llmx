@@ -17,9 +17,9 @@ constexpr unsigned long long kPlaceValues = 12288ull * 4096ull, kRouteBF16Expert
 constexpr uint8_t kLayoutLt8 = 1, kCopyBF16 = 2;
 
 // The choices that have rows, each with a table of its own in the backend so a call reads only its rows.
-enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, conv_rows, routed_glu, route_step, expert_slots, norm_rows, clip_rows, query_mix_rows, query_mix_few, kOps };
+enum class Op : uint8_t { rows_place, rows_staged, prompt_tile, repack, moe_route, moe_up, moe_down, moe_grouped, attention_tile, hyper_mix, hyper_join, select_kv, index_scores, dense_columns, dense_group, attention_lanes, prompt_stand_in, routed_rows, kv_scores, sparse_rows, sparse_values, sparse_vec, rows_half, rows_steps, rows_columns, exact_columns, routed_tile, conv_rows, routed_glu, route_step, expert_slots, norm_rows, clip_rows, query_mix_rows, query_mix_few, delta_rule, delta_step, kOps };
 // The ops' names, which a rule id starts with (kRuleRows).
-constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns", "routed_tile", "conv_rows", "routed_glu", "route_step", "expert_slots", "norm_rows", "clip_rows", "query_mix_rows", "query_mix_few"};
+constexpr const char* kOpNames[] = {"rows_place", "rows_staged", "prompt_tile", "repack", "moe_route", "moe_up", "moe_down", "moe_grouped", "attention_tile", "hyper_mix", "hyper_join", "select_kv", "index_scores", "dense_columns", "dense_group", "attention_lanes", "prompt_stand_in", "routed_rows", "kv_scores", "sparse_rows", "sparse_values", "sparse_vec", "rows_half", "rows_steps", "rows_columns", "exact_columns", "routed_tile", "conv_rows", "routed_glu", "route_step", "expert_slots", "norm_rows", "clip_rows", "query_mix_rows", "query_mix_few", "delta_rule", "delta_step"};
 static_assert(sizeof(kOpNames) / sizeof(*kOpNames) == (size_t)Op::kOps);
 // The most rows a table holds, which bounds a rule id: an op's name and the row's place in its table, as hyper_mix:1.
 constexpr size_t kRuleRows = 16;
@@ -61,6 +61,9 @@ enum class Pick : uint8_t {
     l2_lanes,
     query_rows,
     query_few,
+    delta_short,
+    delta_row,
+    delta_split,
     select_wide,
     kv_scores_tile,
     tile_halves,
@@ -168,6 +171,8 @@ constexpr bool lt8_whole(const Call& c) { return c.rows && c.rows % 8 == 0 && c.
 constexpr bool route_copy_rows(const Call& c) { return c.rows == 1 || c.rows == kRouteBF16Experts; }
 // The step's one-block down rows write blocks of 64 outputs, a call's outputs being the step's width.
 constexpr bool down_blocks(const Call& c) { return c.nout % 64 == 0; }
+// A delta step whose V heads are whole blocks of 32 columns.
+constexpr bool v_blocks(const Call& c) { return c.nout % 32 == 0; }
 // A 16-bit Q8_0 row of a width the walk builds hold, whose passes are 2, 3 or 5 (gpu_shape::walk_passes).
 constexpr bool q8_walk_width(const Call& c) { return gpu_shape::walk_passes(64, c.nin) != 0; }
 // An int8 Q8_0 row of an even count of blocks takes the half-block builds, one of an odd count the 8-bit ones.

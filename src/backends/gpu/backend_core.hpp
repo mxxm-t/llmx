@@ -2414,10 +2414,11 @@ public:
         unsigned long long slot = ss.slot_floats(layer);
         float scale = (float)(1.0 / std::sqrt((double)Dk)), eps = kL2NormEps;
         const Args args(o, u, al, bp, ap, dt, st, tp, cc, hk, hv, dk, dv, slot, nb, scale, eps);
-        // The short build where every view holds at most 8 rows, as the Vulkan backend chooses it; the staged count changes no bits (kernels/f32.gpu).
-        bool short_build = true;
-        for (size_t i = 0; i < n_views; ++i) short_build = short_build && views[i].nq <= 8;
-        launch(short_build ? kGatedDeltaRuleShort : kGatedDeltaRule, (unsigned)grid, 1, args);
+        // A call's outputs are the most rows a view holds, which the short build's row takes up to 8 of; the staged count changes no bits (kernels/f32.gpu).
+        size_t most = 0;
+        for (size_t i = 0; i < n_views; ++i) most = std::max(most, views[i].nq);
+        const Ruled r = plan(gpu_plan::Op::delta_rule, kDeltaRuleRows, {{kAnyT, kAnyT, kAnyT}, n_views, Dv, most});
+        launch(r, r.pick == gpu_plan::Pick::delta_short ? kGatedDeltaRuleShort : kGatedDeltaRule, (unsigned)grid, 1, args);
     }
     // Rows a conv thread walks, a chunk of a view; at least the three a window holds, so only a view's first chunk reads the rows it carries in.
     static constexpr size_t kConvChunk = 16;
@@ -2492,11 +2493,12 @@ public:
                               f32(d.gate.out), f32(d.norm), (unsigned*)as_gpu<Api>(*delta_counter_).data(), (unsigned)C, (unsigned)sh.k_heads, (unsigned)Hv, (unsigned)nin,
                               ss.slot_floats(layer), size_mul(Hv, sh.matrix_floats()), (float)(1.0 / std::sqrt((double)sh.k_dim)), kL2NormEps, d.eps, 0u, t.q, t.d, t.s, t.level,
                               t.major, t.map, (unsigned)sh.k_dim, (unsigned)sh.v_dim, (const int8_t*)xq, xd, (unsigned)form, d.norm_gate == NormGate::sigmoid ? 1u : 0u};
-        const bool split = delta_split(sh, rows, n_views);
-        const Kernel step = delta_row(sh, rows, n_views) ? kDeltaStepRow : split ? kDeltaStepSplit : kDeltaStep;
+        const Ruled r = plan(gpu_plan::Op::delta_step, kDeltaStepRows, delta_call(sh, views, n_views));
+        const bool split = r.pick == gpu_plan::Pick::delta_split;
+        const Kernel step = r.pick == gpu_plan::Pick::delta_row ? kDeltaStepRow : split ? kDeltaStepSplit : kDeltaStep;
         const unsigned blocks = (unsigned)size_mul(size_mul(n_views, Hv), split ? sh.v_dim / 32 : size_t(1));
-        if (form == 3) launch_writing({{A.o, n}}, step, blocks, 1, Args(A));
-        else launch_writing({{A.o, n}, {A.ao, size_mul(rows, Hv)}, {A.bo, size_mul(rows, Hv)}}, step, blocks, 1, Args(A));
+        if (form == 3) launch_writing(r, {{A.o, n}}, step, blocks, 1, Args(A));
+        else launch_writing(r, {{A.o, n}, {A.ao, size_mul(rows, Hv)}, {A.bo, size_mul(rows, Hv)}}, step, blocks, 1, Args(A));
         keep(t.t, A.o, n);
     }
     // llmx_delta_step's limits: K and V heads up to kDeltaHead wide in multiples of 4, rows a view, views a launch and its (view, K head) counters.
@@ -2535,22 +2537,21 @@ public:
             total += views[i].nq;
         }
         if (total != rows || layer >= ss.layers() || ss.slot_floats(layer) % 4 || size_mul(sh.v_heads, sh.matrix_floats()) % 4) return false;
-        // A block runs a view's rows in turn over a whole V head, or over 32 V columns in llmx_delta_step_split, so views of several rows need blocks for half the compute units.
-        if (total > n_views && 2 * size_mul(n_views, sh.v_heads) < dev_.caps.compute_units && !delta_split(sh, rows, n_views)) return false;
+        // A block runs a view's rows in turn over a whole V head, or over 32 V columns where the split's row holds the step, so views of several rows need blocks for half the compute units.
+        // Where the backend has the split, a step its row holds takes llmx_delta_step under --kernels generic, the twin of the split's bits.
+        if (total > n_views && 2 * size_mul(n_views, sh.v_heads) < dev_.caps.compute_units &&
+            !(kernels_[kDeltaStepSplit] && row_of(gpu_plan::Op::delta_step, delta_call(sh, views, n_views)).pick == gpu_plan::Pick::delta_split))
+            return false;
         return d.alpha.rows == sh.v_heads && d.beta.rows == sh.v_heads && d.gate.rows == size_mul(sh.v_heads, sh.v_dim) && d.qkv.rows == sh.channels();
     }
-    // Whether a step delta_holds takes llmx_delta_step_row: every view one row, K and V heads kDeltaHead wide, 64-lane waves, and two counters a (view, K head).
-    // Every other step, and every target without the kernel, takes llmx_delta_step.
-    bool delta_row(const StateShape& sh, size_t rows, size_t n_views) const {
-        return kernels_[kDeltaStepRow] && dev_.caps.subgroup_size == 64 && rows == n_views && sh.k_dim == kDeltaHead && sh.v_dim == kDeltaHead && 2 * size_mul(n_views, sh.k_heads) <= kDeltaCounters;
-    }
-    // Whether a multi-row step under half the compute units splits V across vd / 32 blocks per V head (llmx_delta_step_split).
-    bool delta_split(const StateShape& sh, size_t rows, size_t n_views) const {
-        const size_t s = sh.v_dim / 32;
-        return kernels_[kDeltaStepSplit] && rows > n_views && sh.v_dim >= 64 && sh.v_dim % 32 == 0 &&
-               2 * size_mul(n_views, sh.v_heads) < dev_.caps.compute_units &&
-               2 * size_mul(size_mul(n_views, sh.v_heads), s) >= dev_.caps.compute_units &&
-               size_mul(n_views, sh.k_heads + sh.v_heads) <= kDeltaCounters;
+    // A delta step's call: its (view, K head) pairs, K and V head widths and the most rows a view holds.
+    // kFills says V blocks of 32 columns give half the compute units blocks where whole V heads do not, with a counter for every (view, head).
+    gpu_plan::Call delta_call(const StateShape& sh, const StateView* views, size_t n_views) const {
+        size_t most = 0;
+        for (size_t i = 0; i < n_views; ++i) most = std::max(most, views[i].nq);
+        const size_t heads = size_mul(n_views, sh.v_heads), cu = dev_.caps.compute_units;
+        const bool fills = 2 * heads < cu && 2 * size_mul(heads, sh.v_dim / 32) >= cu && size_mul(n_views, sh.k_heads + sh.v_heads) <= kDeltaCounters;
+        return {{kAnyT, kAnyT, kAnyT}, size_mul(n_views, sh.k_heads), sh.k_dim, sh.v_dim, most, uint16_t(fills ? gpu_plan::kFills : 0)};
     }
     // The Flash-Next stream ops (kernels/f32.gpu), plain F32 outputs whose products make their own twins; every refusal comes before any launch.
     // Items whose products all run the norm inside them go three a launch of llmx_matmul_normed_f32; the rest run as single calls, in order.
@@ -7567,6 +7568,16 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kQueryFewRows[] = {
         {gpu_plan::Pick::query_few, {kAnyT, kAnyT, kAnyT}, {kQueryMix4 + 1}, 0, 0, 0, {}, {}, {0, kQueryMixFew}},
     };
+    // The gated delta rule's short build where every view holds at most 8 rows, a call's outputs being the most a view holds.
+    static constexpr gpu_plan::Row kDeltaRuleRows[] = {
+        {gpu_plan::Pick::delta_short, {kAnyT, kAnyT, kAnyT}, {kGatedDeltaRuleShort + 1}, 0, 0, 0, {}, {}, {0, 8}},
+    };
+    // The fused delta step's row build takes views of one row at K and V heads of 128 on 64-lane waves with two counters a (view, K head) (delta_call).
+    // Its V split takes views of several rows at V heads of 64 or more in 32-column blocks where the split fills the device and whole heads do not (kFills).
+    static constexpr gpu_plan::Row kDeltaStepRows[] = {
+        {gpu_plan::Pick::delta_row, {kAnyT, kAnyT, kAnyT}, {kDeltaStepRow + 1}, gpu_plan::kWave64, 0, 0, {0, kDeltaCounters / 2}, {kDeltaHead, kDeltaHead}, {kDeltaHead, kDeltaHead}, {1, 1}},
+        {gpu_plan::Pick::delta_split, {kAnyT, kAnyT, kAnyT}, {kDeltaStepSplit + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {}, {64, kDeltaHead}, {2, kDeltaRows}, {}, {}, gpu_plan::Tier::bits, gpu_plan::v_blocks},
+    };
     // The selection's scores of a view's rows by their count and head width: the tile of 32 rows by 32 groups from kScoreTileRows rows of heads up to 128 wide, with the row kernel's bits.
     static constexpr gpu_plan::Row kKvScoreRows[] = {
         {gpu_plan::Pick::kv_scores_tile, {kAnyT, kAnyT, kAnyT}, {kKvIndexScoresTile + 1}, 0, 0, 0, {kScoreTileRows, ~0ull}, {1, 128}},
@@ -7636,6 +7647,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kHalfRows>(gpu_plan::Op::rows_half, f), table<kStepRows>(gpu_plan::Op::rows_steps, f), table<kColumnBuildRows>(gpu_plan::Op::rows_columns, f), table<kExactColRows>(gpu_plan::Op::exact_columns, f), table<kRoutedTileRows>(gpu_plan::Op::routed_tile, f);
         table<kConvRows>(gpu_plan::Op::conv_rows, f), table<kGluRows>(gpu_plan::Op::routed_glu, f), table<kRouteStepRows>(gpu_plan::Op::route_step, f), table<kSlotRows>(gpu_plan::Op::expert_slots, f);
         table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
+        table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {

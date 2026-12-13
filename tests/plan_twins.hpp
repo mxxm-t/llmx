@@ -11,6 +11,7 @@
 #include "row_classes.hpp"
 #include "twin_checks.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -32,6 +33,8 @@ using backend::MoeShared;
 using backend::MoeStep;
 using backend::Projection;
 using backend::RowRun;
+using backend::StateShape;
+using backend::StateView;
 using backend::WeightView;
 using gpu_plan::Call;
 using gpu_plan::Op;
@@ -444,6 +447,46 @@ inline Floats mixes(Backend& g, size_t rows, size_t dim, size_t n) {
     g.query_mix({backend::QueryMixRows{{out.get(), 0}, {src.get(), 0}, {q.get(), 0}, n, nq}}, rows, dim, n * dim, 1e-6f);
     return read(g, *out, rows * nq * dim);
 }
+// The gated delta rule over `views` views of nq rows each at 8 V heads of dv values over 4 K heads of 128, from a held state: the outputs, then the state.
+inline Floats rules(Backend& g, size_t views, size_t nq, size_t dv) {
+    const StateShape sh{4, 8, 128, dv};
+    const size_t rows = views * nq;
+    auto st = g.state_alloc(1, views, sh);
+    const Floats s0 = row_classes::values(views * sh.slot_floats(), 611, 0.1f), dt = row_classes::values(2 * sh.v_heads, 614, 0.1f);
+    g.write(st->layer(0), 0, s0.data(), s0.size() * 4);
+    const BufferPtr u = held(g, row_classes::values(rows * sh.channels(), 612, 0.5f)), ab = held(g, row_classes::values(2 * rows * sh.v_heads, 613)), a = held(g, dt);
+    const BufferPtr out = g.alloc(rows * sh.v_heads * dv * 4);
+    std::vector<StateView> vs;
+    for (size_t v = 0; v < views; ++v) vs.push_back(StateView{st.get(), v, v, 5, nq});
+    g.gated_delta_rule({out.get(), 0}, {u.get(), 0}, {ab.get(), 0}, {ab.get(), rows * sh.v_heads}, {a.get(), 0}, {a.get(), sh.v_heads}, 0, vs.data(), views);
+    Floats all = read(g, *out, rows * sh.v_heads * dv);
+    append(all, read(g, st->layer(0), s0.size()));
+    return all;
+}
+// A fused delta step of `views` views of nq rows each at hk K heads of kd and hv V heads of vd, Q8_0 projections and F32 alpha and beta: the output, then the state.
+inline Floats deltas(Backend& g, size_t views, size_t nq, size_t hk, size_t hv, size_t kd, size_t vd) {
+    const StateShape sh{hk, hv, kd, vd};
+    const size_t rows = views * nq, C = sh.channels(), V = hv * vd, E = 256;
+    auto st = g.state_alloc(1, views, sh);
+    const Floats s0 = row_classes::values(views * sh.slot_floats(), 621, 0.1f);
+    g.write(st->layer(0), 0, s0.data(), s0.size() * 4);
+    Floats a = row_classes::values(hv, 626, 1.0f);
+    for (float& v : a) v = -std::fabs(v) - 0.05f;
+    const BufferPtr qkv = held(g, matrix(quant::GGML_TYPE_Q8_0, E, C, 622)), gate = held(g, matrix(quant::GGML_TYPE_Q8_0, E, V, 623)), al = held(g, row_classes::values(hv * E, 624, 0.02f)),
+                    be = held(g, row_classes::values(hv * E, 625, 0.02f)), ap = held(g, a), dt = held(g, row_classes::values(hv, 627, 0.5f)), nw = held(g, row_classes::values(vd, 628, 1.0f)),
+                    cw = held(g, row_classes::values(C * 4, 629, 0.5f)), x = held(g, row_classes::values(rows * E, 630, 1.0f));
+    const BufferPtr raw = g.alloc(rows * C * 4), conv = g.alloc(rows * C * 4), gt = g.alloc(rows * V * 4), abo = g.alloc(2 * rows * hv * 4), out = g.alloc(rows * V * 4);
+    const backend::DeltaStep d{Projection{{quant::GGML_TYPE_Q8_0, {qkv.get(), 0}}, {raw.get(), 0}, C}, Projection{{quant::GGML_TYPE_Q8_0, {gate.get(), 0}}, {gt.get(), 0}, V},
+                               Projection{{quant::GGML_TYPE_F32, {al.get(), 0}}, {abo.get(), 0}, hv}, Projection{{quant::GGML_TYPE_F32, {be.get(), 0}}, {abo.get(), rows * hv}, hv},
+                               {cw.get(), 0}, {ap.get(), 0}, {dt.get(), 0}, {nw.get(), 0}, {conv.get(), 0}, {out.get(), 0}, 1e-6f, backend::NormGate::silu};
+    std::vector<StateView> vs;
+    std::vector<RowRun> runs;
+    for (size_t v = 0; v < views; ++v) vs.push_back(StateView{st.get(), v, v, 3, nq}), runs.push_back(RowRun{(v + 1) * nq, 3 + nq});
+    g.delta_step(d, {x.get(), 0}, E, rows, 0, vs.data(), views, backend::RowRuns{runs.data(), views}, Dtype::int8);
+    Floats all = read(g, *out, rows * V);
+    append(all, read(g, st->layer(0), s0.size()));
+    return all;
+}
 
 // A listed call run through the backend's own op; empty where no real call has its numbers: a quantized width that is not whole blocks, or a prompt the 8-bit tiles leave to the rows or split.
 inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
@@ -528,6 +571,9 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::clip_rows: return clips(g, c.flags & gpu_plan::kFills ? 512 : rows, nin, nout);
         case Op::query_mix_rows:
         case Op::query_mix_few: return mixes(g, c.flags & gpu_plan::kFills ? compute_units : rows, nin, nout);
+        case Op::delta_rule: return rules(g, rows, nout, nin);
+        // A step that fills the device by its V split (kFills) runs one view at a quarter of the compute units' V heads, whose whole heads fill less than half of them; any other runs 16 heads a view.
+        case Op::delta_step: return c.flags & gpu_plan::kFills ? deltas(g, 1, c.cols, 1, std::max<size_t>(1, (compute_units + 3) / 4), nin, nout) : deltas(g, std::max<size_t>(1, rows / 16), c.cols, 16, 16, nin, nout);
         default: return {};
     }
 }

@@ -33,9 +33,9 @@ class Guide:
         if text.startswith("~"):
             return None
         text = re.sub(r"\bk[A-Z]\w*", lambda m: "(%s)" % self.number(self.constants[m.group()]), text)
-        if not re.fullmatch(r"[\d\s()*+<-]+", text):
+        if not re.fullmatch(r"[\d\s()*/+<-]+", text):
             raise ValueError("a span's edge is no number: " + text)
-        return eval(text, {"__builtins__": {}})   # digits and operators alone, as the line above holds
+        return eval(text.replace("/", "//"), {"__builtins__": {}})   # digits and operators alone, as the line above holds, dividing as C++ does
 
     def span(self, label, edges):
         if not edges:

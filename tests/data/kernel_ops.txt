@@ -31,6 +31,8 @@ op | norm_rows | RMS norm that also writes the integer twin | rows=input rows, n
 op | clip_rows | Norm clipping of many short heads | rows=input rows, nin=widest head rounded up to a power of two, nout=heads
 op | query_mix_rows | Weighted sums of held rows, one item a launch | rows=input rows, nin=values a row, nout=rows the item holds
 op | query_mix_few | Weighted sums of held rows for the items the row form leaves | rows=input rows, nin=values a row, nout=most rows an item holds
+op | delta_rule | Gated delta rule of linear attention | rows=views, nin=V head width, nout=most rows a view holds
+op | delta_step | The whole linear-attention step in one launch | rows=views times K heads, nin=K head width, nout=V head width, cols=most rows a view holds
 op | kv_scores | Scoring key groups for indexed attention's pick | rows=input rows, nin=head width
 op | sparse_rows | Sparse attention with a sink, tiles of rows or a few rows' scores | rows=input rows, nin=heads, nout=head width, cols=heads a block
 op | sparse_values | Sparse attention with a sink, a few rows' values | rows=input rows, nin=heads, nout=head width, cols=heads a block
@@ -77,6 +79,9 @@ pick | norm_row64 | one 64-thread block a row
 pick | l2_lanes | several heads share a block, a segment of lanes each
 pick | query_rows | loads a row once for all its queries
 pick | query_few | the build for at most four rows an item, four waves a SIMD
+pick | delta_short | the build for at most 8 rows a view
+pick | delta_row | one row each of many views, its four waves splitting the step
+pick | delta_split | several rows of few views, each V head in blocks of 32 columns
 pick | select_wide | five passes over slices of a long history
 pick | kv_scores_tile | scores 32 rows by 32 key groups a block
 pick | tile_halves | stages an f16 cache's keys and values as halves
@@ -119,6 +124,7 @@ rule | hc_join_grid | a low rank in whole blocks of 32, the width's up blocks fi
 rule | lt8_whole | whole groups of 8 rows and a width that is a multiple of 1024 |
 rule | route_copy_rows | a router of 256 experts or a one-row gate |
 rule | down_blocks | outputs in whole blocks of 64 |
+rule | v_blocks | V heads of whole blocks of 32 columns |
 rule | q8_walk_width | a width the walk builds read in 2, 3 or 5 passes |
 rule | q8_half_blocks | an even count of blocks, which the half-block builds take at --dtype int8 |
 rule | q8_odd_blocks | an odd count of blocks, which the 8-bit builds take at --dtype int8 |
@@ -207,9 +213,7 @@ shape | Sparse attention | a few rows, scores then values in two launches, two h
 shape | Sparse attention | 8 rows or more in tiles; _terms where the model adds score terms | llmx_sparse_{scores,values}_tile{,_terms}
 base | Indexed attention: choosing positions | pools the index, scores its groups for a row and picks the best ones | llmx_kv_index_pool llmx_kv_index_scores llmx_kv_index_select llmx_kv_index_all llmx_indexer_scores llmx_raw_index_scores llmx_topk_rows
 base | Linear attention (gated delta) | the recurrent state's update and read | llmx_gated_delta_rule
-form | Linear attention (gated delta) | calls of a few rows | llmx_gated_delta_rule_short
 shape | Linear attention (gated delta) | the whole step, norms and gates included, in one launch | llmx_delta_step
-form | Linear attention (gated delta) | the whole step split for several rows of one sequence, or a row each of many | llmx_delta_step{_split,_row}
 base | Convolutions over past rows | causal convolutions with SiLU, dilated ones and the ring that holds past rows | llmx_causal_conv_silu llmx_dilated_conv_silu_add llmx_conv_ring
 form | Convolutions over past rows | the ring split by rows, or joined with the sum or the mix beside it | llmx_conv_ring_parts llmx_conv_ring_sum llmx_conv_ring_mix4
 base | MoE: routing and combining | picks each row's experts, groups rows by expert and adds the picked experts' results | llmx_moe_route llmx_moe_group llmx_moe_combine llmx_route_biased

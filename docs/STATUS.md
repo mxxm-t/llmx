@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## Kernel plan rows for the delta rule and the fused delta step (2026-12-13, branch kplan/norm-delta on kplan/norm-rows)
+
+- **Goal:** the gated delta rule's short build and the fused delta step's row build and V split are chosen by rows of the kernel plan, so `--kernels generic` runs `llmx_gated_delta_rule` and `llmx_delta_step` in their place and the record of the paths names the rows.
+- **Done:** ops `delta_rule` (one row) and `delta_step` (the row build, needing a 64-lane wave, and the V split under `kFills` and the rule `v_blocks`), `delta_call` as the step's one call, their `fast_paths` lines and `plan_twins` runs (`rules`, `deltas`); `delta_holds` takes a split-shaped step wherever the backend has the split, so `--kernels generic` keeps the fused step there, its twin. tools/kernel_guide.py reads a span edge with a division. No kernel source changes.
+- **Left:** nothing; the device gates passed with the stack at its head, recorded in the block of kplan/norm-hc. On an MI50, backend-rocm's plan twin gives the split's and the row's bits equal to `llmx_delta_step`'s, and under `--kernels generic` greedy ids equal main's on Qwen4-35B-A3B Q8_0 and Qwen3.8-27B Q8_0 at int8 over two MI50s at tensor width 2.
+- **Gotchas:** stacked on kplan/norm-rows, since both append to the plan's lists; before the row, `--kernels generic` held back plan rows alone, so a split-shaped step ran `llmx_delta_step_split` under it; it now runs `llmx_delta_step`, whose bits `plan_twins` holds equal to the split's.
+
 ## Kernel plan rows for the norm, the clip and the query mixes (2026-12-13, branch kplan/norm-rows on main 412e7f47b)
 
 - **Goal:** the held norm's 64-thread build, the clip's lanes build and the query mix's row form and four-row build are chosen by rows of the kernel plan, so `--kernels generic` runs `llmx_rms_norm_16_twin8`, `llmx_l2_clip` and `llmx_query_mix` in their place and the record of the paths names the rows.

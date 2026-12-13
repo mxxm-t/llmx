@@ -328,6 +328,19 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_query_mix4` | the build for at most four rows an item, four waves a SIMD | most rows an item holds up to 4 | exact | all |
 
+### Gated delta rule of linear attention (`delta_rule`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_gated_delta_rule_short` | the build for at most 8 rows a view | most rows a view holds up to 8 | exact | all |
+
+### The whole linear-attention step in one launch (`delta_step`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_delta_step_row` | one row each of many views, its four waves splitting the step | views times K heads up to 2048, K head width 128, V head width 128, most rows a view holds 1 | exact | AMD gfx9 |
+| `llmx_delta_step_split` | several rows of few views, each V head in blocks of 32 columns | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, V head width 64 to 128, most rows a view holds 2 to 8, V heads of whole blocks of 32 columns | exact | all |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -502,8 +515,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 |---|---|---|---|
 | `llmx_gated_delta_rule` | own | the recurrent state's update and read | all |
 | `llmx_delta_step` | shape | the whole step, norms and gates included, in one launch | all |
-| `llmx_gated_delta_rule_short` | build | calls of a few rows | all |
-| `llmx_delta_step{_split,_row}` | build | the whole step split for several rows of one sequence, or a row each of many | all; AMD gfx9 |
 
 ### Convolutions over past rows
 

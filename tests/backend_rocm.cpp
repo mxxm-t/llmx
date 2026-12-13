@@ -6596,6 +6596,16 @@ void hc_entry_rows(Backend& g, bool with_inj) {
         const size_t many = n == 1 ? 0 : n / 8 + (n % 8 > 1), single = n > 1 && n % 8 == 1;
         require(!fuses || (ran("llmx_hc_entry") == size_t(n == 1) && ran("llmx_hc_entry_rows") == many && ran("llmx_hc_entry_row") == single && !b.ran.count("llmx_hc_mix") && !b.ran.count("llmx_hc_mix8")),
                 at + " mix as one llmx_hc_entry for a row, else llmx_hc_entry_rows launches of 2 to 8 rows and llmx_hc_entry_row for a last single row");
+        // Under --kernels generic the entry's fusions are left (hyper_entry:0 and 1): the inject goes alone and llmx_hc_entry_row, the rule's one-row build, mixes each row with the same bytes.
+        g.generic_kernels(true);
+        const Run t = run(0, n);
+        g.generic_kernels(false);
+        bool twin = true;
+        for (size_t r = 0; r < n; ++r)
+            twin = twin && same(part(t.x, r, R), alone[r].x) && same(part(t.out, r, E), alone[r].out) && same(part(t.low, r, L), alone[r].low) && same(part(t.injg, r, H), alone[r].injg);
+        const auto tran = [&](const char* k) { return t.ran.count(k) ? size_t(t.ran.at(k)) : size_t(0); };
+        require(twin && (!fuses || (tran("llmx_hc_entry_row") == n && tran("llmx_inject_streams") == 1 && !tran("llmx_hc_entry") && !tran("llmx_hc_entry_rows"))),
+                at + " under --kernels generic issue the inject alone and run llmx_hc_entry_row a row, with each row's decode bytes");
     }
     // Generated rows beside another request's prompt run of 3 rows, as a server pass batches them, keep their bytes.
     const Run mixed = run(0, 5, {{1, 1}, {4, 3}, {5, 1}});
@@ -6788,7 +6798,14 @@ void hc_take_pair(std::vector<BackendPtr>& d, const HcRow& w, const char* kernel
     for (size_t m = 0; m < 2; ++m)
         require(launched(took[m], "llmx_group_take") == 1 && launched(took[m], kernel) == 0 && same(took[m].x, one.x) && same(took[m].out, one.out),
                 "a read between the sum and the mix takes the sum alone and gives the fused bytes on member " + std::to_string(m) + ", " + k);
-    std::cout << "backend-rocm: " << k << " at width 2 takes the peer's partial and gives width 1's bytes; a read before the mix takes the sum alone, the same bytes\n";
+    // Under --kernels generic the fused take is left: each member takes the sum alone and its mix gives the fused bytes.
+    for (size_t m = 0; m < 2; ++m) d[m]->generic_kernels(true);
+    const std::vector<Run> generic = summed(*c, nullptr, 0);
+    for (size_t m = 0; m < 2; ++m) d[m]->generic_kernels(false);
+    for (size_t m = 0; m < 2; ++m)
+        require(launched(generic[m], "llmx_group_take") == 1 && launched(generic[m], kernel) == 0 && same(generic[m].x, one.x) && same(generic[m].out, one.out) && same(generic[m].low, one.low),
+                "under --kernels generic the sum's take runs alone and the mix gives the fused bytes on member " + std::to_string(m) + ", " + k);
+    std::cout << "backend-rocm: " << k << " at width 2 takes the peer's partial and gives width 1's bytes; a read before the mix, or --kernels generic, takes the sum alone, the same bytes\n";
     // Plain sums whose take a read issues, 1, 3 and 81 of them, then a joined sum, twice each, so a join follows an odd count on either slot.
     for (const size_t n : {size_t(1), size_t(3), size_t(81)})
         for (int token = 0; token < 2; ++token) {

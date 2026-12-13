@@ -1799,15 +1799,18 @@ int main(int argc, char** argv) {
     }
     {
         // The hyper-connection mix's generic builds and the Q4_K join are rows of the kernel plan on a 64-lane wave at int8: a launch records its row, and --kernels generic runs the chain they replace and no row.
+        // On a width of whole 1280-wide groups the entry rule mixes: its fusions are rows and --kernels generic runs llmx_hc_entry_row, the rule's one-row build, a row at a time.
         fake.wave = 64, fake.units = 64;
         auto core_p = make_core();
         fake.wave = 32, fake.units = 4;
         GpuBackend<FakeApi>& core = *core_p;
         Backend& b = core;
-        const size_t streams = 4, dim = 512, low = 256, width = streams * dim, cols = 4;
+        const size_t streams = 4, wide = 1280, low = 256, cols = 4;
         const auto buf = [&](size_t bytes) { return b.alloc(bytes, Memory::device); };
-        BufferPtr x = buf(cols * width * 4), out = buf(cols * dim * 4), norm = buf(width * 4), normed = buf(cols * width * 4), lowb = buf(cols * low * 4), gates = buf(cols * width * 4);
-        const auto ran = [&](bool generic, uint32_t type, size_t rows, bool join) {
+        BufferPtr x = buf(cols * streams * wide * 4), out = buf(cols * wide * 4), norm = buf(streams * wide * 4), normed = buf(cols * streams * wide * 4), lowb = buf(cols * low * 4);
+        BufferPtr gates = buf(cols * streams * wide * 4), blk = buf(wide * 4);
+        const auto ran = [&](bool generic, uint32_t type, size_t rows, bool join, size_t dim = 512) {
+            const size_t width = streams * dim;
             BufferPtr down = buf(quant::row_bytes(type, width, low)), up = buf(quant::row_bytes(type, low, width));
             const Backend::HyperMix m{{norm.get(), 0}, {type, {down.get(), 0}}, {type, {up.get(), 0}}, {}, {normed.get(), 0}, {lowb.get(), 0}, {gates.get(), 0}, {}};
             const RowRun run{rows, 1};
@@ -1816,7 +1819,7 @@ int main(int argc, char** argv) {
             (void)core.take_kernel_paths().launches;
             fake.watched.clear();
             fake.watching = true;
-            if (join) b.inject_streams({x.get(), 0}, {lowb.get(), 0}, {gates.get(), 0}, 1, streams, dim);
+            if (join) b.inject_streams({x.get(), 0}, {blk.get(), 0}, {gates.get(), 0}, 1, streams, dim);
             b.hyper_mix({out.get(), 0}, {x.get(), 0}, m, rows, streams, dim, low, 1e-6f, {&run, 1}, Dtype::int8);
             b.wait(b.submit());
             fake.watching = false;
@@ -1836,6 +1839,16 @@ int main(int argc, char** argv) {
         takes("a Q4_K mix of 4 rows", quant::GGML_TYPE_Q4_K, cols, "hyper_mix:6", "llmx_hc_mix8_q4_k");
         // A generated row's inject held as the pending join, then a Q4_K mix of one row at a dim the mix before it set, is one join launch.
         takes("a held inject and a Q4_K mix of one row", quant::GGML_TYPE_Q4_K, 1, "hyper_join:1", "llmx_hc_join_q4_k", true);
+        // The entry's twins: a held inject issued alone and then the one-row build, and the one-row build a row at a time.
+        const auto entry = [&](const std::string& what, size_t rows, bool join, const std::string& row, const std::string& fast, const std::string& twin) {
+            const std::string f = ran(false, quant::GGML_TYPE_Q8_0, rows, join, wide), g = ran(true, quant::GGML_TYPE_Q8_0, rows, join, wide);
+            require(f.find("[" + row + " " + fast + "]") != std::string::npos, what + " takes " + fast + " under " + row + ": " + f);
+            require(g.rfind(twin, 0) == 0 && g.size() == twin.size(), what + " under --kernels generic runs " + twin + "and no row: " + g);
+        };
+        entry("a held inject and a Q8_0 entry mix of one row", 1, true, "hyper_entry:0", "llmx_hc_entry", "llmx_inject_streams llmx_hc_entry_row ");
+        entry("a Q8_0 entry mix of 4 rows", cols, false, "hyper_entry:1", "llmx_hc_entry_rows", "llmx_hc_entry_row llmx_hc_entry_row llmx_hc_entry_row llmx_hc_entry_row ");
+        const std::string alone = ran(false, quant::GGML_TYPE_Q8_0, 1, false, wide);
+        require(alone == "llmx_hc_entry_row " && ran(true, quant::GGML_TYPE_Q8_0, 1, false, wide) == alone, "a Q8_0 entry mix of one row runs llmx_hc_entry_row with no row in both modes: " + alone);
     }
     // A Qwen4Exp MTP block's projection runs a row for every residual stream at the extent of the pass's own rows (Qwen4Exp::draft_input); a device of 60 compute units splits it.
     fake.units = 60;

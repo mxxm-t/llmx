@@ -195,7 +195,11 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
     switch (op) {
         case Op::rows_place: return product(g, t, nin, c.flags ? nout * compute_units / 60 : nout, 1, 1, t == quant::GGML_TYPE_Q8_0 ? Dtype::f16 : Dtype::int8, false);
         case Op::rows_staged: return product(g, t, nin, nout, rows, 1, Dtype::f32, false);
-        case Op::prompt_tile: return nin % 256 || rows < 16 || splits() ? Floats{} : product(g, t, nin, nout, rows, rows, Dtype::int8, marked);
+        case Op::prompt_tile: {
+            // A row of the 8-bit tiles wants the int8 flag; the matrix tile's row is the 16-bit tile's and takes a split call too.
+            const bool int8 = c.flags & gpu_plan::kInt8;
+            return nin % 256 || rows < 16 || (int8 && splits()) ? Floats{} : product(g, t, nin, nout, rows, rows, int8 ? Dtype::int8 : Dtype::f16, marked);
+        }
         case Op::repack: return t == quant::GGML_TYPE_F32 ? step(g, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, 1, nin, 64, 8, 256, true) : product(g, t, nin, rows, 1, 1, Dtype::int8, true);
         case Op::moe_route: return step(g, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, rows, nin, 64, 8, nout, marked);
         case Op::moe_up: return step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, 64, false);
@@ -239,6 +243,8 @@ inline void check(Backend& g, const Hooks& h, bool every, const twin_checks::Req
             continue;
         }
         ++rows;
+        // A row for another wave width is never live here, so `every` does not ask for it.
+        const bool must = every && !((row->needs & gpu_plan::kWave32) && h.caps.subgroup_size != 32);
         std::set<std::string> own, generic_ran;
         for (const Call& c : f.inside) {
             const std::string at = id + " at " + std::to_string(c.rows) + " x " + std::to_string(c.nin) + " -> " + std::to_string(c.nout) + ", " + std::to_string(c.cols) + " columns";
@@ -257,7 +263,7 @@ inline void check(Backend& g, const Hooks& h, bool every, const twin_checks::Req
             ++calls;
             for (const auto& [p, n] : paths[0])
                 if (n && p.rfind(id + " ", 0) == 0) own.insert(p.substr(id.size() + 1));
-            require(!every || rules[0].count(id), at + ": the row takes the call by default");
+            require(!must || rules[0].count(id), at + ": the row takes the call by default");
             require(rules[1].empty(), at + ": no row takes a call under the generic switch");
             for (const auto& [p, n] : paths[1]) require(p.rfind("fallback ", 0) == 0, at + ": no launch records a row under the generic switch, not " + p);
             size_t first = 0;
@@ -269,7 +275,7 @@ inline void check(Backend& g, const Hooks& h, bool every, const twin_checks::Req
         for (int i = 0; i < row->own && i < 8; ++i) wanted += row->need_kernels[i] != 0;
         std::string names;
         for (const std::string& k : own) names += " " + k;
-        require(!every || own.size() == wanted, id + " launches each of its " + std::to_string(wanted) + " kernels, ran" + names);
+        require(!must || own.size() == wanted, id + " launches each of its " + std::to_string(wanted) + " kernels, ran" + names);
         if (own.empty()) idle += " " + id;
         else ++ran;
         std::printf("plan twin %s:%s\n", id.c_str(), names.empty() ? " not run here" : names.c_str());

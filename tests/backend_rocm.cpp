@@ -73,7 +73,7 @@ static bool staged_box(size_t rows, size_t nin, size_t nout) {
     return rocm_row_of(gpu_plan::Op::rows_staged, {{(int)quant::GGML_TYPE_F32, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, nout}).pick == gpu_plan::Pick::staged_f32;
 }
 static bool hand_tile(bool lt8, size_t rows, size_t nin, size_t nout) {
-    return rocm_row_of(gpu_plan::Op::prompt_tile, {{(int)quant::GGML_TYPE_Q4_K, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, nout, 1, 0, (uint8_t)(lt8 ? gpu_plan::kLayoutLt8 : 0)}).pick == gpu_plan::Pick::set_tile;
+    return rocm_row_of(gpu_plan::Op::prompt_tile, {{(int)quant::GGML_TYPE_Q4_K, gpu_plan::kAnyType, gpu_plan::kAnyType}, rows, nin, nout, 1, gpu_plan::kInt8, (uint8_t)(lt8 ? gpu_plan::kLayoutLt8 : 0)}).pick == gpu_plan::Pick::set_tile;
 }
 
 void buffers(Backend& g) {
@@ -2058,6 +2058,87 @@ void skew_q8_down(Backend& g) {
             require(same(left, joined), "two requests keep the bits of their separate Q8 down products");
         }
     }
+}
+
+// By default a gfx12 device's Q4_K 16-bit prompt tile runs on the matrix unit (llmx_q4_k_tile16_mat) with the generic tile's bits, in the cells docs/TESTS.md lists.
+// A device without the kernel runs the generic tile in both arms.
+void mat_tile(Backend& g) {
+    const bool gfx12 = rocm_device(used[0]).arch.rfind("gfx12", 0) == 0;
+    const uint32_t type = quant::GGML_TYPE_Q4_K;
+    const auto has = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) && l.at(k) > 0; };
+    const auto generic_tile = [&](const std::map<std::string, size_t>& l) { return has(l, "llmx_q4_k_tile16") || has(l, "llmx_q4_k_tile16_tall"); };
+    size_t took = 0, split = 0;
+    struct Shape {
+        size_t nout, nin;
+    };
+    for (const Shape s : {Shape{8192, 2048}, Shape{4096, 2048}, Shape{2048, 4096}, Shape{512, 2048}, Shape{1024, 2304}, Shape{640, 5376}, Shape{1000, 2048}, Shape{77, 256}, Shape{4096, 5120}}) {
+        const std::vector<uint8_t> w = typed_matrix(type, s.nin, s.nout, uint32_t(s.nin * 7 + s.nout));
+        auto wb = g.adopt(w.data(), w.size());
+        for (size_t rows : {size_t(8), size_t(16), size_t(17), size_t(33), size_t(63), size_t(64), size_t(65), size_t(127), size_t(449), size_t(512), size_t(1025), size_t(2049)}) {
+            if (rows > 1025 && s.nout * s.nin > 4096 * 2048) continue;
+            const std::vector<float> x = row_classes::values(s.nin * rows, uint32_t(rows + s.nin)), y0 = row_classes::values(s.nout * rows, uint32_t(rows * 3 + 1));
+            auto xb = g.adopt(x.data(), x.size() * 4), yb = g.alloc(s.nout * rows * 4);
+            const RowRun rr{rows, rows};
+            for (int add : {0, 1}) {
+                const std::string cell = std::to_string(s.nout) + "x" + std::to_string(s.nin) + " rows " + std::to_string(rows) + " add " + std::to_string(add);
+                const auto run = [&](bool set) {
+                    g.write(*yb, 0, y0.data(), y0.size() * 4);
+                    g.generic_kernels(!set);
+                    rocm_take_launches(g);
+                    if (add) g.matmul_add({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::f16);
+                    else g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::f16);
+                    const std::map<std::string, size_t> l = rocm_take_launches(g);
+                    g.generic_kernels(false);
+                    return std::make_pair(read(g, *yb, s.nout * rows), l);
+                };
+                const auto [base, gl] = run(false);
+                const auto [got, tl] = run(true);
+                require(!has(gl, "llmx_q4_k_tile16_mat"), cell + ": the generic set never runs the matrix tile");
+                require(std::memcmp(base.data(), got.data(), base.size() * 4) == 0, cell + ": the matrix tile gives the generic tile's bits");
+                if (gfx12 && generic_tile(gl)) {
+                    require(has(tl, "llmx_q4_k_tile16_mat") && !generic_tile(tl), cell + ": the default takes the matrix tile in place of the generic tile");
+                    took += has(tl, "llmx_q4_k_tile16_mat");
+                    split += has(tl, "llmx_tile_reduce");
+                } else require(!has(tl, "llmx_q4_k_tile16_mat"), cell + ": a call the generic tile does not run, or a device without the kernel, never runs the matrix tile");
+            }
+        }
+    }
+    // Three projections of one input in one call, the 35B-A3B's qkv widths with an odd one.
+    {
+        const size_t nin = 2048, nouts[3] = {8192, 512, 1000};
+        const std::vector<uint8_t> w[3] = {typed_matrix(type, nin, nouts[0], 21), typed_matrix(type, nin, nouts[1], 22), typed_matrix(type, nin, nouts[2], 23)};
+        const std::shared_ptr<Buffer> wb[3] = {g.adopt(w[0].data(), w[0].size()), g.adopt(w[1].data(), w[1].size()), g.adopt(w[2].data(), w[2].size())};
+        for (size_t rows : {size_t(16), size_t(449), size_t(2048)}) {
+            const std::vector<float> x = row_classes::values(nin * rows, uint32_t(rows + 5));
+            auto xb = g.adopt(x.data(), x.size() * 4);
+            const std::shared_ptr<Buffer> yb[3] = {g.alloc(nouts[0] * rows * 4), g.alloc(nouts[1] * rows * 4), g.alloc(nouts[2] * rows * 4)};
+            const RowRun rr{rows, rows};
+            const std::string cell = "three projections rows " + std::to_string(rows);
+            const auto run = [&](bool set) {
+                g.generic_kernels(!set);
+                rocm_take_launches(g);
+                g.matmul_group({{{type, {wb[0].get(), 0}}, {yb[0].get(), 0}, nouts[0]}, {{type, {wb[1].get(), 0}}, {yb[1].get(), 0}, nouts[1]}, {{type, {wb[2].get(), 0}}, {yb[2].get(), 0}, nouts[2]}}, {xb.get(), 0}, nin, rows, {&rr, 1}, Dtype::f16);
+                const std::map<std::string, size_t> l = rocm_take_launches(g);
+                g.generic_kernels(false);
+                std::vector<float> all = read(g, *yb[0], nouts[0] * rows);
+                for (int i : {1, 2}) {
+                    const std::vector<float> y = read(g, *yb[i], nouts[i] * rows);
+                    all.insert(all.end(), y.begin(), y.end());
+                }
+                return std::make_pair(all, l);
+            };
+            const auto [base, gl] = run(false);
+            const auto [got, tl] = run(true);
+            require(std::memcmp(base.data(), got.data(), base.size() * 4) == 0, cell + ": the matrix tile gives the generic tile's bits");
+            if (gfx12 && generic_tile(gl)) {
+                require(has(tl, "llmx_q4_k_tile16_mat") && !generic_tile(tl), cell + ": the default takes the matrix tile for a group");
+                took += has(tl, "llmx_q4_k_tile16_mat");
+                split += has(tl, "llmx_tile_reduce");
+            }
+        }
+    }
+    if (gfx12) require(took > 0 && split > 0, "the matrix tile ran whole and split calls: " + std::to_string(took) + " calls, " + std::to_string(split) + " split");
+    std::cout << "mat_tile: " << took << " matrix-tile calls, " << split << " split\n";
 }
 
 // By default the gfx906 set's Q4_K tile gives the generic 8-bit tile's bits over a model's shapes, both adds and the tall build's calls, on both sides of hand_tile's edges.
@@ -9315,6 +9396,11 @@ int main(int argc, char** argv) {
             std::cout << (failures ? "backend-rocm repack: FAIL\n" : "backend-rocm repack: PASS\n");
             return failures ? 1 : 0;
         }
+        if (argc > 1 && std::string(argv[1]) == "mat") {
+            mat_tile(*g);
+            std::cout << (failures ? "backend-rocm mat: FAIL\n" : "backend-rocm mat: PASS\n");
+            return failures ? 1 : 0;
+        }
         if (argc > 1 && std::string(argv[1]) == "set") {
             set_tile(*g);
             short_q8_down(*g);
@@ -9379,6 +9465,7 @@ int main(int argc, char** argv) {
         twin_types(*g, *c);
         biased_edges(*g);
         set_tile(*g);
+        mat_tile(*g);
         short_q8_down(*g);
         skew_q8_down(*g);
         bits(*g).q8_decode_bits(*g);

@@ -168,6 +168,18 @@ inline Floats group(Backend& g, uint32_t type, size_t nin, size_t nout) {
     append(all, read(g, *yb, 128));
     return all;
 }
+// Four projections of one decode row, each a quarter of `nout` rows, in one group.
+inline Floats quarters(Backend& g, uint32_t type, size_t nin, size_t nout) {
+    const size_t q = nout / 4;
+    BufferPtr w[4], y[4];
+    for (uint32_t i = 0; i < 4; ++i) w[i] = held(g, matrix(type, nin, q, 581 + i)), y[i] = g.alloc(q * 4);
+    const BufferPtr x = held(g, row_classes::values(nin, 585));
+    const auto p = [&](int i) { return Projection{{type, {w[i].get(), 0}}, {y[i].get(), 0}, q}; };
+    g.matmul_group({p(0), p(1), p(2), p(3)}, {x.get(), 0}, nin, 1, {}, Dtype::int8);
+    Floats all;
+    for (const BufferPtr& b : y) append(all, read(g, *b, q));
+    return all;
+}
 // The weighted sum of one row's product through each of `k` experts, added to a row of values.
 inline Floats experts_sum(Backend& g, uint32_t type, size_t nin, size_t nout, size_t k) {
     std::vector<uint32_t> picks(k);
@@ -192,14 +204,26 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
     const size_t rows = c.rows, nin = c.nin, nout = c.nout, compute_units = h.caps.compute_units;
     const auto splits = [&] { return backend::split_blocks(h.profile, h.caps, (nout + 63) / 64 * ((std::min<size_t>(rows, 512) + 63) / 64), nin / 32) < nin / 32; };
     switch (op) {
-        case Op::rows_place: return product(g, t, nin, c.flags ? nout * compute_units / 60 : nout, 1, 1, t == quant::GGML_TYPE_Q8_0 ? Dtype::f16 : Dtype::int8, false);
+        case Op::rows_place: {
+            const size_t outs = c.flags ? nout * compute_units / 60 : nout;
+            Floats all = product(g, t, nin, outs, 1, 1, t == quant::GGML_TYPE_Q8_0 ? Dtype::f16 : Dtype::int8, false);
+            // Q4_K's rows also as four projections, whose pair build is asked before their two launches (rows_pair).
+            if (t == quant::GGML_TYPE_Q4_K) append(all, quarters(g, t, nin, outs));
+            return all;
+        }
         case Op::rows_staged: return product(g, t, nin, nout, rows, 1, Dtype::f32, false);
         case Op::prompt_tile: {
             // A row of the 8-bit tiles wants the int8 flag; the matrix tile's row is the 16-bit tile's and takes a split call too.
             const bool int8 = c.flags & gpu_plan::kInt8;
             return nin % 256 || rows < 16 || (int8 && splits()) ? Floats{} : product(g, t, nin, nout, rows, rows, int8 ? Dtype::int8 : Dtype::f16, marked);
         }
-        case Op::repack: return t == quant::GGML_TYPE_F32 ? step(g, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, 1, nin, 64, 8, 256, true) : product(g, t, nin, rows, 1, 1, Dtype::int8, true);
+        case Op::repack: {
+            if (t == quant::GGML_TYPE_F32) return step(g, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, 1, nin, 64, 8, 256, true);
+            // Each reader of the records: one to sixteen columns and a prompt, each on a matrix of its own marked as a load marks it.
+            Floats all;
+            for (const size_t cols : {1, 2, 4, 8, 16, 64}) append(all, product(g, t, nin, rows, cols, cols == 64 ? cols : 1, Dtype::int8, true));
+            return all;
+        }
         case Op::moe_route: return step(g, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q8_0, rows, nin, 64, 8, nout, marked);
         case Op::moe_up: return step(g, t, t, uint32_t(c.types[1]), rows, nin, nout, 8, 64, false);
         case Op::moe_down: return step(g, t, t, t, rows, nout, nin, c.cols, 64, false);
@@ -214,15 +238,26 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::hyper_join: return hyper(g, rows, nin, nout, c.cols, true);
         case Op::select_kv: return select(g);
         case Op::index_scores: return scores(g, nin, (c.flags & gpu_plan::kFp4Keys) != 0);
-        case Op::dense_columns: {
-            // Few outputs take the 16-column build and many its four-row form, so both chunked kernels run.
-            Floats all = product(g, quant::GGML_TYPE_Q8_0, 512, 256, c.cols, 1, Dtype::int8, false);
-            append(all, product(g, quant::GGML_TYPE_Q8_0, 512, 256 * compute_units, c.cols, 1, Dtype::int8, false));
-            return all;
-        }
+        // Few outputs take the 16-column build and a call that says it has many outputs the four-row form, so both chunked kernels run over the row's calls.
+        case Op::dense_columns: return product(g, quant::GGML_TYPE_Q8_0, 512, c.flags & gpu_plan::kManyOutputs ? 256 * compute_units : 256, c.cols, 1, Dtype::int8, false);
         case Op::dense_group: return group(g, t, nin, nout);
         case Op::routed_rows: return experts_sum(g, t, nin, nout, rows);
         default: return {};
+    }
+}
+
+// The rows whose call launches one of their own kernels, a form by the call's outputs, in place of each: dense_columns' 16-column and four-row chunked builds.
+inline const std::set<std::string> kOneKernelACall = {"dense_columns:0"};
+
+// Each row the record counts as having taken a call launched one of its kernels under its rule id, and at least as often as it counts, so a choice asked as a probe and left, or asked twice for one launch, is never counted.
+// A row of kOneKernelACall is held to its kernels' launches together, any other to its most-launched kernel, since each of its calls launches every kernel it takes.
+inline void counted_ran(const std::map<std::string, size_t>& rules, const std::map<std::string, size_t>& paths, const twin_checks::Require& require, const std::string& what) {
+    for (const auto& [id, n] : rules) {
+        const bool one_of = kOneKernelACall.count(id) != 0;
+        size_t most = 0;
+        for (auto at = paths.lower_bound(id + " "); at != paths.end() && at->first.rfind(id + " ", 0) == 0; ++at) most = one_of ? most + at->second : std::max(most, at->second);
+        require(most != 0, what + ": " + id + " counts " + std::to_string(n) + " calls but launched none of its kernels");
+        require(n <= most, what + ": " + id + " counts " + std::to_string(n) + " calls but launched " + (one_of ? "its kernels " : "no kernel of its own more than ") + std::to_string(most) + " times");
     }
 }
 
@@ -302,6 +337,9 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
             }
             if (is_live && p == f.rule) require(record[0].took.count(id) != 0, at + ": the row takes the call by default");
             if (is_live && p != f.rule && p != 0xff) require(record[0].took.count(twin_checks::rule_id(f.op, p)) != 0, at + ": the row shadowing it, " + twin_checks::rule_id(f.op, p) + ", takes the call by default");
+            counted_ran(record[0].took, record[0].launches, require, at);
+            const std::string op_rows = id.substr(0, id.find(':') + 1);
+            for (const auto& [r, n] : record[0].took) require(r == id || r.rfind(op_rows, 0) != 0, at + ": the call counts " + r + " beside the row");
             if (!is_live) {
                 require(!record[0].took.count(id), at + ": a row not live here takes no call");
                 for (const std::string& k : named) require(!launched[0].count(k) || under_rows.count(k), at + ": a row not live here launches none of its kernels by default, not " + k);

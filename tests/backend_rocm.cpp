@@ -969,6 +969,25 @@ void q4k_repack_in_place(Backend& g) {
     const backend::KernelPaths packed = g.take_kernel_paths();
     require(packed.took == std::map<std::string, size_t>{{"repack:0", 1}}, "the repack table's lt8 row, repack:0, takes the marked Q4_K matrix once");
     require(packed.launches == std::map<std::string, size_t>{{"repack:0 llmx_q4_k_tile8_pack", 1}} && packed.fallbacks.empty(), "the lt8 pack's one launch records the row that picked it, repack:0");
+    // A one-column read of the records launches its lt8 copy once under the row that repacked the matrix and counts no row, rows_place:0 included.
+    {
+        const std::vector<float> x1 = row_classes::values(nin, 4106);
+        auto x1b = g.adopt(x1.data(), x1.size() * 4), y1 = g.alloc(ng * 4);
+        (void)rocm_take_launches(g);
+        g.matmul(gate, {x1b.get(), 0}, {y1.get(), 0}, nin, ng, 1, {}, Dtype::int8);
+        g.sync();
+        const auto launched = rocm_take_launches(g);
+        const backend::KernelPaths record = g.take_kernel_paths();
+        const auto& rules = record.took;
+        const auto& paths = record.launches;
+        std::string got;
+        for (const auto& [k, n] : launched) got += " " + k + " x" + std::to_string(n);
+        for (const auto& [r, n] : rules) got += " counts " + r + " x" + std::to_string(n);
+        for (const auto& [p, n] : paths) got += " records " + p + " x" + std::to_string(n);
+        const bool one = paths.size() == 1 && paths.begin()->second == 1 && paths.begin()->first.rfind("repack:0 ", 0) == 0 && launched.count(paths.begin()->first.substr(9));
+        require(one && rules.empty(),
+                "a one-column read of the lt8 records launches its copy under repack:0 and counts no row, got" + got);
+    }
     const std::optional<size_t> after = g.memory_available();
     require(pg->size() == lt8, "the repacked buffer holds the lt8 records, 148 bytes a row's superblock");
     if (before && after) {
@@ -4103,7 +4122,10 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             const backend::KernelPaths fused_record = g.take_kernel_paths();
             const auto& fused_paths = fused_record.launches;
             const auto& fused_rules = fused_record.took;
+            plan_twins::counted_ran(fused_rules, fused_paths, require, "a mix of " + std::to_string(rows) + " rows");
             g.matmul(hv, {s[1].out.get(), 0}, {s[1].y.get(), 0}, sh.dim, nout, rows, {generated, 1}, sh.dt);
+            const backend::KernelPaths product_record = g.take_kernel_paths();
+            plan_twins::counted_ran(product_record.took, product_record.launches, require, "the product of a mix's " + std::to_string(rows) + " rows");
             size_t twins = 0;
             for (const auto& [k, v] : rocm_take_launches(g))
                 if (k.rfind("llmx_twin", 0) == 0) twins += v;

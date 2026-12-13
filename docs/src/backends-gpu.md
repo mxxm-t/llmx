@@ -442,7 +442,7 @@ What the kernels' comments leave out, file by file and in file order: their layo
 - Attention with terms (`attend_terms`, `attention_terms` in `kernels/f32.gpu`): heads 128 wide run three query heads a block where a KV head's group divides by three, else one; heads 256 wide run one (`llmx_attention_terms256_g1`, 16 values a lane in place of 8, the 128-wide builds unchanged).
   Other head widths and more than 16 relative values a head are refused.
   A gate of the call's rows is applied in the final store, which then writes the output's twin; any other gate follows as `sigmoid_mul`, and without one no twin is written.
-  The shape is a rule of the call's head groups and the device: 512 threads where the groups leave a compute unit several parts, and parts filling two waves a SIMD.
+  Every build runs 256 threads, and a row's part budget is a rule of its own head groups and the device, parts filling two waves a SIMD for one row, so a row's bits do not depend on what shares its call.
   The last block of a group of G heads merges their parts with `attention_vec_merge`'s arithmetic: each part's maximum and sum once into LDS, a thread a (head, part), then the values eight parts a round.
   A row's parts each hold keys, so every maximum is finite; parts sit the call's part count apart.
 - `llmx_query_mix` declares its 256-thread blocks (`__launch_bounds__`): without them the compiler held it to 64 registers and it spilled 336 bytes a lane, 30.7 us at 8 items of 2304 and 57.7 at 12 against 13.3 and 19.7 now (gfx906, one query).

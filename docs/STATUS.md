@@ -11,6 +11,19 @@
 - **Left:** the landing gates at the stack head; the rows record is written again there if another branch of the stack rewrites it.
 - **Gotchas:** the gfx906 code objects grow by 0.7 MB (f32), 1.6 MB (int16) and 1.8 MB (int16dot); a stop function without its own alignment would move to the next page and its prefetch would read the padding.
 
+## Attention with terms by the row alone (2026-12-13, branch fix/terms-512-out on perf/kernel-page-align, on main c07ef6d9f)
+
+- **Goal:** A row of `attend_terms` takes its build and part budget from its own head groups and the device, never from the call's rows (the attention forms review, pair 6 and its part budget finding).
+- **Done:** backend-rocm's `attention_terms_alone_beside` holds a row alone to its bits beside 1, 3 and 7 other rows at 12/4 heads 128 wide and at the DFly2 correction's 16/2 heads 256 wide; `llmx_attention_terms_g3_512` is removed, every terms build runs 256 threads, and the part budget reads `n_head / g` in place of the call's head groups. A row alone keeps main's parts at 256 wide, so a one-row call's bits are main's there.
+- **Checked** on gfx906 R builds of main 858d19dc2, the test commit 52c23c1fb and e24d46310 (this tree but for one CHANGELOG line): backend-rocm `inkling2` fails on the test commit at the 12/4 alone-beside line and passes on e24d46310 (8048 checks), and CTest rocm-isa passes there.
+  Qwen4-35B-A3B Q8_0 with DFly2-Q8_0 on two MI50s, layer split, int8, `--draft-max 3`, 256 tokens, arms main, head, head, main: greedy ids and drafts kept equal main's in all four runs of a code and a chat prompt (58/69 42/69 34/68 and 58/59 57/59 57/59 by draft position), decode 133.79 against 133.06 tok/s on code (+0.5%) and 174.07 against 174.75 on chat (-0.4%).
+- **Checked** on gfx906 R builds over the page-aligned kernels (docs/DEVICE-TUNING.md, Kernel placement in the ROCm modules): Qwen3-8B Q8_0 on one MI50 at int8, bench 512+128, five rotated rounds, decodes at 88.97 tok/s in the median against the aligned main's 88.97 and main's 88.36, where the change on main alone gave 87.59 (-0.87%) by moving every f32 kernel 0xB00 bytes.
+  The suite's `inkling2` on rocm:0 holds every logit within 8.06e-06 of HF's (bound 2e-05, 2.5x headroom) and each target's NLL within 4.56e-06 (bound 1e-05), 16 greedy ids HF's; `drafters` passes.
+  On main 412e7f47b, rotated rounds in one lane, tg median, main / page-aligned main / this change: Qwen3-8B Q8_0 one card 88.09 / 88.56 / 88.71 tok/s (+0.70% against main), Inkling-2-Mini Q8_0 tw2 98.26 / 98.05 / 98.41 (+0.15%), Qwen3.8-27B Q8_0 tw2 49.07 / 49.13 / 49.13 (+0.12%).
+  Inkling runs the changed terms builds; its -1.74% on the old base came from three rounds with one at 87.1 and is not seen in five rounds here, where every arm has a slow round (90.9, 93.5 and 91.4 tok/s).
+- **Left:** the landing gates, after perf/kernel-page-align.
+- **Gotchas:** multi-row DFly2 correction calls change their bits once (drafts only; accepted text is the verify's).
+
 ## GPU, several GPUs and MoE offload user pages (2026-12-14, branch docs/gpu-pages on docs/install-first-run-models 181ea4730; landed with land-20261214c by fast-forward)
 
 - **Goal:** the next three user pages of the user docs rewrite, in the reader's order and the style of SERVING.md: what it is for, real commands and output, options, common problems.

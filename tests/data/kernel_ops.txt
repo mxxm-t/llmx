@@ -194,7 +194,6 @@ shape | Attention with relative positions | decode rows, several parts of the ke
 shape | Attention with relative positions | prompt rows in tiles | llmx_attention_rel_tile
 form | Attention with relative positions | prompt rows in tiles where three query heads share keys | llmx_attention_rel_tile_g3
 shape | Attention with relative positions | decode rows with extra score terms, by query heads that share keys and head width | llmx_attention_terms_g1 llmx_attention_terms_g3 llmx_attention_terms256_g1
-form | Attention with relative positions | decode rows with extra score terms, three query heads in blocks of 512 threads | llmx_attention_terms_g3_512
 base | Sparse attention | attention over the key blocks a row selected, and the sum of its parts | llmx_sparse_attention_chunk llmx_sparse_attention_merge
 shape | Sparse attention | one decode row a head; _gated applies the output gate | llmx_sparse_attention_vec{,256} llmx_sparse_attention_vec_merge{,256}{,_gated}
 shape | Sparse attention | a few rows, scores then values in two launches, two heads a block; _terms where the model adds score terms | llmx_sparse_scores_few2{,_terms} llmx_sparse_values_few2{,_terms}

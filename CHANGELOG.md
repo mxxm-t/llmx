@@ -89,6 +89,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Fixed
 
 - ROCm on Windows no longer reads back a stale output, at about 2% of decode speed ([GPU backend](docs/src/backends-gpu.md#seen-allocations)).
+- A drafted row's attention with terms on ROCm and CUDA no longer depends on its call's other rows ([GPU backend](docs/src/backends-gpu.md)).
 - Load messages no longer run into the progress line; group sum timings need `--verbose` ([output](docs/CLI.md#interactive-console-output)).
 - The chat UI model selector ends a long name with an ellipsis, and the generating dot is no longer its own animated layer ([chat UI](tools/chat_ui/README.md)).
 - Qwen4 prompts with `--ubatch` above 4096 on one ROCm card no longer fail in the lookup gather ([GPU backend](docs/src/backends-gpu.md)).

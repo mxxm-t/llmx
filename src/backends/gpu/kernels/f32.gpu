@@ -4439,11 +4439,11 @@ __device__ __forceinline__ void terms_put(float* O, unsigned long long i, float 
     twin_at(x, i, tq, td, ts, tlevel, tm, major);
 }
 
-template <int G, int T, unsigned D>
+template <int G, unsigned D>
 __device__ __forceinline__ void terms_merge(const float* partials, float* O, unsigned long long rh0, unsigned ns, unsigned gy, unsigned t, float (*pw)[gpu_shape::kTermsParts],
                                             float (*pl)[gpu_shape::kTermsParts], float (*pm)[gpu_shape::kTermsParts], const float* gq, unsigned long long ghs, void* tq, float* td,
                                             void* ts, int tlevel, const TwinMap& tm, int major) {
-    static_assert(G * gpu_shape::kTermsParts <= T, "a thread a (head, part)");
+    static_assert(G * gpu_shape::kTermsParts <= kThreads, "a thread a (head, part)");
     if (t < G * ns) {
         const float* p = partials + ((rh0 + t / ns) * gy + t % ns) * (D + 2);
         pm[t / ns][t % ns] = p[0], pl[t / ns][t % ns] = p[1];
@@ -4456,7 +4456,7 @@ __device__ __forceinline__ void terms_merge(const float* partials, float* O, uns
         pw[u][k] = expf(pm[u][k] - M);
     }
     __syncthreads();
-    for (unsigned o = t; o < G * D; o += T) {
+    for (unsigned o = t; o < G * D; o += kThreads) {
         const unsigned u = o / D, e = o % D;
         const float* hb = partials + (rh0 + u) * gy * (D + 2) + 2 + e;
         float Ls = 0.0f, A = 0.0f;
@@ -4473,24 +4473,24 @@ __device__ __forceinline__ void terms_merge(const float* partials, float* O, uns
 }
 
 // The shared arrays of attention_terms, declared once a kernel: a set in each of its four side-type bodies took four times the LDS, past 64 KiB on wave32 devices at 512 threads.
-template <int G, int T, unsigned D>
+template <int G, unsigned D>
 struct TermsShared {
-    float sm[G][T / GPU_WAVE], sl[G][T / GPU_WAVE];
-    __align__(16) float sv[G][T / GPU_WAVE][D];
+    float sm[G][kThreads / GPU_WAVE], sl[G][kThreads / GPU_WAVE];
+    __align__(16) float sv[G][kThreads / GPU_WAVE][D];
     float pw[G][gpu_shape::kTermsParts], pl[G][gpu_shape::kTermsParts], pm[G][gpu_shape::kTermsParts];
     bool last;
 };
 
 // Attention with AttentionTerms (backend.hpp) over the core KV blocks, heads D wide (128 or 256): a block a (row, G query heads of one KV head, key part), 16 lanes a key of D / 16 values, each key's K and V read once for the G heads.
 // Lane x < rank adds rel[x] * table[x][dist] to its share of the dot before the lanes sum; the sink starts part 0 as a key of value zero; the last block of a group merges its parts (terms_merge).
-template <int G, int T, unsigned D, bool KH, bool VH>
+template <int G, unsigned D, bool KH, bool VH>
 __device__ inline void attention_terms(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* firsts, const int* ends, const int* starts,
                                        unsigned n_head, unsigned heads_kv, unsigned bt, float scale, unsigned parts, float* partials, unsigned* counter,
                                        const float* rel, const float* tt, unsigned rank, unsigned extent, const float* sink, const float* gate, unsigned long long gs,
                                        unsigned long long ghs, void* tq, float* td, void* ts, int tlevel, const TwinMap& tm, int major,
-                                       TermsShared<G, T, D>& sh) {
+                                       TermsShared<G, D>& sh) {
     static_assert(D == 128 || D == 256, "heads 128 or 256 wide");
-    constexpr unsigned L = 16, E = D / L, NS = T / L, NW = T / GPU_WAVE;
+    constexpr unsigned L = 16, E = D / L, NS = kThreads / L, NW = kThreads / GPU_WAVE;
     auto& sm = sh.sm;
     auto& sl = sh.sl;
     auto& sv = sh.sv;
@@ -4595,7 +4595,7 @@ __device__ inline void attention_terms(const float* Q, float* O, const void* kc,
             for (unsigned e = 0; e < E; ++e) sv[u][wv][d0 + e] = acc[u][e];
         }
     __syncthreads();
-    for (unsigned o = t; o < G * D; o += T) {
+    for (unsigned o = t; o < G * D; o += kThreads) {
         const unsigned u = o / D, e = o % D;
         float M = sm[u][0];
 #pragma unroll
@@ -4622,29 +4622,28 @@ __device__ inline void attention_terms(const float* Q, float* O, const void* kc,
     if (!last) return;
     __threadfence();
     if (t == 0) counter[rg] = 0;
-    terms_merge<G, T, D>(partials, O, rh0, ns, gy, t, pw, pl, pm, gate ? gate + r * gs + h0 * ghs : nullptr, ghs, tq, td, ts, tlevel, tm, major);
+    terms_merge<G, D>(partials, O, rh0, ns, gy, t, pw, pl, pm, gate ? gate + r * gs + h0 * ghs : nullptr, ghs, tq, td, ts, tlevel, tm, major);
 }
-// One build per (query heads a KV head, threads, head width): G 1 takes any ratio, G 3 Inkling's; each holds a body per KV side type, picked once, so the key loop tests no type.
-#define LLMX_ATTENTION_TERMS(name, G, T, D) \
-    extern "C" __global__ void __launch_bounds__(T) name(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* firsts, const int* ends, \
+// One build per (query heads a KV head, head width): G 1 takes any ratio, G 3 Inkling's; each holds a body per KV side type, picked once, so the key loop tests no type.
+#define LLMX_ATTENTION_TERMS(name, G, D) \
+    extern "C" __global__ void __launch_bounds__(kThreads) name(const float* Q, float* O, const void* kc, const void* vc, const int* table, const int* firsts, const int* ends, \
                                                          const int* starts, unsigned n_head, unsigned heads_kv, unsigned bt, int k_half, int v_half, float scale, \
                                                          unsigned parts, float* partials, unsigned* counter, const float* rel, const float* tt, unsigned rank, \
                                                          unsigned extent, const float* sink, const float* gate, unsigned long long gs, unsigned long long ghs, \
                                                          void* tq, float* td, void* ts, int tlevel, LLMX_GRID_CONST TwinMap tm, int major) { \
-        __shared__ TermsShared<G, T, D> sh; \
-        if (k_half && v_half) attention_terms<G, T, D, true, true>(Q, O, kc, vc, table, firsts, ends, starts, n_head, heads_kv, bt, scale, parts, partials, counter, rel, tt, rank, extent, sink, \
+        __shared__ TermsShared<G, D> sh; \
+        if (k_half && v_half) attention_terms<G, D, true, true>(Q, O, kc, vc, table, firsts, ends, starts, n_head, heads_kv, bt, scale, parts, partials, counter, rel, tt, rank, extent, sink, \
                                                                 gate, gs, ghs, tq, td, ts, tlevel, tm, major, sh); \
-        else if (k_half) attention_terms<G, T, D, true, false>(Q, O, kc, vc, table, firsts, ends, starts, n_head, heads_kv, bt, scale, parts, partials, counter, rel, tt, rank, extent, sink, \
+        else if (k_half) attention_terms<G, D, true, false>(Q, O, kc, vc, table, firsts, ends, starts, n_head, heads_kv, bt, scale, parts, partials, counter, rel, tt, rank, extent, sink, \
                                                             gate, gs, ghs, tq, td, ts, tlevel, tm, major, sh); \
-        else if (v_half) attention_terms<G, T, D, false, true>(Q, O, kc, vc, table, firsts, ends, starts, n_head, heads_kv, bt, scale, parts, partials, counter, rel, tt, rank, extent, sink, \
+        else if (v_half) attention_terms<G, D, false, true>(Q, O, kc, vc, table, firsts, ends, starts, n_head, heads_kv, bt, scale, parts, partials, counter, rel, tt, rank, extent, sink, \
                                                             gate, gs, ghs, tq, td, ts, tlevel, tm, major, sh); \
-        else attention_terms<G, T, D, false, false>(Q, O, kc, vc, table, firsts, ends, starts, n_head, heads_kv, bt, scale, parts, partials, counter, rel, tt, rank, extent, sink, \
+        else attention_terms<G, D, false, false>(Q, O, kc, vc, table, firsts, ends, starts, n_head, heads_kv, bt, scale, parts, partials, counter, rel, tt, rank, extent, sink, \
                                                  gate, gs, ghs, tq, td, ts, tlevel, tm, major, sh); \
     }
-LLMX_ATTENTION_TERMS(llmx_attention_terms_g1, 1, 256, 128)
-LLMX_ATTENTION_TERMS(llmx_attention_terms_g3, 3, 256, 128)
-LLMX_ATTENTION_TERMS(llmx_attention_terms_g3_512, 3, 512, 128)
-LLMX_ATTENTION_TERMS(llmx_attention_terms256_g1, 1, 256, 256)
+LLMX_ATTENTION_TERMS(llmx_attention_terms_g1, 1, 128)
+LLMX_ATTENTION_TERMS(llmx_attention_terms_g3, 3, 128)
+LLMX_ATTENTION_TERMS(llmx_attention_terms256_g1, 1, 256)
 
 // A block a (row, head): the row's chunks merged in order, each scaled to the largest maximum.
 // SPARSE takes the chunks of the row's `stride` ids, skips a chunk that saw none and gives zeros for a row of none.

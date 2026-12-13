@@ -457,7 +457,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | `llmx_attention_rel_tile` | shape | prompt rows in tiles | all |
 | `llmx_attention_terms_g1`<br>`llmx_attention_terms_g3`<br>`llmx_attention_terms256_g1` | shape | decode rows with extra score terms, by query heads that share keys and head width | all |
 | `llmx_attention_rel_tile_g3` | build | prompt rows in tiles where three query heads share keys | all |
-| `llmx_attention_terms_g3_512` | build | decode rows with extra score terms, three query heads in blocks of 512 threads | all |
 
 ### Sparse attention
 

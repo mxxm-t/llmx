@@ -111,6 +111,8 @@ def main():
                         help="hold the run to a landing gate (tests/skips.py): its configuration, every component, --require-tools, and no skip that tests/data/expected_skips.txt does not list for it")
     parser.add_argument("--only", default=None, metavar="NAMES",
                         help="run only these components, comma separated, e.g. baseline or split,server")
+    parser.add_argument("--skip", default=None, metavar="NAMES",
+                        help="leave these components out, comma separated, e.g. docs,dead-code where another job reads the same tree")
     parser.add_argument("--shard", default=None, metavar="K/N",
                         help="run the K-th of N parts of the components, split by tests/data/component_times.txt so the parts take about as long, e.g. 2/4")
     args = parser.parse_args()
@@ -118,6 +120,8 @@ def main():
     if args.shard is not None and (not shard or int(shard.group(1)) > int(shard.group(2))):
         parser.error("--shard is K/N with 1 <= K <= N, not %r" % args.shard)
     common.REQUIRED_DEVICE_TYPES = {}
+    if args.gate and args.skip is not None:
+        parser.error("gate %s runs every component; leave --skip out, or run without --gate" % args.gate)
     if args.require_device_types is not None:
         from spec_decode import TYPES
         names = {spec[0]: type_id for type_id, spec in TYPES.items()}
@@ -216,13 +220,14 @@ def main():
                   ("baseline", baseline.run)]
     suite = list(components)
     # An empty name, from --only "" or a stray comma, is refused like any other name the suite does not have.
-    if args.only is not None:
-        only = args.only.split(",")
-        unknown = [name for name in only if name not in dict(components)]
-        if unknown:
-            parser.error("unknown component %s; the components are %s"
-                         % (", ".join(repr(name) for name in unknown), ", ".join(name for name, _ in components)))
-        components = [(name, fn) for name, fn in components if name in only]
+    only, left_out = (None if names is None else names.split(",") for names in (args.only, args.skip))
+    unknown = [name for name in (only or []) + (left_out or []) if name not in dict(components)]
+    if unknown:
+        parser.error("unknown component %s; the components are %s"
+                     % (", ".join(repr(name) for name in unknown), ", ".join(name for name, _ in components)))
+    components = [(name, fn) for name, fn in components if (only is None or name in only) and name not in (left_out or [])]
+    if not components:
+        parser.error("--skip leaves no component to run")
     if args.gate and "only" in skips.SUITE_GATES[args.gate]:
         components = [(name, fn) for name, fn in components if name in skips.SUITE_GATES[args.gate]["only"]]
     if shard:

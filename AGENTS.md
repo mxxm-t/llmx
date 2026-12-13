@@ -209,7 +209,8 @@ python tests/run_tests.py
 ```
 
 For a CMake build, pass `--exe <path-to-built-llmx>`.
-`--only` runs just the components it names, comma separated (`--only baseline`, `--only split,server`), and refuses a name the suite does not have.
+`--only` runs just the components it names, comma separated (`--only baseline`, `--only split,server`), and refuses a name the suite does not have; `--skip` leaves the ones it names out the same way, and a gate (`--gate`) takes neither.
+The macOS job and the Windows job's `build.bat` pass leave out `docs`, `dead-code` and `reference-generator`, which never run llmx (docs/CI.md).
 CI uses `--no-perf-floor` for shared runners, `--require-tools` on every CMake build it runs the suite on so a tool missing beside the executable, or numpy for raw-blocks, fails rather than skips (the `build.bat` binary has no tools beside it), and `--require-baseline` in its real-model job so missing fixtures fail.
 That job also runs `--only baseline` with `--cache-type f32`, `llmx-split-check` on the Q8_0 over two CPU backends and `tools/server_mix_check.py` on the Q8_0; the Vulkan job runs the suite with `--device cpu` on the Vulkan-enabled binary.
 The TSan job builds `http`, `server-passes-cpu` and `server-spec` with `-fsanitize=thread`, the last run with `--flash-only`, and runs them with address randomization off (`setarch -R`), which ThreadSanitizer needs on the runner's kernel.
@@ -359,7 +360,7 @@ reports the embedded value, with `unknown` for builds without Git metadata.
 ## Dead code and stale docs
 
 What nothing reaches is removed in the change that leaves it unreached (Principles), and a doc names only what the tree has: a change that removes or renames a path, a flag, a command, a test, a heading or a name in the code corrects every doc that names it.
-Every hosted job holds the tree to both, and a finding fails the job:
+The hosted jobs hold the tree to both, and a finding fails the job:
 
 - The compilers: an unused function of one translation unit, or an unused local, is an error in the CMake builds and in `build.bat`.
 - The suite's first two components, `dead-code` and `docs` (`docs/TESTS.md`, Suite components), read the source, the Markdown and the comments in a few seconds.

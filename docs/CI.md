@@ -38,14 +38,15 @@ Both call `.github/workflows/release-build.yml`, which holds the build jobs once
 A stack of branches about to merge is pushed as `gate/<name>` so these checks run before the merge, and that branch is deleted after it.
 Branches are merged locally, so no pull request reaches the workflow, and the gates a branch passes before it merges are run locally and recorded in `docs/STATUS.md`.
 A pull request's newer push cancels its older run; every other run has a concurrency group of its own, so each push to `main` keeps its run as the record of that merge and each push to a `gate/<name>` branch keeps its run as the check before it.
-Builds use `--parallel 4`, the hosted runners' core count.
+Builds and CTest use `--parallel 4`, the hosted runners' core count.
+A CTest's time limit (`cmake/tests.cmake`) is at least three times its longest hosted run beside three other tests (Time limits of single tests, below).
 The full native run contains nine checks:
 
 | Check | Timeout (min) | Coverage |
 |---|---:|---|
 | CPU (ubuntu-24.04) | 75 | GCC, CMake Release, synthetic tests and benchmark smoke; first, every file in `tests/` and `tools/` byte-compiled and every Python tool's `--help` run, so a tool broken by a change to the CLI or the tests fails here rather than when it is next run by hand |
-| CPU (windows-2022) | 120 | MSVC, CMake Release and `build.bat`, synthetic tests and benchmark smoke on both binaries, and the `build.bat` binary reporting the same version as the CMake one |
-| CPU (macos-15-intel) | 180 | Apple Clang, CMake Release, synthetic tests and benchmark smoke |
+| CPU (windows-2022) | 120 | MSVC, CMake Release and `build.bat`, synthetic tests and benchmark smoke on both binaries, the second without the components that never run llmx, and the `build.bat` binary reporting the same version as the CMake one |
+| CPU (macos-15-intel) | 180 | Apple Clang, CMake Release, synthetic tests and benchmark smoke, without the components that never run llmx |
 | CPU (Linux UBSan) | 90 | GCC 14 undefined-behavior checks, including mixed-tensor float alignment; GCC 14 is the compiler of `docker/Dockerfile`'s image, beside the runner's default GCC 13 in the ubuntu job |
 | CPU (Linux TSan) | 40 | GCC 14 with ThreadSanitizer, address randomization off as its memory layout needs on the runner's kernel: the `http` test, whose listener is closed from another thread while its accept loop runs, `server-passes-cpu`, the scheduler's passes in flight over CPU stages, and `server-spec --flash-only`, whose disk case fails when two threads record on one device; the three binaries run without CTest, whose timeouts are set for uninstrumented builds, and a report fails the job |
 | Vulkan backend (build, Linux) | 90 | The backend and every shader compiled with `-DLLMX_HAS_BACKEND_VULKAN=ON`, the headers and `glslc` from the LunarG repository, pinned there since the distribution's compiler is older than the shader extensions the kernels use and has not been retried; CTest with `vulkan-float-controls`, which checks float-control metadata without a device, plus `backend-vulkan`, `mxfp4-vulkan`, `q2-k-vulkan`, `q3-k-vulkan`, `vulkan-lifetime` and `vulkan-quantization`, which skip without a device; `vulkan-float-controls-device` also skips without a device and submits each intercepted module's exact words to real `vkCreateShaderModule`, then destroys the created module while retaining fake pipeline/teardown checks; this checks module creation, not pipeline acceptance or numerical execution; `vulkan-buffer`, whose fake device supplies every Vulkan call, needs no loader and runs; then the Python suite with `--require-tools` on the CPU path (`--device cpu`) of the Vulkan-enabled binary, the build Linux GPU users make; then the dead-code check of the linked binaries, `tests/dead_code.py --linked`, on a build of its own at -O0 |
@@ -53,7 +54,8 @@ The full native run contains nine checks:
 | ROCm backend (build only, Windows) | 120 | The ROCm backend compiled on Windows; no test runs, since no hosted runner has a ROCm device |
 | HF reference (CPU) | 120 | Linux build plus the seven pinned gate models, the five Qwen3-0.6B files and the two Qwen3.5-0.8B files: tokenizer, logits, continuous/chunked PPL, and the real-model server checks on the Qwen3-0.6B Q8_0 (limits, uncapped requests pausing, a prompt paused while prefilling, prefix reuse over a conversation, clients leaving, a chat turn, the tokenize routes against `llmx tokenize` and `llmx detokenize` on the tokenizer golden's texts and `messages` against the chat template goldens); the suite's HF chat and thread replies run here as in every CPU job. Then the `baseline` component again with f32 caches, `llmx-split-check` on the Q8_0 over two CPU backends, and many users through the server on the Q8_0. No CTest: the Ubuntu job runs it on the same build |
 
-Every job that runs the Python suite starts it with the dead-code and stale-docs checks, the `dead-code` and `docs` components, and every build makes an unused function of one translation unit, or an unused local, a compile error (AGENTS.md, Dead code and stale docs).
+The `dead-code` and `docs` components read the tree and `reference-generator` tests the Python reference tools; none of them runs llmx, so the macOS job and the Windows job's `build.bat` pass leave the three out (`run_tests.py --skip`).
+Every other job that runs the Python suite starts it with the dead-code and stale-docs checks, and every build makes an unused function of one translation unit, or an unused local, a compile error (AGENTS.md, Dead code and stale docs).
 
 The native `half-weights` test checks CPU F16/BF16 storage widening and products against independent finite-value decoding and F32 controls, under F32, F16, BF16 and int8 activation policies. The Python component compares 24 dense/MoE, tied/untied and storage/microbatch combinations through full-vocabulary captures and 64 greedy tokens with exactly widened F32 models. Its tool uses auto activation dtype and auto loading with F32 KV; incompatible requested dtype/load-mode settings and unavailable device weight kernels are explicit skips. The Vulkan native test checks finite half embeddings and products against widened F32 controls; device qualification is tracked in STATUS. These checks do not qualify real-model speed or replace the independent HF components.
 
@@ -450,6 +452,38 @@ The raw-logit tool now writes `dtype` and `matrix_paths` beside its captures. Ea
 
 The native dtype test checks evidence against its distinguishing F32/BF16/block-int16 arithmetic and over K-quant widths 3840, 4096 and 4352 in dense, grouped and routed calls. The Vulkan test checks all six matrix operations against a unit-weight row with inputs whose float, 8-bit and 16-bit results differ. Each measurement clears the evidence before the next. The shared tiny-fixture consumers now use the completed CLI witness, including dense, MoE, MXFP4, sharded and Qwen3.5 checks. Server MXFP4 checks compare the served values with the witnessed CLI row before applying its HF allowance; health alone supplies no execution witness. The legacy MXFP4 bound is removed. The dtype implementation is released; model/depth qualification and measured performance tradeoffs are recorded in STATUS.
 
+## Time limits of single tests (2026-12-13)
+
+CTest ran one test at a time until 2026-12-13 and runs four at a time since.
+The [trial run](https://github.com/mxxm-t/llmx/actions/runs/49072200535) of that change, all jobs passing, against the gate run of the same code before it ([49051205778](https://github.com/mxxm-t/llmx/actions/runs/49051205778)), in minutes:
+
+| Check | CTest before | CTest after | Build before | Build after | Job before | Job after |
+|---|---:|---:|---:|---:|---:|---:|
+| CPU (ubuntu-24.04) | 13.7 | 3.7 | 20.7 | 18.9 | 45.9 | 33.1 |
+| CPU (windows-2022) | 23.3 | 7.8 | 21.4 | 27.4 | 84.8 | 77.2 |
+| CPU (Linux UBSan) | 16.2 | 7.1 | 37.2 | 47.3 | 66.3 | 73.0 |
+| CPU (macos-15-intel) | 24.4 | 11.1 | 25.2 | 31.3 | 95.2 | 83.1 |
+| Vulkan backend (build, Linux) | 13.8 | 3.8 | 23.1 | 22.2 | 61.2 | 49.5 |
+
+The builds differ by the runner alone, up to 10 minutes between the two runs.
+The macOS suite took 39.3 minutes in place of 44.3 without the three components that never run llmx, and the Windows job's second pass 13.3 in place of 15.1.
+
+A test beside three others takes longer, so each limit below three times the longest time of the trial rose to at least that:
+
+| Test | Longest in the trial (s) | Where | Limit before (s) | Limit now (s) |
+|---|---:|---|---:|---:|
+| server-passes-cpu | 452 | macOS | 600 | 1500 |
+| server-resume | 241 | macOS | 300 | 900 |
+| server-spec | 230 | Windows | 300 | 900 |
+| server-resume-cache | 205 | Windows | 300 | 900 |
+| cache-scenario | 133 | macOS | 300 | 420 |
+| shard | 62 | macOS | 120 | 240 |
+| placement | 56 | macOS | 120 | 240 |
+| file-reader | 49 | macOS | 60 | 180 |
+| arch-deepseek4 | 37 | macOS | 90 | 180 |
+
+Every other test ended within a third of the limit it had, and none of those changed.
+
 ## Job runs and time limits, history (to 2026-11-23)
 
 The original four jobs passed in the [initial hosted run](https://github.com/mxxm-t/llmx/actions/runs/35440893448) at `ec74308`.
@@ -457,7 +491,7 @@ Local Windows MSVC and WSL Linux GCC CMake builds of `ec74308` also passed the s
 Workflow lint and negative checks for corrupt downloads, missing fixtures and invalid throughput passed at that commit.
 The Linux job ran 19 min 48 s of its 20 on the landing run of main 185e64592 (run 39103232546: build 5.8 minutes, native tests 11.4, suite 2.3) and was then ended at 20 minutes in the suite on a branch that adds three seconds to its native tests, every step before passing (run 39106474409, fix/host-give-back-line: build 6.1, native tests 11.4, the suite cut after 2.4); 30 leaves that run half its time again, and no test or check changes. Before that it ran 14 min 36 s of its former 15 on main 758ef1394 (run 37957020622) and 14 min 25 s and 14 min 18 s on main dbe150cc4 and edc5dc766 (runs 37965132739 and 37965776970), within a minute of its limit on all three, and was then ended at 15 minutes in the suite, every step before passing, on a branch whose tests add a minute to CTest (run 37956141135). The Windows job ran 23 min 46 s and 24 min 5 s on main a0922bb62 and 07c21c6ee (runs 37778710464 and 37743681404), and was then ended at its 25 minutes twice on a branch that added no time to it, every step passing, the second time after its last step (runs 37778848475 and 37785016981); its build takes 6 minutes, the native tests 9 and the suite 6 and a half, and no test or check changes. Its 35 minutes then ended it on the gate branch of the cache audit's fix set at 90e20b26d (run 38993523741, 2026-10-17), every step before passing: the native tests took 19 min 17 s and the suite 7 min 35 s, and the plain build and test was cut after 49 s; 60 leaves that run, about 40 minutes whole, half its time again, and no test or check changes.
 On 2026-10-24 the ordinary Ubuntu CPU job budget rises from 30 to 45 minutes. The [prior completed run](https://github.com/mxxm-t/llmx/actions/runs/40007693183) took 26 min 46 s: build 7 min 2 s, native tests 13 min 57 s and Python tests 5 min 17 s. The [IQ1 gate attempt](https://github.com/mxxm-t/llmx/actions/runs/40024496810/job/120657137840) then exhausted the 30-minute job budget after its build and native tests passed in 9 min 53 s and 13 min 59 s; Python tests were cancelled after 5 min 59 s. GitHub explicitly reported the whole-job maximum, not an individual test timeout. The extra 15 minutes leaves headroom for that workload without changing checks or per-test limits; the full cancelled suite duration is unknown. The [dated record](benchmarks/ci-ubuntu-job-budget-20261024.json) preserves both attempts; the earlier 15-, 20- and 30-minute limits above remain historical.
-The macOS job's limit is 120 minutes. Its earlier 60-minute budget was based on the following observations. Its 40 minutes came from the retained [timeout comparison](#macos-intel-timeout-2026-10-03). On 2026-10-12 it ran 30.8 and 34.4 minutes on two branches an hour apart (runs 38302937657 and 38302937729), with builds of 5.1 and 7.3 minutes, native tests of 15.6 and 15.3 and suites of 9.5 and 11.3. In the same hour a third run (38302937599) drew a runner whose build took 12.3 minutes, and was ended at 40 minutes in the suite, about a minute from its end, every line it had printed a pass. That job would have taken about 41.5 minutes, so 60 leaves the slowest run seen close to half its time again. Individual test timeouts and checks are unchanged.
+The macOS job's limit was 120 minutes until 2026-12-13. Its earlier 60-minute budget was based on the following observations. Its 40 minutes came from the retained [timeout comparison](#macos-intel-timeout-2026-10-03). On 2026-10-12 it ran 30.8 and 34.4 minutes on two branches an hour apart (runs 38302937657 and 38302937729), with builds of 5.1 and 7.3 minutes, native tests of 15.6 and 15.3 and suites of 9.5 and 11.3. In the same hour a third run (38302937599) drew a runner whose build took 12.3 minutes, and was ended at 40 minutes in the suite, about a minute from its end, every line it had printed a pass. That job would have taken about 41.5 minutes, so 60 leaves the slowest run seen close to half its time again. Individual test timeouts and checks are unchanged.
 On 2026-10-24 the macOS whole-job budget rises from 60 to 90 minutes. The [prior completed job](https://github.com/mxxm-t/llmx/actions/runs/40007693183/job/120599714432) passed in 58 min 10 s. The [IQ1 gate attempt](https://github.com/mxxm-t/llmx/actions/runs/40024496810/job/120657137828) passed its build in 12 min 49 s and native tests in 22 min 48 s, then reached GitHub's explicit one-hour whole-job maximum during the Python suite after 23 min 21 s. Its final job duration was 60 min 6 s including cancellation and cleanup. Ninety minutes adds headroom without changing checks, retries or individual test timeouts; the unfinished Python results remain unknown. Other job budgets are unchanged by this amendment. The [dated record](benchmarks/ci-macos-job-budget-20261024.json) preserves both attempts; earlier macOS budgets remain historical.
 On 2026-11-17 the macOS whole-job budget rises from 90 to 120 minutes, as Windows has, and the HF job's from 75 to 90. The [prior completed run](https://github.com/mxxm-t/llmx/actions/runs/43877585932) took 77 minutes on macOS (build 17, backend tests 23, suite 36) and 69 on the HF job. On the landing run [43946188789](https://github.com/mxxm-t/llmx/actions/runs/43946188789) macOS was ended at 90 minutes twice in its suite with every printed line a pass, after a 26-minute build and 25 minutes of backend tests, and the HF job was ended at 75 minutes in its last step on the first attempt and passed in 48 on the second. No check, retry or individual test timeout changes.
 The TSan job's limit is 40 minutes: the cache stack of 2026-10-19 adds piece-time's cases to `server-passes-cpu`, and its thread tests reached the 25-minute limit on gate run 39300438326 with every other job passing; no test or check changes.

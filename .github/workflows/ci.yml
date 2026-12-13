@@ -90,7 +90,7 @@ jobs:
         run: cmake --build build --config Release --parallel 4
       - name: Backend tests
         id: ctest
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: ctest --test-dir build -C Release --output-on-failure --parallel 4
       # The failed tests' names as an annotation, which the public check-runs API shows without a login (docs/CI.md, Reading a failed job without a login).
       - name: Failed tests as annotations
         if: ${{ !cancelled() && steps.ctest.outcome != 'skipped' }}
@@ -100,8 +100,9 @@ jobs:
       # That form makes the file-exact references and the MXFP4 fixture, so --require-tools fails raw-blocks without numpy.
       - name: Numpy for the spec decoders
         run: python -m pip install --only-binary=numpy numpy==2.4.3
+      # docs, dead-code and reference-generator read the tree or test Python tools and never run llmx, so the macOS run leaves them to the Linux and Windows ones.
       - name: Test
-        run: python -X utf8 tests/run_tests.py --annotate --exe "${{ matrix.executable }}" --no-perf-floor --require-tools
+        run: python -X utf8 tests/run_tests.py --annotate --exe "${{ matrix.executable }}" --no-perf-floor --require-tools ${{ runner.os == 'macOS' && '--skip docs,dead-code,reference-generator' || '' }}
       # build.bat builds llmx.exe alone, without the tools beside it, so this run lets the split component skip.
       - name: Plain build and test
         if: runner.os == 'Windows'
@@ -112,7 +113,7 @@ jobs:
           build\Release\llmx.exe --version > "%RUNNER_TEMP%\cmake-version.txt" || exit /b 1
           type "%RUNNER_TEMP%\plain-version.txt"
           fc "%RUNNER_TEMP%\plain-version.txt" "%RUNNER_TEMP%\cmake-version.txt" || exit /b 1
-          python -X utf8 tests/run_tests.py --annotate --exe llmx.exe --no-perf-floor
+          python -X utf8 tests/run_tests.py --annotate --exe llmx.exe --no-perf-floor --skip docs,dead-code,reference-generator
 
   sanitizer:
     needs: scope
@@ -136,7 +137,7 @@ jobs:
         run: cmake --build build --config Release --parallel 4
       - name: Backend tests
         id: ctest
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: ctest --test-dir build -C Release --output-on-failure --parallel 4
       # The failed tests' names as an annotation, which the public check-runs API shows without a login (docs/CI.md, Reading a failed job without a login).
       - name: Failed tests as annotations
         if: ${{ !cancelled() && steps.ctest.outcome != 'skipped' }}
@@ -196,7 +197,7 @@ jobs:
         run: cmake --build build --config Release --parallel 4
       - name: Backend tests
         id: ctest
-        run: ctest --test-dir build -C Release --output-on-failure
+        run: ctest --test-dir build -C Release --output-on-failure --parallel 4
       # The failed tests' names as an annotation, which the public check-runs API shows without a login (docs/CI.md, Reading a failed job without a login).
       - name: Failed tests as annotations
         if: ${{ !cancelled() && steps.ctest.outcome != 'skipped' }}

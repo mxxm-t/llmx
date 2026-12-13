@@ -1,6 +1,15 @@
 # llmx - Development Status
 
 ## Expert cache refused at load (2026-12-13, branch fix/expert-cache-at-load on land/stack189-c 81662b9ae; landed with land-20261213b by fast-forward)
+## Hosted CTest four at a time (2026-12-13, branch ci/macos-time on land/stack189 a78edf3e4)
+
+- Goal: shorter hosted runs, the macOS and Windows jobs first, with every check kept.
+- Done: CTest runs four tests at a time on the hosted jobs that run it whole, and the macOS job and the Windows job's `build.bat` pass leave out `docs`, `dead-code` and `reference-generator`, which read the tree or test Python tools and run on the other jobs (`run_tests.py --skip`).
+  Nine tests got a longer time limit, each at least three times its longest time in the trial (docs/CI.md, Time limits of single tests).
+- Measured on hosted run 49072200535, all jobs passing: CTest 13.7 to 3.7 minutes on Linux, 23.3 to 7.8 on Windows, 24.4 to 11.1 on macOS, 16.2 to 7.1 under UBSan and 13.8 to 3.8 on the Vulkan job; the macOS job 95.2 to 83.1.
+  The trial ran on 4b202e673 with longer limits for three tests than this commit has, and every test ended within a third of the limits here.
+- Left: the stack's own gates. No product code changes.
+
 ## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187; landed with land-20261213 by fast-forward)
 ## Stream split of `llmx_hc_mix_q8c` (2026-12-12, branch perf/hc-stream-split on land/stack189-c 314a5dd80)
 

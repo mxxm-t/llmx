@@ -562,6 +562,27 @@ class ReferenceConsumer(unittest.TestCase):
             self.assertIn("unknown required device type", text.getvalue())
             component.assert_not_called()
 
+    def test_runner_leaves_out_the_components_skip_names(self):
+        import run_tests, f32, perplexity, version
+
+        def outcome(*flags):
+            ran, errors = [], io.StringIO()
+            with patch.object(sys, "argv", ["run_tests.py", "--exe", sys.executable] + list(flags)), patch.object(common, "EXE", sys.executable), patch.dict(os.environ), \
+                    patch.object(version, "run", lambda: ran.append("version") or True), patch.object(perplexity, "run", lambda: ran.append("perplexity") or True), \
+                    patch.object(f32, "run", lambda: ran.append("f32") or True), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(errors):
+                try:
+                    return run_tests.main(), ran, errors.getvalue()
+                except SystemExit as e:
+                    return e.code, ran, errors.getvalue()
+        only = ("--only", "version,perplexity,f32")
+        self.assertEqual(outcome(*only), (0, ["version", "perplexity", "f32"], ""))
+        self.assertEqual(outcome(*only, "--skip", "perplexity"), (0, ["version", "f32"], ""))
+        for flags, reason in ((("--skip", "perplexty"), "unknown component 'perplexty'"), (("--skip", ""), "unknown component ''"),
+                              (only + ("--skip", only[1]), "--skip leaves no component to run"), (("--gate", "cpu", "--skip", "docs"), "gate cpu runs every component")):
+            code, ran, errors = outcome(*flags)
+            self.assertEqual((code, ran), (2, []), flags)
+            self.assertIn(reason, errors)
+
     def test_device_type_refusal_is_a_skip_only_for_a_selected_device(self):
         message = "error: inference: layer 3's feed-forward part needs tensor blk.3.ffn_up_exps.weight of type 39, which the backend of device 0 does not support"
         for text in (message, message.replace("type 39", "type MXFP4 (39)"), message.replace("type 39", "type Q8_0 (8)")):

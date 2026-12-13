@@ -1021,11 +1021,13 @@ void experts_checks(const std::string& path) {
     const std::vector<float> expected = in_memory.prefill(ids);
     const float* next = in_memory.step(5);
     const std::vector<float> expected_next(next, next + expected.size());
+    std::vector<size_t> plain;   // by mode, the bytes streamed without a cache
     for (const infer::LoadMode mode : load_modes(path)) {
         infer::PlacementRequest request;
         request.names = {"cpu"};
         request.cpu_moe = -1;
         const auto loaded = infer::load_model(path, {std::make_shared<CopyingBackend>()}, request, {}, {}, mode);
+        plain.push_back(loaded->times.streamed);
         require(loaded->file.payload_size() != 0, "experts on the CPU lost the payload they read in place");
         require(loaded->times.read_at == 0, "the CPU's expert stacks were read from their file without a device expert cache");
         const std::vector<float> logits = loaded->model->prefill(ids);
@@ -1039,33 +1041,58 @@ void experts_checks(const std::string& path) {
     struct CachingBackend : CopyingBackend {
         bool caches_experts() override { return true; }
     };
-    for (const infer::LoadMode mode : load_modes(path)) {
-        infer::PlacementRequest request;
-        request.names = {"cpu"};
-        request.cpu_moe = -1;
-        request.expert_cache = SIZE_MAX;
-        request.expert_picks.assign(2, std::vector<uint32_t>(2, 1));
-        auto device = std::make_shared<CachingBackend>();
-        const auto loaded = infer::load_model(path, {device}, request, {}, {}, mode);
-        size_t stacks = 0;
-        for (size_t i = 0; i < source.tensors.size(); ++i) {
-            if (source.tensors[i].name.find("_exps.") == std::string::npos) continue;
-            ++stacks;
-            const size_t experts = request.expert_picks[0].size(), bytes = source.tensor_bytes(i) / experts;
-            for (size_t e = 0; e < experts; ++e) {
-                const uint8_t* expert = source.tensor_data(i) + e * bytes;
-                std::vector<uint8_t> held(bytes);
-                const bool found = std::any_of(device->written.begin(), device->written.end(), [&](const auto& w) {
-                    for (size_t at = 0; at + bytes <= w.first->size(); at += bytes) {
-                        device->read(*w.first, at, held.data(), bytes);
-                        if (std::memcmp(held.data(), expert, bytes) == 0) return true;
-                    }
-                    return false;
-                });
-                require(found, "an expert's slot does not hold its bytes after the load");
+    // Those experts are read once, by the stream: auto reads them beside the devices' weights, at most a granule more at each end of a run, and no other expert; direct reads the stacks whole either way.
+    size_t layer_expert = 0;
+    for (size_t i = 0; i < source.tensors.size(); ++i)
+        if (source.tensors[i].name.find("blk.0.") == 0 && source.tensors[i].name.find("_exps.") != std::string::npos) layer_expert += source.tensor_bytes(i) / 2;
+    const std::vector<std::vector<uint32_t>> picks = {{1, 5}, {5, 1}};
+    for (const size_t slots : {size_t(2), size_t(1)}) {
+        size_t at_mode = 0;
+        for (const infer::LoadMode mode : load_modes(path)) {
+            infer::PlacementRequest request;
+            request.names = {"cpu"};
+            request.cpu_moe = -1;
+            request.expert_cache = slots == 2 ? SIZE_MAX : 2 * layer_expert;
+            request.expert_picks = picks;
+            auto device = std::make_shared<CachingBackend>();
+            const auto loaded = infer::load_model(path, {device}, request, {}, {}, mode);
+            size_t stacks = 0, homes = 0, runs = 0;
+            for (size_t i = 0; i < source.tensors.size(); ++i) {
+                if (source.tensors[i].name.find("_exps.") == std::string::npos) continue;
+                const size_t layer = source.tensors[i].name.find("blk.0.") == 0 ? 0 : 1;
+                ++stacks;
+                const size_t experts = 2, bytes = source.tensor_bytes(i) / experts;
+                for (size_t e = 0; e < experts; ++e) {
+                    if (slots == 1 && picks[layer][e] == 1) continue;
+                    homes += bytes;
+                    ++runs;
+                    const uint8_t* expert = source.tensor_data(i) + e * bytes;
+                    std::vector<uint8_t> held(bytes);
+                    const bool found = std::any_of(device->written.begin(), device->written.end(), [&](const auto& w) {
+                        for (size_t at = 0; at + bytes <= w.first->size(); at += bytes) {
+                            device->read(*w.first, at, held.data(), bytes);
+                            if (std::memcmp(held.data(), expert, bytes) == 0) return true;
+                        }
+                        return false;
+                    });
+                    require(found, "an expert's slot does not hold its bytes after the load");
+                }
+            }
+            require(stacks == 6, "the fixture has not three expert stacks a layer");
+            const size_t streamed = loaded->times.streamed, before = plain[at_mode++], granule = format::FileReader(path).granule();
+            if (mode == infer::LoadMode::automatic) {
+                require(streamed + granule * 2 * runs >= before + homes, "the experts the slots hold were not read by the stream");
+                require(streamed <= before + homes + granule * 2 * runs, "the stream read the experts the slots hold more than once");
+            } else {
+                require(streamed == before, "a load that reads the stacks whole or maps them read the experts the slots hold again");
+            }
+            if (mode != infer::LoadMode::direct) {
+                size_t total = 0;
+                for (size_t i = 0; i < source.tensors.size(); ++i)
+                    if (source.tensors[i].name.find("_exps.") != std::string::npos) total += source.tensor_bytes(i);
+                require(loaded->times.read_at == total - (mode == infer::LoadMode::automatic ? homes : 0), "the load reports other bytes left to read from the stacks as experts are picked");
             }
         }
-        require(stacks == 6, "the fixture has not three expert stacks a layer");
     }
 }
 

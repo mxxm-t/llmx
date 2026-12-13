@@ -6688,15 +6688,11 @@ __device__ inline __attribute__((always_inline)) float hc_team_row(const unsigne
 // The hyper-connection mix of a K type's down and up rows, in both modules, as llmx_hc_mix is.
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q4_k(HcMix a LLMX_SEEN) { hc_mix<1, rq::Q4_K>(a); }
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix8_q4_k(HcMix a LLMX_SEEN) { hc_mix<8, rq::Q4_K>(a); }
-extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix_q4_k16(HcMix a LLMX_SEEN) { hc_mix<1, rq::Q4_K, short>(a); }
-extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_mix8_q4_k16(HcMix a LLMX_SEEN) { hc_mix<8, rq::Q4_K, short>(a); }
 // The one-column mix with the pending join in its first blocks, launched only on the shape hc_mix_fused takes (backend_core.hpp, hc_join_fits).
 #if GPU_WAVE == 64
 extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_join_q4_k(HcJoin a LLMX_SEEN) { hc_mix_fused<rq::Q4_K, signed char>(a.m, &a); }
-extern "C" __global__ void __launch_bounds__(kThreads, 2) llmx_hc_join_q4_k16(HcJoin a LLMX_SEEN) { hc_mix_fused<rq::Q4_K, short>(a.m, &a); }
 #else
 extern "C" __global__ void llmx_hc_join_q4_k(HcJoin LLMX_SEEN) {}
-extern "C" __global__ void llmx_hc_join_q4_k16(HcJoin LLMX_SEEN) {}
 #endif
 
 // The fused decode moe_step's products, on the dot module alone: they take 64-lane waves and the int8 dot.

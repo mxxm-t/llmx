@@ -222,8 +222,8 @@ form | Convolutions over past rows | the ring split by rows, or joined with the 
 base | MoE: routing and combining | picks each row's experts, groups rows by expert and adds the picked experts' results | llmx_moe_route llmx_moe_group llmx_moe_combine llmx_route_biased
 base | Experts streamed from the host | marks the experts a step needs, gives them slots, copies them in and opens each round | llmx_expert_mark llmx_expert_wave llmx_expert_pull llmx_expert_round
 base | Hyper-connections | the streams' sum, inject, expand and coefficient steps on their own | llmx_mix_streams llmx_inject_streams llmx_hc_coeffs_collapse llmx_hc_expand
-form | Hyper-connections | the whole mix of one row, or of up to 8 rows, in one launch, by the mix matrices' type | llmx_hc_mix{,8}{,_q4_k,_q4_k16}
-form | Hyper-connections | the mix with the pending add in its first blocks, Q4_K matrices | llmx_hc_join_q4_k{,16}
+form | Hyper-connections | the whole mix of one row, or of up to 8 rows, in one launch, by the mix matrices' type | llmx_hc_mix{,8}{,_q4_k}
+form | Hyper-connections | the mix with the pending add in its first blocks, Q4_K matrices | llmx_hc_join_q4_k
 form | Hyper-connections | the mix that also takes a tensor group's sum: any rows, several rows, one row | llmx_hc_entry{,_rows,_row}
 base | Mixing rows by weights | weighted sums of table rows or of a layer's earlier outputs, and a gate by signed root | llmx_mix_rows llmx_query_mix llmx_tap_weighted_rows llmx_signed_sqrt_gate
 base | Choosing the next token on the card | the largest value of each row, in slices or across a tensor group, and a drafter's walk | llmx_argmax_slices llmx_argmax_merge llmx_argmax_part llmx_argmax_pick llmx_chain_pick

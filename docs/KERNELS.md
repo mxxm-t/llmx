@@ -546,8 +546,8 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_mix_streams`<br>`llmx_inject_streams`<br>`llmx_hc_coeffs_collapse`<br>`llmx_hc_expand` | own | the streams' sum, inject, expand and coefficient steps on their own | all |
-| `llmx_hc_mix{,8}{,_q4_k,_q4_k16}` | build | the whole mix of one row, or of up to 8 rows, in one launch, by the mix matrices' type | all |
-| `llmx_hc_join_q4_k{,16}` | build | the mix with the pending add in its first blocks, Q4_K matrices | all |
+| `llmx_hc_mix{,8}{,_q4_k}` | build | the whole mix of one row, or of up to 8 rows, in one launch, by the mix matrices' type | all |
+| `llmx_hc_join_q4_k` | build | the mix with the pending add in its first blocks, Q4_K matrices | all |
 | `llmx_hc_entry{,_rows,_row}` | build | the mix that also takes a tensor group's sum: any rows, several rows, one row | all |
 
 ### Mixing rows by weights

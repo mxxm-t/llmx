@@ -1716,6 +1716,59 @@ int main(int argc, char** argv) {
                                           std::to_string(fake.mallocs - made) + " made");
     }
     fake.units = 4;
+    // Consecutive routed matmuls on unchanged ids (e.g. gate+up, silu_mul, down) reuse moe_tab_ and launch llmx_moe_group once; writing ids invalidates it.
+    {
+        auto core_p = make_core();
+        GpuBackend<FakeApi>& core = *core_p;
+        Backend& b = core;
+        const size_t rows = 128, n_expert = 4, k = 2, entries = rows * k, nin = 256, ff = 128;
+        const size_t w_gu_bytes = quant::row_bytes(quant::GGML_TYPE_Q8_0, nin, ff) * n_expert;
+        const size_t w_dn_bytes = quant::row_bytes(quant::GGML_TYPE_Q8_0, ff, nin) * n_expert;
+        BufferPtr x = b.alloc(rows * nin * sizeof(float), Memory::device);
+        BufferPtr gate_y = b.alloc(entries * ff * sizeof(float), Memory::device);
+        BufferPtr up_y = b.alloc(entries * ff * sizeof(float), Memory::device);
+        BufferPtr act = b.alloc(entries * ff * sizeof(float), Memory::device);
+        BufferPtr dn_y = b.alloc(entries * nin * sizeof(float), Memory::device);
+        BufferPtr scores = b.alloc(rows * n_expert * sizeof(float), Memory::device);
+        BufferPtr ids = b.alloc(entries * sizeof(unsigned), Memory::device);
+        BufferPtr weights = b.alloc(entries * sizeof(float), Memory::device);
+        BufferPtr w_gate = b.alloc(w_gu_bytes, Memory::device);
+        BufferPtr w_up = b.alloc(w_gu_bytes, Memory::device);
+        BufferPtr w_down = b.alloc(w_dn_bytes, Memory::device);
+        const WeightView wg{quant::GGML_TYPE_Q8_0, {w_gate.get(), 0}};
+        const WeightView wu{quant::GGML_TYPE_Q8_0, {w_up.get(), 0}};
+        const WeightView wd{quant::GGML_TYPE_Q8_0, {w_down.get(), 0}};
+        const Backend::Routing r_gu{{ids.get(), 0}, {weights.get(), 0}, k, n_expert};
+        const Backend::Routing r_dn{{ids.get(), 0}, {weights.get(), 0}, 1, n_expert};
+        auto count_group = [&]() {
+            size_t n = 0;
+            for (const GroupLaunch& l : fake.watched)
+                if (l.name == "llmx_moe_group") ++n;
+            return n;
+        };
+        fake.watched.clear();
+        fake.watching = true;
+        b.matmul_experts({{wg, {gate_y.get(), 0}, ff}, {wu, {up_y.get(), 0}, ff}}, {x.get(), 0}, nin, rows, r_gu, {}, Dtype::int8);
+        b.silu_mul({gate_y.get(), 0}, {up_y.get(), 0}, {act.get(), 0}, entries * ff, Glu{}, {});
+        b.matmul_experts({{wd, {dn_y.get(), 0}, nin}}, {act.get(), 0}, ff, entries, r_dn, {}, Dtype::int8);
+        b.wait(b.submit());
+        const size_t reused = count_group();
+        require(reused == 1, "gate+up, silu_mul, down on unchanged ids must launch llmx_moe_group once, got " + std::to_string(reused));
+
+        fake.watched.clear();
+        b.route_experts({scores.get(), 0}, rows, n_expert, k, RouteRule::softmax(false), {ids.get(), 0}, {weights.get(), 0});
+        b.matmul_experts({{wd, {dn_y.get(), 0}, nin}}, {act.get(), 0}, ff, entries, r_dn, {}, Dtype::int8);
+        b.wait(b.submit());
+        require(count_group() == 1, "route_experts writing ids must invalidate cached moe_tab_");
+
+        fake.watched.clear();
+        std::vector<unsigned> host_ids(entries, 0u);
+        b.write(*ids, 0, host_ids.data(), entries * sizeof(unsigned));
+        b.matmul_experts({{wd, {dn_y.get(), 0}, nin}}, {act.get(), 0}, ff, entries, r_dn, {}, Dtype::int8);
+        b.wait(b.submit());
+        fake.watching = false;
+        require(count_group() == 1, "write() into ids must invalidate cached moe_tab_");
+    }
     // A device whose architecture the build left out is refused with its architecture and the build option that adds it.
     fake.no_binary = true;
     std::string refusal;

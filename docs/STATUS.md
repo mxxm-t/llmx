@@ -375,6 +375,16 @@
 - **Left:** nothing.
 
 ## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, what the other branches of its stack do not have; landed with land-20261212c by fast-forward)
+## backend-vulkan --isa reads the AMD Windows driver's builds (2026-12-13, branch fix/vulkan-isa-amd-driver on land/stack189 4b202e673)
+
+- **Goal:** `llmx-backend-vulkan-test --isa DIR` holds each build's float operations on an R9700 under AMD's own Windows driver, where main ends with 28 failed checks although no build contracts another way.
+- **Cause:** that compiler writes a product as `v_fma_mix_f32 a, b, neg(0)`, which the count took for a fused multiply-add, adds a reduction's last two levels plain and keeps its loop rolled, and copies each column loop another number of times.
+- **Done:** a product with a -0 addend counts as a multiply in any dump, and a dump that carries AMD's header is held to ranges where its unrolling leaves no whole copies (docs/TESTS.md, backend-vulkan).
+  Every other dump keeps the exact counts. Planted faults, an extra fused operation, a product or an add too few or too many, fail in both kinds. No shader and no runtime code changes.
+- **Tests:** `--device 2 --isa` passes on an R9700 under Windows, AMD driver 26.11.2, where main fails 28 checks: of the 29 fused routed kernels with their components dispatched, 14 hold whole copies and 15 hold copies and what the other build folds.
+  It passes on one MI50 under RADV, where all 29 hold whole copies and 59 fused builds are written, as on main.
+- **Left:** the gates of the stack it lands with.
+
 ## Disk cache entries kept apart by numerics mode and expert cache (2026-12-13, branch fix/relaxed-cache-identity on main 6d61e15ac)
 
 - **Goal:** a server never adopts disk cache entries whose bits its own settings would not give.

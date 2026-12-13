@@ -37,6 +37,8 @@
 #include "vision_checks.hpp"
 
 namespace {
+
+int g_device = 0; // --device N: the Vulkan device every check runs on
 using q35::require;
 using q35::uniform;
 using q35::Pair;
@@ -756,7 +758,7 @@ size_t check_int8(backend::Backend& vk) {
 // A DSpine drafter's windowed attention and the four ops of its block against the CPU, on a backend that times its kernels so the window builds are seen to run (dspine_checks.hpp).
 // The ops in double need the device's shaderFloat64; without it they are refused and their checks are skipped.
 void check_dspine() {
-    const auto owner = backend::make_vulkan_backend(0, true);
+    const auto owner = backend::make_vulkan_backend(g_device, true);
     backend::Backend& vk = *owner;
     backend::CpuBackend cpu;
     // A kernel's dispatches since the last reading, its variants counted under its own name.
@@ -781,7 +783,7 @@ void check_dspine() {
 }
 
 size_t check_int8_twin_width() {
-    const auto owner = backend::make_vulkan_backend(0, true);
+    const auto owner = backend::make_vulkan_backend(g_device, true);
     backend::Backend& vk = *owner;
     const auto native = vk.native_dtypes();
     if (std::find(native.begin(), native.end(), backend::Dtype::int8) == native.end()) return 0;
@@ -813,7 +815,7 @@ size_t check_int8_twin_width() {
 
 // Twins producers wrote stay with their activations through writes elsewhere in the same buffer: matmuls from them quantize nothing and equal matmuls from fresh copies of their floats (docs/TESTS.md).
 size_t check_twin_table() {
-    const auto owner = backend::make_vulkan_backend(0, true);
+    const auto owner = backend::make_vulkan_backend(g_device, true);
     backend::Backend& vk = *owner;
     const auto native = vk.native_dtypes();
     const size_t n_in = 1024, n_out = 96, k = 2, n_expert = 4;
@@ -3270,7 +3272,7 @@ size_t check_decode_columns(backend::Backend& vk, backend::Dtype dtype, const De
 // Printed, never asserted: decode calls of 1 to 1024 columns per type at Qwen3.8-Flash-Next's projection shapes, its routed expert shape and Qwen3.6-27B's long feed-forward down projection.
 // Each cell gives the products' device time, their rate, every kernel's time and the builds that ran, which witness the build each width takes.
 void report_decode_rates(const std::vector<uint32_t>& types) {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(0, true);
+    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
     backend::Backend& vk = *timed;
     struct Shape { const char* name; size_t nin, nout; bool routed; };
     const Shape shapes[] = {{"flash attn_qkv", 2560, 10240, false}, {"flash ssm_out", 6144, 2560, false}, {"flash hc_down", 10240, 320, false},
@@ -3412,7 +3414,10 @@ FloatOps float_ops(const std::string& text) {
             std::string line = text.substr(at, eol - at);
             for (char& ch : line) ch = char(std::tolower((unsigned char)ch));
             auto starts = [&](const char* p) { return op.rfind(p, 0) == 0; };
-            if (((starts("v_fma") || starts("v_fmac")) && op.find("f32") != std::string::npos) || starts("v_mad_mix_f32")) ++n.fused;
+            // x * y + -0 is the product rounded once, which a driver writes where a factor is a half it widens.
+            const bool plain = (starts("v_fma_f32") || starts("v_fma_mix_f32") || starts("v_mad_mix_f32")) && line.find(", neg(0)") != std::string::npos && line.find(", neg(0),") == std::string::npos;
+            if (plain) ++n.mul;
+            else if (((starts("v_fma") || starts("v_fmac")) && op.find("f32") != std::string::npos) || starts("v_mad_mix_f32")) ++n.fused;
             else if (starts("v_mad_f32") || starts("v_mac_f32") || starts("v_mad_legacy_f32") || starts("v_mac_legacy_f32")) ++n.mad;
             else if (starts("v_mul_f32") || starts("v_mul_legacy_f32")) n.mul += line.find("0x4f7ffffe") == std::string::npos ? 1 : 0;
             else if (starts("v_add_f32")) ++(op.find("_dpp") != std::string::npos ? n.lane_add : n.add);
@@ -3424,7 +3429,7 @@ FloatOps float_ops(const std::string& text) {
 
 // Timing must cover every dispatch across multiple query pools, including the work after the first pool fills.
 size_t check_timing_coverage() {
-    backend::BackendPtr tb = backend::make_vulkan_backend(0, true);
+    backend::BackendPtr tb = backend::make_vulkan_backend(g_device, true);
     const size_t n = 1024;
     const std::vector<float> x = uniform(n, 7);
     const auto xb = tb->adopt(x.data(), n * sizeof(float));
@@ -3445,7 +3450,7 @@ size_t check_timing_coverage() {
 
 // A timed backend's argmax_rows time for one row of 248320 logits, in device and host-visible memory, in slices and in one workgroup, alone and after the head's product that wrote them, as a draft row runs them; printed, held to nothing.
 void print_argmax_after_head() {
-    backend::BackendPtr tb = backend::make_vulkan_backend(0, true);
+    backend::BackendPtr tb = backend::make_vulkan_backend(g_device, true);
     const size_t vocab = 248320, width = 512, blocks = width / quant::Q8_0_BLOCK, calls = 50;
     std::vector<uint8_t> w(vocab * blocks * quant::Q8_0_TYPESIZE);
     uint32_t seed = 2026;
@@ -3507,6 +3512,8 @@ void check_float_ops() {
     other = divide;
     other.insert(other.find("v_rcp_f32_e32"), "v_mov_b32_e32 v16, v40\n");
     require(float_ops(other + products) == FloatOps{3, 0, 1, 0, 0}, "an instruction writing the division's registers hides float products");
+    require(float_ops("\tv_fma_mix_f32 v12, v15, v24, neg(0) op_sel_hi:[1,0,0] ;  cc20000c 8a02310f\n") == FloatOps{1, 0, 0, 0, 0}, "a product written with a -0 addend is not counted as a multiply");
+    require(float_ops("\tv_fma_mix_f32 v4, v28, v10, v4 op_sel_hi:[1,0,0]\n\tv_fma_f32 v4, neg(0), v10, v4\n") == FloatOps{0, 0, 2, 0, 0}, "a fused product is counted as a multiply");
     other = divide;
     other.insert(other.find("v_rcp_f32_e32"), "v_mov_b32_e32 v[20:21], v[40:41]\n");
     require(float_ops(other + products) == FloatOps{3, 0, 1, 0, 0}, "an instruction naming a register range of the division hides float products");
@@ -3618,6 +3625,8 @@ DecodeOps decode_ops(const DecodeBuild& b, size_t levels, size_t extra) {
     return n;
 }
 
+// Whether a dump is the AMD proprietary driver's, which unrolls by its own rules.
+bool amd_dump(const std::string& text) { return text.find("_amdgpu_cs_main_pm4Crc") != std::string::npos; }
 // Compare each row-kernel build's operation counts with its one-column baseline and shape (docs/src/backends-vulkan.md, Instruction-count checks).
 // Counts detect contraction changes; decode-column identity also catches reassociation with unchanged counts.
 ContractionChecks check_contraction(const std::vector<std::pair<std::string, std::string>>& representations) {
@@ -3634,6 +3643,11 @@ ContractionChecks check_contraction(const std::vector<std::pair<std::string, std
             if (o.first == name) return &o.second;
         return nullptr;
     };
+    auto amd_build = [&](const std::string& name) {
+        for (const auto& kr : representations)
+            if (kr.first == name) return amd_dump(kr.second);
+        return false;
+    };
     auto ends = [](const std::string& s, const std::string& suffix) {
         return s.size() > suffix.size() && s.compare(s.size() - suffix.size(), suffix.size(), suffix) == 0;
     };
@@ -3647,9 +3661,9 @@ ContractionChecks check_contraction(const std::vector<std::pair<std::string, std
         bool repair;
     };
     std::vector<TwoRow> two_row;
-    // The copies of one column a build holds beyond its one-column build: the largest number its excess divides into whole equal copies, each no more than the one-column build of every kind, or 0.
+    // The copies of one column a build holds beyond its one-column build: the largest number up to `most` its excess divides into whole equal copies, each no more than the one-column build of every kind, or 0.
     // Counting the most copies makes one column's copy the same in every build that holds such copies, however many it holds.
-    auto column_copies = [](const FloatOps& got, const FloatOps& ref, FloatOps& per) -> size_t {
+    auto column_copies = [](const FloatOps& got, const FloatOps& ref, size_t most, FloatOps& per) -> size_t {
         const size_t g[5] = {got.mul, got.mad, got.fused, got.add, got.lane_add}, r[5] = {ref.mul, ref.mad, ref.fused, ref.add, ref.lane_add};
         size_t d[5], k = 0;
         for (int i = 0; i < 5; ++i) {
@@ -3661,7 +3675,8 @@ ContractionChecks check_contraction(const std::vector<std::pair<std::string, std
                 a = b, b = t;
             }
         }
-        if (!k || !(d[0] + d[1] + d[2])) return 0;
+        if (!k || !most || !(d[0] + d[1] + d[2])) return 0;
+        for (const size_t all = k; k > most || all % k;) --k;
         for (int i = 0; i < 5; ++i)
             if (d[i] / k > r[i]) return 0;
         per = FloatOps{d[0] / k, d[1] / k, d[2] / k, d[3] / k, d[4] / k};
@@ -3685,7 +3700,7 @@ ContractionChecks check_contraction(const std::vector<std::pair<std::string, std
         // A driver may keep the grouped build's column loop rolled, leaving it the one-column build's operations, or copy its body another number of times than in the wide build.
         const FloatOps* col1 = find(wide + one_suffix);
         FloatOps per_wide, per_grouped;
-        const bool copies = col1 && column_copies(*w, *col1, per_wide) && column_copies(o.second, *col1, per_grouped) && per_wide == per_grouped;
+        const bool copies = col1 && column_copies(*w, *col1, 7, per_wide) && column_copies(o.second, *col1, 7, per_grouped) && per_wide == per_grouped;
         const bool listed = col1 && listed_copies(wide, *w, *col1) && listed_copies(wide, o.second, *col1);
         if (!(o.second == *w) && !(col1 && o.second == *col1) && !copies && !listed)
             throw std::runtime_error("a grouped build's float multiplies and adds differ from its wide build's and its one-column build's: " + o.first);
@@ -3733,6 +3748,21 @@ ContractionChecks check_contraction(const std::vector<std::pair<std::string, std
                 // The one-column build's own counts give its reduction's shuffled adds and the multiplies beside its products.
                 const size_t rc1 = size_t(one_shape->rows) * one_shape->cols, levels = ref.lane_add / rc1;
                 const DecodeOps want1 = decode_ops(*one_shape, levels, 0);
+                if (levels < 6 && !one_shape->tree && !shape->tree) {
+                    // This driver writes a reduction's upper levels as plain adds of lanes it moved, and may keep the loop over rows or columns, or over a copied column group, rolled.
+                    // Each product is still two multiplies and one separate add, and each reduction all six levels and the output's add.
+                    auto holds = [&](const FloatOps& o, const DecodeBuild& d) {
+                        const size_t sums = levels ? o.lane_add / levels : 0, rc = size_t(d.rows) * d.cols;
+                        if (!sums || o.lane_add != sums * levels || rc % sums || o.mad || o.fused || o.add < sums * (7 - levels)) return false;
+                        const size_t products = o.add - sums * (7 - levels);
+                        return o.mul == 2 * products && products >= rc * d.steps && products <= decode_ops(d, levels, 0).products;
+                    };
+                    if (!holds(ref, *one_shape)) fail("the Q8_0 decode kernel's one-column build does not hold the counts its shape gives");
+                    if (!holds(got, *shape)) fail("a Q8_0 decode build's float multiplies and adds differ from those its shape and forms give");
+                    if (shape->half != one_shape->half) fail("a Q8_0 decode build's order differs from its one-column build's");
+                    ++n.decode;
+                    continue;
+                }
                 if (one_shape->tree || ref.add != rc1 + want1.products || ref.lane_add != rc1 * levels || ref.mad || ref.fused || ref.mul < want1.mul)
                     fail("the Q8_0 decode kernel's one-column build does not hold the counts its shape gives");
                 if (shape->half != one_shape->half) fail("a Q8_0 decode build's order differs from its one-column build's");
@@ -3770,13 +3800,26 @@ ContractionChecks check_contraction(const std::vector<std::pair<std::string, std
             }
             // A driver may copy the column loop's body fewer times than the build has columns and keep the loop, every such build of the kernel adding the same copy.
             FloatOps per;
-            const size_t k = column_copies(got, ref, per);
+            const size_t k = column_copies(got, ref, cols - 2, per);
             // A listed kernel's build is reported with its counts, its cross-row coverage left to the decode-column identity check.
             if (const size_t c = k ? 0 : listed_copies(kernel, got, ref); c && c < cols - 1) {
                 char line[256];
                 std::snprintf(line, sizeof line, "%s: one-column mul %zu, mad %zu, fused %zu, add %zu, lane add %zu and %zu copies of a column of mul %zu, mad %zu, fused %zu, add %zu, lane add %zu",
                               b.c_str(), ref.mul, ref.mad, ref.fused, ref.add, ref.lane_add, c, (got.mul - ref.mul) / c, (got.mad - ref.mad) / c, (got.fused - ref.fused) / c,
                               (got.add - ref.add) / c, (got.lane_add - ref.lane_add) / c);
+                n.cross_row.push_back(line);
+                continue;
+            }
+            // AMD's own compiler copies each of a kernel's column loops another number of times, so only the range is held here and the line is printed.
+            auto within = [&] {
+                for (int i = 0; i < 5; ++i)
+                    if (g[i] < r[i] || g[i] > cols * r[i]) return false;
+                return true;
+            };
+            if (!k && amd_build(b) && within()) {
+                char line[256];
+                std::snprintf(line, sizeof line, "%s: one-column mul %zu, mad %zu, fused %zu, add %zu, lane add %zu and in all mul %zu, mad %zu, fused %zu, add %zu, lane add %zu, its column loops copied other numbers of times",
+                              b.c_str(), r[0], r[1], r[2], r[3], r[4], g[0], g[1], g[2], g[3], g[4]);
                 n.cross_row.push_back(line);
                 continue;
             }
@@ -3955,6 +3998,33 @@ void check_decode_contraction() {
     refuses_rolled(rolled(42, 228, 23), rolled(37, 195, 21));
     refuses_rolled(rolled(42, 228, 23), rolled(36, 196, 15));
     refuses_rolled(rolled(54, 292, 29), rolled(54, 292, 29));
+    // AMD's own compiler copies matmul_row_q4's column loop 6 times, an excess that also divides into 18 parts.
+    require(check_contraction({{"matmul_row_rolled_1col", rolled(9, 96, 11)}, {"matmul_row_rolled", rolled(63, 672, 65)}, {"matmul_row_rolled_grouped", rolled(63, 672, 65)}}).rolled_columns == 2,
+            "builds of 6 column copies were taken for copies of a part of one");
+    // Its matmul_row_f32 copies two column loops another number of times each, which only its own dumps may do, up to one copy a column.
+    const std::string amd = "// _amdgpu_cs_main_pm4Crc = 0xcbb6092bd22bec1d\n";
+    auto loops = [&](const std::string& wide) { return check_contraction({{"matmul_row_f32_1col", amd + rolled(23, 1, 24)}, {"matmul_row_f32", wide}}); };
+    require(loops(amd + rolled(178, 5, 175)).cross_row.size() == 1, "a build with column loops copied other numbers of times was not reported with its counts");
+    for (const std::string& wrong : {rolled(178, 5, 175), amd + rolled(178, 9, 175), amd + rolled(185, 5, 175), amd + rolled(178, 0, 175), amd + rolled(178, 5, 23)}) {
+        bool refused = false;
+        try { loops(wrong); }
+        catch (const std::runtime_error&) { refused = true; }
+        require(refused, "a build's changed arithmetic escaped as column loops copied other numbers of times");
+    }
+    // Its Q8_0 decode builds shuffle four of a reduction's six levels, add the other two plain, and keep the loop over columns: 2 reductions of 16.
+    const std::string amd_one = code("cols=1 rows=2 steps=1 tree=0 half=0", 4, 8, 8), amd_one1 = code("cols=1 rows=1 steps=4 tree=0 half=0", 10, 8, 4);
+    auto amd_decode = [&](const std::string& one, const std::string& wide) {
+        return check_contraction({{"matmul_vec_q8_1col", one}, {"matmul_vec_q8_1col_1row", amd_one1}, {"matmul_vec_q8_8col_2row", wide}});
+    };
+    require(amd_decode(amd_one, code("cols=8 rows=2 steps=1 tree=0 half=0", 32, 22, 8)).decode == 2, "Q8 builds with rolled reductions fail their captured shape counts");
+    const std::string fma = "v_fma_f32 v0, v1, v2, v3\n";
+    for (const std::string& wrong : {code("cols=8 rows=2 steps=1 tree=0 half=0", 31, 21, 8) + fma, code("cols=8 rows=2 steps=1 tree=0 half=0", 32, 21, 8),
+                                     code("cols=8 rows=2 steps=1 tree=0 half=0", 30, 21, 8), code("cols=8 rows=2 steps=1 tree=0 half=0", 32, 25, 12)}) {
+        bool refused = false;
+        try { amd_decode(amd_one, wrong); }
+        catch (const std::runtime_error&) { refused = true; }
+        require(refused, "a Q8 build's changed arithmetic escaped beside rolled reductions");
+    }
     // matmul_row_k on an R9700: a column copied 6 times in the wide build and 4 in the grouped one, at the listed counts only, and reported.
     auto listed_checks = [&](const std::string& kernel, const std::string& one, const std::string& wide, const std::string& grouped) {
         return check_contraction({{kernel + "_1col", one}, {kernel, wide}, {kernel + "_grouped", grouped}});
@@ -3987,7 +4057,7 @@ std::vector<uint8_t> pattern(size_t bytes, uint32_t seed) {
 // Witness independently named kernels and require each refusal to leave recording and output unchanged, with a valid call afterwards (docs/TESTS.md).
 // The first pass retires operand slots before refusal; the second retains a previously filled output.
 size_t check_weight_dispatch() {
-    const auto owner = backend::make_vulkan_backend(0, true);
+    const auto owner = backend::make_vulkan_backend(g_device, true);
     backend::Backend& vk = *owner;
     const backend::DeviceProfile p = backend::vulkan_device_profile(vk);
     struct Expected { uint32_t type; const char* row; const char* integer_tile; };
@@ -4978,7 +5048,7 @@ size_t check_float_workspace(backend::Backend& vk) {
 
 // A tensor group's collective must add partials in member order on every device, with alternating inbox parities (docs/TENSOR-SPLIT.md, section 4.3, and docs/TESTS.md).
 // The members are devices `base` and up; with `required`, two devices that give no collective fail instead of skipping.
-size_t check_collective(const backend::BackendPtr& first, int base = 0, bool required = false) {
+size_t check_collective(const backend::BackendPtr& first, int base = g_device, bool required = false) {
     backend::BackendPtr second;
     try {
         second = backend::make_vulkan_backend(base + 1, false);
@@ -5342,7 +5412,7 @@ size_t check_collective(const backend::BackendPtr& first, int base = 0, bool req
 // A routed integer tile takes its narrow build exactly up to the profile's cut for the activations it reads (DeviceProfile::qtile_narrow_per_expert).
 // Every entry keeps the 64-column build's bits, and a hash of them is printed so two builds can be compared (docs/TESTS.md).
 size_t check_routed_narrow() {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(0, true);
+    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
     backend::Backend& vk = *timed;
     const backend::DeviceProfile prof = backend::vulkan_device_profile(vk);
     const size_t nin = 256, nout = 160, experts = 64, k = 2, few = 200;
@@ -5410,7 +5480,7 @@ size_t check_routed_narrow() {
 // Experts of explicit entry counts on each side of every column quad of the narrow build and of a second run, 1, 3, 4, 5, 8, 9, 12, 13, 16, 17 and 33, with one of none between two busy ones, their rows interleaved.
 // Every entry must take the narrow build by name and give the bits of the same entry routed alone, on every type whose routed call takes it, in int8 and f16; the types that took it are printed.
 size_t check_routed_quads() {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(0, true);
+    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
     backend::Backend& vk = *timed;
     if (!backend::vulkan_device_profile(vk).prefer_integer_dot) {
         std::cout << "backend-vulkan: this device takes the float tile, so it has no narrow routed build\n";
@@ -5579,7 +5649,7 @@ size_t check_routed_mxfp4_narrow_at(backend::Backend& vk, size_t nout, bool tall
 
 // Experts of 160 rows, below one narrow workgroup, and of 8192 rows, whose calls up to the cut fill 640 workgroups of the 128-row height and so take matmul_tile_mxfp4_narrow_tall.
 size_t check_routed_mxfp4_narrow() {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(0, true);
+    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
     backend::Backend& vk = *timed;
     if (!vk.supports_type(quant::GGML_TYPE_MXFP4)) {
         std::cout << "backend-vulkan: this device has no MXFP4 kernels\n";
@@ -5591,7 +5661,7 @@ size_t check_routed_mxfp4_narrow() {
 // The integer tile takes its tallest height only from the profile's row width for its activations, and a row keeps its bits at either height (DeviceProfile::qtile_tall_from).
 // Per type and dtype, on each side of each cut, 1024 columns over 4096 rows and their first 64 columns alone must give those columns the same bits.
 size_t check_tile_heights() {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(0, true);
+    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
     backend::Backend& vk = *timed;
     const backend::DeviceProfile prof = backend::vulkan_device_profile(vk);
     if (!prof.prefer_integer_dot) {
@@ -5651,7 +5721,7 @@ size_t check_tile_heights() {
 // Printed, not asserted: routed products at Qwen3.8-Flash-Next's expert shapes, one device's and a tensor-width-2 member's, in int8 and f16 (docs/TESTS.md).
 // Picks spread over every expert and the same picks on 80 experts bound what a narrower routed tile can win.
 void report_routed_occupancy() {
-    const backend::BackendPtr timed = backend::make_vulkan_backend(0, true);
+    const backend::BackendPtr timed = backend::make_vulkan_backend(g_device, true);
     backend::Backend& vk = *timed;
     const size_t experts = 512, k = 10;
     struct Shape { uint32_t type; size_t nin, nout, projections, block; std::vector<size_t> rows; };
@@ -5807,7 +5877,7 @@ size_t check_route_edges(backend::Backend& vk) {
 // Routing at every expert count a build of moe_route covers, held to the CPU: ids exactly and weights within the routing check's 1e-6, normalized and not.
 // Each row kind is a case of the contract: spread scores, ties across and inside lanes, NaN first, middle and last, +inf, all -inf, all NaN, fewer finite experts than k, and gaps either side of FLT_MIN.
 size_t check_route_shapes() {
-    const auto owner = backend::make_vulkan_backend(0, true);
+    const auto owner = backend::make_vulkan_backend(g_device, true);
     backend::Backend& vk = *owner;
     Pair p(vk);
     const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
@@ -5891,13 +5961,14 @@ size_t check_route_shapes() {
 
 // Each fused routed build's float multiplies and adds less its build without the row products (`_noroles`) must be whole copies of its component one-column builds' (FloatOps).
 // A component's residual add on each row it stores, which a fused role does not make, leaves its counts: one for a row family, the build's rows for the Q8_0 decode kernel.
-struct MoeIsa { size_t checked = 0, missing = 0; };
+struct MoeIsa { size_t checked = 0, missing = 0, folded = 0; };
 MoeIsa check_moe_step_isa(const std::vector<std::pair<std::string, std::string>>& reps) {
     std::map<std::string, FloatOps> ops;
     for (const auto& kr : reps) ops[kr.first] = float_ops(kr.second);
     auto ends = [](const std::string& s, const std::string& t) { return s.size() >= t.size() && s.compare(s.size() - t.size(), t.size(), t) == 0; };
     auto starts = [](const std::string& s, const std::string& t) { return s.rfind(t, 0) == 0; };
     MoeIsa result;
+    std::string wrong;
     for (const auto& kr : reps) {
         const std::string& name = kr.first;
         if (!starts(name, "moe_step_") || starts(name, "moe_step_act") || ends(name, "_noroles")) continue;
@@ -5942,14 +6013,30 @@ MoeIsa check_moe_step_isa(const std::vector<std::pair<std::string, std::string>>
                 held = delta.mul == a * x.mul + b * y.mul && delta.mad == a * x.mad + b * y.mad && delta.fused == a * x.fused + b * y.fused &&
                        delta.lane_add == a * x.lane_add + b * y.lane_add && delta.add == a * x.add + b * y.add;
             }
+        // AMD's own compiler copies a column loop fewer times than the build has columns, and drops up to a multiply and two adds where the build without the row products leaves their sum zero.
+        // A build of several columns may also make the adds a column has beyond its products once for all of them.
+        bool folded = false;
+        if (!held && amd_dump(kr.second)) {
+            FloatOps x = c[0];
+            if (const auto one = ops.find(parts[0] + "_1col"); build.empty() && c.size() == 1 && one != ops.end()) x = one->second, x.add -= x.add ? 1 : 0;
+            const FloatOps y = c.size() > 1 ? c[1] : FloatOps{};
+            for (size_t a = 1; a <= 8 && !folded; ++a)
+                for (size_t b = c.size() > 1 ? 1 : 0; b <= (c.size() > 1 ? 4u : 0u) && !folded; ++b) {
+                    const size_t mul = a * x.mul + b * y.mul, add = a * x.add + b * y.add;
+                    folded = delta.mad == a * x.mad + b * y.mad && delta.fused == a * x.fused + b * y.fused && delta.lane_add == a * x.lane_add + b * y.lane_add &&
+                           ((delta.mul >= mul && delta.mul <= mul + 1 && delta.add >= add && delta.add <= add + 2) ||
+                            (build.empty() && c.size() == 1 && delta.mul == mul && x.add > x.mul && delta.add == mul + (x.add - x.mul)));
+                }
+        }
         std::cout << "backend-vulkan: " << name << " row products: mul " << delta.mul << ", mad " << delta.mad << ", fused " << delta.fused << ", add " << delta.add
-                  << ", lane add " << delta.lane_add << (held ? ", whole copies of its components'" : ", NOT copies of its components'");
+                  << ", lane add " << delta.lane_add << (held ? ", whole copies of its components'" : folded ? ", copies of its components' and a multiply or adds the other build folds" : ", NOT copies of its components'");
         for (size_t i = 0; i < c.size(); ++i)
             std::cout << "; " << parts[i] << " mul " << c[i].mul << ", mad " << c[i].mad << ", fused " << c[i].fused << ", add " << c[i].add << ", lane add " << c[i].lane_add;
         std::cout << "\n";
-        require(held, "a fused routed kernel's row products are not those of the kernels whose bodies it holds");
-        ++result.checked;
+        if (!held && !folded) wrong += " " + name;
+        ++(folded ? result.folded : result.checked);
     }
+    require(wrong.empty(), ("fused routed kernels' row products are not those of the kernels whose bodies they hold:" + wrong).c_str());
     return result;
 }
 
@@ -6260,6 +6347,17 @@ size_t check_cached_step(backend::Backend& vk) {
 }
 
 int main(int argc, char** argv) {
+    // --device N before any of them runs it on device N, not device 0.
+    if (argc >= 3 && std::string(argv[1]) == "--device") {
+        const std::string n = argv[2];
+        if (n.empty() || n.size() > 3 || n.find_first_not_of("0123456789") != std::string::npos) {
+            std::cerr << "--device needs a Vulkan device index\n";
+            return 2;
+        }
+        g_device = std::stoi(n);
+        argc -= 2;
+        argv += 2;
+    }
     // --isa DIR runs every check and writes the kernels' representations; --decode-columns [TYPES] and --decode-rates [TYPES] run only those cells.
     // --routed runs only the routed tile's report and narrow checks, --routing only the routing checks, --collective FIRST only the collective checks, on devices FIRST and up, which must give one, --deepseek4 only DeepSeek-V4.1's ops.
     const std::string mode = argc >= 2 ? argv[1] : "", arg = argc >= 3 ? argv[2] : "";
@@ -6268,16 +6366,17 @@ int main(int argc, char** argv) {
     const bool deepseek_only = mode == "--deepseek4" && argc == 2, inkling_only = mode == "--inkling2" && argc == 2, dspine_only = mode == "--dspine" && argc == 2;
     const bool routing_only = mode == "--routing" && argc == 2, collective_only = mode == "--collective" && argc == 3;
     if (argc > 3 || (argc >= 2 && isa_dir.empty() && !columns_only && !rates_only && !routed_only && !deepseek_only && !inkling_only && !dspine_only && !routing_only && !collective_only)) {
-        std::cerr << "usage: llmx-backend-vulkan-test [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine | --collective FIRST]\n";
+        std::cerr << "usage: llmx-backend-vulkan-test [--device N] [--isa DIR | --decode-columns [TYPES] | --decode-rates [TYPES] | --routed | --routing | --deepseek4 | --inkling2 | --dspine | --collective FIRST]\n";
         return 2;
     }
     backend::BackendPtr b;
     try {
-        b = backend::make_vulkan_backend(collective_only ? std::stoi(arg) : 0, !isa_dir.empty());
+        b = backend::make_vulkan_backend(collective_only ? std::stoi(arg) : g_device, !isa_dir.empty());
     } catch (const backend::VulkanUnavailable& e) {
         std::cout << "backend-vulkan: skipped: " << e.what() << "\n";
         return 77;
     }
+    std::cout << "backend-vulkan: " << backend::vulkan_device_name(*b) << "\n";
     try {
         if (rates_only) {
             report_decode_rates(named_types(*b, arg));
@@ -6290,7 +6389,6 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (collective_only) {
-            std::cout << "backend-vulkan: " << backend::vulkan_device_name(*b) << "\n";
             check_collective(b, std::stoi(arg), true);
             return 0;
         }
@@ -6307,7 +6405,6 @@ int main(int argc, char** argv) {
         }
         if (deepseek_only) {
             Pair p(*b);
-            std::cout << "backend-vulkan: " << backend::vulkan_device_name(*b) << "\n";
             std::cout << "backend-vulkan: " << ds4::check_ops(p) << " deepseek4 op values against the CPU\n";
             std::cout << "backend-vulkan: deepseek4 sparse attention with SinkTerms: " << ds4::check_sparse_shapes(p, {}, true) << " values against the CPU\n";
             std::cout << "backend-vulkan: " << check_sparse_tail_words(*b) << " sparse attention tail word bounds refused past 31 bits or held to their operands\n";
@@ -6334,14 +6431,13 @@ int main(int argc, char** argv) {
         check_dspine();
         check_decode_contraction();
         std::cout << "backend-vulkan: " << check_input_offsets(*b) << " matrix outputs of inputs at float offsets equal to offset zero\n";
-        std::cout << "backend-vulkan: " << backend::vulkan_device_name(*b) << "\n";
         size_t checks = check_collective(b);
         checks += check_route_edges(*b);
         std::cout << "backend-vulkan: " << check_route_shapes() << " routing picks and weights at every routing build against the CPU\n";
         std::cout << "backend-vulkan: " << check_cached_step(*b) << " routed steps with their experts cached and on the device, bit for bit\n";
         // The backend's identity names the device and its driver, and a second backend of the same device has the same one.
         require(b->identity().rfind("vulkan ", 0) == 0 && b->identity().find(backend::vulkan_device_name(*b)) != std::string::npos &&
-                    backend::make_vulkan_backend(0, false)->identity() == b->identity(),
+                    backend::make_vulkan_backend(g_device, false)->identity() == b->identity(),
                 "the backend's identity does not name its device or differs between two backends of it");
         std::cout << "backend-vulkan: identity " << b->identity() << "\n";
         checks += check_busy(*b);
@@ -6451,7 +6547,7 @@ int main(int argc, char** argv) {
 
         // A device holding between submissions (Backend::hold_between_submissions): work behind a hold runs once the next submission lets it go, also after an idle gap the hold's own bound ends, and a backend dropped with a hold pending tears down.
         {
-            auto h = backend::make_vulkan_backend(0, false);
+            auto h = backend::make_vulkan_backend(g_device, false);
             h->hold_between_submissions(true);
             h->hold_between_submissions(true);
             h->hold_between_submissions(false);
@@ -6539,14 +6635,14 @@ int main(int argc, char** argv) {
         const DecodeCells cells = default_decode_cells(*b);
         const size_t columns = check_decode_columns(*b, backend::Dtype::f16, cells);
         std::cout << "backend-vulkan: " << columns << " decode columns equal to the same columns alone\n";
-        std::cout << "backend-vulkan: " << check_f32_filling_builds(*backend::make_vulkan_backend(0, true)) << " F32 decode calls of 2 to 8 columns in one dispatch of the chunks their workgroups give\n";
-        std::cout << "backend-vulkan: " << check_whole_chunks(*backend::make_vulkan_backend(0, true)) << " Q8_0 and Q4_K decode calls of whole chunks in one dispatch\n";
-        std::cout << "backend-vulkan: " << check_cluster_row_builds(*backend::make_vulkan_backend(0, true)) << " one-column calls in the rows a cluster their kernel and rows give, equal to a two-column call's first column\n";
+        std::cout << "backend-vulkan: " << check_f32_filling_builds(*backend::make_vulkan_backend(g_device, true)) << " F32 decode calls of 2 to 8 columns in one dispatch of the chunks their workgroups give\n";
+        std::cout << "backend-vulkan: " << check_whole_chunks(*backend::make_vulkan_backend(g_device, true)) << " Q8_0 and Q4_K decode calls of whole chunks in one dispatch\n";
+        std::cout << "backend-vulkan: " << check_cluster_row_builds(*backend::make_vulkan_backend(g_device, true)) << " one-column calls in the rows a cluster their kernel and rows give, equal to a two-column call's first column\n";
         const auto native = b->native_dtypes();
         if (std::find(native.begin(), native.end(), backend::Dtype::int8) != native.end())
             std::cout << "backend-vulkan: " << check_decode_columns(*b, backend::Dtype::int8, cells) << " int8 decode columns equal to the same columns alone\n";
         // The Q8_0 decode kernel on a backend taking the integer dot, which a device whose profile does not prefer it reaches only here.
-        backend::BackendPtr q8b = backend::make_vulkan_backend(0, true);
+        backend::BackendPtr q8b = backend::make_vulkan_backend(g_device, true);
         const bool q8_forced = !backend::vulkan_device_profile(*q8b).prefer_integer_dot;
         if (q8_forced && !backend::vulkan_prefer_integer_dot(*q8b)) {
             std::cout << "backend-vulkan: no integer dot, so no Q8_0 decode kernel to check\n";
@@ -6617,7 +6713,7 @@ int main(int argc, char** argv) {
                         moe_written += f.good() ? 1 : 0;
                     }
                 const MoeIsa m = check_moe_step_isa(moe_reps);
-                std::cout << "backend-vulkan: " << moe_written << " fused routed kernel builds written; " << m.checked << " held to whole copies of their components' products, "
+                std::cout << "backend-vulkan: " << moe_written << " fused routed kernel builds written; " << m.checked << " held to whole copies of their components' products, " << m.folded << " to those and what the other build folds, "
                           << m.missing << " without their components dispatched\n";
             }
         }

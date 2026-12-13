@@ -1,5 +1,13 @@
 # llmx - Development Status
 
+## Kernel plan row for the normed query mix (2026-12-14, branch kplan/query-norm on kplan/gate-mix 0889e8511)
+
+- **Goal:** F7d step 5 (#33): `llmx_query_mix_norm` is chosen by a row of a new op `query_norm`, so `--kernels generic` runs the mix and then `rms_norm_rows` a query, and the record of the paths names the row.
+- **Done:** row `query_norm:0` (pick `mix_norm`) for a normed mix of one item of 1 to 6 held rows of at most 2304 values (`kQueryMixHeld`) by 1 to 3 queries, any wave size; the fit outside the row (one item, its norms, a flat twin map) is unchanged. The fused launch has the bits of the mix and three `rms_norm_rows`, which backend-rocm's `query_mix_norm_planes` already held, so the row is of the family's bits with that chain as its twin. fast_paths has its line and plan_twins runs one, six and three held rows at one and two rows after f16 and int8 products. tests/data/kernel_ops.txt names the op and its pick, the last form line and its known_findings line go, and docs/KERNELS.md is regenerated. No kernel source changes. Checked: gpu-core on the PC (2 fails at the test commit).
+- **Left:** nothing.
+- **Checked:** measured, the step's source built as llmx 0.3.0+g6d2003d83714 against step 4's: greedy ids on Inkling-2-Mini Q8_0 at int8 over two MI50s at tensor width 2 pass by default and under `--kernels generic` (landing_gate, prompts of 2048 tokens); backend-rocm and gpu-core pass on an MI50 at kplan/norm-hc and at kplan/normed-product with 0 FAIL lines; timing over 3 rounds rotated over the base, a layout control and the head, head against control: pp512 +0.06%, tg128 +1.15%, tg-forced128 +0.84%, and at depth 15872 pp512 +0.07%, tg64 +0.31%, tg-forced64 +0.00%; against main 858d19dc2 every cell is within -0.08% to +0.82%.
+- **Gotchas:** the queries' bound, `kQueryMixNorms`, lives in backend.hpp, which tools/kernel_guide.py does not read, so the row leaves the columns open and query_mix_args refuses more.
+
 ## Kernel plan row for the gate mix with its down steps (2026-12-14, branch kplan/gate-mix on kplan/hc-entry 9db961d70)
 
 - **Goal:** F7d step 4 (#32): `llmx_normed_gate_mix` and its twin builds are chosen by a row of a new op `gate_mix`, so `--kernels generic` runs the downs, the gate products and the mix apart, and the record of the paths names the row.

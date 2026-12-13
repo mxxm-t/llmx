@@ -2153,7 +2153,7 @@ public:
                       offsetof(QueryMixArgs, tq) == 32 * kQueryMixItems + 24 && offsetof(QueryMixArgs, parts) == 32 * kQueryMixItems + 52 && offsetof(QueryMixArgs, w) == 32 * kQueryMixItems + 56,
                   "QueryMixArgs is the kernel's layout");
     // Every item in one launch, a block a (row, query) of all the items' queries in order (kernels/f32.gpu).
-    // A lone normed item of a held row is normed in its block with the twin a product reads next (llmx_query_mix_norm), the planes of several queries one twin of parts; other normed items take rms_norm_rows after the mixes.
+    // A lone normed item of a held row is normed in its block with the twin a product reads next (llmx_query_mix_norm under query_norm:0), the planes of several queries one twin of parts; other normed items take rms_norm_rows after the mixes.
     void query_mix(std::initializer_list<QueryMixRows> items, size_t rows, size_t dim, size_t stride, float eps, RowRuns runs) override {
         std::pair<const void*, size_t> written[kQueryMixItems] = {};
         size_t queries = 0;
@@ -2162,7 +2162,8 @@ public:
         const QueryMixRows& first = *items.begin();
         const TwinMap map = twin_map(runs, rows, dim);
         const size_t nq = first.nq;
-        if (items.size() == 1 && first.norm[0].buffer && first.n <= kQueryMixNormItems && dim <= kQueryMixHeld && (!map.regions || map.flat())) {
+        const Ruled normed = items.size() == 1 && first.norm[0].buffer && (!map.regions || map.flat()) ? ask(gpu_plan::Op::query_norm, kQueryNormPlan, {{kAnyT, kAnyT, kAnyT}, rows, dim, first.n, nq}) : Ruled{};
+        if (normed.pick == gpu_plan::Pick::mix_norm) {
             // Several queries' planes are one twin of parts whose rows lie query after query, so only a single row has it serve a product of one plane.
             const bool plane_twin = nq == 1 || rows == 1;
             const TwinOut t = dim % 32 == 0 && plane_twin ? twin_out(first.out, size_mul(rows, size_mul(nq, dim)), nq == 1 ? map : twin_map(runs, rows, size_mul(nq, dim))) : TwinOut{};
@@ -2171,7 +2172,7 @@ public:
             a.tq = t.q, a.td = t.d, a.ts = t.s, a.level = !t.q ? 0 : t.int8 ? 2 : 1;
             // A row runs in parts of kThreads values, at most one block a compute unit, as rms_norm_rows' parts.
             a.parts = (unsigned)std::max<size_t>(1, std::min((dim + kThreads - 1) / kThreads, std::max(1u, dev_.caps.compute_units) / size_mul(rows, nq)));
-            launch_writing({written[0]}, kQueryMixNorm, u32(rows), (unsigned)(nq * a.parts), Args(a));
+            launch_writing(took(normed), {written[0]}, kQueryMixNorm, u32(rows), (unsigned)(nq * a.parts), Args(a));
             if (t.q) keep_twin({f32(first.out), size_mul(rows, size_mul(nq, dim)), t.int8, t.map, t.slot, t.s != nullptr, nq > 1});
             return;
         }
@@ -7609,6 +7610,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     static constexpr gpu_plan::Row kGateMixPlan[] = {
         {gpu_plan::Pick::gate_steps, {kF32T, kAnyT, kAnyT}, {kNormedGateMix + 1, kNormedGateMixTwin16 + 1, kNormedGateMixTwin8 + 1}, gpu_plan::kWave64, 0, 0, {1, 3}, {}, {kGateRank, kGateRank}, {1, 1}},
     };
+    // A normed query mix of one held row, the mix and a norm a query in one launch with the bits of each apart, a call's outputs being the item's rows and its columns the queries, at most kQueryMixNorms (query_mix_args).
+    static constexpr gpu_plan::Row kQueryNormPlan[] = {
+        {gpu_plan::Pick::mix_norm, {kAnyT, kAnyT, kAnyT}, {kQueryMixNorm + 1}, 0, 0, 0, {}, {1, kQueryMixHeld}, {1, kQueryMixNormItems}},
+    };
     // The selection's scores of a view's rows by their count and head width: the tile of 32 rows by 32 groups from kScoreTileRows rows of heads up to 128 wide, with the row kernel's bits.
     static constexpr gpu_plan::Row kKvScoreRows[] = {
         {gpu_plan::Pick::kv_scores_tile, {kAnyT, kAnyT, kAnyT}, {kKvIndexScoresTile + 1}, 0, 0, 0, {kScoreTileRows, ~0ull}, {1, 128}},
@@ -7679,7 +7684,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kConvRows>(gpu_plan::Op::conv_rows, f), table<kGluRows>(gpu_plan::Op::routed_glu, f), table<kRouteStepRows>(gpu_plan::Op::route_step, f), table<kSlotRows>(gpu_plan::Op::expert_slots, f);
         table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
         table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
-        table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f);
+        table<kCombineRows>(gpu_plan::Op::moe_combine, f), table<kHcEntryPlan>(gpu_plan::Op::hyper_entry, f), table<kGateMixPlan>(gpu_plan::Op::gate_mix, f), table<kQueryNormPlan>(gpu_plan::Op::query_norm, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {

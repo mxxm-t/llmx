@@ -365,6 +365,12 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 |---|---|---|---|---|
 | `llmx_normed_gate_mix`<br>`llmx_normed_gate_mix_twin16`<br>`llmx_normed_gate_mix_twin8` | the downs, the gate products and the mix of 1 to 3 items in one launch, a build for a plain out and each twin class | F32 weights, items 1 to 3, down rank 64, 1 1 | exact | AMD gfx9 |
 
+### A normed query mix of one held row (`query_norm`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_query_mix_norm` | the mix and a norm a query in one launch, a block a part of a query's row, writing the twin a product reads next | width 1 to 2304, the item's held rows 1 to 6 | exact | all |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -459,7 +465,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 |---|---|---|---|
 | `llmx_rms_norm_rows`<br>`llmx_layer_norm_rows`<br>`llmx_unit_rows`<br>`llmx_l2_clip`<br>`llmx_group_rms_norm`<br>`llmx_gated_rms_norm` | own | RMS norm, layer norm, unit length and norm clipping, for any width | all |
 | `llmx_rms_norm_{16,32}`<br>`llmx_tanh_norm_16` | shape | widths of 16 or 32 values a thread | all |
-| `llmx_query_mix_norm` | build | the norm also mixes its input, in one launch | all |
 
 ### Rounding activations to integer blocks
 

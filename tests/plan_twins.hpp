@@ -450,6 +450,25 @@ inline Floats mixes(Backend& g, size_t rows, size_t dim, size_t n) {
     g.query_mix({backend::QueryMixRows{{out.get(), 0}, {src.get(), 0}, {q.get(), 0}, n, nq}}, rows, dim, n * dim, 1e-6f);
     return read(g, *out, rows * nq * dim);
 }
+// A normed query mix of one item of n held rows of dim values by nq queries over `rows` rows, each query normed against its own weight, after a product at f16 and at int8 sets the twin class.
+// It returns the planes and a product of each query's plane at the first row.
+inline Floats normed_mixes(Backend& g, size_t rows, size_t dim, size_t n, size_t nq) {
+    const uint32_t q8 = quant::GGML_TYPE_Q8_0;
+    const size_t nout = 64;
+    const BufferPtr src = held(g, row_classes::values(rows * n * dim, 611)), q = held(g, row_classes::values(nq * dim, 612)), norm = held(g, row_classes::values(nq * dim, 613));
+    const BufferPtr w = held(g, matrix(q8, dim, nout, 614)), out = g.alloc(rows * nq * dim * 4), p = g.alloc(nq * nout * 4);
+    Floats all;
+    for (const Dtype dt : {Dtype::f16, Dtype::int8}) {
+        g.matmul({q8, {w.get(), 0}}, {src.get(), 0}, {p.get(), 0}, dim, nout, 1, {}, dt);
+        backend::QueryMixRows m{{out.get(), 0}, {src.get(), 0}, {q.get(), 0}, n, nq};
+        for (size_t i = 0; i < nq; ++i) m.norm[i] = {norm.get(), i * dim};
+        m.norm_eps = 1e-5f;
+        g.query_mix({m}, rows, dim, n * dim, 1e-6f);
+        for (size_t i = 0; i < nq; ++i) g.matmul({q8, {w.get(), 0}}, {out.get(), i * dim}, {p.get(), i * nout}, dim, nout, 1, {}, dt);
+        append(all, read(g, *out, rows * nq * dim)), append(all, read(g, *p, nq * nout));
+    }
+    return all;
+}
 // Gate mix items with their down steps at one row, n items of width E at rank 64, one mixed in place and more normed into one out, after a product at f16 and at int8 sets the twin class: low rows, outs and the outs' products.
 inline Floats gates(Backend& g, size_t n, size_t E) {
     const uint32_t q8 = quant::GGML_TYPE_Q8_0, f32 = quant::GGML_TYPE_F32;
@@ -613,6 +632,7 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
         case Op::hyper_entry: return hyper(g, t, rows, nin, nout, c.cols, c.flags & gpu_plan::kInject, true);
         // Three items lie one after another for their norms; one mixes in place.
         case Op::gate_mix: return rows == 1 || rows == 3 ? gates(g, rows, nin) : Floats{};
+        case Op::query_norm: return normed_mixes(g, rows, nin, nout, c.cols);
         case Op::delta_rule: return rules(g, rows, nout, nin);
         // A step that fills the device by its V split (kFills) runs one view at a quarter of the compute units' V heads, whose whole heads fill less than half of them; any other runs 16 heads a view.
         case Op::delta_step: return c.flags & gpu_plan::kFills ? deltas(g, 1, c.cols, 1, std::max<size_t>(1, (compute_units + 3) / 4), nin, nout) : deltas(g, std::max<size_t>(1, rows / 16), c.cols, 16, 16, nin, nout);

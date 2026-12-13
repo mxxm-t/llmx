@@ -317,10 +317,35 @@ public:
             }
         }
         for (GpuBackend<Api>* b : members_) b->raise_failed();
-        for (GpuBackend<Api>* b : members_) b->flush();
+        bool held = n && !probe_;
+        for (GpuBackend<Api>* b : members_) held = held && !b->timing_;
+        const auto mark = [&](bool in) {
+            for (size_t m = 0; held && m < W; ++m) {
+                members_[m]->group_ = &members_;
+                members_[m]->sum_held_ = true;
+                members_[m]->sum_status_ = &status_[m];
+                members_[m]->sum_cancel_ = &status_[W];
+                members_[m]->in_sum_ = in;
+                if (!in) members_[m]->sum_end_ = members_[m]->ops_.size();
+            }
+        };
+        for (size_t m = 0; held && m < W; ++m) {
+            const std::vector<GpuBackend<Api>*>* other = members_[m]->group_;
+            if (!other || other == &members_) continue;
+            if (members_[m]->held_sums()) members_[m]->flush();
+            for (GpuBackend<Api>* b : *other)
+                if (b->group_ == other) b->group_ = nullptr;
+        }
+        mark(true);
+        struct Out {
+            const std::vector<GpuBackend<Api>*>& g;
+            ~Out() { for (GpuBackend<Api>* b : g) b->in_sum_ = false; }
+        } out{members_};
         Areas& s = sets_[0];
         const unsigned blocks = (unsigned)std::min({rows, kGroupBlocks, one_shot_blocks_});
         try {
+            if (!held)
+                for (GpuBackend<Api>* b : members_) b->flush();
             for (size_t m = 0; m < W; ++m) {
                 float* y = e.gather ? nullptr : GpuBackend<Api>::f32(e.dst[m]);
                 const float* w = e.gather ? nullptr : GpuBackend<Api>::f32(e.w[m]);
@@ -328,8 +353,16 @@ public:
                                 (unsigned long long)cap_, (int)W, (int)m, (e.gather ? 2 : 0) | (int)s.half << 2, timeout_[m], tick_[m], e.eps);
                 members_[m]->group_sum_norm(blocks, args, e.gather ? Slice{} : e.dst[m], rows, width, e.runs, level);
             }
-            for (GpuBackend<Api>* b : members_) b->flush();
+            if (!held)
+                for (GpuBackend<Api>* b : members_) b->flush();
+            mark(false);
+            for (size_t m = 0; held && m < W; ++m)
+                if (members_[m]->chunk_full()) {
+                    members_[m]->flush();
+                    break;
+                }
         } catch (...) {
+            drop();
             cancel();
             before_ = last_;
             for (size_t m = 0; m < W; ++m) last_[m] = members_[m]->tickets_.last() + 1;
@@ -718,7 +751,7 @@ private:
         // Under graph runs, or where ring convolutions take it whole, a kernel form's sum on the members' streams stays held, and the group's flush issues every member together (GpuBackend::flush).
         // The members are marked before the sum's first launch is held and again after its takes, so any flush in between, a full chunk's or a host wait's, issues every member.
         bool held = n && lane < 0 && !probe_ && kernel_form(p.form);
-        for (GpuBackend<Api>* b : members_) held = held && (b->runs_on() || (fold == Fold::whole && !b->timing_));
+        for (GpuBackend<Api>* b : members_) held = held && !b->timing_;
         const auto mark = [&](bool in) {
             for (size_t m = 0; held && m < W; ++m) {
                 members_[m]->group_ = &members_;

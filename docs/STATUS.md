@@ -499,6 +499,16 @@ A round of the first version, whose warm-up is the same, on renderD129 with an e
 - **Gotchas:** every sentence of the old page was checked present in the new pages by a script; the route table and the per-command flag tables were dropped for API.md's routes and the generated option reference, and one stale sentence (`--threads` has no short form; it has `-t`) was corrected.
 - **Gates:** docs only, plus help-page strings and comments: the `docs` and `dead-code` components on a fresh build of this tree; lands by fast-forward.
 
+## Hold kernel-form tensor-group sums past 8 rows (2026-12-13, branch perf/hold-wide-group-sums on main 858d19dc2)
+
+- **Goal.** Eliminate the tensor-group sum host-wait cliff past `kRunRows` (8 rows) where `sum_wait_ms` jumped from `0.1-0.4 ms/pass` to `2.5-7.7 ms/pass` on multi-user serving and speculative verify batches without enabling graph-build thrashing on variable-row passes.
+- **Done.** Updated `GpuCollective::summed()` and `GpuCollective::sum_norm()` in `src/backends/gpu/collective_core.hpp` to hold kernel-form sums whenever `!b->timing_` instead of restricting held sums to `b->runs_on()`, keeping `kRunRows = 8` for graph runs unchanged. Added a unit test in `tests/gpu_core.cpp` verifying wide non-timing kernel-form sums stay held until flush/submit.
+- **Done.** Three rotated rounds of matched M/C/B on two MI50s (`tw2 --dtype int8`, `llmx serve --max-seqs 16`, 16 concurrent 64-token greedy requests after warmup, `M` base `858d19dc2` vs same-TU control `C` vs candidate `B`) were 18/18 bit-exact (`5f962e714dfc` on Qwen3.8-27B Q8_0, `5dacd3934676` on Qwen4-35B-A3B Q8_0):
+  - Qwen3.8-27B Q8_0 `N=16` `sum_wait_ms`: `2.66 / 3.22 -> 0.36 ms/pass` (`-86.7%` vs M, `-89.0%` vs C), throughput `170.24 / 168.52 -> 169.90 tok/s`.
+  - Qwen4-35B-A3B Q8_0 `N=16` `sum_wait_ms`: `3.28 / 3.12 -> 0.23 ms/pass` (`-92.8%` vs M, `-92.5%` vs C), throughput `358.87 / 354.00 -> 359.03 tok/s`.
+- **Verification.** 13-arch `ctest` (`gpu-core`, `gpu-core-host-ring`, `rocm-isa`, `rocm-isa-loops`), `dead-code` and `docs` (0 findings) passed.
+- **Left.** Ready for landing.
+
 ## Short and long CLI options (2026-12-13, branch feat/xdev-cli-landing189-dec13 on main 55eb078ff; landed with land-20261213d by fast-forward)
 
 - **Goal:** Give every public option a short and a descriptive long spelling, including `-tw` for `--tensor-width` and `-pres` for `--presence-penalty`, and publish the complete list by command.

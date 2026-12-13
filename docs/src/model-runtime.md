@@ -43,8 +43,9 @@ delegated to a `backend::Backend`.
   group, the long ones on the device through the layer's streamed row of
   weights and the rest on the host through its own row, with a crossing
   each way. `expert_slots` (`--expert-cache`) gives each such layer an `ExpertCache` instead: slot stacks of that many experts on the mixer's device (`row`), the state the backend's `ExpertSlots` keeps, each stack's host source with the file the loader adopted it with, and the ring reader's counts (`RingCounts`); `expert_cache_report` prints each layer's hits, pulls, waves, reader wait, read time and bytes at exit, and their sum. A layer's `ExpertSlots::cover` is its `Placement::home_cover` where it has homes, else its slots over its experts, and the report's lines end with the one-row steps the lookup found in slots and those it gave back.
-  A layer with a slot for every expert is `whole`: `fill_homes` writes each stack to the slots in one copy, expert e in slot e, and the layer keeps no state and no counts, the report giving only how many such layers ran.
-  Where `Placement::homes` names a layer's experts, `fill_homes` writes their bytes from the host stacks into its first slots and names them in the cache's state, so a step finds them without a pull; past them the slots start empty.
+  A layer with a slot for every expert is `whole`: each stack goes to the slots in one run, expert e in slot e, and the layer keeps no state and no counts, the report giving only how many such layers ran.
+  Where `Placement::homes` names a layer's experts, they go to its first slots and the cache's state names them, so a step finds them without a pull; past them the slots start empty.
+  `home_stacks` gives each such stack as the runs of its bytes the slots take (`HomeStack`), which the loader puts through its stream, and `fill_homes` writes the stacks it is given from the host's bytes and then every layer's state.
   The loader calls it after its reads and before any pass, since `--load-mode direct` fills the host stacks only once the model is built; a model it is not called for starts with every slot empty, and a whole layer there refuses its passes.
   Which side a weight is on is the backend's `reads_in_place()`:
   a backend that reads what it adopts in place is the host side, whether

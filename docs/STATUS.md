@@ -546,6 +546,15 @@
   | `Qwen3-8B-Q8_0` `serve c1` `--drafter lookup` (paying) | 132.97 / 128.79 / 128.79 | -3.14% | 0.00% | 0 / 0 / 30..45 |
 
 ## Expert homes under a direct load (2026-12-12, branch fix/homes-direct-load on main ba0aaef70; landed with land-20261213 by fast-forward)
+## Expert homes read once at the load (2026-12-13, branch perf/homes-read-once on land/stack189 4b202e673)
+
+- **Goal:** a load that puts experts in device slots reads each of them once, in file order and in large reads, where it read them a page a fault out of the mapping: 155 and 158 s cold for Qwen4-35B-A3B Q8_0 on one MI50 at db69aa50f, with about 80 GiB read for 26.7 GiB of experts, 20.3 GiB of lookup table and 2.9 GiB of other weights.
+- **Layer and owner:** the loader's stream (`src/inference/load.hpp`) reads and sends them; the model (`src/model/runtime.hpp`) names the runs (`home_stacks`) and writes the layers' state (`fill_homes`). No flag, no kernel, no second reader.
+- **Done:** `load-progress`'s `experts_checks` fails on the base, where the load leaves every stack to be read from the file, and passes with the change; `home_checks` puts scattered experts through reads that cross them.
+- **Measured (2026-12-13, `docs/DEVICE-TUNING.md`):** a cold load takes 36.6 s where it took 206.7 s, medians of three rounds on one MI50 with Qwen4-35B-A3B Q8_0 at int8 under a 34 GiB cap, with equal token ids; the `moe` component passes on ROCm and Vulkan.
+- **Left:** the landing gates.
+- **Gotchas:** `mapped` still copies them out of the mapping, as it copies every weight. The experts no slot holds stay in the file until they are picked, so a first prompt still reads them from a cold disk.
+## Expert homes under a direct load (2026-12-12, branch fix/homes-direct-load on main ba0aaef70)
 
 - **Goal:** `--expert-profile` works with `--load-mode direct`, where the load crashed: the slots were filled as the model was built, before a direct load had read the host's copy of the experts.
 - **Layer and owner:** `Model::fill_homes` (`model/runtime.hpp`) owns the fill, and the loader calls it after its reads in every mode; no kernel, placement or flag changes.

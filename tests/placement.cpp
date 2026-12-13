@@ -4565,7 +4565,7 @@ void cached_experts_pipeline() {
         bool refused = false;
         try { infer::place_model(infer::gguf_weights(moe), make_devices(), req, options).model->prefill(prompt); } catch (const std::logic_error&) { refused = true; }
         require(refused, "a pass read a layer's slots before the load filled them");
-        placed.model->fill_homes();
+        placed.model->fill_homes(placed.model->home_stacks());
         exact(want, placed.model->prefill(prompt), "pipelined prefill with cached experts differs from one CPU");
         require(placed.model->prefill_slices() >= 2, "pipelined prefill with cached experts did not run multiple slices");
         for (size_t i = 0; i < steps.size(); ++i)
@@ -4585,7 +4585,7 @@ void cached_experts_pipeline() {
         if (profiled) req.expert_picks.assign(4, {5, 4, 3, 2});
         infer::PlacedModel placed = infer::place_model(infer::gguf_weights(moe), make_devices(), req, options);
         require(placed.model->pipelined() == profiled, profiled ? "a partial cache a routing profile fills is not pipelined" : "a partial cache without a routing profile is pipelined");
-        placed.model->fill_homes();
+        placed.model->fill_homes(placed.model->home_stacks());
         exact(want, placed.model->prefill(prompt), "prefill with a partial expert cache differs from one CPU");
         const size_t min_slices = (prompt.size() + (size_t)req.ubatch - 1) / (size_t)req.ubatch;
         if (profiled)

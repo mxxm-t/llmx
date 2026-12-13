@@ -2286,3 +2286,27 @@ The machine was loaded in every round (load average 20 to 50), each arm on the s
 Four requests decode at 2.47 times one request on both prompts, against the base's 2.37 and 2.41.
 One request runs `llmx_hc_join_q8`, whose code is the base's on every target, and its grid rule is unchanged; single runs of each arm spread from 144 to 151 tok/s on the short prompt, so its -1.3% is inside the rounds' spread and the code layout band.
 A profiled `bench` of 2, 4 and 8 identical sequences gives `llmx_hc_mix_q8c` 2.26, 2.91 and 4.22 ms a pass on the first card against the base's 2.61, 3.24 and 4.47, and the other kernels the base's times.
+
+## Filling the expert slots from a cold file (2026-12-13, perf/homes-read-once on 4ccf18771)
+
+Qwen4-35B-A3B Q8_0 with a routing profile keeps 8560 of its 10240 experts in one MI50's slots, 26.7 GiB that the load copied out of the file's mapping one expert a stack at a time, the most picked first.
+Measured on the host of the cards at a load of 31, the files on a ZFS pool of SATA SSDs with 1 MiB records, each arm on layers not in memory, 215 of 256 experts of a layer (0.67 GiB in three stacks), three rounds:
+
+| Read | GiB/s | read from the pool for 0.67 GiB | major faults |
+|---|---|---|---|
+| out of the mapping, an expert at a time, most picked first | 0.22, 0.17, 0.16 | 1.54 to 1.56 GiB | 175546 |
+| runs of experts in file order, up to 16 MiB a read, eight readers, through the file cache | 1.46, 1.50, 1.43 | 0.81 to 0.85 GiB | 0 to 2 |
+| the same around the file cache | 1.47, 1.34, 1.52 | 0.82 to 0.88 GiB | 0 |
+
+Why the mapping is slow: it takes one fault for each 4 KiB page, one at a time, and what the file system reads ahead behind one expert is thrown away when the next one lies elsewhere.
+So the loader's stream, which already read the devices' weights that way, reads these experts too.
+
+The whole load, `generate --cpu-moe --expert-profile` at int8 on one MI50 in a container capped at 34 GiB, both files dropped from the page cache and a 16 GiB file read through the pool's cache before every run, medians of three alternated rounds, the arms differing in this change alone:
+
+| | load, base | load, change | read from the disk, base | change | major faults, base | change |
+|---|---|---|---|---|---|---|
+| cold, 269-token prompt | 206.7 s | 36.6 s | 65.0 GiB | 55.4 GiB | 6996557 | 71 |
+| cold, 17858-token prompt, one run | 145.7 s | 30.7 s | 68.3 GiB | 55.7 GiB | 6864834 | 71 |
+| run again without dropping, one run | 77.4 s | 35.7 s | 46.7 GiB | 31.8 GiB | 3593716 | 71 |
+
+The token ids are equal in every cell.

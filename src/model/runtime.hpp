@@ -1077,31 +1077,49 @@ public:
         retire();
     }
 
-    // Puts each cached layer's homes (Placement::homes) in its first slots, their bytes copied from the host stacks and its state naming them, and a whole layer's every expert in the slot of its number.
-    // The loader calls it before any pass and after its reads, since a direct load fills the host stacks once the model is built; without it the slots start empty, and a whole layer refuses its passes.
-    void fill_homes() {
+    // The experts of one host stack that a cached layer's slots hold from the load (Placement::homes, or all of a whole layer): their runs of the stack's bytes, and the device storage that takes them.
+    struct HomeStack {
+        size_t tensor = 0;              // the stack's tensor
+        const uint8_t* host = nullptr;  // its first byte in host memory
+        backend::Backend* backend = nullptr;
+        backend::BufferPtr slots;
+        std::vector<shard::Run> runs;   // in the stack's order
+    };
+    std::vector<HomeStack> home_stacks() const {
+        std::vector<HomeStack> stacks;
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            const ExpertCache& c = caches_[l];
+            const std::vector<uint32_t> homes = homes_of(l);
+            if (c.row.empty() || (!c.whole && homes.empty())) continue;
+            for (size_t i = 0; i < 3; ++i) {
+                const size_t stride = c.slots.stack[i].stride;
+                HomeStack h{c.tensor[i], c.slots.stack[i].host, devices_[(size_t)stream_device_[l]]->b.get(), c.keep[i], {}};
+                if (c.whole) h.runs.push_back({0, c.slots.n_expert * stride, 0});
+                for (size_t s = 0; s < homes.size(); ++s) h.runs.push_back({homes[s] * stride, stride, s * stride});
+                std::sort(h.runs.begin(), h.runs.end(), [](const shard::Run& a, const shard::Run& b) { return a.from < b.from; });
+                stacks.push_back(std::move(h));
+            }
+        }
+        return stacks;
+    }
+
+    // Puts each cached layer's homes in its first slots and names them in its state, and a whole layer's every expert in the slot of its number.
+    // The loader calls it before any pass and after its reads, with the stacks those did not put in the slots, whose bytes come from the host; without it the slots start empty, and a whole layer refuses its passes.
+    void fill_homes(const std::vector<HomeStack>& from_host) {
+        for (const HomeStack& h : from_host)
+            for (const shard::Run& r : h.runs) h.backend->write(*h.slots, r.to, h.host + r.from, r.bytes);
         for (size_t l = 0; l < caches_.size(); ++l) {
             ExpertCache& c = caches_[l];
             if (c.row.empty()) continue;
-            backend::Backend& b = *devices_[(size_t)stream_device_[l]]->b;
-            if (c.whole) {
-                for (size_t i = 0; i < 3; ++i) b.write(*c.keep[i], 0, c.slots.stack[i].host, c.slots.n_expert * c.slots.stack[i].stride);
-                c.filled = true;
-                continue;
-            }
-            if (l >= place_.homes.size() || place_.homes[l].empty()) continue;
+            c.filled = c.whole;
+            const std::vector<uint32_t> homes = homes_of(l);
+            if (homes.empty()) continue;
             std::vector<uint32_t> words(c.slots.words(), 0);
-            for (size_t s = 0; s < std::min<size_t>(place_.homes[l].size(), c.slots.slots); ++s) {
-                const uint32_t e = place_.homes[l][s];
-                if (e >= c.slots.n_expert || words[1 + e]) throw std::runtime_error("expert homes: layer " + std::to_string(l) + " names an expert twice or one it has not");
-                words[1 + e] = (uint32_t)s + 1;
-                words[c.slots.owner_at() + s] = e + 1;
-                for (size_t i = 0; i < 3; ++i) {
-                    const backend::ExpertSlots::Stack& st = c.slots.stack[i];
-                    b.write(*c.keep[i], s * st.stride, st.host + (size_t)e * st.stride, st.stride);
-                }
+            for (size_t s = 0; s < homes.size(); ++s) {
+                words[1 + homes[s]] = (uint32_t)s + 1;
+                words[c.slots.owner_at() + s] = homes[s] + 1;
             }
-            b.write(*c.keep.back(), 0, words.data(), words.size() * sizeof(uint32_t));
+            devices_[(size_t)stream_device_[l]]->b->write(*c.keep.back(), 0, words.data(), words.size() * sizeof(uint32_t));
         }
     }
 
@@ -2001,12 +2019,25 @@ private:
     struct ExpertCache {
         std::vector<Weight> row;
         std::vector<backend::BufferPtr> keep;
+        size_t tensor[3]{};                                         // the tensor of each slot stack
         backend::ExpertSlots slots{};
         std::shared_ptr<std::array<backend::ExpertSlots::RingCounts, 2>> counts;   // the ring reader's counts by kind of pass, made with the slots
         bool whole = false;                                         // a slot for every expert, each in the slot of its number: no state, no ring
         bool filled = false;                                        // a whole layer's slots hold its experts (fill_homes)
     };
     std::vector<ExpertCache> caches_;
+    // The experts layer `l`'s partial cache holds from the load, by slot; empty where it names none.
+    std::vector<uint32_t> homes_of(size_t l) const {
+        const ExpertCache& c = caches_[l];
+        if (c.row.empty() || c.whole || l >= place_.homes.size()) return {};
+        std::vector<uint32_t> homes(place_.homes[l].begin(), place_.homes[l].begin() + (ptrdiff_t)std::min<size_t>(place_.homes[l].size(), c.slots.slots));
+        std::vector<char> named(c.slots.n_expert, 0);
+        for (const uint32_t e : homes) {
+            if (e >= c.slots.n_expert || named[e]) throw std::runtime_error("expert homes: layer " + std::to_string(l) + " names an expert twice or one it has not");
+            named[e] = 1;
+        }
+        return homes;
+    }
     Experts experts_;   // the placement's part of experts(), fixed at the load
     // Rows of extent 1 are generated tokens' (BatchEntry::extent) and every other a prompt's; a pass with any of a prompt's is a prompt's.
     static constexpr size_t kPromptRows = 0, kDecodeRows = 1;
@@ -2320,6 +2351,7 @@ private:
                     throw std::runtime_error("--expert-cache: layer " + std::to_string(l) + " has a stack the host does not hold whole experts of");
                 backend::BufferPtr dst = b.alloc(backend::size_mul(slots, stride));
                 c.row[role.id].data = dst;
+                c.tensor[k] = *role.tensor;
                 c.slots.stack[k] = {dst.get(), (const uint8_t*)host.data->host_ptr(), stride, host.data->file(), host.data->file_offset()};
                 ++k;
                 c.keep.push_back(dst);

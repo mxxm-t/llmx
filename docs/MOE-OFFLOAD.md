@@ -82,7 +82,10 @@ The least is 8192 tokens for each request served at once (`kPoolRequestTokens`) 
 - Why 99% and not all: the experts past it cost a third as much memory again for one pick in a hundred.
 - `--expert-cache SIZE` caps the slots left; without a profile the pool leaves the SIZE itself, since nothing says which experts are hot.
 
-**The fill.** Once the load has read the host's weights, `Model::fill_homes` (`model/runtime.hpp`) writes each home's bytes from the host stack into its slot and the layer's state with the map and the owners filled, so the first step finds its experts in slots and pulls nothing for them.
+**The fill.** `Model::home_stacks` (`model/runtime.hpp`) names the runs of each stack the slots hold from the load, and the loader's stream sends them there: it reads them beside the devices' weights, in file order, in reads of up to 16 MiB with eight in flight, and leaves the other experts in the file.
+A copy out of the file's mapping takes a page a fault instead, which read a cold file at 0.16 to 0.22 GiB/s and 2.3 times the bytes against 1.4 to 1.5 GiB/s in the stream's order (docs/DEVICE-TUNING.md, Filling the expert slots from a cold file).
+A direct load sends them out of the host's copy as it is read, and a mapped load copies them from the mapping.
+`Model::fill_homes` then writes the layer's state with the map and the owners filled, so the first step finds its experts in slots and pulls nothing for them.
 No kernel changes: a step reads the state as it reads one the cache filled itself.
 A layer with a slot for every expert (`ExpertCache::whole`) takes each expert into the slot of its number and keeps no state and no ring traffic: its slot stacks are then the layer's whole stacks, so a pass gives the backend no slots and the step is the resident one, in decode the fused three launches.
 This needs no profile, and no backend knows of it.

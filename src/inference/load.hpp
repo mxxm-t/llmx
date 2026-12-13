@@ -69,7 +69,7 @@ struct LoadTimes {
     size_t direct_files = 0;    // files they were streamed from around it
     size_t streamed = 0;        // bytes read for them, gaps and granule rounding included
     size_t copied = 0;          // bytes the devices copied straight out of the reads, each device's counted, where the rest go through their staging
-    size_t read_at = 0;         // bytes of expert stacks the CPU reads from their files at the picked experts' offsets, which the load neither reads nor warms
+    size_t read_at = 0;         // bytes of expert stacks the CPU reads from their files at the picked experts' offsets, which the load neither reads nor warms: all but the experts the devices' slots hold from the load
     size_t table_bytes = 0;     // bytes of the lookup tables read whole into host memory beside the stream
     double construct = 0, read = 0, upload = 0, wait = 0, tables = 0;   // tables: the longest of those tables' reads
 };
@@ -100,12 +100,13 @@ struct LoadedModel {
 };
 
 // A weight a copying backend took: the storage the model's construction allocated for it (Backend::alloc_weight), filled from the file once the model is built.
-// A tensor group's member takes only its shard, the copy `shard` describes (model/shard.hpp); without one it takes the whole tensor.
+// A tensor group's member takes only its shard, the copy `shard` describes (model/shard.hpp), and an expert cache's slots take `runs` of it, in the tensor's order (Model::home_stacks); without either it takes the whole tensor.
 struct Upload {
     size_t tensor = 0;
     backend::Backend* backend = nullptr;
     backend::BufferPtr buffer;
     std::optional<shard::Held> shard;
+    std::vector<shard::Run> runs{};
 };
 
 // Puts the bytes [lo, lo + n) of a tensor at `data` that `held` names in a member's storage: runs under a page packed and written once while they follow one another there, longer ones by `send`.
@@ -344,18 +345,22 @@ inline void make_composite(const gguf::GGUFModel& file, size_t i, const std::fun
         for (const auto& part : c.parts) file.drop_part(part.second, size_t(part.first.data_size()));
 }
 
-// The reads that bring `tensors` (distinct, in file order, tensor t at spans[t] in file file_of[t]) into memory.
-// A read starts on its file's granule and holds at most `limit` bytes, rounded down to whole granules, and carries on over the tensors that follow in the same file while no gap between them is longer than a granule.
-inline std::vector<Piece> plan_pieces(const std::vector<size_t>& tensors, const std::vector<format::FileSpan>& spans,
+// Bytes [offset, offset + bytes) of a tensor.
+struct Extent {
+    size_t tensor = 0, offset = 0, bytes = 0;
+};
+
+// The reads that bring `extents` (apart from each other, in file order, tensor t at spans[t] in file file_of[t]) into memory.
+// A read starts on its file's granule and holds at most `limit` bytes, rounded down to whole granules, and carries on over the extents that follow in the same file while no gap between them is longer than a granule.
+inline std::vector<Piece> plan_pieces(const std::vector<Extent>& extents, const std::vector<format::FileSpan>& spans,
                                       const std::vector<size_t>& file_of, const std::vector<size_t>& granules, size_t limit) {
     std::vector<Piece> pieces;
     const size_t none = SIZE_MAX;
     size_t open = none;
-    for (size_t t : tensors) {
-        const format::FileSpan& s = spans[t];
-        const size_t f = file_of[t], g = granules[f], cap = std::max(g, limit / g * g);
-        uint64_t pos = s.offset;
-        for (size_t done = 0; done < s.bytes;) {
+    for (const Extent& x : extents) {
+        const size_t f = file_of[x.tensor], g = granules[f], cap = std::max(g, limit / g * g), end = x.offset + x.bytes;
+        uint64_t pos = spans[x.tensor].offset + x.offset;
+        for (size_t done = x.offset; done < end;) {
             if (open != none) {
                 const Piece& p = pieces[open];
                 if (p.file != f || pos < p.offset || pos > p.offset + p.bytes + g || pos >= p.offset + cap) open = none;
@@ -365,8 +370,8 @@ inline std::vector<Piece> plan_pieces(const std::vector<size_t>& tensors, const 
                 open = pieces.size() - 1;
             }
             Piece& p = pieces[open];
-            const size_t at = size_t(pos - p.offset), n = std::min(s.bytes - done, cap - at);
-            p.parts.push_back({t, done, at, n});
+            const size_t at = size_t(pos - p.offset), n = std::min(end - done, cap - at);
+            p.parts.push_back({x.tensor, done, at, n});
             p.bytes = std::max(p.bytes, at + n);
             pos += n;
             done += n;
@@ -374,6 +379,14 @@ inline std::vector<Piece> plan_pieces(const std::vector<size_t>& tensors, const 
     }
     for (Piece& p : pieces) p.bytes = (p.bytes + granules[p.file] - 1) / granules[p.file] * granules[p.file];
     return pieces;
+}
+
+// The same for whole tensors.
+inline std::vector<Piece> plan_pieces(const std::vector<size_t>& tensors, const std::vector<format::FileSpan>& spans,
+                                      const std::vector<size_t>& file_of, const std::vector<size_t>& granules, size_t limit) {
+    std::vector<Extent> whole;
+    for (size_t t : tensors) whole.push_back({t, 0, spans[t].bytes});
+    return plan_pieces(whole, spans, file_of, granules, limit);
 }
 
 // The stream's reads in flight and its slots: eight 16 MiB reads keep a striped pool busy (docs/STATUS.md, Server startup profiled end to end).
@@ -459,6 +472,15 @@ inline void stream(const std::vector<Piece>& pieces, const std::vector<std::shar
                             u->backend->write(*u->buffer, to, data + at, count);
                         }
                     };
+                    if (!u->runs.empty()) {
+                        const size_t lo = part.tensor_offset, hi = lo + part.bytes;
+                        auto r = std::partition_point(u->runs.begin(), u->runs.end(), [&](const shard::Run& x) { return x.from + x.bytes <= lo; });
+                        for (; r != u->runs.end() && r->from < hi; ++r) {
+                            const size_t from = std::max(lo, r->from);
+                            send(from, r->to + (from - r->from), std::min(hi, r->from + r->bytes) - from);
+                        }
+                        continue;
+                    }
                     if (!u->shard) {
                         send(part.tensor_offset, part.tensor_offset, part.bytes);
                         continue;
@@ -801,6 +823,8 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     for (size_t i : source_tensors) weights.tensors[i].data = nullptr;
     sources.clear();
     if (mode == LoadMode::mapped) read_tables(false, held_bytes);
+    // The experts the devices' slots hold from the load: the stream sends those it reads, and the rest come from the host's memory or mapping once the reads are done.
+    std::vector<Model::HomeStack> homes = loaded->model->home_stacks();
     if (mode != LoadMode::mapped) {
         // Every weight has storage now, so a model that cannot be placed has failed before any weight is uploaded.
         // The payload the backends take, each tensor read once: copied weights streamed in file order, host-read ones read into the host's copy (direct), from which a device that also takes one is written, or warmed from the mapping after (auto).
@@ -822,6 +846,37 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         }
         in_file_order(streamed);
         in_file_order(hosted);
+        // A stack the host reads in place from its file gives the slots their experts through the stream, whose reads are large and in file order where a mapping reads a page a fault; its other experts are not read.
+        // One read whole, such as into the host's copy, is sent in passing, and one made or widened at the load is in memory already.
+        std::vector<char> read_whole(file.tensors.size(), 0);
+        for (const auto* list : {&streamed, &hosted})
+            for (size_t i : *list) read_whole[i] = 1;
+        std::sort(homes.begin(), homes.end(), [&](const Model::HomeStack& a, const Model::HomeStack& b) {
+            return file.offsets[a.tensor] != file.offsets[b.tensor] ? file.offsets[a.tensor] < file.offsets[b.tensor] : a.tensor < b.tensor;
+        });
+        std::vector<size_t> homed;
+        std::vector<detail::Extent> home_reads;
+        size_t home_bytes = 0;
+        std::vector<Model::HomeStack> in_memory;
+        for (Model::HomeStack& h : homes) {
+            const size_t i = h.tensor;
+            if (resident[i] || composite[i]) {
+                in_memory.push_back(std::move(h));
+                continue;
+            }
+            if (!read_whole[i]) {
+                homed.push_back(i);
+                for (const shard::Run& run : h.runs) {
+                    home_bytes += run.bytes;
+                    if (plan.files[i].first) loaded->times.read_at -= run.bytes;
+                    detail::Extent* last = home_reads.empty() ? nullptr : &home_reads.back();
+                    if (last && last->tensor == i && last->offset + last->bytes == run.from) last->bytes += run.bytes;
+                    else home_reads.push_back({i, run.from, run.bytes});
+                }
+            }
+            plan.uploads.push_back({i, h.backend, std::move(h.slots), std::nullopt, std::move(h.runs)});
+        }
+        homes = std::move(in_memory);
         if (mode == LoadMode::direct) {
             const size_t bytes = gguf::bytes_of(file, hosted);
             const auto available = core::host_memory_available();
@@ -829,16 +884,16 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
                 throw std::runtime_error("--load-mode direct: the host reads " + detail::gib(bytes) + " of weights in place and has " + detail::gib(*available) +
                                          " available; auto and mapped map them instead");
         }
-        const size_t total = gguf::bytes_of(file, streamed) + gguf::bytes_of(file, hosted) + gguf::bytes_of(file, warmed) + gguf::bytes_of(file, made);
+        const size_t total = gguf::bytes_of(file, streamed) + gguf::bytes_of(file, hosted) + gguf::bytes_of(file, warmed) + gguf::bytes_of(file, made) + home_bytes;
         size_t done = 0;
         if (progress && total) progress(0, total);
         // auto reads around the file cache only when the load would not fit in it beside the host tables and the file system takes direct reads, decided before any table fills.
-        const size_t whole = gguf::bytes_of(file, streamed) + held_bytes;
+        const size_t whole = gguf::bytes_of(file, streamed) + home_bytes + held_bytes;
         const bool around = mode == LoadMode::automatic && detail::reads_around(whole, core::host_memory_available());
         std::vector<size_t> file_of(file.tensors.size(), 0);
         std::vector<format::FileSpan> spans(file.tensors.size());
         std::vector<char> streamed_file(paths.size(), 0);
-        for (const auto* list : {&streamed, &hosted})
+        for (const auto* list : {&streamed, &hosted, &homed})
             for (size_t i : *list) {
                 spans[i] = file.span(i);
                 const size_t f = file_of[i] = file_index(spans[i].file);
@@ -867,6 +922,8 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
         for (const Upload& u : plan.uploads) destinations[u.tensor].push_back(&u);
         // 16 MiB pieces (docs/STATUS-2026-09.md, Loader in one place).
         auto pieces = detail::plan_pieces(streamed, spans, file_of, granules, size_t(16) << 20);
+        const auto into_slots = detail::plan_pieces(home_reads, spans, file_of, granules, size_t(16) << 20);
+        pieces.insert(pieces.end(), into_slots.begin(), into_slots.end());
         auto into_host = detail::plan_pieces(hosted, spans, file_of, granules, size_t(16) << 20);
         for (detail::Piece& p : into_host) {
             try {
@@ -926,7 +983,7 @@ inline std::unique_ptr<LoadedModel> load_weights(std::unique_ptr<LoadedModel> lo
     }
     for (size_t i = 0; i < plan.files.size(); ++i)
         if (plan.files[i].first && plan.host_reads[i]) loaded->times.read_at += file.span(i).bytes;
-    loaded->model->fill_homes();
+    loaded->model->fill_homes(homes);
     // With no host reading a weight the host's copy goes, and otherwise the tensors no host reads leave its working set.
     if (std::find(plan.host_reads.begin(), plan.host_reads.end(), 1) == plan.host_reads.end()) {
         file.release_payload();

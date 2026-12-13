@@ -1232,6 +1232,36 @@ void plan_checks() {
             "the reads are not the ones the gaps, the limit and the files call for");
 }
 
+// Experts 1, 2, 5 and 7 of 8 go through the stream to slots 2, 0, 3 and 1, over page-sized reads that cross them, and the other experts are not read past a page at a run's end.
+void home_checks(const std::string& path) {
+    const size_t stride = 5003 * sizeof(float);
+    gguf::GGUFModel source;
+    source.tensors.push_back({"stack", {5003, 8}, quant::GGML_TYPE_F32, 0});
+    std::vector<uint8_t> bytes(8 * stride);
+    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = uint8_t(i * 7 + i / 251);
+    source.add_tensor_data(bytes);
+    gguf::write_gguf(source, path);
+    const gguf::GGUFModel file = gguf::read_gguf(path);
+    CopyingBackend device;
+    const std::vector<std::pair<size_t, size_t>> homes = {{1, 2}, {2, 0}, {5, 3}, {7, 1}};   // expert, slot
+    infer::Upload upload{0, &device, device.alloc(4 * stride, backend::Memory::device), {}};
+    for (const auto& [e, s] : homes) upload.runs.push_back({e * stride, stride, s * stride});
+    const size_t granule = core::page_size();
+    const std::vector<infer::detail::Extent> extents = {{0, stride, 2 * stride}, {0, 5 * stride, stride}, {0, 7 * stride, stride}};
+    const auto pieces = infer::detail::plan_pieces(extents, {file.span(0)}, {0}, {granule}, granule);
+    size_t planned = 0, parts = 0;
+    for (const auto& piece : pieces) {
+        planned += piece.bytes;
+        for (const auto& part : piece.parts) parts += part.bytes;
+    }
+    require(parts == 4 * stride && planned <= 4 * stride + 6 * granule, "the reads of some experts hold others or leave some of theirs out");
+    std::vector<std::shared_ptr<const format::FileReader>> readers = {std::make_shared<format::FileReader>(path)};
+    infer::LoadTimes times;
+    infer::detail::stream(pieces, readers, {{&upload}}, {}, times);
+    for (const auto& [e, s] : homes)
+        require(std::memcmp(static_cast<const uint8_t*>(upload.buffer->host_ptr()) + s * stride, bytes.data() + e * stride, stride) == 0, "a slot does not hold the expert its run names");
+}
+
 // auto reads around the file cache when the bytes it streams are more than the host has, or more than ZFS caches of a file in records of a few KiB, and a file system that refuses direct reads gives a reader through the cache instead.
 void choice_checks(const std::string& path) {
     require(!infer::detail::reads_around(5, std::nullopt) && !infer::detail::reads_around(5, 5) && infer::detail::reads_around(6, 5) &&
@@ -1636,6 +1666,7 @@ int main(int argc, char** argv) {
         split_checks(path);
         shard_checks(std::filesystem::u8path(path).parent_path());
         plan_checks();
+        home_checks(path);
         choice_checks(path);
         std::filesystem::remove(path);
         std::cout << "load progress: payload bytes, chunks, spans, truncation before and after reading, consumer failures, the loader in each mode, a Hugging Face directory, an AWQ directory, GPTQ directories, experts on the CPU, a table's source, splits, shards, the planned reads, the read choice and the stream\n";

@@ -200,6 +200,7 @@ inline const std::vector<FastPath>& fast_paths() {
         {Op::delta_rule, 0, {c(A, A, A, 1, 128, 1), c(A, A, A, 2, 128, 8)}, {c(A, A, A, 1, 128, 9)}, "", ""},
         {Op::delta_step, 0, {c(A, A, A, 32, 128, 128), c(A, A, A, 1024, 128, 128)}, {c(A, A, A, 2049, 128, 128), c(A, A, A, 32, 64, 128), c(A, A, A, 32, 128, 64), c(A, A, A, 32, 128, 128, 2)}, "", ""},
         {Op::delta_step, 1, {c(A, A, A, 1, 128, 128, 2, FI), c(A, A, A, 1, 128, 64, 8, FI)}, {c(A, A, A, 1, 128, 128, 2), c(A, A, A, 1, 128, 80, 2, FI), c(A, A, A, 1, 128, 32, 2, FI), c(A, A, A, 1, 128, 128, 9, FI)}, "", ""},
+        {Op::moe_combine, 0, {c(A, A, A, 8, 1, 2048), c(A, A, A, 2, 1, 4)}, {c(A, A, A, 8, 1, 2046), c(A, A, A, 2, 1, 6)}, "", ""},
     };
     return rows;
 }

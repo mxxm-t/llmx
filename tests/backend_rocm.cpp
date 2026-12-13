@@ -1995,10 +1995,13 @@ void short_q8_down(Backend& g) {
             g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, 1, routing, {one, 1}, Dtype::f16, z.get());
             const auto ran = rocm_take_launches(g);
             const bool halves = !generic && gfx906 && nin == 256 && nout == 2048;
+            std::map<std::string, size_t> rows;
+            if (halves)
+                rows["routed_rows:0 llmx_q8_0_routed16_short"] = 1;
+            if (!generic && nout % 4 == 0)
+                rows["moe_combine:0 llmx_moe_combine4"] = 1;
             const backend::KernelPaths record = g.take_kernel_paths();
-            const std::map<std::string, size_t>& paths = record.launches;
-            require(record.fallbacks.empty() && (halves ? paths == std::map<std::string, size_t>{{"routed_rows:0 llmx_q8_0_routed16_short", 1}} : paths.empty()),
-                    "only the short Q8_0 down launch records its plan row");
+            require(record.fallbacks.empty() && record.launches == rows, "only the short Q8_0 down launch and the four-wide combine record their plan rows");
             require(ran.count("llmx_q8_0_routed16_short") == size_t(halves) && ran.count("llmx_q8_0_routed16") == size_t(!halves),
                     "Q8_0 down dispatch at " + std::to_string(nin) + " by " + std::to_string(nout));
             return read(g, *y, nout);

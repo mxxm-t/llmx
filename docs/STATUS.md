@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## Kernel plan row for the routed combine (2026-12-13, branch kplan/norm-combine on kplan/norm-delta)
+
+- **Goal:** the routed combine's four-wide build is a row of the kernel plan, so `--kernels generic` runs `llmx_moe_combine` in its place and the record of the paths names the row.
+- **Done:** op `moe_combine`, one row (`combine4`, rule `quads`, outputs times entries within 32 bits), asked only where the operands lie on 16 bytes; its `fast_paths` line and a `plan_twins` run through a Q4_K routed down at f16. No kernel source changes.
+- **Left:** nothing; the device gates passed with the stack at its head, recorded in the block of kplan/norm-hc.
+- **Gotchas:** `llmx_moe_combine4_shared` stays the expert-grouped step's own kernel (`moe_grouped:0`).
+
 ## Kernel plan rows for the delta rule and the fused delta step (2026-12-13, branch kplan/norm-delta on kplan/norm-rows)
 
 - **Goal:** the gated delta rule's short build and the fused delta step's row build and V split are chosen by rows of the kernel plan, so `--kernels generic` runs `llmx_gated_delta_rule` and `llmx_delta_step` in their place and the record of the paths names the rows.

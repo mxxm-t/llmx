@@ -341,6 +341,12 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | `llmx_delta_step_row` | one row each of many views, its four waves splitting the step | views times K heads up to 2048, K head width 128, V head width 128, most rows a view holds 1 | exact | AMD gfx9 |
 | `llmx_delta_step_split` | several rows of few views, each V head in blocks of 32 columns | the work fills the card by the op's own measure, for select_kv, index_scores and sparse_vec its first bound in the device profile, which turns sparse_vec's phased builds on, V head width 64 to 128, most rows a view holds 2 to 8, V heads of whole blocks of 32 columns | exact | all |
 
+### Adding the picked experts' results to each row (`moe_combine`)
+
+| Kernel | What it does | When it is chosen | Result | Cards |
+|---|---|---|---|---|
+| `llmx_moe_combine4` | four outputs a thread with 16-byte loads and stores | entries times outputs up to 4294967295, outputs in whole groups of 4 | exact | all |
+
 ## Kernels each weight type has
 
 `<t>` stands for the weight type in lower case, as `q4_k`; `{a,b}` stands for either.
@@ -528,7 +534,6 @@ An op's own kernel is the one it cannot do without, and a shape the only kernel 
 | Kernel | Kind | What it does, or when it is chosen | Cards |
 |---|---|---|---|
 | `llmx_moe_route`<br>`llmx_moe_group`<br>`llmx_moe_combine`<br>`llmx_route_biased` | own | picks each row's experts, groups rows by expert and adds the picked experts' results | all |
-| `llmx_moe_combine4` | build | the combine four values a thread | all |
 
 ### Experts streamed from the host
 

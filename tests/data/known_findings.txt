@@ -57,7 +57,6 @@ kernel | tests/data/kernel_ops.txt | llmx_norm_rope_kv | 1 | kernel plan follow-
 kernel | tests/data/kernel_ops.txt | llmx_attention_gated_shared256 | 1 | kernel plan follow-ups, F7c-2 (item 21): the gated decode row that reads keys once for several heads, which only a wave of 64 builds
 kernel | tests/data/kernel_ops.txt | llmx_attention_rel_tile_g3 | 1 | kernel plan follow-ups, F7c-1: the relative-position prompt tile of three query heads a key head, whose sums differ from rel_tile's, so it waits for a row of another order
 kernel | tests/data/kernel_ops.txt | llmx_conv_ring_parts | 1 | kernel plan follow-ups, F7d (item 39): the ring split by rows, or joined with the sum or the mix
-kernel | tests/data/kernel_ops.txt | llmx_moe_combine4 | 1 | kernel plan follow-ups, F7b (items 26, 27): the combine four values a thread and the router with its norm in one launch
 kernel | tests/data/kernel_ops.txt | llmx_hc_mix{,8}{,_q4_k,_q4_k16} | 1 | kernel plan follow-ups, F7d (item 29): the whole hyper-connection mix in one launch
 kernel | tests/data/kernel_ops.txt | llmx_hc_join_q4_k{,16} | 1 | kernel plan follow-ups, F7d (item 30): the mix with the pending add, Q4_K matrices
 kernel | tests/data/kernel_ops.txt | llmx_hc_entry{,_rows,_row} | 1 | kernel plan follow-ups, F7d (item 31): the mix that also takes a tensor group's sum

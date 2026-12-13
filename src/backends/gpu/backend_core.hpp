@@ -4094,8 +4094,10 @@ public:
         unsigned long long y0s = from ? 0 : nout;
         const Args args(y, part, w, id, nr, no, kk, y0, y0s);
         const auto aligned = [](const float* p) { return ((uintptr_t)p & 15) == 0; };
-        if (nout % 4 == 0 && size_mul(entries, nout) < (1ull << 32) && aligned(y) && aligned(y0) && aligned(part)) {
-            launch_writing({{y, size_mul(nrows, nout)}}, kMoeCombine4, (unsigned)((nrows * nout / 4 + kThreads - 1) / kThreads), 1, args);
+        // A call's rows are its entries; the four-wide build's 16-byte loads and stores need its operands on 16 bytes.
+        const Ruled r = aligned(y) && aligned(y0) && aligned(part) ? plan(gpu_plan::Op::moe_combine, kCombineRows, {{kAnyT, kAnyT, kAnyT}, entries, 1, nout}) : Ruled{};
+        if (r.pick == gpu_plan::Pick::combine4) {
+            launch_writing(r, {{y, size_mul(nrows, nout)}}, kMoeCombine4, (unsigned)((nrows * nout / 4 + kThreads - 1) / kThreads), 1, args);
             return;
         }
         launch_writing({{y, size_mul(nrows, nout)}}, kMoeCombine, (unsigned)((nrows * nout + kThreads - 1) / kThreads), 1, args);
@@ -7578,6 +7580,10 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         {gpu_plan::Pick::delta_row, {kAnyT, kAnyT, kAnyT}, {kDeltaStepRow + 1}, gpu_plan::kWave64, 0, 0, {0, kDeltaCounters / 2}, {kDeltaHead, kDeltaHead}, {kDeltaHead, kDeltaHead}, {1, 1}},
         {gpu_plan::Pick::delta_split, {kAnyT, kAnyT, kAnyT}, {kDeltaStepSplit + 1}, 0, gpu_plan::kFills, gpu_plan::kFills, {}, {}, {64, kDeltaHead}, {2, kDeltaRows}, {}, {}, gpu_plan::Tier::bits, gpu_plan::v_blocks},
     };
+    // The routed combine four outputs a thread, its outputs whole groups of four (quads) and its entries' parts within 32-bit offsets.
+    static constexpr gpu_plan::Row kCombineRows[] = {
+        {gpu_plan::Pick::combine4, {kAnyT, kAnyT, kAnyT}, {kMoeCombine4 + 1}, 0, 0, 0, {}, {}, {}, {}, {}, {0, (1ull << 32) - 1}, gpu_plan::Tier::bits, gpu_plan::quads},
+    };
     // The selection's scores of a view's rows by their count and head width: the tile of 32 rows by 32 groups from kScoreTileRows rows of heads up to 128 wide, with the row kernel's bits.
     static constexpr gpu_plan::Row kKvScoreRows[] = {
         {gpu_plan::Pick::kv_scores_tile, {kAnyT, kAnyT, kAnyT}, {kKvIndexScoresTile + 1}, 0, 0, 0, {kScoreTileRows, ~0ull}, {1, 128}},
@@ -7648,6 +7654,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         table<kConvRows>(gpu_plan::Op::conv_rows, f), table<kGluRows>(gpu_plan::Op::routed_glu, f), table<kRouteStepRows>(gpu_plan::Op::route_step, f), table<kSlotRows>(gpu_plan::Op::expert_slots, f);
         table<kNormRows>(gpu_plan::Op::norm_rows, f), table<kClipRows>(gpu_plan::Op::clip_rows, f), table<kQueryRows>(gpu_plan::Op::query_mix_rows, f), table<kQueryFewRows>(gpu_plan::Op::query_mix_few, f);
         table<kDeltaRuleRows>(gpu_plan::Op::delta_rule, f), table<kDeltaStepRows>(gpu_plan::Op::delta_step, f);
+        table<kCombineRows>(gpu_plan::Op::moe_combine, f);
     }
     // The gfx12 matrix tile for a prompt's routed Q4_K groups at 16-bit activations, any number of projections (docs/DEVICE-TUNING.md, gfx12 matrix tile).
     static constexpr gpu_plan::Row kRoutedTileRows[] = {

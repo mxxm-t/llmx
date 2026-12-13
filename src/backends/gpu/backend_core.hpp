@@ -2653,7 +2653,7 @@ public:
         // A launch of n columns is ceil(low rank / 4) down blocks and a block an inject output of a column.
         const auto grid = [&](size_t n) { return (unsigned)((low_rank + 3) / 4 + (inj ? streams * n : 0)); };
         // One Q8_0 column of four streams of at most 2048 with an inject and a low rank of at most 256 takes llmx_hc_mix_q8, with llmx_hc_mix's bits, and 2 to 128 such columns one llmx_hc_mix_q8c (kernels/int16.gpu, hc_mix_q8 and hc_mix_q8c).
-        const auto hc_pick = [&](size_t n) { return plan(gpu_plan::Op::hyper_mix, kHcMixRows, {{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, n, (uint8_t)(inj ? gpu_plan::kInject : 0)}); };
+        const auto hc_pick = [&](size_t n) { return ask(gpu_plan::Op::hyper_mix, kHcMixRows, {{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, n, (uint8_t)(inj ? gpu_plan::kInject : 0)}); };
         const bool hc_q8_fits = hc_pick(1).pick == gpu_plan::Pick::hc_mix_q8;
         const size_t per_launch = hc_q8_fits ? gpu_shape::kHcQ8Rows : kHcColumns;
         const auto build = [&](size_t n) { return hc_q8_fits ? (n == 1 ? kHcMixQ8 : kHcMixQ8C) : hc_build(n, q8, wide); };
@@ -2709,7 +2709,7 @@ public:
         // The shape llmx_hc_join takes (kernels/int16.gpu, hc_mix_fused): one row whose pending join, the inject and a pair's take, it runs before its norm with their bits.
         // A Q8_0 column llmx_hc_mix_q8 takes joins in its stream blocks (llmx_hc_join_q8), a stream's values a thread's kHcJoinA.
         const Kernel jk = q8 ? kHcJoinQ8 : wide ? kHcJoinQ4K16 : kHcJoinQ4K;
-        const Ruled join_rule = q8 ? plan(gpu_plan::Op::hyper_join, kHcJoinRows, {{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, 1, (uint8_t)(inj ? gpu_plan::kInject : 0)}) : Ruled{};
+        const Ruled join_rule = q8 ? ask(gpu_plan::Op::hyper_join, kHcJoinRows, {{(int)m.down.type, kAnyT, kAnyT}, streams, dim, low_rank, 1, (uint8_t)(inj ? gpu_plan::kInject : 0)}) : Ruled{};
         const bool joins = q8 ? join_rule.pick == gpu_plan::Pick::hc_join_q8 && hc_resident(jk, bgrid(1)) : streams == 4 && dcl == 32 && ucl == 8 && low_rank / type_kernels(m.up.type)->twin->block_values * type_kernels(m.up.type)->twin->row_lanes <= 8 &&
                            dim % kThreads == 0 && dim <= 8 * kThreads && grid(1) >= 4 && kernels_[jk] && hc_resident(jk, grid(1));
         if (joins) { if (!q8) entry_mixes_ = true; join_dim_ = dim; }
@@ -2745,6 +2745,8 @@ public:
                           f32(m.gates) + at * width, f32(out) + at * dim, t.q ? (signed char*)t.q + at * dim * (wide ? 2 : 1) : nullptr, t.q ? t.d + at * dim / 32 : nullptr,
                           (float*)(sc + rr_at), (unsigned*)sc, (unsigned)streams, (unsigned)dim, (unsigned)low_rank, (unsigned)n, eps, 1.0f / float(streams), dcl, ucl};
             const Ruled mixed = hc_pick(n);
+            // A row counts where the mix launches under it; a join launches under its own.
+            if (mixed.pick == gpu_plan::Pick::hc_wide_q8 || build(n) == kHcMixQ8C || !jp) took(mixed);
             if (mixed.pick == gpu_plan::Pick::hc_wide_q8) {
                 const unsigned ys = n >= 32 ? 8u : 4u;
                 launch(mixed, kHcWidePrep, (unsigned)(streams * n), 1, Args(HcRows{a, jp ? jp->block : nullptr, jp ? jp->gate : nullptr, jp ? jp->dst : nullptr}));
@@ -2754,7 +2756,7 @@ public:
             } else if (build(n) == kHcMixQ8C) {
                 launch(mixed, kHcMixQ8C, bgrid(n), 1, Args(HcRows{a, jp ? jp->block : nullptr, jp ? jp->gate : nullptr, jp ? jp->dst : nullptr}));
             } else if (jp && q8) {
-                launch(join_rule, kHcJoinQ8, bgrid(n), 1, Args(HcRows{a, jp->block, jp->gate, jp->dst}));
+                launch(took(join_rule), kHcJoinQ8, bgrid(n), 1, Args(HcRows{a, jp->block, jp->gate, jp->dst}));
             } else if (jp) {
                 const TakeDesc* k = jp->take ? &*jp->take : nullptr;
                 const HcJoin j{a, k ? k->own : jp->block, jp->gate, jp->dst, k ? k->peers : nullptr, k ? k->half_at : 0, k ? k->cap : 0, k ? k->timeout : 0, k ? k->tick : 0, k ? 2u : 1u, k ? (unsigned)k->rank : 0u};
@@ -5080,7 +5082,7 @@ public:
         unsigned* ids = (unsigned*)f32(m.ids);
         StepRoute r{bytes(m.router.weight.data), x, f32(m.router.out), nin, ne, bytes(s.row_gate.weight.data), f32(s.row_gate.out), hq, hd, h_kept ? 0 : rows * nin / 32,
                           ids, f32(m.weights), (unsigned)ne, (unsigned)k, m.rule.normalize ? 1 : 0, int8 ? 0u : 1u, step_counter(), (unsigned)rows};
-        if (const Ruled grouped = step_grouped(m, s, rows, nin, ff, int8); grouped.pick == gpu_plan::Pick::moe_grouped_q8) {
+        if (const Ruled grouped = took(step_grouped(m, s, rows, nin, ff, int8)); grouped.pick == gpu_plan::Pick::moe_grouped_q8) {
             const unsigned kGrpChunk = rows <= 16 ? (unsigned)std::min<size_t>(rows, 4) : 8u;
             const unsigned max_groups = rows <= kGrpChunk ? (unsigned)(std::min(ne, entries) + 1)
                                                           : (unsigned)((entries + kGrpChunk - 1) / kGrpChunk + std::min(ne, entries) + (rows + kGrpChunk - 1) / kGrpChunk);
@@ -5161,10 +5163,11 @@ public:
         // Q4_K's and Q6_K's one-block rows with a typed shared expert take a thread a row, k + 1 waves a block of 64 output rows (kernels/int16.gpu, down_rows1): a thread holds the block's 8 or 16 lanes, so the cluster is at least those.
         const bool q6 = m.down.type == quant::GGML_TYPE_Q6_K;
         const Kernel down1 = q6 ? kMoeStepDown1Q6K : kMoeStepDown1Q4K;
-        const Ruled down = plan(gpu_plan::Op::moe_down, kStepDownRows, {{(int)m.down.type, kAnyT, kAnyT}, rows, ff, nin, (unsigned long long)k, step_flags});
+        const Ruled down = ask(gpu_plan::Op::moe_down, kStepDownRows, {{(int)m.down.type, kAnyT, kAnyT}, rows, ff, nin, (unsigned long long)k, step_flags});
         const bool rows1 = down.pick == gpu_plan::Pick::moe_down_rows1 && nin % 64 == 0 && step_chains(*dk.twin, ff) == 0 && row_cluster(*dk.twin, ff) >= (q6 ? 16u : 8u);
         // Q8_0's rows of at most 8 blocks at most 8 picks with a Q8_0 shared expert take 16 lanes a task, 8 rows a block of 320 threads (kernels/int16.gpu, llmx_moe_step_down_q8_0_p16), with down<Q8_0>'s bits.
         const bool q8p16 = down.pick == gpu_plan::Pick::moe_down_q8p16;
+        if (rows1 || q8p16) took(down);
         if (rows1) launch_step(down, down1, (unsigned)rows, (unsigned)(nin / 64), Args(d), (unsigned)(k + 1) * 64);
         else if (q8p16) launch_step(down, kMoeStepDownQ8P16, (unsigned)rows, (unsigned)(nin / 8), Args(d), 320);
         else launch_step(down, step_build(int8 ? dk.twin->step_down : dk.twin->step_down16, step_chains(*dk.twin, ff)), (unsigned)rows, (unsigned)(nin / 8), Args(d));
@@ -6379,6 +6382,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         size_t nout;
         const float* f = nullptr;   // the weight's F32 factor, NVFP4's
         const uint8_t* tile8 = nullptr;   // the rows' current Q4_K tile copy (tile8_of), null without one
+        uint8_t tile8_rule = 0;   // the rule id of the repack row that wrote tile8, which its reads launch under
     };
     // A repacked Q4_K matrix's lt8 records, null for the file's rows; a layout no build here reads, or a view other than the whole matrix, throws.
     const uint8_t* tile8_of(const WeightView& weight, size_t nin, size_t nout) {
@@ -6393,7 +6397,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     Proj proj_of(const WeightView& weight, float* y, size_t nin, size_t nout, bool int8) {
         const uint8_t* t = tile8_of(weight, nin, nout);
         if (t && !int8) throw std::logic_error(Api::prefix + "a repacked matrix is read only by the int8 builds");
-        return {t ? t : bytes(weight.data), y, nout, scales(weight), t};
+        return {t ? t : bytes(weight.data), y, nout, scales(weight), t, t ? as_gpu<Api>(*weight.data.buffer).pending_rule : (uint8_t)0};
     }
     // X's `rows` rows on llmx_bf16_cols for up to kTileProj projections of X: one 8-row tile rounds F32 X in the kernel, with no twin to launch, one launch for all projections; 2 or 4 tiles read the BF16 twin (brain_twin).
     // Twin products take the wide build, one launch for all projections, under one block a compute unit and, at two tiles, from 3 to 4 (a group 3 to 5), where it timed faster (docs/CUDA.md, BF16 decode columns).
@@ -7112,8 +7116,8 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     size_t chunk_columns(const TwinKernels& rk, int form, const TwinMap& map, size_t at, size_t n, size_t rows, Ruled& rule) const {
         const size_t wide = n / kColumns * kColumns + (n % kColumns > 8 ? n % kColumns : 0);
         if (rk.two[form][4] != kHalf8x16) return rows;
-        rule = plan(gpu_plan::Op::dense_columns, kColumnRows, {{kAnyT, kAnyT, kAnyT}, rows, 1, 1, wide});
-        if (rule.pick != gpu_plan::Pick::columns_wide) return rows;
+        const Ruled asked = ask(gpu_plan::Op::dense_columns, kColumnRows, {{kAnyT, kAnyT, kAnyT}, rows, 1, 1, wide});
+        if (asked.pick != gpu_plan::Pick::columns_wide) return rows;
         size_t first0 = 0;
         unsigned row0 = 0, block0 = 0;
         map.locate(at, first0, row0, block0);
@@ -7123,6 +7127,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             map.locate(at + k, first, row, block);
             if (first != first0 + k * map.blocks || row != map.blocks || block != 1) return rows;
         }
+        rule = took(asked);
         return wide;
     }
     // A row kernel build and the output rows a wave of it takes, R, so a twin load serves that many rows (kernels/int16.gpu).
@@ -7181,7 +7186,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             RowCall t = c;
             for (unsigned p = 0; p < c.nproj; ++p) t.w[p] = tiles[p].tile8;
             const size_t tper = copy == kRowsQ4KTile8 ? 8 : place ? rb.rows * rows_per_block_ * (dev_.caps.subgroup_size / c.cluster) : per;
-            return launch(copy, (unsigned)((c.total + tper - 1) / tper), 1, Args(t, q, d, ni, ncols, add));
+            return launch(Ruled{{}, tiles[0].tile8_rule}, copy, (unsigned)((c.total + tper - 1) / tper), 1, Args(t, q, d, ni, ncols, add));
         }
         // A group of copies and raw rows takes a launch for each kind; a row has its bits in any grouping.
         if (held) {
@@ -7208,7 +7213,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             if (rb.kernel == kRows16x1) {
                 const size_t units = dev_.caps.compute_units;
                 const uint8_t outputs = (c.total / 4 >= dev_.profile.row_walk_waves_per_cu * units ? gpu_plan::kManyOutputs : 0) | (c.total <= 8 * units ? gpu_plan::kFewOutputs : 0);
-                if (const Ruled r = plan(gpu_plan::Op::rows_place, kPlaceRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, c.total, 1, outputs}); r.id) {
+                if (const Ruled r = ask(gpu_plan::Op::rows_place, kPlaceRows, {{kQ8T, kAnyT, kAnyT}, 1, nin, c.total, 1, outputs}); r.id) {
                     const bool walk = r.pick == gpu_plan::Pick::q8_walk1;
                     rb.kernel = walk ? kRows16x1Walk1 : kRows16x1Single, rb.rule = r;
                     per = (walk ? 4 : 1) * rows_per_block_;
@@ -7218,7 +7223,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
             const unsigned chunks = (unsigned)((rows + kColumns - 1) / kColumns);
             if (chunks > 1 && rb.kernel != kHalf8x16 && rb.kernel != kHalf8x16r4) throw std::logic_error(Api::prefix + "a row call past kColumns on a build without a chunked form");
             if (chunks > 1) rb.kernel = rb.kernel == kHalf8x16 ? kHalf8x16y : kHalf8x16yr4;
-            launch(chunks > 1 ? wide : rb.rule, rb.kernel, (unsigned)((c.total + per - 1) / per), chunks, Args(c, q, d, ni, ncols, add));
+            launch(chunks > 1 ? wide : took(rb.rule), rb.kernel, (unsigned)((c.total + per - 1) / per), chunks, Args(c, q, d, ni, ncols, add));
         }
         for (size_t i = 0; i < kHeldSpans - 1; ++i)
             if (push && rb.kernel == kHeld[i] && !add && !ops_.empty()) push_ = HeldPush{ops_.size() - 1, kHeldPush[i], kHeldWalk[i], c.y[0], c.total};
@@ -7263,7 +7268,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
                     return walk * rows_per_block_;
                 }
         // Q4_K's one-column 8-bit calls the regime table gives the in-place build take it at one row a lane set, kThreads / cluster rows a block (kernels/int16.gpu, k45_rows1).
-        if (const Ruled place = k == kRowsQ4K8x1 ? plan(gpu_plan::Op::rows_place, kPlaceRows, {{kQ4KT, kAnyT, kAnyT}, 1, nin, rows}) : Ruled{}; place.pick == gpu_plan::Pick::q4_k_place) {
+        if (const Ruled place = k == kRowsQ4K8x1 ? ask(gpu_plan::Op::rows_place, kPlaceRows, {{kQ4KT, kAnyT, kAnyT}, 1, nin, rows}) : Ruled{}; place.pick == gpu_plan::Pick::q4_k_place) {
             k = kPlaceRowsQ4K8x1;
             if (rule) *rule = place;
             return rows_per_block_ * (dev_.caps.subgroup_size / cluster);
@@ -7314,7 +7319,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     // What an int8 run that keeps copies repacks at load, a call's rows being the matrix's.
     // A Q4_K matrix goes into lt8 where the gfx906 set's code objects hold the pack and every lt8 build, and an F32 router or row gate of the route_bf16 box into rows with a BF16 copy.
     static constexpr gpu_plan::Row kRepackRows[] = {
-        {gpu_plan::Pick::lt8_repack, {kQ4KT, kAnyT, kAnyT}, {kPackQ4KTile8 + 1, kRowsQ4KTile8 + 1, kTileQ4KT8 + 1, kRowsQ4KT8x1 + 1, kRowsQ4KT8x2 + 1, kRowsQ4KT8x4 + 1, kRowsQ4KT8x8 + 1, kRowsQ4KT8x16 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::lt8_whole, kLayoutLt8, gpu_plan::Budget::twin, 1},
+        {gpu_plan::Pick::lt8_repack, {kQ4KT, kAnyT, kAnyT}, {kPackQ4KTile8 + 1, kRowsQ4KTile8 + 1, kTileQ4KT8 + 1, kRowsQ4KT8x2 + 1, kRowsQ4KT8x4 + 1, kRowsQ4KT8x8 + 1, kRowsQ4KT8x16 + 1, kRowsQ4KT8x1 + 1}, gpu_plan::kSetModule, gpu_plan::kInt8, gpu_plan::kInt8, {}, {}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::lt8_whole, kLayoutLt8, gpu_plan::Budget::twin, 7},
         {gpu_plan::Pick::bf16_copy, {kF32T, kAnyT, kAnyT}, {kPackBF16Exact + 1}, 0, gpu_plan::kInt8, gpu_plan::kInt8, {}, {gpu_plan::kRouteBF16In, gpu_plan::kRouteBF16In}, {}, {}, {}, {}, gpu_plan::Tier::bits, gpu_plan::route_copy_rows, kCopyBF16},
     };
     // The step's route by its router's and row gate's types: one row of 256 experts, and in the measured box the same build over BF16 copies a load kept.
@@ -7405,14 +7410,20 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     }
     template <size_t N>
     Ruled plan(gpu_plan::Op op, const gpu_plan::Row (&rows)[N], const gpu_plan::Call& c) const {
-        return took(op, gpu_plan::plan(rows, live_[(size_t)op], c));
+        return took(ask(op, rows, c));
     }
-    // Counts the row that took a call and gives the choice its rule id.
-    Ruled took(gpu_plan::Op op, gpu_plan::Choice ch) const {
-        if (ch.rule == 0xff) return {ch, 0};
-        ++ruled_[(size_t)op][ch.rule];
-        return {ch, (uint8_t)((size_t)op * gpu_plan::kRuleRows + ch.rule + 1)};
+    // The row that would take a call, with its rule id, counted only once the call commits to it (took), so a probe that leaves it is never counted.
+    template <size_t N>
+    Ruled ask(gpu_plan::Op op, const gpu_plan::Row (&rows)[N], const gpu_plan::Call& c) const {
+        return named(op, gpu_plan::plan(rows, live_[(size_t)op], c));
     }
+    static Ruled named(gpu_plan::Op op, gpu_plan::Choice ch) { return {ch, ch.rule == 0xff ? (uint8_t)0 : (uint8_t)((size_t)op * gpu_plan::kRuleRows + ch.rule + 1)}; }
+    // Counts the row that took a call.
+    Ruled took(const Ruled& r) const {
+        if (r.id) ++ruled_[(r.id - 1) / gpu_plan::kRuleRows][(r.id - 1) % gpu_plan::kRuleRows];
+        return r;
+    }
+    Ruled took(gpu_plan::Op op, gpu_plan::Choice ch) const { return took(named(op, ch)); }
     // The kinds of fallback no plan row chose, where a set or fused op that would take a call cannot; each kind's first says its line once, naming the set or op, the tensor type and the reason, and take_kernel_paths counts every one.
     enum class Fallback : uint8_t { set_row_major, set_wide, hc_grid, repack_memory, copy_memory, kKinds };
     static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_grid", "repack_memory", "copy_memory"};
@@ -7444,7 +7455,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         const auto same = [](uint32_t a, uint32_t b, uint32_t c) { return a == b && b == c ? (int)a : gpu_plan::kMixedTypes; };
         const gpu_plan::Call c{{same(m.gate.weight.type, m.down.type, m.down.type), same(s.gate.weight.type, s.up.weight.type, s.down.type), same(m.router.weight.type, s.row_gate.weight.type, s.row_gate.weight.type)},
                                rows, nin, ff, 1, (uint8_t)(int8 ? gpu_plan::kInt8 : 0)};
-        return plan(gpu_plan::Op::moe_grouped, kStepGroupRows, c);
+        return ask(gpu_plan::Op::moe_grouped, kStepGroupRows, c);
     }
     // The gfx906 set's Q4_K tile (rocm/sets/gfx906) in place of the generic 8-bit tile on a call the generic tile runs unsplit, one launch a projection over the whole inner dimension.
     // False where it cannot run: silently on a device without the set or a call of fewer than 16 rows, which the generic tile takes by choice, and each other kind of reason reported on stderr once.
@@ -7546,7 +7557,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         }
         const Args args(c, q, d);
         if (mat) launch(mat_rule, kTileQ4K16Mat, (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
-        else launch(held ? kTileQ4KT8 : square ? tk.square : tall ? tk.tall[int8] : tk.tile[int8], (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
+        else launch(held ? Ruled{{}, proj[0].tile8_rule} : Ruled{}, held ? kTileQ4KT8 : square ? tk.square : tall ? tk.tall[int8] : tk.tile[int8], (unsigned)gx, (unsigned)((rows + trows - 1) / trows), args, c.parts);
         if (c.parts > 1) {
             size_t g = 0;
             for (size_t pi = 0; pi < nproj; ++pi) {

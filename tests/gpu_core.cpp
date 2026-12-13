@@ -53,6 +53,7 @@ struct FakeState {
     std::atomic<uint64_t*> waited_word{nullptr};   // the word of the last wait_word, and the value it waited for
     std::atomic<uint64_t> waited_value{0};
     bool first_wait_closed = false;
+    std::atomic<long> waits_behind{0};   // deferred mode: word waits issued while their stream still held earlier work
     std::atomic<int*> dead{nullptr};   // a stream whose events report a device error, a member whose card is gone
     int units = 4;   // the compute units of a device made now
     std::atomic<int*> copy_stream{nullptr};   // the stream of the last copy
@@ -198,6 +199,7 @@ struct FakeApi {
     static constexpr bool copy_sums = false, registered_coherent = true;
     static constexpr bool shared_block_cap = false;
     static constexpr bool dot4_everywhere = false;
+    static inline bool early_stamps = false;   // set by the check that plays HIP on Windows
     static inline const std::string prefix = "fake: ";
     static constexpr const char* arch_option = "FAKE_ARCHS";
     static constexpr const unsigned char f32_image[1] = {1}, int16_image[1] = {2}, tile_image[1] = {3};
@@ -358,6 +360,7 @@ struct FakeApi {
     static Error wait_word(Stream s, void* word, uint64_t value) {
         if (!takes_word(s, word)) return kRefused;
         if (fake.deferred) {
+            if (!queue_empty(s)) ++fake.waits_behind;
             enqueue(s, [=] { return reinterpret_cast<std::atomic<uint64_t>*>(word)->load(std::memory_order_acquire) >= value; });
             return kSuccess;
         }
@@ -1018,6 +1021,20 @@ int main(int argc, char** argv) {
         }
         (void)b.kernel_times();
         require(timed.take_runs() == std::pair<size_t, size_t>{0, 0}, "a diagnostics backend launches no runs");
+        // Where an event recorded behind running work may carry an early time (Api::early_stamps), a flush waits for the flush before it, so its start events are recorded on a stream with nothing ahead of the gate.
+        timed.profile().dispatch_chunk = 1;
+        long behind[2];
+        for (const bool early : {false, true}) {
+            FakeApi::early_stamps = early;
+            fake.deferred = true;
+            fake.waits_behind = 0;
+            for (int k = 0; k < 8; ++k) b.add({buf.get(), 0}, {buf.get(), 0}, 1024);
+            behind[early] = fake.waits_behind;
+            (void)b.kernel_times();
+            fake.deferred = false;
+        }
+        FakeApi::early_stamps = false;
+        require(behind[0] > 0 && behind[1] == 0, "a timing flush waits for the one before it where events are stamped early, and only there: " + std::to_string(behind[0]) + " and " + std::to_string(behind[1]) + " of 8 gates behind running work");
     }
     // Every member's launch of one sum: the form its size takes, the same blocks and arguments apart from the member's own, within the kernel's maxima, and a deadline on every sum.
     {

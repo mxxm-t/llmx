@@ -8,6 +8,7 @@
 #include "deepseek4_checks.hpp"
 #include "group_sums.hpp"
 #include "moe_checks.hpp"
+#include "plan_twins.hpp"
 #include "quant/types.hpp"
 #include "qwen35_checks.hpp"
 #include "row_classes.hpp"
@@ -287,6 +288,7 @@ void bench(Backend& g) {
 void types(const CudaDevice& d, Backend& g, Backend& cpu) {
     const std::vector<uint32_t> quants = {quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_IQ4_NL, quant::GGML_TYPE_MXFP4};
     guarded("exact_rows", [&] { twin_checks::exact_rows(g, cuda_profile(g), d.caps.subgroup_size, {quant::GGML_TYPE_F32, quant::GGML_TYPE_Q8_0, quant::GGML_TYPE_Q4_K, quant::GGML_TYPE_Q5_K, quant::GGML_TYPE_Q6_K, quant::GGML_TYPE_Q4_0, quant::GGML_TYPE_Q4_1, quant::GGML_TYPE_Q5_0, quant::GGML_TYPE_Q5_1, quant::GGML_TYPE_BF16, quant::GGML_TYPE_F16, quant::GGML_TYPE_IQ4_NL, quant::GGML_TYPE_MXFP4, quant::GGML_TYPE_Q2_K, quant::GGML_TYPE_Q3_K, quant::GGML_TYPE_IQ4_XS, quant::GGML_TYPE_IQ2_XXS, quant::GGML_TYPE_IQ2_XS, quant::GGML_TYPE_IQ2_S, quant::GGML_TYPE_IQ3_XXS, quant::GGML_TYPE_IQ3_S, quant::GGML_TYPE_IQ1_S, quant::GGML_TYPE_IQ1_M, quant::GGML_TYPE_TQ1_0, quant::GGML_TYPE_TQ2_0, quant::GGML_TYPE_Q1_0, quant::GGML_TYPE_Q2_0}, cuda_take_launches, require); });
+    guarded("plan twins", [&] { plan_twins::check(g, {cuda_row_at, cuda_kernel_name, cuda_take_launches, d.caps, cuda_profile(g)}, require); });
     guarded("nvfp4_scales", [&] { twin_checks::nvfp4_scales(g, cpu, cuda_take_launches, require); });
     guarded("fp8_grids", [&] { twin_checks::fp8_grids(g, cpu, cuda_profile(g), true, cuda_take_launches, require); });
     guarded("twin_products", [&] { twin_checks::twin_products(g, d.caps, Dtype::f16, cuda_take_launches, require); });

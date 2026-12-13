@@ -2062,9 +2062,11 @@ void skew_q8_down(Backend& g) {
 }
 
 // By default a gfx12 device's Q4_K 16-bit prompt tile runs on the matrix unit (llmx_q4_k_tile16_mat) with the generic tile's bits, in the cells docs/TESTS.md lists.
-// A device without the kernel runs the generic tile in both arms.
+// A device where its row, prompt_tile:6, is not live runs the generic tile in both arms; where it is live the row takes calls.
 void mat_tile(Backend& g) {
-    const bool gfx12 = rocm_device(used[0]).arch.rfind("gfx12", 0) == 0;
+    g.generic_kernels(false);
+    const std::vector<std::string> live = g.take_kernel_paths().live;
+    const bool mat_live = std::find(live.begin(), live.end(), "prompt_tile:6") != live.end();
     const uint32_t type = quant::GGML_TYPE_Q4_K;
     const auto has = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) && l.at(k) > 0; };
     const auto generic_tile = [&](const std::map<std::string, size_t>& l) { return has(l, "llmx_q4_k_tile16") || has(l, "llmx_q4_k_tile16_tall"); };
@@ -2082,13 +2084,16 @@ void mat_tile(Backend& g) {
             const RowRun rr{rows, rows};
             for (int add : {0, 1}) {
                 const std::string cell = std::to_string(s.nout) + "x" + std::to_string(s.nin) + " rows " + std::to_string(rows) + " add " + std::to_string(add);
+                size_t ruled = 0;
                 const auto run = [&](bool set) {
                     g.write(*yb, 0, y0.data(), y0.size() * 4);
                     g.generic_kernels(!set);
-                    rocm_take_launches(g);
+                    rocm_take_launches(g), (void)g.take_kernel_paths();
                     if (add) g.matmul_add({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::f16);
                     else g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, rows, {&rr, 1}, Dtype::f16);
                     const std::map<std::string, size_t> l = rocm_take_launches(g);
+                    const std::map<std::string, size_t> took_by = g.take_kernel_paths().took;
+                    if (set && took_by.count("prompt_tile:6")) ruled += took_by.at("prompt_tile:6");
                     g.generic_kernels(false);
                     return std::make_pair(read(g, *yb, s.nout * rows), l);
                 };
@@ -2096,9 +2101,9 @@ void mat_tile(Backend& g) {
                 const auto [got, tl] = run(true);
                 require(!has(gl, "llmx_q4_k_tile16_mat"), cell + ": the generic set never runs the matrix tile");
                 require(std::memcmp(base.data(), got.data(), base.size() * 4) == 0, cell + ": the matrix tile gives the generic tile's bits");
-                if (gfx12 && generic_tile(gl)) {
+                if (mat_live && generic_tile(gl)) {
                     require(has(tl, "llmx_q4_k_tile16_mat") && !generic_tile(tl), cell + ": the default takes the matrix tile in place of the generic tile");
-                    took += has(tl, "llmx_q4_k_tile16_mat");
+                    took += ruled;
                     split += has(tl, "llmx_tile_reduce");
                 } else require(!has(tl, "llmx_q4_k_tile16_mat"), cell + ": a call the generic tile does not run, or a device without the kernel, never runs the matrix tile");
             }
@@ -2115,11 +2120,14 @@ void mat_tile(Backend& g) {
             const std::shared_ptr<Buffer> yb[3] = {g.alloc(nouts[0] * rows * 4), g.alloc(nouts[1] * rows * 4), g.alloc(nouts[2] * rows * 4)};
             const RowRun rr{rows, rows};
             const std::string cell = "three projections rows " + std::to_string(rows);
+            size_t ruled = 0;
             const auto run = [&](bool set) {
                 g.generic_kernels(!set);
-                rocm_take_launches(g);
+                rocm_take_launches(g), (void)g.take_kernel_paths();
                 g.matmul_group({{{type, {wb[0].get(), 0}}, {yb[0].get(), 0}, nouts[0]}, {{type, {wb[1].get(), 0}}, {yb[1].get(), 0}, nouts[1]}, {{type, {wb[2].get(), 0}}, {yb[2].get(), 0}, nouts[2]}}, {xb.get(), 0}, nin, rows, {&rr, 1}, Dtype::f16);
                 const std::map<std::string, size_t> l = rocm_take_launches(g);
+                const std::map<std::string, size_t> took_by = g.take_kernel_paths().took;
+                if (set && took_by.count("prompt_tile:6")) ruled += took_by.at("prompt_tile:6");
                 g.generic_kernels(false);
                 std::vector<float> all = read(g, *yb[0], nouts[0] * rows);
                 for (int i : {1, 2}) {
@@ -2131,14 +2139,14 @@ void mat_tile(Backend& g) {
             const auto [base, gl] = run(false);
             const auto [got, tl] = run(true);
             require(std::memcmp(base.data(), got.data(), base.size() * 4) == 0, cell + ": the matrix tile gives the generic tile's bits");
-            if (gfx12 && generic_tile(gl)) {
+            if (mat_live && generic_tile(gl)) {
                 require(has(tl, "llmx_q4_k_tile16_mat") && !generic_tile(tl), cell + ": the default takes the matrix tile for a group");
-                took += has(tl, "llmx_q4_k_tile16_mat");
+                took += ruled;
                 split += has(tl, "llmx_tile_reduce");
             }
         }
     }
-    if (gfx12) require(took > 0 && split > 0, "the matrix tile ran whole and split calls: " + std::to_string(took) + " calls, " + std::to_string(split) + " split");
+    if (mat_live) require(took > 0 && split > 0, "the matrix tile's row, prompt_tile:6, took whole and split calls: " + std::to_string(took) + " calls, " + std::to_string(split) + " split");
     std::cout << "mat_tile: " << took << " matrix-tile calls, " << split << " split\n";
 }
 
@@ -4377,11 +4385,8 @@ std::string tile256_halves(Backend& g) {
     return hand ? "llmx_attention_tile256_gfx906" : "llmx_attention_tile256_h";
 }
 
-// Every row of the plan that keeps the generic path's bits, from the plan's own tables: on gfx906 each of them and each kernel it launches must run.
-void plan_twin_rows(Backend& g) {
-    const bool every = tile_built && g.identity().find(" gfx906") != std::string::npos && rocm_caps(g).subgroup_size == 64;
-    plan_twins::check(g, {rocm_row_at, rocm_take_launches, rocm_caps(g), rocm_profile(g)}, every, require);
-}
+// Every row of the plan that keeps the generic path's bits, from the plan's own tables: each row live on the device runs with each kernel it launches, and no other row's kernels launch.
+void plan_twin_rows(Backend& g) { plan_twins::check(g, {rocm_row_at, rocm_kernel_name, rocm_take_launches, rocm_caps(g), rocm_profile(g)}, require); }
 
 // A stream on one compute unit, so a grid wider than the blocks one unit holds is never resident at once.
 hipError_t one_unit_stream(hipStream_t* s, unsigned) {

@@ -25,6 +25,8 @@ std::map<std::string, size_t> cuda_take_launches(Backend& backend);
 gpu_plan::Choice cuda_row_of(gpu_plan::Op op, const gpu_plan::Call& call);
 // Row `rule` of an op's table (GpuBackend::row_at), or null past its last row, for the tests.
 const gpu_plan::Row* cuda_row_at(gpu_plan::Op op, uint8_t rule);
+// The name of a kernel a plan row names, its id plus one (GpuBackend::kernel_name), or null for 0, for the tests.
+const char* cuda_kernel_name(uint16_t kernel);
 
 // Limits the routed tile builds a CUDA backend's calls may take to those whose name holds `build`, or lifts the limit when it is empty: the routed builds' witness.
 void cuda_route_only(Backend& backend, std::string build);

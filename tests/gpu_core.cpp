@@ -2,6 +2,7 @@
 #include "backends/gpu/backend_core.hpp"
 #include "model/arch/qwen4exp.hpp"
 #include "model/layer_split.hpp"
+#include "twin_checks.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -884,6 +885,8 @@ int main(int argc, char** argv) {
         host_ring_checks(require);
         return failures ? 1 : 0;
     }
+    // The plan's fast paths hold their boxes to the edge, asked of the core's own tables with no device (twin_checks.hpp, fast_paths).
+    require(twin_checks::plan_edges(GpuBackend<FakeApi>::row_of, GpuBackend<FakeApi>::row_at, require) > 0, "the plan's fast paths hold their boxes to the edge");
     // A held launch's argument bytes are the same whatever memory the Args was made in, the gaps alignment leaves included, since a run's key is those bytes (Runs).
     {
         alignas(Args) unsigned char m0[sizeof(Args)], m1[sizeof(Args)];

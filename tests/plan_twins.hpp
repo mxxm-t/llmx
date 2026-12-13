@@ -37,9 +37,10 @@ using twin_checks::read;
 using Floats = std::vector<float>;
 using Bytes = std::vector<uint8_t>;
 
-// What a GPU backend's test gives beside its backend, whose kernel plan record it reads through Backend::take_kernel_paths: the plan's rows, the kernels that ran since they were last asked, and the device's numbers.
+// What a GPU backend's test gives beside its backend, whose plan record it reads through take_kernel_paths: the plan's rows, a row's kernel names, the kernels run since last asked, and the device's numbers.
 struct Hooks {
     const gpu_plan::Row* (*row)(Op, uint8_t);
+    const char* (*kernel)(uint16_t);
     std::map<std::string, size_t> (*launches)(Backend&);
     backend::DeviceCaps caps;
     backend::DeviceProfile profile;
@@ -225,11 +226,25 @@ inline Floats run(Backend& g, Op op, const Call& c, const Hooks& h) {
     }
 }
 
-// Holds each row of the family's bits to its twin; `every` requires each of them and each kernel it launches to have run, and elsewhere the rows that did not are printed.
-inline void check(Backend& g, const Hooks& h, bool every, const twin_checks::Require& require) {
-    size_t rows = 0, ran = 0, calls = 0, others = 0;
+// The row of an op's table the plan picks for a call under a backend's live rows, as gpu_plan::plan asks it, or 0xff for the family.
+inline uint8_t pick(const Hooks& h, Op op, const std::set<std::string>& live, const Call& c) {
+    for (uint8_t i = 0; i < gpu_plan::kRuleRows; ++i) {
+        const gpu_plan::Row* r = h.row(op, i);
+        if (!r) break;
+        if (live.count(twin_checks::rule_id(op, i)) && gpu_plan::holds(*r, c)) return i;
+    }
+    return 0xff;
+}
+
+// Holds each row of the family's bits to its twin under the record's live rows: a live row runs each of its own kernels where the plan picks it for an inside call, and a row not live launches none of them.
+// A live row an earlier live row takes every inside call of is printed as shadowed, and the earlier row must take those calls.
+inline void check(Backend& g, const Hooks& h, const twin_checks::Require& require) {
+    size_t rows = 0, ran = 0, calls = 0, formless = 0, others = 0;
     std::set<std::string> kernels;
-    std::string idle;
+    std::string idle, shadowed;
+    g.generic_kernels(false);
+    std::set<std::string> live;
+    for (const std::string& r : g.take_kernel_paths().live) live.insert(r);
     g.set_run_dtype(Dtype::int8, true);
     for (const twin_checks::FastPath& f : twin_checks::fast_paths()) {
         const std::string id = twin_checks::rule_id(f.op, f.rule);
@@ -241,47 +256,78 @@ inline void check(Backend& g, const Hooks& h, bool every, const twin_checks::Req
             continue;
         }
         ++rows;
-        // A row for another wave width is never live here, so `every` does not ask for it.
-        const bool must = every && !((row->needs & gpu_plan::kWave32) && h.caps.subgroup_size != 32);
-        std::set<std::string> own, generic_ran;
+        // The row's own kernels by name, those it launches under its choice and its build where the backend has it.
+        std::set<std::string> named;
+        for (int i = 0; i < row->own && i < 8; ++i)
+            if (const char* k = h.kernel(row->need_kernels[i])) named.insert(k);
+        if (const char* k = h.kernel(row->built)) named.insert(k);
+        const bool is_live = live.count(id) != 0;
+        // A live row the plan picks for none of its inside calls is shadowed by the earlier live row it picks first.
+        bool picked = false;
+        std::string by;
+        for (const Call& c : f.inside) {
+            const uint8_t p = pick(h, f.op, live, c);
+            picked = picked || p == f.rule;
+            if (p != f.rule && p != 0xff && by.empty()) by = twin_checks::rule_id(f.op, p);
+        }
+        const bool shadow = is_live && !picked && !by.empty(), must = is_live && !shadow;
+        std::set<std::string> own;
+        size_t run_here = 0, formless_here = 0;   // the inside calls the plan picks the row for that ran here, and the calls without a real form
         for (const Call& c : f.inside) {
             const std::string at = id + " at " + std::to_string(c.rows) + " x " + std::to_string(c.nin) + " -> " + std::to_string(c.nout) + ", " + std::to_string(c.cols) + " columns";
-            const auto arm = [&](bool generic, backend::KernelPaths& record) {
+            const uint8_t p = pick(h, f.op, live, c);
+            const auto arm = [&](bool generic, backend::KernelPaths& record, std::map<std::string, size_t>& launched) {
                 g.generic_kernels(generic);
                 (void)g.take_kernel_paths(), (void)h.launches(g);
                 const Floats v = run(g, f.op, c, h);
                 record = g.take_kernel_paths();
+                launched = h.launches(g);
                 return v;
             };
             backend::KernelPaths record[2];
-            const Floats fast = arm(false, record[0]);
-            if (fast.empty()) continue;
-            const Floats twin = arm(true, record[1]);
-            for (const auto& [k, n] : h.launches(g)) generic_ran.insert(k);
+            std::map<std::string, size_t> launched[2];
+            const Floats fast = arm(false, record[0], launched[0]);
+            if (fast.empty()) {
+                ++formless_here;
+                continue;
+            }
+            const Floats twin = arm(true, record[1], launched[1]);
             ++calls;
-            for (const auto& [p, n] : record[0].launches)
-                if (n && p.rfind(id + " ", 0) == 0) own.insert(p.substr(id.size() + 1));
-            require(!must || record[0].took.count(id), at + ": the row takes the call by default");
+            run_here += p == f.rule;
+            std::set<std::string> under_rows;   // the kernels the default arm launched under some row
+            for (const auto& [l, n] : record[0].launches) {
+                const size_t space = l.find(' ');
+                if (n && space != std::string::npos) under_rows.insert(l.substr(space + 1));
+                if (n && l.rfind(id + " ", 0) == 0) own.insert(l.substr(id.size() + 1));
+            }
+            if (is_live && p == f.rule) require(record[0].took.count(id) != 0, at + ": the row takes the call by default");
+            if (is_live && p != f.rule && p != 0xff) require(record[0].took.count(twin_checks::rule_id(f.op, p)) != 0, at + ": the row shadowing it, " + twin_checks::rule_id(f.op, p) + ", takes the call by default");
+            if (!is_live) {
+                require(!record[0].took.count(id), at + ": a row not live here takes no call");
+                for (const std::string& k : named) require(!launched[0].count(k) || under_rows.count(k), at + ": a row not live here launches none of its kernels by default, not " + k);
+            }
             require(record[1].live.empty() && record[1].took.empty(), at + ": no row is live or takes a call under the generic switch");
-            for (const auto& [p, n] : record[1].launches) require(false, at + ": no launch records a row under the generic switch, not " + p);
+            for (const auto& [l, n] : record[1].launches) require(false, at + ": no launch records a row under the generic switch, not " + l);
+            for (const std::string& k : named) require(!launched[1].count(k), at + ": the generic switch launches none of the row's kernels, not " + k);
             size_t first = 0;
             while (first < fast.size() && first < twin.size() && std::memcmp(&fast[first], &twin[first], 4) == 0) ++first;
             require(first == fast.size() && first == twin.size(), at + ": the row gives its twin's bits; value " + std::to_string(first) + " of " + std::to_string(fast.size()) + " differs first");
         }
-        for (const std::string& k : own) require(!generic_ran.count(k), id + ": the generic switch launches " + k + ", so the row's twin is itself");
-        size_t wanted = row->built != 0;
-        for (int i = 0; i < row->own && i < 8; ++i) wanted += row->need_kernels[i] != 0;
+        formless += formless_here;
         std::string names;
         for (const std::string& k : own) names += " " + k;
-        require(!must || own.size() == wanted, id + " launches each of its " + std::to_string(wanted) + " kernels, ran" + names);
+        require(!must || run_here > 0, id + " is live, so an inside call the plan picks it for runs here: " + std::to_string(formless_here) + " of " + std::to_string(f.inside.size()) + " without a real form");
+        require(!must || run_here == 0 || own == named, id + " launches each of its " + std::to_string(named.size()) + " kernels, ran" + names);
         if (own.empty()) idle += " " + id;
         else ++ran;
-        std::printf("plan twin %s:%s\n", id.c_str(), names.empty() ? " not run here" : names.c_str());
+        if (shadow) shadowed += " " + id;
+        const std::string state = !is_live ? " not live here" : shadow ? " shadowed by " + by : names.empty() ? " live, ran none of its kernels" : names;
+        std::printf("plan twin %s:%s%s\n", id.c_str(), state.c_str(), formless_here ? (", " + std::to_string(formless_here) + " of " + std::to_string(f.inside.size()) + " calls without a real form").c_str() : "");
         kernels.insert(own.begin(), own.end());
     }
     g.generic_kernels(false);
     g.set_run_dtype(Dtype::f16, true);
-    std::printf("plan twins: %zu of the %zu rows of the family's bits ran, %zu kernels, over %zu calls, each held to the generic path's bits; %zu rows of another order have their own budgets%s%s\n", ran, rows, kernels.size(), calls, others,
-                idle.empty() ? "" : "; not run here:", idle.c_str());
+    std::printf("plan twins: %zu of the %zu rows of the family's bits ran, %zu live here, %zu kernels, over %zu calls, with %zu more without a real form, each held to the generic path's bits; %zu rows of another order have their own budgets%s%s%s%s\n", ran, rows, live.size(), kernels.size(), calls, formless, others,
+                idle.empty() ? "" : "; not run here:", idle.c_str(), shadowed.empty() ? "" : "; shadowed:", shadowed.c_str());
 }
 }  // namespace plan_twins

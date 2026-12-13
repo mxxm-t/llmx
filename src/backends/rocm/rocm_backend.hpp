@@ -27,6 +27,8 @@ std::map<std::string, unsigned> rocm_take_grids(Backend& backend);
 gpu_plan::Choice rocm_row_of(gpu_plan::Op op, const gpu_plan::Call& call);
 // Row `rule` of an op's table (GpuBackend::row_at), or null past its last row, for the tests.
 const gpu_plan::Row* rocm_row_at(gpu_plan::Op op, uint8_t rule);
+// The name of a kernel a plan row names, its id plus one (GpuBackend::kernel_name), or null for 0, for the tests.
+const char* rocm_kernel_name(uint16_t kernel);
 
 // A ROCm backend's routed tile calls launch only the builds whose kernel name holds `build`, every build again once it is empty: the witness of which build computes a group.
 void rocm_route_only(Backend& backend, std::string build);

@@ -873,6 +873,8 @@ public:
     }
     // Row `rule` of an op's table, or null past its last row: the row a launch recorded under that rule id, whose tier and kernels the tests read.
     static const gpu_plan::Row* row_at(gpu_plan::Op op, uint8_t rule) { return rule < gpu_plan::kRuleRows ? rule_row((size_t)op * gpu_plan::kRuleRows + rule) : nullptr; }
+    // The name of a kernel a row names, its id plus one as need_kernels and built hold it, or null for 0: the name the plan twin holds the generic arm to.
+    static const char* kernel_name(uint16_t k) { return k && k <= kKernels ? kKernelNames[k - 1] : nullptr; }
 private:
     Dtype run_dtype_ = Dtype::f16;   // set_run_dtype's, which repack_layout reads
     bool copies_ = true;

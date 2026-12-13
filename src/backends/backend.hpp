@@ -8,6 +8,7 @@
 #include <functional>
 #include <initializer_list>
 #include <limits>
+#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -115,6 +116,11 @@ public:
     }
 private:
     uint32_t bits_ = 0;
+};
+// A GPU backend's kernel plan record since the last reading (docs/CLI.md, matrix-paths): its live rows as "op:rule", the calls each row took, each row's launches as "op:rule kernel", and the fallbacks no row chose by kind.
+struct KernelPaths {
+    std::vector<std::string> live;
+    std::map<std::string, size_t> took, launches, fallbacks;
 };
 inline const char* dtype_name(Dtype dtype) {
     switch (dtype) {
@@ -990,6 +996,8 @@ public:
     virtual void generic_kernels(bool on) { (void)on; }
     // Whether a device may run reordered prompt tiles and attention lanes with their own frozen HF budget (--numerics relaxed); default exact keeps the exact sum order.
     virtual void relaxed_numerics(bool on) { (void)on; }
+    // The kernel plan's record since the last reading, which clears it; empty on a backend without a plan.
+    virtual KernelPaths take_kernel_paths() { return {}; }
 
     // The generated tokens a decode pass's products read each weight once for, past which another row costs a weight read of its own: what drafts ride on beside other requests' rows (docs/SPECULATIVE.md, section 3).
     virtual size_t decode_columns() const { return 1; }

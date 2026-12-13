@@ -31,6 +31,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - The new [console layout](docs/CLI.md#interactive-console-output) groups results in tables. Scripts keep the same redirected output.
 - Model loading and `pull` show live progress. Verbose output lists kernel paths ([console](docs/CLI.md#interactive-console-output)).
 - GPU MoE grouping caches `moe_tab_` across routed calls on unchanged ids and uses wave-ballot placement in `llmx_moe_group` ([GPU](docs/src/backends-gpu.md)).
+- The `matrix-paths` line names each ROCm and CUDA device's kernel plan rows, their launches and fallbacks ([CLI](docs/CLI.md#precision)).
 - Qwen4-35B-A3B Q8_0 serves 4 and 8 requests about 2% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - Qwen4-35B-A3B Q8_0 decodes 8 sequences of 4k to 8k tokens about 11% faster on two MI50s ([GPU backend](docs/src/backends-gpu.md)).
 - `serve` on one device starts short prompts about 3 s sooner, and 4 running replies slow by 2% ([service rule](docs/SERVER.md#the-service-rule)).

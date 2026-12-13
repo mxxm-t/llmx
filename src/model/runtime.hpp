@@ -1345,6 +1345,12 @@ public:
         for (auto& device : devices_) paths.push_back(device->matrix_paths.take());
         return paths;
     }
+    // Consume each device's kernel plan record in placement order; the record is the backend's, so it counts a drafter's work on the same device too.
+    std::vector<backend::KernelPaths> take_kernel_paths() {
+        std::vector<backend::KernelPaths> paths;
+        for (auto& device : devices_) paths.push_back(device->b->take_kernel_paths());
+        return paths;
+    }
 
     // Each tensor group's count of sums by route (Collective::report), for --verbose.
     std::vector<std::string> sum_reports() const {

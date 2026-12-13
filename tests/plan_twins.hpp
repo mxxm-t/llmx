@@ -1,6 +1,6 @@
 #pragma once
 // The bit twin of the kernel plan (src/backends/gpu/kernel_plan.hpp): every row of the family's bits runs its listed calls (twin_checks.hpp, fast_paths) by default and under the generic switch, and both give the same bits.
-// A row counts only where the record names it and every kernel it launches (take_paths) and the generic arm launches none of them (take_launches), so a call that missed its kernel and a kernel picked beside the plan both fail here.
+// A row counts only where the record (take_kernel_paths) names it and every kernel it launches and the generic arm launches none of them, so a call that missed its kernel and a kernel picked beside the plan both fail here.
 #include "attention_tiles.hpp"
 #include "backends/backend.hpp"
 #include "backends/gpu/kernel_plan.hpp"
@@ -37,11 +37,9 @@ using twin_checks::read;
 using Floats = std::vector<float>;
 using Bytes = std::vector<uint8_t>;
 
-// What a GPU backend's test gives beside its backend: the plan's rows, the rows, the paths and the kernels that ran since they were last asked, and the device's numbers.
+// What a GPU backend's test gives beside its backend, whose kernel plan record it reads through Backend::take_kernel_paths: the plan's rows, the kernels that ran since they were last asked, and the device's numbers.
 struct Hooks {
     const gpu_plan::Row* (*row)(Op, uint8_t);
-    std::map<std::string, size_t> (*rules)(Backend&);
-    std::map<std::string, size_t> (*paths)(Backend&);
     std::map<std::string, size_t> (*launches)(Backend&);
     backend::DeviceCaps caps;
     backend::DeviceProfile profile;
@@ -248,24 +246,24 @@ inline void check(Backend& g, const Hooks& h, bool every, const twin_checks::Req
         std::set<std::string> own, generic_ran;
         for (const Call& c : f.inside) {
             const std::string at = id + " at " + std::to_string(c.rows) + " x " + std::to_string(c.nin) + " -> " + std::to_string(c.nout) + ", " + std::to_string(c.cols) + " columns";
-            const auto arm = [&](bool generic, std::map<std::string, size_t>& rules, std::map<std::string, size_t>& paths) {
+            const auto arm = [&](bool generic, backend::KernelPaths& record) {
                 g.generic_kernels(generic);
-                (void)h.rules(g), (void)h.paths(g), (void)h.launches(g);
+                (void)g.take_kernel_paths(), (void)h.launches(g);
                 const Floats v = run(g, f.op, c, h);
-                rules = h.rules(g), paths = h.paths(g);
+                record = g.take_kernel_paths();
                 return v;
             };
-            std::map<std::string, size_t> rules[2], paths[2];
-            const Floats fast = arm(false, rules[0], paths[0]);
+            backend::KernelPaths record[2];
+            const Floats fast = arm(false, record[0]);
             if (fast.empty()) continue;
-            const Floats twin = arm(true, rules[1], paths[1]);
+            const Floats twin = arm(true, record[1]);
             for (const auto& [k, n] : h.launches(g)) generic_ran.insert(k);
             ++calls;
-            for (const auto& [p, n] : paths[0])
+            for (const auto& [p, n] : record[0].launches)
                 if (n && p.rfind(id + " ", 0) == 0) own.insert(p.substr(id.size() + 1));
-            require(!must || rules[0].count(id), at + ": the row takes the call by default");
-            require(rules[1].empty(), at + ": no row takes a call under the generic switch");
-            for (const auto& [p, n] : paths[1]) require(p.rfind("fallback ", 0) == 0, at + ": no launch records a row under the generic switch, not " + p);
+            require(!must || record[0].took.count(id), at + ": the row takes the call by default");
+            require(record[1].live.empty() && record[1].took.empty(), at + ": no row is live or takes a call under the generic switch");
+            for (const auto& [p, n] : record[1].launches) require(false, at + ": no launch records a row under the generic switch, not " + p);
             size_t first = 0;
             while (first < fast.size() && first < twin.size() && std::memcmp(&fast[first], &twin[first], 4) == 0) ++first;
             require(first == fast.size() && first == twin.size(), at + ": the row gives its twin's bits; value " + std::to_string(first) + " of " + std::to_string(fast.size()) + " differs first");

@@ -5290,27 +5290,25 @@ public:
         std::fill(std::begin(grids_), std::end(grids_), 0u);
         return m;
     }
-    // The plan's rows that took a call since the last reading, by rule id, and their counts.
-    std::map<std::string, size_t> take_rules() {
-        std::map<std::string, size_t> m;
+    // The kernel plan's record since the last reading (Backend::take_kernel_paths): the live rows, the calls each row took, each row's launches by kernel ("hyper_mix:1 llmx_hc_mix_q8c") and each kind of fallback ("hc_grid").
+    backend::KernelPaths take_kernel_paths() override {
+        backend::KernelPaths p;
+        const auto rule = [](size_t op, size_t i) { return std::string(gpu_plan::kOpNames[op]) + ":" + std::to_string(i); };
         for (size_t op = 0; op < (size_t)gpu_plan::Op::kOps; ++op)
-            for (size_t i = 0; i < gpu_plan::kRuleRows; ++i)
-                if (ruled_[op][i]) m[std::string(gpu_plan::kOpNames[op]) + ":" + std::to_string(i)] = ruled_[op][i], ruled_[op][i] = 0;
-        return m;
-    }
-    // The paths that ran since the last reading: each row's launches by rule id and kernel ("hyper_mix:1 llmx_hc_mix_q8c"), and each kind of fallback ("fallback hc_grid").
-    std::map<std::string, size_t> take_paths() {
-        std::map<std::string, size_t> m;
+            for (size_t i = 0; i < gpu_plan::kRuleRows; ++i) {
+                if (live_[op] >> i & 1) p.live.push_back(rule(op, i));
+                if (ruled_[op][i]) p.took[rule(op, i)] = ruled_[op][i], ruled_[op][i] = 0;
+            }
         for (size_t id = 0; id < std::size(row_launches_); ++id)
             for (size_t at = 0; at < 9; ++at) {
                 if (!row_launches_[id][at]) continue;
                 const gpu_plan::Row& r = *rule_row(id);
-                m[std::string(gpu_plan::kOpNames[id / gpu_plan::kRuleRows]) + ":" + std::to_string(id % gpu_plan::kRuleRows) + " " + kKernelNames[(at < 8 ? r.need_kernels[at] : r.built) - 1]] = row_launches_[id][at];
+                p.launches[rule(id / gpu_plan::kRuleRows, id % gpu_plan::kRuleRows) + " " + kKernelNames[(at < 8 ? r.need_kernels[at] : r.built) - 1]] = row_launches_[id][at];
                 row_launches_[id][at] = 0;
             }
         for (size_t f = 0; f < std::size(fell_); ++f)
-            if (fell_[f]) m[std::string("fallback ") + kFallbackNames[f]] = fell_[f], fell_[f] = 0;
-        return m;
+            if (fell_[f]) p.fallbacks[kFallbackNames[f]] = fell_[f], fell_[f] = 0;
+        return p;
     }
     std::pair<size_t, size_t> take_runs() override {
         const std::pair<size_t, size_t> r{run_launches_, run_builds_};
@@ -7413,7 +7411,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         ++ruled_[(size_t)op][ch.rule];
         return {ch, (uint8_t)((size_t)op * gpu_plan::kRuleRows + ch.rule + 1)};
     }
-    // The kinds of fallback no plan row chose, where a set or fused op that would take a call cannot; each kind's first says its line once, naming the set or op, the tensor type and the reason, and take_paths counts every one.
+    // The kinds of fallback no plan row chose, where a set or fused op that would take a call cannot; each kind's first says its line once, naming the set or op, the tensor type and the reason, and take_kernel_paths counts every one.
     enum class Fallback : uint8_t { set_row_major, set_wide, hc_grid, repack_memory, copy_memory, kKinds };
     static constexpr const char* kFallbackNames[] = {"set_row_major", "set_wide", "hc_grid", "repack_memory", "copy_memory"};
     static_assert(std::size(kFallbackNames) == (size_t)Fallback::kKinds);
@@ -7422,7 +7420,7 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
         said_ |= 1u << (unsigned)f;
         ++fell_[(size_t)f];
     }
-    // Each rule id's row, less one, for rule_of and take_paths.
+    // Each rule id's row, less one, for rule_of and take_kernel_paths.
     static const gpu_plan::Row* rule_row(size_t id) {
         static const auto rows = [] {
             std::array<const gpu_plan::Row*, (size_t)gpu_plan::Op::kOps * gpu_plan::kRuleRows> w{};
@@ -8418,12 +8416,12 @@ kHalf8x1, kHalf8x1p, kHalf8x1r2, kHalf8x1s1, kHalf8x1r2s1, kHalf8x1r2s4, kHalf8x
     typename Api::Module module_ = nullptr, int16_module_ = nullptr, dot_module_ = nullptr, tile_module_ = nullptr, set_module_ = nullptr;
     bool generic_ = false;   // --kernels generic: no row of the plan is live, so every op runs its type family on the file's rows
     uint64_t live_[(size_t)gpu_plan::Op::kOps] = {};  // each op's live rows, a bit a row (plan_rows)
-    mutable size_t ruled_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {};  // the calls each row took since take_rules last read them
+    mutable size_t ruled_[(size_t)gpu_plan::Op::kOps][gpu_plan::kRuleRows] = {};  // the calls each row took since take_kernel_paths last read them
     uint32_t reads_layout_ = 0;  // the layouts live rows outside the repack table read, a bit a layout id (plan_rows)
-    size_t row_launches_[(size_t)gpu_plan::Op::kOps * gpu_plan::kRuleRows][9] = {};  // the launches each row took since take_paths last read them, by the kernel's place among its own (gpu_plan::launches)
+    size_t row_launches_[(size_t)gpu_plan::Op::kOps * gpu_plan::kRuleRows][9] = {};  // the launches each row took since take_kernel_paths last read them, by the kernel's place among its own (gpu_plan::launches)
     bool relaxed_ = false;   // --numerics relaxed: the plan's rows of another order are live (kLaneRows, kStandInRows)
     unsigned said_ = 0;  // the fallback kinds already said, a bit each (fell_back)
-    size_t fell_[(size_t)Fallback::kKinds] = {};  // the fallbacks of each kind since take_paths last read them
+    size_t fell_[(size_t)Fallback::kKinds] = {};  // the fallbacks of each kind since take_kernel_paths last read them
     BufferPtr parts_;  // attention's chunk partials, grown as calls need
     BufferPtr sparse_;  // sparse attention's scratch rows, grown as calls need
     std::vector<size_t> sparse_named_;   // each layer's rows named by its last sparse attention

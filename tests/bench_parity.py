@@ -1,4 +1,5 @@
 """bench --model --file times generate's path: its last tg round gives the ids, the prompt's slices, the passes run ahead and the matrix paths that generate gives on the same text.
+The kernel plan's record is compared by its live rows, since bench's rounds take and launch the rows more often than generate's one run.
 With --drafter lookup the depth a draft takes is priced on wall time, so there only the ids and the tally line are compared."""
 import os
 import re
@@ -9,7 +10,7 @@ import f32
 
 TEXT = "abcdefg"
 N = 6
-STRICT = (r"^ids:.*$", r"^prefill: \d+ slices$", r"^ahead: .*$", r"^matrix-paths: .*$")
+STRICT = (r"^ids:.*$", r"^prefill: \d+ slices$", r"^ahead: .*$")
 DRAFTED = (r"^ids:.*$",)
 
 
@@ -18,6 +19,12 @@ def lines(args):
     out = (p.stdout + p.stderr).decode("utf-8", "replace").replace("\r\n", "\n")
     assert p.returncode == 0, "%s failed: %s" % (" ".join(args[:2]), out)
     return out
+
+
+def paths(out):
+    """The matrix-paths record with each device's kernel plan record cut to its live rows."""
+    record = common.matrix_paths(out)
+    return record["dtype"], record["devices"], [device["live"] for device in record.get("kernels", [])]
 
 
 def compare(model, text, drafter, seqs=1):
@@ -33,6 +40,8 @@ def compare(model, text, drafter, seqs=1):
         g, b = re.findall(pattern, gen, re.M), re.findall(pattern, bench, re.M)
         assert len(g) == 1 and g == b, "bench%s%s gives %r where generate gives %r (%s)" % (
             " --seqs " + str(seqs) if seqs > 1 else "", " --drafter " + drafter if drafter else "", b, g, pattern)
+    if patterns is STRICT:
+        assert paths(gen) == paths(bench), "bench's matrix paths %r differ from generate's %r" % (paths(bench), paths(gen))
     ids = re.findall(r"^ids:(.*)$", gen, re.M)[0].split(",")
     assert len(ids) == N, "generate gave %d ids, not %d: %s" % (len(ids), N, gen)
     if drafter:

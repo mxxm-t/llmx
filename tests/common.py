@@ -707,11 +707,11 @@ def ppl_command(model, path, case, mode, ubatch=None):
 
 
 def matrix_paths(stderr):
-    """Exactly one completed CLI diagnostic witness, its effective dtype and each device's dispatched matrix paths."""
+    """Exactly one completed CLI diagnostic witness, its effective dtype and each device's dispatched matrix paths, and each device's kernel plan record where the line carries it (a run before the record has none)."""
     records = [line[len("matrix-paths: "):] for line in stderr.splitlines() if line.startswith("matrix-paths: ")]
     assert len(records) == 1, "missing or repeated matrix-path witness"
     record = json.loads(records[0])
-    assert isinstance(record, dict) and set(record) == {"dtype", "devices"}, "malformed matrix-path record"
+    assert isinstance(record, dict) and set(record) - {"kernels"} == {"dtype", "devices"}, "malformed matrix-path record"
     return record
 
 

@@ -535,9 +535,9 @@ void tile_checks(Backend& g) {
     g.relaxed_numerics(true);
     for (const size_t n : {rows - 1, rows}) {
         if (n < 2) continue;
-        rocm_take_launches(g), rocm_take_rules(g);
+        rocm_take_launches(g), g.take_kernel_paths();
         g.matmul(wt, {xb.get(), 0}, {yb.get(), 0}, nin, nout, n, {}, Dtype::f16);
-        const std::map<std::string, size_t> rules = rocm_take_rules(g);
+        const std::map<std::string, size_t> rules = g.take_kernel_paths().took;
         require((rules.count("prompt_stand_in:0") ? rules.at("prompt_stand_in:0") : 0u) == (n >= keep ? 1u : 0u), "a BF16 call of " + std::to_string(n) + " rows counts the plan's stand-in row once where it launches the wide tile");
         require(rocm_take_launches(g).count("llmx_bf16_tile_wide") == (n >= keep ? 1u : 0u), "a BF16 call of " + std::to_string(n) + " rows takes the wide tile under relaxed numerics from stand_in_rows_from " + std::to_string(keep));
     }
@@ -963,12 +963,12 @@ void q4k_repack_in_place(Backend& g) {
     auto pg = g.alloc(wg.size());
     g.write(*pg, 0, wg.data(), wg.size());
     const WeightView gate{quant::GGML_TYPE_Q4_K, {pg.get(), 0}};
-    (void)rocm_take_rules(g);
-    (void)rocm_take_paths(g);
+    (void)g.take_kernel_paths();
     g.repack_matrix(gate, nin, ng);
     g.sync();
-    require(rocm_take_rules(g) == std::map<std::string, size_t>{{"repack:0", 1}}, "the repack table's lt8 row, repack:0, takes the marked Q4_K matrix once");
-    require(rocm_take_paths(g) == std::map<std::string, size_t>{{"repack:0 llmx_q4_k_tile8_pack", 1}}, "the lt8 pack's one launch records the row that picked it, repack:0");
+    const backend::KernelPaths packed = g.take_kernel_paths();
+    require(packed.took == std::map<std::string, size_t>{{"repack:0", 1}}, "the repack table's lt8 row, repack:0, takes the marked Q4_K matrix once");
+    require(packed.launches == std::map<std::string, size_t>{{"repack:0 llmx_q4_k_tile8_pack", 1}} && packed.fallbacks.empty(), "the lt8 pack's one launch records the row that picked it, repack:0");
     const std::optional<size_t> after = g.memory_available();
     require(pg->size() == lt8, "the repacked buffer holds the lt8 records, 148 bytes a row's superblock");
     if (before && after) {
@@ -991,14 +991,14 @@ void q4k_repack_in_place(Backend& g) {
         for (int arm = 0; arm < 2; ++arm) {
             y[arm][0] = g.alloc(ng * c.rows * 4), y[arm][1] = g.alloc(nb * c.rows * 4), y[arm][2] = g.alloc(nb * c.rows * 4);
             g.generic_kernels(arm != 0);
-            (void)rocm_take_rules(g);
-            (void)rocm_take_paths(g);
+            (void)g.take_kernel_paths();
             const BufferPtr& wgate = arm == 0 ? pg : rg;
             g.matmul_group({Projection{{quant::GGML_TYPE_Q4_K, {wgate.get(), 0}}, {y[arm][0].get(), 0}, ng}, Projection{{quant::GGML_TYPE_Q4_K, {(arm == 0 ? pb : rb).get(), 0}}, {y[arm][1].get(), 0}, nb}},
                            X, nin, c.rows, runs, Dtype::int8);
             g.matmul({quant::GGML_TYPE_F32, {(arm == 0 ? pa : ra).get(), 0}}, X, {y[arm][2].get(), 0}, nin, nb, c.rows, runs, Dtype::int8);
-            if (arm) require(rocm_take_rules(g).empty(), name + ": no plan row takes a call under the generic switch");
-            if (arm) require(rocm_take_paths(g).empty(), name + ": no launch records a plan row under the generic switch");
+            const backend::KernelPaths record = g.take_kernel_paths();
+            if (arm) require(record.live.empty() && record.took.empty(), name + ": no plan row is live or takes a call under the generic switch");
+            if (arm) require(record.launches.empty() && record.fallbacks.empty(), name + ": no launch records a plan row under the generic switch");
         }
         const size_t n[3] = {ng, nb, nb};
         for (int i = 0; i < 3; ++i) {
@@ -1023,13 +1023,13 @@ void q4k_repack_in_place(Backend& g) {
         std::vector<float> out[2];
         for (int arm = 0; arm < 2; ++arm) {
             auto ty = g.alloc(tout * trows * 4);
-            (void)rocm_take_rules(g);
-            (void)rocm_take_paths(g);
+            (void)g.take_kernel_paths();
             g.matmul({quant::GGML_TYPE_Q4_K, {(arm == 0 ? pt : rt).get(), 0}}, {txb.get(), 0}, {ty.get(), 0}, tin, tout, trows, {trun, 1}, Dtype::int8);
-            const std::map<std::string, size_t> rules = rocm_take_rules(g);
+            const backend::KernelPaths record = g.take_kernel_paths();
+            const std::map<std::string, size_t>& rules = record.took;
             const char* const id = arm == 0 ? "prompt_tile:4" : "prompt_tile:0";
             const std::string tile = std::string(id) + (arm == 0 ? " llmx_q4_kt_tile8_gfx906" : " llmx_q4_k_tile8_gfx906");
-            require(rocm_take_paths(g) == std::map<std::string, size_t>{{tile, 1}}, "the set tile's one launch records the row that picked it, " + tile);
+            require(record.launches == std::map<std::string, size_t>{{tile, 1}} && record.fallbacks.empty(), "the set tile's one launch records the row that picked it, " + tile);
             std::string got;
             for (const auto& [rule, n] : rules) got += " " + rule + " x" + std::to_string(n);
             require(rules == std::map<std::string, size_t>{{id, 1}}, std::string("256 prompt rows of ") + (arm == 0 ? "lt8 records" : "file rows") + " take the rule " + id + " alone, got" + (got.empty() ? " none" : got));
@@ -1972,12 +1972,13 @@ void short_q8_down(Backend& g) {
             g.generic_kernels(generic);
             auto y = g.alloc(nout * sizeof(float));
             rocm_take_launches(g);
-            (void)rocm_take_paths(g);
+            (void)g.take_kernel_paths();
             g.matmul_experts_add({quant::GGML_TYPE_Q8_0, {w.get(), 0}}, {x.get(), 0}, {y.get(), 0}, nin, nout, 1, routing, {one, 1}, Dtype::f16, z.get());
             const auto ran = rocm_take_launches(g);
             const bool halves = !generic && gfx906 && nin == 256 && nout == 2048;
-            const auto paths = rocm_take_paths(g);
-            require(halves ? paths == std::map<std::string, size_t>{{"routed_rows:0 llmx_q8_0_routed16_short", 1}} : paths.empty(),
+            const backend::KernelPaths record = g.take_kernel_paths();
+            const std::map<std::string, size_t>& paths = record.launches;
+            require(record.fallbacks.empty() && (halves ? paths == std::map<std::string, size_t>{{"routed_rows:0 llmx_q8_0_routed16_short", 1}} : paths.empty()),
                     "only the short Q8_0 down launch records its plan row");
             require(ran.count("llmx_q8_0_routed16_short") == size_t(halves) && ran.count("llmx_q8_0_routed16") == size_t(!halves),
                     "Q8_0 down dispatch at " + std::to_string(nin) + " by " + std::to_string(nout));
@@ -4088,23 +4089,23 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             g.matmul(hv, {s[0].out.get(), 0}, {s[0].y.get(), 0}, sh.dim, nout, rows, {generated, 1}, sh.dt);
             const size_t chain_fused = rocm_take_launches(g).count("llmx_hc_mix");
             if (other) (void)other->alloc(4);
-            (void)rocm_take_paths(g);
-            (void)rocm_take_rules(g);
+            (void)g.take_kernel_paths();
             g.hyper_mix({s[1].out.get(), 0}, {xb.get(), 0}, mix(s[1], 0), rows, sh.streams, sh.dim, sh.low, 1e-6f, {generated, 1}, sh.dt);
             const auto fused = rocm_take_launches(g);
-            const auto fused_paths = rocm_take_paths(g);
-            const auto fused_rules = rocm_take_rules(g);
+            const backend::KernelPaths fused_record = g.take_kernel_paths();
+            const auto& fused_paths = fused_record.launches;
+            const auto& fused_rules = fused_record.took;
             g.matmul(hv, {s[1].out.get(), 0}, {s[1].y.get(), 0}, sh.dim, nout, rows, {generated, 1}, sh.dt);
             size_t twins = 0;
             for (const auto& [k, v] : rocm_take_launches(g))
                 if (k.rfind("llmx_twin", 0) == 0) twins += v;
             // Each column alone, as a decode row.
-            (void)rocm_take_paths(g);
-            (void)rocm_take_rules(g);
+            (void)g.take_kernel_paths();
             for (size_t r = 0; r < rows; ++r) g.hyper_mix({s[2].out.get(), r * sh.dim}, {xb.get(), r * width}, mix(s[2], r), 1, sh.streams, sh.dim, sh.low, 1e-6f, {decode, 1}, sh.dt);
             const auto alone = rocm_take_launches(g);
-            const auto alone_paths = rocm_take_paths(g);
-            const auto alone_rules = rocm_take_rules(g);
+            const backend::KernelPaths alone_record = g.take_kernel_paths();
+            const auto& alone_paths = alone_record.launches;
+            const auto& alone_rules = alone_record.took;
             size_t launches = 0, wanted = 0, wide_chunks = 0, mid_chunks = 0;
             for (const auto& [k, v] : fused) launches += (k.rfind("llmx_hc_mix", 0) == 0 || k.rfind("llmx_hc_wide_", 0) == 0) ? v : 0;
             const bool q8_one = q8 && sh.streams == 4 && sh.inject && sh.dim <= 2048 && sh.low <= 256 && sh.dim / 32 <= (sh.low + 3) / 4 + 4;
@@ -4135,7 +4136,7 @@ void hyper_mix_bits(Backend& g, Backend* other = nullptr) {
             if (fuses) require(launches == wanted && mid == mid_chunks && wp == wide_chunks && wi == wide_chunks && wd == wide_chunks && wu == wide_chunks && (rows > 1 || fused.count(one)), "the hyper mix is launches of " + std::to_string(per) + " columns at most of " + eight + " / llmx_hc_wide_* and " + one + " for one, " + at);
             for (const auto& [k, v] : fused) require(!fuses || k.rfind("llmx_hc_mix", 0) == 0 || k.rfind("llmx_hc_wide_", 0) == 0, "the fused hyper mix launches " + k + ", " + at);
             require(!fuses || (alone.size() == 1 && alone.count(one) && alone.at(one) == rows), "a column alone is one llmx_hc_mix launch, " + at);
-            // The record names every launch of a hyper-connection row's kernel under the row that took the call (rocm_take_paths, rocm_take_rules): the wide builds hyper_mix:0, llmx_hc_mix_q8c hyper_mix:1 and llmx_hc_mix_q8 hyper_mix:2.
+            // The record names every launch of a hyper-connection row's kernel under the row that took the call (Backend::take_kernel_paths): the wide builds hyper_mix:0, llmx_hc_mix_q8c hyper_mix:1 and llmx_hc_mix_q8 hyper_mix:2.
             // A mix the family takes records none, though it may launch a row's kernel, and a chain's products record their own rows, which other checks hold.
             const auto recorded = [&](const std::map<std::string, size_t>& ran, const std::map<std::string, size_t>& rules) {
                 std::map<std::string, size_t> want;
@@ -4379,7 +4380,7 @@ std::string tile256_halves(Backend& g) {
 // Every row of the plan that keeps the generic path's bits, from the plan's own tables: on gfx906 each of them and each kernel it launches must run.
 void plan_twin_rows(Backend& g) {
     const bool every = tile_built && g.identity().find(" gfx906") != std::string::npos && rocm_caps(g).subgroup_size == 64;
-    plan_twins::check(g, {rocm_row_at, rocm_take_rules, rocm_take_paths, rocm_take_launches, rocm_caps(g), rocm_profile(g)}, every, require);
+    plan_twins::check(g, {rocm_row_at, rocm_take_launches, rocm_caps(g), rocm_profile(g)}, every, require);
 }
 
 // A stream on one compute unit, so a grid wider than the blocks one unit holds is never resident at once.
@@ -4460,7 +4461,7 @@ void barrier_deadline() {
     std::cout << "backend-rocm: an llmx_hc_mix_q8c grid of more blocks than one compute unit holds ends at its 100 ms barrier deadline with an error naming the grid barrier\n";
 }
 
-// A hyper-connection mix whose grid is not resident runs the chain, and the record counts the fallback by its kind (rocm_take_paths): the caps claim one compute unit, which no 8-row llmx_hc_mix_q8c grid fits.
+// A hyper-connection mix whose grid is not resident runs the chain, and the record counts the fallback by its kind (Backend::take_kernel_paths): the caps claim one compute unit, which no 8-row llmx_hc_mix_q8c grid fits.
 void hc_fallback() {
     if (rocm_device(used[0]).caps.subgroup_size != 64) {
         std::cout << "backend-rocm: hyper mix fallback skipped, no 64-lane wave\n";
@@ -4477,7 +4478,7 @@ void hc_fallback() {
     BufferPtr out = g.alloc(rows * dim * 4), normed = g.alloc(rows * width * 4), lo = g.alloc(rows * low * 4), gates = g.alloc(rows * width * 4), injg = g.alloc(rows * streams * 4);
     const RowRun generated[1] = {{rows, 1}};
     (void)rocm_take_launches(g);
-    (void)rocm_take_paths(g);
+    (void)g.take_kernel_paths();
     for (int i = 0; i < 2; ++i)
         g.hyper_mix({out.get(), 0}, {xb.get(), 0},
                     Backend::HyperMix{{wb.get(), 0}, {quant::GGML_TYPE_Q8_0, {db.get(), 0}}, {quant::GGML_TYPE_Q8_0, {ub.get(), 0}}, WeightView{quant::GGML_TYPE_F32, {ib.get(), 0}},
@@ -4485,11 +4486,12 @@ void hc_fallback() {
                     rows, streams, dim, low, 1e-6f, {generated, 1}, Dtype::int8);
     g.sync();
     const auto launched = rocm_take_launches(g);
-    const auto paths = rocm_take_paths(g);
+    const backend::KernelPaths record = g.take_kernel_paths();
     std::string got;
-    for (const auto& [k, n] : paths) got += " " + k + " x" + std::to_string(n);
+    for (const auto& [k, n] : record.launches) got += " " + k + " x" + std::to_string(n);
+    for (const auto& [k, n] : record.fallbacks) got += " fallback " + k + " x" + std::to_string(n);
     require(!launched.count("llmx_hc_mix_q8c") && !launched.count("llmx_hc_mix8"), "hyper mix fallback: a grid past the resident blocks runs the chain");
-    require(paths == std::map<std::string, size_t>{{"fallback hc_grid", 2}}, "hyper mix fallback: the record counts each fallback under its kind and no row, got" + (got.empty() ? std::string(" none") : got));
+    require(record.launches.empty() && record.fallbacks == std::map<std::string, size_t>{{"hc_grid", 2}}, "hyper mix fallback: the record counts each fallback under its kind and no row, got" + (got.empty() ? std::string(" none") : got));
     std::cout << "backend-rocm: a hyper mix past the resident blocks runs the chain and the record counts the hc_grid fallback\n";
 }
 
@@ -8455,10 +8457,10 @@ void rel_lanes_order(Backend& g, size_t n) {
             };
             call(0, hist);
             g.sync();
-            rocm_take_launches(g), rocm_take_rules(g);
+            rocm_take_launches(g), g.take_kernel_paths();
             call(hist, 1);
             const auto ran = rocm_take_launches(g);
-            require(rocm_take_rules(g).count("attention_lanes:0") == (relaxed ? 1u : 0u), "the plan's lanes row takes a decode row of " + std::to_string(n) + " keys under relaxed numerics alone");
+            require(g.take_kernel_paths().took.count("attention_lanes:0") == (relaxed ? 1u : 0u), "the plan's lanes row takes a decode row of " + std::to_string(n) + " keys under relaxed numerics alone");
             const std::string base = "llmx_attention_rel_lanes_g" + std::to_string(G), at = std::to_string(G) + " heads a kv head under " + (relaxed ? "relaxed" : "default") + " numerics";
             require(ran.count(relaxed ? base + "_wide" : base) == 1 && !ran.count(relaxed ? base : base + "_wide"), "a decode row of " + std::to_string(n) + " keys at " + at + " runs " + (relaxed ? base + "_wide" : base));
             const std::vector<float> got = read(g, *o, HD);

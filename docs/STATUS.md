@@ -172,6 +172,23 @@
 - **Checked:** the Windows ROCm build host, which has no Python, configured ("Could NOT find Python3") and built llmx and every test target with ROCm from this branch unedited, rc 0; a configure without Python on Windows (`CMAKE_DISABLE_FIND_PACKAGE_Python3`) passes; `docs` and `dead-code` pass. No hosted job runs without Python, so the box build is the hand check.
 - **Left:** nothing.
 
+## Kernel plan: finish (2026-12-13, branch refactor/plan-record-product on main 38342f90c)
+
+- **Goal:** finish the kernel plan from the review of steps 1 to 7: the plan's record in the product (F1), the twin by the live rows on every device (F2), each row's boxes in one place (F3), counts at the launch (F4), row ids and dead bounds (F5), one card's guards (F6), the `form` picks that remain as rows (F7a to F7e), the twin's edges (F8), code size a row and target (F9), Vulkan and the two flags (F10) and the docs (F11).
+- **Done (F1):** layer backends, owner the GPU core (`src/backends/gpu/backend_core.hpp`).
+  The plan's record reaches the product through one Backend call, `take_kernel_paths` (`backend::KernelPaths`: the live rows, the calls each row took, each row's launches by kernel and the fallbacks by kind), which the GPU core gives from the counters its two test-only readings gave before, and the CPU and Vulkan give empty.
+  `matrix_record` prints it a device as the `kernels` key of the `matrix-paths` line (`docs/CLI.md`, Precision), on every command that prints the line.
+  The test hooks `rocm_take_rules` and `rocm_take_paths` and their `tests/data/known_findings.txt` lines are gone; backend-rocm, the twin (`tests/plan_twins.hpp`) and backend-cuda read the record through the interface.
+  `cli` holds the line on the configured device, `flags` compares the line without the record, and `bench-parity` compares the record by its live rows.
+  No kernel, grid or launch changes.
+- **Checked:** ROCm builds for gfx906 of the test commit and the change (`llmx 0.3.0+g5bd2f49d9410.dirty`, the build host's copy of the tree), on one MI50.
+  `cli` on the device fails on the test commit, on the missing `kernels` key alone, and passes on the change with 34 live rows by default and none under `--kernels generic`; backend-rocm passes whole, and `plan` runs 34 of the 35 rows of the family's bits, 36 kernels over 51 calls (`prompt_tile:6` is the gfx12 tile's).
+  `generate --verbose` of 32 tokens gives the same greedy ids on both commits, by default and with `--kernels generic`, for Qwen3-0.6B Q8_0 at f16 and int8 and Qwen3.5-0.8B Q4_K_M at int8; the last takes `rows_place:0` 2728 times by default (`llmx_q4_k_place8_1`) and no row under `--kernels generic`.
+  On the PC, `docs`, `dead-code`, `cli` and `bench-parity` pass on the CPU build.
+- **Left:** F2 in `test/plan-twin-every-device` (continues `kplan/live-twins`, rebased on this branch); F3 in `refactor/plan-boxes-one-place`; F4 in `kplan/probes`; F5 row ids and dead bounds; F6 one card's guards; F7a in `kplan/rows-q8`, F7b routed rows, F7c in `kplan/attn-index` and `kplan/norm-rows`, F7d fusions, F7e BF16 column builds (needs a CUDA card); F8 twin edges; F9 code size a row; F10 Vulkan's flags and plan; F11 the docs, with the five "Kernel plan step" blocks below moved to the monthly record.
+  F1 to F4 land together. CTest, the timing round against main and a CUDA build of backend-cuda are owed to the landing of that stack.
+- **Gotchas:** the record is the backend's, so a draft model's work on the same device counts in the main model's line; bench prints the counts of all its rounds, so only its live rows match generate's.
+
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward; landed with land-20261213c by fast-forward)
 
 - **Goal:** cache-scenario's two conversations under one system prompt fail only where a job is dropped. On a loaded Windows PC the case failed 42 of 240 runs, with 1 job waiting against 2.

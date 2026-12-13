@@ -132,7 +132,7 @@ That leaves the shared machine's packages untouched.
     Its twin test requires equal bits on inputs whose sums are exact in any order, and elsewhere a bound derived from the inputs.
   - It is correct against the HF reference under the unchanged precision rules (`docs/PRECISION.md`); a lower precision stays an opt-in.
   - It lands with a measured gain in model tok/s over the generic path on its use case; a kernel timing alone does not admit it, and the steps before that gain stay on the branch.
-  - Work a fast path cannot serve runs on the generic path, with the same bits where the fast path gives the twin's bits, and the record of the paths that ran (`matrix-paths`, `docs/CLI.md`) counts it with its reason, never silently.
+  - Work a fast path cannot serve runs on the generic path, with the same bits where the fast path gives the twin's bits, and the record of the paths that ran (the `kernels` record of the `matrix-paths` line, `docs/CLI.md`) counts it under its kind, never silently, where a fast path that would take it cannot; work a fast path leaves to the generic path by choice is not counted.
 - **Not overengineer, not underdo, no bloat.** This is a ground-up runtime with a
   deliberately small surface, so the default is to build *only* what the current
   feature needs and no more. But "lean" is not an excuse to ship a half-built

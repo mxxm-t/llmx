@@ -273,12 +273,17 @@ def registry_names():
 
 
 def norm(text):
-    """The lines of a run with its times, rates, progress and the probe lines of a device's queue left out."""
+    """The lines of a run with its times, rates, progress, the probe lines of a device's queue and the kernel plan's record in matrix-paths left out.
+    The record names the rows a flag such as --kernels or --numerics makes live, which the run's ids and matrix paths already compare."""
     out = []
     for line in text.splitlines():
         line = re.sub(r"(Loading tensor data: [0-9% ]*)+", "", line).strip()
         if not line or line.startswith("queue:"):
             continue
+        if line.startswith("matrix-paths: "):
+            record = json.loads(line[len("matrix-paths: "):])
+            record.pop("kernels", None)
+            line = "matrix-paths: " + json.dumps(record)
         line = re.sub(r"\d+(\.\d+)?( \+- \d+(\.\d+)?)? tok/s", "T tok/s", line)
         # The disk cache's start line gives its age limit in seconds, a setting and not a time.
         if not line.startswith("server: disk cache of"):

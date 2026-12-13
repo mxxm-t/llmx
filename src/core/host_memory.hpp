@@ -202,6 +202,16 @@ inline std::optional<size_t> host_memory_available(std::optional<size_t> host, s
 // Bytes of memory this process can still take without swapping or passing a memory limit, read now (docs/src/core-host_memory.md).
 inline std::optional<size_t> host_memory_available() { return host_memory_available(system_memory_available(), memory_limit_room()); }
 
+// Bytes the system can still commit, the commit limit less the commit charge, on Windows, where a GPU driver charges device memory to it as well (docs/src/core-host_memory.md); nothing elsewhere.
+inline std::optional<size_t> commit_room() {
+#if defined(_WIN32)
+    MEMORYSTATUSEX s{};
+    s.dwLength = sizeof(s);
+    if (GlobalMemoryStatusEx(&s)) return (size_t)s.ullAvailPageFile;
+#endif
+    return std::nullopt;
+}
+
 // Page-aligned memory the process owns, rounded up to whole pages and given back when it goes.
 // A read into it can go around the file cache, and a device copies out of it as out of any host memory (docs/src/core-host_memory.md).
 class HostPages {

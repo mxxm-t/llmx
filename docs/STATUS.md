@@ -1,5 +1,15 @@
 # llmx - Development Status
 
+## Lookup tables and the Windows commit (2026-12-13, branch fix/lookup-commit-room on main 858d19dc2)
+
+- **Goal:** on Windows `--lookup-storage auto` keeps a lookup table in host memory or on the devices only where the system can commit it beside the device memory the drivers charge to the commit.
+- **Cause** (measured on one R9700 under Windows, Qwen4-35B-A3B Q4_K_M, `generate -n 4 --kv-tokens 1024`, main 38342f90c with load probes): a load takes about 41 GiB of commit on HIP and 42 GiB on Vulkan, about half for the 20.02 GiB of device memory the driver charges as it is allocated (20.8 GiB on HIP, outside the process's private bytes; 21.6 GiB on Vulkan, inside them) and half for the 20.27 GiB table `auto` read into host memory, which it chose by the free physical memory alone; the charge stays while the model is loaded and takes no physical memory (docs/R9700.md, 4. Platform notes).
+  This corrects the earlier note that a Vulkan load commits 23 GB (Windows reads refused near the commit limit, below): with the table in host memory it commits as much as HIP.
+- **Done:** `core::commit_room()` reads the commit limit less the commit charge on Windows and nothing elsewhere; `plan_placement` takes it as `commit_room`, and `automatic` lookup storage takes host memory or the devices only where the fitted split's host need, the host budget and every stage's own bytes (but weights read in place), times the tensor width, fit in it, else the file, giving the reason on the load line.
+  A named storage and the fit itself are unchanged, so no load is refused that loaded before.
+- **Test:** `placement` checks that a stated commit room holding the split keeps the table in host memory, and one holding the table alone reads it from its file with a reason naming the commit; the test commit does not compile on main, whose `plan_placement` has no commit room. It passes on the fix (WSL g++, 1359 checks).
+- **Hand check:** no hosted runner sits near a commit limit; the placement test holds the rule through the stated room.
+- **Left:** the automatic KV budget filled after the tables (`fill`) is not checked against the commit room; MSVC build, CTest and a box load of the fix are still to run.
 ## CLI reference trim (2026-12-13, branch docs/cli-trim on docs/usage-restructure 8d3e98b07)
 
 - **Goal:** docs/CLI.md reads as a reference: conventions, the option reference, the commands, then the topics, with design text in its owner docs and one table per fact.

@@ -1176,7 +1176,7 @@ inline void hold_rows(const ModelPlan& plan, const std::vector<LookupCandidate>&
 // The CPU is device 0 of an experts placement, so the thread count the model reports is the host's; the mixers, the dense blocks, the embedding and the head stay on the devices.
 inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<backend::BackendPtr> backends, PlacementRequest request,
                                    ModelOptions options, const std::vector<LookupCandidate>& candidates = {}, bool experts_mapped = false,
-                                   std::optional<size_t> host_room = core::host_memory_available()) {
+                                   std::optional<size_t> host_room = core::host_memory_available(), std::optional<size_t> commit_room = core::commit_room()) {
     if (backends.empty()) throw std::runtime_error("placement: no device");
     if (!request.width || backends.size() % request.width)
         throw std::runtime_error("placement: a tensor width of " + std::to_string(request.width) + " needs whole groups of devices, and " + std::to_string(backends.size()) + " were given");
@@ -1482,6 +1482,21 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             host_room = room;
             return ok;
         };
+        // Where the system states a commit room (Windows), every allocation of the fitted split takes it, a GPU device's too (docs/CLI.md, Bounded lookup tables), beside the host budget.
+        // A table goes to host memory or the devices only where that room holds the split with it; its file takes none.
+        const auto commits = [&] {
+            if (!commit_room || !selected) return true;
+            const std::vector<DeviceBudget> groups = group_budgets(budgets, request.width, sum_width(plan));
+            size_t need = backend::size_add(selected->host, request.host_budget.value_or(0));
+            for (size_t s = 0; s < selected->stages.size() && s < groups.size(); ++s) {
+                const LayerSplit::Stage& st = selected->stages[s];
+                const size_t own = backend::size_add(groups[s].host ? 0 : st.weights, backend::size_add(st.cache, st.other));
+                need = backend::size_add(need, backend::size_mul(own, request.width));
+            }
+            if (need <= *commit_room) return true;
+            why = "the split takes " + std::to_string(need) + " bytes of system commit, a device's memory included, and the system can commit " + std::to_string(*commit_room);
+            return false;
+        };
         // Why host memory did not hold the last table `in_host` tried.
         std::string host_short;
         const auto in_host = [&](size_t i) {
@@ -1489,8 +1504,10 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
             const size_t budget = request.host_budget.value_or(0);
             placed.lookups[i] = LookupStorage::host;
             candidates[i].file->hold_all();
-            if (host_fits(fits)) return true;
-            host_short = !host_room ? std::string("the host states no free memory")
+            const bool held = host_fits(fits);
+            if (held && commits()) return true;
+            host_short = held ? why
+                         : !host_room ? std::string("the host states no free memory")
                          : budget >= *host_room ? "a host budget of " + std::to_string(budget) + " bytes takes its " + std::to_string(*host_room) + " free bytes"
                                                 : why + ", where " + std::to_string(host_kept(*host_room)) + " bytes of the host's free memory stay free";
             placed.lookups[i] = LookupStorage::file;
@@ -1578,7 +1595,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                 }
                 const std::string not_host = host_first ? "host memory does not hold it: " + host_short + "; " : "";
                 placed.lookups[i] = LookupStorage::device;
-                if (on_devices(i)) {
+                if (on_devices(i) && commits()) {
                     if (from_file(i)) placed.lookup_why[i] = not_host + placed.lookup_why[i];
                     else if (host_first) placed.lookup_why[i] = "host memory does not hold it: " + host_short;
                     continue;
@@ -1593,7 +1610,7 @@ inline PlannedModel plan_placement(const ModelWeights& weights, std::vector<back
                     for (size_t at = 0; at < steps.size() && !held; ++at) {
                         if (steps[at] >= preferred_chunk) continue;
                         request.ubatch = steps[at];
-                        held = on_devices(i);
+                        held = on_devices(i) && commits();
                     }
                     if (held) {
                         placed.ubatch = request.ubatch;

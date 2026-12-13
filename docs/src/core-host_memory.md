@@ -31,6 +31,12 @@ Both limits bound committed memory, not physical memory, so beside the host's av
 
 `tests/host_memory.cpp` (CTest `host-memory`) holds the file texts, the walk over a file system held in a map, the job's fields and the combination, and prints what this process can take, the host's figure and its limits' room.
 
+## The commit room (Windows)
+
+`commit_room()` is `GlobalMemoryStatusEx`'s `ullAvailPageFile`, the commit limit less the commit charge, on Windows, and nothing elsewhere, where memory is overcommitted.
+It is read apart from `host_memory_available()` because on Windows a GPU driver charges a device's memory to the system commit without taking physical memory: on one R9700 a HIP load of 20.02 GiB of device memory raised the commit charge by 20.8 GiB and a Vulkan load of the same model by 21.6 GiB, with the available physical memory unchanged (docs/R9700.md, 4. Platform notes).
+A system-managed page file can raise the limit later, so the room is the least the system will commit.
+
 ## The page size and owned pages
 
 `core::page_size()` is the size of a page of memory (`GetSystemInfo`'s `dwPageSize` on Windows, `sysconf(_SC_PAGESIZE)` elsewhere), read once; it throws when the operating system gives no positive size, since every use steps or multiplies by it. `format::MappedFile::drop` releases whole pages of it, and `gguf::warm` touches tensor bytes at page-sized intervals, which need not touch the last page of an unaligned tensor.

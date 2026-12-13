@@ -61,51 +61,55 @@ def fixture(type_id, tied, moe, seed=12345, context=16, split=False):
 fixture_q4, fixture_q6 = partial(fixture, sd.Q4_K), partial(fixture, sd.Q6_K)
 
 
-def fixture_prompt():
-    """The Q4_K MoE fixture with a context its prompts fit."""
-    return fixture_q4(False, True, context=256)
+def fixture_prompt(fixture=fixture_q4):
+    """The Q4_K MoE fixture, or the Q6_K one, with a context its prompts fit."""
+    return fixture(False, True, context=256)
 
 
-def routed_tile_rows(model, rows, flags=()):
-    """Whether a prompt pass of `rows` rows under `flags` dispatched the routed cooperative-matrix tile, from the kernels `bench --profile` timed."""
+def routed_tile_rows(model, rows, kernel, flags=()):
+    """Whether a prompt pass of `rows` rows under `flags` dispatched the routed cooperative-matrix tile `kernel`, from the kernels `bench --profile` timed."""
     p = common.run_process(["bench", "--model", model, "--p", str(rows), "--n", "1", "--r", "1", "--profile"] + list(flags), cache="f32", text=True)
-    assert p.returncode == 0, "Q4_K prompt profile failed: " + p.stdout + p.stderr
-    assert "profile:   " in p.stdout, "Q4_K prompt profile names no kernel"
-    return "profile:   matmul_tile_m4_routed " in p.stdout
+    assert p.returncode == 0, "K prompt profile failed: " + p.stdout + p.stderr
+    assert "profile:   " in p.stdout, "K prompt profile names no kernel"
+    return "profile:   %s " % kernel in p.stdout
 
 
-def run_prompts():
-    """The Q4_K MoE fixture's prompts against HF at the plain F16 budget, not the family's wider one, and on a device whose f16 passes take the cooperative-matrix tile again under --numerics relaxed, with the proof that its routed build ran there from 64 rows and not by default."""
-    if common.f32_cache_skip("q4-k prompts") or common.tensor_width() > 1:
+def run_prompts(name, fixture, family, kernel, start, edge):
+    """A K family's MoE prompts against HF, and on a device whose f16 passes take the cooperative-matrix tile again under --numerics relaxed, with the proof that its routed build `kernel` ran there from `start` rows and not by default.
+    Q4_K is held to the plain F16 budget, not the family's wider one; Q6_K to its family's, which binary16 inputs with exact sums need on these blocks (docs/PRECISION.md)."""
+    if common.f32_cache_skip(family + " prompts") or common.tensor_width() > 1:
         return
-    with open(os.path.join(os.path.dirname(__file__), "data", "baseline_q4_k_prompt.json"), encoding="utf-8") as f:
+    with open(os.path.join(os.path.dirname(__file__), "data", "baseline_%s_prompt.json" % family.replace("-", "_")), encoding="utf-8") as f:
         goldens = json.load(f)
-    assert goldens["transformers_version"] == "4.55.2", "Q4_K prompt reference version changed"
+    assert goldens["transformers_version"] == "4.55.2", name + " prompt reference version changed"
     golden, = goldens["fixtures"]
-    assert [case["text"] for case in golden["cases"]] == PROMPT_TEXTS, "Q4_K prompt texts changed"
-    assert [case["context"] for case in golden["perplexity"]] == list(PROMPT_WINDOWS), "Q4_K prompt windows changed"
+    assert [case["text"] for case in golden["cases"]] == PROMPT_TEXTS, name + " prompt texts changed"
+    assert [case["context"] for case in golden["perplexity"]] == list(PROMPT_WINDOWS), name + " prompt windows changed"
     counts = {n for case in golden["cases"] for layer in case["expert_entries"] for n in layer}
-    assert {127, 128, 129} <= counts, "Q4_K prompts miss the edge of a 128-entry chunk"
-    config, weights, packed = fixture_prompt()
-    assert config == golden["config"] and weight_hash(weights) == golden["weights_sha256"], "Q4_K prompt weights changed"
-    assert packed_hash(packed) == golden["packed_sha256"], "Q4_K prompt blocks changed"
-    with tempfile.TemporaryDirectory(prefix="llmx_q4_k_prompt_hf_") as directory:
+    assert edge <= counts, name + " prompts miss the edge of a 128-entry chunk"
+    config, weights, packed = fixture_prompt(fixture)
+    assert config == golden["config"] and weight_hash(weights) == golden["weights_sha256"], name + " prompt weights changed"
+    assert packed_hash(packed) == golden["packed_sha256"], name + " prompt blocks changed"
+    held = family if family == "q6-k" else None
+    with tempfile.TemporaryDirectory(prefix="llmx_%s_prompt_hf_" % family.replace("-", "_")) as directory:
         model = write_fixture(os.path.join(directory, "moe.gguf"), config, weights, packed, True)
-        worst, count = common.check_hf_fixture("Q4_K prompt moe", model, golden["cases"], golden["perplexity"], PROMPT_TEXTS[-1], (64, 512))
-        p = common.run_process(["logits", model, PROMPT_TEXTS[1], "--top", "1"], cache="f32", text=True)
+        worst, count = common.check_hf_fixture(name + " prompt moe", model, golden["cases"], golden["perplexity"], PROMPT_TEXTS[-1], (64, 512), family=held)
+        relaxed = ("--numerics", "relaxed")
+        p = common.run_process(["logits", model, PROMPT_TEXTS[1], "--top", "1"] + list(relaxed), cache="f32", text=True)
         matrix = any("f16-mma" in device for device in common.matrix_paths(p.stderr)["devices"])
         if matrix:
-            relaxed = ("--numerics", "relaxed")
-            assert not routed_tile_rows(model, 64), "the routed Q4_K tile ran without --numerics relaxed"
-            assert routed_tile_rows(model, 64, relaxed) and not routed_tile_rows(model, 63, relaxed), "the routed Q4_K tile did not start at 64 rows"
-            error, more = common.check_hf_fixture("Q4_K prompt moe relaxed", model, golden["cases"], golden["perplexity"], PROMPT_TEXTS[-1], (64, 512), flags=relaxed)
+            assert not routed_tile_rows(model, start, kernel), "the routed %s tile ran without --numerics relaxed" % name
+            assert routed_tile_rows(model, start, kernel, relaxed) and not routed_tile_rows(model, start - 1, kernel, relaxed), "the routed %s tile did not start at %d rows" % (name, start)
+            error, more = common.check_hf_fixture(name + " prompt moe relaxed", model, golden["cases"], golden["perplexity"], PROMPT_TEXTS[-1], (64, 512), family=held, flags=relaxed)
             worst, count = max(worst, error), count + more
-    print("q4-k: MoE prompts of 63 to 200 rows vs HF, %d full-logit cases; max error %.8f; routed matrix tile %s  [ok]"
-          % (count, worst, "ran from 64 rows under --numerics relaxed" if matrix else "not on this device"))
+    print("%s: MoE prompts of 63 to 200 rows vs HF, %d full-logit cases; max error %.8f; routed matrix tile %s  [ok]"
+          % (family, count, worst, "ran from %d rows under --numerics relaxed" % start if matrix else "not on this device"))
 
 
 def run():
     results = [run_family("q4-k", "Q4_K", fixture_q4, family="q4-k"), run_family("q6-k", "Q6_K", fixture_q6, family="q6-k")]
     if results[0] is True:
-        run_prompts()
+        run_prompts("Q4_K", fixture_q4, "q4-k", "matmul_tile_m4_routed", 64, {127, 128, 129})
+    if results[1] is True:
+        run_prompts("Q6_K", fixture_q6, "q6-k", "matmul_tile_m6_routed", 32, {129, 132})   # a chunk and a tail of 1 and of 4
     return True if True in results else results[0]

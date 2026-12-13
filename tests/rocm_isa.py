@@ -27,7 +27,9 @@ FAST_PATH = re.compile(r'^\s*\{Op::(\w+), (\d+), .*"([^"]*)", "([^"]*)"\},$')
 
 
 # The gfx12 matrix tile: in the plain int16 module of the targets with the 8-bit matrix product alone, 16 products a step of two sub-blocks.
+# The matrix tiles and their products: the dense tile's step of two row groups, and the routed tile's two bodies of two groups and one.
 MAT_TILE, MAT_TARGETS, MAT_PRODUCTS = "llmx_q4_k_tile16_mat", ["gfx1200", "gfx1201"], 16
+MAT_TILES = {MAT_TILE: MAT_PRODUCTS, "llmx_q4_k_routed_tile16_mat": 24}
 
 
 def fast_path_kernels(prop):
@@ -878,6 +880,10 @@ def planted():
     for name, (code, notes, target, fails) in mats.items():
         if (mat_finding(code, notes, target) is not None) != fails:
             bad.append(name)
+    routed = "llmx_q4_k_routed_tile16_mat"
+    for name, (code, fails) in {"routed mat good": (mat(12, 12), False), "routed mat one body": (mat(8, 8), True), "routed mat not built": (None, True)}.items():
+        if (mat_finding(code, mnote().replace(MAT_TILE, routed), "gfx1201", routed) is not None) != fails:
+            bad.append(name)
     ROW_META.clear()
     ROW_META.update(kept[0])
     globals()["ROW_VECTORS"], globals()["ROW_LAST"] = kept[1], kept[2]
@@ -891,21 +897,22 @@ def planted():
     return bad
 
 
-def mat_finding(body, notes, target):
-    """None when the matrix tile is as designed on its targets and absent elsewhere, else what is wrong."""
+def mat_finding(body, notes, target, kernel=MAT_TILE):
+    """None when a matrix tile is as designed on its targets and absent elsewhere, else what is wrong."""
+    want = MAT_TILES[kernel]
     if target not in MAT_TARGETS:
         return "built for a target without the matrix product" if body is not None else None
     if body is None:
         return "not built"
     products = len(re.findall(r"\bv_wmma_i32_16x16x16_iu8\b", body))
     signed = len(re.findall(r"\bv_wmma_i32_16x16x16_iu8\b.*neg_lo:\[0,1,0\]", body))
-    if products != MAT_PRODUCTS or signed != MAT_PRODUCTS // 2:
-        return "%d matrix products, %d with a signed twin plane, for %d and %d" % (products, signed, MAT_PRODUCTS, MAT_PRODUCTS // 2)
-    return spill_finding(notes, MAT_TILE)
+    if products != want or signed != want // 2:
+        return "%d matrix products, %d with a signed twin plane, for %d and %d" % (products, signed, want, want // 2)
+    return spill_finding(notes, kernel)
 
 
 def mat_check(gen, tool, tmp):
-    """The matrix tile in each code object of the plain int16 bundle; the number of faults."""
+    """The matrix tiles in each code object of the plain int16 bundle; the number of faults."""
     mb = os.path.join(gen, "int16.hipfb")
     if not os.path.exists(mb):
         print("SKIP int16.hipfb: not built")
@@ -916,13 +923,14 @@ def mat_check(gen, tool, tmp):
         co = os.path.join(tmp.name, "mat." + t + ".co")
         subprocess.run([tool("clang-offload-bundler"), "--unbundle", "--type=o", "--input=" + mb, "--targets=hipv4-amdgcn-amd-amdhsa--" + t, "--output=" + co], check=True)
         sym = subprocess.run([tool("llvm-readelf"), "-s", co], capture_output=True, text=True, check=True).stdout
-        has = any(l.split()[-1:] == [MAT_TILE] for l in sym.splitlines())
-        body = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + MAT_TILE, co], capture_output=True, text=True, check=True).stdout if has else None
-        notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout if has else ""
-        why = mat_finding(body, notes, t)
-        if why or t in MAT_TARGETS:
-            print("%s int16.hipfb %s %s %s" % ("FAIL" if why else "PASS", t, MAT_TILE, why or "%d matrix products a step, no scratch or spill" % MAT_PRODUCTS))
-        fails += why is not None
+        for kernel, products in MAT_TILES.items():
+            has = any(l.split()[-1:] == [kernel] for l in sym.splitlines())
+            body = subprocess.run([tool("llvm-objdump"), "-d", "--disassemble-symbols=" + kernel, co], capture_output=True, text=True, check=True).stdout if has else None
+            notes = subprocess.run([tool("llvm-readelf"), "--notes", co], capture_output=True, text=True, check=True).stdout if has else ""
+            why = mat_finding(body, notes, t, kernel)
+            if why or t in MAT_TARGETS:
+                print("%s int16.hipfb %s %s %s" % ("FAIL" if why else "PASS", t, kernel, why or "%d matrix products, no scratch or spill" % products))
+            fails += why is not None
     return fails
 
 

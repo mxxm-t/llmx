@@ -2208,6 +2208,79 @@ void mat_tile(Backend& g) {
     std::cout << "mat_tile: " << took << " matrix-tile calls, " << split << " split\n";
 }
 
+// By default a gfx12 device's routed Q4_K groups of a prompt at 16-bit activations run on the matrix unit (llmx_q4_k_routed_tile16_mat) with the generic builds' bits, in the cells docs/TESTS.md lists.
+// A device without the kernel runs the generic builds in both arms.
+void routed_mat_tile(Backend& g) {
+    const bool gfx12 = rocm_device(used[0]).arch.rfind("gfx12", 0) == 0;
+    const uint32_t type = quant::GGML_TYPE_Q4_K;
+    const char* mat = "llmx_q4_k_routed_tile16_mat";
+    const auto has = [](const std::map<std::string, size_t>& l, const char* k) { return l.count(k) && l.at(k) > 0; };
+    const auto generic_build = [&](const std::map<std::string, size_t>& l) {
+        for (const auto& [k, n] : l)
+            if (n && k.rfind("llmx_q4_k_routed_", 0) == 0 && k != mat) return true;
+        return false;
+    };
+    // Entries an expert, on both sides of a wave's row groups (16, 32, 48), the tile's 64 rows and its second group; an expert of none is the last.
+    const size_t counts[] = {1, 2, 15, 16, 17, 31, 32, 33, 47, 48, 49, 63, 64, 65, 80, 129, 0};
+    const size_t n_half = sizeof counts / sizeof *counts, n_expert = 2 * n_half;
+    size_t rows = 0;
+    for (size_t c : counts) rows += c;
+    // A row's first pick walks the first half of the experts by their counts and its second the other half in another order, so no row picks an expert twice.
+    std::vector<uint32_t> first;
+    for (size_t e = 0; e < n_half; ++e) first.insert(first.end(), counts[e], uint32_t(e));
+    size_t took = 0;
+    struct Shape {
+        size_t nin, ff, nproj, k;
+    };
+    for (const Shape sh : {Shape{2048, 512, 2, 2}, Shape{512, 2048, 1, 2}, Shape{2304, 77, 2, 1}, Shape{256, 1000, 1, 1}, Shape{2048, 512, 3, 2}}) {
+        const size_t nin = sh.nin, ff = sh.ff, k = sh.k, entries = rows * k;
+        std::vector<uint32_t> idv(entries);
+        for (size_t r = 0; r < rows; ++r) {
+            idv[r * k] = first[(r * 37) % rows];
+            if (k == 2) idv[r * k + 1] = uint32_t(n_half + first[rows - 1 - (r * 41) % rows]);
+        }
+        // Rows with no candidate leave their entries unwritten in both arms.
+        idv[5 * k] = Backend::kNoExpert;
+        const std::vector<uint8_t> w = typed_matrix(type, nin, n_expert * ff, uint32_t(nin + ff));
+        const std::shared_ptr<Buffer> wb[3] = {g.adopt(w.data(), w.size()), g.adopt(w.data(), w.size()), g.adopt(w.data(), w.size())};
+        const std::vector<float> x = row_classes::values((sh.nproj > 1 ? rows : entries) * nin, uint32_t(901 + nin)), wts = row_classes::values(entries, 902);
+        const std::vector<float> y0 = row_classes::values((sh.nproj > 1 ? entries : rows) * ff, 903);
+        auto xb = g.adopt(x.data(), x.size() * 4), ib = g.adopt(idv.data(), idv.size() * 4), tb = g.adopt(wts.data(), wts.size() * 4);
+        const std::shared_ptr<Buffer> yb[3] = {g.alloc(y0.size() * 4), g.alloc(y0.size() * 4), g.alloc(y0.size() * 4)};
+        const Backend::Routing routing{{ib.get(), 0}, {tb.get(), 0}, k, n_expert};
+        const RowRun prompt[1] = {{rows, rows}};
+        const std::string cell = std::to_string(nin) + "x" + std::to_string(ff) + " x" + std::to_string(sh.nproj) + " k " + std::to_string(k);
+        const auto run = [&](bool set) {
+            for (const auto& y : yb) g.write(*y, 0, y0.data(), y0.size() * 4);
+            g.generic_kernels(!set);
+            rocm_take_launches(g);
+            const Projection p[3] = {{{type, {wb[0].get(), 0}}, {yb[0].get(), 0}, ff}, {{type, {wb[1].get(), 0}}, {yb[1].get(), 0}, ff}, {{type, {wb[2].get(), 0}}, {yb[2].get(), 0}, ff}};
+            if (sh.nproj == 3) g.matmul_experts({p[0], p[1], p[2]}, {xb.get(), 0}, nin, rows, routing, {prompt, 1}, Dtype::f16);
+            else if (sh.nproj == 2) g.matmul_experts({p[0], p[1]}, {xb.get(), 0}, nin, rows, routing, {prompt, 1}, Dtype::f16);
+            else g.matmul_experts_add(p[0].weight, {xb.get(), 0}, {yb[0].get(), 0}, nin, ff, rows, routing, {prompt, 1}, Dtype::f16);
+            const std::map<std::string, size_t> l = rocm_take_launches(g);
+            g.generic_kernels(false);
+            std::vector<float> all;
+            for (size_t i = 0; i < sh.nproj; ++i) {
+                const std::vector<float> y = read(g, *yb[i], y0.size());
+                all.insert(all.end(), y.begin(), y.end());
+            }
+            return std::make_pair(all, l);
+        };
+        const auto [base, gl] = run(false);
+        const auto [got, tl] = run(true);
+        require(!has(gl, mat), cell + ": the generic set never runs the routed matrix tile");
+        require(generic_build(gl), cell + ": the generic set runs the routed builds");
+        require(std::memcmp(base.data(), got.data(), base.size() * 4) == 0, cell + ": the routed matrix tile gives the generic builds' bits");
+        if (gfx12) {
+            require(has(tl, mat) && !generic_build(tl), cell + ": the default takes the routed matrix tile in place of every generic build");
+            took += has(tl, mat);
+        } else require(!has(tl, mat), cell + ": a device without the kernel never runs the routed matrix tile");
+    }
+    if (gfx12) require(took == 5, "the routed matrix tile ran in each cell: " + std::to_string(took) + " of 5");
+    std::cout << "routed_mat_tile: " << took << " routed matrix-tile calls\n";
+}
+
 // By default the gfx906 set's Q4_K tile gives the generic 8-bit tile's bits over a model's shapes, both adds and the tall build's calls, on both sides of hand_tile's edges.
 // Fewer than 16 rows, a split call, a group or a shape hand_tile does not name runs the generic tile by default; every other 64-output or tall call takes the gfx906 tile.
 void set_tile(Backend& g) {
@@ -9584,6 +9657,7 @@ int main(int argc, char** argv) {
         }
         if (argc > 1 && std::string(argv[1]) == "mat") {
             mat_tile(*g);
+            routed_mat_tile(*g);
             std::cout << (failures ? "backend-rocm mat: FAIL\n" : "backend-rocm mat: PASS\n");
             return failures ? 1 : 0;
         }
@@ -9652,6 +9726,7 @@ int main(int argc, char** argv) {
         biased_edges(*g);
         set_tile(*g);
         mat_tile(*g);
+        routed_mat_tile(*g);
         short_q8_down(*g);
         skew_q8_down(*g);
         bits(*g).q8_decode_bits(*g);

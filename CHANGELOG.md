@@ -27,8 +27,6 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 - Models and lookup tables too large for the ZFS cache load faster from datasets with 4 KiB records ([loading](docs/USAGE.md)).
 - `--tensor-width` loads take less host CPU time: the cards gather their weight columns themselves ([loading](docs/src/inference-load.md)).
 - `serve --n-cpu-moe` on several devices starts short prompts sent together about a quarter sooner ([service rule](docs/SERVER.md#the-service-rule)).
-- ROCm: Qwen4 decodes parallel requests with fewer launches a pass ([GPU backend](docs/src/backends-gpu.md)).
-- Multi-view sparse-KV decode batches all fitting views into one `llmx_kv_index_all` launch with 16-byte stores ([GPU backend](docs/src/backends-gpu.md)).
 - DeepSeek-V4.1-Flash decodes 5.0% faster on ten MI50s, 4.1% over a layout control, after a 1793-token prompt ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen4-35B-A3B Q8_0 decodes 3.6% faster on two MI50s after a 1k prompt, with the same output ([device tuning](docs/DEVICE-TUNING.md)).
 - Qwen3.8-Flash-Next serving 4 requests decodes 3% faster on four MI50s, with the same bits ([GPU backends](docs/src/backends-gpu.md)).

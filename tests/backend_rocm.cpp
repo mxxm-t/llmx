@@ -4518,8 +4518,8 @@ void hc_fallback() {
     for (const auto& [k, n] : record.launches) got += " " + k + " x" + std::to_string(n);
     for (const auto& [k, n] : record.fallbacks) got += " fallback " + k + " x" + std::to_string(n);
     require(!launched.count("llmx_hc_mix_q8c") && !launched.count("llmx_hc_mix8"), "hyper mix fallback: a grid past the resident blocks runs the chain");
-    require(record.launches.empty() && record.fallbacks == std::map<std::string, size_t>{{"hc_grid", 2}}, "hyper mix fallback: the record counts each fallback under its kind and no row, got" + (got.empty() ? std::string(" none") : got));
-    std::cout << "backend-rocm: a hyper mix past the resident blocks runs the chain and the record counts the hc_grid fallback\n";
+    require(record.launches.empty() && record.fallbacks == std::map<std::string, size_t>{{"hc_resident", 2}}, "hyper mix fallback: the record counts each fallback under its kind and no row, got" + (got.empty() ? std::string(" none") : got));
+    std::cout << "backend-rocm: a hyper mix past the resident blocks runs the chain and the record counts the hc_resident fallback\n";
 }
 
 // llmx_hc_mix_q8c runs on 64 down blocks and 4 blocks an inject output within two blocks a compute unit, else 2 where they are resident, else on its looped grid, with the chain's bits on each (hyper_mix's bgrid).

@@ -887,6 +887,11 @@ int main(int argc, char** argv) {
     }
     // The plan's fast paths hold their boxes to the edge, asked of the core's own tables with no device (twin_checks.hpp, fast_paths).
     require(twin_checks::plan_edges(GpuBackend<FakeApi>::row_of, GpuBackend<FakeApi>::row_at, require) > 0, "the plan's fast paths hold their boxes to the edge");
+    // A table of 16 rows fits a rule id and one of 17 does not (gpu_plan::sound, kRuleRows).
+    {
+        constexpr gpu_plan::Row sixteen[16] = {}, seventeen[17] = {};
+        require(gpu_plan::sound(sixteen) && !gpu_plan::sound(seventeen), "a plan table holds up to 16 rows, each with a rule id of its own");
+    }
     // A held launch's argument bytes are the same whatever memory the Args was made in, the gaps alignment leaves included, since a run's key is those bytes (Runs).
     {
         alignas(Args) unsigned char m0[sizeof(Args)], m1[sizeof(Args)];

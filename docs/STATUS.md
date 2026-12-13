@@ -1,5 +1,12 @@
 # llmx - Development Status
 
+## Vectorized gated_delta_rule LDS and fused op/np loop (2026-12-13, branch perf/gated-delta-rule-ilp on main 858d19dc2)
+
+- **Goal.** Cut `llmx_gated_delta_rule` prompt time on Qwen3.5 and Qwen4-35B-A3B hybrid layers without changing floating-point order or spilling registers.
+- **Done.** Vectorized `kn`/`qn` LDS staging in `src/backends/gpu/kernels/f32.gpu` using `float4` loads/stores and fused the `op`/`np` inner loop across `ii=0..15` with exact summation order (`0` bytes scratch spill across all 12 ROCm targets).
+- **Done.** Profiled `llmx_gated_delta_rule` at `-10.1%` (`97.66 -> 87.82 ms` on 4k Qwen4-35B-A3B Q8_0 tw2). Three rotated rounds of matched M/C/B on two MI50s (`tw2 --dtype int8 --ubatch 8192`, `M` base vs same-file `f32.gpu` control `C` vs candidate `B`) were 9/9 bit-exact (`fad9f8811129`): `pp8k` `3076.28 / 3078.32 -> 3097.09 tok/s` (`+0.68%` vs M, `+0.61%` vs C; won all 3 rounds), `b_pp512` `2585.95 / 2586.55 -> 2604.37 tok/s` (`+0.71%` vs M, `+0.69%` vs C), `tg8k` `133.06 / 129.63 -> 132.22 tok/s`, `b_tg64` `153.35 / 153.84 -> 152.79 tok/s`.
+- **Verification.** 12-arch `ctest` (`gpu-core`, `gpu-core-host-ring`, `rocm-isa`, `rocm-isa-loops`), `dead-code`, `docs` (0 findings) and MI50 `llmx-backend-rocm-test qwen35` (9,008,752 values, 488 bit-exact device runs) passed.
+- **Left.** Ready for landing.
 ## Fast `llmx_moe_group` placement and `moe_tab_` reuse across unchanged routing ids (2026-12-13, branch perf/moe-group-fast on main 38342f90c)
 
 - **Goal:** cut `llmx_moe_group` overhead on routed MoE prompts (previously ~51 ms per 8192-row pass on Qwen4-35B-A3B Q8_0 across two MI50s) with identical grouping tables and order.

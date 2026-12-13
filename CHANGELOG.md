@@ -23,6 +23,7 @@ Each entry is one short line that links the doc explaining it; reasons, flags an
 ### Changed
 
 - The usage guide walks through the common tasks; every command and flag is on a new page ([USAGE](docs/USAGE.md), [CLI](docs/CLI.md)).
+- Vectorized `llmx_gated_delta_rule` LDS staging with `float4` and fused its output/state ILP loop for faster hybrid prompts ([ROCm](docs/ROCM.md)).
 - With no `--ubatch`, Qwen4-35B-A3B reads prompts of 2k tokens and more 9 to 11% faster on two MI50s ([device tuning](docs/DEVICE-TUNING.md)).
 - Cold first prompts of MoE models with expert slots read about 2.5x faster on one MI50 ([expert homes](docs/MOE-OFFLOAD.md#expert-homes)).
 - GPU waits with an active `--expert-cache` ring poll `event_query` with backoff instead of spinning, cutting host CPU use ([GPU](docs/src/backends-gpu.md)).

@@ -5117,7 +5117,8 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
                                  unsigned long long slot, unsigned blocks, float scale, float eps) {
     constexpr unsigned kRows = 16, kVs = (kTb * 32u + 255u) / 256u;
     static_assert(kTb >= 1 && kTb <= 16, "a block of 256 threads stages at most 16 tokens' q and k rows");
-    __shared__ float kn[kTb][128], qn[kTb][128], vs[kTb][32], betas[kTb], decays[kTb];
+    __shared__ __attribute__((aligned(16))) float4 kn[kTb][4][8], qn[kTb][4][8];
+    __shared__ float vs[kTb][32], betas[kTb], decays[kTb];
     const unsigned wg = blockIdx.x, per_view = v_heads * blocks;
     const unsigned v = wg / per_view, rest = wg - v * per_view, j = rest / blocks, blk = rest - j * blocks;
     const unsigned lid = threadIdx.x, part = lid & 7u, c = blk * 32u + (lid >> 3u);
@@ -5173,10 +5174,10 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
             for (unsigned ii = 0; ii < kRows; ++ii) ss = fmaf(x[ii], x[ii], ss);
             const float inv = 1.0f / sqrtf(lanes8(ss) + eps);
 #pragma unroll
-            for (unsigned ii = 0; ii < kRows; ++ii) {
-                const float nv = x[ii] * inv;
-                if (is_k) kn[tok][part + 8u * ii] = nv;
-                else qn[tok][part + 8u * ii] = nv * scale;
+            for (unsigned q = 0; q < 4u; ++q) {
+                const float s0 = x[4u * q + 0u] * inv, s1 = x[4u * q + 1u] * inv, s2 = x[4u * q + 2u] * inv, s3 = x[4u * q + 3u] * inv;
+                if (is_k) kn[tok][q][part] = make_float4(s0, s1, s2, s3);
+                else qn[tok][q][part] = make_float4(s0 * scale, s1 * scale, s2 * scale, s3 * scale);
             }
         }
         if (lid < n) {
@@ -5192,50 +5193,58 @@ __device__ void gated_delta_rule(float* o, const float* u, const float* alpha, c
             if (((lid + 256u * q) >> 5u) < n) vs[(lid + 256u * q) >> 5u][lid & 31u] = vx[q];
         __syncthreads();
         if (col) {
-            // A token's k row stays in registers from the sum of m before it to its update, read from LDS once (docs/src/backends-gpu.md).
+            // A token's k row stays in registers from the sum of m before it to its update, read from LDS once via float4 (docs/src/backends-gpu.md).
             float kc[kRows];
             if (!have_m) {
                 float mp = 0.0f;
                 const float decay = decays[0];
 #pragma unroll
-                for (unsigned ii = 0; ii < kRows; ++ii) {
-                    kc[ii] = kn[0][part + 8u * ii];
-                    s[ii] = s[ii] * decay;
-                    mp = fmaf(s[ii], kc[ii], mp);
+                for (unsigned q = 0; q < 4u; ++q) {
+                    const float4 kv = kn[0][q][part];
+                    kc[4u * q + 0u] = kv.x; s[4u * q + 0u] = s[4u * q + 0u] * decay; mp = fmaf(s[4u * q + 0u], kv.x, mp);
+                    kc[4u * q + 1u] = kv.y; s[4u * q + 1u] = s[4u * q + 1u] * decay; mp = fmaf(s[4u * q + 1u], kv.y, mp);
+                    kc[4u * q + 2u] = kv.z; s[4u * q + 2u] = s[4u * q + 2u] * decay; mp = fmaf(s[4u * q + 2u], kv.z, mp);
+                    kc[4u * q + 3u] = kv.w; s[4u * q + 3u] = s[4u * q + 3u] * decay; mp = fmaf(s[4u * q + 3u], kv.w, mp);
                 }
                 m = lanes8(mp);
                 have_m = true;
             }
             for (unsigned t = 0; t < n; ++t) {
                 const float d = betas[t] * (vs[t][lid >> 3u] + -m);
-                float op = 0.0f;
-#pragma unroll
-                for (unsigned ii = 0; ii < kRows; ++ii) {
-                    s[ii] = fmaf(kc[ii], d, s[ii]);
-                    op = fmaf(s[ii], qn[t][part + 8u * ii], op);
-                }
-                schedule_barrier();
-                float np = 0.0f;
+                float op = 0.0f, np = 0.0f;
                 const bool next = t + 1u < n;
                 if (next) {
                     const float decay = decays[t + 1u];
 #pragma unroll
-                    for (unsigned ii = 0; ii < kRows; ++ii) {
-                        kc[ii] = kn[t + 1u][part + 8u * ii];
-                        s[ii] = s[ii] * decay;
-                        np = fmaf(s[ii], kc[ii], np);
+                    for (unsigned q = 0; q < 4u; ++q) {
+                        const float4 qv = qn[t][q][part];
+                        const float4 kv = kn[t + 1u][q][part];
+                        s[4u * q + 0u] = fmaf(kc[4u * q + 0u], d, s[4u * q + 0u]); op = fmaf(s[4u * q + 0u], qv.x, op);
+                        kc[4u * q + 0u] = kv.x; s[4u * q + 0u] = s[4u * q + 0u] * decay; np = fmaf(s[4u * q + 0u], kv.x, np);
+                        s[4u * q + 1u] = fmaf(kc[4u * q + 1u], d, s[4u * q + 1u]); op = fmaf(s[4u * q + 1u], qv.y, op);
+                        kc[4u * q + 1u] = kv.y; s[4u * q + 1u] = s[4u * q + 1u] * decay; np = fmaf(s[4u * q + 1u], kv.y, np);
+                        s[4u * q + 2u] = fmaf(kc[4u * q + 2u], d, s[4u * q + 2u]); op = fmaf(s[4u * q + 2u], qv.z, op);
+                        kc[4u * q + 2u] = kv.z; s[4u * q + 2u] = s[4u * q + 2u] * decay; np = fmaf(s[4u * q + 2u], kv.z, np);
+                        s[4u * q + 3u] = fmaf(kc[4u * q + 3u], d, s[4u * q + 3u]); op = fmaf(s[4u * q + 3u], qv.w, op);
+                        kc[4u * q + 3u] = kv.w; s[4u * q + 3u] = s[4u * q + 3u] * decay; np = fmaf(s[4u * q + 3u], kv.w, np);
                     }
-                }
-                float res;
-                if (next) {
                     const float oa = op + group_xor<8>(op, 1), na = np + group_xor<8>(np, 1);
                     const float ob = oa + group_xor<8>(oa, 2), nb = na + group_xor<8>(na, 2);
-                    res = ob + group_xor<8>(ob, 4);
+                    const float res = ob + group_xor<8>(ob, 4);
                     m = nb + group_xor<8>(nb, 4);
+                    if (part == 0u) *op_ptr = res;
                 } else {
-                    res = lanes8(op);
+#pragma unroll
+                    for (unsigned q = 0; q < 4u; ++q) {
+                        const float4 qv = qn[t][q][part];
+                        s[4u * q + 0u] = fmaf(kc[4u * q + 0u], d, s[4u * q + 0u]); op = fmaf(s[4u * q + 0u], qv.x, op);
+                        s[4u * q + 1u] = fmaf(kc[4u * q + 1u], d, s[4u * q + 1u]); op = fmaf(s[4u * q + 1u], qv.y, op);
+                        s[4u * q + 2u] = fmaf(kc[4u * q + 2u], d, s[4u * q + 2u]); op = fmaf(s[4u * q + 2u], qv.z, op);
+                        s[4u * q + 3u] = fmaf(kc[4u * q + 3u], d, s[4u * q + 3u]); op = fmaf(s[4u * q + 3u], qv.w, op);
+                    }
+                    const float res = lanes8(op);
+                    if (part == 0u) *op_ptr = res;
                 }
-                if (part == 0u) *op_ptr = res;
                 op_ptr += o_stride;
             }
             have_m = false;

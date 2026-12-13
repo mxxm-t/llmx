@@ -8,6 +8,7 @@
 #include "backends/gpu/kernel_plan.hpp"
 #include "backends/gpu/kernels/shapes.h"
 #include "backends/kv_storage.hpp"
+#include "core/nap.hpp"
 #include "format/weight_scales.hpp"
 #include "quant/model_formats.hpp"
 #include "quant/types.hpp"
@@ -544,7 +545,7 @@ private:
             if (host_load(w) >= v) return true;
             if (halted_.load(std::memory_order_acquire)) return false;
             if (spin < 64) std::this_thread::yield();
-            else std::this_thread::sleep_for(std::chrono::microseconds(std::min(100u, 1u << std::min(spin - 64, 7u))));
+            else core::nap(std::chrono::microseconds(std::min(100u, 1u << std::min(spin - 64, 7u))));
         }
     }
     // A word the host stores never goes back, also where an abandoned job stores it out of turn.

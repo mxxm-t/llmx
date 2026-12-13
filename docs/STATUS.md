@@ -402,6 +402,29 @@
 - **Readers:** the chat companion's Settings showed the value as the model's context and now takes that from `server.context_tokens` of the monitor stream, beside the request limit; its `/api/config` no longer forwards `context_length`, which nothing else read. `tools/server_load.py` reads the id alone, and the dashboard reads `/v1/health`.
 - **Done:** the server component checks `--ctx-size 128` and `--kv-tokens 128` on a context of 512 and fails on the base; USAGE's line on `tool_calls` said the calls are not rendered, which they are.
 - **Left:** the landing gates, with the server component on a device.
+## Host copies without a Windows timer tick (2026-12-13, branch fix/windows-ring-nap on main 5bd2f49d9)
+
+- **Goal:** a thread of the ROCm host ring that waits for its device on Windows wakes when the device is done, not at the next timer tick of 15.6 ms.
+- **Cause:** `HostRing::await` sleeps 1 to 100 us between looks at a device word, and Windows rounds such a sleep up to its tick.
+- **Done:** `core::nap` (`src/core/nap.hpp`), a wait on a high resolution timer, for the ring alone; on every other system it is `sleep_for`.
+  The scheduler's and the service record's waits of a millisecond also end a tick late on Windows; they are left as they are, since no gain was measured for them.
+- **Measured (2026-12-13, one R9700, ROCm on Windows):** a device word that comes 1 ms late is seen 0.04 ms after it at the median of 20, against 14.8 ms with main's loop (`gpu-core-host-ring`, four runs an arm).
+- **A server user sees no difference.** Conversations that come back from host memory (`serve`, Qwen4-35B-A3B Q4_K_M at f16, `--max-seqs 2`, `--host-cache-bytes 8G`, 3 rounds in mixed order, medians; main 6d61e15ac):
+
+  | | main, 9.4k tokens | change, 9.4k tokens | main, 1.1k tokens | change, 1.1k tokens |
+  |---|---|---|---|---|
+  | first token, no other request | 135.0 ms | 129.5 ms | 117.0 ms | 118.0 ms |
+  | first token, beside a long reply | 135.0 ms | 136.0 ms | 117.0 ms | 119.0 ms |
+  | longest gap in the long reply | 131.4 ms | 132.9 ms | 100.4 ms | 95.4 ms |
+  | long reply | 115.4 tok/s | 114.9 tok/s | 115.2 tok/s | 115.0 tok/s |
+
+  The one difference with a direction is the first: 5.5 ms lower over all and 1.5 to 8 ms lower in each of the 3 rounds, with single values from 109 to 262 ms, and it does not show beside a reply or on the shorter conversations, so no gain is claimed (rank test p 0.09).
+  What ends up to 14.8 ms sooner is a copy whose thread had gone to sleep on its device's word.
+- **Checked:** CTest on Linux with ROCm (100 pass, 13 skip without a device) and on Windows (98 of 100 beside a build, and `load-progress`, which timed out, and `cache-scenario`, which failed, pass when run again); `docs` and `dead-code`.
+  In the Linux ROCm build one of 5265 functions of `llmx` differs, the ring's own wait loop, and a CPU build includes no changed file.
+- **Gotchas:** the check in `gpu-core` runs at high process priority, since under a build that took every processor the change itself measured 24 and 63 ms.
+- **Left:** nothing.
+  Seen beside it and not part of it: 2 of 16 server starts, one an arm, ended with `cannot read file` while loading the 20 GiB model; the message hides the Windows error code.
 
 ## The automatic KV pool leaves hot experts their slots (2026-12-12, branch fix/auto-kv-expert-slots on land/stack187; landed with land-20261213 by fast-forward)
 

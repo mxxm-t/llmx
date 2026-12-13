@@ -658,14 +658,15 @@ void shared_system_prompt(const Make& make, const bpe::Tokenizer& tok, uint32_t 
     std::vector<Handle> hs;
     std::vector<std::vector<uint32_t>> histories;
     Handle busy, also;
-    size_t busy_passes = 0, waiting = 0;
-    // At the third request's first pass both conversations' next turns are given, and at its second, the round between having taken them in, both jobs wait for the seat.
+    size_t passes = 0, waiting = 0;
+    // Both requests are given before the first one's first pass retires, where both conversations' next turns are given; both jobs then wait for a seat while the first one reads the rest of its prompt, whose passes no timing moves.
     sched.on_retire = [&](const server::Scheduler::Retired& t) {
         std::lock_guard<std::mutex> lk(handles);
-        if (!busy || std::find(t.requests.begin(), t.requests.end(), busy.get()) == t.requests.end()) return;
-        if (++busy_passes == 1)
+        if (!also || std::find(t.requests.begin(), t.requests.end(), also.get()) == t.requests.end()) return;
+        if (++passes == 1)
             for (size_t i = 0; i < hs.size(); ++i) sched.follow(hs[i], histories[i], true);
-        if (busy_passes == 2) waiting = sched.stats().jobs;
+        else if (passes <= (another.prompt.size() + 63) / 64)
+            waiting = std::max(waiting, sched.stats().jobs);
     };
     std::thread runner([&] { sched.run(); });
     try {
@@ -685,7 +686,7 @@ void shared_system_prompt(const Make& make, const bpe::Tokenizer& tok, uint32_t 
         drain(*busy);
         drain(*also);
         std::lock_guard<std::mutex> lk(handles);
-        require(busy_passes >= 2 && waiting == 2, "two conversations under one system prompt: " + std::to_string(waiting) + " of their jobs waiting, against 2");
+        require(waiting == 2, "two conversations under one system prompt: " + std::to_string(waiting) + " of their jobs waiting, against 2");
     } catch (...) {
         sched.stop();
         runner.join();

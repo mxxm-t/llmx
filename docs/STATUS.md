@@ -290,6 +290,13 @@
   Cells with CPU layers swing with the host's other work on their cores: in three earlier rounds of 256 tokens on a busier host two cards at `--n-cpu-moe 2` decoded at 73.8, 69.3 and 70.7 for the base, 32.9, 69.7 and 51.6 for the change and 69.7, 69.1 and 73.6 for the control, and in the four rounds above the slowest of each arm, 62.3, 47.8 and 68.2, is a run whose cores others used for 25 to 56 s.
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213).
 - **Gotchas:** a branch that computes experts without a home on the CPU beside the slots (perf/moe-fixed-homes) has to add their picks to `expert_work_.on_cpu` and take them from `on_device`.
+## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward)
+
+- **Goal:** cache-scenario's two conversations under one system prompt fail only where a job is dropped. On a loaded Windows PC the case failed 42 of 240 runs, with 1 job waiting against 2.
+- **Cause:** the test, not the cache. The case gave both jobs at the second request's first pass, which the measured reply share can hold back until the first request has replied, so a seat was free and a job ran, as it should.
+- **Done:** the jobs are given as the first request's first pass retires, with both requests submitted, and counted while that request reads the rest of its prompt, so both seats are held whatever a pass takes.
+- **Checked:** Windows, CPU, 4 processes at once: 0 of 240 runs fail, and 240 of 240 fail with a planted `Cache::stale` that drops a job sharing 256 ids.
+- **Left:** nothing.
 
 ## Indexer pooling over all views in one launch, with a narrower MoE combine (2026-12-12, branch perf/batched-c4-scaling, what the other branches of its stack do not have; landed with land-20261212c by fast-forward)
 

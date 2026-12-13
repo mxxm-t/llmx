@@ -1205,7 +1205,7 @@ void plan_checks() {
             "the reads are not the ones the gaps, the limit and the files call for");
 }
 
-// auto reads around the file cache only when the bytes it streams are more than the host has, and a file system that refuses direct reads gives a reader through the cache instead.
+// auto reads around the file cache when the bytes it streams are more than the host has, or more than ZFS caches of a file in records of a few KiB, and a file system that refuses direct reads gives a reader through the cache instead.
 void choice_checks(const std::string& path) {
     require(!infer::detail::reads_around(5, std::nullopt) && !infer::detail::reads_around(5, 5) && infer::detail::reads_around(6, 5) &&
                 !infer::detail::reads_around(0, 0),
@@ -1213,8 +1213,11 @@ void choice_checks(const std::string& path) {
     gguf::write_gguf(with_tokens(tiny_qwen(1, 64, false)), path);
     bool direct = true;
     try { format::FileReader probe(path, true); } catch (const format::DirectUnavailable&) { direct = false; }
-    require(infer::detail::open_reader(path, true)->direct() == direct && !infer::detail::open_reader(path, false)->direct(),
-            "a reader asked to read around the cache did not, where the file system takes it, or did where it does not");
+    const bool quicker = format::quicker_around(path, SIZE_MAX);
+    require(infer::detail::open_reader(path, true)->direct() == direct && !infer::detail::open_reader(path, false)->direct() &&
+                infer::detail::open_reader(path, false, SIZE_MAX)->direct() == (direct && quicker),
+            "a reader did not read around the cache where it was asked to or its storage is quicker so, or did where the file system refuses it");
+    std::cout << "load-progress: auto reads a load past the cache's size " << (direct && quicker ? "around" : "through") << " the file cache here\n";
 }
 
 // The stream itself, in reads of one granule: some tensors cross reads and some reads hold several tensors, a tensor two backends take reaches both, and every copy holds the file's bytes.

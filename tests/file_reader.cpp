@@ -187,6 +187,13 @@ int main(int argc, char** argv) {
             require(std::string(e.what()).find(path.u8string()) != std::string::npos, "a direct refusal does not name its file");
             std::cout << "file-reader: direct reads refused here: " << e.what() << "\n";
         }
+        // A load is quicker around the cache on ZFS records of a few KiB alone and where that cache cannot hold it, and a file the system says nothing about is read through it.
+        require(format::quicker_around(true, 4096, 101, 100) && format::quicker_around(true, 8192, 101, 100), "a load of ZFS records of a few KiB its cache cannot hold is read through it");
+        require(!format::quicker_around(true, 4096, 100, 100) && !format::quicker_around(true, 4096, 101, std::nullopt), "a load the cache may hold is read around it");
+        require(!format::quicker_around(true, 16384, 101, 100) && !format::quicker_around(true, size_t(1) << 20, 101, 100) && !format::quicker_around(true, 0, 101, 100) &&
+                    !format::quicker_around(false, 4096, 101, 100),
+                "a file quicker through the cache is read around it");
+        require(!format::quicker_around((dir / "file-reader-missing.bin").u8string(), SIZE_MAX), "a missing file is read around the cache");
         // A file's SHA-256 (format::file_sha256) is the digest of its bytes, over pieces of 64 MiB and for an empty file; the cache (format::cached_file_sha256) returns its value while the file's stamp holds and reads the file again once it changes.
         {
             const std::filesystem::path file = dir / "digested.bin", cache = dir / "digests";

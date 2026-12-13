@@ -1012,6 +1012,8 @@ if(LLMX_HAS_BACKEND_ROCM)
     set_tests_properties(backend-rocm-ring PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     add_test(NAME backend-rocm-scratch COMMAND llmx-backend-rocm-test scratch)
     set_tests_properties(backend-rocm-scratch PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
+    add_test(NAME backend-rocm-order COMMAND llmx-backend-rocm-test order)
+    set_tests_properties(backend-rocm-order PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
     # The code objects as built, read without a device: delta_step's code prefetch stays inside the kernel and the draws flush twice on each checked target the build holds.
     get_filename_component(LLMX_HIP_LLVM_BIN ${LLMX_HIP_CLANG} DIRECTORY)
     if(NOT Python3_Interpreter_FOUND)

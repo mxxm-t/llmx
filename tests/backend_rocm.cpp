@@ -2080,6 +2080,45 @@ void skew_q8_down(Backend& g) {
     }
 }
 
+// Products into a fresh output, each written with y0 first and read back, 400 times on each arm: every call equals the arm's first, and the arms agree.
+// On Windows HIP about 1 call in 300 read back y0, or W x on a zero output, while the same calls into one kept output never failed (docs/STATUS.md).
+void write_order(Backend& g) {
+    struct Cell { size_t nout, nin, rows; bool add; };
+    const Cell cells[] = {{512, 2048, 17, false}, {77, 256, 8, true}};
+    const uint32_t type = quant::GGML_TYPE_Q4_K;
+    constexpr int kCalls = 400;
+    for (const Cell& s : cells) {
+        const std::vector<uint8_t> w = typed_matrix(type, s.nin, s.nout, uint32_t(s.nin * 7 + s.nout));
+        auto wb = g.adopt(w.data(), w.size());
+        const std::vector<float> x = row_classes::values(s.nin * s.rows, uint32_t(s.rows + s.nin)), y0 = row_classes::values(s.nout * s.rows, uint32_t(s.rows * 3 + 1));
+        auto xb = g.adopt(x.data(), x.size() * 4);
+        const RowRun rr{s.rows, s.rows};
+        const std::string cell = "order " + std::to_string(s.nout) + "x" + std::to_string(s.nin) + " rows " + std::to_string(s.rows) + (s.add ? " add" : "");
+        std::vector<float> want[2];
+        size_t bad[2] = {}, stale[2] = {};
+        for (int it = 0; it < kCalls; ++it)
+            for (int set : {0, 1}) {
+                auto yb = g.alloc(s.nout * s.rows * 4);
+                g.write(*yb, 0, y0.data(), y0.size() * 4);
+                g.generic_kernels(!set);
+                if (s.add) g.matmul_add({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, s.rows, {&rr, 1}, Dtype::f16);
+                else g.matmul({type, {wb.get(), 0}}, {xb.get(), 0}, {yb.get(), 0}, s.nin, s.nout, s.rows, {&rr, 1}, Dtype::f16);
+                g.generic_kernels(false);
+                const std::vector<float> got = read(g, *yb, s.nout * s.rows);
+                if (!it) {
+                    want[set] = got;
+                    continue;
+                }
+                if (std::memcmp(want[set].data(), got.data(), got.size() * 4) == 0) continue;
+                ++bad[set];
+                stale[set] += std::memcmp(y0.data(), got.data(), got.size() * 4) == 0;
+            }
+        require(std::memcmp(want[0].data(), want[1].data(), want[0].size() * 4) == 0, cell + ": the arms differ at the first call");
+        for (int set : {0, 1})
+            require(!bad[set], cell + (set ? " default" : " generic") + ": " + std::to_string(bad[set]) + " of " + std::to_string(kCalls - 1) + " calls differ from the first, " + std::to_string(stale[set]) + " of them the bytes written before the call");
+    }
+}
+
 // By default a gfx12 device's Q4_K 16-bit prompt tile runs on the matrix unit (llmx_q4_k_tile16_mat) with the generic tile's bits, in the cells docs/TESTS.md lists.
 // A device where its row, prompt_tile:6, is not live runs the generic tile in both arms; where it is live the row takes calls.
 void mat_tile(Backend& g) {
@@ -9453,6 +9492,13 @@ int main(int argc, char** argv) {
             return failures ? 1 : 0;
         }
         // `scratch [FILE [DEVICE]]` runs only the check that a fitted model's passes grow no device memory past what its fit priced, on FILE too when given.
+        // `order [rocm:K]` runs only write_order, on HIP device K or device 0.
+        if (argc > 1 && std::string(argv[1]) == "order") {
+            BackendPtr own = argc > 2 ? make_rocm_backend(std::stoi(std::string(argv[2]).substr(5))) : nullptr;
+            write_order(own ? *own : *g);
+            std::cout << (failures ? "backend-rocm order: FAIL\n" : "backend-rocm order: PASS\n");
+            return failures ? 1 : 0;
+        }
         if (argc > 1 && std::string(argv[1]) == "scratch") {
             scratch_reserved(argc > 2 ? argv[2] : "", argc > 3 ? std::atoi(argv[3]) : used[0]);
             std::cout << (failures ? "backend-rocm scratch: FAIL\n" : "backend-rocm scratch: PASS\n");

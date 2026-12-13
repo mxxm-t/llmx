@@ -338,8 +338,9 @@ inline void check(Backend& g, const Hooks& h, const twin_checks::Require& requir
             if (is_live && p == f.rule) require(record[0].took.count(id) != 0, at + ": the row takes the call by default");
             if (is_live && p != f.rule && p != 0xff) require(record[0].took.count(twin_checks::rule_id(f.op, p)) != 0, at + ": the row shadowing it, " + twin_checks::rule_id(f.op, p) + ", takes the call by default");
             counted_ran(record[0].took, record[0].launches, require, at);
-            const std::string op_rows = id.substr(0, id.find(':') + 1);
-            for (const auto& [r, n] : record[0].took) require(r == id || r.rfind(op_rows, 0) != 0, at + ": the call counts " + r + " beside the row");
+            // The call counts the row of its op the plan picks under the live rows, which is another row where this one is not live or is shadowed, and no other row of its op.
+            const std::string op_rows = id.substr(0, id.find(':') + 1), picked_id = p == 0xff ? std::string() : twin_checks::rule_id(f.op, p);
+            for (const auto& [r, n] : record[0].took) require(r == picked_id || r.rfind(op_rows, 0) != 0, at + ": the call counts " + r + " beside the row the plan picks");
             if (!is_live) {
                 require(!record[0].took.count(id), at + ": a row not live here takes no call");
                 for (const std::string& k : named) require(!launched[0].count(k) || under_rows.count(k), at + ": a row not live here launches none of its kernels by default, not " + k);

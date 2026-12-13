@@ -86,8 +86,8 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_q4_k_tile8_gfx906` | handwritten gfx906 assembly for Q4_K prompts | Q4_K weights, at --dtype int8, input rows from 64, input width up to 2048, output width from 4096, matrices in the call 1<br>or Q4_K weights, at --dtype int8, input rows from 128, input width up to 2048, output width 1024 to 4095, matrices in the call 1<br>or Q4_K weights, at --dtype int8, input rows 128 to 1023, input width up to 2048, output width up to 1023, matrices in the call 1<br>or Q4_K weights, at --dtype int8, input rows up to 1024, input width 2049 to 5120, output width from 4096, matrices in the call 1, matrix values up to 33554432 | exact | gfx906 |
-| `llmx_q4_kt_tile8_gfx906` | handwritten gfx906 assembly for Q4_K prompts | Q4_K weights, at --dtype int8, input rows up to 512, input width up to 2048, matrices in the call 1, weights in the lt8 layout<br>or Q4_K weights, at --dtype int8, input width up to 2048, output width from 1024, matrices in the call 1, outputs times rows up to 8388607, weights in the lt8 layout | exact | gfx906 |
+| `llmx_q4_k_tile8_gfx906` | handwritten gfx906 assembly for Q4_K prompts | Q4_K weights, at --dtype int8, input rows from 64, input width up to 2048, output width from 4096, matrices in the call 1<br>or Q4_K weights, at --dtype int8, input rows from 128, input width up to 2048, output width 1024 to 4095, matrices in the call 1<br>or Q4_K weights, at --dtype int8, input rows 128 to 1023, input width up to 2048, output width up to 1023, matrices in the call 1<br>or Q4_K weights, at --dtype int8, input rows 16 to 1024, input width 2049 to 5120, output width from 4096, matrices in the call 1, matrix values up to 33554432 | exact | gfx906 |
+| `llmx_q4_kt_tile8_gfx906` | handwritten gfx906 assembly for Q4_K prompts | Q4_K weights, at --dtype int8, input rows 16 to 512, input width up to 2048, matrices in the call 1, weights in the lt8 layout<br>or Q4_K weights, at --dtype int8, input rows from 16, input width up to 2048, output width from 1024, matrices in the call 1, outputs times rows up to 8388607, weights in the lt8 layout | exact | gfx906 |
 | `llmx_q4_k_tile16_mat` | the 16-bit Q4_K prompt tile on the matrix unit of gfx1200 and gfx1201 | Q4_K weights, not at --dtype int8 | exact | gfx1200, gfx1201 |
 
 ### Rewriting a matrix when the model loads (`repack`)
@@ -102,7 +102,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
 | `llmx_moe_step_route_j4_bf16` | reads the router's exact BF16 copies | F32 weights, input rows 1, input width 2048, experts 256, the weights have a BF16 copy | exact | gfx906 |
-| `llmx_moe_step_route_j4` | one row over 256 experts without a row loop | F32 weights, input rows 1, experts 256 | exact | all |
+| `llmx_moe_step_route_j4` | one row over 256 experts without a row loop | F32 weights, input rows 1, experts 256 | exact | AMD gfx9 |
 
 ### MoE step: the experts' gate and up products (`moe_up`)
 
@@ -114,8 +114,8 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_moe_step_down1_q4_k` | one lane group a row | Q4_K weights, at --dtype int8, a shared expert of the experts' own type, feed-forward width 256, experts picked a row up to 8 | exact | gfx906 |
-| `llmx_moe_step_down1_q6_k` | one lane group a row | Q6_K weights, at --dtype int8, a shared expert of the experts' own type, feed-forward width 256, experts picked a row up to 8 | exact | gfx906 |
+| `llmx_moe_step_down1_q4_k` | one lane group a row | Q4_K weights, at --dtype int8, a shared expert of the experts' own type, feed-forward width 256, experts picked a row up to 8, outputs in whole blocks of 64 | exact | gfx906 |
+| `llmx_moe_step_down1_q6_k` | one lane group a row | Q6_K weights, at --dtype int8, a shared expert of the experts' own type, feed-forward width 256, experts picked a row up to 8, outputs in whole blocks of 64 | exact | gfx906 |
 | `llmx_moe_step_down_q8_0_p16` | 16 lanes a picked expert | Q8_0 weights, at --dtype int8, not a shared expert of the experts' own type, feed-forward width up to 256, experts picked a row up to 8 | exact | gfx906 |
 
 ### MoE step of several rows, grouped by expert (`moe_grouped`)
@@ -134,34 +134,34 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_hc_wide_prep`<br>`llmx_hc_wide_injg`<br>`llmx_hc_wide_down`<br>`llmx_hc_wide_up_mix` | four launches, each over every row | Q8_0 weights, the mix has an inject matrix, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 16 to 128, the mix's blocks fit on the card at once | exact | all |
-| `llmx_hc_mix_q8c` | one launch for the mix of 2 to 8 rows | Q8_0 weights, the mix has an inject matrix, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 2 to 128, the mix's blocks fit on the card at once | exact | all |
-| `llmx_hc_mix_q8` | one launch for the whole mix of one row | Q8_0 weights, the mix has an inject matrix, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 1, the mix's blocks fit on the card at once | exact | all |
+| `llmx_hc_wide_prep`<br>`llmx_hc_wide_injg`<br>`llmx_hc_wide_down`<br>`llmx_hc_wide_up_mix` | four launches, each over every row | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 16 to 128, a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column | exact | AMD gfx9 |
+| `llmx_hc_mix_q8c` | one launch for the mix of 2 to 8 rows | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 2 to 128, a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column | exact | AMD gfx9 |
+| `llmx_hc_mix_q8` | one launch for the whole mix of one row | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 1, a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column | exact | AMD gfx9 |
 
 ### Hyper-connection mix that also adds the block before it (`hyper_join`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_hc_join_q8` | the mix with the pending add in its first blocks | Q8_0 weights, the mix has an inject matrix, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 1, the mix's blocks fit on the card at once and the width is a multiple of 256 | exact | all |
+| `llmx_hc_join_q8` | the mix with the pending add in its first blocks | Q8_0 weights, the mix has an inject matrix, at --dtype int8, streams 4, model width up to 2048, low rank up to 256, input rows in one launch 1, a low rank in whole blocks of 32, the width's up blocks fit the grid of one column and the width is a multiple of 256 | exact | AMD gfx9 |
 
 ### Picking the best-scored key blocks for indexed attention (`select_kv`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_kv_index_select_coop` | several blocks share one row's selection | every call that reaches it | exact | all |
+| `llmx_kv_index_select_coop` | several blocks share one row's selection | the work fills the card by the op's first bound in the device profile, key groups from 257 | exact | gfx906 |
 
 ### Scoring cached positions for indexed attention (`index_scores`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_indexer_scores_int` | scores 4-bit keys with the integer dot | keys stored in 4-bit floats, key width 128 | exact | AMD gfx9, NVIDIA |
-| `llmx_indexer_scores_tile` | scores a tile of rows and positions together | every call that reaches it | exact | all |
+| `llmx_indexer_scores_int` | scores 4-bit keys with the integer dot | keys stored in 4-bit floats, the work fills the card by the op's first bound in the device profile, key width 128 | exact | AMD gfx9, NVIDIA |
+| `llmx_indexer_scores_tile` | scores a tile of rows and positions together | the work fills the card by the op's first bound in the device profile | exact | all |
 
 ### Q8_0 matrix product of many input rows (`dense_columns`)
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_q8_0_half8_16y`<br>`llmx_q8_0_half8_16y_r4` | every group of 16 input rows in one launch | input rows from 17 | exact | all |
+| `llmx_q8_0_half8_16y`<br>`llmx_q8_0_half8_16y_r4` | every group of 16 input rows in one launch | Q8_0 weights, input rows from 17 | exact | all |
 
 ### Up to three matrices that read the same input (`dense_group`)
 
@@ -179,7 +179,7 @@ A pick with several boxes lists them all, and a call in none of them runs the op
 
 | Kernel | What it does | When it is chosen | Result | Cards |
 |---|---|---|---|---|
-| `llmx_bf16_tile_wide` | the F32 prompt tile in place of a 16-bit tile | every call that reaches it | relaxed, `--numerics relaxed` alone | all |
+| `llmx_bf16_tile_wide` | the F32 prompt tile in place of a 16-bit tile | a prompt as long as the card's stand-in tile needs (32 rows on an MI50) | relaxed, `--numerics relaxed` alone | all |
 
 ### Expert product of generated rows (`routed_rows`)
 

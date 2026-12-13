@@ -663,6 +663,8 @@ void wide_crossover(Backend& device, const std::string& name) {
     if (gpu_core_hooks::on(name)) {
         auto& prof = gpu_core_hooks::profile(device, name);
         size_t& from = prof.select_wide_from;
+        // The shared selection's row is live where the profile runs it (kCoopSelect), which the plan reads again when its rows are resolved.
+        const auto coop_from = [&](size_t v) { prof.select_coop_from = v, device.generic_kernels(false); };
         const size_t kept = from;
         from = std::numeric_limits<size_t>::max();
         launches(device, name);
@@ -674,7 +676,7 @@ void wide_crossover(Backend& device, const std::string& name) {
         require(normal == natural, "the normal selection's ids differ from the profile's forms on " + name);
 
         // Cooperative 1-launch multi-block selection: check crossover above whole (512*4=2048<=2051 takes llmx_kv_index_all), multi-row, and tied cuts against normal bit for bit.
-        prof.select_coop_from = 600;
+        coop_from(600);
         for (const size_t g : {size_t(599), size_t(600), size_t(2048), size_t(4096)}) {
             if (g > groups) continue;
             launches(device, name);
@@ -687,10 +689,10 @@ void wide_crossover(Backend& device, const std::string& name) {
             from = std::numeric_limits<size_t>::max();
             const auto ref = distinct.run(device, g * 4, 1, "normal decode ref at " + std::to_string(g) + " groups");
             from = kept;
-            prof.select_coop_from = 600;
+            coop_from(600);
             require(got == ref, "coop selection ids differ from normal at " + std::to_string(g) + " groups on " + name);
         }
-        prof.select_coop_from = 512;
+        coop_from(512);
         {
             const std::vector<std::pair<size_t, size_t>> mv = {{groups * 4, 1}, {(groups - 30) * 4, 2}, {(groups - 10) * 4, 1}};
             launches(device, name);
@@ -702,7 +704,7 @@ void wide_crossover(Backend& device, const std::string& name) {
                     "three coop views launched llmx_kv_index_select_coop " + std::to_string(rc.count("llmx_kv_index_select_coop") ? rc.at("llmx_kv_index_select_coop") : 0) + " times, not 1 on " + name);
         }
         const auto coop_all = cases(false);
-        prof.select_coop_from = saved_coop;
+        coop_from(saved_coop);
         require(coop_all == normal, "coop selection multi-row/tied ids differ from normal on " + name);
     }
 #endif

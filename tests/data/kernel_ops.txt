@@ -19,7 +19,7 @@ op | moe_grouped | MoE step of several rows, grouped by expert | rows=input rows
 op | attention_tile | Prompt attention | nin=head width
 op | hyper_mix | Hyper-connection mix around a block | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
 op | hyper_join | Hyper-connection mix that also adds the block before it | rows=streams, nin=model width, nout=low rank, cols=input rows in one launch
-op | select_kv | Picking the best-scored key blocks for indexed attention |
+op | select_kv | Picking the best-scored key blocks for indexed attention | rows=input rows, nin=key groups
 op | index_scores | Scoring cached positions for indexed attention | rows=input rows, nin=key width
 op | dense_columns | Q8_0 matrix product of many input rows | cols=input rows
 op | dense_group | Up to three matrices that read the same input | rows=input rows
@@ -56,16 +56,20 @@ pick | rel_lanes_wide | attention lanes over 512 threads, sums in another order
 pick | wide_stand_in | the F32 prompt tile in place of a 16-bit tile
 pick | q8_routed_short | each half of a wave gives one output row
 
-rule | hc_grid | the mix's blocks fit on the card at once |
-rule | hc_join_grid | the mix's blocks fit on the card at once and the width is a multiple of 256 |
+rule | hc_grid | a low rank in whole blocks of 32, and the width's up blocks fit the grid of one column |
+rule | hc_join_grid | a low rank in whole blocks of 32, the width's up blocks fit the grid of one column and the width is a multiple of 256 |
 rule | lt8_whole | whole groups of 8 rows and a width that is a multiple of 1024 |
 rule | route_copy_rows | a router of 256 experts or a one-row gate |
+rule | down_blocks | outputs in whole blocks of 64 |
 flag | kInt8 | at --dtype int8 |
 flag | kTypedShared | a shared expert of the experts' own type |
 flag | kInject | the mix has an inject matrix |
 flag | kFp4Keys | keys stored in 4-bit floats |
 flag | kManyOutputs | enough outputs to fill the card (7680 on a 60-unit MI50) |
 flag | kFewOutputs | at most 8 outputs for each of the card's compute units |
+flag | kFills | the work fills the card by the op's first bound in the device profile |
+flag | kLong | past the op's second bound in the device profile: at least select_wide_from key groups (5120 on an MI50) |
+flag | kStandInReach | a prompt as long as the card's stand-in tile needs (32 rows on an MI50) |
 
 family | Matrix product, exact | one input row, the weights decoded exactly and summed in F32 | llmx_matmul_<t>
 family | Matrix product, exact | several input rows, the same sums | llmx_matmul_rows_<t>

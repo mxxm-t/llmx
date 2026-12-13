@@ -92,7 +92,8 @@ class Guide:
     def row_cards(self, row):
         """The narrowest set of cards among the kernels a row needs and its backend properties."""
         t = self.kernels.tables
-        have = {self.cards([t.name[k]]) for k in row["needs"]} | ({"gfx906"} if re.search(r"k(Dot|Tile|Set)Module", row["properties"]) else set())
+        have = {self.cards([t.name[k]]) for k in row["needs"]} | ({"gfx906"} if re.search(r"k(Dot|Tile|Set)Module|kCoopSelect", row["properties"]) else set())
+        have |= {"AMD gfx9"} if "kWave64" in row["properties"] else set()
         return next(c for c in ("gfx906", "gfx1200, gfx1201", "NVIDIA from sm_80", "NVIDIA", "AMD gfx9", "AMD gfx9, NVIDIA", "all") if c in have)
 
     def types_of(self, names):

@@ -57,8 +57,8 @@ enum class Pick : uint8_t {
 enum class Tier : uint8_t { bits, order, precision };
 // The budget a row of another order is held to (docs/PRECISION.md, 9b): none for a twin, the wide prompt tile's frozen HF budget, or a measurement by hand against HF with no frozen budget.
 enum class Budget : uint8_t { twin, wide_tile, by_hand };
-// What a row needs of the backend, constant once it is built.
-enum : uint8_t { kWave64 = 1, kDotModule = 2, kTileModule = 4, kSetModule = 8, kWave32 = 16 };
+// What a row needs of the backend, constant once it is built; kCoopSelect is a device profile that runs the shared selection (select_coop_from) with two of its blocks resident.
+enum : uint8_t { kWave64 = 1, kDotModule = 2, kTileModule = 4, kSetModule = 8, kWave32 = 16, kCoopSelect = 32 };
 // What a call says of itself beyond its spans; a decode row's outputs are many where at four a wave they give each compute unit the profile's row_walk_waves_per_cu waves, and few at 8 a compute unit or less.
 // kFills and kLong are an op's first and second bound in the device profile (docs/src/backends-gpu.md, Kernel selection).
 enum : uint16_t { kInt8 = 1, kTypedShared = 2, kInject = 4, kFp4Keys = 8, kManyOutputs = 16, kFewOutputs = 32, kFills = 64, kLong = 128 };
@@ -102,12 +102,14 @@ struct Choice {
     uint8_t rule = 0xff;
 };
 
-// A hyper-connection call, its rows the streams, its width the dim and its outputs the low rank: the up blocks of the width fit the grid of one column, and a join's streams are whole blocks of 256.
-constexpr bool hc_grid(const Call& c) { return c.nin / 32 <= (c.nout + 3) / 4 + c.rows; }
+// A hyper-connection call, its rows the streams, its width the dim and its outputs the low rank: a low rank of whole blocks of 32 whose up blocks of the width fit the grid of one column, and a join's streams are whole blocks of 256.
+constexpr bool hc_grid(const Call& c) { return c.nout % 32 == 0 && c.nin / 32 <= (c.nout + 3) / 4 + c.rows; }
 constexpr bool hc_join_grid(const Call& c) { return hc_grid(c) && c.nin % 256 == 0; }
 // The matrices a load repacks: lt8 takes whole 8-row tiles of whole 1024-value spans, and the BF16 copy a router of the route_bf16 box's experts or its one-row gate.
 constexpr bool lt8_whole(const Call& c) { return c.rows && c.rows % 8 == 0 && c.nin && c.nin % 1024 == 0; }
 constexpr bool route_copy_rows(const Call& c) { return c.rows == 1 || c.rows == kRouteBF16Experts; }
+// The step's one-block down rows write blocks of 64 outputs, a call's outputs being the step's width.
+constexpr bool down_blocks(const Call& c) { return c.nout % 64 == 0; }
 
 constexpr bool holds(const Row& r, const Call& c) {
     for (int i = 0; i < 3; ++i)

@@ -126,6 +126,12 @@
   | non-cached `tw2` control (`bench tg64`, `has_ring_ == false`) | 156.81 / 156.71 / 156.52 tok/s | -0.18% / -0.12% |
 
 - **Left:** nothing; the gates and timing of the stack it landed with are recorded below (Landing stack land-20261213d).
+## A build host without Python configures the GPU tests (2026-12-13, branch fix/tests-python-optional on main 38342f90c)
+
+- **Goal:** a ROCm or CUDA build with tests configures on a host without Python 3, as the Windows ROCm build host does; before, `find_package(Python3 ... REQUIRED)` for the compiled-code checks stopped the configure, so that host built from a hand-edited copy.
+- **Done:** `cmake/tests.cmake` looks for the interpreter once without requiring it; `cuda-sass`, `rocm-isa` and `rocm-isa-loops` are registered as before where it is found and as disabled tests where it is not, so CTest names them as not run.
+- **Checked:** the Windows ROCm build host, which has no Python, configured ("Could NOT find Python3") and built llmx and every test target with ROCm from this branch unedited, rc 0; a configure without Python on Windows (`CMAKE_DISABLE_FIND_PACKAGE_Python3`) passes; `docs` and `dead-code` pass. No hosted job runs without Python, so the box build is the hand check.
+- **Left:** nothing.
 
 ## cache-scenario's two waiting jobs no longer depend on timing (2026-12-13, branch test/waiting-jobs-race on main 6d61e15ac; lands by fast-forward; landed with land-20261213c by fast-forward)
 

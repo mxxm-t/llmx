@@ -1164,6 +1164,25 @@ int main(int argc, char** argv) {
                 fake.recording = false;
                 return fake.groups;
             };
+            // Wide submissions (past kRunRows, runs_on() false) still hold kernel-form sums until flush/submit, avoiding per-sum flushes.
+            {
+                const size_t wide_rows = 16;
+                for (GpuBackend<FakeApi>* m : g.members) {
+                    const uint32_t ids[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+                    BufferPtr ew = m->alloc(width * 16 * sizeof(float), Memory::device);
+                    BufferPtr eo = m->alloc(wide_rows * width * sizeof(float), Memory::device);
+                    m->embed(Slice{eo.get(), 0}, WeightView{quant::GGML_TYPE_F32, {ew.get(), 0}}, width, 16, ids, wide_rows);
+                }
+                fake.groups.clear();
+                fake.recording = true;
+                c.sum_in_place(wide_rows, width);
+                const size_t before_submit = fake.groups.size();
+                for (GpuBackend<FakeApi>* m : g.members) (void)m->submit();
+                const size_t after_submit = fake.groups.size();
+                fake.recording = false;
+                require(before_submit == 0 && after_submit > 0, "a wide non-timing kernel-form sum stays held until submit: before=" +
+                                                                    std::to_string(before_submit) + " after=" + std::to_string(after_submit));
+            }
             const std::vector<GroupLaunch> whole = recorded([&] { c.sum_in_place(half, width); });
             for (const bool added : {false, true})
                 for (const size_t lane : {0, 1}) {

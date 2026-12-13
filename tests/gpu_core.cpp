@@ -58,6 +58,7 @@ struct FakeState {
     std::atomic<long> waits_behind{0};   // deferred mode: word waits issued while their stream still held earlier work
     std::atomic<int*> dead{nullptr};   // a stream whose events report a device error, a member whose card is gone
     int units = 4;   // the compute units of a device made now
+    unsigned wave = 32;   // the lanes of a wave of a device made now
     std::atomic<int*> copy_stream{nullptr};   // the stream of the last copy
     std::atomic<int*> stalled{nullptr};   // a stream whose events a query reads as not yet reached
     std::vector<std::pair<int*, int*>> stream_waits;   // (waiting stream, the waited event's stream), the recording thread's
@@ -218,7 +219,7 @@ struct FakeApi {
         FakeDevice d;
         d.index = index;
         d.pci_bus = "0000:0" + std::to_string(index) + ":00.0";
-        d.caps.subgroup_size = 32;
+        d.caps.subgroup_size = fake.wave;
         d.caps.compute_units = fake.units;
         d.caps.shared_bytes = 48 << 10;
         d.caps.device = "fake";
@@ -1795,6 +1796,43 @@ int main(int argc, char** argv) {
             b.matmul_experts_add({quant::GGML_TYPE_Q4_K, {q4.get(), 0}}, {x.get(), 0}, {y.get(), 0}, 256, 64, 1, {{ids.get(), 0}, {w.get(), 0}, 2, 2}, {&run, 1}, Dtype::f16, nullptr);
         };
         takes("a combine of 2 entries of 64 outputs", combine, "moe_combine:0", "llmx_moe_combine4", "llmx_moe_combine");
+    }
+    {
+        // The hyper-connection mix's generic builds are rows of the kernel plan on a 64-lane wave at int8: a launch records its row, and --kernels generic runs the chain they replace and no row.
+        fake.wave = 64, fake.units = 64;
+        auto core_p = make_core();
+        fake.wave = 32, fake.units = 4;
+        GpuBackend<FakeApi>& core = *core_p;
+        Backend& b = core;
+        const size_t streams = 4, dim = 512, low = 256, width = streams * dim, cols = 4;
+        const auto buf = [&](size_t bytes) { return b.alloc(bytes, Memory::device); };
+        BufferPtr x = buf(cols * width * 4), out = buf(cols * dim * 4), norm = buf(width * 4), normed = buf(cols * width * 4), lowb = buf(cols * low * 4), gates = buf(cols * width * 4);
+        const auto ran = [&](bool generic, uint32_t type, size_t rows) {
+            BufferPtr down = buf(quant::row_bytes(type, width, low)), up = buf(quant::row_bytes(type, low, width));
+            const Backend::HyperMix m{{norm.get(), 0}, {type, {down.get(), 0}}, {type, {up.get(), 0}}, {}, {normed.get(), 0}, {lowb.get(), 0}, {gates.get(), 0}, {}};
+            const RowRun run{rows, 1};
+            b.generic_kernels(generic);
+            b.wait(b.submit());
+            (void)core.take_kernel_paths().launches;
+            fake.watched.clear();
+            fake.watching = true;
+            b.hyper_mix({out.get(), 0}, {x.get(), 0}, m, rows, streams, dim, low, 1e-6f, {&run, 1}, Dtype::int8);
+            b.wait(b.submit());
+            fake.watching = false;
+            std::string got;
+            for (const GroupLaunch& l : fake.watched) got += l.name + " ";
+            for (const auto& [p, n] : core.take_kernel_paths().launches) got += "[" + p + "] ";
+            return got;
+        };
+        const auto takes = [&](const std::string& what, uint32_t type, size_t rows, const std::string& row, const std::string& fast) {
+            const std::string f = ran(false, type, rows), g = ran(true, type, rows);
+            require(f.find("[" + row + " " + fast + "]") != std::string::npos, what + " takes " + fast + " under " + row + ": " + f);
+            require(!g.empty() && g.find("llmx_hc_") == std::string::npos && g.find('[') == std::string::npos, what + " under --kernels generic runs the chain and no row: " + g);
+        };
+        takes("a Q8_0 mix of one row without inject gates", quant::GGML_TYPE_Q8_0, 1, "hyper_mix:3", "llmx_hc_mix");
+        takes("a Q8_0 mix of 4 rows without inject gates", quant::GGML_TYPE_Q8_0, cols, "hyper_mix:4", "llmx_hc_mix8");
+        takes("a Q4_K mix of one row", quant::GGML_TYPE_Q4_K, 1, "hyper_mix:5", "llmx_hc_mix_q4_k");
+        takes("a Q4_K mix of 4 rows", quant::GGML_TYPE_Q4_K, cols, "hyper_mix:6", "llmx_hc_mix8_q4_k");
     }
     // A Qwen4Exp MTP block's projection runs a row for every residual stream at the extent of the pass's own rows (Qwen4Exp::draft_input); a device of 60 compute units splits it.
     fake.units = 60;
